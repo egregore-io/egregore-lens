@@ -101,6 +101,8 @@ from lens.schemas import (
     ProjectRepoBranchesArgs,
     ProjectRepoBranchesResult,
     ProjectRuntimeLinkReceipt,
+    RelinkProjectRuntimeLinkArgs,
+    RelinkProjectRuntimeLinkResult,
     ProjectStatusDigestArgs,
     ProjectStatusDigestResult,
     SessionMeta,
@@ -330,6 +332,12 @@ class ProjectsService(CommandService):
         """wire: projects.remove_scoped_project_runtime_link"""
         from lens.domains.projects.crud import remove_scoped_project_runtime_link_impl
         return await remove_scoped_project_runtime_link_impl(body, app_handle)
+
+    @register_command
+    async def relink_project_runtime_link(self, body: RelinkProjectRuntimeLinkArgs, app_handle: "AppHandle") -> RelinkProjectRuntimeLinkResult:
+        """wire: projects.relink_project_runtime_link"""
+        from lens.domains.projects.crud import relink_project_runtime_link_impl
+        return await relink_project_runtime_link_impl(body, app_handle)
 
     # ------------------------------------------------------------------
     # Project manager designation (C41). Trusted Projects host only; not

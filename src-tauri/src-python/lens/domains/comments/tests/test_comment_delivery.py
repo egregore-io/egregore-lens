@@ -90,8 +90,26 @@ def test_send_without_reply_door_freezes_recipients_and_returns_exact_envelope(s
     assert not (home / "comment-reply" / "credentials").exists()
 
     s["entry"] = append(s["thread"].id, 'line 1\n"line 2" \\ ✓')
-    # Later messages stay minimal: the history command only (it prints the reply command).
+    # T-1073/T-979: entry #1 was admitted without an accepted receipt, so the
+    # reply command stays present until the first actual accepted delivery.
     expected["payload"].update(seq=1, content=s["entry"].body)
+    second = _admit(_admit_args(s))
+    assert second.recipients[0].message == json.dumps(
+        expected, ensure_ascii=False, separators=(",", ":"),
+    )
+
+    from lens.domains.comments.delivery import comment_receipt_record_impl
+    from lens.schemas import CommentReceiptArgs
+
+    run(comment_receipt_record_impl(CommentReceiptArgs(
+        entry_recipient_id=second.recipients[0].snapshot_id,
+        state="accepted_by_bus", provider_id="nexus", message_id="m_first_accepted",
+    ), _FakeHandle()))
+
+    s["entry"] = append(s["thread"].id, "Follow-up after first accepted delivery")
+    # T-1073/T-979: once an accepted receipt exists for this recipient, later
+    # messages stay minimal (history command only; it prints the reply command).
+    expected["payload"].update(seq=2, content=s["entry"].body)
     del expected["payload"]["reply"]
     assert _admit(_admit_args(s)).recipients[0].message == json.dumps(
         expected, ensure_ascii=False, separators=(",", ":"),

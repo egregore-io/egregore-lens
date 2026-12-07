@@ -28,12 +28,15 @@ export type FileOwnershipBarProps = {
   freshCount?: number;
   retryCount?: number;
   otherOwnerCount?: number;
+  retargetableOtherCount?: number;
   lastBatchSent: { count: number; ownerLabel: string; humanLocal: boolean } | null;
   batchSending: boolean;
   batchError: string | null;
   ownerError: string | null;
   canDeliver: boolean;
   onSendBatch: () => void;
+  onRetargetAndSendBatch?: () => void;
+  onClearStuck?: () => void;
   onSaveLocalForHuman: () => void;
   onAssignPm: () => void;
   onOpenOwnerPicker: () => void;
@@ -53,12 +56,15 @@ export function FileOwnershipBar({
   freshCount,
   retryCount = 0,
   otherOwnerCount = 0,
+  retargetableOtherCount = 0,
   lastBatchSent,
   batchSending,
   batchError,
   ownerError,
   canDeliver,
   onSendBatch,
+  onRetargetAndSendBatch,
+  onClearStuck,
   onSaveLocalForHuman,
   onAssignPm,
   onOpenOwnerPicker,
@@ -221,7 +227,8 @@ export function FileOwnershipBar({
   const effectiveOther = otherOwnerCount;
   const isRetryOnly = effectiveFresh === 0 && effectiveRetry > 0;
   const isOtherOnly = effectiveFresh === 0 && effectiveRetry === 0 && effectiveOther > 0;
-  const actionCount = isRetryOnly ? effectiveRetry : effectiveFresh;
+  const canRetargetStuck = isOtherOnly && retargetableOtherCount > 0 && Boolean(onRetargetAndSendBatch);
+  const actionCount = isRetryOnly ? effectiveRetry : canRetargetStuck ? retargetableOtherCount : effectiveFresh;
   const actionPlural = actionCount === 1 ? "comment" : "comments";
   const freshDraftWord = effectiveFresh === 1 ? "draft" : "drafts";
 
@@ -231,33 +238,39 @@ export function FileOwnershipBar({
       : ownership?.source === "mockup_owner"
         ? "Synced from legacy .mockup-owner"
         : "Stored in Lens for this file";
-  const sendDisabled = batchSending || !canDeliver || !ownerTarget || isOtherOnly;
+  const sendDisabled = batchSending || !canDeliver || !ownerTarget || (isOtherOnly && !canRetargetStuck);
   const unlinkedReason = !ownerTarget
     ? `Owner not found — ${display} is not linked to this project. Pick an owner to send.`
     : null;
   const provenanceNote =
     unlinkedReason ??
-    (isOtherOnly
-      ? "Already started for another agent — retry from each comment's thread"
-      : effectiveFresh > 0 && effectiveRetry > 0
-        ? "Already-started comments stay on their own thread Retry"
-        : storageProvenance);
+    (canRetargetStuck
+      ? `Previous send to a retired or different agent failed — retarget to ${display} or clear`
+      : isOtherOnly
+        ? "Already started for another agent — retry from each comment's thread"
+        : effectiveFresh > 0 && effectiveRetry > 0
+          ? "Already-started comments stay on their own thread Retry"
+          : storageProvenance);
   const badgeText = !ownerTarget
     ? `${unsentCount} ${draftWord} · owner not found`
-    : isOtherOnly
-      ? `${effectiveOther} started for another agent`
-      : isRetryOnly
-        ? `${effectiveRetry} to retry`
-        : effectiveRetry > 0
-          ? `${effectiveFresh} ${freshDraftWord} · ${effectiveRetry} to retry`
-          : `${effectiveFresh} ${freshDraftWord}`;
+    : canRetargetStuck
+      ? `${retargetableOtherCount} stuck · ready to retarget`
+      : isOtherOnly
+        ? `${effectiveOther} started for another agent`
+        : isRetryOnly
+          ? `${effectiveRetry} to retry`
+          : effectiveRetry > 0
+            ? `${effectiveFresh} ${freshDraftWord} · ${effectiveRetry} to retry`
+            : `${effectiveFresh} ${freshDraftWord}`;
   const buttonText = batchSending
-    ? `${isRetryOnly ? "Retrying" : "Sending"} ${actionCount} ${actionPlural}…`
-    : isOtherOnly
-      ? "Retry from thread"
-      : isRetryOnly
-        ? `Retry ${effectiveRetry} ${actionPlural} to ${display}`
-        : `Send ${effectiveFresh} ${actionPlural} to ${display}`;
+    ? `${isRetryOnly ? "Retrying" : canRetargetStuck ? "Retargeting" : "Sending"} ${actionCount} ${actionPlural}…`
+    : canRetargetStuck
+      ? `Retarget & send ${retargetableOtherCount} ${actionPlural} to ${display}`
+      : isOtherOnly
+        ? "Retry from thread"
+        : isRetryOnly
+          ? `Retry ${effectiveRetry} ${actionPlural} to ${display}`
+          : `Send ${effectiveFresh} ${actionPlural} to ${display}`;
 
   return (
     <div className="lens-file-batch-bar" data-state={ownerTarget ? "draft" : "unassigned"}>
@@ -269,15 +282,27 @@ export function FileOwnershipBar({
         {!ownerTarget ? (
           renderPickOwnerControl()
         ) : (
-          <button
-            type="button"
-            className="lens-file-batch-btn"
-            data-variant="primary"
-            disabled={sendDisabled}
-            onClick={onSendBatch}
-          >
-            {buttonText}
-          </button>
+          <>
+            {canRetargetStuck && onClearStuck ? (
+              <button
+                type="button"
+                className="lens-file-batch-btn"
+                disabled={batchSending}
+                onClick={onClearStuck}
+              >
+                Clear
+              </button>
+            ) : null}
+            <button
+              type="button"
+              className="lens-file-batch-btn"
+              data-variant="primary"
+              disabled={sendDisabled}
+              onClick={canRetargetStuck ? onRetargetAndSendBatch : onSendBatch}
+            >
+              {buttonText}
+            </button>
+          </>
         )}
       </div>
       {ownerError || batchError ? (

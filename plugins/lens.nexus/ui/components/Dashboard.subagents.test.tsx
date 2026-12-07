@@ -239,15 +239,19 @@ describe("Nexus Dashboard & AgentsGrid subagents", () => {
     expect(invoke).toHaveBeenCalledWith("loops_set_enabled", { loopId: "job-1", enabled: false });
 
     fireEvent.click(screen.getByRole("button", { name: "All jobs" }));
-    expect(updateParams).toHaveBeenCalledWith({ view: "loops" });
+    expect(ui.ctx.nav.openSurface).toHaveBeenCalledWith("nexus", { view: "loops" }, { title: "Nexus" });
 
     fireEvent.click(screen.getByRole("button", { name: "Settings" }));
-    expect(updateParams).toHaveBeenCalledWith({ view: "settings", section: "memory" });
+    expect(ui.ctx.nav.openSurface).toHaveBeenCalledWith("nexus", { view: "settings", section: "memory" }, { title: "Nexus" });
 
     // Render Nexus Settings → Memory & restarts: truthful "No reading", exact one-line note, and confirmed T-795 Restart now
     rerender(<Dashboard params={{ view: "settings", section: "memory" }} active updateParams={updateParams} />);
     expect(screen.getByRole("heading", { name: "Nexus settings" })).toBeTruthy();
-    expect(screen.getByText("Memory readings, idle restart and limits are not available yet.")).toBeTruthy();
+    expect(
+      screen.getByText(
+        "Set memory limits for agents on this Gateway and restart an agent in place. Idle restart is not available yet.",
+      ),
+    ).toBeTruthy();
     expect(screen.getByText("No reading")).toBeTruthy();
     expect(screen.queryByText(/\bHeld\b/)).toBeNull();
     expect(screen.queryByRole("button", { name: "Delivery" })).toBeNull();
@@ -262,14 +266,18 @@ describe("Nexus Dashboard & AgentsGrid subagents", () => {
     expect(within(agentModal).getByTestId("agent-memory-tab")).toBeTruthy();
     expect(
       within(agentModal).getByText(
-        "Memory readings, idle restart and limits are not available yet.",
+        "Memory readings and idle restart are not available yet.",
       ),
     ).toBeTruthy();
     fireEvent.keyDown(document, { key: "Escape" });
 
     // Switch to Gateway section inside Nexus Settings
     fireEvent.click(screen.getByRole("button", { name: "Gateway" }));
-    expect(updateParams).toHaveBeenCalledWith({ view: "settings", section: "gateway" });
+    expect(ui.ctx.nav.openSurface).toHaveBeenCalledWith(
+      "nexus",
+      { view: "settings", section: "gateway" },
+      { title: "Nexus" },
+    );
     rerender(<Dashboard params={{ view: "settings", section: "gateway" }} active updateParams={updateParams} />);
     expect(screen.getByTestId("nexus-settings-gateway")).toBeTruthy();
   });

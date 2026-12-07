@@ -23,6 +23,7 @@ it("uses the version and thread selected by the Files review for every wire comm
   await review.note(note);
   await review.edit({ path, version, edits: [] });
   await review.sendEntry(path, thread);
+  await review.sendEntry(path, thread, version, "entry-exact");
   await review.keep(path, thread, version);
   await review.remove(path, thread);
   await review.recordSave({
@@ -59,6 +60,7 @@ it("uses the version and thread selected by the Files review for every wire comm
     ["comments.review_note", note],
     ["comments.review_edit", { path, version, edits: [] }],
     ["comments.review_send_entry", { path, thread_id: thread }],
+    ["comments.review_send_entry", { path, thread_id: thread, version, entry_id: "entry-exact" }],
     ["comments.review_keep", { path, thread_id: thread, version }],
     ["comments.review_remove", { path, thread_id: thread }],
     [

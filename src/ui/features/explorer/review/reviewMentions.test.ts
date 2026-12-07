@@ -1,6 +1,11 @@
 import { describe, expect, it } from "vitest";
+import type { CommentDeliveryTarget } from "@/ports/comments/CommentDeliveryPort";
 import type { MentionCandidate } from "@/ui/features/comments/CommentMentions";
-import { extractNoteMentions } from "./reviewMentions";
+import {
+  extractNoteMentions,
+  resolveReviewMentionTarget,
+  REVIEW_MENTION_HINT,
+} from "./reviewMentions";
 
 const candidates: MentionCandidate[] = [
   {
@@ -87,5 +92,38 @@ describe("extractNoteMentions", () => {
     ]);
     expect(extractNoteMentions([{ body: "Ping @bravo.ops@agent-box." }], [])).toEqual([]);
     expect(extractNoteMentions([{ body: "Ping @bravo..ops" }], [])).toEqual([]);
+  });
+});
+
+describe("resolveReviewMentionTarget", () => {
+  const coordinator: CommentDeliveryTarget = {
+    linkId: "link-triage",
+    label: "triage",
+    state: "online",
+    recipient: { projectId: "", kind: "file-owner:lens.nexus", source: "http://127.0.0.1:4100", targetId: "a_triage" },
+  };
+  const worker: CommentDeliveryTarget = {
+    linkId: "link-bravo",
+    label: "bravo",
+    state: "online",
+    recipient: { projectId: "", kind: "file-owner:lens.nexus", source: "http://127.0.0.1:4100", targetId: "a_bravo" },
+  };
+  const shadowedCoordinator: CommentDeliveryTarget = {
+    ...coordinator,
+    linkId: "link-triage-shadow",
+    shadowedByRoster: true,
+  };
+
+  it("matches exact @mention labels case-insensitively while ignoring shadowed duplicates and emails", () => {
+    expect(REVIEW_MENTION_HINT).toBe("To send to an agent, type @");
+    expect(resolveReviewMentionTarget("@Triage make this blue", [coordinator, shadowedCoordinator, worker])).toEqual(coordinator);
+    expect(resolveReviewMentionTarget("plain note without mention", [coordinator, worker])).toBeNull();
+    expect(resolveReviewMentionTarget("email triage@example.com instead", [coordinator, worker])).toBeNull();
+    expect(resolveReviewMentionTarget("ping @unknown agent", [coordinator, worker])).toBeNull();
+  });
+
+  it("refuses ambiguous duplicate labels rather than guessing", () => {
+    const duplicateWorker: CommentDeliveryTarget = { ...worker, linkId: "link-bravo-2" };
+    expect(resolveReviewMentionTarget("@bravo check this", [worker, duplicateWorker])).toBeNull();
   });
 });

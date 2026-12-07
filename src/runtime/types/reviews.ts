@@ -170,6 +170,7 @@ export interface FileReviewRuntime {
     path: string,
     threadId: string,
     version?: number,
+    entryId?: string,
   ): Promise<CommentEntry>;
   keep(path: string, threadId: string, version: number): Promise<ReviewFile>;
   remove(path: string, threadId: string): Promise<ReviewFile>;

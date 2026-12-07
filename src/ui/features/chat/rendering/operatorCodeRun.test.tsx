@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { LayoutPort } from "@/ports";
 import { setActiveViewSlotLocks } from "@/stores/workbench/layout";
@@ -7,7 +7,11 @@ import { localShellOpenInput } from "@/ui/terminal/localShell";
 import { closeRegion, createDefaultLayout, createIdFactory, openSurface as openSurfaceOp } from "@/ui/workbench/protocol";
 import { ChatTurn } from "../rows/ChatTurn";
 import { AssistantMarkdown } from "./xmlRenderers";
-import { OperatorChatTranscript, runOperatorCodeBlock } from "./operatorCodeRun";
+import {
+  detectLensSelfStopCommand,
+  OperatorChatTranscript,
+  runOperatorCodeBlock,
+} from "./operatorCodeRun";
 import type { TerminalShellPreparation } from "@/types/electron";
 
 const { prepare, finishPreparation, markStarted, runBlock, attach, openSurface, openDrawer, toast, shellCwd } = vi.hoisted(() => ({
@@ -21,7 +25,7 @@ const { prepare, finishPreparation, markStarted, runBlock, attach, openSurface, 
   toast: vi.fn(),
   shellCwd: { status: "ready" as "ready" | "pending" | "failed", cwd: "/repo", isCurrent: () => true, retry: vi.fn() },
 }));
-const layout = { openSurface, getState: vi.fn() };
+const layout = { openSurface, getState: vi.fn(), focusSurface: vi.fn(), closeSurface: vi.fn() };
 vi.mock("@/stores/workbench/layout/layoutStore", async (load) => ({
   ...await load<typeof import("@/stores/workbench/layout/layoutStore")>(),
   useLayoutPortOptional: () => layout,
@@ -316,4 +320,298 @@ it.each([
   await fixture.run();
   expect(runBlock).toHaveBeenCalledOnce();
   expect(toast).toHaveBeenCalledExactlyOnceWith({ kind: "error", message });
+});
+
+it("surfaces the real Electron IPC refusal message instead of Delivery unknown", async () => {
+  const fixture = drawerFixture();
+  runBlock.mockRejectedValueOnce(
+    new Error("Error invoking remote method 'lens:terminal-run-block': TerminalAccessError: Run requires a managed Zsh Shell drawer."),
+  );
+  await fixture.run();
+  expect(runBlock).toHaveBeenCalledOnce();
+  expect(toast).toHaveBeenCalledExactlyOnceWith({
+    kind: "error",
+    message: "Run requires a managed Zsh Shell drawer.",
+  });
+});
+
+function trustedClick(element: HTMLElement) {
+  const propsKey = Object.keys(element).find((key) => key.startsWith("__reactProps$"));
+  if (!propsKey) throw new Error("React props key not found on element");
+  const props = (element as unknown as Record<string, { onClick?: (e: unknown) => void }>)[propsKey];
+  act(() => {
+    props?.onClick?.({
+      currentTarget: element,
+      target: element,
+      stopPropagation() {},
+      preventDefault() {},
+      nativeEvent: { isTrusted: true },
+    });
+  });
+}
+
+function renderedChatFixture() {
+  const ids = createIdFactory();
+  const base = createDefaultLayout(ids);
+  const chatFrame = base.activeSurfaceId ?? Object.keys(base.surfaces)[0]!;
+  const openedDrawer = openSurfaceOp(base, localShellOpenInput({
+    cwd: "/repo", operatorDrawer: true, sessionKey: SESSION_KEY,
+  }), ids);
+  let current = base;
+  layout.getState.mockImplementation(() => current);
+  layout.focusSurface.mockImplementation((surfaceId: string) => {
+    current = { ...current, activeSurfaceId: surfaceId };
+  });
+  openDrawer.mockImplementation(() => {
+    current = openedDrawer.state;
+    return { surfaceId: openedDrawer.surfaceId, endpointId: ENDPOINT };
+  });
+  runBlock.mockResolvedValue({ status: "submitted" });
+  return {
+    chatFrame,
+    scope: (extra: Partial<typeof RUN_SCOPE & { sourceKey?: string; sourceKeyNow?: () => string | undefined }> = {}) => ({
+      frame: chatFrame,
+      chatId: "bound-chat",
+      sessionKey: SESSION_KEY,
+      ...extra,
+    }),
+  };
+}
+
+it("full rendered Run path strips '! ' exactly once so '!! false' preserves native shell negation '! false', while Copy/display keep authored bytes", async () => {
+  const writeText = vi.fn(async () => undefined);
+  Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+
+  const cases: Array<{ label: string; fence: string; expectedCommand: string; expectedLanguage: string; expectedCopy: string }> = [
+    {
+      label: "tagged double-bang negation",
+      fence: "```sh\n! ! false\n```",
+      expectedCommand: "! false",
+      expectedLanguage: "sh",
+      expectedCopy: "! ! false",
+    },
+    {
+      label: "untagged double-bang negation",
+      fence: "```\n! ! grep -q needle file.txt\n```",
+      expectedCommand: "! grep -q needle file.txt",
+      expectedLanguage: "shell",
+      expectedCopy: "! ! grep -q needle file.txt",
+    },
+    {
+      label: "ordinary prefixed single line",
+      fence: "```bash\n! echo hi\n```",
+      expectedCommand: "echo hi",
+      expectedLanguage: "bash",
+      expectedCopy: "! echo hi",
+    },
+    {
+      label: "unprefixed tagged",
+      fence: "```bash\necho plain\n```",
+      expectedCommand: "echo plain",
+      expectedLanguage: "bash",
+      expectedCopy: "echo plain",
+    },
+    {
+      label: "multi-line prefixed with blank line",
+      fence: "```\n! echo one\n\n! echo two\n```",
+      expectedCommand: "echo one\n\necho two",
+      expectedLanguage: "shell",
+      expectedCopy: "! echo one\n\n! echo two",
+    },
+    {
+      label: "277-char single line with leading '! '",
+      fence: "```sh\n! " + ("echo " + "a".repeat(272)) + "\n```",
+      expectedCommand: "echo " + "a".repeat(272),
+      expectedLanguage: "sh",
+      expectedCopy: "! " + ("echo " + "a".repeat(272)),
+    },
+    {
+      label: "~10 KB (>16 lines) multi-line block",
+      fence: "```bash\n" + Array.from({ length: 80 }, (_, i) => `! echo "row-${i}-${"k".repeat(120)}"`).join("\n") + "\n```",
+      expectedCommand: Array.from({ length: 80 }, (_, i) => `echo "row-${i}-${"k".repeat(120)}"`).join("\n"),
+      expectedLanguage: "bash",
+      expectedCopy: Array.from({ length: 80 }, (_, i) => `! echo "row-${i}-${"k".repeat(120)}"`).join("\n"),
+    },
+  ];
+
+  for (const item of cases) {
+    runBlock.mockClear();
+    writeText.mockClear();
+    const iterEnv = renderedChatFixture();
+    const { unmount } = render(
+      <OperatorChatTranscript.Provider value={iterEnv.scope()}>
+        <ChatTurn role="assistant" content={item.fence} metadata={{ markdownSettled: true }} />
+      </OperatorChatTranscript.Provider>,
+    );
+    const runBtn = await screen.findByRole("button", { name: "Run" });
+    // Copy and displayed text keep authored bytes untouched.
+    fireEvent.click(screen.getByRole("button", { name: "Copy" }));
+    await vi.waitFor(() => expect(writeText).toHaveBeenCalledWith(item.expectedCopy));
+
+    trustedClick(runBtn);
+    await vi.waitFor(() => expect(runBlock).toHaveBeenCalledTimes(1));
+    expect(runBlock, item.label).toHaveBeenCalledExactlyOnceWith({
+      command: item.expectedCommand,
+      language: item.expectedLanguage,
+      endpointId: ENDPOINT,
+      attachId: "exact-drawer-attach",
+    });
+    unmount();
+  }
+});
+
+it("gives Run to an untagged fence whose non-empty lines all start with '! ', but not mixed untagged fences", async () => {
+  const bangFence = "```\n! git status\n\n! ls -la\n```";
+  const mixedFence = "```\n! git status\necho no-bang\n```";
+  render(
+    <OperatorChatTranscript.Provider value={RUN_SCOPE}>
+      <ChatTurn role="assistant" content={`${bangFence}\n\n${mixedFence}`} metadata={{ markdownSettled: true }} />
+    </OperatorChatTranscript.Provider>,
+  );
+  const runButtons = await screen.findAllByRole("button", { name: "Run" });
+  expect(runButtons).toHaveLength(1);
+});
+
+it("self-stop warning requires trusted confirmation, survives held prepare across rerender (cold & warm), and cancels on Cancel/untrusted/unmount/source-change", async () => {
+  expect(detectLensSelfStopCommand("systemctl --user restart lens-projects-run.service")).toBeTruthy();
+  expect(detectLensSelfStopCommand("! systemctl --user stop lens-projects-run")).toBeTruthy();
+  expect(detectLensSelfStopCommand("pkill -f electron")).toBeTruthy();
+  expect(detectLensSelfStopCommand("# systemctl --user stop lens-projects-run\necho safe")).toBeNull();
+  expect(detectLensSelfStopCommand("git status")).toBeNull();
+
+  const stopFence = "```bash\n! systemctl --user restart lens-projects-run.service\n```";
+
+  // 1) Cold-Shell positive: first trusted Run warns and sends nothing; trusted Run anyway with held prepare survives rerender and submits once.
+  {
+    const env = renderedChatFixture();
+    let releasePrepare!: (prepared: TerminalShellPreparation) => void;
+    prepare.mockReturnValueOnce(new Promise((resolve) => { releasePrepare = resolve; }));
+    const { unmount } = render(
+      <OperatorChatTranscript.Provider value={env.scope()}>
+        <ChatTurn role="assistant" content={stopFence} metadata={{ markdownSettled: true }} />
+      </OperatorChatTranscript.Provider>,
+    );
+    const runBtn = await screen.findByRole("button", { name: "Run" });
+    trustedClick(runBtn);
+    const confirmBtn = await screen.findByTestId("chat-code-run-confirm");
+    expect(prepare).not.toHaveBeenCalled();
+    expect(runBlock).not.toHaveBeenCalled();
+
+    // Synthetic (untrusted) click on Run anyway must do nothing.
+    fireEvent.click(confirmBtn);
+    expect(prepare).not.toHaveBeenCalled();
+
+    // Trusted click on Run anyway starts prepare and unmounts Run anyway while prepare is held.
+    trustedClick(confirmBtn);
+    await vi.waitFor(() => expect(prepare).toHaveBeenCalledTimes(1));
+    await vi.waitFor(() => expect(screen.queryByTestId("chat-code-run-confirm")).toBeNull());
+
+    releasePrepare({ started: true, preparationId: "self-stop-cold" });
+    await vi.waitFor(() => expect(runBlock).toHaveBeenCalledTimes(1));
+    expect(runBlock).toHaveBeenCalledExactlyOnceWith({
+      command: "systemctl --user restart lens-projects-run.service",
+      language: "bash",
+      endpointId: ENDPOINT,
+      attachId: "exact-drawer-attach",
+    });
+    unmount();
+  }
+
+  // 2) Warm-Shell positive: prepare resolves { started: false } while held -> submits once.
+  {
+    prepare.mockClear();
+    runBlock.mockClear();
+    const env = renderedChatFixture();
+    let releasePrepare!: (prepared: TerminalShellPreparation) => void;
+    prepare.mockReturnValueOnce(new Promise((resolve) => { releasePrepare = resolve; }));
+    const { unmount } = render(
+      <OperatorChatTranscript.Provider value={env.scope()}>
+        <ChatTurn role="assistant" content={stopFence} metadata={{ markdownSettled: true }} />
+      </OperatorChatTranscript.Provider>,
+    );
+    trustedClick(await screen.findByRole("button", { name: "Run" }));
+    trustedClick(await screen.findByTestId("chat-code-run-confirm"));
+    await vi.waitFor(() => expect(prepare).toHaveBeenCalledTimes(1));
+    releasePrepare({ started: false });
+    await vi.waitFor(() => expect(runBlock).toHaveBeenCalledTimes(1));
+    unmount();
+  }
+
+  // 3) Cancel negative: dismisses warning and submits zero times.
+  {
+    prepare.mockClear();
+    runBlock.mockClear();
+    const env = renderedChatFixture();
+    const { unmount } = render(
+      <OperatorChatTranscript.Provider value={env.scope()}>
+        <ChatTurn role="assistant" content={stopFence} metadata={{ markdownSettled: true }} />
+      </OperatorChatTranscript.Provider>,
+    );
+    trustedClick(await screen.findByRole("button", { name: "Run" }));
+    fireEvent.click(await screen.findByTestId("chat-code-run-cancel"));
+    await vi.waitFor(() => expect(screen.queryByTestId("chat-code-run-warning")).toBeNull());
+    expect(prepare).not.toHaveBeenCalled();
+    expect(runBlock).not.toHaveBeenCalled();
+    unmount();
+  }
+
+  // 4) Unmount during held prepare negative: submits zero times and discards preparation.
+  {
+    prepare.mockClear();
+    finishPreparation.mockClear();
+    runBlock.mockClear();
+    const env = renderedChatFixture();
+    let releasePrepare!: (prepared: TerminalShellPreparation) => void;
+    prepare.mockReturnValueOnce(new Promise((resolve) => { releasePrepare = resolve; }));
+    const { unmount } = render(
+      <OperatorChatTranscript.Provider value={env.scope()}>
+        <ChatTurn role="assistant" content={stopFence} metadata={{ markdownSettled: true }} />
+      </OperatorChatTranscript.Provider>,
+    );
+    trustedClick(await screen.findByRole("button", { name: "Run" }));
+    trustedClick(await screen.findByTestId("chat-code-run-confirm"));
+    await vi.waitFor(() => expect(prepare).toHaveBeenCalledTimes(1));
+    unmount();
+    releasePrepare({ started: true, preparationId: "unmounted-prep" });
+    await vi.waitFor(() =>
+      expect(finishPreparation).toHaveBeenCalledWith({
+        endpointId: ENDPOINT,
+        preparationId: "unmounted-prep",
+        accept: false,
+      }),
+    );
+    expect(runBlock).not.toHaveBeenCalled();
+  }
+
+  // 5) Source/session change during held prepare negative: submits zero times and discards preparation.
+  {
+    prepare.mockClear();
+    finishPreparation.mockClear();
+    runBlock.mockClear();
+    const env = renderedChatFixture();
+    let currentSource = "source-A";
+    let releasePrepare!: (prepared: TerminalShellPreparation) => void;
+    prepare.mockReturnValueOnce(new Promise((resolve) => { releasePrepare = resolve; }));
+    const { unmount } = render(
+      <OperatorChatTranscript.Provider
+        value={env.scope({ sourceKey: "source-A", sourceKeyNow: () => currentSource })}
+      >
+        <ChatTurn role="assistant" content={stopFence} metadata={{ markdownSettled: true }} />
+      </OperatorChatTranscript.Provider>,
+    );
+    trustedClick(await screen.findByRole("button", { name: "Run" }));
+    trustedClick(await screen.findByTestId("chat-code-run-confirm"));
+    await vi.waitFor(() => expect(prepare).toHaveBeenCalledTimes(1));
+    currentSource = "source-B";
+    releasePrepare({ started: true, preparationId: "stale-source-prep" });
+    await vi.waitFor(() =>
+      expect(finishPreparation).toHaveBeenCalledWith({
+        endpointId: ENDPOINT,
+        preparationId: "stale-source-prep",
+        accept: false,
+      }),
+    );
+    expect(runBlock).not.toHaveBeenCalled();
+    unmount();
+  }
 });

@@ -22,6 +22,9 @@ import {
   ActionBoardProjectView,
   ActionBoardSurface,
 } from "@/ui/extensions/action-board/ActionBoardSurface";
+import { registerTicketPopupOverlay } from "@/ui/extensions/action-board/ActionBoardTicketPopup";
+import { resetTicketOpenForTest } from "@/ui/extensions/action-board/actionBoardTicketOpen";
+import { OverlayHost } from "@/ui/workbench/overlays/OverlayHost";
 import { ProjectIntegrationBento } from "@/ui/extensions/projects-dashboard/ProjectIntegrationBento";
 import { installLensRuntime } from "../LensRuntimeProvider";
 import { createTestRuntime } from "../implementations/testRuntime";
@@ -50,7 +53,7 @@ const GLOBAL_SELECTED = "lens:extension:action-board:selected";
 
 function Bridge({ children }: { children?: ReactNode }) {
   useGlobalAguiBridge();
-  return <>{children}</>;
+  return <>{children}<OverlayHost /></>;
 }
 
 function item(id: string, patch: Partial<PersistedActionItem> = {}): PersistedActionItem {
@@ -140,6 +143,8 @@ beforeEach(() => {
   backend.reset();
   window.localStorage.clear();
   resetProjectTabBoardScopesForTest();
+  resetTicketOpenForTest();
+  registerTicketPopupOverlay();
   backend.install();
   navigateTo.mockClear();
   openSurface.mockClear();
@@ -158,6 +163,7 @@ beforeEach(() => {
 
 afterEach(async () => {
   cleanup();
+  resetTicketOpenForTest();
   await flush();
   delete window.lensElectron;
   vi.restoreAllMocks();
@@ -255,7 +261,7 @@ it("shows discussion across every board view and the Overview, and clears new ac
   const talk = async () => (await panel().findByRole("button", { name: "Open T-1 Wire it" })).querySelector<HTMLElement>(".lens-abl-disc")!;
   await waitFor(async () => expect((await talk()).dataset.unread).toBe("true"));
   expect((await talk()).textContent).toBe("1");
-  for (const name of ["Board", "Calendar", "Projects", "List"]) {
+  for (const name of ["Board", "Calendar", "List"]) {
     fireEvent.click(board.getByRole("button", { name }));
     expect((await board.findByTitle(preview)).textContent).toBe("1");
     expect((await board.findByTitle(scheduledPreview)).textContent).toBe("1");

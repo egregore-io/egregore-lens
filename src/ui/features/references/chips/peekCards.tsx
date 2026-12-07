@@ -19,7 +19,9 @@ import { TaskDescription } from "@/ui/extensions/action-board/ActionBoardTaskOpe
 import { PriorityGlyph } from "@/ui/extensions/action-board/ActionBoardShared";
 import { PRIORITY_LABEL } from "@/ui/extensions/action-board/actionBoardModel";
 import { updateKindSpec } from "@/ui/extensions/action-board/ActionBoardLatestUpdateMark";
+import { useActionBoardTicketUpdater } from "@/ui/extensions/action-board/actionBoardStore";
 import { ticketBrief } from "@/stores/actionables/actionables";
+import { toast } from "@/stores/toasts";
 import { useTicketCloseAction } from "@/stores/extensions/ticketClose";
 import { TicketCloseNoticeBanner, TicketClosePanel } from "@/ui/features/tickets/TicketCloseControls";
 import { useLensRuntimeOptional, type ActionDecision, type PersistedActionItem } from "@/runtime";
@@ -369,8 +371,10 @@ function TicketBody({ alias, task, ...props }: CardProps & { alias: string; task
   const setPeekKeepOpen = usePeekKeepOpen();
   const [closeOpen, setCloseOpen] = useState(false);
   const closeTriggerRef = useRef<HTMLButtonElement>(null);
+  const updateTicket = useActionBoardTicketUpdater();
   const closeAction = useTicketCloseAction({
     ticket: task,
+    performUpdate: updateTicket,
     onCommitted: (saved) => {
       refreshReferenceData(aliasKey(alias), { kind: "task", task: saved });
       if (saved.ref && saved.ref !== alias) {
@@ -800,7 +804,12 @@ function FilePeekCard({
   };
   const handleOpenExternal = () => {
     if (!runtime?.workspace?.openDefaultApplication) return;
-    void runtime.workspace.openDefaultApplication(path);
+    void runtime.workspace.openDefaultApplication(path).catch((error) => {
+      const message = error instanceof Error && error.message.trim()
+        ? error.message.trim()
+        : "Could not open the file in its default application.";
+      toast({ kind: "error", message });
+    });
   };
   // Open in app, Open external and Copy path stay in the fixed foot (A-107).
   const fileActions = (

@@ -131,9 +131,6 @@ export function AgentsGrid({ ui }: { ui: NexusUi }) {
                   Unreachable
                 </span>
               ) : null}
-              {member.role ? (
-                <span className="nx-lane-tag">{member.role}</span>
-              ) : null}
               {activeCompaction ? (
                 <span
                   className="nx-agent-card-compacting"

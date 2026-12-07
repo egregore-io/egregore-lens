@@ -21,4 +21,13 @@
     --lens-scrollbar-gutter: 12px;
     --lens-border-width: 1px;
   }
+
+  /* Compact density (v27 B-164): tightens row rhythm across rails, lists, and preview. */
+  :root[data-density="compact"] {
+    --lens-space-1: 3px;
+    --lens-space-2: 6px;
+    --lens-space-3: 9px;
+    --lens-space-4: 12px;
+    --lens-space-5: 16px;
+  }
 }

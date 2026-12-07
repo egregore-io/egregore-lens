@@ -87,12 +87,14 @@ export function defaultDecision(
   if (!delivery) return SAVE_ONLY;
   if (delivery.loading) return WAITING;
   const { targets } = delivery;
-  const asker = delivery.askerLinkId ? targets.find((target) => target.linkId === delivery.askerLinkId) : undefined;
+  const rosterTargets = delivery.rosterTargets ?? [];
+  const allTargets = rosterTargets.length ? [...targets, ...rosterTargets] : targets;
+  const asker = delivery.askerLinkId ? allTargets.find((target) => target.linkId === delivery.askerLinkId) : undefined;
   const projectManager = targets.find((target) => target.linkId === delivery.projectManagerLinkId);
-  const assignee = targets.find((target) => target.linkId === delivery.assigneeLinkId);
+  const assignee = delivery.assigneeLinkId ? allTargets.find((target) => target.linkId === delivery.assigneeLinkId) : undefined;
   if (!entry) {
     const fallback = asker ?? projectManager ?? assignee;
-    return fallback ? { targets: [fallback], note: null, registers: true } : SAVE_ONLY;
+    return fallback ? { targets: [fallback], note: null, registers: !fallback.direct } : SAVE_ONLY;
   }
   const unread = membershipUnread(entry);
   if (unread) return unread;
@@ -103,7 +105,7 @@ export function defaultDecision(
   }
   if (!entry.removalsKnown) return { targets: undefined, note: REMOVALS_UNKNOWN, registers: false };
   const fallback = [asker, projectManager, assignee].find((target) => target && !removedFrom(entry, target));
-  return fallback ? { targets: [fallback], note: null, registers: true } : SAVE_ONLY;
+  return fallback ? { targets: [fallback], note: null, registers: !fallback.direct } : SAVE_ONLY;
 }
 
 /** A thread whose membership is not known yet (or could not be read): its decision, else null. */

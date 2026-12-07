@@ -557,12 +557,15 @@ export function useFileReaderComments({
       freshCount={ownership.freshCount}
       retryCount={ownership.retryCount}
       otherOwnerCount={ownership.otherOwnerCount}
+      retargetableOtherCount={ownership.retargetableOtherCount}
       lastBatchSent={ownership.lastBatchSent}
       batchSending={ownership.batchSending}
       batchError={ownership.batchError}
       ownerError={ownership.error}
       canDeliver={Boolean(port && canDeliver(port) && delivery)}
       onSendBatch={() => void ownership.sendBatch()}
+      onRetargetAndSendBatch={typeof port?.resetDelivery === "function" ? () => void ownership.retargetAndSendBatch() : undefined}
+      onClearStuck={typeof port?.resetDelivery === "function" ? () => void ownership.clearStuckBatch() : undefined}
       onSaveLocalForHuman={ownership.saveLocalForHuman}
       onAssignPm={() => void ownership.assignPm()}
       onOpenOwnerPicker={() => setOwnerPickerOpen(true)}

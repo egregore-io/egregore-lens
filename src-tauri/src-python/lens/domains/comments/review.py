@@ -254,6 +254,22 @@ def send_entry(body, handle):
         thread = threads._require_thread(conn, body.thread_id)
         if thread.state != "open":
             raise ValueError("Reopen the note before sending")
+        if body.version is not None:
+            files.version(conn, path, body.version)
+        if body.entry_id is not None:
+            requested_id = body.entry_id.strip()
+            if not requested_id:
+                raise ValueError("Unknown review note entry on this thread")
+            exact = conn.execute(
+                """SELECT number,body,id FROM comment_entries WHERE id=? AND thread_id=?
+                AND author_type='user' AND kind IN ('note','ask')""",
+                (requested_id, thread.id),
+            ).fetchone()
+            if exact is None:
+                raise ValueError("Unknown review note entry on this thread")
+            if body.version is not None:
+                files.record_send_version(conn, thread.id, int(exact[0]), int(body.version))
+            return threads._read_entry(conn, thread, exact[0])
         latest = conn.execute(
             """SELECT number,body,id FROM comment_entries WHERE thread_id=?
             AND author_type='user' AND kind IN ('note','ask') ORDER BY number DESC LIMIT 1""",
@@ -262,8 +278,6 @@ def send_entry(body, handle):
         previously_admitted = conn.execute(
             "SELECT 1 FROM comment_entry_recipients WHERE entry_id=? LIMIT 1", (latest[2],)
         ).fetchone()
-        if body.version is not None:
-            files.version(conn, path, body.version)
         if latest[0] > row[0] or not previously_admitted:
             if body.version is not None:
                 files.record_send_version(conn, thread.id, int(latest[0]), int(body.version))

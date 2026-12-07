@@ -90,6 +90,7 @@ import { agentAttentionEndpoint, laneWaitingCount, subscribeLaneAttention, useLa
 import {
   countWaitingMessagesDuringCompaction,
   type NexusCompactionEpisode,
+  type NexusSessionStreamState,
 } from "../sessionStreamStore";
 import {
   compactingTooltip,
@@ -142,6 +143,48 @@ const EMPTY_LIFECYCLE_OPS: ReadonlyMap<string, AgentLifecycleOperation> =
   new Map();
 const NOOP_LIFECYCLE_SUB = () => () => {};
 
+type LaneActivityEvidence = {
+  turnActive: boolean;
+  verifiedIdle: boolean;
+};
+
+function laneActivityEvidence(
+  laneStream: NexusSessionStreamState | null | undefined,
+  member: Pick<NexusMember, "sessionId">,
+  observedBaseline: number | null = 0,
+): LaneActivityEvidence {
+  if (observedBaseline === null || !laneStream) {
+    return { turnActive: false, verifiedIdle: false };
+  }
+  const streamActivityRev = laneStream.activityRevision ?? laneStream.revision;
+  if (!(streamActivityRev > observedBaseline)) {
+    return { turnActive: false, verifiedIdle: false };
+  }
+  const laneSessionId = laneStream.runtimeSessionId?.trim() || "";
+  const memberSessionId = member.sessionId?.trim() || "";
+  if (!laneSessionId || (memberSessionId && laneSessionId !== memberSessionId)) {
+    return { turnActive: false, verifiedIdle: false };
+  }
+  const observation = laneStream.observation;
+  if (observation) {
+    if (memberSessionId && observation.sessionId !== memberSessionId) {
+      return { turnActive: false, verifiedIdle: false };
+    }
+    if (observation.state === "verifiedIdle") {
+      return { turnActive: false, verifiedIdle: true };
+    }
+    if (observation.state === "nativeOpen") {
+      return { turnActive: true, verifiedIdle: false };
+    }
+    // observation.state is "unknown" or "unavailable": observation retired; never trust cached turnActive.
+    return { turnActive: false, verifiedIdle: false };
+  }
+  return {
+    turnActive: Boolean(laneStream.turnActive),
+    verifiedIdle: false,
+  };
+}
+
 export function makeRailSection(ui: NexusUi) {
   return function NexusRailSection() {
     const snapshot = useNexusSnapshot(ui.store);
@@ -158,6 +201,25 @@ export function makeRailSection(ui: NexusUi) {
         [streamSubscribe],
       ),
       () => streamVersionRef.current,
+      () => 0,
+    );
+    const subscribeObservedLanes = useCallback(
+      (onStoreChange: () => void) =>
+        typeof ui.subscribeObservedLanes === "function"
+          ? ui.subscribeObservedLanes(onStoreChange)
+          : NOOP_SUBSCRIBE(),
+      [ui],
+    );
+    const getObservedLanesRevision = useCallback(
+      () =>
+        typeof ui.getObservedLanesRevision === "function"
+          ? ui.getObservedLanesRevision()
+          : 0,
+      [ui],
+    );
+    useSyncExternalStore(
+      subscribeObservedLanes,
+      getObservedLanesRevision,
       () => 0,
     );
     const lifecycleOps = useSyncExternalStore(
@@ -426,7 +488,7 @@ export function makeRailSection(ui: NexusUi) {
         runtime,
       });
       const laneKey =
-        compactionLive &&
+        !offline &&
         ui.sessionStream &&
         typeof ui.sessionLaneKey === "function"
           ? ui.sessionLaneKey(
@@ -508,6 +570,21 @@ export function makeRailSection(ui: NexusUi) {
       const canInvokeLifecycle = Boolean(
         !isRemoteMember(member) && lifecycleAvail.authorized && ui.runAgentLifecycleAction,
       );
+      const obsBaseline = !laneKey
+        ? null
+        : typeof ui.sessionLaneObservationBaseline === "function"
+          ? ui.sessionLaneObservationBaseline(laneKey)
+          : typeof ui.isSessionLaneObserved === "function"
+            ? (ui.isSessionLaneObserved(laneKey) ? 0 : null)
+            : 0;
+      const laneActivity =
+        !agentActionsDisabled &&
+        isLivePresence(member.presence) &&
+        !lifecycleAvail.isOperatorStopped &&
+        !lifecycleAvail.isStopped &&
+        obsBaseline !== null
+          ? laneActivityEvidence(laneStream, member, obsBaseline)
+          : { turnActive: false, verifiedIdle: false };
       const agentUnread =
         !agentActionsDisabled &&
         unreadTracker &&
@@ -532,6 +609,8 @@ export function makeRailSection(ui: NexusUi) {
           peekScope={peekScope}
           readOnly={agentActionsDisabled}
           unreadMark={agentUnread}
+          turnActive={laneActivity.turnActive}
+          verifiedIdle={laneActivity.verifiedIdle}
           compaction={activeCompaction}
           waitingCount={waitingCount}
           subagents={subagents}
@@ -539,6 +618,10 @@ export function makeRailSection(ui: NexusUi) {
           operatorStopped={
             !agentActionsDisabled && lifecycleAvail.isOperatorStopped
           }
+          stopped={Boolean(
+            !isRemoteMember(member) &&
+            (lifecycleAvail.isOperatorStopped || lifecycleAvail.isStopped),
+          )}
           renaming={agentActionsDisabled ? null : agentMenu.agentRenaming}
           onOpen={() => {
             if (offline) {
@@ -1283,12 +1366,15 @@ function AgentRow({
   ctx = null,
   readOnly,
   unreadMark = null,
+  turnActive = false,
+  verifiedIdle = false,
   peekScope = null,
   compaction = null,
   waitingCount = 0,
   subagents = [],
   lifecycleDisplay = null,
   operatorStopped = false,
+  stopped = false,
   renaming,
   onOpen,
   onOpenBrief,
@@ -1315,6 +1401,8 @@ function AgentRow({
   ctx?: NexusUi["ctx"] | null;
   readOnly: boolean;
   unreadMark?: RailUnreadMark | null;
+  turnActive?: boolean;
+  verifiedIdle?: boolean;
   /** The connected Gateway, used for attention lookup. */
   peekScope?: ReferenceScopeValue | null;
   compaction?: NexusCompactionEpisode | null;
@@ -1322,6 +1410,7 @@ function AgentRow({
   subagents?: readonly NexusSubagent[];
   lifecycleDisplay?: AgentLifecycleDisplay | null;
   operatorStopped?: boolean;
+  stopped?: boolean;
   renaming: AgentRenameState;
   onOpen: () => void;
   onOpenBrief?: () => void;
@@ -1348,12 +1437,14 @@ function AgentRow({
   const remoteNode = remoteNodeOf(member);
   const remoteAgent = isRemoteMember(member);
   const unreachable = isUnreachablePresence(member.presence);
-  const presenceTone =
-    member.presence === "busy"
-      ? "busy"
-      : isLivePresence(member.presence)
-        ? "on"
-        : "off";
+  const inactiveVeto = Boolean(
+    unreachable || operatorStopped || stopped || !isLivePresence(member.presence),
+  );
+  const working =
+    !readOnly &&
+    !inactiveVeto &&
+    (Boolean(turnActive) || (!verifiedIdle && member.presence === "busy"));
+  const presenceTone = inactiveVeto ? "off" : working ? "busy" : "on";
   if (isRenamingMember(renaming, member)) {
     return (
       <div className="nx-sess-row">
@@ -1493,16 +1584,20 @@ function AgentRow({
               ) : (
                 <span
                   className={
-                    !readOnly && member.currentWork?.trim()
+                    !readOnly && !inactiveVeto && member.currentWork?.trim()
                       ? "nx-sess-sub nx-sess-activity"
                       : "nx-sess-sub"
                   }
                 >
-                  {!readOnly && member.currentWork?.trim()
-                    ? agentActivityLine(member)
-                    : isLivePresence(member.presence)
-                      ? "Idle"
-                      : "Offline"}
+                  {!readOnly && inactiveVeto
+                    ? "Offline"
+                    : !readOnly && member.currentWork?.trim()
+                      ? agentActivityLine(member)
+                      : isLivePresence(member.presence)
+                        ? working
+                          ? "Working"
+                          : "Idle"
+                        : "Offline"}
                 </span>
               )}
             </span>

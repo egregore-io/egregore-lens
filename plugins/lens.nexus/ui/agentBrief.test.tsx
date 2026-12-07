@@ -10,7 +10,7 @@ import {
 } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { NexusUi } from "./runtime";
-import { AgentBrief } from "./agentBrief";
+import { AgentBrief, dispatchAgentBriefLifecycle } from "./agentBrief";
 import type { PluginContext } from "./plugin-api";
 import type { NexusRuntime } from "./model";
 import telemetryFixture from "../tests/fixtures/runtime.telemetry.json";
@@ -53,7 +53,7 @@ describe("AgentBrief", () => {
   });
   it.each(["gateway", "member"] as const)("blocks exact lifecycle after captured %s changes", async (change) => {
     const { ui, invoke } = await fakeUi();
-    render(<AgentBrief ui={ui} name="harbor" authority={{ agentId: "a_harbor", sessionId: "s_harbor" }} gatewayUrl="http://nexus" />);
+    render(<AgentBrief ui={ui} name="harbor" />);
     fireEvent.click(screen.getByRole("tab", { name: "Details" }));
     const snapshot = ui.store.getSnapshot();
     const spy = vi.spyOn(ui.store, "getSnapshot").mockReturnValue(change === "gateway"
@@ -63,7 +63,35 @@ describe("AgentBrief", () => {
     fireEvent.click(screen.getByRole("button", { name: "Evict" }));
     await act(async () => {});
     expect(invoke.mock.calls.filter(([verb]) => verb === "kill_agent" || verb === "evict_agent")).toEqual([]);
-    spy.mockRestore(); ui.dispose();
+    spy.mockRestore();
+
+    // Pinned brief omits agent-wide Kill/Evict buttons and refuses handler dispatch.
+    cleanup();
+    const authority = { agentId: "a_harbor", sessionId: "s_harbor" };
+    render(<AgentBrief ui={ui} name="harbor" authority={authority} gatewayUrl="http://nexus" />);
+    fireEvent.click(screen.getByRole("tab", { name: "Details" }));
+    expect(screen.queryByRole("button", { name: "Kill" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Evict" })).toBeNull();
+    await dispatchAgentBriefLifecycle({
+      ui,
+      name: "harbor",
+      verb: "kill_agent",
+      authority,
+      member: snapshot.members[0] ?? null,
+      capturedGateway: "http://nexus",
+      gatewayUrl: "http://nexus",
+    });
+    await dispatchAgentBriefLifecycle({
+      ui,
+      name: "harbor",
+      verb: "evict_agent",
+      authority,
+      member: snapshot.members[0] ?? null,
+      capturedGateway: "http://nexus",
+      gatewayUrl: "http://nexus",
+    });
+    expect(invoke.mock.calls.filter(([verb]) => verb === "kill_agent" || verb === "evict_agent")).toEqual([]);
+    ui.dispose();
   });
   it("does not read or reuse name-only artifacts for an exact brief", async () => {
     const { ui, invoke } = await fakeUi({ sessionArtifacts: { total: 1, groups: [{ id: "latest", label: "LATEST", turn: null, artifacts: [
@@ -194,17 +222,17 @@ describe("AgentBrief", () => {
         t: "runtime.snapshot", subscriptionId: "first", agentId: "a_harbor", sequence: 1, runtimes: [row],
       } });
     });
-    expect(await screen.findByText("7 tokens · session cumulative")).toBeTruthy();
+    expect(await screen.findByTitle(/7 tokens · session cumulative/)).toBeTruthy();
     expect(screen.getAllByText("Connected")).toHaveLength(3);
     act(() => emit("runtime-snapshot", { ...common, kind: "frame", frame: {
       t: "runtime.unavailable", subscriptionId: "first", agentId: "a_harbor", sequence: 2, reason: "unavailable",
     } }));
     expect(screen.getAllByText("Unavailable")).toHaveLength(3);
-    expect(screen.getByText("7 tokens · session cumulative")).toBeTruthy();
+    expect(screen.getByTitle(/7 tokens · session cumulative/)).toBeTruthy();
     act(() => emit("runtime-snapshot", { ...common, kind: "frame", frame: {
       t: "runtime.snapshot", subscriptionId: "first", agentId: "a_harbor", sequence: 3, runtimes: [],
     } }));
-    expect(screen.queryByText("7 tokens · session cumulative")).toBeNull();
+    expect(screen.queryByTitle(/7 tokens · session cumulative/)).toBeNull();
     expect(screen.getAllByText("Connected")).toHaveLength(3);
     rendered.unmount();
     expect(invoke).toHaveBeenCalledWith("runtime_unwatch", { watchId });
@@ -224,7 +252,7 @@ describe("AgentBrief", () => {
         t: "runtime.snapshot", subscriptionId: "stopped", agentId: "a_harbor", sequence: 1, runtimes: [row],
       } });
     });
-    expect(await screen.findByText("120 tokens · session cumulative")).toBeTruthy();
+    expect(await screen.findByTitle(/120 tokens · session cumulative/)).toBeTruthy();
     expect(screen.getAllByText("Stale")).toHaveLength(3);
     rendered.unmount(); ui.dispose();
   });
@@ -245,11 +273,11 @@ describe("AgentBrief", () => {
     const spy = vi.spyOn(ui.store, "getSnapshot").mockReturnValue({ ...snapshot,
       status: { ...snapshot.status!, gatewayUrl: "http://new" } });
     rendered.rerender(<AgentBrief ui={ui} name="harbor" />);
-    expect(await screen.findByText("7 tokens · session cumulative")).toBeTruthy();
+    expect(await screen.findByTitle(/7 tokens · session cumulative/)).toBeTruthy();
     const old = { ...telemetryFixture, agentId: "a_harbor", runtimeId: "s_harbor" };
     await act(async () => resolveOld({ runtimes: [old] }));
-    expect(screen.queryByText("120 tokens · session cumulative")).toBeNull();
-    expect(screen.getByText("7 tokens · session cumulative")).toBeTruthy();
+    expect(screen.queryByTitle(/120 tokens · session cumulative/)).toBeNull();
+    expect(screen.getByTitle(/7 tokens · session cumulative/)).toBeTruthy();
     spy.mockRestore(); ui.dispose();
   });
 
@@ -257,8 +285,8 @@ describe("AgentBrief", () => {
     const runtime = { ...telemetryFixture, agentId: "a_harbor", runtimeId: "s_harbor" };
     const { ui } = await fakeUi({ runtime });
     render(<AgentBrief ui={ui} name="harbor" />);
-    expect(await screen.findByText("75% remaining · native")).toBeTruthy();
-    expect(screen.getByText("120 tokens · session cumulative")).toBeTruthy();
+    expect(await screen.findByTitle(/75% remaining · native/)).toBeTruthy();
+    expect(screen.getByTitle(/120 tokens · session cumulative/)).toBeTruthy();
     expect(screen.getAllByText("Snapshot")).toHaveLength(3);
     expect(screen.getByRole("button", { name: "Compact" })).toBeTruthy();
     ui.dispose();
@@ -271,7 +299,7 @@ describe("AgentBrief", () => {
     const { ui, invoke } = await fakeUi({ runtime });
     render(<AgentBrief ui={ui} name="harbor" />);
     await waitFor(() => expect(invoke).toHaveBeenCalledWith("agent_runtimes", { agentId: "harbor" }));
-    expect(screen.queryByText("75% remaining · native")).toBeNull();
+    expect(screen.queryByTitle(/75% remaining · native/)).toBeNull();
     ui.dispose();
   });
 
@@ -282,7 +310,7 @@ describe("AgentBrief", () => {
     runtime.modelReport.observerActive = false;
     const { ui } = await fakeUi({ runtime });
     render(<AgentBrief ui={ui} name="harbor" />);
-    expect(await screen.findByText("75% remaining · native")).toBeTruthy();
+    expect(await screen.findByTitle(/75% remaining · native/)).toBeTruthy();
     expect(screen.getAllByText("Stale")).toHaveLength(3);
     ui.dispose();
   });
@@ -1102,6 +1130,69 @@ describe("AgentBrief", () => {
       }
     },
   );
+
+  it("projects remote brief live presence and lastSeen from fleetRuntime without hitting local runtime endpoints", async () => {
+    const now = Date.now();
+    const { ui, invoke } = await fakeUi({ runtimeStream: true });
+    const snapshot = ui.store.getSnapshot();
+    const remoteMember = {
+      agentId: "a_vertex",
+      identity: "nexus-identity-vertex",
+      name: "Vertex@agent-box",
+      sessionId: "s_vertex",
+      agent: "claude",
+      role: "builder",
+      presence: "offline",
+      currentWork: null,
+      remote: true,
+      node: "agent-box",
+      remoteName: "Vertex",
+    };
+    const remoteFleetRuntime: NexusRuntime = {
+      agentId: "a_vertex",
+      runtimeId: "s_vertex",
+      active: true,
+      presence: "online",
+      harness: "claude",
+      transport: "pty",
+      capabilities: ["prompt", "observe", "attach"],
+      startedAt: now - 120_000,
+      lastHeartbeat: now - 30_000,
+      remote: true,
+      node: "agent-box",
+    };
+    const spy = vi.spyOn(ui.store, "getSnapshot").mockReturnValue({
+      ...snapshot,
+      members: [remoteMember],
+      runtimes: [remoteFleetRuntime],
+    });
+    invoke.mockClear();
+    const rendered = render(
+      <AgentBrief
+        ui={ui}
+        name="Vertex@agent-box"
+        authority={{ agentId: "a_vertex", sessionId: "s_vertex", node: "agent-box" }}
+        gatewayUrl="http://nexus"
+      />,
+    );
+    try {
+      await act(async () => {});
+      expect(
+        invoke.mock.calls.some(([verb]) => verb === "runtime_watch" || verb === "agent_runtimes"),
+      ).toBe(false);
+      expect(screen.getByText("online")).toBeTruthy();
+      expect(screen.queryByText(/offline/i)).toBeNull();
+      expect(document.querySelector('.lens-brief-dot[data-state="online"]')).toBeTruthy();
+
+      fireEvent.click(screen.getByRole("tab", { name: "Details" }));
+      expect(screen.queryByRole("button", { name: "Open terminal" })).toBeNull();
+      expect(screen.queryByText("no activity yet")).toBeNull();
+    } finally {
+      spy.mockRestore();
+      rendered.unmount();
+      ui.dispose();
+    }
+  });
 });
 
 async function fakeUi(

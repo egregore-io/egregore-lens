@@ -1327,6 +1327,24 @@ class NexusObserveEvent(_Camel):
     text: str
     tool: NexusObserveToolCall | None = None
     settled: bool | None = Field(default=None, exclude_if=lambda value: value is None)
+    tool_args_mode: Literal["none", "append", "replace"] | None = Field(
+        default=None, alias="toolArgsMode", exclude_if=lambda value: value is None
+    )
+    tool_result_mode: Literal["none", "append", "replace"] | None = Field(
+        default=None, alias="toolResultMode", exclude_if=lambda value: value is None
+    )
+    merged_continuation_ids: list[str] | None = Field(
+        default=None, alias="mergedContinuationIds", exclude_if=lambda value: value is None
+    )
+    continuation_records: list[dict[str, Any]] | None = Field(
+        default=None, alias="continuationRecords", exclude_if=lambda value: value is None
+    )
+    origin_base: dict[str, Any] | None = Field(
+        default=None, alias="originBase", exclude_if=lambda value: value is None
+    )
+    preview_incomplete: bool | None = Field(
+        default=None, alias="previewIncomplete", exclude_if=lambda value: value is None
+    )
 
 
 class NexusObserveTailResult(_Camel):
@@ -1340,6 +1358,7 @@ class NexusObserveTailResult(_Camel):
     source_generation: StrictStr | None = Field(default=None, alias="sourceGeneration", exclude_if=lambda value: value is None)
     events: list[NexusObserveEvent]
     live: bool
+    activity_live: bool = Field(default=False, alias="activityLive")
     #: Agent mid-turn (RUN_STARTED..RUN_FINISHED) — drives Queue/Steer fork.
     turn_active: bool = Field(default=False, alias="turnActive")
     queue: dict[str, Any] | None = None

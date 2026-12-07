@@ -2,11 +2,15 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
 const css = readFileSync(new URL("./projects-dashboard.css", import.meta.url), "utf8");
+const widgetPresentationCss = readFileSync(
+  new URL("../../design/patterns/layout/widgetPresentation.css", import.meta.url),
+  "utf8",
+);
 
 /** Every declaration block whose selector list ends with `selector`, joined. */
-function rule(selector: string): string {
+function rule(selector: string, source = css): string {
   const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  return [...css.matchAll(new RegExp(`${escaped}\\s*\\{([^}]*)\\}`, "g"))].map((match) => match[1]).join("\n");
+  return [...source.matchAll(new RegExp(`${escaped}\\s*\\{([^}]*)\\}`, "g"))].map((match) => match[1]).join("\n");
 }
 
 describe("Projects dashboard responsive contract", () => {
@@ -83,12 +87,15 @@ describe("Projects dashboard responsive contract", () => {
 
   it("uses the secondary text token for values, labels, widget counts and ages", () => {
     for (const selector of [
-      ".lens-projects-widget-count", ".lens-projects-stats li > span",
-      '.lens-projects-stats li[data-zero="true"] strong', ".lens-projects-decision-age",
+      ".lens-projects-widget-count",
+      ".lens-projects-decision-age",
       ".lens-projects-row-comments",
     ]) {
       expect(rule(selector)).toContain("color: var(--lens-text-secondary)");
     }
+    // Stats strip moved onto the shared .lens-metrics-row pattern in widgetPresentation.css.
+    expect(rule(".lens-metrics-row strong", widgetPresentationCss)).toContain("color: var(--lens-text-secondary)");
+    expect(rule(".lens-metrics-row", widgetPresentationCss)).toContain("color: var(--lens-text-muted)");
   });
 
   it("lays decision cards on the Needs attention row grid and collapses them in a narrow panel", () => {

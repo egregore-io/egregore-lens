@@ -304,6 +304,7 @@ export type ProjectFileOwnerAgent = Readonly<{
 
 export type ProjectFileOwnerDeliveryInput = Readonly<
   Pick<ProjectFileOwnerAgent, "gatewayUrl" | "agentId" | "node"> & {
+    label?: string;
     message: string;
     idempotencyKey: string;
   }

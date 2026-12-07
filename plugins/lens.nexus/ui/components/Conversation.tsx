@@ -500,7 +500,7 @@ export function makeConversation(
       bindingKind.kind === "malformed" ||
       (exact !== null && !exactAgentParamsAgree(exact, params)) ||
       (exactThread !== null && !exactThreadParamsAgree(exactThread, params));
-    const currentName =
+    const exactMember =
       exact &&
       !mismatched &&
       snapshot.status?.connected === true &&
@@ -509,7 +509,11 @@ export function makeConversation(
             agentId: exact.agentId,
             sessionId: exact.sessionId,
             ...(exact.node ? { node: exact.node } : {}),
-          })?.name.trim() ?? ""
+          })
+        : null;
+    const currentName =
+      exact && exactMember && exactMember.sessionId === exact.sessionId
+        ? exactMember.name.trim()
         : "";
     const { updateParams } = props;
     useEffect(() => {

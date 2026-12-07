@@ -25,8 +25,17 @@ import type { CommentDeliveryTarget } from "@/ports/comments/CommentDeliveryPort
 import type { ReviewMark } from "@/runtime/types/reviews";
 import { formatRelativeTime } from "@/ui/design/utils/relativeTime";
 import { isImeComposing, shouldSubmitComposerKey } from "@/ui/design/utils/composerKeys";
+import {
+  useCommentMentions,
+  type MentionFieldElement,
+} from "@/ui/features/comments/CommentMentions";
 import { ReviewFloatingCardSlot } from "../review/ReviewFloatingCardSlot";
 import { ReviewCardDragContext } from "../review/reviewCardDragContext";
+import {
+  buildReviewMentionControl,
+  resolveReviewMentionTarget,
+  REVIEW_MENTION_HINT,
+} from "../review/reviewMentions";
 import type { ReviewAnchor } from "../review/reviewTypes";
 import type { PdfAiSendPhase } from "./PdfInlineAskPopover";
 
@@ -116,22 +125,12 @@ export function PdfPageMarksLayer({
   );
 }
 
-/** Resolve an explicit `@mention` in reply text against available project targets. */
+/** Resolve an explicit `@mention` in reply/note text against available targets. */
 export function matchMentionedTarget(
   body: string,
   targets: readonly CommentDeliveryTarget[],
 ): CommentDeliveryTarget | null {
-  if (!targets.length) return null;
-  const matches = body.match(/@([A-Za-z0-9_.-]+)/g);
-  if (!matches) return null;
-  for (const raw of matches) {
-    const token = raw.slice(1).toLowerCase();
-    const exact = targets.find((t) => t.label.toLowerCase() === token);
-    if (exact) return exact;
-    const prefix = targets.find((t) => t.label.toLowerCase().startsWith(token));
-    if (prefix) return prefix;
-  }
-  return null;
+  return resolveReviewMentionTarget(body, targets);
 }
 
 function markToReviewAnchor(mark: ReviewMark): ReviewAnchor {
@@ -240,32 +239,40 @@ function PdfBesideMarkCardBody({
 }) {
   const dragContext = useContext(ReviewCardDragContext);
   const [body, setBody] = useState("");
-  const [sendToAgent, setSendToAgent] = useState<boolean | null>(null);
   const bodyScrollRef = useRef<HTMLDivElement | null>(null);
-  const inputRef = useRef<HTMLInputElement | HTMLTextAreaElement | null>(null);
+  const inputRef = useRef<MentionFieldElement | null>(null);
 
-  const exactRecipient = fileOwnerMode || storedRecipientMode;
-  const recipientPlaceholder = fileOwnerMode ? "Choose file owner" : "Choose linked recipient";
-  const activeTarget = useMemo(
-    () => targets.find((t) => t.linkId === selectedLinkId) ?? (exactRecipient ? null : targets[0] ?? null),
-    [targets, selectedLinkId, exactRecipient],
+  const mentionControl = useMemo(
+    () => buildReviewMentionControl(targets),
+    [targets],
   );
   const mentionedTarget = useMemo(
-    () => exactRecipient ? null : matchMentionedTarget(body, targets),
-    [body, targets, exactRecipient],
+    () => resolveReviewMentionTarget(body, targets),
+    [body, targets],
   );
-  const effectiveSendTarget = mentionedTarget ?? ((sendToAgent ?? fileOwnerMode) ? activeTarget : null);
+  const effectiveSendTarget = mentionedTarget;
   const isBusy = ownerSaving || busy || sendPhase === "saving" || sendPhase === "sending";
   const isResolved = mark?.thread.state === "closed";
   const isReady = Boolean(mark && mark.addressed_version !== null && !isResolved);
+
+  const mentionsUi = useCommentMentions({
+    control: mentionControl,
+    value: body,
+    disabled: isBusy,
+    onChange: (next) => {
+      if (!isBusy) setBody(next);
+    },
+    fieldRef: inputRef,
+  });
 
   useEffect(() => {
     setBody("");
   }, [mark?.thread.id, draftAnchor?.page, draftAnchor?.x, draftAnchor?.y]);
 
-  useEffect(() => {
-    if (exactRecipient) setSendToAgent(null);
-  }, [exactRecipient, mark?.thread.id, draftAnchor?.page, draftAnchor?.x, draftAnchor?.y]);
+  void selectedLinkId;
+  void onSelectLinkId;
+  void fileOwnerMode;
+  void storedRecipientMode;
 
   useEffect(() => {
     if (!minimized) {
@@ -409,7 +416,7 @@ function PdfBesideMarkCardBody({
             {mark.working ? (
               <div className="pdf-beside-notice">
                 <span className="pdf-status-spinner" aria-hidden="true" />
-                <span>Waiting for @{mark.agent || activeTarget?.label || "agent"}…</span>
+                <span>Waiting for @{mark.agent || "agent"}…</span>
               </div>
             ) : null}
             {mark.entries.map((entry) => {
@@ -436,71 +443,51 @@ function PdfBesideMarkCardBody({
           </div>
 
           <form className="pdf-beside-reply-form" onSubmit={(e) => void handleSubmit(e)}>
-            {targets.length > 0 ? (
+            {mentionsUi.chips}
+            {effectiveSendTarget ? (
               <div className="pdf-beside-send-row">
-                <label className="pdf-beside-send-toggle">
-                  <input
-                    type="checkbox"
-                    checked={Boolean(effectiveSendTarget)}
-                    disabled={isBusy || Boolean(mentionedTarget) || (exactRecipient && !activeTarget)}
-                    onChange={(e) => setSendToAgent(e.target.checked)}
-                  />
-                  <span>
-                    {mentionedTarget
-                      ? `Will send to @${mentionedTarget.label}`
-                      : "Send to"}
-                  </span>
-                </label>
-                {!mentionedTarget ? (
-                  <select
-                    className="pdf-agent-select is-compact"
-                    aria-label="Agent recipient for comment reply"
-                    disabled={isBusy}
-                    value={activeTarget?.linkId ?? ""}
-                    onChange={(e) => onSelectLinkId(e.target.value)}
-                  >
-                    {exactRecipient && !activeTarget ? <option value="" disabled>{recipientPlaceholder}</option> : null}
-                    {targets.map((t) => (
-                      <option key={t.linkId} value={t.linkId}>
-                        @{t.label}
-                      </option>
-                    ))}
-                  </select>
-                ) : null}
-                {dirty && effectiveSendTarget ? (
+                <span>Will send to @{effectiveSendTarget.label} with screenshot</span>
+                {dirty ? (
                   <span className="pdf-saves-first-pill">Saves first</span>
                 ) : null}
               </div>
             ) : null}
 
-            {recipientUnavailableReason ? (
+            {recipientUnavailableReason && effectiveSendTarget ? (
               <p className="pdf-inline-hint" role="status">{recipientUnavailableReason}</p>
             ) : null}
             <div className="pdf-beside-reply-box">
-              <input
-                ref={(el) => {
-                  inputRef.current = el;
-                }}
-                type="text"
-                value={body}
-                readOnly={isBusy}
-                aria-label="Reply to comment thread"
-                placeholder={
-                  targets.length > 0 && !exactRecipient
-                    ? "Reply or @agent…"
-                    : "Write a reply…"
-                }
-                onChange={(e) => setBody(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter" && isImeComposing(e)) {
-                    e.preventDefault();
-                  }
-                }}
-              />
+              {mentionsUi.list(
+                <input
+                  ref={(el) => {
+                    inputRef.current = el;
+                  }}
+                  type="text"
+                  value={body}
+                  readOnly={isBusy}
+                  aria-label="Reply to comment thread"
+                  title={REVIEW_MENTION_HINT}
+                  placeholder={REVIEW_MENTION_HINT}
+                  {...mentionsUi.fieldProps}
+                  onChange={(e) => {
+                    if (isBusy) return;
+                    setBody(e.target.value);
+                    mentionsUi.handleChange(e);
+                  }}
+                  onKeyDown={(e) => {
+                    if (mentionsUi.handleKeyDown(e)) return;
+                    if (e.key === "Enter" && isImeComposing(e)) {
+                      e.preventDefault();
+                    }
+                  }}
+                />,
+              )}
+              {mentionsUi.button}
               <button
                 type="submit"
                 className="pdf-beside-send-btn"
                 aria-label={effectiveSendTarget ? "Send reply to agent" : "Add reply"}
+                title={effectiveSendTarget ? `Send to @${effectiveSendTarget.label} with screenshot` : REVIEW_MENTION_HINT}
                 disabled={!body.trim() || isBusy}
               >
                 {effectiveSendTarget ? (
@@ -510,6 +497,9 @@ function PdfBesideMarkCardBody({
                 )}
               </button>
             </div>
+            {!effectiveSendTarget ? (
+              <p className="pdf-inline-hint">{REVIEW_MENTION_HINT}</p>
+            ) : null}
 
             {sendPhase === "saving" ? (
               <div className="pdf-inline-status is-saving" role="status" aria-live="polite">
@@ -520,7 +510,7 @@ function PdfBesideMarkCardBody({
               <div className="pdf-inline-status is-sending" role="status" aria-live="polite">
                 <span className="pdf-status-spinner" aria-hidden="true" />
                 <span>
-                  Sending to @{effectiveSendTarget?.label ?? activeTarget?.label ?? "agent"}…
+                  Sending to @{effectiveSendTarget?.label ?? "agent"}…
                 </span>
               </div>
             ) : sendPhase === "error" || sendError ? (
@@ -536,62 +526,48 @@ function PdfBesideMarkCardBody({
           className="pdf-beside-draft-form"
           onSubmit={(e) => void handleSubmit(e)}
         >
-          <textarea
-            ref={(el) => {
-              inputRef.current = el;
-            }}
-            aria-label="What should change, and how?"
-            placeholder="What should change, and how?"
-            value={body}
-            readOnly={isBusy}
-            onChange={(e) => setBody(e.target.value)}
-            onKeyDown={(e) => {
-              if (shouldSubmitComposerKey(e, "mod-enter")) {
-                e.preventDefault();
-                e.currentTarget.form?.requestSubmit();
-              }
-            }}
-          />
-          {targets.length > 0 ? (
+          {mentionsUi.chips}
+          {mentionsUi.list(
+            <textarea
+              ref={(el) => {
+                inputRef.current = el;
+              }}
+              aria-label="What should change, and how?"
+              title={REVIEW_MENTION_HINT}
+              placeholder="What should change, and how?"
+              value={body}
+              readOnly={isBusy}
+              {...mentionsUi.fieldProps}
+              onChange={(e) => {
+                if (isBusy) return;
+                setBody(e.target.value);
+                mentionsUi.handleChange(e);
+              }}
+              onKeyDown={(e) => {
+                if (mentionsUi.handleKeyDown(e)) return;
+                if (shouldSubmitComposerKey(e, "mod-enter")) {
+                  e.preventDefault();
+                  e.currentTarget.form?.requestSubmit();
+                }
+              }}
+            />,
+          )}
+          {effectiveSendTarget ? (
             <div className="pdf-beside-send-row">
-              <label className="pdf-beside-send-toggle">
-                <input
-                  type="checkbox"
-                  checked={Boolean(effectiveSendTarget)}
-                  disabled={isBusy || Boolean(mentionedTarget) || (exactRecipient && !activeTarget)}
-                  onChange={(e) => setSendToAgent(e.target.checked)}
-                />
-                <span>
-                  {mentionedTarget
-                    ? `Send to @${mentionedTarget.label}`
-                    : "Send to"}
-                </span>
-              </label>
-              {!mentionedTarget ? (
-                <select
-                  className="pdf-agent-select is-compact"
-                  aria-label="Agent recipient for new note"
-                  disabled={isBusy}
-                  value={activeTarget?.linkId ?? ""}
-                  onChange={(e) => onSelectLinkId(e.target.value)}
-                >
-                  {exactRecipient && !activeTarget ? <option value="" disabled>{recipientPlaceholder}</option> : null}
-                  {targets.map((t) => (
-                    <option key={t.linkId} value={t.linkId}>
-                      @{t.label}
-                    </option>
-                  ))}
-                </select>
-              ) : null}
-              {dirty && effectiveSendTarget ? (
+              <span>Will send to @{effectiveSendTarget.label} with screenshot</span>
+              {dirty ? (
                 <span className="pdf-saves-first-pill">Saves first</span>
               ) : null}
             </div>
-          ) : null}
+          ) : (
+            <p className="pdf-inline-hint">{REVIEW_MENTION_HINT}</p>
+          )}
           <div className="pdf-beside-draft-actions">
+            {mentionsUi.button}
             <button
               type="submit"
               className="pdf-inline-send"
+              title={effectiveSendTarget ? `Send to @${effectiveSendTarget.label} with screenshot` : REVIEW_MENTION_HINT}
               disabled={!body.trim() || isBusy}
             >
               {effectiveSendTarget ? "Save & Send" : "Save note"}

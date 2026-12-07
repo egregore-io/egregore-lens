@@ -188,6 +188,14 @@ export class NexusStore {
   private offlineReadEpoch: number | undefined;
   private recoveryFailureRevision = 0;
   private refreshInFlight: Promise<void> | null = null;
+  private refreshFollowUp: {
+    promise: Promise<void>;
+    resolve: () => void;
+    reject: (error: unknown) => void;
+  } | null = null;
+  private refreshPending = false;
+  private refreshCanQueuePending = false;
+  private disposed = false;
   private refreshSeq = 0;
   private lastProvedRefresh: { seq: number; sourceEpoch: number | undefined; status: NexusStatus } | null = null;
   private fleetRevision = 0;
@@ -209,6 +217,16 @@ export class NexusStore {
   >();
 
   constructor(private readonly ctx: PluginContext) {}
+
+  dispose(): void {
+    this.disposed = true;
+    this.refreshPending = false;
+    this.refreshCanQueuePending = false;
+    this.refreshInFlight = null;
+    const followUp = this.refreshFollowUp;
+    this.refreshFollowUp = null;
+    followUp?.resolve();
+  }
 
   getSnapshot = (): NexusSnapshot => this.snapshot;
 
@@ -323,6 +341,7 @@ export class NexusStore {
     patch: Partial<NexusSnapshot>,
     options: { rosterRead?: boolean } = {},
   ): void {
+    if (this.disposed) return;
     let next = { ...this.snapshot, ...patch };
     if ("status" in patch) {
       const key = sourceAuthorityKey(patch.status ?? null);
@@ -367,6 +386,7 @@ export class NexusStore {
    * must come from this read, and an obsolete request cannot start an outage. */
   reportGatewayFailure(error: unknown, gateway: string | null | undefined,
     epoch: number | undefined, probe?: RecoveryProbe): boolean {
+    if (this.disposed) return false;
     if (!gateway || (epoch !== this.snapshot.sourceEpoch &&
         !(this.offlineViewer && epoch === this.offlineReadEpoch))) return false;
     if (isGatewayTransportFailure(error, gateway)) return this.holdOffline(gateway, String(error), probe);
@@ -389,6 +409,7 @@ export class NexusStore {
   }
 
   private holdOffline(gateway: string, error: string, probe?: RecoveryProbe): boolean {
+    if (this.disposed) return false;
     const viewer = this.offlineViewer ?? this.snapshot.status;
     if (this.replacingPublishedAuthority || !viewer?.connected || !viewer.writeAuthenticated ||
         !viewer.localOperatorName || !viewer.localOperatorProject || viewer.gatewayUrl !== gateway) return false;
@@ -407,6 +428,7 @@ export class NexusStore {
   }
 
   private revokeOfflineView(): void {
+    if (this.disposed) return;
     this.offlineViewer = null;
     this.recoveryProbes.clear();
     this.offlineReadEpoch = undefined;
@@ -419,6 +441,7 @@ export class NexusStore {
    * epoch at once, retiring the old authority's answers, while the status
    * itself waits to be published with its own roster. */
   private announceAuthority(status: NexusStatus): void {
+    if (this.disposed) return;
     const key = sourceAuthorityKey(status);
     if (this.offlineViewer) {
       if (key === sourceAuthorityKey(this.offlineViewer)) return;
@@ -434,9 +457,15 @@ export class NexusStore {
   /** An operator identity change the owner knows of (sign-in as someone
    * else): a new source epoch, with no roster proved for it yet. */
   noteAuthorityChange(): void {
+    if (this.disposed) return;
     // A refresh requested for the new Gateway/credentials must not join the
     // old authority's in-flight status or queue probe.
     this.refreshInFlight = null;
+    this.refreshPending = false;
+    this.refreshCanQueuePending = false;
+    const followUp = this.refreshFollowUp;
+    this.refreshFollowUp = null;
+    followUp?.resolve();
     this.announcedAuthority = undefined;
     this.announcedViewerAuthority = undefined;
     if (this.offlineViewer) { this.revokeOfflineView(); return; }
@@ -463,6 +492,7 @@ export class NexusStore {
     state?: string;
     data?: { presence?: string; subagents?: unknown };
   }): void {
+    if (this.disposed) return;
     if (event.kind === "gateway_connection") {
       // A dropped socket requests evidence; it cannot itself retire a viewer.
       // Ignore a delayed stream signal for a Gateway this view has left.
@@ -649,17 +679,63 @@ export class NexusStore {
   }
 
   refresh(): Promise<void> {
-    if (this.refreshInFlight) return this.refreshInFlight;
+    if (this.disposed) return Promise.resolve();
+    if (this.refreshInFlight) {
+      if (!this.refreshCanQueuePending) {
+        return this.refreshInFlight;
+      }
+      this.refreshPending = true;
+      if (!this.refreshFollowUp) {
+        let resolve!: () => void;
+        let reject!: (error: unknown) => void;
+        const promise = new Promise<void>((res, rej) => {
+          resolve = res;
+          reject = rej;
+        });
+        this.refreshFollowUp = { promise, resolve, reject };
+      }
+      return this.refreshFollowUp.promise;
+    }
+    return this.startRefreshCycle();
+  }
+
+  private startRefreshCycle(): Promise<void> {
+    this.refreshPending = false;
+    this.refreshCanQueuePending = false;
     const pending = this.refreshOnce();
     this.refreshInFlight = pending;
-    const clear = () => {
-      if (this.refreshInFlight === pending) this.refreshInFlight = null;
+    queueMicrotask(() => {
+      if (!this.disposed && this.refreshInFlight === pending) {
+        this.refreshCanQueuePending = true;
+      }
+    });
+    const settle = (ok: boolean, error?: unknown) => {
+      if (this.refreshInFlight !== pending) return;
+      this.refreshInFlight = null;
+      this.refreshCanQueuePending = false;
+      const shouldFollowUp = this.refreshPending && !this.disposed;
+      this.refreshPending = false;
+      const followUp = this.refreshFollowUp;
+      this.refreshFollowUp = null;
+      if (shouldFollowUp && followUp) {
+        const next = this.startRefreshCycle();
+        next.then(followUp.resolve, followUp.reject);
+        return;
+      }
+      if (followUp) {
+        if (ok) followUp.resolve();
+        else followUp.reject(error);
+      }
     };
-    void pending.then(clear, clear);
+    void pending.then(
+      () => settle(true),
+      (error) => settle(false, error),
+    );
     return pending;
   }
 
   private async refreshOnce(confirmedStatus?: NexusStatus): Promise<void> {
+    if (this.disposed) return;
     const seq = ++this.refreshSeq;
     const recovering = Boolean(this.offlineViewer || confirmedStatus);
     const fleetRevisionAtStart = this.fleetRevision;
@@ -671,7 +747,7 @@ export class NexusStore {
     try {
       status = confirmedStatus ?? await this.ctx.backend.invoke<NexusStatus>("status");
     } catch (error) {
-      if (requestEpoch !== this.snapshot.sourceEpoch) return;
+      if (this.disposed || requestEpoch !== this.snapshot.sourceEpoch) return;
       if (this.reportGatewayFailure(error, this.snapshot.status?.gatewayUrl, requestEpoch)) return;
       if (this.offlineViewer) this.revokeOfflineView();
       this.ctx.fail("nexus.status", error);
@@ -685,7 +761,7 @@ export class NexusStore {
       });
       return;
     }
-    if (requestEpoch !== this.snapshot.sourceEpoch) return;
+    if (this.disposed || requestEpoch !== this.snapshot.sourceEpoch) return;
     if (!status.connected) {
       const unavailable = status.offlineGatewayUrl ||
         (status.gatewayUrl && isGatewayTransportFailure(status.error, status.gatewayUrl) ? status.gatewayUrl : null);
@@ -719,7 +795,7 @@ export class NexusStore {
       this.readRuntimes(rosterArgs),
     ]);
     const runtimes = runtimesResult.rows;
-    if (this.snapshot.sourceEpoch !== startedUnder) return;
+    if (this.disposed || this.snapshot.sourceEpoch !== startedUnder) return;
     const gateway = status.gatewayUrl;
     const failures = Object.values(errors);
     if (gateway && failures.length && failures.every(error => isGatewayTransportFailure(error, gateway)) &&
@@ -740,18 +816,18 @@ export class NexusStore {
           if (probe.sessionId && !members.members.some(member => member.sessionId === probe.sessionId)) continue;
           if (probe.thread && !threads.threads.some(thread => thread.name === probe.thread)) continue;
           await probe.read();
-          if (startedUnder !== this.snapshot.sourceEpoch) return;
+          if (this.disposed || startedUnder !== this.snapshot.sourceEpoch) return;
         }
         // A slow history or roster read can outlive the sign-in that began
         // recovery. Confirm the viewer immediately before enabling writes.
         const latest = await this.ctx.backend.invoke<NexusStatus>("status");
-        if (startedUnder !== this.snapshot.sourceEpoch) return;
+        if (this.disposed || startedUnder !== this.snapshot.sourceEpoch) return;
         if (sourceAuthorityKey(latest) !== sourceAuthorityKey(status)) return this.refreshOnce(latest);
         // A previously issued read can still report a failure during a probe
         // or the final status check. Retry its scope before enabling writes.
         if (this.recoveryFailureRevision !== checkedRevision) return;
       } catch (error) {
-        if (startedUnder !== this.snapshot.sourceEpoch) return;
+        if (this.disposed || startedUnder !== this.snapshot.sourceEpoch) return;
         if (gateway && (isGatewayTransportFailure(error, gateway) || noHealthyGateway(error) ||
             gatewayDiagnostic(error) === "Gateway saved history unavailable: TransportError")) return;
         this.revokeOfflineView();
@@ -833,6 +909,7 @@ export class NexusStore {
         subagents: subagentsPatch.subagents,
       };
     });
+    if (this.disposed || this.snapshot.sourceEpoch !== startedUnder) return;
     // Unchanged answers keep the shown identities (the list, and each row
     // that did not change), so views and their keyed rows see no change.
     const previous = this.snapshot;
@@ -930,7 +1007,7 @@ export class NexusStore {
   ): Promise<{ rows: readonly NexusRuntime[]; authoritative: boolean }> {
     try {
       const payload = await this.ctx.backend.invoke<{ runtimes?: unknown }>("runtimes", args);
-      if (!payload || !Array.isArray(payload.runtimes)) {
+      if (this.disposed || !payload || !Array.isArray(payload.runtimes)) {
         return { rows: [], authoritative: false };
       }
       const raw = payload.runtimes;
@@ -959,6 +1036,7 @@ export class NexusStore {
     try {
       return await this.ctx.backend.invoke<T>(verb, args);
     } catch (error) {
+      if (this.disposed) return null;
       errors[verb] = String(error);
       const status = this.offlineViewer ?? this.snapshot.status;
       if (!status?.gatewayUrl || !status.writeAuthenticated || !status.localOperatorName ||

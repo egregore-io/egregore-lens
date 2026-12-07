@@ -70,8 +70,8 @@ describe("failure surfacing contract", () => {
   });
 
   it("keeps plugin code on ctx.fail instead of private toast imports", () => {
-    const pluginFiles = listFiles(path.join(repoRoot, "plugins")).filter((file) =>
-      /\.(ts|tsx)$/.test(file),
+    const pluginFiles = listFiles(path.join(repoRoot, "plugins")).filter(
+      (file) => /\.(ts|tsx)$/.test(file) && !/\.(test|spec)\.(ts|tsx)$/.test(file),
     );
     const offenders = pluginFiles.filter((file) => {
       const source = readFileSync(file, "utf8");

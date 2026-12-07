@@ -40,6 +40,11 @@ import {
   type ReviewMarkAudienceProof,
 } from "./reviewMarkAudience";
 import { reviewEntryAuthor } from "./reviewAuthor";
+import {
+  buildReviewMentionControl,
+  resolveReviewMentionTarget,
+  REVIEW_MENTION_HINT,
+} from "./reviewMentions";
 import { ReviewLayer } from "./ReviewLayer";
 import { ReviewPages } from "./ReviewPages";
 import {
@@ -363,7 +368,73 @@ function FileReviewVisit({ path, kind, projectRoot, standaloneAgent }: HostProps
     };
     try {
       requireCurrent();
-      const result = await retryReviewSnapshot({ path: expectedPath, items: [item], port, delivery: route, requireCurrent });
+      const result = await retryReviewSnapshot({
+        path: expectedPath,
+        items: [item],
+        port,
+        delivery: route,
+        requireCurrent,
+        resumePrepare: async (attach) => {
+          if (historicalSnapshot) {
+            throw new Error(latestVersionHint);
+          }
+          const version = shown.number;
+          if (!attach) {
+            return { sha256: null, version };
+          }
+          const stage = root.querySelector<HTMLElement>(".review-page-scroll");
+          const page = stage?.querySelector<HTMLImageElement>(".review-sheet-html .review-page-source");
+          if (!stage || !page?.complete || !page.naturalWidth) {
+            throw new Error("Show the rendered HTML with its marked comments before sending.");
+          }
+          const { scrollLeft, scrollTop } = stage;
+          const verifyMarkedViewport = () => {
+            requireCurrent();
+            if (!root.contains(stage) || !stage.contains(page)) {
+              throw new Error("The HTML review or its recipient changed before sending. Try again.");
+            }
+            const current = reviewSnapshotViewport(stage, ".review-sheet-html");
+            const pins = Array.from(stage.querySelectorAll<HTMLElement>("[data-review-pin]"));
+            if (
+              !current ||
+              stage.scrollLeft !== scrollLeft ||
+              stage.scrollTop !== scrollTop ||
+              !pins.some(
+                (pin) =>
+                  pin.isConnected &&
+                  pin.dataset.reviewPin === item.mark.thread.id &&
+                  current.hasVisiblePin(pin),
+              )
+            ) {
+              throw new Error("The visible HTML marks changed before capture. Try again.");
+            }
+            return current;
+          };
+          const image = await withReviewSnapshotOverlay(root, async () => {
+            const { bounds } = verifyMarkedViewport();
+            const captured = await captureReviewSnapshot(bounds);
+            const after = verifyMarkedViewport().bounds;
+            if (
+              after.x !== bounds.x ||
+              after.y !== bounds.y ||
+              after.width !== bounds.width ||
+              after.height !== bounds.height
+            ) {
+              throw new Error("The HTML review viewport changed during capture. Try again.");
+            }
+            return captured;
+          });
+          requireCurrent();
+          const current = await api.open(path);
+          requireCurrent();
+          const newest = current.versions.at(-1);
+          if (current.path !== expectedPath || newest?.number !== version || newest.hash !== shown.hash) {
+            saved(current);
+            throw new Error(latestVersionHint);
+          }
+          return { sha256: image.sha256, version };
+        },
+      });
       if (root.isConnected) {
         setSnapshotStatus({
           message: snapshotResultMessage(result, snapshotItems?.some(({ entry }) => !entry.recipients.length)),
@@ -384,6 +455,169 @@ function FileReviewVisit({ path, kind, projectRoot, standaloneAgent }: HostProps
   const snapshotNoteIds = snapshotItems ? new Set(snapshotItems.map(({ mark }) => mark.thread.id)) : null;
   const historicalSnapshot = kind === "html" && shown.number !== latest;
   const latestVersionHint = "Switch to the latest HTML review version to send.";
+  const htmlMentionTargets =
+    kind === "html"
+      ? (storedMark ? (storedRoute?.targets ?? []) : (delivery?.targets ?? []))
+      : [];
+  const htmlMentions =
+    kind === "html"
+      ? buildReviewMentionControl(
+          htmlMentionTargets,
+          storedMark
+            ? (storedDelivery?.projectManagerLinkId ?? null)
+            : (delivery?.projectManagerLinkId ?? null),
+        )
+      : null;
+  const htmlMentionHint = kind === "html" ? REVIEW_MENTION_HINT : undefined;
+  const sendHtmlMentionSnapshot = async (
+    targetMark: ReviewMark,
+    entry: ReviewMark["entries"][number],
+    mentionTarget: CommentDeliveryTarget,
+    mentionDelivery: CommentDelivery,
+    directWithoutOwner: boolean,
+  ) => {
+    if (!canDeliver(port)) {
+      throw new Error("Agent delivery is unavailable");
+    }
+    if (snapshotOperation.current) {
+      throw new Error("A marked send is already running.");
+    }
+    const root = host.current;
+    const stage = root?.querySelector<HTMLElement>(".review-page-scroll");
+    const page = stage?.querySelector<HTMLImageElement>(".review-sheet-html .review-page-source");
+    if (!root || !stage || !page?.complete || !page.naturalWidth) {
+      throw new Error("Show the rendered HTML with its marked comments before sending.");
+    }
+    const operation = {};
+    const incarnation = committedRendition.current;
+    const renditionPath = canonical.current;
+    const version = shown.number;
+    const { scrollLeft, scrollTop } = stage;
+    snapshotOperation.current = operation;
+    setSnapshotBusy(true);
+    setSnapshotStatus(null);
+    const requireCurrent = () => {
+      if (
+        !incarnation ||
+        committedRendition.current !== incarnation ||
+        snapshotOperation.current !== operation ||
+        canonical.current !== renditionPath ||
+        !root.isConnected ||
+        !root.contains(stage) ||
+        !stage.contains(page)
+      ) {
+        throw new Error("The HTML review or its recipient changed before sending. Try again.");
+      }
+    };
+    const verifyMarkedViewport = () => {
+      requireCurrent();
+      const current = reviewSnapshotViewport(stage, ".review-sheet-html");
+      const pins = Array.from(stage.querySelectorAll<HTMLElement>("[data-review-pin]"));
+      if (
+        !current ||
+        stage.scrollLeft !== scrollLeft ||
+        stage.scrollTop !== scrollTop ||
+        !pins.some(
+          (pin) =>
+            pin.isConnected &&
+            pin.dataset.reviewPin === targetMark.thread.id &&
+            current.hasVisiblePin(pin),
+        )
+      ) {
+        throw new Error("The visible HTML marks changed before capture. Try again.");
+      }
+      return current;
+    };
+    try {
+      const audienceProof = new Map<string, ReviewMarkAudienceProof>();
+      if (!mentionTarget.direct) {
+        requireCurrent();
+        const rows = await readReviewMarkRecipients(port, targetMark.thread.id);
+        requireCurrent();
+        if (storedMark && targetMark.thread.id === storedMark.thread.id) {
+          const checked = storedReviewMarkRoute(
+            storedMark,
+            { rows },
+            mentionDelivery,
+            "saved-note",
+            mentionTarget.linkId,
+          );
+          if (!sameTarget(checked.target, mentionTarget)) {
+            throw new Error(checked.reason || "This note’s linked recipient changed. Nothing was sent.");
+          }
+        }
+        audienceProof.set(targetMark.thread.id, reviewMarkAudienceProof(rows, mentionTarget));
+      }
+      const result = await sendReviewSnapshot({
+        path: renditionPath,
+        items: [{ mark: targetMark, entry }],
+        port,
+        delivery: mentionDelivery,
+        target: mentionTarget,
+        requireCurrent,
+        audienceProof,
+        directWithoutOwner,
+        mentionTriggered: true,
+        prepare: async (attach) => {
+          const image = attach
+            ? await withReviewSnapshotOverlay(root, async () => {
+                const { bounds } = verifyMarkedViewport();
+                const captured = await captureReviewSnapshot(bounds);
+                const after = verifyMarkedViewport().bounds;
+                if (
+                  after.x !== bounds.x ||
+                  after.y !== bounds.y ||
+                  after.width !== bounds.width ||
+                  after.height !== bounds.height
+                ) {
+                  throw new Error("The HTML review viewport changed during capture. Try again.");
+                }
+                return captured;
+              })
+            : null;
+          requireCurrent();
+          const current = await api.open(path);
+          requireCurrent();
+          const newest = current.versions.at(-1);
+          if (current.path !== renditionPath || newest?.number !== version || newest.hash !== shown.hash) {
+            saved(current);
+            throw new Error(latestVersionHint);
+          }
+          for (const [threadId, original] of audienceProof) {
+            const currentAudience = reviewMarkAudienceProof(
+              await readReviewMarkRecipients(port, threadId),
+              mentionTarget,
+            );
+            requireCurrent();
+            if (!sameAudience(original, currentAudience)) {
+              throw new Error("This note’s recipient changed before sending. Nothing was sent.");
+            }
+          }
+          return { sha256: image?.sha256 ?? null, version };
+        },
+        prepareEntry: async () => {
+          requireCurrent();
+          return entry;
+        },
+      });
+      if (root.isConnected) {
+        setSnapshotStatus({ message: snapshotResultMessage(result) });
+      }
+    } catch (error) {
+      if (root.isConnected) {
+        setSnapshotStatus({
+          message: error instanceof Error ? error.message : "Could not send the marked HTML screenshot.",
+          error: true,
+        });
+      }
+    } finally {
+      if (snapshotOperation.current === operation) {
+        snapshotOperation.current = null;
+        if (host.current?.isConnected) setSnapshotBusy(false);
+      }
+      if (host.current?.isConnected) await refresh();
+    }
+  };
   // Never present a mixed send under one label. Opening an old project
   // mark scopes the rail's Send action to that mark and its own linked route.
   const noteCanSend = (mark: ReviewMark) => {
@@ -494,6 +728,8 @@ function FileReviewVisit({ path, kind, projectRoot, standaloneAgent }: HostProps
         onActiveNoteChange={setActiveNoteId}
         notes={noteViews}
         sendVisibleSnapshot={kind === "html"}
+        mentions={htmlMentions}
+        mentionHint={htmlMentionHint}
         recipientLabel={sendTarget?.label}
         deliveryDisabledReason={sendUnavailable}
         recipientPicker={
@@ -588,13 +824,82 @@ function FileReviewVisit({ path, kind, projectRoot, standaloneAgent }: HostProps
           saved(next);
           if (!next.created_thread_id)
             throw new Error("Saved note has no discussion ID.");
+          if (kind === "html" && !historicalSnapshot) {
+            const mentionTargets = delivery?.targets ?? [];
+            const mentioned = resolveReviewMentionTarget(body, mentionTargets);
+            const createdMark = next.marks.find((m) => m.thread.id === next.created_thread_id);
+            const exactEntryId =
+              createdMark?.entries.find((e) => e.number === 1)?.id ??
+              createdMark?.entries[0]?.id ??
+              null;
+            if (mentioned && delivery && canDeliver(port) && createdMark && exactEntryId) {
+              try {
+                const entry = await api.sendEntry(path, createdMark.thread.id, shown.number, exactEntryId);
+                if (entry.id !== exactEntryId) {
+                  throw new Error("A concurrent comment changed this thread before sending.");
+                }
+                await sendHtmlMentionSnapshot(
+                  createdMark,
+                  entry,
+                  mentioned,
+                  delivery,
+                  Boolean(fileOwnerMode && mentioned.direct),
+                );
+              } catch (error) {
+                if (host.current?.isConnected) {
+                  setSnapshotStatus({
+                    message: error instanceof Error ? error.message : "Could not send the marked HTML screenshot.",
+                    error: true,
+                  });
+                }
+              }
+            }
+          }
           return next.created_thread_id;
         }}
         onReply={async (id, body) => {
-          if (markFor(id).thread.state === "closed")
+          const existing = markFor(id);
+          if (existing.thread.state === "closed")
             await port.reopenThread(id);
           try {
-            await port.appendComment(id, body);
+            const appended = await port.appendComment(id, body);
+            if (kind === "html" && !historicalSnapshot) {
+              const isStoredProject = Boolean(fileOwnerMode && existing.thread.project_id !== null);
+              const mentionTargets = isStoredProject
+                ? (storedMark?.thread.id === id ? (storedRoute?.targets ?? []) : [])
+                : (delivery?.targets ?? []);
+              const mentionDelivery = isStoredProject ? storedDelivery : delivery;
+              const mentioned = resolveReviewMentionTarget(body, mentionTargets);
+              if (mentioned && mentionDelivery && canDeliver(port)) {
+                try {
+                  const exactEntryId = appended?.id ?? null;
+                  if (!exactEntryId) {
+                    throw new Error("Saved reply has no comment entry ID.");
+                  }
+                  const latestFile = await api.open(path);
+                  saved(latestFile);
+                  const freshMark = latestFile.marks.find((m) => m.thread.id === id) ?? existing;
+                  const entry = await api.sendEntry(path, id, shown.number, exactEntryId);
+                  if (entry.id !== exactEntryId) {
+                    throw new Error("A concurrent comment changed this thread before sending.");
+                  }
+                  await sendHtmlMentionSnapshot(
+                    freshMark,
+                    entry,
+                    mentioned,
+                    mentionDelivery,
+                    Boolean(fileOwnerMode && !isStoredProject && mentioned.direct),
+                  );
+                } catch (error) {
+                  if (host.current?.isConnected) {
+                    setSnapshotStatus({
+                      message: error instanceof Error ? error.message : "Could not send the marked HTML screenshot.",
+                      error: true,
+                    });
+                  }
+                }
+              }
+            }
           } finally {
             await refresh();
           }

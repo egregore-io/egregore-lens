@@ -134,17 +134,55 @@ async function findSavedReviewSnapshot(attempt: DeliveryAttempt, frozen: readonl
   if (!current || current.linkId !== destination.linkId || !sameRecipient(current.recipient, destination.recipient)) {
     throw new Error("The original recipient is no longer available for retry.");
   }
-  return { batch: response.batch, destination: current };
+  return { batch: response.batch, resumable: Boolean(response.resumable), destination: current };
 }
 
 /** A frozen member is a lookup key for the original whole batch. No current
- * owner, screenshot, rendition, or new comment is needed to replay it. */
-export async function retryReviewSnapshot(attempt: DeliveryAttempt): Promise<BatchResult> {
+ * owner, screenshot, rendition, or new comment is needed to replay it. When a
+ * prior attempt froze the audience for a marked batch and failed before batch
+ * preparation persisted, an explicit ``resumePrepare`` callback may finish
+ * preparing that exact frozen entry/recipient without duplicating the note. */
+export async function retryReviewSnapshot(attempt: DeliveryAttempt & {
+  resumePrepare?: (attach: boolean) => Promise<{ sha256: string | null; version: number }>;
+}): Promise<BatchResult> {
   const frozen = attempt.items.filter(({ entry }) => entry.recipients.length > 0);
   if (!frozen.length) throw new Error("There is no saved marked send to retry.");
-  const { batch, destination } = await findSavedReviewSnapshot(attempt, frozen);
-  if (!batch) throw new Error("There is no saved marked send for this note. Use the note’s own send controls.");
-  return dispatchReviewSnapshot(attempt, batch, destination, true);
+  const { batch, resumable, destination } = await findSavedReviewSnapshot(attempt, frozen);
+  if (batch) return dispatchReviewSnapshot(attempt, batch, destination, true);
+  if (!resumable || !attempt.resumePrepare) {
+    throw new Error("There is no saved marked send for this note. Use the note’s own send controls.");
+  }
+  const attach = canAttachReviewSnapshot(destination);
+  const prepared = await attempt.resumePrepare(attach);
+  attempt.requireCurrent?.();
+  if (attach && !prepared.sha256) throw new Error("Could not capture the marked document.");
+  const current = resolveReviewSnapshotRetryTarget(attempt.delivery, frozen[0]);
+  if (
+    !current ||
+    current.linkId !== destination.linkId ||
+    !sameRecipient(current.recipient, destination.recipient) ||
+    frozen.some((item) => {
+      const original = resolveReviewSnapshotRetryTarget(attempt.delivery, item);
+      return !original || !sameRecipient(current.recipient, original.recipient) || current.linkId !== original.linkId;
+    })
+  ) {
+    throw new Error("The original recipient is no longer available for retry.");
+  }
+  const response = await attempt.port.prepareDeliveryBatch!({
+    path: attempt.path,
+    recipient: current.recipient,
+    recipientLabel: current.label,
+    members: frozen.map(({ mark, entry }) => ({
+      entryRecipientId: entry.recipients[0].id,
+      threadId: mark.thread.id,
+      entryId: entry.id,
+    })),
+    messageBody: "",
+    reviewSnapshot: { sha256: prepared.sha256 },
+  });
+  attempt.requireCurrent?.();
+  if (!response.batch) throw new Error("Lens could not prepare this marked-page message.");
+  return dispatchReviewSnapshot(attempt, response.batch, current, response.replayed);
 }
 
 /** The host owns dispatch identity and the persisted message. Renderer work
@@ -155,8 +193,15 @@ export async function sendReviewSnapshot(attempt: DeliveryAttempt & {
   prepareEntry: (item: ReviewSnapshotItem, version: number) => Promise<CommentEntry>;
   /** An existing stored note must keep the caller's pre-capture audience. */
   audienceProof?: ReadonlyMap<string, ReviewMarkAudienceProof>;
+  /** Explicit @mention on a standalone PDF/HTML review (no stored file owner needed). */
+  directWithoutOwner?: boolean;
+  /** Explicit @mention on a single comment (allows mentioning another linked agent on an existing thread). */
+  mentionTriggered?: boolean;
 }): Promise<BatchResult> {
-  const { path, items, port, target, prepare, prepareEntry, audienceProof, requireCurrent } = attempt;
+  const {
+    path, items, port, target, prepare, prepareEntry, audienceProof,
+    requireCurrent, directWithoutOwner, mentionTriggered,
+  } = attempt;
   const prepareBatch = port.prepareDeliveryBatch;
   if (!prepareBatch || !port.recordBatchReceipt) throw new Error("Marked-page delivery is unavailable.");
   if (!items.length) throw new Error("No unsent comments are visible on the document.");
@@ -188,7 +233,7 @@ export async function sendReviewSnapshot(attempt: DeliveryAttempt & {
       const supplied = audienceProof?.get(id);
       const known = supplied ?? reviewMarkAudienceProof(await readReviewMarkRecipients(port, id), target);
       requireCurrent?.();
-      if (known.membership.active.length > 1 || (known.membership.active.length === 1 && !known.recipientId)) {
+      if (!mentionTriggered && (known.membership.active.length > 1 || (known.membership.active.length === 1 && !known.recipientId))) {
         throw new Error(`Comment ${mark.number} belongs to another recipient.`);
       }
       proofs.set(id, known);
@@ -209,7 +254,13 @@ export async function sendReviewSnapshot(attempt: DeliveryAttempt & {
     }
     let admitted;
     if (target.direct) {
-      admitted = await port.admitForDelivery(entry.id, [], { fileOwner: target.direct, forBatch: true });
+      admitted = await port.admitForDelivery(
+        entry.id,
+        [],
+        directWithoutOwner
+          ? { directRecipient: { endpoint: target.direct, label: target.label }, forBatch: true }
+          : { fileOwner: target.direct, forBatch: true },
+      );
     } else {
       const known = proofs.get(item.mark.thread.id)!;
       const recipientId = known.recipientId ?? (await port.addRecipient(item.mark.thread.id, target.recipient, {

@@ -260,8 +260,9 @@ describe("comments on table rows", () => {
       thread("TH-7", 7, 7, { state: "edited", anchor: "| Ship | Linus T |", changeAlias: "FC-1" }),
     ];
     render(<Reader marks={marks} />);
-    expect(await screen.findByRole("button", { name: /^1 comment on this row \(L6\), its text changed or is gone/ }))
-      .toBeTruthy();
+    expect(
+      await screen.findByRole("button", { name: /^1 comment on this table \(L6\), its text changed or is gone, outdated/ }),
+    ).toBeTruthy();
     expect(screen.getByRole("button", { name: /^1 comment on this row \(L7\), its text was edited/ })).toBeTruthy();
   });
 

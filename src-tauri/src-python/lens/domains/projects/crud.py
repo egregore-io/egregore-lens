@@ -43,6 +43,8 @@ from lens.schemas import (
     ProjectRuntimeLinkOwner,
     ProjectRuntimeLinkReceipt,
     ProjectWorkLink,
+    RelinkProjectRuntimeLinkArgs,
+    RelinkProjectRuntimeLinkResult,
     RemoveProjectResourceArgs,
     RemoveProjectRuntimeLinkArgs,
     RemoveScopedProjectRuntimeLinkArgs,
@@ -927,6 +929,158 @@ async def remove_scoped_project_runtime_link_impl(
     link, project_manager = _delete_runtime_link(body, owner=owner)
     emit_change(app_handle, "projects_changed", _runtime_link_removed_payload(link, project_manager))
     return _runtime_link_receipt(link)
+
+
+async def relink_project_runtime_link_impl(
+    body: RelinkProjectRuntimeLinkArgs,
+    app_handle: "AppHandle",
+) -> RelinkProjectRuntimeLinkResult:
+    """Heal a runtime link's ``target_id`` in place when an agent relaunched under a new id.
+
+    Preserves ``link_id``, ``role``, ``metadata_json``, and ``project_manager.link_row_id``.
+    Also updates matching ``file_owners`` rows and migrates active ``comment_thread_recipients``
+    on open threads via tombstone+insert when no active row for ``new_target_id`` exists yet.
+    No-ops cleanly if the link changed concurrently or ``new_target_id`` is already linked.
+    """
+    project_id = _validate_project_id(body.project_id)
+    link_id = _runtime_link_id(body.link_id)
+    expected_target_id = _runtime_link_locator(body.expected_target_id, "expected_target_id")
+    new_target_id = _runtime_link_locator(body.new_target_id, "new_target_id")
+    if expected_target_id == new_target_id:
+        return RelinkProjectRuntimeLinkResult(updated=False, link=None)
+    now = time.time()
+    updated_link: ProjectRuntimeLink | None = None
+    manager_event: dict[str, Any] | None = None
+    with _connect_ui_cache_db() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        row = conn.execute(
+            f"SELECT {_RUNTIME_LINK_COLUMNS} FROM project_runtime_links WHERE id = ? AND project_id = ?",
+            (link_id, project_id),
+        ).fetchone()
+        if row is None or str(row[4]) != expected_target_id or row[3] is None:
+            return RelinkProjectRuntimeLinkResult(updated=False, link=None)
+        kind = str(row[2])
+        source = str(row[3])
+        collision = conn.execute(
+            """
+            SELECT 1 FROM project_runtime_links
+            WHERE project_id = ? AND kind = ? AND source = ? AND target_id = ? AND id <> ?
+            LIMIT 1
+            """,
+            (project_id, kind, source, new_target_id, link_id),
+        ).fetchone()
+        if collision is not None:
+            return RelinkProjectRuntimeLinkResult(updated=False, link=None)
+        tables = {
+            str(r[0])
+            for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'").fetchall()
+        }
+        pm_update: tuple[int, int] | None = None
+        if "project_manager" in tables:
+            pm_row = conn.execute(
+                """
+                SELECT link_row_id, link_kind, link_source, link_target_id, revision
+                FROM project_manager
+                WHERE project_id = ?
+                """,
+                (project_id,),
+            ).fetchone()
+            current_rev = int(pm_row[4]) if pm_row is not None else 0
+            if (
+                body.expected_manager_revision is not None
+                and current_rev != int(body.expected_manager_revision)
+            ):
+                return RelinkProjectRuntimeLinkResult(updated=False, link=None)
+            if pm_row is not None and pm_row[0] is not None and str(pm_row[0]) == link_id:
+                pm_identity = (
+                    None if pm_row[1] is None else str(pm_row[1]),
+                    None if pm_row[2] is None else str(pm_row[2]),
+                    None if pm_row[3] is None else str(pm_row[3]),
+                )
+                if pm_identity != (kind, source, expected_target_id):
+                    # Designated manager row does not match this exact link identity; refuse
+                    # rather than leaving a dangling or overwritten manager reference (L7).
+                    return RelinkProjectRuntimeLinkResult(updated=False, link=None)
+                pm_update = (current_rev, current_rev + 1)
+        conn.execute(
+            "UPDATE project_runtime_links SET target_id = ?, updated_at = ? WHERE id = ?",
+            (new_target_id, now, link_id),
+        )
+        if pm_update is not None:
+            prev_rev, next_rev = pm_update
+            cur = conn.execute(
+                """
+                UPDATE project_manager
+                SET link_target_id = ?, revision = ?, updated_at = ?
+                WHERE project_id = ? AND link_row_id = ? AND link_kind = ?
+                  AND link_source = ? AND link_target_id = ? AND revision = ?
+                """,
+                (new_target_id, next_rev, now, project_id, link_id, kind, source, expected_target_id, prev_rev),
+            )
+            if cur.rowcount != 1:
+                raise RuntimeError("project manager changed concurrently during relink")
+            manager_event = {"change": "relinked", "revision": next_rev}
+        conn.execute("UPDATE projects SET updated_at = ? WHERE id = ?", (now, project_id))
+        if "file_owners" in tables:
+            conn.execute(
+                """
+                UPDATE file_owners
+                SET recipient_target_id = ?, updated_at = ?
+                WHERE project_id = ? AND recipient_kind = ? AND recipient_source = ?
+                  AND recipient_target_id = ?
+                """,
+                (new_target_id, now, project_id, kind, source, expected_target_id),
+            )
+        if "comment_thread_recipients" in tables and "comment_threads" in tables:
+            active_rows = conn.execute(
+                """
+                SELECT r.id, r.thread_id
+                FROM comment_thread_recipients r
+                JOIN comment_threads t ON t.id = r.thread_id
+                WHERE t.state = 'open'
+                  AND r.project_id = ? AND r.kind = ? AND r.source = ? AND r.target_id = ?
+                  AND r.removed_at IS NULL
+                """,
+                (project_id, kind, source, expected_target_id),
+            ).fetchall()
+            for old_row_id, thread_id in active_rows:
+                conn.execute(
+                    "UPDATE comment_thread_recipients SET removed_at = ? WHERE id = ?",
+                    (now, str(old_row_id)),
+                )
+                already = conn.execute(
+                    """
+                    SELECT 1 FROM comment_thread_recipients
+                    WHERE thread_id = ? AND project_id = ? AND kind = ? AND source = ?
+                      AND target_id = ? AND removed_at IS NULL
+                    LIMIT 1
+                    """,
+                    (str(thread_id), project_id, kind, source, new_target_id),
+                ).fetchone()
+                if already is None:
+                    conn.execute(
+                        """
+                        INSERT INTO comment_thread_recipients (
+                            id, thread_id, project_id, kind, source, target_id, added_at, removed_at
+                        )
+                        VALUES (?, ?, ?, ?, ?, ?, ?, NULL)
+                        """,
+                        (uuid.uuid4().hex, str(thread_id), project_id, kind, source, new_target_id, now),
+                    )
+        refreshed = conn.execute(
+            f"SELECT {_RUNTIME_LINK_COLUMNS} FROM project_runtime_links WHERE id = ?",
+            (link_id,),
+        ).fetchone()
+        updated_link = _project_runtime_link_from_row(refreshed) if refreshed is not None else None
+    if updated_link is not None:
+        payload: dict[str, Any] = {
+            "id": updated_link.project_id,
+            "runtime_link_relinked": updated_link.id,
+        }
+        if manager_event is not None:
+            payload["project_manager"] = manager_event
+        emit_change(app_handle, "projects_changed", payload)
+    return RelinkProjectRuntimeLinkResult(updated=updated_link is not None, link=updated_link)
 
 
 # ---------------------------------------------------------------------------

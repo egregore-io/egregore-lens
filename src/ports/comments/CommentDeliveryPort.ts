@@ -18,8 +18,10 @@ export type CommentDeliveryTarget = {
   label: string;
   /** The exact runtime-link identity, copied verbatim (the C39 recipient). */
   recipient: CommentRecipientInput;
-  /** File-only direct owner routing, never a project runtime link. */
+  /** File-only or unlinked direct roster routing, never a project runtime link. */
   direct?: CommentFileOwnerEndpoint;
+  /** True when this target comes from the live connected roster without a project link (T-1073 / T-1055). */
+  unlinked?: boolean;
   /** Keep an old linked selection resolvable, but do not offer a duplicate owner choice. */
   shadowedByRoster?: boolean;
   /** Presence as the provider projects it. Shown; never a reason to send or not. */
@@ -40,13 +42,26 @@ export type CommentDelivery = {
   loading?: boolean;
   /** Individual file comments can send only to the explicitly assigned direct owner. */
   fileOwnerOnly?: boolean;
+  /**
+   * Expected stored standalone file owner captured before relaunch-healing (L3 CAS).
+   * Passed to `admitForDelivery` so backend refuses healing if the stored owner changed.
+   */
+  expectedFileOwner?: { endpoint: CommentFileOwnerEndpoint; label: string } | null;
   /** The subject project's linked agents, in stored order. */
   targets: readonly CommentDeliveryTarget[];
+  /**
+   * Live connected-Gateway agents that are not linked to this project (or when
+   * the subject has no project): usable for `@mention` routing and projectless
+   * ticket delivery without requiring a project runtime link (T-1073 / T-1055).
+   */
+  rosterTargets?: readonly CommentDeliveryTarget[];
   /**
    * Re-confirm a frozen standalone snapshot's exact endpoint against the current roster.
    * It never supplies choices for a fresh send or changes the saved file owner.
    */
   resolveFileOwnerRetry?(recipient: CommentRecipientInput): CommentDeliveryTarget | null;
+  /** Re-confirm or live-resolve a frozen direct-agent snapshot against the current roster. */
+  resolveDirectRetry?(recipient: CommentRecipientInput, label?: string): CommentDeliveryTarget | null;
   /** Saved display label of an exact project link, including while its provider is absent. */
   storedRecipientLabel?(recipient: CommentRecipientInput): string | null;
   /**

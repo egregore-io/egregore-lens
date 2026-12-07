@@ -29,9 +29,10 @@ declare global {
         args?: Record<string, unknown>,
       ): Promise<LensInvokeEnvelope<T>>;
       on<T>(event: string, handler: (payload: T) => void): () => void;
-      /** Open an http(s) URL in the OS default browser (the explicit
-       * "Open external" affordance; in-app browser is the default). */
+      /** Open an http(s) URL in the OS default browser via shell.openExternal. */
       openExternal(url: string): Promise<{ ok: boolean }>;
+      /** Open a local file or folder in the OS default application via shell.openPath. */
+      openPath?(filePath: string): Promise<{ ok: boolean; path: string }>;
       windowCommand(command: "minimize" | "maximize" | "close"): Promise<void>;
       pickFolderPath(): Promise<string | null>;
       pickFilePath?(): Promise<string | null>;

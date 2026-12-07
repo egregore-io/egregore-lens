@@ -317,7 +317,21 @@ export function useCommentMentions({
   );
 
   const mentioned = control ? mentionedIn(value, candidates) : [];
-  const reaches = mentioned.map((candidate) => ({ candidate, reach: control!.reachOf(candidate.key) }));
+  const rawReaches = mentioned.map((candidate) => ({ candidate, reach: control!.reachOf(candidate.key) }));
+  // T-978 defensive dedupe: never render two chips for the same @name if a
+  // caller supplies duplicate labels (preferring a notified identity).
+  const reaches: Array<{ candidate: MentionCandidate; reach: MentionReach }> = [];
+  const reachIndexByLabel = new Map<string, number>();
+  for (const entry of rawReaches) {
+    const labelKey = entry.candidate.label.trim().toLowerCase();
+    const existingIndex = reachIndexByLabel.get(labelKey);
+    if (existingIndex === undefined) {
+      reachIndexByLabel.set(labelKey, reaches.length);
+      reaches.push(entry);
+    } else if (entry.reach.notified && !reaches[existingIndex]!.reach.notified) {
+      reaches[existingIndex] = entry;
+    }
+  }
   const notified = reaches.filter(({ reach }) => reach.notified).map(({ candidate }) => candidate.label);
   const chips = reaches.length ? (
     <div className="lens-comments-mentions" role="group" aria-label="Mentions">

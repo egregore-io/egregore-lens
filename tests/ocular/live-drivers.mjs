@@ -388,6 +388,41 @@ export async function discoverIdentities(cfg, runId, index0) {
 
 // -- shared visible flows ----------------------------------------------------
 
+/** Pin the Nexus extension row (if unpinned) and activate its spine button to show the real Nexus rail. */
+export async function openNexusRail(driver) {
+  const alreadyVisible = await driver.page.evaluate(
+    `!!document.querySelector('[data-testid="nexus-rail"]')`,
+  );
+  if (alreadyVisible) return;
+  let spineBtn = await driver.rect('button[aria-label="Nexus"]');
+  if (!spineBtn) {
+    await driver.click('button[aria-label="Extensions"]');
+    await sleep(600);
+    const pinBox = await driver.page.evaluate(`(() => {
+      const rows = [...document.querySelectorAll(".lens-rail-nav-item-row")];
+      const row = rows.find(
+        (el) => el.querySelector(".lens-rail-item-mid")?.textContent?.trim() === "Nexus",
+      );
+      const pin = row?.querySelector('button[aria-label="Pin extension"]');
+      if (!pin) return null;
+      const r = pin.getBoundingClientRect();
+      return r.width > 0 ? { x: r.x + r.width / 2, y: r.y + r.height / 2 } : null;
+    })()`);
+    if (pinBox) {
+      await driver.page.click(pinBox.x, pinBox.y);
+      await sleep(400);
+    }
+    spineBtn = await driver.rect('button[aria-label="Nexus"]');
+  }
+  if (!spineBtn) throw new Error('Nexus rail spine button (button[aria-label="Nexus"]) not visible');
+  await driver.page.click(spineBtn.x, spineBtn.y);
+  await driver.waitFor(
+    `!!document.querySelector('[data-testid="nexus-rail"]')`,
+    8000,
+    "nexus extension rail",
+  );
+}
+
 /** Open the Nexus surface via the visible Extensions rail. */
 export async function openNexusSurface(driver) {
   const spine = await driver.page.evaluate(`(() => {
@@ -782,6 +817,7 @@ export const SURFACE_DRIVERS = Object.freeze({
     // retry can never consume older authenticated rows.
     const index0 = restProvenanceRows().length;
     const name = `lp3-${Date.now().toString(36)}`;
+    await openNexusRail(driver);
     await openContextPane(driver);
     // The rail's add control: "+" with aria-label="New channel". The modal's
     // name input is the labeled #nx-new-channel-name field (its placeholder
@@ -875,13 +911,13 @@ export const SURFACE_DRIVERS = Object.freeze({
     await driver.page.hover(row.x, row.y);
     await driver.waitFor(
       `(() => {
-        const b = document.querySelector('button[aria-label="Reply in thread"]');
+        const b = document.querySelector('button[aria-label="Reply to message"]');
         return !!b && b.getBoundingClientRect().width > 0;
       })()`,
       6000,
-      "hover reveals the Reply in thread control",
+      "hover reveals the Reply to message control",
     );
-    await driver.click('button[aria-label="Reply in thread"]');
+    await driver.click('button[aria-label="Reply to message"]');
     const text = marker("LP5_REPLY");
     const index0 = restProvenanceRows().length; // snapshot BEFORE the visible send
     await composerSend(driver, text);

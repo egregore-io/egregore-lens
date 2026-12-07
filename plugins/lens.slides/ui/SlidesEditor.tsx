@@ -300,6 +300,25 @@ export function SlidesEditor({
   notifyRef.current = notify;
   const onErrorRef = useRef(onError);
   onErrorRef.current = onError;
+  const [localNotice, setLocalNotice] = useState<{
+    kind: "info" | "success";
+    message: string;
+  } | null>(null);
+  const visitIdRef = useRef(visitId);
+  visitIdRef.current = visitId;
+  useEffect(() => {
+    setLocalNotice(null);
+  }, [file.path, visitId]);
+  const emitNonErrorNotice = useCallback(
+    (notice: { kind: "info" | "success"; message: string }) => {
+      if (notifyRef.current) {
+        notifyRef.current(notice);
+        return;
+      }
+      setLocalNotice(notice);
+    },
+    [],
+  );
 
   const clearPendingTimers = useCallback((clearDrafts: boolean) => {
     if (pendingTextTimerRef.current !== null) {
@@ -862,6 +881,7 @@ export function SlidesEditor({
           const baseCount = deckRef.current?.undoDepth ?? 0;
           reportDirty(true, Math.max(1, baseCount + 1));
           notifyRef.current?.({ kind: "error", message: unknownMsg });
+          onErrorRef.current?.("verify_stage", new Error(unknownMsg));
           return;
         }
 
@@ -889,6 +909,7 @@ export function SlidesEditor({
         const baseCount = deckRef.current?.undoDepth ?? 0;
         reportDirty(true, Math.max(1, baseCount + 1));
         notifyRef.current?.({ kind: "error", message: unknownMsg });
+        onErrorRef.current?.("verify_stage", cause);
       } finally {
         if (mountedRef.current) setBusy(false);
       }
@@ -1269,34 +1290,46 @@ export function SlidesEditor({
     registerExportPdfHandlerRef.current(async () => {
       const currentDeck = deckRef.current;
       if (!currentDeck || currentDeck.slides.length === 0) return;
+      const startEpoch = requestEpochRef.current;
+      const startVisitId = visitIdRef.current;
+      const startTarget = { ...activeTargetRef.current };
+      const isExportStillCurrent = () =>
+        visitIdRef.current === startVisitId && isTargetStillCurrent(startEpoch, startTarget);
       const exportFn = window.lensElectron?.exportSlidesPdf;
       if (typeof exportFn !== "function") {
-        notifyRef.current?.({
-          kind: "info",
-          message: "Export PDF is available in the Lens desktop app.",
-        });
+        if (isExportStillCurrent()) {
+          emitNonErrorNotice({
+            kind: "info",
+            message: "Export PDF is available in the Lens desktop app.",
+          });
+        }
         return;
       }
       if (binarySessionRef.current) {
         const sync = await ensureStageSyncedForOutput("export PDF", {
           fromValidation: savingRef.current,
         });
+        if (!isExportStillCurrent()) return;
         if (!sync.ok) {
           notifyRef.current?.({ kind: "error", message: sync.error });
+          onErrorRef.current?.("export_pdf", new Error(sync.error));
           return;
         }
       }
       const latestDeck = deckRef.current ?? currentDeck;
       const completeness = analyzeExportCompleteness(latestDeck.slides);
       if (!completeness.complete) {
+        if (!isExportStillCurrent()) return;
+        const message = `Cannot export complete PDF: ${completeness.summary}. Open in PowerPoint or LibreOffice for a complete PDF export.`;
         notifyRef.current?.({
           kind: "error",
-          message: `Cannot export complete PDF: ${completeness.summary}. Open in PowerPoint or LibreOffice for a complete PDF export.`,
+          message,
         });
+        onErrorRef.current?.("export_pdf", new Error(message));
         return;
       }
       const html = buildExportPdfHtml({
-        title: fileBasename(file.path),
+        title: fileBasename(startTarget.path),
         widthPt: latestDeck.widthPt,
         heightPt: latestDeck.heightPt,
         slides: latestDeck.slides,
@@ -1304,23 +1337,26 @@ export function SlidesEditor({
       try {
         const result = await exportFn({
           html,
-          defaultFileName: defaultPdfFileName(file.path),
+          defaultFileName: defaultPdfFileName(startTarget.path),
         });
+        if (!isExportStillCurrent()) return;
         if (result && "saved" in result && result.saved) {
-          notifyRef.current?.({
+          emitNonErrorNotice({
             kind: "success",
             message: `Exported PDF to ${result.path}`,
           });
         }
       } catch (cause) {
+        if (!isExportStillCurrent()) return;
         notifyRef.current?.({
           kind: "error",
           message: errorText(cause, "Could not export presentation to PDF."),
         });
+        onErrorRef.current?.("export_pdf", cause);
       }
     });
     return () => registerExportPdfHandlerRef.current(null);
-  }, [canExportPdf, ensureStageSyncedForOutput, file.path]);
+  }, [canExportPdf, emitNonErrorNotice, ensureStageSyncedForOutput, file.path, isTargetStillCurrent]);
 
   // Handlers for slide navigation, editing, undo/redo, notes, and toolbar actions.
   const handleSelectSlide = useCallback(
@@ -1539,7 +1575,7 @@ export function SlidesEditor({
     }
     const pickImage = window.lensElectron?.pickImageFilePath;
     if (typeof pickImage !== "function") {
-      notifyRef.current?.({
+      emitNonErrorNotice({
         kind: "info",
         message: "Image picker is available in the Lens desktop app.",
       });
@@ -1553,6 +1589,7 @@ export function SlidesEditor({
         kind: "error",
         message: errorText(cause, "Could not open image picker."),
       });
+      onErrorRef.current?.("pick_image", cause);
       return;
     }
     if (!imagePath || savingRef.current || flushingForValidationRef.current) return;
@@ -1571,7 +1608,7 @@ export function SlidesEditor({
       ],
       { selectNewestElement: true },
     );
-  }, [activeSlideNumber, dispatchOps, flushPendingEdits, isEditMode]);
+  }, [activeSlideNumber, dispatchOps, emitNonErrorNotice, flushPendingEdits, isEditMode]);
 
   const handleStyleChange = useCallback(
     async (patch: {
@@ -1931,6 +1968,26 @@ export function SlidesEditor({
               </>
             )}
           </div>
+        </div>
+      ) : null}
+
+      {!loading && localNotice ? (
+        <div
+          className="sl-ro-banner"
+          role="status"
+          data-testid="slides-notice-banner"
+          data-notice-kind={localNotice.kind}
+        >
+          <div className="sl-ro-banner-left">
+            <span className="sl-ro-banner-text">{localNotice.message}</span>
+          </div>
+          <button
+            type="button"
+            className="sl-ro-action"
+            onClick={() => setLocalNotice(null)}
+          >
+            Dismiss
+          </button>
         </div>
       ) : null}
 

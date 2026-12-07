@@ -2,8 +2,9 @@
 // the ticket card, the board row menu, and the ticket peek.
 //
 // Invariants:
-// - Status + optional closing note write atomically through `actionItems.update`
-//   with `expectedProjectId` + `expectedUpdatedAt` (stale/moved tickets fail closed).
+// - Status + optional closing note write atomically through the caller's
+//   sanctioned `performUpdate` seam (`updateActionBoardItem`) with
+//   `expectedProjectId` + `expectedUpdatedAt` (stale/moved tickets fail closed).
 // - Owner agent notification runs ONLY after the ticket write succeeds, targets
 //   strictly the ticket's own linked agent on this project (exact `targetId`
 //   first, then unique linked label; never guesses among namesakes and never
@@ -25,6 +26,7 @@ import {
   useActionColumnScopes,
   useActionColumnsRevision,
   type ActionColumnsResult,
+  type BoardIntent,
 } from "@/stores/actionColumns";
 import { isPersonAssignee } from "@/stores/actionables/actionables";
 import { useProjectCommentDelivery } from "./commentDelivery";
@@ -71,6 +73,7 @@ export type TicketUpdateFn = (
   id: string,
   patch: Partial<PersistedActionItem>,
   options: { expectedProjectId?: string; expectedUpdatedAt?: number; updateNote?: string },
+  intent?: BoardIntent,
 ) => Promise<PersistedActionItem>;
 
 function targetIdentity(target: CommentDeliveryTarget): string {
@@ -210,7 +213,7 @@ export function useTicketCloseAction({
   ticket: TicketCloseSubject | null;
   /** Optional pre-resolved project delivery (avoids duplicating project fetches when caller already has it). */
   delivery?: CommentDelivery | null;
-  /** Custom persistence adapter (e.g. ActionBoard's intent-fenced store writer). Defaults to `runtime.actionItems.update`. */
+  /** Sanctioned persistence adapter (e.g. ActionBoard's intent-fenced store writer). Fails closed when omitted. */
   performUpdate?: TicketUpdateFn;
   /** Invoked synchronously after the backend commits the status change. */
   onCommitted?: (saved: PersistedActionItem) => void;
@@ -294,12 +297,14 @@ export function useTicketCloseAction({
       id: string,
       patch: Partial<PersistedActionItem>,
       options: { expectedProjectId?: string; expectedUpdatedAt?: number; updateNote?: string },
+      intent: BoardIntent,
     ): Promise<PersistedActionItem> => {
+      if (!boardIntentCurrent(intent)) {
+        throw new BoardGestureRefused("Lens moved on before this was sent: nothing was changed.", true);
+      }
       const custom = liveRef.current.performUpdate;
-      if (custom) return custom(id, patch, options);
-      const update = liveRef.current.runtime?.actionItems?.update;
-      if (!update) throw new Error("Action items are not available in this window.");
-      return update(id, patch, options);
+      if (!custom) throw new Error("Action items are not available in this window.");
+      return custom(id, patch, options, intent);
     },
     [],
   );
@@ -326,6 +331,9 @@ export function useTicketCloseAction({
 
       try {
         const columns = await loadScopeColumns(targetScope);
+        if (!boardIntentCurrent(startIntent)) {
+          throw new BoardGestureRefused("Lens moved on before this was sent: nothing was changed.", true);
+        }
         const destination = resolveTicketCloseDestination(columns, outcome);
         if (!destination) {
           throw new BoardGestureRefused(outcome === "done" ? NO_DONE_COLUMN : NO_DROPPED_COLUMN, false);
@@ -343,6 +351,7 @@ export function useTicketCloseAction({
             expectedUpdatedAt: current.updatedAt,
             ...(note ? { updateNote: note } : {}),
           },
+          startIntent,
         );
         if (!boardIntentCurrent(startIntent)) return { ok: true, notice: null };
         liveRef.current.onCommitted?.(saved);
@@ -398,6 +407,9 @@ export function useTicketCloseAction({
 
     try {
       const columns = await loadScopeColumns(targetScope);
+      if (!boardIntentCurrent(startIntent)) {
+        throw new BoardGestureRefused("Lens moved on before this was sent: nothing was changed.", true);
+      }
       const destination = resolveTicketReopenDestination(columns);
       if (!destination) {
         throw new BoardGestureRefused(NO_OPEN_COLUMN, false);
@@ -414,6 +426,7 @@ export function useTicketCloseAction({
           expectedProjectId: targetScope,
           expectedUpdatedAt: current.updatedAt,
         },
+        startIntent,
       );
       if (!boardIntentCurrent(startIntent)) return { ok: true, notice: null };
       liveRef.current.onCommitted?.(saved);
@@ -470,7 +483,7 @@ export function useTicketCloseAction({
   }, []);
 
   const closed = ticket ? isTicketClosed(ticket) : false;
-  const available = Boolean(performUpdate || runtime?.actionItems?.update);
+  const available = Boolean(performUpdate);
 
   return {
     available,

@@ -119,7 +119,7 @@ export function withChatQuotes(
   const owner = composer.readonly ? null : messageOwnerOf(contract);
   const quoteOwner = messageAction === "quote" ? owner : null;
   const replyOwner = messageAction === "reply" ? owner : null;
-  const itemOwner = itemOwnerOf(contract);
+  const itemOwner = composer.readonly ? null : itemOwnerOf(contract);
   const owned = (): ChatQuotePayload => {
     const payload = capture();
     const ownItems = itemOwner !== null && payload.itemOwner === itemOwner && stillBound(contract);
@@ -226,7 +226,7 @@ export function useChatQuotes({
   const owner = contract.core.composer.readonly ? null : messageOwnerOf(contract);
   const quoteOwner = messageAction === "quote" ? owner : null;
   const replyOwner = messageAction === "reply" ? owner : null;
-  const itemOwner = itemOwnerOf(contract);
+  const itemOwner = contract.core.composer.readonly ? null : itemOwnerOf(contract);
   const rows = contract.core.transcript.rows;
   const [quoteState, setQuoteState] = useState<QuoteState>({ owner: quoteOwner, quotes: NO_QUOTES });
   const [replyState, setReplyState] = useState<ReplyState>({

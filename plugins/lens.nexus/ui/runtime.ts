@@ -3997,12 +3997,14 @@ export class NexusUi {
     events: readonly NexusStreamRow[],
     breaks: ReadonlySet<string> = new Set(),
     unresolved?: (row: NexusStreamRow) => HistoryRow,
+    liveAnchors?: ReadonlyMap<string, { messageId: string; text: string; settled: boolean }>,
   ): HistoryRow[] {
     const member = this.memberForAgent(target, authority);
     const sessionId = this.sessionForAgent(target, authority);
     const rows: HistoryRow[] = [];
     const tools = new Map<string, HistoryRow>();
     const textItems = new Map<string, HistoryRow>();
+    const textItemIds = new Map<HistoryRow, string>();
     const openCompactionsByKey = new Map<string, HistoryRow>();
     const openKeyedCompactionsInWindow = new Set<string>();
     const terminatedCompactionKeys = new Set<string>();
@@ -4356,7 +4358,10 @@ export class NexusUi {
             ...(kind === "thinking" ? { channel: "reasoning" as const } : {}),
           };
           textItems.set(itemKey, row);
-          if (kind === "text") finalText = row;
+          if (kind === "text") {
+            textItemIds.set(row, rawItemId);
+            finalText = row;
+          }
           push(row);
           continue;
         }
@@ -4416,6 +4421,20 @@ export class NexusUi {
         if (unresolved) push(unresolved(event));
       }
     }
+    if (liveAnchors?.size) {
+      for (const [row, itemId] of textItemIds) {
+        const anchor = liveAnchors.get(itemId);
+        if (!anchor) continue;
+        const settledMatch =
+          row.recordedTurnEnded === true ||
+          (anchor.settled &&
+            normalizeSettledBody(row.body) === normalizeSettledBody(anchor.text));
+        if (!settledMatch) continue;
+        row.messageId = anchor.messageId;
+        row.projection = "live-aggregate";
+        row.markdownSettled = true;
+      }
+    }
     return rows;
   }
 
@@ -4437,8 +4456,39 @@ export class NexusUi {
     // Saved rows after an unread stretch of history: one divider each, drawn
     // between the windows, never a seamless run of old and new rows.
     const breaks = this.sessionStream.historyBreaks(key);
+    const isLiveRowIncomplete = (row: NexusStreamRow): boolean =>
+      row.settled === false || state.openRowIds.has(rowIdentity(row));
     if (state.followingHistory) {
-      return foldBareCompactBubbles(this.historyFollowRows(target, me, authority, events, breaks));
+      const liveAnchors = new Map<string, { messageId: string; text: string; settled: boolean }>();
+      const blockedIds = new Set<string>();
+      for (const event of events) {
+        if (
+          event.evidence ||
+          event.tool ||
+          event.role === "operator" ||
+          event.channel === "reasoning" ||
+          event.channel === "compaction" ||
+          event.channel === "command"
+        ) {
+          continue;
+        }
+        const id = liveProducerId(event);
+        if (!id) continue;
+        if (isLiveRowIncomplete(event)) {
+          blockedIds.add(id);
+          liveAnchors.delete(id);
+          continue;
+        }
+        if (blockedIds.has(id)) continue;
+        const settled = isRowMarkdownSettled(state, rowIdentity(event));
+        const existing = liveAnchors.get(id);
+        if (!existing || (settled && !existing.settled)) {
+          liveAnchors.set(id, { messageId: id, text: event.text, settled });
+        }
+      }
+      return foldBareCompactBubbles(
+        this.historyFollowRows(target, me, authority, events, breaks, undefined, liveAnchors),
+      );
     }
     const saved = events.filter(event => event.evidence);
     const live = events.filter(event => !event.evidence);
@@ -4476,19 +4526,6 @@ export class NexusUi {
       }
       return null;
     };
-    const liveProducerId = (row: NexusStreamRow): string | null => {
-      if (typeof row.messageId !== "string") return null;
-      const id = row.messageId.trim();
-      if (
-        !id ||
-        id.startsWith("nexus-occurrence:v1:") ||
-        id.startsWith("legacy:") ||
-        id.startsWith("legacy-block:")
-      ) {
-        return null;
-      }
-      return id;
-    };
     const liveAnchorKey = (row: NexusStreamRow): string | null => {
       if (row.tool?.id) return JSON.stringify(["tool_call", row.tool.id]);
       if (row.channel === "compaction") return null;
@@ -4524,8 +4561,6 @@ export class NexusUi {
 
     const raw = (event: NexusStreamRow) =>
       this.conversationRow(target, me, authority, state, event, breaks.has(rowIdentity(event)));
-    const isLiveRowIncomplete = (row: NexusStreamRow): boolean =>
-      row.settled === false || state.openRowIds.has(rowIdentity(row));
 
     const projection = this.historyFollowRows(
       target,
@@ -4647,17 +4682,27 @@ export class NexusUi {
             (!liveIncomplete && savedRow.body.length >= liveRow.text.length));
         const savedTextMatchesLive =
           savedRow !== undefined && savedRow.body === liveProjected.body;
+        const savedNormalizedMatchesLive =
+          savedRow !== undefined &&
+          normalizeSettledBody(savedRow.body) ===
+            normalizeSettledBody(liveProjected.body);
+        const settledViaAnchor =
+          !liveIncomplete &&
+          savedRow !== undefined &&
+          (savedRow.markdownSettled === true ||
+            savedRow.recordedTurnEnded === true ||
+            (liveProjected.markdownSettled === true &&
+              savedNormalizedMatchesLive));
         const merged: HistoryRow = preferSavedBody
           ? {
               ...liveProjected,
               body: savedRow.body,
               ...(savedRow.recordedTurnEnded ? { recordedTurnEnded: true } : {}),
-              // Settlement proof belongs to exact rendered bytes: carry live
-              // settlement only when saved bytes are identical, else require
-              // affirmative proof on the saved row itself.
+              // Settlement proof belongs to exact rendered bytes, or affirmative
+              // durable turn-end / whitespace-equivalent settled live anchor.
               markdownSettled: savedTextMatchesLive
                 ? liveProjected.markdownSettled
-                : savedRow.markdownSettled === true
+                : settledViaAnchor
                   ? true
                   : undefined,
               ...(liveProjected.when <= 0 && savedRow.when > 0
@@ -9557,6 +9602,24 @@ function sessionPageMovesBefore(
 const HISTORY_FOLLOW_AFTER_MS = 10_000;
 /** T-1003: the longest one poll round holds the next round for the other lanes. */
 const HISTORY_POLL_ROUND_MS = 2_000;
+
+function normalizeSettledBody(text: string): string {
+  return text.replace(/\r\n?/g, "\n").trimEnd();
+}
+
+function liveProducerId(row: NexusStreamRow): string | null {
+  if (typeof row.messageId !== "string") return null;
+  const id = row.messageId.trim();
+  if (
+    !id ||
+    id.startsWith("nexus-occurrence:v1:") ||
+    id.startsWith("legacy:") ||
+    id.startsWith("legacy-block:")
+  ) {
+    return null;
+  }
+  return id;
+}
 
 function reconcilePactAndLiveRows(
   durableRows: readonly NexusStreamRow[],

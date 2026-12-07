@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import {
+  isRowMarkdownSettled,
   NexusSessionStreamStore,
   SESSION_STREAM_ROW_LIMIT,
   SESSION_QUEUE_COMMAND_LIMIT,
@@ -4655,5 +4656,82 @@ describe("T-937 fast Stop turnActive settlement", () => {
 
     unsubGlobal();
     unsubLane();
+  });
+
+  it("T-1082 v4: seed preserves settledRowRevisions across WS reconnect redraw without settled:true when occurrenceId and content match, and clears on delta or settled:false", () => {
+    const store = new NexusSessionStreamStore();
+    const id = "occ-ws-reconnect";
+    const row = {
+      id,
+      occurrenceId: id,
+      messageId: "m_ws_1",
+      role: "agent" as const,
+      when: 100,
+      text: "1. First item\n2. Second item",
+      sourceSeq: "conn1:10",
+      settled: true,
+    };
+    store.seed("otto", [row], false);
+    expect(isRowMarkdownSettled(store.getSnapshot("otto"), id)).toBe(true);
+
+    // WS reconnect ObserveReader resets sourceSeq and omits settled:true with identical canonical content.
+    store.seed(
+      "otto",
+      [
+        {
+          id,
+          occurrenceId: id,
+          messageId: "m_ws_1",
+          role: "agent" as const,
+          when: 100,
+          text: "1. First item\n2. Second item",
+          sourceSeq: "conn2:1",
+        },
+      ],
+      false,
+      store.getSnapshot("otto").revision,
+    );
+    expect(isRowMarkdownSettled(store.getSnapshot("otto"), id)).toBe(true);
+
+    // Explicitly unsettled redraw (`settled: false`) clears settlement.
+    store.seed(
+      "otto",
+      [
+        {
+          id,
+          occurrenceId: id,
+          messageId: "m_ws_1",
+          role: "agent" as const,
+          when: 100,
+          text: "1. First item\n2. Second item",
+          sourceSeq: "conn2:2",
+          settled: false,
+        },
+      ],
+      true,
+      store.getSnapshot("otto").revision,
+    );
+    expect(isRowMarkdownSettled(store.getSnapshot("otto"), id)).toBe(false);
+
+    // Re-settle, then verify a changed-content redraw clears settledRowRevisions.
+    store.seed("otto", [{ ...row, sourceSeq: "conn2:3", settled: true }], false);
+    expect(isRowMarkdownSettled(store.getSnapshot("otto"), id)).toBe(true);
+    store.seed(
+      "otto",
+      [
+        {
+          id,
+          occurrenceId: id,
+          messageId: "m_ws_1",
+          role: "agent" as const,
+          when: 100,
+          text: "1. First item\n2. Second item\n3. Third item",
+          sourceSeq: "conn2:4",
+        },
+      ],
+      true,
+      store.getSnapshot("otto").revision,
+    );
+    expect(isRowMarkdownSettled(store.getSnapshot("otto"), id)).toBe(false);
   });
 });

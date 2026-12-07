@@ -1244,9 +1244,7 @@ export class NexusSessionStreamStore {
         sameLedger &&
         wasAffirmativelySettled &&
         !openRowIds.has(id) &&
-        row.sourceSeq != null &&
-        snapshot.sourceSeq != null &&
-        snapshot.sourceSeq === row.sourceSeq &&
+        snapshot.settled !== false &&
         (row.occurrenceId ?? null) === (snapshot.occurrenceId ?? null) &&
         sameCanonicalContent(row, snapshot)
       ) {

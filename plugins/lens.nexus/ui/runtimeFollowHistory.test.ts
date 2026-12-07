@@ -2305,3 +2305,124 @@ it("T-1003: a mid-turn live gap is filled from saved history once live has moved
     release();
   }
 });
+
+it("T-1082 v4: anchored preferSavedBody preserves markdownSettled and messageId on trailing newline / turn_end without settling streaming rows", async () => {
+  const { ui } = setupCustom({ memberAgent: "codex" });
+  await ui.store.refresh();
+  const key = ui.sessionLaneKey("trisha", authority);
+  const liveSettled = {
+    id: "live-ws-nl",
+    occurrenceId: "occ-ws-nl",
+    messageId: "m_settled_nl",
+    role: "agent",
+    when: 10,
+    text: "1. First\n2. Second",
+    settled: true,
+    sourceSeq: 10,
+  };
+  const liveStreaming = {
+    id: "live-streaming-row",
+    occurrenceId: "occ-streaming-row",
+    messageId: "m_streaming_row",
+    role: "agent",
+    when: 20,
+    text: "Working",
+    settled: false,
+    sourceSeq: 11,
+  };
+  const saved = [
+    savedHookEvent(1, { kind: "text", data: { itemId: "m_settled_nl", text: "1. First\r\n2. Second\n" } }, 10),
+    savedHookEvent(2, { kind: "turn_end", data: { reason: "completed" } }, 11),
+    savedHookEvent(3, { kind: "text", data: { itemId: "m_streaming_row", text: "Working on more" } }, 20),
+  ];
+  ui.sessionStream.seed(key, [...saved, liveSettled, liveStreaming] as never, true, 0, {
+    canonicalRowIds: saved.map((row) => row.id),
+    canonicalContent: saved as never,
+    liveRowIds: [liveSettled.id, liveStreaming.id],
+    hasBefore: false,
+    hasAfter: false,
+    beforeCursor: null,
+    headRootId: "file-nl",
+    headRevision: 3,
+  });
+
+  const rows = ui.sessionConversationRows("trisha", "Earl", authority);
+  const settledMerged = rows.find((row) => row.messageId === "m_settled_nl");
+  const streamingMerged = rows.find((row) => row.messageId === "m_streaming_row");
+  expect(settledMerged).toMatchObject({
+    body: "1. First\r\n2. Second\n",
+    messageId: "m_settled_nl",
+    projection: "live-aggregate",
+    markdownSettled: true,
+    recordedTurnEnded: true,
+  });
+  expect(streamingMerged?.markdownSettled).not.toBe(true);
+});
+
+it("T-1082 v4: historyFollowRows preserves verified messageId, projection, and markdownSettled for anchored settled rows without fabricating IDs for unanchored saved rows", async () => {
+  vi.useFakeTimers();
+  const earlierTool = { id: "tool-earlier", tool: "Bash", status: "completed", args: "{}", result: "ok" };
+  const savedEvents = [
+    savedHookEvent(1, { kind: "tool_call", data: earlierTool }, 4),
+    savedHookEvent(2, { kind: "text", data: { itemId: "m_unanchored_saved", text: "Unanchored saved message" } }, 5),
+    savedHookEvent(3, { kind: "turn_end", data: { reason: "completed" } }, 6),
+    savedHookEvent(4, { kind: "text", data: { itemId: "m_anchored_follow", text: "1. Check A\n2. Check B" } }, 10),
+    savedHookEvent(5, { kind: "turn_end", data: { reason: "completed" } }, 11),
+    savedHookEvent(6, { kind: "tool_call", data: { id: "tool-newer", tool: "Bash", status: "completed" } }, 12),
+  ];
+  const { ui } = setupCustom({
+    memberAgent: "codex",
+    initialTail: {
+      live: true,
+      turnActive: false,
+      events: [
+        {
+          id: "tool:tool-earlier",
+          role: "tool",
+          when: 4,
+          text: "",
+          tool: { id: "tool-earlier", name: "Bash", status: "done", args: "{}", result: "ok" },
+        },
+        {
+          id: "occ-anchored-follow",
+          occurrenceId: "occ-anchored-follow",
+          messageId: "m_anchored_follow",
+          role: "agent",
+          when: 10,
+          text: "1. Check A\n2. Check B",
+          settled: true,
+          sourceSeq: 5,
+        },
+      ],
+    },
+    initialTranscript: {
+      events: savedEvents,
+      head: { root_id: "file-follow", revision: 6 },
+      cursors: { before: null, after: null },
+      has_before: false,
+      has_after: false,
+    },
+  });
+  await ui.store.refresh();
+  const key = ui.sessionLaneKey("trisha", authority);
+  const release = ui.retainSessionObserver("trisha", authority.sessionId, authority);
+  try {
+    await ui.bootstrapSession("trisha", authority.sessionId, true, authority);
+    await vi.advanceTimersByTimeAsync(14_000);
+    expect(following(ui, key)).toBe(true);
+
+    const rows = ui.sessionConversationRows("trisha", "Earl", authority);
+    const anchored = rows.find((row) => row.body === "1. Check A\n2. Check B");
+    const unanchored = rows.find((row) => row.body === "Unanchored saved message");
+    expect(anchored).toMatchObject({
+      messageId: "m_anchored_follow",
+      projection: "live-aggregate",
+      markdownSettled: true,
+    });
+    expect(unanchored?.messageId).toBeNull();
+    expect(unanchored?.projection).toBeUndefined();
+    expect(unanchored?.markdownSettled).toBeUndefined();
+  } finally {
+    release();
+  }
+});

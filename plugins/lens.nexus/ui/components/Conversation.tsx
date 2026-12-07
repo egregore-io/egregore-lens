@@ -2097,6 +2097,35 @@ function makeLiveConversation(ui: NexusUi) {
 
     useDocumentTitle(mode, target);
 
+    const reReadRef = useRef<{
+      completedAttempt: string | null;
+      inFlightAttempt: string | null;
+      inFlightRequest: number;
+      staleRetries: Map<string, number>;
+    }>({
+      completedAttempt: null,
+      inFlightAttempt: null,
+      inFlightRequest: 0,
+      staleRetries: new Map(),
+    });
+    const [reReadNonce, setReReadNonce] = useState(0);
+    const reReadRetrySeq = useRef(0);
+    const scheduleBoundReReadRetry = useCallback((attempt: string) => {
+      const prior = reReadRef.current.staleRetries.get(attempt) ?? 0;
+      if (prior >= 3) return false;
+      reReadRef.current.staleRetries.set(attempt, prior + 1);
+      const seq = ++reReadRetrySeq.current;
+      void Promise.resolve().then(() => {
+        if (reReadRetrySeq.current === seq) {
+          setReReadNonce((n) => n + 1);
+        }
+      });
+      return true;
+    }, []);
+    useEffect(() => () => {
+      reReadRetrySeq.current += 1;
+    }, []);
+
     const load = useCallback(async (incremental = false) => {
       if (!target) return;
       // A linked thread or captured DM reads only while its captured Gateway is
@@ -2138,6 +2167,12 @@ function makeLiveConversation(ui: NexusUi) {
         dmRecipientCurrent() &&
         (mode !== "session" ||
           ui.sessionLaneKey(target, sessionAuthority) === sessionLaneKey);
+      let boundAttempt: string | null = null;
+      const clearInFlightAttempt = () => {
+        if (reReadRef.current.inFlightRequest === request) {
+          reReadRef.current.inFlightAttempt = null;
+        }
+      };
       try {
         if (mode === "session") {
           if (!sessionAuthority || ui.isSessionUnretained?.(target, sessionAuthority)) return;
@@ -2172,9 +2207,14 @@ function makeLiveConversation(ui: NexusUi) {
           mode === "thread" && gateway !== undefined
             ? ui.syncChannel(target, gateway).then(() => null)
             : ui.conversationRows(mode, target, viewAs, gateway);
-        // This read is the bound read for this (visit, Gateway) pair: the
-        // re-read below does not ask again for the same pair.
-        if (laneGateway !== null && boundTo !== null) reReadFor.current = JSON.stringify([visit.visit, boundTo]);
+        // This read is the bound read for this (visit, Gateway) pair: track it
+        // as in-flight while running, and only mark completed once stamped (or
+        // permanently refused).
+        if (boundTo !== null) {
+          boundAttempt = JSON.stringify([visit.visit, boundTo]);
+          reReadRef.current.inFlightAttempt = boundAttempt;
+          reReadRef.current.inFlightRequest = request;
+        }
         const stampHeld = stampRef.current;
         const keepStamp =
           incremental && mode === "thread" && boundTo !== null &&
@@ -2183,18 +2223,24 @@ function makeLiveConversation(ui: NexusUi) {
         let readBoundTo: string | null = null;
         let readFrom: string | null = null;
         let boundRoster: readonly BoundRosterMember[] | null = null;
+        let rosterStale = false;
         if (boundTo !== null) {
           const [history, roster] = await Promise.allSettled([
             readHistory(boundTo),
             keepStamp ? Promise.resolve(null) : ui.channelRoster(boundTo),
           ]);
+          rosterStale = roster.status === "rejected" && isStaleSourceRead(roster.reason);
           if (history.status === "fulfilled") {
             nextRows = history.value;
             readBoundTo = boundTo;
             readFrom = boundTo;
             boundRoster = roster.status === "fulfilled" ? roster.value : null;
           } else {
-            if (!isCurrent()) return;
+            if (!isCurrent()) {
+              clearInFlightAttempt();
+              return;
+            }
+            if (isStaleSourceRead(history.reason)) throw history.reason;
             if (expectedGateway !== null) throw history.reason;
             if (incremental) throw history.reason;
             // A channel whose lane already shows rows keeps them: a failed
@@ -2206,10 +2252,14 @@ function makeLiveConversation(ui: NexusUi) {
           }
         } else {
           if (incremental && historyBindable) return;
+          if (mode === "thread" && expectedGateway !== null && visit.gateway === null) return;
           nextRows = await readHistory(expectedGateway ?? undefined);
           readFrom = expectedGateway;
         }
-        if (!isCurrent()) return;
+        if (!isCurrent()) {
+          clearInFlightAttempt();
+          return;
+        }
         // Reads started under an authority the store has since retired never
         // stamp the shown rows.
         const after = liveVisit();
@@ -2217,10 +2267,27 @@ function makeLiveConversation(ui: NexusUi) {
           readBoundTo !== null && boundRoster !== null && after.visit === visit.visit && after.gateway === readBoundTo
             ? { gateway: readBoundTo, visit: visit.visit, agents: provedAgents(boundRoster) }
             : null;
+        clearInFlightAttempt();
         if (nextRows !== null) setRows(nextRows);
         if (!keepStamp) {
           setRowsSource(stamped);
           stampRef.current = stamped ? { gateway: stamped.gateway, visit: stamped.visit } : null;
+        }
+        if (boundAttempt !== null) {
+          if (keepStamp || stamped !== null) {
+            reReadRef.current.completedAttempt = boundAttempt;
+            reReadRef.current.staleRetries.delete(boundAttempt);
+          } else if (
+            rosterStale ||
+            after.visit !== visit.visit ||
+            after.gateway !== readBoundTo
+          ) {
+            if (!scheduleBoundReReadRetry(boundAttempt)) {
+              reReadRef.current.completedAttempt = boundAttempt;
+            }
+          } else {
+            reReadRef.current.completedAttempt = boundAttempt;
+          }
         }
         // The Gateway these rows were read from: the bound or linked one, else
         // the connected one if it did not change during the read; else none.
@@ -2232,10 +2299,19 @@ function makeLiveConversation(ui: NexusUi) {
         setRailRowsGateway(mode === "thread" && readFrom !== null && after.gateway === readFrom ? readFrom : null);
         setLoadError(null);
       } catch (error) {
+        clearInFlightAttempt();
         if (!isCurrent() || (mode === "session" && ui.isSessionUnretained?.(target, sessionAuthority))) return;
         // T-967: a read that raced a source/credential rotation was discarded. Keep the rows
-        // on screen and show no error; the next refresh re-reads.
-        if (isStaleSourceRead(error)) return;
+        // on screen and show no error; schedule a bounded re-read.
+        if (isStaleSourceRead(error)) {
+          if (boundAttempt !== null && !scheduleBoundReReadRetry(boundAttempt)) {
+            reReadRef.current.completedAttempt = boundAttempt;
+          }
+          return;
+        }
+        if (boundAttempt !== null) {
+          reReadRef.current.completedAttempt = boundAttempt;
+        }
         ui.ctx.fail(`nexus.history(${target})`, error);
         setLoadError({
           laneKey: bannerLaneKey,
@@ -2261,11 +2337,11 @@ function makeLiveConversation(ui: NexusUi) {
       dmCapturedVerified,
       bannerLaneKey,
       historyBindable,
-      laneGateway,
       linkedGatewayUrl,
       linkedSourceBlocked,
       mode,
       runtimeSessionId,
+      scheduleBoundReReadRetry,
       sessionAuthority,
       sessionLaneKey,
       target,
@@ -2293,6 +2369,9 @@ function makeLiveConversation(ui: NexusUi) {
       setRowsGateway(null);
       setRailRowsGateway(null);
       setLoadError(null);
+      reReadRef.current.completedAttempt = null;
+      reReadRef.current.inFlightAttempt = null;
+      reReadRef.current.staleRetries.clear();
     }, [bannerLaneKey, mode, target, ui]);
 
     // The project rail's unread mark (C35 rail rows): while this conversation
@@ -2362,17 +2441,54 @@ function makeLiveConversation(ui: NexusUi) {
     const stampedGateway = rowsSource?.gateway ?? null;
     const visitNumber = currentVisit.visit;
     const visitGateway = currentVisit.gateway;
-    const reReadFor = useRef<string | null>(null);
+    // If a bound read failed before roster/threads recovered for the same
+    // sourceEpoch, clear the completed-attempt gate when roster or threads
+    // updates so the bound read can stamp rowsSource without wedging.
     useEffect(() => {
-      if (!historyBindable || !rowsLoaded || visitGateway === null) return;
+      if (rowsSource !== null || snapshot.errors.members !== undefined) return;
+      if (reReadRef.current.completedAttempt !== null) {
+        reReadRef.current.completedAttempt = null;
+        reReadRef.current.staleRetries.clear();
+        setReReadNonce((n) => n + 1);
+      }
+    }, [
+      rowsSource,
+      snapshot.errors.members,
+      snapshot.members,
+      snapshot.rosterEpoch,
+      snapshot.sourceEpoch,
+      snapshot.threads,
+    ]);
+    useEffect(() => {
+      if (!historyBindable || visitGateway === null) return;
+      if (mode === "dm" && dmCapturedRecipient && !dmCapturedVerified) return;
       const expectedGateway = linkedGatewayUrl ?? dmCapturedGatewayUrl;
       if (expectedGateway !== null && visitGateway !== expectedGateway) return;
       if (stampedVisit === visitNumber && stampedGateway === visitGateway) return;
       const attempt = JSON.stringify([visitNumber, visitGateway]);
-      if (reReadFor.current === attempt) return;
-      reReadFor.current = attempt;
+      if (!rowsLoaded && !reReadRef.current.staleRetries.has(attempt)) return;
+      if (
+        reReadRef.current.completedAttempt === attempt ||
+        reReadRef.current.inFlightAttempt === attempt
+      ) {
+        return;
+      }
       void load();
-    }, [dmCapturedGatewayUrl, historyBindable, linkedGatewayUrl, load, rowsLoaded, stampedGateway, stampedVisit, visitGateway, visitNumber]);
+    }, [
+      dmCapturedGatewayUrl,
+      dmCapturedRecipient,
+      dmCapturedVerified,
+      historyBindable,
+      linkedGatewayUrl,
+      load,
+      mode,
+      reReadNonce,
+      rowsLoaded,
+      stampedGateway,
+      stampedVisit,
+      visitGateway,
+      visitNumber,
+    ]);
 
     // A mounted lane owns a live projection even when a right-rail surface has
     // focus. `active` controls execution/navigation authority only; using it as
@@ -2675,7 +2791,7 @@ function makeLiveConversation(ui: NexusUi) {
           row.channel !== "reasoning" &&
           row.channel !== "compaction" &&
           row.channel !== "command" &&
-          row.messageId
+          isVerifiedSessionMessageId(row.messageId)
             ? { ...row, boundAgent: true }
             : row,
         );
@@ -4369,6 +4485,17 @@ function provedAgents(roster: readonly BoundRosterMember[]): ReadonlyMap<string,
  */
 function isAgentKind(kind: string | null | undefined): boolean {
   return typeof kind === "string" && (kind === "agent" || kind.endsWith(".agent"));
+}
+
+function isVerifiedSessionMessageId(messageId: string | null | undefined): boolean {
+  if (typeof messageId !== "string") return false;
+  const id = messageId.trim();
+  return (
+    id.length > 0 &&
+    !id.startsWith("nexus-occurrence:v1:") &&
+    !id.startsWith("legacy:") &&
+    !id.startsWith("legacy-block:")
+  );
 }
 
 function resolveRemoteDmMember(

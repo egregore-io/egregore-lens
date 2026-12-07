@@ -506,9 +506,19 @@ class CommentFileOwnerEndpoint(BaseModel):
     node: str | None = None
 
 
+class CommentDirectReviewRecipient(BaseModel):
+    """Explicit standalone PDF/HTML review ``@mention`` recipient (no stored file owner needed)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    endpoint: CommentFileOwnerEndpoint
+    label: str
+
+
 class CommentEntryAdmitArgs(BaseModel):
     """``comments.entry_admit``: admit a saved local comment for delivery to
-    1 to 32 explicit thread recipients or one standalone file's stored owner.
+    1 to 32 explicit thread recipients, one standalone file's stored owner,
+    or one explicitly ``@mentioned`` standalone PDF/HTML review recipient.
     The caller supplies no authority, evidence or mention fields."""
 
     model_config = ConfigDict(extra="forbid")
@@ -516,6 +526,7 @@ class CommentEntryAdmitArgs(BaseModel):
     entry_id: str
     recipients: list[CommentEntryAdmitRecipient] = Field(default_factory=list, max_length=32)
     file_owner: CommentFileOwnerEndpoint | None = Field(default=None, exclude=True)
+    direct_recipient: CommentDirectReviewRecipient | None = Field(default=None, exclude=True)
     #: Optional precondition for a NEW admission (a frozen admission's replay
     #: ignores it): the membership the send was decided on. A precondition,
     #: not part of the admission request: never dumped.
@@ -529,11 +540,13 @@ class CommentEntryAdmitArgs(BaseModel):
 
     @model_validator(mode="after")
     def _one_audience(self) -> CommentEntryAdmitArgs:
-        if self.file_owner is None:
+        if self.file_owner is not None and self.direct_recipient is not None:
+            raise ValueError("comment admission cannot combine file_owner and direct_recipient")
+        if self.file_owner is None and self.direct_recipient is None:
             if not self.recipients:
                 raise ValueError("comment admission needs at least one recipient")
         elif self.recipients or self.expected_membership is not None or self.expected_links is not None:
-            raise ValueError("file-owner admission cannot include project recipients or link proofs")
+            raise ValueError("direct file admission cannot include project recipients or link proofs")
         return self
 
 

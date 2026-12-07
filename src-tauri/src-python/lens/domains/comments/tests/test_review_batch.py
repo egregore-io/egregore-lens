@@ -22,6 +22,7 @@ from lens.schemas import (
     CommentDeliveryBatchMemberInput,
     CommentDeliveryBatchPrepareArgs,
     CommentDeliveryBatchReceiptArgs,
+    CommentDirectReviewRecipient,
     CommentEntryAdmitArgs,
     CommentRecipientAddArgs,
     CommentReviewBatchSnapshot,
@@ -291,3 +292,84 @@ def test_review_batches_refuse_different_files_and_noncanonical_aliases(store):
     with pytest.raises(ValueError, match="exact resolved path"):
         _prepare(args.model_copy(update={"path": str(alias)}))
     assert db_rows(store["db"], "comment_dispatch_claims") == []
+
+
+@pytest.mark.parametrize("suffix", [".pdf", ".html"])
+def test_direct_review_recipient_admits_standalone_pdf_or_html_without_stored_owner(store, suffix):
+    """T-1035 / TH-394: @mention on a standalone PDF or HTML document sends with the
+    marked screenshot without requiring any file_owners setup, while preserving replay
+    immutability and refusing non-review files or project-owned files."""
+    path = store["tmp"] / f"unowned{suffix}"
+    if suffix == ".pdf":
+        _pdf(path)
+    else:
+        path.write_text("<p>Hello</p>", encoding="utf-8")
+
+    endpoint = _standalone_owner().direct
+    assert endpoint is not None
+    thread, entry = _entry(path, "@trisha make this blue")
+    assert db_rows(store["db"], "file_owners") == []
+    direct_arg = CommentDirectReviewRecipient(endpoint=endpoint, label="trisha")
+
+    # Ordinary file_owner admission STILL refuses when no owner is assigned!
+    with pytest.raises(RuntimeError, match="assigned file owner changed"):
+        run(comment_entry_admit_impl(CommentEntryAdmitArgs(
+            entry_id=entry.id, file_owner=endpoint, for_batch=True,
+        ), _FakeHandle()))
+
+    # Explicit direct_recipient admission succeeds with ZERO file_owners rows!
+    first = run(comment_entry_admit_impl(CommentEntryAdmitArgs(
+        entry_id=entry.id, direct_recipient=direct_arg, for_batch=True,
+    ), _FakeHandle()))
+    assert not first.replayed
+    (admitted,) = first.recipients
+    assert admitted.label == "trisha"
+    assert db_rows(store["db"], "file_owners") == []
+
+    # Replaying with the exact same endpoint is idempotent; changing endpoint refuses.
+    replayed = run(comment_entry_admit_impl(CommentEntryAdmitArgs(
+        entry_id=entry.id, direct_recipient=direct_arg, for_batch=True,
+    ), _FakeHandle()))
+    assert replayed.replayed and replayed.recipients[0].snapshot_id == admitted.snapshot_id
+    other_endpoint = endpoint.model_copy(update={"agent_id": "a_other"})
+    with pytest.raises(RuntimeError, match="frozen"):
+        run(comment_entry_admit_impl(CommentEntryAdmitArgs(
+            entry_id=entry.id,
+            direct_recipient=CommentDirectReviewRecipient(endpoint=other_endpoint, label="other"),
+            for_batch=True,
+        ), _FakeHandle()))
+
+    # Preparing the visual review batch attaches the verified PNG and builds numbered body.
+    digest, png = _snapshot(store["home"], _png())
+    batch_res = _prepare(CommentDeliveryBatchPrepareArgs(
+        path=str(path),
+        recipient=admitted.recipient,
+        recipient_label="trisha",
+        members=[_member(thread, entry, admitted)],
+        review_snapshot=CommentReviewBatchSnapshot(sha256=digest),
+    ))
+    assert not batch_res.replayed and batch_res.batch is not None
+    assert "\n1. @trisha make this blue\n" in batch_res.batch.message_body
+    assert batch_res.batch.message_body.endswith(f"Attachments:\n- Review snapshot: {png}\n  thumbnail: {png}")
+
+    # Refuses standalone non-PDF/HTML image files.
+    img_path = store["tmp"] / "unowned.png"
+    img_path.write_bytes(_png())
+    _, img_entry = _entry(img_path, "@trisha check image")
+    with pytest.raises(RuntimeError, match="standalone PDF or HTML"):
+        run(comment_entry_admit_impl(CommentEntryAdmitArgs(
+            entry_id=img_entry.id, direct_recipient=direct_arg, for_batch=True,
+        ), _FakeHandle()))
+
+    # Refuses project-owned files (project threads must use linked recipients).
+    proj_doc = store["tmp"] / f"owned{suffix}"
+    if suffix == ".pdf":
+        _pdf(proj_doc)
+    else:
+        proj_doc.write_text("<p>Project</p>", encoding="utf-8")
+    owner_proj = project("Proj")
+    _, proj_entry = _entry(proj_doc, "@trisha project doc", project_id=owner_proj.id)
+    with pytest.raises(RuntimeError, match="standalone reviewed document"):
+        run(comment_entry_admit_impl(CommentEntryAdmitArgs(
+            entry_id=proj_entry.id, direct_recipient=direct_arg, for_batch=True,
+        ), _FakeHandle()))

@@ -5,6 +5,7 @@ import {
   render,
   screen,
   waitFor,
+  within,
   act,
 } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -501,6 +502,81 @@ it("keeps an older HTML version visible but refuses the snapshot send", async ()
   expect(send.disabled).toBe(true);
   fireEvent.click(send);
   expect(fixture.review.sendEntry).not.toHaveBeenCalled();
+});
+
+it("T-1035 / TH-394: HTML @mention reply sends marked screenshot without owner setup; plain reply stays local", async () => {
+  const path = "/unowned.html";
+  const note1 = namedMark("mark-1", "entry-1", null, 1, "Initial local note");
+  const trisha = htmlOwner("a_trisha", "trisha");
+  const send = vi.fn<CommentDelivery["send"]>(async () => ({ status: "accepted", providerId: "lens.nexus", messageId: "m-html" }));
+  const delivery: CommentDelivery = { ...htmlDelivery([trisha]), send };
+  const replyEntry = { ...note1.entries[0], id: "entry-2", body: "@trisha make this blue", recipients: [] };
+  let currentFile = { ...doc(path), project_id: null, marks: [note1] };
+  fixture.review.open.mockImplementation(async () => currentFile);
+  fixture.port.appendComment.mockImplementation(async (_threadId: string, body: string) => {
+    currentFile = {
+      ...currentFile,
+      marks: [{
+        ...note1,
+        entries: [...note1.entries, { ...replyEntry, body }],
+      }],
+    };
+  });
+  fixture.review.sendEntry.mockResolvedValue(replyEntry);
+  fixture.port.admitForDelivery.mockResolvedValue({
+    recipients: [{ snapshotId: "snap-html-2", recipient: trisha.recipient, label: "trisha" }],
+  });
+  fixture.port.prepareDeliveryBatch.mockResolvedValue({
+    replayed: false,
+    batch: {
+      id: "batch-html-2",
+      state: "pending",
+      idempotencyKey: "lens-comment-review-batch:html-2",
+      messageBody: "HTML review comments\n\n1. @trisha make this blue\n\nAttachments:\n- Review snapshot: /lens/review-snapshots/a.png\n  thumbnail: /lens/review-snapshots/a.png",
+      members: [{ threadId: "mark-1", entryId: "entry-2", entryRecipientId: "snap-html-2" }],
+    },
+  });
+  const capture = vi.fn(async () => ({ sha256: "a".repeat(64) }));
+  vi.stubGlobal("lensElectron", { captureReviewSnapshot: capture });
+
+  // Standalone HTML with NO owner setup (target: null)!
+  const { container } = render(
+    <FileReviewHost
+      path={path}
+      kind="html"
+      projectRoot={null}
+      standaloneAgent={{ path, target: null, delivery, saving: false, selectOwner: vi.fn() }}
+    />,
+  );
+  await setHtmlViewport(container, "mark-1");
+
+  // Open note 1 card
+  fireEvent.click(screen.getByRole("button", { name: /Initial local note/ }));
+  const card = await screen.findByRole("dialog", { name: "Note 1" });
+  expect(within(card).getByText("To send to an agent, type @")).toBeTruthy();
+  const replyInput = within(card).getByRole("textbox", { name: "Reply" });
+  expect(replyInput.getAttribute("title")).toBe("To send to an agent, type @");
+
+  // 1) Plain reply without @mention saves locally with ZERO capture/send!
+  fireEvent.change(replyInput, { target: { value: "Keep as local note" } });
+  fireEvent.submit(replyInput.closest("form")!);
+  await waitFor(() => expect(fixture.port.appendComment).toHaveBeenCalledWith("mark-1", "Keep as local note"));
+  expect(capture).not.toHaveBeenCalled();
+  expect(fixture.port.prepareDeliveryBatch).not.toHaveBeenCalled();
+  expect(send).not.toHaveBeenCalled();
+
+  // 2) Reply with @trisha automatically captures & sends the marked HTML screenshot via directRecipient!
+  fireEvent.change(replyInput, { target: { value: "@trisha make this blue" } });
+  fireEvent.submit(replyInput.closest("form")!);
+  expect(await screen.findByText("Sent the marked HTML screenshot.")).toBeTruthy();
+  expect(capture).toHaveBeenCalledTimes(1);
+  expect(fixture.port.admitForDelivery).toHaveBeenCalledWith(
+    "entry-2",
+    [],
+    { directRecipient: { endpoint: trisha.direct, label: "trisha" }, forBatch: true },
+  );
+  expect(send).toHaveBeenCalledTimes(1);
+  expect(send.mock.calls[0]![0]).toEqual(trisha);
 });
 
 it("sends an external image's stored-project and standalone notes under separate, accurate labels", async () => {

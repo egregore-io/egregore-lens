@@ -204,4 +204,15 @@ describe("send marked document review", () => {
       expect(f.record).not.toHaveBeenCalled();
     }
   });
+
+  it("admits standalone @mention snapshot sends via directRecipient without requiring a stored file owner", async () => {
+    const f = setup(local, `PDF review comments\n\nAttachments:\n- Review snapshot: ${image}\n  thumbnail: ${image}`);
+    const result = await sendReviewSnapshot({ ...f.args, directWithoutOwner: true, mentionTriggered: true });
+    expect(result.attached).toBe(true);
+    expect(f.admit).toHaveBeenCalledWith("entry1", [], {
+      directRecipient: { endpoint: local.direct, label: local.label },
+      forBatch: true,
+    });
+    expect(f.send).toHaveBeenCalledOnce();
+  });
 });

@@ -22,7 +22,7 @@ import { sha256Hex } from "./pdfSha256";
 const pdfStyles = readFileSync(resolve(__dirname, "./PdfEditor.css"), "utf8");
 
 const mocks = vi.hoisted(() => ({
-  sendReviewNote: vi.fn(),
+  defaultSend: vi.fn<CommentDelivery["send"]>(async () => ({ status: "accepted", providerId: "nexus", messageId: "m1" })),
   projectDeliveryFor: vi.fn<(_projectId: string | null) => CommentDelivery | null | undefined>(),
   port: {
     subscribe: vi.fn(() => () => {}),
@@ -65,12 +65,8 @@ vi.mock("@/stores/extensions/commentDelivery", () => ({
     storedRecipientLabel: () => null,
     askerLinkId: null,
     assigneeLinkId: null,
-    send: vi.fn(async () => ({ status: "accepted", providerId: "nexus", messageId: "m1" })),
+    send: mocks.defaultSend,
   }),
-}));
-
-vi.mock("../review/sendReviewNote", () => ({
-  sendReviewNote: (...args: unknown[]) => mocks.sendReviewNote(...args),
 }));
 
 vi.mock("pdfjs-dist/legacy/build/pdf.mjs", async () => {
@@ -489,9 +485,68 @@ async function createUnifiedHarness(options: {
     }
   });
 
-  mocks.sendReviewNote.mockImplementation(async () => {
-    callOrder.push("sendReviewNote");
+  const addedRecipients = new Map<string, CommentRecipientView[]>();
+  mocks.port.listRecipients.mockImplementation(async (threadId: string) => addedRecipients.get(threadId) ?? []);
+  mocks.port.addRecipient.mockImplementation(async (threadId: string, recipient: CommentDeliveryTarget["recipient"]) => {
+    const row: CommentRecipientView = {
+      ...recipient,
+      id: `tr-${recipient.targetId}`,
+      label: recipient.targetId,
+      removed: false,
+    };
+    addedRecipients.set(threadId, [...(addedRecipients.get(threadId) ?? []), row]);
+    return row;
   });
+  mocks.port.admitForDelivery.mockImplementation(
+    async (
+      entryId: string,
+      recipients: readonly { threadRecipientId: string; label: string }[],
+      options?: { fileOwner?: { providerId: string; gatewayUrl: string; agentId: string; node: string | null }; directRecipient?: { endpoint: { providerId: string; gatewayUrl: string; agentId: string; node: string | null }; label: string }; expectedLinks?: readonly { recipient: CommentRecipientView }[] },
+    ) => {
+      const directEp = options?.directRecipient?.endpoint ?? options?.fileOwner;
+      const recipient = directEp
+        ? fileOwnerRecipient(directEp)
+        : options?.expectedLinks?.[0]?.recipient ?? mocks.targets[0]!.recipient;
+      const label = options?.directRecipient?.label ?? recipients[0]?.label ?? recipient.targetId;
+      return {
+        entryId,
+        entryAlias: "TH-1#1",
+        replayed: false,
+        recipients: [{ snapshotId: `snap-${entryId}`, recipient, label, deliveryState: null, message: "" }],
+      };
+    },
+  );
+  mocks.port.prepareDeliveryBatch.mockImplementation(
+    async (args: { path: string; recipient: CommentRecipientView; recipientLabel: string; members: readonly { threadId: string; entryId: string; entryRecipientId: string }[]; reviewSnapshot?: { sha256: string | null } }) => {
+      callOrder.push("sendReviewSnapshot");
+      const sha = args.reviewSnapshot?.sha256;
+      const trailer = sha
+        ? `\n\nAttachments:\n- Review snapshot: /lens/review-snapshots/${sha}.png\n  thumbnail: /lens/review-snapshots/${sha}.png`
+        : "\n\nImage not delivered. The owner cannot open a file from this machine.";
+      return {
+        replayed: false,
+        batch: {
+          id: `batch-${args.members[0]?.entryId ?? "1"}`,
+          path: args.path,
+          recipient: args.recipient,
+          recipientLabel: args.recipientLabel,
+          messageBody: `PDF review comments on ${args.path}:${trailer}`,
+          idempotencyKey: `lens-comment-review-batch:${args.members[0]?.entryRecipientId ?? "1"}`,
+          state: "pending",
+          providerId: null,
+          messageId: null,
+          detail: "",
+          members: args.members.map((m, idx) => ({ ordinal: idx + 1, ...m })),
+          createdAt: 1,
+          updatedAt: 1,
+        },
+      };
+    },
+  );
+  mocks.port.recordBatchReceipt.mockImplementation(async (batchId: string) => ({
+    id: batchId,
+    state: "accepted_by_bus",
+  }));
 
   const saveBinaryFileCopy = vi.fn(async ({ bytes }: { bytes: Uint8Array }) => ({
     path: "/repo/brief copy.pdf",
@@ -578,12 +633,16 @@ async function createUnifiedHarness(options: {
 
 describe("T-652 Slice 3 — Unified PDF Editor mounted suite", () => {
   beforeEach(() => {
-    mocks.sendReviewNote.mockReset();
+    mocks.defaultSend.mockReset().mockResolvedValue({ status: "accepted", providerId: "nexus", messageId: "m1" });
     mocks.projectDeliveryFor.mockReset();
-    mocks.port.listRecipients.mockReset();
+    mocks.port.listRecipients.mockReset().mockResolvedValue([]);
     mocks.port.appendComment.mockReset();
     mocks.port.closeThread.mockReset();
     mocks.port.reopenThread.mockReset();
+    mocks.port.addRecipient.mockReset();
+    mocks.port.admitForDelivery.mockReset();
+    mocks.port.prepareDeliveryBatch.mockReset();
+    mocks.port.recordBatchReceipt.mockReset();
     mocks.port.subscribe.mockImplementation(() => () => {});
   });
 
@@ -768,6 +827,84 @@ describe("T-652 Slice 3 — Unified PDF Editor mounted suite", () => {
       expect(h.reviewApi.sendEntry).not.toHaveBeenCalled();
       expect(mocks.port.admitForDelivery).not.toHaveBeenCalled();
     });
+
+    it("T-1035 / TH-394: single @mention comment on standalone PDF (no owner setup) sends marked screenshot; plain note stays local", async () => {
+      const h = await createUnifiedHarness({ projectId: null });
+      const trisha = target("trisha");
+      const trishaSend = vi.fn<CommentDelivery["send"]>(async () => ({
+        status: "accepted",
+        providerId: "lens.nexus",
+        messageId: "m-t1035",
+      }));
+      const delivery: CommentDelivery = { ...routeFor(trisha), send: trishaSend };
+      const { capture, finish } = awaitingCapture();
+
+      // Standalone PDF with NO owner assigned (target: null)!
+      const { container } = h.renderViewer(ownerState(h.path, delivery, null));
+      const { root } = await bindGeometry(container);
+
+      // Click on page 1 in Comment tool (or create a draft mark by pointer drag on page 1)
+      fireEvent.click(screen.getByRole("button", { name: "Comment" }));
+      const overlay = container.querySelector<HTMLElement>(".pdf-overlay-layer")!;
+      vi.spyOn(overlay, "getBoundingClientRect").mockReturnValue({
+        x: 0, y: 0, left: 0, top: 0, width: 680, height: 880, right: 680, bottom: 880, toJSON: () => ({}),
+      });
+      fireEvent.pointerDown(overlay, { button: 0, clientX: 80, clientY: 120 });
+      fireEvent.pointerMove(overlay, { button: 0, clientX: 260, clientY: 200 });
+      fireEvent.pointerUp(overlay, { button: 0, clientX: 260, clientY: 200 });
+
+      const draftCard = await screen.findByRole("dialog", { name: "New note 1" });
+      expect(within(draftCard).queryByRole("checkbox", { name: /Send to/i })).toBeNull();
+      expect(within(draftCard).getByText("To send to an agent, type @")).toBeTruthy();
+
+      const textarea = within(draftCard).getByRole("textbox", { name: "What should change, and how?" });
+      expect(textarea.getAttribute("title")).toBe("To send to an agent, type @");
+
+      // 1) Plain note without @mention saves locally without capturing or sending!
+      fireEvent.change(textarea, { target: { value: "Just a personal note" } });
+      fireEvent.click(within(draftCard).getByRole("button", { name: "Save note" }));
+      await screen.findByRole("button", { name: "Comment thread 1" });
+      expect(capture).not.toHaveBeenCalled();
+      expect(mocks.port.prepareDeliveryBatch).not.toHaveBeenCalled();
+      expect(trishaSend).not.toHaveBeenCalled();
+
+      // 2) Replying with @trisha on Comment thread 1 automatically captures & sends the marked PDF screenshot
+      //    using directRecipient (no stored file owner needed)!
+      const threadCard = await screen.findByRole("dialog", { name: "Comment thread 1" });
+      expect(within(threadCard).queryByRole("checkbox", { name: /Send to/i })).toBeNull();
+      expect(within(threadCard).getByText("To send to an agent, type @")).toBeTruthy();
+
+      // Give the newly rendered pin a visible bounding rect inside page 1.
+      const pinEl = container.querySelector<HTMLElement>('[data-pdf-mark-pin="th-1"]')!;
+      vi.spyOn(pinEl, "getBoundingClientRect").mockReturnValue({
+        x: 120, y: 180, left: 120, top: 180, width: 24, height: 24, right: 144, bottom: 204, toJSON: () => ({}),
+      });
+
+      const replyInput = within(threadCard).getByRole("textbox", { name: "Reply to comment thread" });
+      fireEvent.change(replyInput, { target: { value: "@trisha make this blue" } });
+      expect(within(threadCard).getByText(/Will send to @trisha with screenshot/i)).toBeTruthy();
+      fireEvent.click(within(threadCard).getByRole("button", { name: "Send reply to agent" }));
+
+      await waitFor(() => expect(capture).toHaveBeenCalledTimes(1));
+      expect(root.getAttribute("data-review-snapshot-capturing")).toBe("true");
+      await act(async () => finish());
+
+      expect(await screen.findByText("Sent the marked PDF screenshot.")).toBeTruthy();
+      expect(mocks.port.admitForDelivery).toHaveBeenCalledWith(
+        "ent-th-1-2",
+        [],
+        { directRecipient: { endpoint: trisha.direct, label: "trisha" }, forBatch: true },
+      );
+      expect(mocks.port.prepareDeliveryBatch).toHaveBeenCalledWith(expect.objectContaining({
+        path: h.path,
+        recipient: trisha.recipient,
+        recipientLabel: "trisha",
+        reviewSnapshot: { sha256 },
+      }));
+      expect(trishaSend).toHaveBeenCalledTimes(1);
+      expect(trishaSend.mock.calls[0]![0]).toEqual(trisha);
+      expect(trishaSend.mock.calls[0]![1].text).toContain(`/lens/review-snapshots/${sha256}.png`);
+    });
   });
 
   it("1. renders ONE unified surface on open with zero Review file toggle, zero Read/Edit wall, manual tools, History, and ambient AI bar", async () => {
@@ -835,15 +972,15 @@ describe("T-652 Slice 3 — Unified PDF Editor mounted suite", () => {
     await waitFor(() => {
       expect(within(popover).getByRole("alert").textContent).toContain("Disk is read-only");
     });
-    expect(mocks.sendReviewNote).not.toHaveBeenCalled();
+    expect(mocks.port.prepareDeliveryBatch).not.toHaveBeenCalled();
     expect(promptInput.value).toBe("Verify SLA number");
 
-    // Allow save to succeed and retry Send -> saves BEFORE calling sendReviewNote
+    // Allow save to succeed and retry Send -> saves BEFORE calling sendReviewSnapshot
     h.setFailSave(false);
     fireEvent.submit(promptInput.closest("form")!);
 
     await waitFor(() => {
-      expect(mocks.sendReviewNote).toHaveBeenCalledTimes(1);
+      expect(mocks.port.prepareDeliveryBatch).toHaveBeenCalledTimes(1);
     });
     expect(h.callOrder).toEqual([
       "saveBinaryFileEdit", // failed first attempt
@@ -851,10 +988,10 @@ describe("T-652 Slice 3 — Unified PDF Editor mounted suite", () => {
       "recordSave:auto_before_send",
       "review.note",
       "review.sendEntry",
-      "sendReviewNote",
+      "sendReviewSnapshot",
     ]);
     // Popover closes after successful send
-    expect(screen.queryByRole("dialog", { name: "Ask AI about selection" })).toBeNull();
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Ask AI about selection" })).toBeNull());
   });
 
   it("keeps the project PDF's linked recipient picker when the shared Editor has no standalone owner", async () => {
@@ -868,8 +1005,8 @@ describe("T-652 Slice 3 — Unified PDF Editor mounted suite", () => {
     const editor = screen.getByRole("textbox", { name: "Ask AI about this PDF" });
     fireEvent.change(editor, { target: { value: "Review the project brief" } });
     fireEvent.submit(editor.closest("form")!);
-    await waitFor(() => expect(mocks.sendReviewNote).toHaveBeenCalledTimes(1));
-    expect(mocks.sendReviewNote.mock.calls[0][2]).toEqual(mocks.targets[1]);
+    await waitFor(() => expect(mocks.defaultSend).toHaveBeenCalledTimes(1));
+    expect(mocks.defaultSend.mock.calls[0]![0]).toEqual(mocks.targets[1]);
     expect(h.reviewApi.note).toHaveBeenCalledWith(expect.objectContaining({ project_id: "proj-1" }));
   });
 
@@ -881,6 +1018,7 @@ describe("T-652 Slice 3 — Unified PDF Editor mounted suite", () => {
       recipient: { projectId: "", kind: "fixture-direct", source: "nexus", targetId: "fixture-peer" },
       state: "online",
     };
+    const standaloneSend = vi.fn<CommentDelivery["send"]>(async () => ({ status: "accepted", providerId: "nexus", messageId: "m-stand" }));
     h.renderViewer({
       path: h.path,
       delivery: {
@@ -888,7 +1026,7 @@ describe("T-652 Slice 3 — Unified PDF Editor mounted suite", () => {
         projectManagerLinkId: null,
         assigneeLinkId: null,
         unavailableReason: null,
-        send: vi.fn(),
+        send: standaloneSend,
       },
       target,
       saving: false,
@@ -901,18 +1039,19 @@ describe("T-652 Slice 3 — Unified PDF Editor mounted suite", () => {
     const editor = screen.getByRole("textbox", { name: "Ask AI about this PDF" });
     fireEvent.change(editor, { target: { value: "Move the first paragraph" } });
     fireEvent.submit(editor.closest("form")!);
-    await waitFor(() => expect(mocks.sendReviewNote).toHaveBeenCalledTimes(1));
-    expect(mocks.sendReviewNote.mock.calls[0][2]).toEqual(target);
+    await waitFor(() => expect(standaloneSend).toHaveBeenCalledTimes(1));
+    expect(standaloneSend.mock.calls[0]![0]).toEqual(target);
     expect(h.reviewApi.note.mock.calls[0][0]).not.toHaveProperty("project_id");
   });
 
   it("keeps a historical project pin's exact audience while new standalone notes use the file owner", async () => {
     const h = await createUnifiedHarness({ projectId: null, activeProjectId: "different-project" });
+    const ownerDirect = { providerId: "lens.nexus", gatewayUrl: "https://nexus.test", agentId: "peer-owner", node: "peer" };
     const owner: CommentDeliveryTarget = {
       linkId: "standalone-owner",
       label: "Box@peer",
-      recipient: { projectId: "", kind: "fixture-direct", source: "nexus", targetId: "peer-owner" },
-      direct: { providerId: "lens.nexus", gatewayUrl: "https://nexus.test", agentId: "peer-owner", node: "peer" },
+      recipient: fileOwnerRecipient(ownerDirect),
+      direct: ownerDirect,
       state: "online",
     };
     const legacy: CommentDeliveryTarget = {
@@ -939,59 +1078,55 @@ describe("T-652 Slice 3 — Unified PDF Editor mounted suite", () => {
     }];
     const row: CommentRecipientView = { ...legacy.recipient, id: "exact-membership", label: legacy.label, removed: false };
     mocks.port.listRecipients.mockResolvedValue([row]);
+    const legacySend = vi.fn<CommentDelivery["send"]>(async () => ({ status: "accepted", providerId: "lens.nexus", messageId: "m-leg" }));
     const legacyDelivery: CommentDelivery = {
       targets: [projectManager, legacy],
       projectManagerLinkId: projectManager.linkId,
       assigneeLinkId: null,
       unavailableReason: null,
-      send: vi.fn(),
+      send: legacySend,
     };
     mocks.projectDeliveryFor.mockImplementation((projectId) => projectId === "old-project" ? legacyDelivery : undefined);
+    const ownerSend = vi.fn<CommentDelivery["send"]>(async () => ({ status: "accepted", providerId: "lens.nexus", messageId: "m-own" }));
     const ownerDelivery: CommentDelivery = {
       targets: [owner], projectManagerLinkId: null, assigneeLinkId: null,
-      unavailableReason: null, send: vi.fn(),
+      unavailableReason: null, send: ownerSend,
     };
     const selectOwner = vi.fn();
     h.renderViewer({ path: h.path, delivery: ownerDelivery, target: owner, saving: false, selectOwner });
     fireEvent.click(await screen.findByRole("button", { name: "Comment thread 1" }));
     const pin = await screen.findByRole("dialog", { name: "Comment thread 1" });
-    await waitFor(() => expect(within(pin).getByRole<HTMLSelectElement>(
-      "combobox", { name: "Agent recipient for comment reply" },
-    ).value).toBe(legacy.linkId));
-    expect(within(pin).getAllByRole("option").map((option) => option.textContent)).toEqual(["@Original agent"]);
-    fireEvent.click(within(pin).getByRole("checkbox", { name: "Send to" }));
-    fireEvent.change(within(pin).getByLabelText("Reply to comment thread"), { target: { value: "@Box reply to the original agent" } });
+    // Historical project mark scopes @mentions to its stored project target (never unrelated managers or standalone owner).
+    expect(within(pin).queryByRole("checkbox", { name: /Send to/i })).toBeNull();
+    fireEvent.change(within(pin).getByLabelText("Reply to comment thread"), { target: { value: "@Original agent reply to the original agent" } });
     fireEvent.click(within(pin).getByRole("button", { name: "Send reply to agent" }));
-    await waitFor(() => expect(mocks.sendReviewNote).toHaveBeenCalledTimes(1));
-    expect(mocks.port.appendComment).toHaveBeenCalledWith("th-1", "@Box reply to the original agent");
-    expect(mocks.sendReviewNote).toHaveBeenNthCalledWith(1, mocks.port, legacyDelivery, legacy,
-      { threadId: "th-1", entryId: "ent-th-1-2" }, [],
-      { recipientId: "exact-membership", membership: { active: ["exact-membership"], removed: [] } },
-    );
+    await waitFor(() => expect(legacySend).toHaveBeenCalledTimes(1));
+    expect(mocks.port.appendComment).toHaveBeenCalledWith("th-1", "@Original agent reply to the original agent");
+    expect(legacySend.mock.calls[0]![0]).toEqual(legacy);
     expect(mocks.projectDeliveryFor).not.toHaveBeenCalledWith("different-project");
 
     const editor = screen.getByRole("textbox", { name: "Ask AI about this PDF" });
     fireEvent.change(editor, { target: { value: "New document edit" } });
     fireEvent.submit(editor.closest("form")!);
-    await waitFor(() => expect(mocks.sendReviewNote).toHaveBeenCalledTimes(2));
-    expect(mocks.sendReviewNote).toHaveBeenNthCalledWith(2, mocks.port, ownerDelivery, owner,
-      { threadId: "th-2", entryId: "ent-th-2-1" }, []);
+    await waitFor(() => expect(ownerSend).toHaveBeenCalledTimes(1));
+    expect(ownerSend.mock.calls[0]![0]).toEqual(owner);
     expect(h.reviewApi.note.mock.calls.at(-1)?.[0]).not.toHaveProperty("project_id");
     expect(await screen.findByRole("button", { name: "Comment thread 2" })).toBeTruthy();
     expect(selectOwner).not.toHaveBeenCalled();
 
     // Simulate membership removal since the pane's last read. The stale
-    // displayed button must not save a dirty file or append a new reply.
+    // @mention must not save a dirty file or append a new reply.
     mocks.port.listRecipients.mockResolvedValue([{ ...row, removed: true }]);
     fireEvent.click(screen.getByRole("button", { name: "Insert blank page" }));
     await waitFor(() => expect(screen.getByText("Pages · 2")).toBeTruthy());
     const oldPin = screen.getByRole("dialog", { name: "Comment thread 1" });
-    fireEvent.change(within(oldPin).getByLabelText("Reply to comment thread"), { target: { value: "Do not save this reply" } });
+    fireEvent.change(within(oldPin).getByLabelText("Reply to comment thread"), { target: { value: "@Original agent Do not save this reply" } });
     fireEvent.click(within(oldPin).getByRole("button", { name: "Send reply to agent" }));
     await waitFor(() => expect(within(oldPin).getByText("This note’s linked recipient is unavailable.")).toBeTruthy());
     expect(mocks.port.appendComment).toHaveBeenCalledTimes(1);
     expect(h.saveBinaryFileEdit).not.toHaveBeenCalled();
-    expect(mocks.sendReviewNote).toHaveBeenCalledTimes(2);
+    expect(legacySend).toHaveBeenCalledTimes(1);
+    expect(ownerSend).toHaveBeenCalledTimes(1);
   });
 
   it("3. renders tracked suggestions, interleaves Accept/Reject with manual edits in the SAME Undo/Redo stack (Cmd+Z / Shift+Cmd+Z), and syncs SQLite", async () => {
@@ -1215,11 +1350,11 @@ describe("T-652 Slice 3 — Unified PDF Editor mounted suite", () => {
     fireEvent.submit(replyInput.closest("form")!);
 
     await waitFor(() => {
-      expect(mocks.sendReviewNote).toHaveBeenCalledTimes(1);
+      expect(mocks.port.prepareDeliveryBatch).toHaveBeenCalledTimes(1);
       expect(h.saveBinaryFileEdit).toHaveBeenCalledTimes(1);
     });
     expect(h.callOrder.indexOf("saveBinaryFileEdit")).toBeLessThan(
-      h.callOrder.indexOf("sendReviewNote"),
+      h.callOrder.indexOf("sendReviewSnapshot"),
     );
   });
 
@@ -1248,7 +1383,7 @@ describe("T-652 Slice 3 — Unified PDF Editor mounted suite", () => {
           body: "Summarize executive risk",
         }),
       );
-      expect(mocks.sendReviewNote).toHaveBeenCalledTimes(1);
+      expect(mocks.port.prepareDeliveryBatch).toHaveBeenCalledTimes(1);
     });
   });
 
@@ -1715,7 +1850,7 @@ describe("T-652 Slice 3 — Unified PDF Editor mounted suite", () => {
     );
     expect(h.saveBinaryFileEdit).toHaveBeenCalledTimes(1);
     expect(h.reviewApi.note).not.toHaveBeenCalledWith(expect.objectContaining({ version: 1 }));
-    expect(mocks.sendReviewNote).not.toHaveBeenCalled();
+    expect(mocks.port.prepareDeliveryBatch).not.toHaveBeenCalled();
     expect(input.value).toBe("Review the newly inserted page");
 
     // C30 already saved, so the second click is a clean-state retry. History
@@ -1729,7 +1864,7 @@ describe("T-652 Slice 3 — Unified PDF Editor mounted suite", () => {
       ).toBe(true),
     );
     expect(h.reviewApi.note).not.toHaveBeenCalled();
-    expect(mocks.sendReviewNote).not.toHaveBeenCalled();
+    expect(mocks.port.prepareDeliveryBatch).not.toHaveBeenCalled();
     expect(h.saveBinaryFileEdit).toHaveBeenCalledTimes(1);
   });
 

@@ -301,7 +301,13 @@ export function createRuntimeCommentsPort(runtime: CommentsRuntime): DeliveringC
           expectedWire(options?.expectedMembership),
           linksWire(options?.expectedLinks),
           options?.forBatch,
-          ...(options?.fileOwner ? [fileOwnerEndpointWire(options.fileOwner)] as const : []),
+          options?.fileOwner ? fileOwnerEndpointWire(options.fileOwner) : undefined,
+          options?.directRecipient
+            ? {
+                endpoint: fileOwnerEndpointWire(options.directRecipient.endpoint),
+                label: options.directRecipient.label,
+              }
+            : undefined,
         );
         return {
           entryId: result.entry_id,

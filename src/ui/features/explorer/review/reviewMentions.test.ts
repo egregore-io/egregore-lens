@@ -1,6 +1,11 @@
 import { describe, expect, it } from "vitest";
+import type { CommentDeliveryTarget } from "@/ports/comments/CommentDeliveryPort";
 import type { MentionCandidate } from "@/ui/features/comments/CommentMentions";
-import { extractNoteMentions } from "./reviewMentions";
+import {
+  extractNoteMentions,
+  resolveReviewMentionTarget,
+  REVIEW_MENTION_HINT,
+} from "./reviewMentions";
 
 const candidates: MentionCandidate[] = [
   {
@@ -87,5 +92,38 @@ describe("extractNoteMentions", () => {
     ]);
     expect(extractNoteMentions([{ body: "Ping @bob.ops@agent-box." }], [])).toEqual([]);
     expect(extractNoteMentions([{ body: "Ping @bob..ops" }], [])).toEqual([]);
+  });
+});
+
+describe("resolveReviewMentionTarget", () => {
+  const trisha: CommentDeliveryTarget = {
+    linkId: "link-trisha",
+    label: "trisha",
+    state: "online",
+    recipient: { projectId: "", kind: "file-owner:lens.nexus", source: "http://127.0.0.1:4100", targetId: "a_trisha" },
+  };
+  const bob: CommentDeliveryTarget = {
+    linkId: "link-bob",
+    label: "bob",
+    state: "online",
+    recipient: { projectId: "", kind: "file-owner:lens.nexus", source: "http://127.0.0.1:4100", targetId: "a_bob" },
+  };
+  const shadowedTrisha: CommentDeliveryTarget = {
+    ...trisha,
+    linkId: "link-trisha-shadow",
+    shadowedByRoster: true,
+  };
+
+  it("matches exact @mention labels case-insensitively while ignoring shadowed duplicates and emails", () => {
+    expect(REVIEW_MENTION_HINT).toBe("To send to an agent, type @");
+    expect(resolveReviewMentionTarget("@Trisha make this blue", [trisha, shadowedTrisha, bob])).toEqual(trisha);
+    expect(resolveReviewMentionTarget("plain note without mention", [trisha, bob])).toBeNull();
+    expect(resolveReviewMentionTarget("email trisha@example.com instead", [trisha, bob])).toBeNull();
+    expect(resolveReviewMentionTarget("ping @unknown agent", [trisha, bob])).toBeNull();
+  });
+
+  it("refuses ambiguous duplicate labels rather than guessing", () => {
+    const dupBob: CommentDeliveryTarget = { ...bob, linkId: "link-bob-2" };
+    expect(resolveReviewMentionTarget("@bob check this", [bob, dupBob])).toBeNull();
   });
 });

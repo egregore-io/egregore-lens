@@ -2565,6 +2565,7 @@ export async function admitComment(
   expected_links?: CommentExpectedLink[],
   for_batch?: boolean,
   file_owner?: CommentFileOwnerEndpoint,
+  direct_recipient?: { endpoint: CommentFileOwnerEndpoint; label: string },
 ): Promise<CommentEntryAdmitResult> {
   const result = (await invokeBackend<CommentEntryAdmitResult>("comments.entry_admit", {
     entry_id,
@@ -2576,6 +2577,7 @@ export async function admitComment(
     ...(expected_links ? { expected_links } : {}),
     ...(for_batch ? { for_batch: true } : {}),
     ...(file_owner ? { file_owner } : {}),
+    ...(direct_recipient ? { direct_recipient } : {}),
   })) as Partial<CommentEntryAdmitResult> | null;
   return {
     entry_id: result?.entry_id ?? entry_id,

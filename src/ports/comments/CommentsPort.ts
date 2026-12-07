@@ -577,7 +577,11 @@ export interface CommentsPort {
     entryId: string,
     recipients: readonly { threadRecipientId: string; label: string }[],
     /** For a NEW admission only (a frozen replay ignores it), as on `addRecipient`. */
-    options?: CommentWritePreconditions & { forBatch?: boolean; fileOwner?: CommentFileOwnerEndpoint },
+    options?: CommentWritePreconditions & {
+      forBatch?: boolean;
+      fileOwner?: CommentFileOwnerEndpoint;
+      directRecipient?: { endpoint: CommentFileOwnerEndpoint; label: string };
+    },
   ): Promise<CommentAdmissionView>;
   /** Record the provider's answer for one admitted recipient. */
   recordReceipt?(snapshotId: string, receipt: CommentReceiptInputView): Promise<void>;

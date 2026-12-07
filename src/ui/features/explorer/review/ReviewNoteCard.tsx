@@ -325,6 +325,7 @@ export function ReviewNoteCard({
                   }}
                   aria-label="Reply"
                   placeholder="Reply"
+                  title={mentionHint}
                   readOnly={busy}
                 />,
               )}
@@ -352,6 +353,7 @@ export function ReviewNoteCard({
               ref={assignField}
               aria-label="What should change, and how?"
               placeholder="What should change, and how?"
+              title={mentionHint}
               value={body}
               {...mentionsUi.fieldProps}
               onChange={(e) => {

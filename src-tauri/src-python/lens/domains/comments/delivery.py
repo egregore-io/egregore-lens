@@ -16,6 +16,7 @@ from lens.domains.comments.file_ownership import (
     require_file_owner_envelope,
 )
 from lens.domains.comments.file_threads import project_for_path
+from lens.domains.comments.review_batch import review_document_kind
 from lens.domains.comments.lens_thread import (
     FILE_LOCATION_FIELDS,
     FILE_SOURCE,
@@ -26,7 +27,7 @@ from lens.domains.comments.lens_thread import (
 )
 from lens.domains.comments.threads import _comment_read, _comment_write, record_comment_receipt
 from lens.domains.comments.subjects import absolute_path
-from lens.domains.projects.action_board_rules import entity_id
+from lens.domains.projects.action_board_rules import entity_id, single_line_text
 from lens.stores.comment_replies import append_agent_reply
 from lens.schemas import (
     CommentAdmissionArgs,
@@ -134,6 +135,74 @@ def _file_owner_admission(
     ), recipient
 
 
+def _direct_review_admission(
+    conn: Any, entry_id: str, endpoint: CommentFileOwnerEndpoint, raw_label: str,
+) -> tuple[CommentAdmissionArgs, tuple[str, str, str, str]]:
+    """Admit a standalone PDF/HTML review mark for an explicitly @mentioned agent
+    without requiring a pre-assigned ``file_owners`` record (T-1035 / TH-394)."""
+    entry_id = entity_id(entry_id, "comment id")
+    row = conn.execute("SELECT thread_id FROM comment_entries WHERE id = ?", (entry_id,)).fetchone()
+    if row is None:
+        raise RuntimeError(f"comment not found: {entry_id}")
+    thread = threads._require_thread(conn, str(row[0]))
+    if thread.project_id is not None or thread.subject_kind != "file_mark":
+        raise RuntimeError("Direct review delivery is only for a standalone reviewed document.")
+    path = absolute_path(thread.subject.get("path"))
+    if path != thread.subject_key or review_document_kind(path) is None or project_for_path(conn, path) is not None:
+        raise RuntimeError("Direct review delivery is only for a standalone PDF or HTML document.")
+    if thread.state != "open":
+        raise RuntimeError(f"comment thread is closed: {thread.id}")
+
+    recipient = file_owner_identity(endpoint)
+    admitted = conn.execute(
+        "SELECT 1 FROM comment_entry_admissions WHERE entry_id = ?", (entry_id,)
+    ).fetchone()
+    if admitted is not None:
+        saved = conn.execute(
+            "SELECT thread_recipient_id, label, project_id, kind, source, target_id"
+            " FROM comment_entry_recipients WHERE entry_id = ? LIMIT 2",
+            (entry_id,),
+        ).fetchall()
+        if (
+            len(saved) != 1 or saved[0][0] is None or saved[0][1] is None
+            or tuple(saved[0][2:]) != recipient
+        ):
+            raise threads.CommentAdmissionRefused(
+                "frozen", "comment already admitted; its recipient snapshot is frozen"
+            )
+        row_id, label = saved[0][:2]
+    else:
+        label = single_line_text(raw_label, "recipient label", max_len=120, required=True)
+        existing = conn.execute(
+            """
+            SELECT id FROM comment_thread_recipients
+            WHERE thread_id = ? AND project_id = ? AND kind = ? AND source = ? AND target_id = ?
+              AND removed_at IS NULL
+            """,
+            (thread.id, *recipient),
+        ).fetchone()
+        if existing is not None:
+            row_id = existing[0]
+        else:
+            (count,) = conn.execute(
+                "SELECT COUNT(*) FROM comment_thread_recipients WHERE thread_id = ? AND project_id = ''",
+                (thread.id,),
+            ).fetchone()
+            if int(count) >= threads._RECIPIENT_ROWS_MAX:
+                raise RuntimeError("This thread has too many historical recipients; start a new thread.")
+            row_id = uuid.uuid4().hex
+            conn.execute(
+                "INSERT INTO comment_thread_recipients"
+                " (id, thread_id, project_id, kind, source, target_id, added_at, removed_at)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, NULL)",
+                (row_id, thread.id, *recipient, time.time()),
+            )
+    return CommentAdmissionArgs(
+        entry_id=entry_id,
+        recipients=[{"thread_recipient_id": row_id, "label": label, "agent_id": endpoint.agent_id}],
+    ), recipient
+
+
 def _entry_envelope(conn: Any, thread: CommentThread, number: int, content: str) -> str:
     location = None
     if thread.subject_kind in ("file", "file_mark"):
@@ -157,11 +226,20 @@ async def comment_entry_admit_impl(body: CommentEntryAdmitArgs, app_handle: "App
         entry_id=body.entry_id.strip(), recipients=[r.model_dump() for r in body.recipients],
     )
     endpoint = normalize_file_owner_endpoint(body.file_owner) if body.file_owner is not None else None
+    direct_endpoint = (
+        normalize_file_owner_endpoint(body.direct_recipient.endpoint)
+        if body.direct_recipient is not None
+        else None
+    )
     authority = host_admission_authority()
     with _comment_write() as conn:
         standalone = None
         if endpoint is not None:
             args, standalone = _file_owner_admission(conn, args.entry_id, endpoint)
+        elif direct_endpoint is not None and body.direct_recipient is not None:
+            args, standalone = _direct_review_admission(
+                conn, args.entry_id, direct_endpoint, body.direct_recipient.label,
+            )
         # A NEW admission is decided on a membership: it must still be the
         # thread's, in this transaction. A frozen admission's replay (a Retry)
         # is not refused: its audience was decided when it was admitted.

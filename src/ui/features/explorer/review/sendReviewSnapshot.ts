@@ -155,8 +155,15 @@ export async function sendReviewSnapshot(attempt: DeliveryAttempt & {
   prepareEntry: (item: ReviewSnapshotItem, version: number) => Promise<CommentEntry>;
   /** An existing stored note must keep the caller's pre-capture audience. */
   audienceProof?: ReadonlyMap<string, ReviewMarkAudienceProof>;
+  /** Explicit @mention on a standalone PDF/HTML review (no stored file owner needed). */
+  directWithoutOwner?: boolean;
+  /** Explicit @mention on a single comment (allows mentioning another linked agent on an existing thread). */
+  mentionTriggered?: boolean;
 }): Promise<BatchResult> {
-  const { path, items, port, target, prepare, prepareEntry, audienceProof, requireCurrent } = attempt;
+  const {
+    path, items, port, target, prepare, prepareEntry, audienceProof,
+    requireCurrent, directWithoutOwner, mentionTriggered,
+  } = attempt;
   const prepareBatch = port.prepareDeliveryBatch;
   if (!prepareBatch || !port.recordBatchReceipt) throw new Error("Marked-page delivery is unavailable.");
   if (!items.length) throw new Error("No unsent comments are visible on the document.");
@@ -188,7 +195,7 @@ export async function sendReviewSnapshot(attempt: DeliveryAttempt & {
       const supplied = audienceProof?.get(id);
       const known = supplied ?? reviewMarkAudienceProof(await readReviewMarkRecipients(port, id), target);
       requireCurrent?.();
-      if (known.membership.active.length > 1 || (known.membership.active.length === 1 && !known.recipientId)) {
+      if (!mentionTriggered && (known.membership.active.length > 1 || (known.membership.active.length === 1 && !known.recipientId))) {
         throw new Error(`Comment ${mark.number} belongs to another recipient.`);
       }
       proofs.set(id, known);
@@ -209,7 +216,13 @@ export async function sendReviewSnapshot(attempt: DeliveryAttempt & {
     }
     let admitted;
     if (target.direct) {
-      admitted = await port.admitForDelivery(entry.id, [], { fileOwner: target.direct, forBatch: true });
+      admitted = await port.admitForDelivery(
+        entry.id,
+        [],
+        directWithoutOwner
+          ? { directRecipient: { endpoint: target.direct, label: target.label }, forBatch: true }
+          : { fileOwner: target.direct, forBatch: true },
+      );
     } else {
       const known = proofs.get(item.mark.thread.id)!;
       const recipientId = known.recipientId ?? (await port.addRecipient(item.mark.thread.id, target.recipient, {

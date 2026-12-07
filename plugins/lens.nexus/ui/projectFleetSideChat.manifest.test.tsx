@@ -1075,10 +1075,11 @@ describe("Fleet pick with the real Nexus provider and the real host adapter", ()
       // Re-dock in the right rail on Beta (track="overview"), then switch projects via ActionBoardRail
       // (the sole global Action Board project switcher after C-094 retired ActionBoardProjectsView):
       // switching to Alpha clears stale track params (params.track === undefined) with zero rail duplicates,
-      // and Back restores Beta with track="overview".
+      // Back returns to the dashboard shown while docked, and the next Back restores Beta with track="overview".
       await act(async () => {
         current().layout.moveSurface(boardId!, "right");
       });
+      expect(current().layout.state.regions.main.activeSurfaceId).toBe(dashboardId);
       expect(current().layout.state.regions.right.activeSurfaceId).toBe(boardId);
 
       const rail = screen.getByTestId("action-board-rail");
@@ -1095,6 +1096,11 @@ describe("Fleet pick with the real Nexus provider and the real host adapter", ()
         view: "list",
       });
       expect(current().layout.state.surfaces[boardId!]?.params?.track).toBeUndefined();
+
+      await act(async () => {
+        current().navigation.back();
+      });
+      expect(current().layout.state.regions.main.activeSurfaceId).toBe(dashboardId);
 
       await act(async () => {
         current().navigation.back();

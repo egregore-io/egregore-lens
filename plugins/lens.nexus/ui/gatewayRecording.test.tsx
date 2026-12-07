@@ -25,7 +25,7 @@ function setup(mode: string | null = "gateway", rejectPact = false) {
     if (verb === "members") return { members: [{ name: "one", agentId: binding.agentId, sessionId: binding.sessionId, presence: "online", agent: "claude" }] };
     if (verb === "threads") return { threads: [] };
     if (verb === "runtimes") return { runtimes: [] };
-    if (verb === "observe_tail") return { events: [{ id: "live", occurrenceId: "live-aggregate", messageId: "native", role: "agent", when: 1, text: "live" }], turnActive: true };
+    if (verb === "observe_tail") return { events: [{ id: "live", occurrenceId: "live-aggregate", messageId: "native", role: "agent", when: 1, text: "live" }], live: true, activityLive: true, turnActive: true };
     if (verb === "session_transcript") return { events: [{ ...row, id: `e${++counter}`, occurrenceId: `e${counter}` }],
       head: { root_id: "file", revision: counter }, cursors: { before: { row_id: `b${counter}` }, after: { row_id: `a${counter}` } },
       has_before: true, has_after: false, recording_warning: counter > 1 ? "Gateway recording gap: source_gap" : null };
@@ -180,7 +180,7 @@ it.each(["local", null])("retains verified history when recording capability bec
   const retained = [...ui.sessionStream.getSnapshot(key).rows.values()];
   const original = invoke.getMockImplementation()!;
   invoke.mockImplementation((verb, args) => verb === "observe_tail"
-    ? Promise.resolve({ events: [{ id: "live-new", occurrenceId: "live-new", role: "agent", when: 2, text: "new live fact" }], turnActive: false })
+    ? Promise.resolve({ events: [{ id: "live-new", occurrenceId: "live-new", role: "agent", when: 2, text: "new live fact" }], live: true, activityLive: true, turnActive: false })
     : original(verb, args));
   setMode(mode);
   await ui.store.refresh();

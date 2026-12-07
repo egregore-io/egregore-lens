@@ -1,9 +1,12 @@
 import { describe, expect, it, vi } from "vitest";
 import {
+  hasNonEmptyToolArgs,
+  mergeToolOccurrenceRows,
   NexusSessionStreamStore,
   SESSION_STREAM_ROW_LIMIT,
   SESSION_QUEUE_COMMAND_LIMIT,
   type NexusQueueCommand,
+  type NexusStreamRow,
 } from "./sessionStreamStore";
 
 const partialRow = {
@@ -3988,5 +3991,1652 @@ describe("T-937 fast Stop turnActive settlement", () => {
       },
     } as any);
     expect(store.getSnapshot("otto").turnActive).toBe(false);
+  });
+
+  it("T-1071: upgrades an unknown generic tool row in place to shell/done when upsert arrives with the same occurrenceId and newer sourceSeq", () => {
+    const store = new NexusSessionStreamStore();
+    const occurrenceId = "nexus-occurrence:v1:exec-1807d5b1";
+    store.seed(
+      "otto",
+      [
+        {
+          id: occurrenceId,
+          occurrenceId,
+          role: "tool",
+          when: 123,
+          text: "",
+          sourceSeq: "10",
+          settled: true,
+          tool: {
+            id: "exec-1807d5b1",
+            name: "tool",
+            status: "unknown",
+            args: '{"command":"ls"}',
+            result: "",
+          },
+        },
+      ],
+      false,
+    );
+
+    store.apply({
+      session: "otto",
+      op: "upsert",
+      sourceSeq: "20",
+      row: {
+        id: occurrenceId,
+        occurrenceId,
+        role: "tool",
+        when: 123,
+        text: "",
+        sourceSeq: "20",
+        tool: {
+          id: "exec-1807d5b1",
+          name: "tool",
+          status: "running",
+          args: '{"command":"ls"}',
+          result: "",
+        },
+      },
+    });
+    expect(store.getSnapshot("otto").rows.get(occurrenceId)?.tool).toMatchObject({
+      name: "tool",
+      status: "running",
+    });
+
+    store.apply({
+      session: "otto",
+      op: "upsert",
+      sourceSeq: "21",
+      row: {
+        id: occurrenceId,
+        occurrenceId,
+        role: "tool",
+        when: 123,
+        text: "",
+        sourceSeq: "21",
+        tool: {
+          id: "exec-1807d5b1",
+          name: "shell",
+          status: "done",
+          args: '{"command":"ls"}',
+          result: "egregore-nexus",
+        },
+      },
+    });
+
+    const snap = store.getSnapshot("otto");
+    expect(snap.rows.size).toBe(1);
+    expect(snap.rows.get(occurrenceId)?.tool).toEqual({
+      id: "exec-1807d5b1",
+      name: "shell",
+      status: "done",
+      args: '{"command":"ls"}',
+      result: "egregore-nexus",
+    });
+  });
+
+  it("merges split cross-page PACT tool continuation with original Turn 1 row on prependPage and remount", () => {
+    const store = new NexusSessionStreamStore();
+    const occA = "nexus-occurrence:v1:cross-page-tool-a";
+    const page1Row = {
+      id: `${occA}:cont:boot-A:14`,
+      occurrenceId: occA,
+      messageId: null,
+      streamEventId: "14",
+      sourceSeq: "14",
+      role: "tool" as const,
+      when: 2000,
+      text: "",
+      tool: {
+        id: "call-paged",
+        name: "tool",
+        status: "done" as const,
+        args: "{}",
+        result: "paged-done",
+      },
+    };
+    const page2Row = {
+      id: occA,
+      occurrenceId: occA,
+      messageId: null,
+      streamEventId: "10",
+      sourceSeq: "11",
+      role: "tool" as const,
+      when: 1000,
+      text: "",
+      tool: {
+        id: "call-paged",
+        name: "Edit",
+        status: "unknown" as const,
+        args: '{"file_path":"/work/paged.py"}',
+        result: "",
+      },
+    };
+
+    const page1Meta = {
+      hasBefore: true,
+      hasAfter: false,
+      beforeCursor: { rowId: "node:turn-2", seq: 1 },
+      afterCursor: { rowId: "node:turn-2", seq: 1 },
+      headRootId: "pact-root-1",
+      headRevision: 2,
+      canonicalRowIds: [occA],
+      canonicalContent: [page1Row],
+    };
+    const page2Meta = {
+      hasBefore: false,
+      hasAfter: true,
+      beforeCursor: null,
+      afterCursor: { rowId: "node:turn-1", seq: 0 },
+      headRootId: "pact-root-1",
+      headRevision: 2,
+      canonicalRowIds: [occA],
+      canonicalContent: [page2Row],
+    };
+
+    // Page 1 returns ONLY the latest continuation; then Page 2 returns Turn 1 via beforeCursor.
+    store.seed("otto", [page1Row], false, 0, page1Meta, true);
+    expect(store.prependPage("otto", [page2Row], page2Meta)).toBe(true);
+
+    const afterPrepend = store.getSnapshot("otto");
+    expect(afterPrepend.rows.size).toBe(1);
+    expect(afterPrepend.hasBefore).toBe(false);
+    expect(afterPrepend.rows.get(occA)).toMatchObject({
+      id: occA,
+      occurrenceId: occA,
+      when: 1000,
+      tool: {
+        id: "call-paged",
+        name: "Edit",
+        status: "done",
+        args: '{"file_path":"/work/paged.py"}',
+        result: "paged-done",
+      },
+    });
+
+    // Remount / background Page 1 re-seed preserves Turn 1's original args/name/when and Turn 2's result.
+    store.seed("otto", [page1Row], false, afterPrepend.revision, page1Meta, false);
+    const afterRemountSeed = store.getSnapshot("otto");
+    expect(afterRemountSeed.rows.size).toBe(1);
+    expect(afterRemountSeed.rows.get(occA)).toMatchObject({
+      id: occA,
+      occurrenceId: occA,
+      when: 1000,
+      tool: {
+        id: "call-paged",
+        name: "Edit",
+        status: "done",
+        args: '{"file_path":"/work/paged.py"}',
+        result: "paged-done",
+      },
+    });
+  });
+
+  it("applies toolResultMode and toolArgsMode across prependPage and remains idempotent on re-seed", () => {
+    const store = new NexusSessionStreamStore();
+    const occAppend = "nexus-occurrence:v1:cross-page-append";
+    const occClear = "nexus-occurrence:v1:cross-page-clear";
+    const occReplaceArgs = "nexus-occurrence:v1:cross-page-replace-args";
+
+    const page1Rows = [
+      {
+        id: `${occAppend}:cont:boot-A:16`,
+        occurrenceId: occAppend,
+        messageId: null,
+        streamEventId: "16",
+        sourceSeq: "16",
+        role: "tool" as const,
+        when: 1000,
+        text: "",
+        toolArgsMode: "none" as const,
+        toolResultMode: "append" as const,
+        tool: {
+          id: "call-append",
+          name: "Bash",
+          status: "done" as const,
+          args: "{}",
+          result: "suffix",
+        },
+      },
+      {
+        id: `${occClear}:cont:boot-A:22`,
+        occurrenceId: occClear,
+        messageId: null,
+        streamEventId: "22",
+        sourceSeq: "22",
+        role: "tool" as const,
+        when: 1004,
+        text: "",
+        toolArgsMode: "none" as const,
+        toolResultMode: "replace" as const,
+        tool: {
+          id: "call-clear",
+          name: "Bash",
+          status: "done" as const,
+          args: "{}",
+          result: "",
+        },
+      },
+      {
+        id: `${occReplaceArgs}:cont:boot-A:33`,
+        occurrenceId: occReplaceArgs,
+        messageId: null,
+        streamEventId: "33",
+        sourceSeq: "33",
+        role: "tool" as const,
+        when: 1006,
+        text: "",
+        toolArgsMode: "replace" as const,
+        toolResultMode: "replace" as const,
+        tool: {
+          id: "call-args",
+          name: "Edit",
+          status: "done" as const,
+          args: '{"replaced": true}',
+          result: "done-args",
+        },
+      },
+    ];
+    const page2Rows = [
+      {
+        id: occAppend,
+        occurrenceId: occAppend,
+        messageId: null,
+        streamEventId: "10",
+        sourceSeq: "12",
+        role: "tool" as const,
+        when: 1000,
+        text: "",
+        tool: {
+          id: "call-append",
+          name: "Bash",
+          status: "unknown" as const,
+          args: '{"cmd":"echo"}',
+          result: "prefix",
+        },
+      },
+      {
+        id: occClear,
+        occurrenceId: occClear,
+        messageId: null,
+        streamEventId: "20",
+        sourceSeq: "21",
+        role: "tool" as const,
+        when: 1004,
+        text: "",
+        tool: {
+          id: "call-clear",
+          name: "Bash",
+          status: "unknown" as const,
+          args: '{"cmd":"clear"}',
+          result: "prefix",
+        },
+      },
+      {
+        id: occReplaceArgs,
+        occurrenceId: occReplaceArgs,
+        messageId: null,
+        streamEventId: "30",
+        sourceSeq: "31",
+        role: "tool" as const,
+        when: 1006,
+        text: "",
+        tool: {
+          id: "call-args",
+          name: "Edit",
+          status: "unknown" as const,
+          args: '{"old": 1}',
+          result: "",
+        },
+      },
+    ];
+
+    const page1Meta = {
+      hasBefore: true,
+      hasAfter: false,
+      beforeCursor: { rowId: "node:turn-2", seq: 1 },
+      afterCursor: { rowId: "node:turn-2", seq: 1 },
+      headRootId: "pact-root-ops",
+      headRevision: 2,
+      canonicalRowIds: [occAppend, occClear, occReplaceArgs],
+      canonicalContent: page1Rows,
+    };
+    const page2Meta = {
+      hasBefore: false,
+      hasAfter: true,
+      beforeCursor: null,
+      afterCursor: { rowId: "node:turn-1", seq: 0 },
+      headRootId: "pact-root-ops",
+      headRevision: 2,
+      canonicalRowIds: [occAppend, occClear, occReplaceArgs],
+      canonicalContent: page2Rows,
+    };
+
+    store.seed("otto", page1Rows, false, 0, page1Meta, true);
+    expect(store.prependPage("otto", page2Rows, page2Meta)).toBe(true);
+
+    const afterPrepend = store.getSnapshot("otto");
+    expect(afterPrepend.rows.get(occAppend)?.tool).toEqual({
+      id: "call-append",
+      name: "Bash",
+      status: "done",
+      args: '{"cmd":"echo"}',
+      result: "prefixsuffix",
+    });
+    expect(afterPrepend.rows.get(occClear)?.tool).toEqual({
+      id: "call-clear",
+      name: "Bash",
+      status: "done",
+      args: '{"cmd":"clear"}',
+      result: "",
+    });
+    expect(afterPrepend.rows.get(occReplaceArgs)?.tool).toEqual({
+      id: "call-args",
+      name: "Edit",
+      status: "done",
+      args: '{"replaced": true}',
+      result: "done-args",
+    });
+
+    // Re-seeding Page 1 must NOT double-append "suffix" onto "prefixsuffix".
+    store.seed("otto", page1Rows, false, afterPrepend.revision, page1Meta, false);
+    const afterReseed = store.getSnapshot("otto");
+    expect(afterReseed.rows.get(occAppend)?.tool?.result).toBe("prefixsuffix");
+    expect(afterReseed.rows.get(occClear)?.tool?.result).toBe("");
+    expect(afterReseed.rows.get(occReplaceArgs)?.tool?.args).toBe('{"replaced": true}');
+  });
+
+  it("keeps identical continuation-only re-seed idempotent before fetching origin", () => {
+    const store = new NexusSessionStreamStore();
+    const occA = "nexus-occurrence:v1:cont-only-reseed";
+    const c14Row = {
+      id: `${occA}:cont:boot-A:14`,
+      occurrenceId: occA,
+      messageId: null,
+      streamEventId: "14",
+      sourceSeq: "14",
+      role: "tool" as const,
+      when: 2000,
+      text: "",
+      toolArgsMode: "none" as const,
+      toolResultMode: "append" as const,
+      tool: {
+        id: "call-c14",
+        name: "Bash",
+        status: "running" as const,
+        args: "{}",
+        result: "suffix",
+      },
+    };
+    const meta = {
+      hasBefore: true,
+      hasAfter: false,
+      beforeCursor: { rowId: "node:turn-2", seq: 1 },
+      afterCursor: { rowId: "node:turn-2", seq: 1 },
+      headRootId: "pact-root-cont-only",
+      headRevision: 2,
+      canonicalRowIds: [occA],
+      canonicalContent: [c14Row],
+    };
+
+    store.seed("otto", [c14Row], false, 0, meta, true);
+    const first = store.getSnapshot("otto");
+    expect(first.rows.get(occA)?.tool?.result).toBe("suffix");
+
+    // Refresh exact same continuation-only Page 1 BEFORE fetching Turn 1 origin.
+    store.seed("otto", [c14Row], false, first.revision, meta, false);
+    const second = store.getSnapshot("otto");
+    expect(second.rows.get(occA)?.id).toBe(`${occA}:cont:boot-A:14`);
+    expect(second.rows.get(occA)?.tool?.result).toBe("suffix");
+  });
+
+  it("merges overlapping continuation records across pages before origin with exactly-once bytes and bounded provenance", () => {
+    const store = new NexusSessionStreamStore();
+    const occA = "nexus-occurrence:v1:multi-cont-overlap";
+    const c14Row = {
+      id: `${occA}:cont:boot-A:14`,
+      occurrenceId: occA,
+      messageId: null,
+      streamEventId: "14",
+      sourceSeq: "14",
+      role: "tool" as const,
+      when: 2000,
+      text: "",
+      toolArgsMode: "none" as const,
+      toolResultMode: "append" as const,
+      tool: {
+        id: "call-multi",
+        name: "Bash",
+        status: "running" as const,
+        args: "{}",
+        result: "-mid",
+      },
+    };
+    const c15Row = {
+      id: `${occA}:cont:boot-A:15`,
+      occurrenceId: occA,
+      messageId: null,
+      streamEventId: "15",
+      sourceSeq: "15",
+      role: "tool" as const,
+      when: 3000,
+      text: "",
+      toolArgsMode: "none" as const,
+      toolResultMode: "append" as const,
+      tool: {
+        id: "call-multi",
+        name: "Bash",
+        status: "done" as const,
+        args: "{}",
+        result: "-end",
+      },
+    };
+    const originRow = {
+      id: occA,
+      occurrenceId: occA,
+      messageId: null,
+      streamEventId: "10",
+      sourceSeq: "12",
+      role: "tool" as const,
+      when: 1000,
+      text: "",
+      tool: {
+        id: "call-multi",
+        name: "Bash",
+        status: "unknown" as const,
+        args: '{"cmd":"echo"}',
+        result: "prefix",
+      },
+    };
+
+    const page1Meta = {
+      hasBefore: true,
+      hasAfter: false,
+      beforeCursor: { rowId: "node:turn-3", seq: 2 },
+      afterCursor: { rowId: "node:turn-3", seq: 2 },
+      headRootId: "pact-root-multi",
+      headRevision: 3,
+      canonicalRowIds: [occA],
+      canonicalContent: [c15Row],
+    };
+    const page2OverlapMeta = {
+      hasBefore: true,
+      hasAfter: true,
+      beforeCursor: { rowId: "node:turn-2", seq: 1 },
+      afterCursor: { rowId: "node:turn-3", seq: 2 },
+      headRootId: "pact-root-multi",
+      headRevision: 3,
+      canonicalRowIds: [occA],
+      canonicalContent: [c14Row, c15Row],
+    };
+    const page3OriginMeta = {
+      hasBefore: false,
+      hasAfter: true,
+      beforeCursor: null,
+      afterCursor: { rowId: "node:turn-1", seq: 0 },
+      headRootId: "pact-root-multi",
+      headRevision: 3,
+      canonicalRowIds: [occA],
+      canonicalContent: [originRow],
+    };
+
+    // Seed Page 1 (C15), refresh Page 1 (C15), prepend overlapping Page 2 (C14 + C15).
+    store.seed("otto", [c15Row], false, 0, page1Meta, true);
+    store.seed("otto", [c15Row], false, store.getSnapshot("otto").revision, page1Meta, false);
+    expect(store.prependPage("otto", [c14Row, c15Row], page2OverlapMeta)).toBe(true);
+
+    const beforeOrigin = store.getSnapshot("otto").rows.get(occA);
+    expect(beforeOrigin?.id).toBe(`${occA}:cont:boot-A:15`);
+    expect(beforeOrigin?.tool?.result).toBe("-mid-end");
+    expect(beforeOrigin?.mergedContinuationIds).toEqual([
+      `${occA}:cont:boot-A:14`,
+      `${occA}:cont:boot-A:15`,
+    ]);
+
+    // Re-seeding C15 or [C14, C15] before origin stays idempotent.
+    store.seed("otto", [c15Row], false, store.getSnapshot("otto").revision, page1Meta, false);
+    store.seed("otto", [c14Row, c15Row], false, store.getSnapshot("otto").revision, page2OverlapMeta, false);
+    expect(store.getSnapshot("otto").rows.get(occA)?.tool?.result).toBe("-mid-end");
+
+    // Prepend Page 3 (origin "prefix") -> "prefix-mid-end", id=occA.
+    expect(store.prependPage("otto", [originRow], page3OriginMeta)).toBe(true);
+    const afterOrigin = store.getSnapshot("otto").rows.get(occA);
+    expect(afterOrigin?.id).toBe(occA);
+    expect(afterOrigin?.tool).toEqual({
+      id: "call-multi",
+      name: "Bash",
+      status: "done",
+      args: '{"cmd":"echo"}',
+      result: "prefix-mid-end",
+    });
+
+    // Re-seeding C14 or C15 after origin stays idempotent.
+    store.seed("otto", [c14Row, c15Row], false, store.getSnapshot("otto").revision, page2OverlapMeta, false);
+    expect(store.getSnapshot("otto").rows.get(occA)?.tool?.result).toBe("prefix-mid-end");
+
+    // Provenance list keeps all 70 entries under the 512 cap, and compacts cleanly at 64 and >512.
+    let acc70: NexusStreamRow = {
+      ...c14Row,
+      id: `${occA}:cont:boot-A:1`,
+      sourceSeq: "1",
+      tool: { ...c14Row.tool, result: "1" },
+    };
+    let acc64: NexusStreamRow = acc70;
+    for (let seq = 2; seq <= 70; seq += 1) {
+      const nextRow: NexusStreamRow = {
+        ...c14Row,
+        id: `${occA}:cont:boot-A:${seq}`,
+        sourceSeq: String(seq),
+        tool: { ...c14Row.tool, result: `+${seq}` },
+      };
+      acc70 = mergeToolOccurrenceRows(acc70, nextRow);
+      acc64 = mergeToolOccurrenceRows(acc64, nextRow, 64);
+    }
+    expect(acc70.mergedContinuationIds?.length).toBe(70);
+    expect(acc70.mergedContinuationIds?.[0]).toBe(`${occA}:cont:boot-A:1`);
+    expect(acc70.mergedContinuationIds?.[69]).toBe(`${occA}:cont:boot-A:70`);
+    expect(acc70.continuationRecords?.length).toBe(70);
+    expect(acc64.mergedContinuationIds?.length).toBe(64);
+    expect(acc64.mergedContinuationIds?.[0]).toBe(`${occA}:cont:boot-A:7`);
+    expect(acc64.mergedContinuationIds?.[63]).toBe(`${occA}:cont:boot-A:70`);
+    expect(acc64.continuationRecords?.length).toBe(64);
+  });
+
+  it("folds per-record continuation set-union across partial overlaps, re-seeds in both directions, and origin re-folds", () => {
+    const occA = "nexus-occurrence:v1:set-union-fold";
+    const c14Row: NexusStreamRow = {
+      id: `${occA}:cont:boot-A:14`,
+      occurrenceId: occA,
+      messageId: null,
+      streamEventId: "14",
+      sourceSeq: "14",
+      role: "tool",
+      when: 2000,
+      text: "",
+      toolArgsMode: "append",
+      toolResultMode: "append",
+      tool: {
+        id: "call-union",
+        name: "Bash",
+        status: "running",
+        args: ',"mid":1',
+        result: "-mid",
+      },
+    };
+    const c15Row: NexusStreamRow = {
+      id: `${occA}:cont:boot-A:15`,
+      occurrenceId: occA,
+      messageId: null,
+      streamEventId: "15",
+      sourceSeq: "15",
+      role: "tool",
+      when: 3000,
+      text: "",
+      toolArgsMode: "append",
+      toolResultMode: "append",
+      tool: {
+        id: "call-union",
+        name: "Bash",
+        status: "running",
+        args: ',"end":2',
+        result: "-end",
+      },
+    };
+    const c16Row: NexusStreamRow = {
+      id: `${occA}:cont:boot-A:16`,
+      occurrenceId: occA,
+      messageId: null,
+      streamEventId: "16",
+      sourceSeq: "16",
+      role: "tool",
+      when: 4000,
+      text: "",
+      toolArgsMode: "replace",
+      toolResultMode: "append",
+      tool: {
+        id: "call-union",
+        name: "Bash",
+        status: "done",
+        args: '{"replaced":true}',
+        result: "-tail",
+      },
+    };
+    const originRow: NexusStreamRow = {
+      id: occA,
+      occurrenceId: occA,
+      messageId: null,
+      streamEventId: "10",
+      sourceSeq: "12",
+      role: "tool",
+      when: 1000,
+      text: "",
+      tool: {
+        id: "call-union",
+        name: "Bash",
+        status: "unknown",
+        args: '{"start":0',
+        result: "prefix",
+      },
+    };
+
+    const agg1415 = mergeToolOccurrenceRows(c14Row, c15Row);
+    expect(agg1415.id).toBe(`${occA}:cont:boot-A:15`);
+    expect(agg1415.tool?.result).toBe("-mid-end");
+    expect(agg1415.tool?.args).toBe(',"mid":1,"end":2');
+
+    // Direction 1: Seed singleton C15, then re-seed same ledger with aggregate {C14, C15} (rep ID C15).
+    const store1 = new NexusSessionStreamStore();
+    const meta15 = {
+      hasBefore: true,
+      hasAfter: false,
+      beforeCursor: { rowId: "node:turn-3", seq: 2 },
+      afterCursor: { rowId: "node:turn-3", seq: 2 },
+      headRootId: "pact-root-union",
+      headRevision: 3,
+      canonicalRowIds: [occA],
+      canonicalContent: [c15Row],
+    };
+    const meta1415 = {
+      ...meta15,
+      canonicalContent: [agg1415],
+    };
+    store1.seed("otto", [c15Row], false, 0, meta15, true);
+    store1.seed("otto", [agg1415], false, store1.getSnapshot("otto").revision, meta1415, false);
+    const dir1Row = store1.getSnapshot("otto").rows.get(occA);
+    expect(dir1Row?.id).toBe(`${occA}:cont:boot-A:15`);
+    expect(dir1Row?.tool?.result).toBe("-mid-end");
+    expect(dir1Row?.tool?.args).toBe(',"mid":1,"end":2');
+
+    // Direction 2: Seed aggregate {C14, C15}, then re-seed with singleton C15 (no double-append).
+    const store2 = new NexusSessionStreamStore();
+    store2.seed("otto", [agg1415], false, 0, meta1415, true);
+    store2.seed("otto", [c15Row], false, store2.getSnapshot("otto").revision, meta15, false);
+    const dir2Row = store2.getSnapshot("otto").rows.get(occA);
+    expect(dir2Row?.id).toBe(`${occA}:cont:boot-A:15`);
+    expect(dir2Row?.tool?.result).toBe("-mid-end");
+    expect(dir2Row?.tool?.args).toBe(',"mid":1,"end":2');
+
+    // Partial overlap in BOTH directions (including mixed append/replace ops): {C14,C15} <-> {C15,C16}.
+    const agg1516 = mergeToolOccurrenceRows(c15Row, c16Row);
+    const unionAB = mergeToolOccurrenceRows(agg1415, agg1516);
+    const unionBA = mergeToolOccurrenceRows(agg1516, agg1415);
+    for (const u of [unionAB, unionBA]) {
+      expect(u.id).toBe(`${occA}:cont:boot-A:16`);
+      expect(u.tool?.result).toBe("-mid-end-tail");
+      expect(u.tool?.args).toBe('{"replaced":true}');
+      expect(u.toolArgsMode).toBe("replace");
+      expect(u.toolResultMode).toBe("append");
+      expect(u.mergedContinuationIds).toEqual([
+        `${occA}:cont:boot-A:14`,
+        `${occA}:cont:boot-A:15`,
+        `${occA}:cont:boot-A:16`,
+      ]);
+    }
+
+    // Held refresh/seed in both directions with {C15, C16} (seq 16) <-> {C14, C15} (seq 15), then prepend origin.
+    const meta1516 = { ...meta15, canonicalContent: [agg1516] };
+    store1.seed("otto", [agg1516], false, store1.getSnapshot("otto").revision, meta1516, false);
+    expect(store1.getSnapshot("otto").rows.get(occA)?.tool?.result).toBe("-mid-end-tail");
+    const storeReverse = new NexusSessionStreamStore();
+    storeReverse.seed("otto", [agg1516], false, 0, meta1516, true);
+    storeReverse.seed("otto", [agg1415], false, storeReverse.getSnapshot("otto").revision, meta1415, false);
+    expect(storeReverse.getSnapshot("otto").rows.get(occA)?.tool?.result).toBe("-mid-end-tail");
+    expect(storeReverse.getSnapshot("otto").rows.get(occA)?.tool?.args).toBe('{"replaced":true}');
+
+    const originMeta = {
+      hasBefore: false,
+      hasAfter: true,
+      beforeCursor: null,
+      afterCursor: { rowId: "node:turn-1", seq: 0 },
+      headRootId: "pact-root-union",
+      headRevision: 3,
+      canonicalRowIds: [occA],
+      canonicalContent: [originRow],
+    };
+    expect(storeReverse.prependPage("otto", [originRow], originMeta)).toBe(true);
+    const withOrigin = storeReverse.getSnapshot("otto").rows.get(occA);
+    expect(withOrigin?.id).toBe(occA);
+    expect(withOrigin?.tool?.result).toBe("prefix-mid-end-tail");
+    expect(withOrigin?.tool?.args).toBe('{"replaced":true}');
+
+    // Origin + {C15}, then later re-seed with {C14, C15} -> re-folds origin + C14 + C15 cleanly!
+    const storeOriginRefold = new NexusSessionStreamStore();
+    const originPlus15 = mergeToolOccurrenceRows(originRow, c15Row);
+    expect(originPlus15.tool?.result).toBe("prefix-end");
+    storeOriginRefold.seed("otto", [originPlus15], false, 0, originMeta, true);
+    storeOriginRefold.seed("otto", [agg1415], false, storeOriginRefold.getSnapshot("otto").revision, meta1415, false);
+    const refolded = storeOriginRefold.getSnapshot("otto").rows.get(occA);
+    expect(refolded?.id).toBe(occA);
+    expect(refolded?.tool?.result).toBe("prefix-mid-end");
+    expect(refolded?.tool?.args).toBe('{"start":0,"mid":1,"end":2');
+    expect(refolded?.mergedContinuationIds).toEqual([
+      `${occA}:cont:boot-A:14`,
+      `${occA}:cont:boot-A:15`,
+    ]);
+  });
+
+  it("folds two origin-bearing aggregates with nonempty args in both seed() directions without dropping records", () => {
+    const occA = "nexus-occurrence:v1:origin-agg-both-dirs";
+    const originRow: NexusStreamRow = {
+      id: occA,
+      occurrenceId: occA,
+      messageId: null,
+      streamEventId: "10",
+      sourceSeq: "12",
+      role: "tool",
+      when: 1000,
+      text: "",
+      tool: {
+        id: "call-origin-both",
+        name: "Edit",
+        status: "unknown",
+        args: '{"start":0',
+        result: "prefix",
+      },
+    };
+    const c14Row: NexusStreamRow = {
+      id: `${occA}:cont:boot-A:14`,
+      occurrenceId: occA,
+      messageId: null,
+      streamEventId: "14",
+      sourceSeq: "14",
+      role: "tool",
+      when: 2000,
+      text: "",
+      toolArgsMode: "append",
+      toolResultMode: "append",
+      tool: {
+        id: "call-origin-both",
+        name: "Edit",
+        status: "running",
+        args: ',"c14":1',
+        result: "-c14",
+      },
+    };
+    const c15Row: NexusStreamRow = {
+      id: `${occA}:cont:boot-A:15`,
+      occurrenceId: occA,
+      messageId: null,
+      streamEventId: "15",
+      sourceSeq: "15",
+      role: "tool",
+      when: 3000,
+      text: "",
+      toolArgsMode: "append",
+      toolResultMode: "append",
+      tool: {
+        id: "call-origin-both",
+        name: "Edit",
+        status: "running",
+        args: ',"c15":2',
+        result: "-c15",
+      },
+    };
+    const c16Row: NexusStreamRow = {
+      id: `${occA}:cont:boot-A:16`,
+      occurrenceId: occA,
+      messageId: null,
+      streamEventId: "16",
+      sourceSeq: "16",
+      role: "tool",
+      when: 4000,
+      text: "",
+      toolArgsMode: "append",
+      toolResultMode: "append",
+      tool: {
+        id: "call-origin-both",
+        name: "Edit",
+        status: "done",
+        args: ',"c16":3}',
+        result: "-c16",
+      },
+    };
+
+    const originC15C16 = mergeToolOccurrenceRows(
+      mergeToolOccurrenceRows(originRow, c15Row),
+      c16Row,
+    );
+    const originC14C15 = mergeToolOccurrenceRows(
+      mergeToolOccurrenceRows(originRow, c14Row),
+      c15Row,
+    );
+    expect(originC15C16.id).toBe(occA);
+    expect(originC14C15.id).toBe(occA);
+    expect(hasNonEmptyToolArgs(originC15C16.tool?.args)).toBe(true);
+    expect(hasNonEmptyToolArgs(originC14C15.tool?.args)).toBe(true);
+
+    const meta1516 = {
+      hasBefore: false,
+      hasAfter: false,
+      beforeCursor: null,
+      afterCursor: null,
+      headRootId: "pact-root-origin-both",
+      headRevision: 5,
+      canonicalRowIds: [occA],
+      canonicalContent: [originC15C16],
+    };
+    const meta1415 = {
+      ...meta1516,
+      canonicalContent: [originC14C15],
+    };
+
+    // Direction A: seed(origin+C15+C16) then seed(origin+C14+C15).
+    const storeA = new NexusSessionStreamStore();
+    storeA.seed("otto", [originC15C16], false, 0, meta1516, true);
+    storeA.seed("otto", [originC14C15], false, storeA.getSnapshot("otto").revision, meta1415, false);
+    const rowA = storeA.getSnapshot("otto").rows.get(occA);
+    expect(rowA?.id).toBe(occA);
+    expect(rowA?.sourceSeq).toBe("16");
+    expect(rowA?.tool?.status).toBe("done");
+    expect(rowA?.tool?.args).toBe('{"start":0,"c14":1,"c15":2,"c16":3}');
+    expect(rowA?.tool?.result).toBe("prefix-c14-c15-c16");
+    expect(rowA?.mergedContinuationIds).toEqual([
+      `${occA}:cont:boot-A:14`,
+      `${occA}:cont:boot-A:15`,
+      `${occA}:cont:boot-A:16`,
+    ]);
+
+    // Direction B: seed(origin+C14+C15) then seed(origin+C15+C16).
+    const storeB = new NexusSessionStreamStore();
+    storeB.seed("otto", [originC14C15], false, 0, meta1415, true);
+    storeB.seed("otto", [originC15C16], false, storeB.getSnapshot("otto").revision, meta1516, false);
+    const rowB = storeB.getSnapshot("otto").rows.get(occA);
+    expect(rowB?.id).toBe(occA);
+    expect(rowB?.sourceSeq).toBe("16");
+    expect(rowB?.tool?.status).toBe("done");
+    expect(rowB?.tool?.args).toBe('{"start":0,"c14":1,"c15":2,"c16":3}');
+    expect(rowB?.tool?.result).toBe("prefix-c14-c15-c16");
+    expect(rowB?.mergedContinuationIds).toEqual([
+      `${occA}:cont:boot-A:14`,
+      `${occA}:cont:boot-A:15`,
+      `${occA}:cont:boot-A:16`,
+    ]);
+  });
+
+  it("preserves all 70 small appends in exact order across both 64-record and 512-record caps", () => {
+    const occA = "nexus-occurrence:v1:cap-70-bytes";
+    const originRow: NexusStreamRow = {
+      id: occA,
+      occurrenceId: occA,
+      messageId: null,
+      streamEventId: "0",
+      sourceSeq: "0",
+      role: "tool",
+      when: 1000,
+      text: "",
+      tool: {
+        id: "call-70",
+        name: "Bash",
+        status: "unknown",
+        args: '{"head":0',
+        result: "origin",
+      },
+    };
+    const makeCont = (seq: number, total = 70): NexusStreamRow => {
+      const tag = `c${String(seq).padStart(2, "0")}`;
+      return {
+        id: `${occA}:cont:boot-A:${seq}`,
+        occurrenceId: occA,
+        messageId: null,
+        streamEventId: String(seq),
+        sourceSeq: String(seq),
+        role: "tool",
+        when: 1000 + seq,
+        text: "",
+        toolArgsMode: "append",
+        toolResultMode: "append",
+        tool: {
+          id: "call-70",
+          name: "Bash",
+          status: seq === total ? "done" : "running",
+          args: `,"${tag}":${seq}`,
+          result: `|${tag}`,
+        },
+      };
+    };
+
+    const expectedArgsSuffix = Array.from({ length: 70 }, (_, i) => {
+      const seq = i + 1;
+      return `,"c${String(seq).padStart(2, "0")}":${seq}`;
+    }).join("");
+    const expectedResultSuffix = Array.from({ length: 70 }, (_, i) => {
+      const seq = i + 1;
+      return `|c${String(seq).padStart(2, "0")}`;
+    }).join("");
+
+    // Case 1 (small cap 64): Continuation-only 70 appends, then prepend origin via store.
+    let contOnly: NexusStreamRow = makeCont(1);
+    for (let seq = 2; seq <= 70; seq += 1) {
+      contOnly = mergeToolOccurrenceRows(contOnly, makeCont(seq), 64);
+    }
+    expect(contOnly.continuationRecords?.length).toBe(64);
+    expect(contOnly.mergedContinuationIds?.length).toBe(64);
+    expect(contOnly.tool?.args).toBe(expectedArgsSuffix);
+    expect(contOnly.tool?.result).toBe(expectedResultSuffix);
+
+    const storeCont = new NexusSessionStreamStore();
+    const contMeta = {
+      hasBefore: true,
+      hasAfter: false,
+      beforeCursor: { rowId: "node:turn-2", seq: 1 },
+      afterCursor: { rowId: "node:turn-2", seq: 1 },
+      headRootId: "pact-root-70",
+      headRevision: 2,
+      canonicalRowIds: [occA],
+      canonicalContent: [contOnly],
+    };
+    const originMeta = {
+      hasBefore: false,
+      hasAfter: true,
+      beforeCursor: null,
+      afterCursor: { rowId: "node:turn-1", seq: 0 },
+      headRootId: "pact-root-70",
+      headRevision: 2,
+      canonicalRowIds: [occA],
+      canonicalContent: [originRow],
+    };
+    storeCont.seed("otto", [contOnly], false, 0, contMeta, true);
+    expect(storeCont.prependPage("otto", [originRow], originMeta)).toBe(true);
+    const afterPrepend = storeCont.getSnapshot("otto").rows.get(occA);
+    expect(afterPrepend?.id).toBe(occA);
+    expect(afterPrepend?.continuationRecords?.length).toBe(64);
+    expect(afterPrepend?.mergedContinuationIds?.length).toBe(64);
+    expect(afterPrepend?.tool?.args).toBe(`{"head":0${expectedArgsSuffix}`);
+    expect(afterPrepend?.tool?.result).toBe(`origin${expectedResultSuffix}`);
+
+    // Re-seeding early c01..c06 after origin prepend stays idempotent (no double-append).
+    for (let seq = 1; seq <= 6; seq += 1) {
+      storeCont.seed("otto", [makeCont(seq)], false, storeCont.getSnapshot("otto").revision, contMeta, false);
+    }
+    const afterReseedEarly = storeCont.getSnapshot("otto").rows.get(occA);
+    expect(afterReseedEarly?.tool?.args).toBe(`{"head":0${expectedArgsSuffix}`);
+    expect(afterReseedEarly?.tool?.result).toBe(`origin${expectedResultSuffix}`);
+
+    // Case 2 (small cap 64): Origin + 70 small appends.
+    let withOrigin: NexusStreamRow = originRow;
+    for (let seq = 1; seq <= 70; seq += 1) {
+      withOrigin = mergeToolOccurrenceRows(withOrigin, makeCont(seq), 64);
+    }
+    expect(withOrigin.id).toBe(occA);
+    expect(withOrigin.continuationRecords?.length).toBe(64);
+    expect(withOrigin.mergedContinuationIds?.length).toBe(64);
+    expect(withOrigin.tool?.args).toBe(`{"head":0${expectedArgsSuffix}`);
+    expect(withOrigin.tool?.result).toBe(`origin${expectedResultSuffix}`);
+
+    // Re-merging early c01..c06 onto compacted origin+70 stays idempotent.
+    for (let seq = 1; seq <= 6; seq += 1) {
+      withOrigin = mergeToolOccurrenceRows(withOrigin, makeCont(seq), 64);
+    }
+    expect(withOrigin.continuationRecords?.length).toBe(64);
+    expect(withOrigin.mergedContinuationIds?.length).toBe(64);
+    expect(withOrigin.tool?.args).toBe(`{"head":0${expectedArgsSuffix}`);
+    expect(withOrigin.tool?.result).toBe(`origin${expectedResultSuffix}`);
+
+    // Case 3 (production cap 512): Origin + 520 appends keeps exact prefix bytes and caps at 512.
+    let withOrigin520: NexusStreamRow = originRow;
+    for (let seq = 1; seq <= 520; seq += 1) {
+      withOrigin520 = mergeToolOccurrenceRows(withOrigin520, makeCont(seq, 520));
+    }
+    const expected520Args = Array.from({ length: 520 }, (_, i) => {
+      const seq = i + 1;
+      return `,"c${String(seq).padStart(2, "0")}":${seq}`;
+    }).join("");
+    const expected520Result = Array.from({ length: 520 }, (_, i) => {
+      const seq = i + 1;
+      return `|c${String(seq).padStart(2, "0")}`;
+    }).join("");
+    expect(withOrigin520.continuationRecords?.length).toBe(512);
+    expect(withOrigin520.mergedContinuationIds?.length).toBe(512);
+    expect(withOrigin520.tool?.args).toBe(`{"head":0${expected520Args}`);
+    expect(withOrigin520.tool?.result).toBe(`origin${expected520Result}`);
+    expect(withOrigin520.previewIncomplete).toBeUndefined();
+  });
+
+  it("folds C1..C70 vs C5..C74 and origin+C1..C70 vs no-origin+C1..C74 in both directions with exact union at 512 cap", () => {
+    const occA = "nexus-occurrence:v1:bob-r9-controls";
+    const originRow: NexusStreamRow = {
+      id: occA,
+      occurrenceId: occA,
+      messageId: null,
+      streamEventId: "0",
+      sourceSeq: "0",
+      role: "tool",
+      when: 1000,
+      text: "",
+      tool: {
+        id: "call-r9",
+        name: "Bash",
+        status: "unknown",
+        args: '{"head":0',
+        result: "origin",
+      },
+    };
+    const makeCont = (seq: number): NexusStreamRow => {
+      const tag = `c${String(seq).padStart(2, "0")}`;
+      return {
+        id: `${occA}:cont:boot-A:${seq}`,
+        occurrenceId: occA,
+        messageId: null,
+        streamEventId: String(seq),
+        sourceSeq: String(seq),
+        role: "tool",
+        when: 1000 + seq,
+        text: "",
+        toolArgsMode: "append",
+        toolResultMode: "append",
+        tool: {
+          id: "call-r9",
+          name: "Bash",
+          status: seq === 74 ? "done" : "running",
+          args: `,"${tag}":${seq}`,
+          result: `|${tag}`,
+        },
+      };
+    };
+
+    let cont1to70 = makeCont(1);
+    for (let seq = 2; seq <= 70; seq += 1) {
+      cont1to70 = mergeToolOccurrenceRows(cont1to70, makeCont(seq));
+    }
+    let cont5to74 = makeCont(5);
+    for (let seq = 6; seq <= 74; seq += 1) {
+      cont5to74 = mergeToolOccurrenceRows(cont5to74, makeCont(seq));
+    }
+    let cont1to74 = makeCont(1);
+    for (let seq = 2; seq <= 74; seq += 1) {
+      cont1to74 = mergeToolOccurrenceRows(cont1to74, makeCont(seq));
+    }
+    let origin1to70 = originRow;
+    for (let seq = 1; seq <= 70; seq += 1) {
+      origin1to70 = mergeToolOccurrenceRows(origin1to70, makeCont(seq));
+    }
+
+    const expectedArgsSuffix = Array.from({ length: 74 }, (_, i) => {
+      const seq = i + 1;
+      return `,"c${String(seq).padStart(2, "0")}":${seq}`;
+    }).join("");
+    const expectedResultSuffix = Array.from({ length: 74 }, (_, i) => {
+      const seq = i + 1;
+      return `|c${String(seq).padStart(2, "0")}`;
+    }).join("");
+
+    // Control 1: C1..C70 vs C5..C74 in BOTH directions -> exact C1..C74 once.
+    for (const merged of [
+      mergeToolOccurrenceRows(cont1to70, cont5to74),
+      mergeToolOccurrenceRows(cont5to74, cont1to70),
+    ]) {
+      expect(merged.previewIncomplete).toBeUndefined();
+      expect(merged.mergedContinuationIds?.length).toBe(74);
+      expect(merged.tool?.args).toBe(expectedArgsSuffix);
+      expect(merged.tool?.result).toBe(expectedResultSuffix);
+    }
+
+    // Control 2: origin+C1..C70 vs no-origin+C1..C74 in BOTH directions -> exact origin+C1..C74 once.
+    for (const merged of [
+      mergeToolOccurrenceRows(origin1to70, cont1to74),
+      mergeToolOccurrenceRows(cont1to74, origin1to70),
+    ]) {
+      expect(merged.id).toBe(occA);
+      expect(merged.previewIncomplete).toBeUndefined();
+      expect(merged.mergedContinuationIds?.length).toBe(74);
+      expect(merged.tool?.args).toBe(`{"head":0${expectedArgsSuffix}`);
+      expect(merged.tool?.result).toBe(`origin${expectedResultSuffix}`);
+    }
+  });
+
+  it("preserves explicit compacted empty replace across older origin re-seed and fails closed on unresolvable compacted overlaps", () => {
+    const occA = "nexus-occurrence:v1:bob-r9-empty-and-fail-closed";
+    const oldOrigin: NexusStreamRow = {
+      id: occA,
+      occurrenceId: occA,
+      messageId: null,
+      streamEventId: "0",
+      sourceSeq: "0",
+      role: "tool",
+      when: 1000,
+      text: "",
+      tool: {
+        id: "call-r9-fc",
+        name: "Edit",
+        status: "unknown",
+        args: '{"old":"keep-away"}',
+        result: "stale-old-result",
+      },
+    };
+    const makeCont = (
+      seq: number,
+      opts: {
+        argsMode?: "none" | "append" | "replace";
+        args?: string;
+        resultMode?: "none" | "append" | "replace";
+        result?: string;
+      } = {},
+    ): NexusStreamRow => ({
+      id: `${occA}:cont:boot-A:${seq}`,
+      occurrenceId: occA,
+      messageId: null,
+      streamEventId: String(seq),
+      sourceSeq: String(seq),
+      role: "tool",
+      when: 1000 + seq,
+      text: "",
+      toolArgsMode: opts.argsMode ?? "append",
+      toolResultMode: opts.resultMode ?? "append",
+      tool: {
+        id: "call-r9-fc",
+        name: "Edit",
+        status: "running",
+        args: opts.args ?? `,"k${seq}":${seq}`,
+        result: opts.result ?? `|c${seq}`,
+      },
+    });
+
+    // Control 3a: Compact explicit empty replace into originBase (>512 records at production cap 512),
+    // then re-seed older origin with non-empty args/result -> empty stays "".
+    let clearedOrigin = mergeToolOccurrenceRows(
+      oldOrigin,
+      makeCont(1, { argsMode: "replace", args: "", resultMode: "replace", result: "" }),
+    );
+    for (let seq = 2; seq <= 520; seq += 1) {
+      clearedOrigin = mergeToolOccurrenceRows(
+        clearedOrigin,
+        makeCont(seq, { argsMode: "none", args: "{}", resultMode: "none", result: "" }),
+      );
+    }
+    expect(clearedOrigin.originBase?.argsReplaced).toBe(true);
+    expect(clearedOrigin.originBase?.resultReplaced).toBe(true);
+    expect(clearedOrigin.tool?.args).toBe("");
+    expect(clearedOrigin.tool?.result).toBe("");
+
+    for (const reseeded of [
+      mergeToolOccurrenceRows(clearedOrigin, oldOrigin),
+      mergeToolOccurrenceRows(oldOrigin, clearedOrigin),
+    ]) {
+      expect(reseeded.tool?.args).toBe("");
+      expect(reseeded.tool?.result).toBe("");
+      expect(reseeded.originBase?.argsReplaced).toBe(true);
+      expect(reseeded.originBase?.resultReplaced).toBe(true);
+    }
+
+    // Control 3b: Compact explicit empty replace into a compacted continuation record (no origin),
+    // then fold onto older origin -> empty stays "".
+    let clearedCont = makeCont(1, {
+      argsMode: "replace",
+      args: "",
+      resultMode: "replace",
+      result: "",
+    });
+    for (let seq = 2; seq <= 520; seq += 1) {
+      clearedCont = mergeToolOccurrenceRows(
+        clearedCont,
+        makeCont(seq, { argsMode: "none", args: "{}", resultMode: "none", result: "" }),
+      );
+    }
+    for (const folded of [
+      mergeToolOccurrenceRows(oldOrigin, clearedCont),
+      mergeToolOccurrenceRows(clearedCont, oldOrigin),
+    ]) {
+      expect(folded.tool?.args).toBe("");
+      expect(folded.tool?.result).toBe("");
+      // Re-seeding older origin again keeps "" as well.
+      const reseededAgain = mergeToolOccurrenceRows(folded, oldOrigin);
+      expect(reseededAgain.tool?.args).toBe("");
+      expect(reseededAgain.tool?.result).toBe("");
+    }
+
+    // Control 4a: Compacted C1..C7 vs C5..C11 (small cap 4: C1..C10 -> [C1..C7]+C8..C10 vs C5..C14 -> [C5..C11]+C12..C14).
+    let chunk1 = makeCont(1);
+    for (let seq = 2; seq <= 10; seq += 1) {
+      chunk1 = mergeToolOccurrenceRows(chunk1, makeCont(seq), 4);
+    }
+    let chunk2 = makeCont(5);
+    for (let seq = 6; seq <= 14; seq += 1) {
+      chunk2 = mergeToolOccurrenceRows(chunk2, makeCont(seq), 4);
+    }
+    for (const overlap of [
+      mergeToolOccurrenceRows(chunk1, chunk2, 4),
+      mergeToolOccurrenceRows(chunk2, chunk1, 4),
+    ]) {
+      expect(overlap.previewIncomplete).toBe(true);
+      expect(overlap.tool?.result).toBe(
+        "[earlier output incomplete — reload full history]\n|c12|c13|c14",
+      );
+      expect(overlap.tool?.args).toBe(
+        '[earlier output incomplete — reload full history]\n,"k12":12,"k13":13,"k14":14',
+      );
+    }
+
+    // Control 4a at production 512 cap: C1..C520 ([C1..C9]) vs C5..C525 ([C5..C14]).
+    let prodChunk1 = makeCont(1);
+    for (let seq = 2; seq <= 520; seq += 1) {
+      prodChunk1 = mergeToolOccurrenceRows(prodChunk1, makeCont(seq));
+    }
+    let prodChunk2 = makeCont(5);
+    for (let seq = 6; seq <= 525; seq += 1) {
+      prodChunk2 = mergeToolOccurrenceRows(prodChunk2, makeCont(seq));
+    }
+    for (const prodOverlap of [
+      mergeToolOccurrenceRows(prodChunk1, prodChunk2),
+      mergeToolOccurrenceRows(prodChunk2, prodChunk1),
+    ]) {
+      expect(prodOverlap.previewIncomplete).toBe(true);
+      expect(prodOverlap.tool?.result?.startsWith("[earlier output incomplete — reload full history]\n|c15")).toBe(true);
+      expect(prodOverlap.tool?.result?.endsWith("|c524|c525")).toBe(true);
+    }
+
+    // Control 4b: Origin compacted through C6 (origin + C1..C10 at cap 4 -> compactedThrough=C6)
+    // vs compacted C1..C11 (C1..C14 at cap 4 -> [C1..C11], C12..C14).
+    let originThroughC6 = oldOrigin;
+    for (let seq = 1; seq <= 10; seq += 1) {
+      originThroughC6 = mergeToolOccurrenceRows(originThroughC6, makeCont(seq), 4);
+    }
+    expect(originThroughC6.originBase?.compactedThrough?.id).toBe(`${occA}:cont:boot-A:6`);
+    let compacted1to11 = makeCont(1);
+    for (let seq = 2; seq <= 14; seq += 1) {
+      compacted1to11 = mergeToolOccurrenceRows(compacted1to11, makeCont(seq), 4);
+    }
+    for (const originOverlap of [
+      mergeToolOccurrenceRows(originThroughC6, compacted1to11, 4),
+      mergeToolOccurrenceRows(compacted1to11, originThroughC6, 4),
+    ]) {
+      expect(originOverlap.previewIncomplete).toBe(true);
+      expect(originOverlap.tool?.result).toBe(
+        "[earlier output incomplete — reload full history]\n|c12|c13|c14",
+      );
+      expect(originOverlap.tool?.args).toBe(
+        '[earlier output incomplete — reload full history]\n,"k12":12,"k13":13,"k14":14',
+      );
+    }
+
+    // Exact uncompacted C1..C11 merged onto origin compacted through C6 stays 100% exact (no double-append).
+    let exactThrough11 = originThroughC6;
+    for (let seq = 1; seq <= 11; seq += 1) {
+      exactThrough11 = mergeToolOccurrenceRows(exactThrough11, makeCont(seq), 4);
+    }
+    expect(exactThrough11.previewIncomplete).toBeUndefined();
+    const expected11Result = Array.from({ length: 11 }, (_, i) => `|c${i + 1}`).join("");
+    expect(exactThrough11.tool?.result).toBe(`stale-old-result${expected11Result}`);
+
+    // Case C: Exact uncompacted replace strictly after both compacted ranges cleanly resolves the field.
+    const c15Replace = makeCont(15, {
+      argsMode: "replace",
+      args: '{"resolved":true}',
+      resultMode: "replace",
+      result: "resolved-clean",
+    });
+    const resolvedOverlap = mergeToolOccurrenceRows(
+      mergeToolOccurrenceRows(chunk1, chunk2, 4),
+      c15Replace,
+      4,
+    );
+    expect(resolvedOverlap.previewIncomplete).toBeUndefined();
+    expect(resolvedOverlap.tool?.args).toBe('{"resolved":true}');
+    expect(resolvedOverlap.tool?.result).toBe("resolved-clean");
+
+    // R10 Control (m_6936faec): Merging marked-incomplete origin O..C11 with independently
+    // advanced origin + C5..C16 (compacted through C12, complete on its own) must hold the
+    // incomplete marker in BOTH operand orders until exact per-field replacement after C12.
+    const incompleteOThrough11 = mergeToolOccurrenceRows(
+      originThroughC6,
+      compacted1to11,
+      4,
+    );
+    expect(incompleteOThrough11.previewIncomplete).toBe(true);
+    expect(incompleteOThrough11.originBase?.resultIncomplete).toBe(true);
+    let originC5To16 = oldOrigin;
+    for (let seq = 5; seq <= 16; seq += 1) {
+      originC5To16 = mergeToolOccurrenceRows(originC5To16, makeCont(seq), 4);
+    }
+    expect(originC5To16.previewIncomplete).toBeUndefined();
+    expect(originC5To16.originBase?.compactedThrough?.id).toBe(
+      `${occA}:cont:boot-A:12`,
+    );
+
+    const expectedIncompleteMergedResult =
+      "[earlier output incomplete — reload full history]\n|c13|c14|c15|c16";
+    const expectedIncompleteMergedArgs =
+      '[earlier output incomplete — reload full history]\n,"k13":13,"k14":14,"k15":15,"k16":16';
+    for (const merged of [
+      mergeToolOccurrenceRows(incompleteOThrough11, originC5To16, 4),
+      mergeToolOccurrenceRows(originC5To16, incompleteOThrough11, 4),
+    ]) {
+      expect(merged.previewIncomplete).toBe(true);
+      expect(merged.originBase?.argsIncomplete).toBe(true);
+      expect(merged.originBase?.resultIncomplete).toBe(true);
+      expect(merged.tool?.result).toBe(expectedIncompleteMergedResult);
+      expect(merged.tool?.args).toBe(expectedIncompleteMergedArgs);
+
+      // Exact per-field replacement clears ONLY the replaced field:
+      // C17 replaces args -> result stays incomplete with omission marker.
+      const afterArgsReplace = mergeToolOccurrenceRows(
+        merged,
+        makeCont(17, {
+          argsMode: "replace",
+          args: '{"recoveredArgs":17}',
+          resultMode: "none",
+          result: "",
+        }),
+        4,
+      );
+      expect(afterArgsReplace.previewIncomplete).toBe(true);
+      expect(afterArgsReplace.tool?.args).toBe('{"recoveredArgs":17}');
+      expect(afterArgsReplace.tool?.result).toBe(
+        "[earlier output incomplete — reload full history]\n|c13|c14|c15|c16",
+      );
+
+      // C18 replaces result strictly after C12 -> resultIncomplete clears and previewIncomplete drops.
+      const afterResultReplace = mergeToolOccurrenceRows(
+        afterArgsReplace,
+        makeCont(18, {
+          argsMode: "none",
+          args: "",
+          resultMode: "replace",
+          result: "exact-c18-result",
+        }),
+        4,
+      );
+      expect(afterResultReplace.previewIncomplete).toBeUndefined();
+      expect(afterResultReplace.tool?.args).toBe('{"recoveredArgs":17}');
+      expect(afterResultReplace.tool?.result).toBe("exact-c18-result");
+    }
+
+    // Two complete independently compacted origins (O+C1..C10 at C6 vs O+C5..C16 at C12)
+    // also fail closed in BOTH operand orders because C1..C4 cannot be proven contained.
+    for (const mergedCompleteDisjointPrefix of [
+      mergeToolOccurrenceRows(originThroughC6, originC5To16, 4),
+      mergeToolOccurrenceRows(originC5To16, originThroughC6, 4),
+    ]) {
+      expect(mergedCompleteDisjointPrefix.previewIncomplete).toBe(true);
+      expect(mergedCompleteDisjointPrefix.tool?.result).toBe(
+        expectedIncompleteMergedResult,
+      );
+      expect(mergedCompleteDisjointPrefix.tool?.args).toBe(
+        expectedIncompleteMergedArgs,
+      );
+    }
+
+    // R10 Addendum (m_4b5372f5): Compact C1, C3, C4, C5, C6 at cap 4 (missing C2) so [C1, C3]
+    // holds only C1+C3. Re-seeding known members C1 or C3 stays cleanly suppressed, whereas late
+    // exact C2 inside [C1, C3] is NOT silently dropped as complete and emits the omission marker.
+    let gappedComp = makeCont(1);
+    for (const seq of [3, 4, 5, 6]) {
+      gappedComp = mergeToolOccurrenceRows(gappedComp, makeCont(seq), 4);
+    }
+    expect(gappedComp.previewIncomplete).toBeUndefined();
+    expect(gappedComp.continuationRecords?.[0]?.compactedIds).toEqual([
+      `${occA}:cont:boot-A:1`,
+      `${occA}:cont:boot-A:3`,
+    ]);
+    for (const knownSeq of [1, 3]) {
+      const reseededKnown = mergeToolOccurrenceRows(
+        gappedComp,
+        makeCont(knownSeq),
+        4,
+      );
+      expect(reseededKnown.previewIncomplete).toBeUndefined();
+      expect(reseededKnown.tool?.result).toBe("|c1|c3|c4|c5|c6");
+    }
+    const withLateMissingC2 = mergeToolOccurrenceRows(
+      gappedComp,
+      makeCont(2, { argsMode: "none", args: "{}", resultMode: "append", result: "|c2" }),
+      4,
+    );
+    expect(withLateMissingC2.previewIncomplete).toBe(true);
+    expect(withLateMissingC2.tool?.result).toBe(
+      "[earlier output incomplete — reload full history]\n|c4|c5|c6",
+    );
+    expect(withLateMissingC2.tool?.args).toBe(
+      ',"k1":1,"k3":3,"k4":4,"k5":5,"k6":6',
+    );
+
+    // Origin-backed variant of the same membership check: origin + C1, C3, C4, C5, C6, C7 at cap 4
+    // compacts C1, C3 into originBase; C1/C3 stay suppressed while missing C2 marks incomplete.
+    let gappedOrigin = oldOrigin;
+    for (const seq of [1, 3, 4, 5, 6, 7]) {
+      gappedOrigin = mergeToolOccurrenceRows(gappedOrigin, makeCont(seq), 4);
+    }
+    expect(gappedOrigin.previewIncomplete).toBeUndefined();
+    expect(gappedOrigin.originBase?.compactedThrough?.id).toBe(
+      `${occA}:cont:boot-A:3`,
+    );
+    expect(gappedOrigin.originBase?.compactedIds).toEqual([
+      `${occA}:cont:boot-A:1`,
+      `${occA}:cont:boot-A:3`,
+    ]);
+    expect(
+      mergeToolOccurrenceRows(gappedOrigin, makeCont(1), 4).previewIncomplete,
+    ).toBeUndefined();
+    const originWithLateC2 = mergeToolOccurrenceRows(
+      gappedOrigin,
+      makeCont(2),
+      4,
+    );
+    expect(originWithLateC2.previewIncomplete).toBe(true);
+    expect(originWithLateC2.tool?.result).toBe(
+      "[earlier output incomplete — reload full history]\n|c4|c5|c6|c7",
+    );
+
+    // R11 Control 1 (upd_11c0bc91): Equal bytes with different compacted IDs must NOT be treated
+    // as equal provenance. Independently compact O + append C1='x' and O + append C2='x' at small
+    // cap (for both result and args), test both orders, and verify exact later-replace recovery.
+    const baseEqOrigin: NexusStreamRow = {
+      ...oldOrigin,
+      tool: {
+        ...oldOrigin.tool!,
+        args: "O",
+        result: "R",
+      },
+    };
+    const eqResA = mergeToolOccurrenceRows(
+      mergeToolOccurrenceRows(
+        baseEqOrigin,
+        makeCont(1, { argsMode: "none", args: "", resultMode: "append", result: "x" }),
+        1,
+      ),
+      makeCont(3, { argsMode: "none", args: "", resultMode: "none", result: "" }),
+      1,
+    );
+    const eqResB = mergeToolOccurrenceRows(
+      mergeToolOccurrenceRows(
+        baseEqOrigin,
+        makeCont(2, { argsMode: "none", args: "", resultMode: "append", result: "x" }),
+        1,
+      ),
+      makeCont(4, { argsMode: "none", args: "", resultMode: "none", result: "" }),
+      1,
+    );
+    expect(eqResA.originBase?.result).toBe("Rx");
+    expect(eqResB.originBase?.result).toBe("Rx");
+    expect(eqResA.originBase?.compactedIds).toEqual([`${occA}:cont:boot-A:1`]);
+    expect(eqResB.originBase?.compactedIds).toEqual([`${occA}:cont:boot-A:2`]);
+    for (const mergedEqRes of [
+      mergeToolOccurrenceRows(eqResA, eqResB, 1),
+      mergeToolOccurrenceRows(eqResB, eqResA, 1),
+    ]) {
+      expect(mergedEqRes.previewIncomplete).toBe(true);
+      expect(mergedEqRes.originBase?.resultIncomplete).toBe(true);
+      expect(mergedEqRes.originBase?.argsIncomplete).toBeUndefined();
+      expect(mergedEqRes.tool?.result).toBe(
+        "[earlier output incomplete — reload full history]",
+      );
+      expect(mergedEqRes.tool?.args).toBe("O");
+      const recovered = mergeToolOccurrenceRows(
+        mergedEqRes,
+        makeCont(5, { argsMode: "none", args: "", resultMode: "replace", result: "Rxx" }),
+        1,
+      );
+      expect(recovered.previewIncomplete).toBeUndefined();
+      expect(recovered.tool?.result).toBe("Rxx");
+      expect(recovered.tool?.args).toBe("O");
+    }
+
+    const eqArgsA = mergeToolOccurrenceRows(
+      mergeToolOccurrenceRows(
+        baseEqOrigin,
+        makeCont(1, { argsMode: "append", args: "x", resultMode: "none", result: "" }),
+        1,
+      ),
+      makeCont(3, { argsMode: "none", args: "", resultMode: "none", result: "" }),
+      1,
+    );
+    const eqArgsB = mergeToolOccurrenceRows(
+      mergeToolOccurrenceRows(
+        baseEqOrigin,
+        makeCont(2, { argsMode: "append", args: "x", resultMode: "none", result: "" }),
+        1,
+      ),
+      makeCont(4, { argsMode: "none", args: "", resultMode: "none", result: "" }),
+      1,
+    );
+    expect(eqArgsA.originBase?.args).toBe("Ox");
+    expect(eqArgsB.originBase?.args).toBe("Ox");
+    for (const mergedEqArgs of [
+      mergeToolOccurrenceRows(eqArgsA, eqArgsB, 1),
+      mergeToolOccurrenceRows(eqArgsB, eqArgsA, 1),
+    ]) {
+      expect(mergedEqArgs.previewIncomplete).toBe(true);
+      expect(mergedEqArgs.originBase?.argsIncomplete).toBe(true);
+      expect(mergedEqArgs.originBase?.resultIncomplete).toBeUndefined();
+      expect(mergedEqArgs.tool?.args).toBe(
+        "[earlier output incomplete — reload full history]",
+      );
+      expect(mergedEqArgs.tool?.result).toBe("R");
+      const recovered = mergeToolOccurrenceRows(
+        mergedEqArgs,
+        makeCont(5, { argsMode: "replace", args: "Oxx", resultMode: "none", result: "" }),
+        1,
+      );
+      expect(recovered.previewIncomplete).toBeUndefined();
+      expect(recovered.tool?.args).toBe("Oxx");
+      expect(recovered.tool?.result).toBe("R");
+    }
+
+    // R11 Control 2 (upd_1154f0f8): Incomplete [C1, C3] (marked resultIncomplete by late C2,
+    // args clean) merged with clean [C1, C4] ({C1, C3, C4}, never saw C2) must preserve
+    // resultIncomplete in BOTH operand orders (and across seed/prependPage), while keeping
+    // clean args intact, until exact later replace clears result.
+    let cleanC1ToC4 = makeCont(1);
+    for (const seq of [3, 4, 5, 6, 7]) {
+      cleanC1ToC4 = mergeToolOccurrenceRows(cleanC1ToC4, makeCont(seq), 4);
+    }
+    expect(cleanC1ToC4.previewIncomplete).toBeUndefined();
+    expect(cleanC1ToC4.continuationRecords?.[0]?.compactedIds).toEqual([
+      `${occA}:cont:boot-A:1`,
+      `${occA}:cont:boot-A:3`,
+      `${occA}:cont:boot-A:4`,
+    ]);
+    for (const mergedContSubset of [
+      mergeToolOccurrenceRows(withLateMissingC2, cleanC1ToC4, 4),
+      mergeToolOccurrenceRows(cleanC1ToC4, withLateMissingC2, 4),
+    ]) {
+      expect(mergedContSubset.previewIncomplete).toBe(true);
+      expect(mergedContSubset.continuationRecords?.[0]?.resultIncomplete).toBe(true);
+      expect(mergedContSubset.continuationRecords?.[0]?.argsIncomplete).toBeUndefined();
+      expect(mergedContSubset.tool?.result).toBe(
+        "[earlier output incomplete — reload full history]\n|c5|c6|c7",
+      );
+      expect(mergedContSubset.tool?.args).toBe(
+        ',"k1":1,"k3":3,"k4":4,"k5":5,"k6":6,"k7":7',
+      );
+      const cleared = mergeToolOccurrenceRows(
+        mergedContSubset,
+        makeCont(8, {
+          argsMode: "none",
+          args: "",
+          resultMode: "replace",
+          result: "exact-c8-result",
+        }),
+        4,
+      );
+      expect(cleared.previewIncomplete).toBeUndefined();
+      expect(cleared.tool?.result).toBe("exact-c8-result");
+      expect(cleared.tool?.args).toBe(
+        ',"k1":1,"k3":3,"k4":4,"k5":5,"k6":6,"k7":7',
+      );
+    }
+
+    // Compacted origin [C1, C3, C4] (clean, never saw C2) merging with incomplete [C1, C3]
+    // must NOT swallow resultIncomplete in either order, and keeps clean args intact.
+    let cleanOriginC1ToC4 = oldOrigin;
+    for (const seq of [1, 3, 4, 5, 6, 7, 8]) {
+      cleanOriginC1ToC4 = mergeToolOccurrenceRows(cleanOriginC1ToC4, makeCont(seq), 4);
+    }
+    expect(cleanOriginC1ToC4.previewIncomplete).toBeUndefined();
+    expect(cleanOriginC1ToC4.originBase?.compactedIds).toEqual([
+      `${occA}:cont:boot-A:1`,
+      `${occA}:cont:boot-A:3`,
+      `${occA}:cont:boot-A:4`,
+    ]);
+    for (const mergedOriginSubset of [
+      mergeToolOccurrenceRows(cleanOriginC1ToC4, withLateMissingC2, 4),
+      mergeToolOccurrenceRows(withLateMissingC2, cleanOriginC1ToC4, 4),
+    ]) {
+      expect(mergedOriginSubset.previewIncomplete).toBe(true);
+      expect(mergedOriginSubset.originBase?.resultIncomplete).toBe(true);
+      expect(mergedOriginSubset.originBase?.argsIncomplete).toBeUndefined();
+      expect(mergedOriginSubset.tool?.result).toBe(
+        "[earlier output incomplete — reload full history]\n|c5|c6|c7|c8",
+      );
+      expect(mergedOriginSubset.tool?.args).toBe(
+        '{"old":"keep-away"},"k1":1,"k3":3,"k4":4,"k5":5,"k6":6,"k7":7,"k8":8',
+      );
+      const cleared = mergeToolOccurrenceRows(
+        mergedOriginSubset,
+        makeCont(9, {
+          argsMode: "none",
+          args: "",
+          resultMode: "replace",
+          result: "exact-c9-result",
+        }),
+        4,
+      );
+      expect(cleared.previewIncomplete).toBeUndefined();
+      expect(cleared.tool?.result).toBe("exact-c9-result");
+      expect(cleared.tool?.args).toBe(
+        '{"old":"keep-away"},"k1":1,"k3":3,"k4":4,"k5":5,"k6":6,"k7":7,"k8":8',
+      );
+    }
+
+    // Store seed() + prependPage() merges the same compacted summaries without dropping
+    // the incomplete flag in either order (both continuation-only and origin-backed).
+    const pageMeta = {
+      hasBefore: true,
+      beforeCursor: { rowId: occA, seq: 1 },
+      afterCursor: { rowId: occA, seq: 10 },
+      headRootId: "root",
+      headRevision: 1,
+    };
+    for (const [firstRow, secondRow, expectedResult] of [
+      [
+        withLateMissingC2,
+        cleanC1ToC4,
+        "[earlier output incomplete — reload full history]\n|c5|c6|c7",
+      ],
+      [
+        cleanC1ToC4,
+        withLateMissingC2,
+        "[earlier output incomplete — reload full history]\n|c5|c6|c7",
+      ],
+      [
+        cleanOriginC1ToC4,
+        withLateMissingC2,
+        "[earlier output incomplete — reload full history]\n|c5|c6|c7|c8",
+      ],
+      [
+        withLateMissingC2,
+        cleanOriginC1ToC4,
+        "[earlier output incomplete — reload full history]\n|c5|c6|c7|c8",
+      ],
+    ] as const) {
+      const store = new NexusSessionStreamStore();
+      store.seed("codex-r11", [firstRow], false, store.getSnapshot("codex-r11").revision, pageMeta);
+      store.setHistoryLoading("codex-r11", true);
+      store.prependPage("codex-r11", [secondRow], { ...pageMeta, hasBefore: false });
+      const rows = Array.from(store.getSnapshot("codex-r11").rows.values());
+      expect(rows).toHaveLength(1);
+      expect(rows[0].previewIncomplete).toBe(true);
+      expect(rows[0].tool?.result).toBe(expectedResult);
+    }
   });
 });

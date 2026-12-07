@@ -145,11 +145,17 @@ function toToolChip(
     }
   }
   const anonymous = !looksLikeCommand && (tool.name === "tool" || !tool.name);
-  const name = looksLikeCommand
+  const isShell =
+    looksLikeCommand ||
+    (anonymous &&
+      (typeof params.command === "string" ||
+        typeof params.cmd === "string" ||
+        tool.id.startsWith("exec-")));
+  const name = isShell
     ? "shell"
-    : anonymous
-      ? inferAnonymousToolName(tool.result)
-      : tool.name;
+    : tool.name && tool.name !== "tool"
+      ? tool.name
+      : "tool";
   // Nexus calls whose result names a message id get the O1 envelope: the
   // full message (from / lane / body) resolved from bus history by id.
   if (name.startsWith("nexus") && resolveMessage) {
@@ -183,42 +189,6 @@ function toToolChip(
     toolCallId: tool.id,
     sessionId: row.sessionId,
   };
-}
-
-/** The gateway strips MCP tool names (START arrives as literal "tool"), but
- * nexus-bus results have unmistakable shapes — infer the verb so bus calls
- * read as `nexus · send` instead of a generic "tool". Unknown MCP results
- * stay honest as "mcp". */
-function inferAnonymousToolName(result: string): string {
-  if (!result) return "mcp";
-  // MCP-served nexus verbs return JSON (the CLI returns text) — recognize
-  // both. {messageId|fanout} = send; {counts+dms|threads} = inbox;
-  // {members:[…]} = members; {threads:[…]} = threads; {id:m_…, body} = read.
-  const parsed = parseToolArgs(result);
-  if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-    const shape = parsed as Record<string, unknown>;
-    if ("messageId" in shape || "fanout" in shape) return "nexus · send";
-    if ("counts" in shape && ("dms" in shape || "threads" in shape)) {
-      return "nexus · inbox";
-    }
-    if (Array.isArray(shape.members)) return "nexus · members";
-    if (Array.isArray(shape.threads)) return "nexus · threads";
-    if (
-      typeof shape.id === "string" &&
-      shape.id.startsWith("m_") &&
-      "body" in shape
-    ) {
-      return "nexus · read";
-    }
-  }
-  if (/\(fanout \d+\)/.test(result)) return "nexus · send";
-  if (/^NAME\s+HARNESS/m.test(result)) return "nexus · members";
-  if (/session=s_[0-9a-f]+/.test(result) && /(tier|presence)=/.test(result)) {
-    return "nexus · whoami";
-  }
-  if (/<nexus(?![\w-])[^>]*>/.test(result)) return "nexus · read";
-  if (/\bnexus\b/i.test(result)) return "nexus";
-  return "mcp";
 }
 
 /** Args arrive JSON-encoded — and from claude-harness sessions DOUBLE-encoded

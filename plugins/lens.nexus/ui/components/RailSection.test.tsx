@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { NexusSnapshot } from "../store";
 import type { NexusUi } from "../runtime";
 import { makeRailSection } from "./RailSection";
+import { NexusSessionStreamStore } from "../sessionStreamStore";
 import { agentAttentionEndpoint, reportLaneAttention } from "../laneAttention";
 
 afterEach(cleanup);
@@ -488,5 +489,508 @@ describe("NexusRailSection launch affordance", () => {
     fireEvent.click(channelMore);
     fireEvent.click(screen.getByRole("menuitem", { name: "Open channel" }));
     expect(ui.openConversation).toHaveBeenCalledWith("thread", "egregore-lens");
+  });
+
+  it("T-1071: requires exact live lane evidence for Working, gives native verifiedIdle precedence over stale busy, and enforces stopped/offline/unreachable veto on both label and dot", () => {
+    const gatewayUrl = "http://nexus.test";
+    const listeners = new Set<() => void>();
+    type LaneStateMock = {
+      revision: number;
+      runtimeSessionId: string | null;
+      turnActive: boolean;
+      observation?: {
+        sessionId: string;
+        state: "verifiedIdle" | "nativeOpen" | "unknown" | "unavailable";
+        owner?: string;
+        revision?: number;
+        steerCapability: "native_steer" | "interrupt_and_send" | "none";
+      };
+    };
+    const laneStates = new Map<string, LaneStateMock>([
+      [
+        "lane:dexter",
+        {
+          revision: 1,
+          runtimeSessionId: "s_dexter0001",
+          turnActive: true,
+          observation: {
+            sessionId: "s_dexter0001",
+            state: "nativeOpen",
+            owner: "boot-1",
+            revision: 1,
+            steerCapability: "none",
+          },
+        },
+      ],
+      [
+        "lane:von",
+        {
+          revision: 1,
+          runtimeSessionId: "s_von0001",
+          turnActive: false,
+        },
+      ],
+      [
+        "lane:ada",
+        {
+          revision: 2,
+          runtimeSessionId: "s_ada0001",
+          turnActive: true,
+          observation: {
+            sessionId: "s_ada0001",
+            state: "nativeOpen",
+            owner: "boot-1",
+            revision: 2,
+            steerCapability: "none",
+          },
+        },
+      ],
+      [
+        "lane:cody",
+        {
+          revision: 2,
+          runtimeSessionId: "s_cody0001",
+          turnActive: true,
+        },
+      ],
+    ]);
+    const sessionStream = {
+      subscribe: (listener: () => void) => {
+        listeners.add(listener);
+        return () => listeners.delete(listener);
+      },
+      getSnapshot: (laneKey: string) => {
+        const entry = laneStates.get(laneKey);
+        return {
+          revision: entry?.revision ?? 0,
+          runtimeSessionId: entry?.runtimeSessionId ?? null,
+          turnActive: entry?.turnActive ?? false,
+          ...(entry?.observation ? { observation: entry.observation } : {}),
+          compaction: { active: null, lastCompleted: null },
+          rows: new Map(),
+        };
+      },
+      isQueueCommandDismissed: () => false,
+    };
+    let currentSnapshot: NexusSnapshot = {
+      ...snapshot,
+      status: { ...snapshot.status!, gatewayUrl },
+      members: [
+        {
+          agentId: "agent-dexter",
+          name: "dexter",
+          sessionId: "s_dexter0001",
+          agent: "codex",
+          role: "review",
+          presence: "online",
+          currentWork: null,
+        },
+        {
+          agentId: "agent-von",
+          name: "von",
+          sessionId: "s_von0001",
+          agent: "codex",
+          role: "review",
+          presence: "busy",
+          currentWork: null,
+        },
+        {
+          agentId: "agent-stopped",
+          name: "ada",
+          sessionId: "s_ada0001",
+          agent: "codex",
+          role: "review",
+          presence: "busy",
+          currentWork: "stale work",
+        },
+        {
+          agentId: "agent-offline",
+          name: "cody",
+          sessionId: "s_cody0001",
+          agent: "codex",
+          role: "review",
+          presence: "offline",
+          currentWork: "stale offline work",
+        },
+        {
+          agentId: "agent-local-unreachable",
+          name: "rex",
+          sessionId: "s_rex0001",
+          agent: "codex",
+          role: "review",
+          presence: "unreachable",
+          currentWork: null,
+        },
+        {
+          agentId: "agent-remote",
+          name: "bob@box2",
+          sessionId: "s_bob0001",
+          agent: "codex",
+          role: "review",
+          presence: "unreachable",
+          currentWork: null,
+          remote: true,
+          node: "box2",
+        },
+      ],
+      runtimes: [
+        {
+          agentId: "agent-stopped",
+          runtimeId: "s_ada0001",
+          active: false,
+          presence: "offline",
+          harness: "codex",
+          transport: "pty",
+          supervisionReport: { reason: "operator_stop" },
+        },
+      ],
+    };
+    const storeListeners = new Set<() => void>();
+    const observedLanes = new Set<string>([
+      "lane:dexter",
+      "lane:von",
+      "lane:ada",
+      "lane:cody",
+    ]);
+    const observedLanesListeners = new Set<() => void>();
+    let observedLanesRev = 0;
+    const { ui } = makeUi({
+      sessionLaneKey: (name: string) => `lane:${name}`,
+      isSessionLaneObserved: (laneKey: string) => observedLanes.has(laneKey),
+      subscribeObservedLanes: (listener: () => void) => {
+        observedLanesListeners.add(listener);
+        return () => observedLanesListeners.delete(listener);
+      },
+      getObservedLanesRevision: () => observedLanesRev,
+      sessionStream: sessionStream as unknown as NexusUi["sessionStream"],
+      store: {
+        getSnapshot: () => currentSnapshot,
+        subscribe: (listener: () => void) => {
+          storeListeners.add(listener);
+          return () => storeListeners.delete(listener);
+        },
+        refresh: vi.fn(),
+      } as unknown as NexusUi["store"],
+    });
+    const Rail = makeRailSection(ui);
+    render(<Rail />);
+
+    const notifyStream = () => {
+      act(() => {
+        for (const listener of listeners) listener();
+      });
+    };
+    const setLaneObserved = (laneKey: string, observed: boolean) => {
+      if (observed) observedLanes.add(laneKey);
+      else observedLanes.delete(laneKey);
+      observedLanesRev += 1;
+      act(() => {
+        for (const listener of observedLanesListeners) listener();
+      });
+    };
+
+    // 1. Live online member with active current lane evidence -> Working + busy dot.
+    const dexterRow = screen.getByRole("button", { name: /dexter/i });
+    expect(dexterRow.querySelector(".nx-sess-sub")?.textContent).toBe("Working");
+    expect(dexterRow.querySelector('.nx-av-mark[data-presence="busy"]')).toBeTruthy();
+
+    // Busy roster presence without verifiedIdle -> Working + busy dot.
+    const vonRow = screen.getByRole("button", { name: /von/i });
+    expect(vonRow.querySelector(".nx-sess-sub")?.textContent).toBe("Working");
+    expect(vonRow.querySelector('.nx-av-mark[data-presence="busy"]')).toBeTruthy();
+
+    // 4. Stopped Ada (even with stale member.presence="busy" and turnActive=true) -> Stopped + off dot (NEVER busy).
+    const adaRow = screen.getByRole("button", { name: /ada/i });
+    expect(screen.getByTestId("nexus-rail-lifecycle-agent-stopped").textContent).toBe("Stopped");
+    expect(adaRow.querySelector('.nx-av-mark[data-presence="off"]')).toBeTruthy();
+    expect(adaRow.querySelector('.nx-av-mark[data-presence="busy"]')).toBeNull();
+
+    // 5. Offline member (even with stale currentWork and turnActive=true) -> Offline + off dot.
+    const codyRow = screen.getByRole("button", { name: /cody/i });
+    expect(codyRow.querySelector(".nx-sess-sub")?.textContent).toBe("Offline");
+    expect(codyRow.querySelector('.nx-av-mark[data-presence="off"]')).toBeTruthy();
+    expect(codyRow.querySelector('.nx-av-mark[data-presence="busy"]')).toBeNull();
+
+    // 6. Unreachable member (local -> Unreachable + off dot; remote -> Unreachable + unreachable dot).
+    const rexRow = screen.getByRole("button", { name: /rex/i });
+    expect(screen.getByTestId("nexus-rail-unreachable-rex").textContent).toBe("Unreachable");
+    expect(rexRow.querySelector('.nx-av-mark[data-presence="off"]')).toBeTruthy();
+    expect(rexRow.querySelector('.nx-av-mark[data-presence="busy"]')).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "Remote · box2" }));
+    const bobRow = screen.getByRole("button", { name: /bob/i });
+    expect(screen.getByTestId("nexus-rail-unreachable-bob@box2").textContent).toBe("Unreachable");
+    expect(bobRow.querySelector('[data-presence="unreachable"]')).toBeTruthy();
+
+    // 2. Retired/cached turnActive=true cases MUST show Idle + on dot (NEVER Working/busy):
+    // 2a. observation.state = "unknown" with cached turnActive=true
+    laneStates.set("lane:dexter", {
+      revision: 2,
+      runtimeSessionId: "s_dexter0001",
+      turnActive: true,
+      observation: {
+        sessionId: "s_dexter0001",
+        state: "unknown",
+        owner: "boot-1",
+        revision: 2,
+        steerCapability: "none",
+      },
+    });
+    notifyStream();
+    expect(dexterRow.querySelector(".nx-sess-sub")?.textContent).toBe("Idle");
+    expect(dexterRow.querySelector('.nx-av-mark[data-presence="on"]')).toBeTruthy();
+
+    // 2b. observation.state = "unavailable" with cached turnActive=true
+    laneStates.set("lane:dexter", {
+      revision: 3,
+      runtimeSessionId: "s_dexter0001",
+      turnActive: true,
+      observation: {
+        sessionId: "s_dexter0001",
+        state: "unavailable",
+        owner: "boot-1",
+        revision: 3,
+        steerCapability: "none",
+      },
+    });
+    notifyStream();
+    expect(dexterRow.querySelector(".nx-sess-sub")?.textContent).toBe("Idle");
+    expect(dexterRow.querySelector('.nx-av-mark[data-presence="on"]')).toBeTruthy();
+
+    // 2c. Mismatched runtimeSessionId with turnActive=true
+    laneStates.set("lane:dexter", {
+      revision: 4,
+      runtimeSessionId: "s_stale_session",
+      turnActive: true,
+    });
+    notifyStream();
+    expect(dexterRow.querySelector(".nx-sess-sub")?.textContent).toBe("Idle");
+    expect(dexterRow.querySelector('.nx-av-mark[data-presence="on"]')).toBeTruthy();
+
+    // 2d. revision === 0 with turnActive=true
+    laneStates.set("lane:dexter", {
+      revision: 0,
+      runtimeSessionId: "s_dexter0001",
+      turnActive: true,
+    });
+    notifyStream();
+    expect(dexterRow.querySelector(".nx-sess-sub")?.textContent).toBe("Idle");
+    expect(dexterRow.querySelector('.nx-av-mark[data-presence="on"]')).toBeTruthy();
+
+    // 2e. Plain live stream (no observation, matching runtimeSessionId, revision > 0, turnActive=true) -> Working + busy
+    laneStates.set("lane:dexter", {
+      revision: 5,
+      runtimeSessionId: "s_dexter0001",
+      turnActive: true,
+    });
+    notifyStream();
+    expect(dexterRow.querySelector(".nx-sess-sub")?.textContent).toBe("Working");
+    expect(dexterRow.querySelector('.nx-av-mark[data-presence="busy"]')).toBeTruthy();
+
+    // 2f. Observation liveness retired (isSessionLaneObserved flips true -> false) while laneStream
+    // STILL retains cached turnActive=true AND observation.state="nativeOpen" -> immediately Idle + on dot.
+    laneStates.set("lane:dexter", {
+      revision: 6,
+      runtimeSessionId: "s_dexter0001",
+      turnActive: true,
+      observation: {
+        sessionId: "s_dexter0001",
+        state: "nativeOpen",
+        owner: "boot-1",
+        revision: 6,
+        steerCapability: "none",
+      },
+    });
+    notifyStream();
+    expect(dexterRow.querySelector(".nx-sess-sub")?.textContent).toBe("Working");
+    expect(dexterRow.querySelector('.nx-av-mark[data-presence="busy"]')).toBeTruthy();
+
+    setLaneObserved("lane:dexter", false);
+    expect(dexterRow.querySelector(".nx-sess-sub")?.textContent).toBe("Idle");
+    expect(dexterRow.querySelector('.nx-av-mark[data-presence="on"]')).toBeTruthy();
+    expect(dexterRow.querySelector('.nx-av-mark[data-presence="busy"]')).toBeNull();
+
+    // 3. Native verifiedIdle overrides stale roster member.presence="busy" -> Idle + on dot.
+    laneStates.set("lane:von", {
+      revision: 2,
+      runtimeSessionId: "s_von0001",
+      turnActive: false,
+      observation: {
+        sessionId: "s_von0001",
+        state: "verifiedIdle",
+        owner: "boot-1",
+        revision: 2,
+        steerCapability: "none",
+      },
+    });
+    notifyStream();
+    expect(vonRow.querySelector(".nx-sess-sub")?.textContent).toBe("Idle");
+    expect(vonRow.querySelector('.nx-av-mark[data-presence="on"]')).toBeTruthy();
+
+    // Gateway offline precedence shows readOnly fallback (Idle, no presence dot).
+    act(() => {
+      currentSnapshot = {
+        ...currentSnapshot,
+        gatewayOffline: true,
+        status: { configured: true, connected: false },
+      };
+      for (const listener of storeListeners) listener();
+    });
+    expect(dexterRow.querySelector(".nx-sess-sub")?.textContent).toBe("Idle");
+    expect(dexterRow.querySelector(".nx-av-mark")).toBeNull();
+  });
+
+  it("Control (4): does not re-arm Working/busy on remount with retained nativeOpen/turnActive until fresh observation arrives", () => {
+    const stream = new NexusSessionStreamStore();
+    const laneKey = "lane:dexter";
+    stream.bindRuntimeSession(laneKey, "s_dexter0001");
+
+    const baselines = new Map<string, number>();
+    const observedListeners = new Set<() => void>();
+    let observedRev = 0;
+    const setObserved = (observed: boolean) => {
+      if (observed) {
+        if (!baselines.has(laneKey)) {
+          baselines.set(laneKey, stream.getSnapshot(laneKey).activityRevision);
+        }
+      } else {
+        baselines.delete(laneKey);
+      }
+      observedRev += 1;
+      act(() => {
+        for (const listener of observedListeners) listener();
+      });
+    };
+
+    const currentSnapshot: NexusSnapshot = {
+      ...snapshot,
+      status: { configured: true, connected: true, gatewayUrl: "http://127.0.0.1:4551" },
+      members: [
+        {
+          agentId: "agent-dexter",
+          name: "dexter",
+          sessionId: "s_dexter0001",
+          agent: "codex",
+          role: "review",
+          presence: "online",
+          currentWork: null,
+        },
+      ],
+    };
+
+    const { ui } = makeUi({
+      sessionLaneKey: (name: string) => `lane:${name}`,
+      isSessionLaneObserved: (key: string) => baselines.has(key),
+      sessionLaneObservationBaseline: (key: string) => baselines.get(key) ?? null,
+      subscribeObservedLanes: (listener: () => void) => {
+        observedListeners.add(listener);
+        return () => observedListeners.delete(listener);
+      },
+      getObservedLanesRevision: () => observedRev,
+      sessionStream: stream,
+      store: {
+        getSnapshot: () => currentSnapshot,
+        subscribe: () => () => {},
+        refresh: vi.fn(),
+      } as unknown as NexusUi["store"],
+    });
+
+    const Rail = makeRailSection(ui);
+    render(<Rail />);
+    const dexterRow = screen.getByRole("button", { name: /dexter/i });
+
+    // 1. Mount & prove active turn (nativeOpen + turnActive).
+    setObserved(true);
+    act(() => {
+      stream.apply({
+        session: "dexter",
+        laneKey,
+        op: "queue_snapshot",
+        observationReadCurrent: true,
+        observation: {
+          sessionId: "s_dexter0001",
+          state: "nativeOpen",
+          owner: "boot-1",
+          revision: 5,
+          steerCapability: "interrupt_and_send",
+        },
+        commands: [],
+      });
+    });
+    expect(dexterRow.querySelector(".nx-sess-sub")?.textContent).toBe("Working");
+    expect(dexterRow.querySelector('.nx-av-mark[data-presence="busy"]')).toBeTruthy();
+
+    // 2. Unmount / retire + evict transcript cache (nativeOpen + turnActive still retained in store).
+    setObserved(false);
+    act(() => {
+      stream.evictTranscriptCache(laneKey);
+    });
+    expect(stream.getSnapshot(laneKey).observation?.state).toBe("nativeOpen");
+    expect(stream.getSnapshot(laneKey).turnActive).toBe(true);
+    expect(dexterRow.querySelector(".nx-sess-sub")?.textContent).toBe("Idle");
+    expect(dexterRow.querySelector('.nx-av-mark[data-presence="on"]')).toBeTruthy();
+
+    // 3. Remount with first read held (activityRevision === baseline), even after PACT-only seed bumps revision -> still Idle + on!
+    setObserved(true);
+    const baselineAtReopen = baselines.get(laneKey)!;
+    act(() => {
+      stream.seed(
+        laneKey,
+        [{ id: "pact-1", role: "agent", when: 100, text: "cached" }],
+        true,
+        0,
+        { headRootId: "r1", headRevision: 1, hasBefore: false, beforeCursor: null },
+      );
+    });
+    expect(stream.getSnapshot(laneKey).activityRevision).toBe(baselineAtReopen);
+    expect(dexterRow.querySelector(".nx-sess-sub")?.textContent).toBe("Idle");
+    expect(dexterRow.querySelector('.nx-av-mark[data-presence="on"]')).toBeTruthy();
+    expect(dexterRow.querySelector('.nx-av-mark[data-presence="busy"]')).toBeNull();
+
+    // 4. Fresh observation arrives (nativeOpen) -> activityRevision > baseline -> Working + busy!
+    act(() => {
+      stream.apply({
+        session: "dexter",
+        laneKey,
+        op: "queue_snapshot",
+        observationReadCurrent: true,
+        observation: {
+          sessionId: "s_dexter0001",
+          state: "nativeOpen",
+          owner: "boot-1",
+          revision: 5,
+          steerCapability: "interrupt_and_send",
+        },
+        commands: [],
+      });
+    });
+    expect(stream.getSnapshot(laneKey).activityRevision).toBeGreaterThan(baselineAtReopen);
+    expect(dexterRow.querySelector(".nx-sess-sub")?.textContent).toBe("Working");
+    expect(dexterRow.querySelector('.nx-av-mark[data-presence="busy"]')).toBeTruthy();
+
+    // 5. Remount again and settle with verifiedIdle -> stays Idle + on.
+    setObserved(false);
+    setObserved(true);
+    expect(dexterRow.querySelector(".nx-sess-sub")?.textContent).toBe("Idle");
+    expect(dexterRow.querySelector('.nx-av-mark[data-presence="on"]')).toBeTruthy();
+    act(() => {
+      stream.apply({
+        session: "dexter",
+        laneKey,
+        op: "queue_snapshot",
+        observationReadCurrent: true,
+        observation: {
+          sessionId: "s_dexter0001",
+          state: "verifiedIdle",
+          owner: "boot-1",
+          revision: 6,
+          steerCapability: "none",
+        },
+        commands: [],
+      });
+    });
+    expect(dexterRow.querySelector(".nx-sess-sub")?.textContent).toBe("Idle");
+    expect(dexterRow.querySelector('.nx-av-mark[data-presence="on"]')).toBeTruthy();
+    expect(dexterRow.querySelector('.nx-av-mark[data-presence="busy"]')).toBeNull();
   });
 });

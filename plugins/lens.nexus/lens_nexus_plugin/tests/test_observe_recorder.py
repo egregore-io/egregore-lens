@@ -1702,3 +1702,1402 @@ async def test_actual_native_recording_only_receiver_handles_25_turn_burst(tmp_p
         task.cancel()
         await asyncio.gather(task, return_exceptions=True)
         recorder.stop()
+
+
+def _new_retained_reader(recorder, monkeypatch, *, session="otto") -> ObserveReader:
+    monkeypatch.setattr(ObserveReader, "_run", lambda self: None)
+    reader = ObserveReader(
+        "http://localhost:19999",
+        {},
+        session,
+        recorder=recorder,
+        expected_agent_id="agent-exact",
+        expected_session_id="session-exact",
+    )
+    reader._separate_recording = True
+    return reader
+
+
+def _bind_retained_socket(reader: ObserveReader, *, boot="boot-A") -> dict[str, list[str]]:
+    query = parse_qs(urlsplit(reader._ws_url()).query)
+    reader._consume_recording_message(json.dumps({
+        "t": "session.bound",
+        "agentId": "agent-exact",
+        "sessionId": "session-exact",
+    }))
+    reader._consume_recording_message(json.dumps(_source_ready(daemonBootId=boot)))
+    return query
+
+
+def test_retained_recorder_same_reader_carries_tool_and_flushes_late_result_without_second_start_or_run_finished(
+    tmp_path, monkeypatch
+):
+    import pactree
+    from lens_nexus_plugin.pact.pact_recorder import PactRecorder
+    from lens_nexus_plugin.pact.pactbin2_projection import session_transcript_page
+    from lens_nexus_plugin.projections.occurrence import tool_occurrence_id
+
+    recorder = PactRecorder(tmp_path)
+    reader = _new_retained_reader(recorder, monkeypatch)
+    source = ("http://localhost:19999", "agent-exact", "session-exact")
+    c9 = _opaque_cursor("boot-A", 9)
+    c10 = _opaque_cursor("boot-A", 10)
+    c11 = _opaque_cursor("boot-A", 11)
+    c12 = _opaque_cursor("boot-A", 12)
+    c13 = _opaque_cursor("boot-A", 13)
+    c14 = _opaque_cursor("boot-A", 14)
+    c15 = _opaque_cursor("boot-A", 15)
+    c16 = _opaque_cursor("boot-A", 16)
+    c17 = _opaque_cursor("boot-A", 17)
+    c18 = _opaque_cursor("boot-A", 18)
+    occ_a = tool_occurrence_id(source, "call-shared", ("boot-A", 10))
+    occ_b = tool_occurrence_id(source, "call-shared", ("boot-A", 16))
+    try:
+        _bind_retained_socket(reader, boot="boot-A")
+        for frame in (
+            {"type": "RUN_STARTED", "streamEventId": 9, "cursor": c9, "epoch": "boot-A", "timestamp": 100},
+            {"type": "TOOL_CALL_START", "toolCallId": "call-shared", "toolCallName": "Edit", "streamEventId": 10, "cursor": c10, "epoch": "boot-A", "timestamp": 101},
+            {"type": "TOOL_CALL_ARGS", "toolCallId": "call-shared", "delta": '{"file_path":"/work/a.py"}', "streamEventId": 11, "cursor": c11, "epoch": "boot-A", "timestamp": 102},
+            {"type": "RUN_FINISHED", "streamEventId": 12, "cursor": c12, "epoch": "boot-A", "timestamp": 103},
+        ):
+            reader._consume_recording_message(json.dumps(frame))
+        recorder.flush()
+        assert not reader._recording_stalled
+        assert recorder.error("otto") is None
+        assert recorder.cursor("otto") == c12
+
+        # Turn 2: synthetic RUN_STARTED + stamped RESULT for carried A (NO second START, NO RUN_FINISHED).
+        for frame in (
+            {"type": "RUN_STARTED", "streamEventId": 13, "cursor": c13, "epoch": "boot-A", "timestamp": 200},
+            {"type": "TOOL_CALL_RESULT", "toolCallId": "call-shared", "toolCallStartCursor": c10, "status": "completed", "content": "applied", "streamEventId": 14, "cursor": c14, "epoch": "boot-A", "timestamp": 201},
+        ):
+            reader._consume_recording_message(json.dumps(frame))
+        recorder.flush()
+        assert not reader._recording_stalled
+        assert recorder.error("otto") is None
+        assert recorder.cursor("otto") == c14
+
+        # A trailing empty RUN_FINISHED (if the harness later finishes a turn) must not stall or duplicate.
+        reader._consume_recording_message(json.dumps({"type": "RUN_FINISHED", "streamEventId": 15, "cursor": c15, "epoch": "boot-A", "timestamp": 202}))
+        recorder.flush()
+        assert not reader._recording_stalled
+        assert recorder.cursor("otto") == c14
+
+        # Turn 3: concurrent fresh tool B reusing the same native toolCallId "call-shared".
+        for frame in (
+            {"type": "TOOL_CALL_START", "toolCallId": "call-shared", "toolCallName": "Read", "streamEventId": 16, "cursor": c16, "epoch": "boot-A", "timestamp": 300},
+            {"type": "TOOL_CALL_RESULT", "toolCallId": "call-shared", "status": "completed", "content": "read-ok", "streamEventId": 17, "cursor": c17, "epoch": "boot-A", "timestamp": 301},
+            {"type": "RUN_FINISHED", "streamEventId": 18, "cursor": c18, "epoch": "boot-A", "timestamp": 302},
+        ):
+            reader._consume_recording_message(json.dumps(frame))
+        recorder.flush()
+        assert not reader._recording_stalled
+        assert recorder.cursor("otto") == c18
+    finally:
+        recorder.stop()
+
+    # Turn 1's raw immutable record stays intact; Turn 2 added a distinct continuation record.
+    handle = pactree.open_handle(tmp_path / "otto" / "pact" / "session.pact", branch_id="main")
+    try:
+        surface = handle.stream(mode="message_surface", direction="before", limit=10)["rows"]
+        assert len(surface) == 3
+        turn1_child = surface[0]["payload"]["children"][0]
+        assert turn1_child["aux"]["occurrence_id"] == occ_a
+        assert turn1_child["aux"]["source_row_id"] == occ_a
+        assert turn1_child["aux"]["tool_status"] == "unknown"
+        assert turn1_child["parameters"] == {"file_path": "/work/a.py"}
+        turn2_children = surface[1]["payload"]["children"]
+        assert turn2_children[0]["aux"]["occurrence_id"] == occ_a
+        assert turn2_children[0]["aux"]["source_row_id"].startswith(f"{occ_a}:cont:")
+        assert turn2_children[1]["componentType"] == "tool_result"
+        assert turn2_children[1]["content"] == "applied"
+    finally:
+        handle.close()
+
+    page = session_transcript_page(pactree, tmp_path, "otto", limit=10)
+    assert [row["occurrenceId"] for row in page["events"]] == [occ_a, occ_b]
+    assert page["events"][0]["tool"] == {
+        "id": "call-shared",
+        "name": "Edit",
+        "status": "done",
+        "args": '{"file_path": "/work/a.py"}',
+        "result": "applied",
+    }
+    assert page["events"][1]["tool"]["result"] == "read-ok"
+
+
+def test_retained_recorder_fresh_reader_authorizes_late_result_from_native_receipt_and_rejects_unproven(
+    tmp_path, monkeypatch
+):
+    import pactree
+    from lens_nexus_plugin.pact.pact_recorder import PactRecorder
+    from lens_nexus_plugin.pact.pactbin2_projection import session_transcript_page
+    from lens_nexus_plugin.projections.occurrence import tool_occurrence_id
+
+    source = ("http://localhost:19999", "agent-exact", "session-exact")
+    c9 = _opaque_cursor("boot-A", 9)
+    c10 = _opaque_cursor("boot-A", 10)
+    c11 = _opaque_cursor("boot-A", 11)
+    c12 = _opaque_cursor("boot-A", 12)
+    c13 = _opaque_cursor("boot-A", 13)
+    c14 = _opaque_cursor("boot-A", 14)
+    occ_a = tool_occurrence_id(source, "call-fresh", ("boot-A", 10))
+
+    # Session 1 writes Turn 1 and stops (zero in-memory carry survives).
+    rec1 = PactRecorder(tmp_path)
+    try:
+        r1 = _new_retained_reader(rec1, monkeypatch)
+        _bind_retained_socket(r1, boot="boot-A")
+        for frame in (
+            {"type": "RUN_STARTED", "streamEventId": 9, "cursor": c9, "epoch": "boot-A", "timestamp": 100},
+            {"type": "TOOL_CALL_START", "toolCallId": "call-fresh", "toolCallName": "Edit", "streamEventId": 10, "cursor": c10, "epoch": "boot-A", "timestamp": 101},
+            {"type": "TOOL_CALL_ARGS", "toolCallId": "call-fresh", "delta": '{"file_path":"/work/b.py"}', "streamEventId": 11, "cursor": c11, "epoch": "boot-A", "timestamp": 102},
+            {"type": "RUN_FINISHED", "streamEventId": 12, "cursor": c12, "epoch": "boot-A", "timestamp": 103},
+        ):
+            r1._consume_recording_message(json.dumps(frame))
+        rec1.flush()
+        assert rec1.cursor("otto") == c12
+    finally:
+        rec1.stop()
+
+    # Session 2: brand-new reader seeded ONLY from the native receipt at c12.
+    rec2 = PactRecorder(tmp_path)
+    try:
+        r2 = _new_retained_reader(rec2, monkeypatch)
+        query = _bind_retained_socket(r2, boot="boot-A")
+        assert query["after"] == [c12]
+        assert not getattr(r2, "_recording_carried_tools", {})
+        for frame in (
+            {"type": "RUN_STARTED", "streamEventId": 13, "cursor": c13, "epoch": "boot-A", "timestamp": 200},
+            {"type": "TOOL_CALL_RESULT", "toolCallId": "call-fresh", "toolCallStartCursor": c10, "status": "completed", "content": "fresh-ok", "streamEventId": 14, "cursor": c14, "epoch": "boot-A", "timestamp": 201},
+        ):
+            r2._consume_recording_message(json.dumps(frame))
+        rec2.flush()
+        assert not r2._recording_stalled
+        assert rec2.error("otto") is None
+        assert rec2.cursor("otto") == c14
+    finally:
+        rec2.stop()
+
+    page = session_transcript_page(pactree, tmp_path, "otto", limit=10)
+    assert len(page["events"]) == 1
+    assert page["events"][0]["occurrenceId"] == occ_a
+    assert page["events"][0]["tool"]["args"] == '{"file_path": "/work/b.py"}'
+    assert page["events"][0]["tool"]["status"] == "done"
+    assert page["events"][0]["tool"]["result"] == "fresh-ok"
+
+    # Negative controls on a fresh reader: unstamped, foreign-boot, and start_seq > receipt_seq must stall.
+    c_foreign = _opaque_cursor("boot-B", 10)
+    c15 = _opaque_cursor("boot-A", 15)
+    c16 = _opaque_cursor("boot-A", 16)
+    for bad_frame in (
+        {"type": "TOOL_CALL_RESULT", "toolCallId": "call-bad", "status": "completed", "content": "no-stamp", "streamEventId": 16, "cursor": c16, "epoch": "boot-A", "timestamp": 300},
+        {"type": "TOOL_CALL_RESULT", "toolCallId": "call-bad", "toolCallStartCursor": c_foreign, "status": "completed", "content": "foreign-boot", "streamEventId": 16, "cursor": c16, "epoch": "boot-A", "timestamp": 300},
+        {"type": "TOOL_CALL_RESULT", "toolCallId": "call-bad", "toolCallStartCursor": c15, "status": "completed", "content": "after-receipt", "streamEventId": 16, "cursor": c16, "epoch": "boot-A", "timestamp": 300},
+    ):
+        neg_rec = PactRecorder(tmp_path)
+        try:
+            neg_reader = _new_retained_reader(neg_rec, monkeypatch)
+            _bind_retained_socket(neg_reader, boot="boot-A")
+            neg_reader._consume_recording_message(json.dumps({"type": "RUN_STARTED", "streamEventId": 15, "cursor": c15, "epoch": "boot-A", "timestamp": 299}))
+            neg_reader._consume_recording_message(json.dumps(bad_frame))
+            assert neg_reader._recording_stalled is True
+            assert neg_rec.cursor("otto") == c14
+        finally:
+            neg_rec.stop()
+
+
+def test_retained_recorder_cross_page_readback_preserves_native_cursors_and_records(
+    tmp_path, monkeypatch
+):
+    import pactree
+    from lens_nexus_plugin.pact.pact_recorder import PactRecorder
+    from lens_nexus_plugin.pact.pactbin2_projection import session_transcript_page
+    from lens_nexus_plugin.projections.occurrence import tool_occurrence_id
+
+    source = ("http://localhost:19999", "agent-exact", "session-exact")
+    c10 = _opaque_cursor("boot-A", 10)
+    c11 = _opaque_cursor("boot-A", 11)
+    c12 = _opaque_cursor("boot-A", 12)
+    c13 = _opaque_cursor("boot-A", 13)
+    c14 = _opaque_cursor("boot-A", 14)
+    occ_a = tool_occurrence_id(source, "call-paged", ("boot-A", 10))
+
+    recorder = PactRecorder(tmp_path)
+    try:
+        reader = _new_retained_reader(recorder, monkeypatch)
+        _bind_retained_socket(reader, boot="boot-A")
+        for frame in (
+            {"type": "TOOL_CALL_START", "toolCallId": "call-paged", "toolCallName": "Edit", "streamEventId": 10, "cursor": c10, "epoch": "boot-A", "timestamp": 1000},
+            {"type": "TOOL_CALL_ARGS", "toolCallId": "call-paged", "delta": '{"file_path":"/work/paged.py"}', "streamEventId": 11, "cursor": c11, "epoch": "boot-A", "timestamp": 1001},
+            {"type": "RUN_FINISHED", "streamEventId": 12, "cursor": c12, "epoch": "boot-A", "timestamp": 1002},
+            {"type": "RUN_STARTED", "streamEventId": 13, "cursor": c13, "epoch": "boot-A", "timestamp": 2000},
+            {"type": "TOOL_CALL_RESULT", "toolCallId": "call-paged", "toolCallStartCursor": c10, "status": "completed", "content": "paged-done", "streamEventId": 14, "cursor": c14, "epoch": "boot-A", "timestamp": 2001},
+        ):
+            reader._consume_recording_message(json.dumps(frame))
+        recorder.flush()
+        reader._drain_record_turns()
+        recorder.flush()
+        assert recorder.cursor("otto") == c14
+    finally:
+        recorder.stop()
+
+    page1 = session_transcript_page(pactree, tmp_path, "otto", limit=1)
+    assert page1["has_before"] is True
+    before = page1["cursors"]["before"]
+    assert before is not None and isinstance(before.get("row_id"), str)
+    assert len(page1["events"]) == 1
+    assert page1["events"][0]["occurrenceId"] == occ_a
+    assert page1["events"][0]["tool"]["status"] == "done"
+    assert page1["events"][0]["tool"]["result"] == "paged-done"
+
+    page2 = session_transcript_page(
+        pactree,
+        tmp_path,
+        "otto",
+        anchor_row_id=before["row_id"],
+        anchor_seq=before.get("seq"),
+        direction="before",
+        limit=1,
+    )
+    assert page2["has_before"] is False
+    assert len(page2["events"]) == 1
+    assert page2["events"][0]["id"] == occ_a
+    assert page2["events"][0]["occurrenceId"] == occ_a
+    assert page2["events"][0]["when"] == 1000
+    assert page2["events"][0]["tool"]["name"] == "Edit"
+    assert json.loads(page2["events"][0]["tool"]["args"]) == {"file_path": "/work/paged.py"}
+    assert page2["events"][0]["tool"]["status"] == "unknown"
+
+
+@pytest.mark.parametrize("reader_mode", ["hot", "cold"])
+def test_retained_recorder_continuation_payload_ops_and_cross_page_merge(
+    tmp_path, monkeypatch, reader_mode
+):
+    import pactree
+    from lens_nexus_plugin.pact.pact_recorder import PactRecorder
+    from lens_nexus_plugin.pact.pactbin2_projection import (
+        _merge_projected_tool_rows,
+        session_transcript_page,
+    )
+    from lens_nexus_plugin.projections.occurrence import tool_occurrence_id
+
+    source = ("http://localhost:19999", "agent-exact", "session-exact")
+    c9 = _opaque_cursor("boot-A", 9)
+    c10 = _opaque_cursor("boot-A", 10)
+    c11 = _opaque_cursor("boot-A", 11)
+    c12 = _opaque_cursor("boot-A", 12)
+    c13 = _opaque_cursor("boot-A", 13)
+    c14 = _opaque_cursor("boot-A", 14)
+    c15 = _opaque_cursor("boot-A", 15)
+    c16 = _opaque_cursor("boot-A", 16)
+    c17 = _opaque_cursor("boot-A", 17)
+    c18 = _opaque_cursor("boot-A", 18)
+    c19 = _opaque_cursor("boot-A", 19)
+    c20 = _opaque_cursor("boot-A", 20)
+    c21 = _opaque_cursor("boot-A", 21)
+    c22 = _opaque_cursor("boot-A", 22)
+    c23 = _opaque_cursor("boot-A", 23)
+    c24 = _opaque_cursor("boot-A", 24)
+    occ_append = tool_occurrence_id(source, "call-append", ("boot-A", 10))
+    occ_clear = tool_occurrence_id(source, "call-clear", ("boot-A", 13))
+    occ_args = tool_occurrence_id(source, "call-args", ("boot-A", 15))
+
+    # Case A: prefix before RUN_FINISHED + carried in_progress append:"suffix" + status-only append:"" -> "prefixsuffix".
+    # Case B: prefix before RUN_FINISHED + carried empty replace (append:false, content:"") -> "".
+    # Case C: non-empty args {"old":1} before RUN_FINISHED + full replacement ARGS (append:false, '{"replaced":true}') -> '{"replaced": true}'.
+    turn1_frames = [
+        {"type": "RUN_STARTED", "streamEventId": 9, "cursor": c9, "epoch": "boot-A", "timestamp": 100},
+        {"type": "TOOL_CALL_START", "toolCallId": "call-append", "toolCallName": "Bash", "streamEventId": 10, "cursor": c10, "epoch": "boot-A", "timestamp": 101},
+        {"type": "TOOL_CALL_ARGS", "toolCallId": "call-append", "delta": '{"cmd":"echo"}', "streamEventId": 11, "cursor": c11, "epoch": "boot-A", "timestamp": 102},
+        {"type": "TOOL_CALL_RESULT", "toolCallId": "call-append", "status": "in_progress", "content": "prefix", "streamEventId": 12, "cursor": c12, "epoch": "boot-A", "timestamp": 103},
+        {"type": "TOOL_CALL_START", "toolCallId": "call-clear", "toolCallName": "Bash", "streamEventId": 13, "cursor": c13, "epoch": "boot-A", "timestamp": 104},
+        {"type": "TOOL_CALL_RESULT", "toolCallId": "call-clear", "status": "in_progress", "content": "prefix", "streamEventId": 14, "cursor": c14, "epoch": "boot-A", "timestamp": 105},
+        {"type": "TOOL_CALL_START", "toolCallId": "call-args", "toolCallName": "Edit", "streamEventId": 15, "cursor": c15, "epoch": "boot-A", "timestamp": 106},
+        {"type": "TOOL_CALL_ARGS", "toolCallId": "call-args", "delta": '{"old":1}', "streamEventId": 16, "cursor": c16, "epoch": "boot-A", "timestamp": 107},
+        {"type": "RUN_FINISHED", "streamEventId": 17, "cursor": c17, "epoch": "boot-A", "timestamp": 108},
+    ]
+    turn2_frames = [
+        {"type": "RUN_STARTED", "streamEventId": 18, "cursor": c18, "epoch": "boot-A", "timestamp": 200},
+        {"type": "TOOL_CALL_RESULT", "toolCallId": "call-append", "toolCallStartCursor": c10, "status": "in_progress", "append": True, "content": "suffix", "streamEventId": 19, "cursor": c19, "epoch": "boot-A", "timestamp": 201},
+        {"type": "TOOL_CALL_RESULT", "toolCallId": "call-clear", "toolCallStartCursor": c13, "status": "in_progress", "append": False, "content": "", "streamEventId": 20, "cursor": c20, "epoch": "boot-A", "timestamp": 202},
+        {"type": "TOOL_CALL_ARGS", "toolCallId": "call-args", "toolCallStartCursor": c15, "append": False, "delta": '{"replaced":true}', "streamEventId": 21, "cursor": c21, "epoch": "boot-A", "timestamp": 203},
+        {"type": "TOOL_CALL_RESULT", "toolCallId": "call-append", "toolCallStartCursor": c10, "status": "completed", "append": True, "content": "", "streamEventId": 22, "cursor": c22, "epoch": "boot-A", "timestamp": 204},
+        {"type": "TOOL_CALL_RESULT", "toolCallId": "call-clear", "toolCallStartCursor": c13, "status": "completed", "append": False, "content": "", "streamEventId": 22, "cursor": c22, "epoch": "boot-A", "timestamp": 204},
+        {"type": "TOOL_CALL_RESULT", "toolCallId": "call-args", "toolCallStartCursor": c15, "status": "completed", "content": "done-args", "streamEventId": 23, "cursor": c23, "epoch": "boot-A", "timestamp": 205},
+        {"type": "RUN_FINISHED", "streamEventId": 24, "cursor": c24, "epoch": "boot-A", "timestamp": 206},
+    ]
+
+    if reader_mode == "hot":
+        rec = PactRecorder(tmp_path)
+        try:
+            reader = _new_retained_reader(rec, monkeypatch)
+            _bind_retained_socket(reader, boot="boot-A")
+            for frame in turn1_frames + turn2_frames:
+                reader._consume_recording_message(json.dumps(frame))
+            rec.flush()
+            reader._drain_record_turns()
+            rec.flush()
+            assert not reader._recording_stalled
+            assert rec.cursor("otto") == c23
+        finally:
+            rec.stop()
+    else:
+        rec1 = PactRecorder(tmp_path)
+        try:
+            r1 = _new_retained_reader(rec1, monkeypatch)
+            _bind_retained_socket(r1, boot="boot-A")
+            for frame in turn1_frames:
+                r1._consume_recording_message(json.dumps(frame))
+            rec1.flush()
+            assert rec1.cursor("otto") == c17
+        finally:
+            rec1.stop()
+        rec2 = PactRecorder(tmp_path)
+        try:
+            r2 = _new_retained_reader(rec2, monkeypatch)
+            _bind_retained_socket(r2, boot="boot-A")
+            assert not getattr(r2, "_recording_carried_tools", {})
+            for frame in turn2_frames:
+                r2._consume_recording_message(json.dumps(frame))
+            rec2.flush()
+            r2._drain_record_turns()
+            rec2.flush()
+            assert not r2._recording_stalled
+            assert rec2.cursor("otto") == c23
+        finally:
+            rec2.stop()
+
+    # Same-page read-back
+    same_page = session_transcript_page(pactree, tmp_path, "otto", limit=10)
+    by_occ = {row["occurrenceId"]: row for row in same_page["events"]}
+    assert by_occ[occ_append]["tool"]["result"] == "prefixsuffix"
+    assert by_occ[occ_append]["tool"]["status"] == "done"
+    assert json.loads(by_occ[occ_append]["tool"]["args"]) == {"cmd": "echo"}
+    assert by_occ[occ_clear]["tool"]["result"] == ""
+    assert by_occ[occ_clear]["tool"]["status"] == "done"
+    assert json.loads(by_occ[occ_args]["tool"]["args"]) == {"replaced": True}
+    assert by_occ[occ_args]["tool"]["result"] == "done-args"
+
+    # Cross-page read-back (Page 1 = Turn 2 only (3 rows); Page 2 = Turn 1 only (3 rows); merged via _merge_projected_tool_rows)
+    page1 = session_transcript_page(pactree, tmp_path, "otto", limit=3)
+    assert page1["has_before"] is True
+    before = page1["cursors"]["before"]
+    page2 = session_transcript_page(
+        pactree, tmp_path, "otto",
+        anchor_row_id=before["row_id"], anchor_seq=before.get("seq"),
+        direction="before", limit=3,
+    )
+    p1_by_occ = {row["occurrenceId"]: row for row in page1["events"]}
+    p2_by_occ = {row["occurrenceId"]: row for row in page2["events"]}
+    assert p2_by_occ[occ_append]["tool"]["result"] == "prefix"
+    assert p2_by_occ[occ_clear]["tool"]["result"] == "prefix"
+    assert json.loads(p2_by_occ[occ_args]["tool"]["args"]) == {"old": 1}
+
+    merged_append = _merge_projected_tool_rows(p2_by_occ[occ_append], p1_by_occ[occ_append])
+    merged_clear = _merge_projected_tool_rows(p2_by_occ[occ_clear], p1_by_occ[occ_clear])
+    merged_args = _merge_projected_tool_rows(p2_by_occ[occ_args], p1_by_occ[occ_args])
+    assert merged_append["tool"]["result"] == "prefixsuffix"
+    assert merged_clear["tool"]["result"] == ""
+    assert json.loads(merged_args["tool"]["args"]) == {"replaced": True}
+    assert "toolArgsMode" not in merged_append
+    assert "toolResultMode" not in merged_append
+
+    # Empty args replace (append: false, delta: "") also clears old non-empty args faithfully on cold/cross-page.
+    empty_dir = tmp_path / "empty-args"
+    rec_e1 = PactRecorder(empty_dir)
+    try:
+        re1 = _new_retained_reader(rec_e1, monkeypatch)
+        _bind_retained_socket(re1, boot="boot-A")
+        for frame in (
+            {"type": "TOOL_CALL_START", "toolCallId": "call-empty", "toolCallName": "Edit", "streamEventId": 10, "cursor": c10, "epoch": "boot-A", "timestamp": 100},
+            {"type": "TOOL_CALL_ARGS", "toolCallId": "call-empty", "delta": '{"old":1}', "streamEventId": 11, "cursor": c11, "epoch": "boot-A", "timestamp": 101},
+            {"type": "RUN_FINISHED", "streamEventId": 12, "cursor": c12, "epoch": "boot-A", "timestamp": 102},
+        ):
+            re1._consume_recording_message(json.dumps(frame))
+        rec_e1.flush()
+    finally:
+        rec_e1.stop()
+    rec_e2 = PactRecorder(empty_dir)
+    try:
+        re2 = _new_retained_reader(rec_e2, monkeypatch)
+        _bind_retained_socket(re2, boot="boot-A")
+        for frame in (
+            {"type": "TOOL_CALL_ARGS", "toolCallId": "call-empty", "toolCallStartCursor": c10, "append": False, "delta": "", "streamEventId": 15, "cursor": c15, "epoch": "boot-A", "timestamp": 200},
+            {"type": "TOOL_CALL_RESULT", "toolCallId": "call-empty", "toolCallStartCursor": c10, "status": "completed", "content": "ok", "streamEventId": 16, "cursor": c16, "epoch": "boot-A", "timestamp": 201},
+        ):
+            re2._consume_recording_message(json.dumps(frame))
+        rec_e2.flush()
+        re2._drain_record_turns()
+        rec_e2.flush()
+    finally:
+        rec_e2.stop()
+    ep1 = session_transcript_page(pactree, empty_dir, "otto", limit=1)
+    eb = ep1["cursors"]["before"]
+    ep2 = session_transcript_page(
+        pactree, empty_dir, "otto",
+        anchor_row_id=eb["row_id"], anchor_seq=eb.get("seq"),
+        direction="before", limit=1,
+    )
+    assert ep1["events"][0]["tool"]["args"] == ""
+    assert ep1["events"][0]["toolArgsMode"] == "replace"
+    merged_empty = _merge_projected_tool_rows(ep2["events"][0], ep1["events"][0])
+    assert merged_empty["tool"]["args"] == ""
+    assert session_transcript_page(pactree, empty_dir, "otto", limit=10)["events"][0]["tool"]["args"] == ""
+
+
+def test_retained_recorder_late_carried_result_in_real_run_waits_for_actual_run_finished(
+    tmp_path, monkeypatch
+):
+    """Real RUN_STARTED + settled ordinary text + late carried A result must NOT flush/reset
+    prematurely; both ordinary text and late A commit together on actual newer RUN_FINISHED."""
+    import pactree
+    from lens_nexus_plugin.pact.pact_recorder import PactRecorder
+    from lens_nexus_plugin.pact.pactbin2_projection import session_transcript_page
+    from lens_nexus_plugin.projections.occurrence import tool_occurrence_id
+
+    source = ("http://localhost:19999", "agent-exact", "session-exact")
+    c9 = _opaque_cursor("boot-A", 9)
+    c10 = _opaque_cursor("boot-A", 10)
+    c11 = _opaque_cursor("boot-A", 11)
+    c12 = _opaque_cursor("boot-A", 12)
+    c13 = _opaque_cursor("boot-A", 13)
+    c14 = _opaque_cursor("boot-A", 14)
+    c15 = _opaque_cursor("boot-A", 15)
+    c16 = _opaque_cursor("boot-A", 16)
+    c17 = _opaque_cursor("boot-A", 17)
+    c18 = _opaque_cursor("boot-A", 18)
+    occ_a = tool_occurrence_id(source, "call-a", ("boot-A", 10))
+
+    recorder = PactRecorder(tmp_path)
+    try:
+        reader = _new_retained_reader(recorder, monkeypatch)
+        _bind_retained_socket(reader, boot="boot-A")
+        for frame in (
+            {"type": "RUN_STARTED", "streamEventId": 9, "cursor": c9, "epoch": "boot-A", "timestamp": 100},
+            {"type": "TOOL_CALL_START", "toolCallId": "call-a", "toolCallName": "Bash", "streamEventId": 10, "cursor": c10, "epoch": "boot-A", "timestamp": 101},
+            {"type": "RUN_FINISHED", "streamEventId": 11, "cursor": c11, "epoch": "boot-A", "timestamp": 102},
+        ):
+            reader._consume_recording_message(json.dumps(frame))
+        recorder.flush()
+        assert recorder.cursor("otto") == c11
+
+        # Turn 2: real RUN_STARTED + ordinary text END + late carried A result (NO RUN_FINISHED yet).
+        for frame in (
+            {"type": "RUN_STARTED", "streamEventId": 12, "cursor": c12, "epoch": "boot-A", "timestamp": 200},
+            {"type": "TEXT_MESSAGE_START", "messageId": "m-turn2", "role": "assistant", "streamEventId": 13, "cursor": c13, "epoch": "boot-A", "timestamp": 201},
+            {"type": "TEXT_MESSAGE_CONTENT", "messageId": "m-turn2", "delta": "still running", "streamEventId": 14, "cursor": c14, "epoch": "boot-A", "timestamp": 202},
+            {"type": "TEXT_MESSAGE_END", "messageId": "m-turn2", "streamEventId": 15, "cursor": c15, "epoch": "boot-A", "timestamp": 203},
+            {"type": "TOOL_CALL_RESULT", "toolCallId": "call-a", "toolCallStartCursor": c10, "status": "completed", "content": "late-a-ok", "streamEventId": 16, "cursor": c16, "epoch": "boot-A", "timestamp": 204},
+        ):
+            reader._consume_recording_message(json.dumps(frame))
+        recorder.flush()
+        assert not reader._recording_stalled
+        # Must NOT have prematurely flushed Turn 2 or advanced cursor to c16!
+        assert recorder.cursor("otto") == c11
+        assert len(reader._pending_record_rows) == 2
+        assert len(reader._recording_turn.rows) == 2
+
+        # Further text + actual newer RUN_FINISHED commits Turn 2 cleanly as ONE turn.
+        for frame in (
+            {"type": "TEXT_MESSAGE_START", "messageId": "m-turn2-tail", "role": "assistant", "streamEventId": 17, "cursor": c17, "epoch": "boot-A", "timestamp": 205},
+            {"type": "TEXT_MESSAGE_CONTENT", "messageId": "m-turn2-tail", "delta": "finished", "streamEventId": 17, "cursor": c17, "epoch": "boot-A", "timestamp": 206},
+            {"type": "TEXT_MESSAGE_END", "messageId": "m-turn2-tail", "streamEventId": 17, "cursor": c17, "epoch": "boot-A", "timestamp": 207},
+            {"type": "RUN_FINISHED", "streamEventId": 18, "cursor": c18, "epoch": "boot-A", "timestamp": 208},
+        ):
+            reader._consume_recording_message(json.dumps(frame))
+        recorder.flush()
+        assert not reader._recording_stalled
+        assert recorder.cursor("otto") == c18
+    finally:
+        recorder.stop()
+
+    page = session_transcript_page(pactree, tmp_path, "otto", limit=10)
+    assert [row["occurrenceId"] for row in page["events"] if row.get("role") == "tool"] == [occ_a]
+    tool_row = next(row for row in page["events"] if row.get("role") == "tool")
+    assert tool_row["tool"]["result"] == "late-a-ok"
+    assert [row["text"] for row in page["events"] if row.get("role") == "agent"] == ["still running", "finished"]
+
+
+def test_same_turn_carried_a_and_fresh_b_with_reused_tool_call_id_pair_strictly_by_evidence(
+    tmp_path, monkeypatch
+):
+    """Turn 2 holding both carried A (toolCallStartCursor=C10, result-A) and fresh B
+    (START@C20, result-B) with identical raw toolCallId='call_1' must pair result-A with
+    occ_A and result-B with occ_B on same-page and cross-page PACT read-back."""
+    import pactree
+    from lens_nexus_plugin.pact.pact_recorder import PactRecorder
+    from lens_nexus_plugin.pact.pactbin2_projection import (
+        _merge_projected_tool_rows,
+        session_transcript_page,
+    )
+    from lens_nexus_plugin.pact.session_projection import _turn_rows
+    from lens_nexus_plugin.projections.occurrence import tool_occurrence_id
+
+    source = ("http://localhost:19999", "agent-exact", "session-exact")
+    c9 = _opaque_cursor("boot-A", 9)
+    c10 = _opaque_cursor("boot-A", 10)
+    c11 = _opaque_cursor("boot-A", 11)
+    c12 = _opaque_cursor("boot-A", 12)
+    c18 = _opaque_cursor("boot-A", 18)
+    c19 = _opaque_cursor("boot-A", 19)
+    c20 = _opaque_cursor("boot-A", 20)
+    c21 = _opaque_cursor("boot-A", 21)
+    c22 = _opaque_cursor("boot-A", 22)
+    c23 = _opaque_cursor("boot-A", 23)
+    occ_a = tool_occurrence_id(source, "call_1", ("boot-A", 10))
+    occ_b = tool_occurrence_id(source, "call_1", ("boot-A", 19))
+    assert occ_a != occ_b
+
+    turn1_frames = [
+        {"type": "RUN_STARTED", "streamEventId": 9, "cursor": c9, "epoch": "boot-A", "timestamp": 100},
+        {"type": "TOOL_CALL_START", "toolCallId": "call_1", "toolCallName": "Edit", "streamEventId": 10, "cursor": c10, "epoch": "boot-A", "timestamp": 101},
+        {"type": "TOOL_CALL_ARGS", "toolCallId": "call_1", "delta": '{"file_path":"/work/a.py"}', "streamEventId": 11, "cursor": c11, "epoch": "boot-A", "timestamp": 102},
+        {"type": "RUN_FINISHED", "streamEventId": 12, "cursor": c12, "epoch": "boot-A", "timestamp": 103},
+    ]
+    turn2_frames = [
+        {"type": "RUN_STARTED", "streamEventId": 18, "cursor": c18, "epoch": "boot-A", "timestamp": 200},
+        {"type": "TOOL_CALL_START", "toolCallId": "call_1", "toolCallName": "Read", "streamEventId": 19, "cursor": c19, "epoch": "boot-A", "timestamp": 201},
+        {"type": "TOOL_CALL_ARGS", "toolCallId": "call_1", "delta": '{"file_path":"/work/b.py"}', "streamEventId": 20, "cursor": c20, "epoch": "boot-A", "timestamp": 202},
+        {"type": "TOOL_CALL_RESULT", "toolCallId": "call_1", "toolCallStartCursor": c10, "status": "completed", "content": "result-A", "streamEventId": 21, "cursor": c21, "epoch": "boot-A", "timestamp": 203},
+        {"type": "TOOL_CALL_RESULT", "toolCallId": "call_1", "status": "completed", "content": "result-B", "streamEventId": 22, "cursor": c22, "epoch": "boot-A", "timestamp": 204},
+        {"type": "RUN_FINISHED", "streamEventId": 23, "cursor": c23, "epoch": "boot-A", "timestamp": 205},
+    ]
+
+    recorder = PactRecorder(tmp_path)
+    try:
+        reader = _new_retained_reader(recorder, monkeypatch)
+        _bind_retained_socket(reader, boot="boot-A")
+        for frame in turn1_frames + turn2_frames:
+            reader._consume_recording_message(json.dumps(frame))
+        recorder.flush()
+        reader._drain_record_turns()
+        recorder.flush()
+        assert not reader._recording_stalled
+        assert recorder.cursor("otto") == c23
+    finally:
+        recorder.stop()
+
+    handle = pactree.open_handle(tmp_path / "otto" / "pact" / "session.pact", branch_id="main")
+    try:
+        surface = handle.stream(mode="message_surface", direction="before", limit=10)["rows"]
+        assert len(surface) == 3
+        turn2_a_children = surface[2]["payload"]["children"]
+        turn2_b_children = surface[1]["payload"]["children"]
+        same_turn_payload = {
+            "id": "turn-combined-2",
+            "role": "assistant",
+            "created_at_ns": 205_000_000,
+            "children": [*turn2_a_children, *turn2_b_children],
+        }
+        turn2_rows = _turn_rows(same_turn_payload)
+        turn2_by_occ = {row["occurrenceId"]: row for row in turn2_rows}
+        assert turn2_by_occ[occ_a]["tool"]["result"] == "result-A"
+        assert turn2_by_occ[occ_b]["tool"]["result"] == "result-B"
+    finally:
+        handle.close()
+
+    # Cross-page read-back: Page 1 = Turn 2 (both carried A and fresh B, limit=2), Page 2 = Turn 1 (origin A).
+    page1 = session_transcript_page(pactree, tmp_path, "otto", limit=2)
+    assert page1["has_before"] is True
+    p1_by_occ = {row["occurrenceId"]: row for row in page1["events"]}
+    assert p1_by_occ[occ_a]["tool"]["result"] == "result-A"
+    assert p1_by_occ[occ_b]["tool"]["result"] == "result-B"
+
+    before = page1["cursors"]["before"]
+    page2 = session_transcript_page(
+        pactree, tmp_path, "otto",
+        anchor_row_id=before["row_id"], anchor_seq=before.get("seq"),
+        direction="before", limit=1,
+    )
+    p2_by_occ = {row["occurrenceId"]: row for row in page2["events"]}
+    assert p2_by_occ[occ_a]["tool"]["status"] == "unknown"
+    merged_a = _merge_projected_tool_rows(p2_by_occ[occ_a], p1_by_occ[occ_a])
+    assert merged_a["tool"] == {
+        "id": "call_1",
+        "name": "Edit",
+        "status": "done",
+        "args": '{"file_path": "/work/a.py"}',
+        "result": "result-A",
+    }
+    assert p1_by_occ[occ_b]["tool"] == {
+        "id": "call_1",
+        "name": "Read",
+        "status": "done",
+        "args": '{"file_path": "/work/b.py"}',
+        "result": "result-B",
+    }
+
+    # Same-page read-back merges Turn 1 + Turn 2 cleanly with distinct A and B results.
+    full = session_transcript_page(pactree, tmp_path, "otto", limit=10)
+    assert [row["occurrenceId"] for row in full["events"]] == [occ_a, occ_b]
+    assert full["events"][0]["tool"]["result"] == "result-A"
+    assert full["events"][1]["tool"]["result"] == "result-B"
+
+    # Ambiguous/mismatched-evidence negative: a result keyed to occ_B must NEVER attach to occ_A.
+    mismatched_turn = {
+        "id": "turn-mismatch",
+        "role": "assistant",
+        "created_at_ns": 1_000_000,
+        "children": [
+            {
+                "id": "c-a",
+                "componentType": "tool_call",
+                "tool_call_id": "call_1",
+                "tool_name": "Edit",
+                "parameters": {},
+                "aux": {"source_row_id": occ_a, "occurrence_id": occ_a},
+            },
+            {
+                "id": "r-b",
+                "componentType": "tool_result",
+                "tool_call_id": "call_1",
+                "success": True,
+                "content": "wrong-B-result",
+                "aux": {"source_row_id": occ_b, "occurrence_id": occ_b},
+            },
+        ],
+    }
+    mismatch_rows = _turn_rows(mismatched_turn)
+    assert len(mismatch_rows) == 1
+    assert mismatch_rows[0]["tool"]["status"] == "unknown"
+    assert mismatch_rows[0]["tool"]["result"] == ""
+
+    # _merge_projected_tool_rows: same-record and out-of-order continuation+continuation idempotence.
+    c14_row = {
+        "id": f"{occ_a}:cont:boot-A:14",
+        "occurrenceId": occ_a,
+        "streamEventId": "14",
+        "sourceSeq": "14",
+        "role": "tool",
+        "when": 2000,
+        "text": "",
+        "toolArgsMode": "none",
+        "toolResultMode": "append",
+        "tool": {"id": "call_1", "name": "Edit", "status": "unknown", "args": "{}", "result": "-mid"},
+    }
+    c15_row = {
+        "id": f"{occ_a}:cont:boot-A:15",
+        "occurrenceId": occ_a,
+        "streamEventId": "15",
+        "sourceSeq": "15",
+        "role": "tool",
+        "when": 3000,
+        "text": "",
+        "toolArgsMode": "none",
+        "toolResultMode": "append",
+        "tool": {"id": "call_1", "name": "Edit", "status": "done", "args": "{}", "result": "-end"},
+    }
+    assert _merge_projected_tool_rows(c14_row, c14_row)["tool"]["result"] == "-mid"
+    combined_cont = _merge_projected_tool_rows(c15_row, c14_row)
+    assert combined_cont["id"] == f"{occ_a}:cont:boot-A:15"
+    assert combined_cont["tool"]["result"] == "-mid-end"
+    assert _merge_projected_tool_rows(combined_cont, c14_row)["tool"]["result"] == "-mid-end"
+    assert _merge_projected_tool_rows(combined_cont, c15_row)["tool"]["result"] == "-mid-end"
+
+    # Per-record continuation set-union fold:
+    # Direction 1: singleton C15 merged with {C14, C15} (rep ID C15) does NOT drop C14.
+    dir1 = _merge_projected_tool_rows(c15_row, combined_cont)
+    assert dir1["id"] == f"{occ_a}:cont:boot-A:15"
+    assert dir1["tool"]["result"] == "-mid-end"
+    # Direction 2: {C14, C15} merged with singleton C15 does NOT double-append C15.
+    dir2 = _merge_projected_tool_rows(combined_cont, c15_row)
+    assert dir2["id"] == f"{occ_a}:cont:boot-A:15"
+    assert dir2["tool"]["result"] == "-mid-end"
+
+    # Partial overlap in BOTH directions with mixed append/replace ops + origin re-fold.
+    c14_ops = {
+        **c14_row,
+        "toolArgsMode": "append",
+        "tool": {**c14_row["tool"], "args": ',"mid":1'},
+    }
+    c15_ops = {
+        **c15_row,
+        "toolArgsMode": "append",
+        "tool": {**c15_row["tool"], "args": ',"end":2'},
+    }
+    c16_ops = {
+        "id": f"{occ_a}:cont:boot-A:16",
+        "occurrenceId": occ_a,
+        "streamEventId": "16",
+        "sourceSeq": "16",
+        "role": "tool",
+        "when": 4000,
+        "text": "",
+        "toolArgsMode": "replace",
+        "toolResultMode": "append",
+        "tool": {"id": "call_1", "name": "Edit", "status": "done", "args": '{"replaced":true}', "result": "-tail"},
+    }
+    origin_ops = {
+        "id": occ_a,
+        "occurrenceId": occ_a,
+        "streamEventId": "10",
+        "sourceSeq": "12",
+        "role": "tool",
+        "when": 1000,
+        "text": "",
+        "tool": {"id": "call_1", "name": "Edit", "status": "unknown", "args": '{"start":0', "result": "prefix"},
+    }
+    agg_14_15 = _merge_projected_tool_rows(c14_ops, c15_ops)
+    agg_15_16 = _merge_projected_tool_rows(c15_ops, c16_ops)
+    for union in (
+        _merge_projected_tool_rows(agg_14_15, agg_15_16),
+        _merge_projected_tool_rows(agg_15_16, agg_14_15),
+    ):
+        assert union["id"] == f"{occ_a}:cont:boot-A:16"
+        assert union["tool"]["result"] == "-mid-end-tail"
+        assert union["tool"]["args"] == '{"replaced":true}'
+        assert union["toolArgsMode"] == "replace"
+        assert union["toolResultMode"] == "append"
+        assert union["mergedContinuationIds"] == [
+            f"{occ_a}:cont:boot-A:14",
+            f"{occ_a}:cont:boot-A:15",
+            f"{occ_a}:cont:boot-A:16",
+        ]
+        with_origin = _merge_projected_tool_rows(origin_ops, union)
+        assert with_origin["id"] == occ_a
+        assert with_origin["tool"]["result"] == "prefix-mid-end-tail"
+        assert with_origin["tool"]["args"] == '{"replaced":true}'
+        assert "toolArgsMode" not in with_origin
+        assert "toolResultMode" not in with_origin
+
+    # Origin + {C15}, then later merged with {C14, C15} -> re-folds origin + C14 + C15 cleanly.
+    origin_plus_15 = _merge_projected_tool_rows(origin_ops, c15_ops)
+    assert origin_plus_15["tool"]["result"] == "prefix-end"
+    refolded = _merge_projected_tool_rows(origin_plus_15, agg_14_15)
+    assert refolded["id"] == occ_a
+    assert refolded["tool"]["result"] == "prefix-mid-end"
+    assert refolded["tool"]["args"] == '{"start":0,"mid":1,"end":2'
+    assert refolded["mergedContinuationIds"] == [
+        f"{occ_a}:cont:boot-A:14",
+        f"{occ_a}:cont:boot-A:15",
+    ]
+
+    # Two origin-bearing aggregates with nonempty args in BOTH directions.
+    origin_c15_c16 = _merge_projected_tool_rows(
+        _merge_projected_tool_rows(origin_ops, c15_ops),
+        c16_ops,
+    )
+    origin_c14_c15 = _merge_projected_tool_rows(origin_ops, agg_14_15)
+    assert origin_c15_c16["id"] == occ_a
+    assert origin_c14_c15["id"] == occ_a
+    for origin_union in (
+        _merge_projected_tool_rows(origin_c15_c16, origin_c14_c15),
+        _merge_projected_tool_rows(origin_c14_c15, origin_c15_c16),
+    ):
+        assert origin_union["id"] == occ_a
+        assert origin_union["tool"]["result"] == "prefix-mid-end-tail"
+        assert origin_union["tool"]["args"] == '{"replaced":true}'
+        assert origin_union["mergedContinuationIds"] == [
+            f"{occ_a}:cont:boot-A:14",
+            f"{occ_a}:cont:boot-A:15",
+            f"{occ_a}:cont:boot-A:16",
+        ]
+
+    # Cap preservation across both small 64-record cap and production 512-record cap:
+    def _make_cap_cont(
+        seq: int,
+        *,
+        total: int = 70,
+        args_mode: str = "append",
+        args: str | None = None,
+        result_mode: str = "append",
+        result: str | None = None,
+    ) -> dict:
+        tag = f"c{seq:02d}"
+        return {
+            "id": f"{occ_a}:cont:boot-A:{seq}",
+            "occurrenceId": occ_a,
+            "streamEventId": str(seq),
+            "sourceSeq": str(seq),
+            "role": "tool",
+            "when": 1000 + seq,
+            "text": "",
+            "toolArgsMode": args_mode,
+            "toolResultMode": result_mode,
+            "tool": {
+                "id": "call_1",
+                "name": "Edit",
+                "status": "done" if seq == total else "running",
+                "args": args if args is not None else f',"{tag}":{seq}',
+                "result": result if result is not None else f"|{tag}",
+            },
+        }
+
+    cap_origin = {
+        "id": occ_a,
+        "occurrenceId": occ_a,
+        "streamEventId": "0",
+        "sourceSeq": "0",
+        "role": "tool",
+        "when": 1000,
+        "text": "",
+        "tool": {
+            "id": "call_1",
+            "name": "Edit",
+            "status": "unknown",
+            "args": '{"head":0',
+            "result": "origin",
+        },
+    }
+    expected_args_suffix = "".join(f',"c{seq:02d}":{seq}' for seq in range(1, 71))
+    expected_result_suffix = "".join(f"|c{seq:02d}" for seq in range(1, 71))
+
+    cont_only = _make_cap_cont(1)
+    for seq in range(2, 71):
+        cont_only = _merge_projected_tool_rows(
+            cont_only, _make_cap_cont(seq), max_records=64
+        )
+    assert len(cont_only["continuationRecords"]) == 64
+    assert len(cont_only["mergedContinuationIds"]) == 64
+    assert cont_only["tool"]["args"] == expected_args_suffix
+    assert cont_only["tool"]["result"] == expected_result_suffix
+
+    cont_with_origin = _merge_projected_tool_rows(
+        cap_origin, cont_only, max_records=64
+    )
+    assert cont_with_origin["id"] == occ_a
+    assert len(cont_with_origin["continuationRecords"]) == 64
+    assert len(cont_with_origin["mergedContinuationIds"]) == 64
+    assert cont_with_origin["tool"]["args"] == f'{{"head":0{expected_args_suffix}'
+    assert cont_with_origin["tool"]["result"] == f"origin{expected_result_suffix}"
+    for seq in range(1, 7):
+        cont_with_origin = _merge_projected_tool_rows(
+            cont_with_origin, _make_cap_cont(seq), max_records=64
+        )
+    assert cont_with_origin["tool"]["args"] == f'{{"head":0{expected_args_suffix}'
+    assert cont_with_origin["tool"]["result"] == f"origin{expected_result_suffix}"
+
+    origin_70 = cap_origin
+    for seq in range(1, 71):
+        origin_70 = _merge_projected_tool_rows(
+            origin_70, _make_cap_cont(seq), max_records=64
+        )
+    assert origin_70["id"] == occ_a
+    assert len(origin_70["continuationRecords"]) == 64
+    assert len(origin_70["mergedContinuationIds"]) == 64
+    assert origin_70["tool"]["args"] == f'{{"head":0{expected_args_suffix}'
+    assert origin_70["tool"]["result"] == f"origin{expected_result_suffix}"
+    for seq in range(1, 7):
+        origin_70 = _merge_projected_tool_rows(
+            origin_70, _make_cap_cont(seq), max_records=64
+        )
+    assert len(origin_70["continuationRecords"]) == 64
+    assert len(origin_70["mergedContinuationIds"]) == 64
+    assert origin_70["tool"]["args"] == f'{{"head":0{expected_args_suffix}'
+    assert origin_70["tool"]["result"] == f"origin{expected_result_suffix}"
+
+    # Control 1 (production cap 512): C1..C70 vs C5..C74 in BOTH directions -> exact C1..C74 once.
+    cont_1_70 = _make_cap_cont(1, total=74)
+    for seq in range(2, 71):
+        cont_1_70 = _merge_projected_tool_rows(cont_1_70, _make_cap_cont(seq, total=74))
+    cont_5_74 = _make_cap_cont(5, total=74)
+    for seq in range(6, 75):
+        cont_5_74 = _merge_projected_tool_rows(cont_5_74, _make_cap_cont(seq, total=74))
+    expected_74_args = "".join(f',"c{seq:02d}":{seq}' for seq in range(1, 75))
+    expected_74_result = "".join(f"|c{seq:02d}" for seq in range(1, 75))
+    for merged_c1 in (
+        _merge_projected_tool_rows(cont_1_70, cont_5_74),
+        _merge_projected_tool_rows(cont_5_74, cont_1_70),
+    ):
+        assert "previewIncomplete" not in merged_c1
+        assert len(merged_c1["mergedContinuationIds"]) == 74
+        assert merged_c1["tool"]["args"] == expected_74_args
+        assert merged_c1["tool"]["result"] == expected_74_result
+
+    # Control 2 (production cap 512): origin+C1..C70 vs no-origin+C1..C74 in BOTH directions.
+    origin_1_70 = cap_origin
+    for seq in range(1, 71):
+        origin_1_70 = _merge_projected_tool_rows(origin_1_70, _make_cap_cont(seq, total=74))
+    cont_1_74 = _make_cap_cont(1, total=74)
+    for seq in range(2, 75):
+        cont_1_74 = _merge_projected_tool_rows(cont_1_74, _make_cap_cont(seq, total=74))
+    for merged_c2 in (
+        _merge_projected_tool_rows(origin_1_70, cont_1_74),
+        _merge_projected_tool_rows(cont_1_74, origin_1_70),
+    ):
+        assert merged_c2["id"] == occ_a
+        assert "previewIncomplete" not in merged_c2
+        assert len(merged_c2["mergedContinuationIds"]) == 74
+        assert merged_c2["tool"]["args"] == f'{{"head":0{expected_74_args}'
+        assert merged_c2["tool"]["result"] == f"origin{expected_74_result}"
+
+    # Control 3: Compact explicit empty replace past cap (both >512 into originBase and via compacted cont),
+    # then re-seed older origin with non-empty args/result -> empty stays "".
+    cleared_origin = _merge_projected_tool_rows(
+        cap_origin,
+        _make_cap_cont(
+            1,
+            total=520,
+            args_mode="replace",
+            args="",
+            result_mode="replace",
+            result="",
+        ),
+    )
+    for seq in range(2, 521):
+        cleared_origin = _merge_projected_tool_rows(
+            cleared_origin,
+            _make_cap_cont(
+                seq,
+                total=520,
+                args_mode="none",
+                args="{}",
+                result_mode="none",
+                result="",
+            ),
+        )
+    assert cleared_origin["originBase"]["argsReplaced"] is True
+    assert cleared_origin["originBase"]["resultReplaced"] is True
+    assert cleared_origin["tool"]["args"] == ""
+    assert cleared_origin["tool"]["result"] == ""
+    for reseeded in (
+        _merge_projected_tool_rows(cleared_origin, cap_origin),
+        _merge_projected_tool_rows(cap_origin, cleared_origin),
+    ):
+        assert reseeded["tool"]["args"] == ""
+        assert reseeded["tool"]["result"] == ""
+        assert reseeded["originBase"]["argsReplaced"] is True
+        assert reseeded["originBase"]["resultReplaced"] is True
+
+    cleared_cont = _make_cap_cont(
+        1,
+        total=520,
+        args_mode="replace",
+        args="",
+        result_mode="replace",
+        result="",
+    )
+    for seq in range(2, 521):
+        cleared_cont = _merge_projected_tool_rows(
+            cleared_cont,
+            _make_cap_cont(
+                seq,
+                total=520,
+                args_mode="none",
+                args="{}",
+                result_mode="none",
+                result="",
+            ),
+        )
+    for folded in (
+        _merge_projected_tool_rows(cap_origin, cleared_cont),
+        _merge_projected_tool_rows(cleared_cont, cap_origin),
+    ):
+        assert folded["tool"]["args"] == ""
+        assert folded["tool"]["result"] == ""
+        reseeded_again = _merge_projected_tool_rows(folded, cap_origin)
+        assert reseeded_again["tool"]["args"] == ""
+        assert reseeded_again["tool"]["result"] == ""
+
+    # Control 4: Independently compacted partial overlaps fail closed with previewIncomplete=True
+    # and omission marker ahead of exact uncompacted suffix records.
+    chunk_1 = _make_cap_cont(1, total=14)
+    for seq in range(2, 11):
+        chunk_1 = _merge_projected_tool_rows(
+            chunk_1, _make_cap_cont(seq, total=14), max_records=4
+        )
+    chunk_2 = _make_cap_cont(5, total=14)
+    for seq in range(6, 15):
+        chunk_2 = _merge_projected_tool_rows(
+            chunk_2, _make_cap_cont(seq, total=14), max_records=4
+        )
+    for overlap in (
+        _merge_projected_tool_rows(chunk_1, chunk_2, max_records=4),
+        _merge_projected_tool_rows(chunk_2, chunk_1, max_records=4),
+    ):
+        assert overlap.get("previewIncomplete") is True
+        assert (
+            overlap["tool"]["result"]
+            == "[earlier output incomplete — reload full history]\n|c12|c13|c14"
+        )
+        assert (
+            overlap["tool"]["args"]
+            == '[earlier output incomplete — reload full history]\n,"c12":12,"c13":13,"c14":14'
+        )
+        from lens_nexus_plugin.bridge_models import NexusObserveEvent
+
+        validated = NexusObserveEvent.model_validate(overlap).model_dump(by_alias=True)
+        assert validated["previewIncomplete"] is True
+
+    # Origin compacted through C6 vs compacted C1..C11:
+    origin_through_6 = cap_origin
+    for seq in range(1, 11):
+        origin_through_6 = _merge_projected_tool_rows(
+            origin_through_6, _make_cap_cont(seq, total=14), max_records=4
+        )
+    assert origin_through_6["originBase"]["compactedThrough"]["id"] == f"{occ_a}:cont:boot-A:6"
+    compacted_1_11 = _make_cap_cont(1, total=14)
+    for seq in range(2, 15):
+        compacted_1_11 = _merge_projected_tool_rows(
+            compacted_1_11, _make_cap_cont(seq, total=14), max_records=4
+        )
+    for origin_overlap in (
+        _merge_projected_tool_rows(origin_through_6, compacted_1_11, max_records=4),
+        _merge_projected_tool_rows(compacted_1_11, origin_through_6, max_records=4),
+    ):
+        assert origin_overlap.get("previewIncomplete") is True
+        assert (
+            origin_overlap["tool"]["result"]
+            == "[earlier output incomplete — reload full history]\n|c12|c13|c14"
+        )
+
+    # Exact uncompacted C1..C11 merged onto origin compacted through C6 stays 100% exact (no double-append).
+    exact_through_11 = origin_through_6
+    for seq in range(1, 12):
+        exact_through_11 = _merge_projected_tool_rows(
+            exact_through_11, _make_cap_cont(seq, total=14), max_records=4
+        )
+    assert "previewIncomplete" not in exact_through_11
+    expected_11_result = "".join(f"|c{seq:02d}" for seq in range(1, 12))
+    assert exact_through_11["tool"]["result"] == f"origin{expected_11_result}"
+
+    # Case C: Uncompacted replace strictly after both compacted ranges cleanly resolves the field.
+    resolved_overlap = _merge_projected_tool_rows(
+        _merge_projected_tool_rows(chunk_1, chunk_2, max_records=4),
+        _make_cap_cont(
+            15,
+            total=15,
+            args_mode="replace",
+            args='{"resolved":true}',
+            result_mode="replace",
+            result="resolved-clean",
+        ),
+        max_records=4,
+    )
+    assert "previewIncomplete" not in resolved_overlap
+    assert resolved_overlap["tool"]["args"] == '{"resolved":true}'
+    assert resolved_overlap["tool"]["result"] == "resolved-clean"
+
+    # R10 Control (m_6936faec): Marked-incomplete origin O..C11 merged with independently
+    # advanced origin + C5..C16 (compacted through C12, complete on its own) must hold the
+    # incomplete marker in BOTH operand orders until exact per-field replacement after C12.
+    incomplete_o_through_11 = _merge_projected_tool_rows(
+        origin_through_6, compacted_1_11, max_records=4
+    )
+    assert incomplete_o_through_11.get("previewIncomplete") is True
+    assert incomplete_o_through_11["originBase"].get("resultIncomplete") is True
+
+    origin_c5_16 = cap_origin
+    for seq in range(5, 17):
+        origin_c5_16 = _merge_projected_tool_rows(
+            origin_c5_16, _make_cap_cont(seq, total=18), max_records=4
+        )
+    assert "previewIncomplete" not in origin_c5_16
+    assert (
+        origin_c5_16["originBase"]["compactedThrough"]["id"]
+        == f"{occ_a}:cont:boot-A:12"
+    )
+
+    expected_merged_result = (
+        "[earlier output incomplete — reload full history]\n|c13|c14|c15|c16"
+    )
+    expected_merged_args = (
+        '[earlier output incomplete — reload full history]\n,"c13":13,"c14":14,"c15":15,"c16":16'
+    )
+    for merged in (
+        _merge_projected_tool_rows(incomplete_o_through_11, origin_c5_16, max_records=4),
+        _merge_projected_tool_rows(origin_c5_16, incomplete_o_through_11, max_records=4),
+    ):
+        assert merged.get("previewIncomplete") is True
+        assert merged["originBase"].get("argsIncomplete") is True
+        assert merged["originBase"].get("resultIncomplete") is True
+        assert merged["tool"]["result"] == expected_merged_result
+        assert merged["tool"]["args"] == expected_merged_args
+
+        after_args_replace = _merge_projected_tool_rows(
+            merged,
+            _make_cap_cont(
+                17,
+                total=18,
+                args_mode="replace",
+                args='{"recoveredArgs":17}',
+                result_mode="none",
+                result="",
+            ),
+            max_records=4,
+        )
+        assert after_args_replace.get("previewIncomplete") is True
+        assert after_args_replace["tool"]["args"] == '{"recoveredArgs":17}'
+        assert (
+            after_args_replace["tool"]["result"]
+            == "[earlier output incomplete — reload full history]\n|c13|c14|c15|c16"
+        )
+
+        after_result_replace = _merge_projected_tool_rows(
+            after_args_replace,
+            _make_cap_cont(
+                18,
+                total=18,
+                args_mode="none",
+                args="",
+                result_mode="replace",
+                result="exact-c18-result",
+            ),
+            max_records=4,
+        )
+        assert "previewIncomplete" not in after_result_replace
+        assert after_result_replace["tool"]["args"] == '{"recoveredArgs":17}'
+        assert after_result_replace["tool"]["result"] == "exact-c18-result"
+
+    for merged_complete_disjoint in (
+        _merge_projected_tool_rows(origin_through_6, origin_c5_16, max_records=4),
+        _merge_projected_tool_rows(origin_c5_16, origin_through_6, max_records=4),
+    ):
+        assert merged_complete_disjoint.get("previewIncomplete") is True
+        assert merged_complete_disjoint["tool"]["result"] == expected_merged_result
+        assert merged_complete_disjoint["tool"]["args"] == expected_merged_args
+
+    # R10 Addendum (m_4b5372f5): Compact C1, C3, C4, C5, C6 at cap 4 (missing C2) so [C1, C3]
+    # holds only C1+C3. Known members C1/C3 stay suppressed; late exact C2 inside [C1, C3]
+    # triggers previewIncomplete=True and preserves the omission marker.
+    gapped_comp = _make_cap_cont(1, total=7)
+    for seq in (3, 4, 5, 6):
+        gapped_comp = _merge_projected_tool_rows(
+            gapped_comp, _make_cap_cont(seq, total=7), max_records=4
+        )
+    assert "previewIncomplete" not in gapped_comp
+    assert gapped_comp["continuationRecords"][0]["compactedIds"] == [
+        f"{occ_a}:cont:boot-A:1",
+        f"{occ_a}:cont:boot-A:3",
+    ]
+    for known_seq in (1, 3):
+        reseeded_known = _merge_projected_tool_rows(
+            gapped_comp, _make_cap_cont(known_seq, total=7), max_records=4
+        )
+        assert "previewIncomplete" not in reseeded_known
+        assert reseeded_known["tool"]["result"] == "|c01|c03|c04|c05|c06"
+
+    with_late_c2 = _merge_projected_tool_rows(
+        gapped_comp,
+        _make_cap_cont(
+            2,
+            total=7,
+            args_mode="none",
+            args="{}",
+            result_mode="append",
+            result="|c02",
+        ),
+        max_records=4,
+    )
+    assert with_late_c2.get("previewIncomplete") is True
+    assert (
+        with_late_c2["tool"]["result"]
+        == "[earlier output incomplete — reload full history]\n|c04|c05|c06"
+    )
+    assert (
+        with_late_c2["tool"]["args"]
+        == ',"c01":1,"c03":3,"c04":4,"c05":5,"c06":6'
+    )
+
+    gapped_origin = cap_origin
+    for seq in (1, 3, 4, 5, 6, 7):
+        gapped_origin = _merge_projected_tool_rows(
+            gapped_origin, _make_cap_cont(seq, total=7), max_records=4
+        )
+    assert "previewIncomplete" not in gapped_origin
+    assert gapped_origin["originBase"]["compactedThrough"]["id"] == f"{occ_a}:cont:boot-A:3"
+    assert gapped_origin["originBase"]["compactedIds"] == [
+        f"{occ_a}:cont:boot-A:1",
+        f"{occ_a}:cont:boot-A:3",
+    ]
+    assert (
+        "previewIncomplete"
+        not in _merge_projected_tool_rows(
+            gapped_origin, _make_cap_cont(1, total=7), max_records=4
+        )
+    )
+    origin_with_late_c2 = _merge_projected_tool_rows(
+        gapped_origin, _make_cap_cont(2, total=7), max_records=4
+    )
+    assert origin_with_late_c2.get("previewIncomplete") is True
+    assert (
+        origin_with_late_c2["tool"]["result"]
+        == "[earlier output incomplete — reload full history]\n|c04|c05|c06|c07"
+    )
+
+    # R11 Control 1 (upd_11c0bc91): Equal bytes with different compacted IDs must NOT be
+    # treated as equal provenance. Independently compact O + append C1='x' and O + append C2='x'
+    # at small cap (both result and args), test both orders, and preserve exact later-replace recovery.
+    eq_origin = {
+        **cap_origin,
+        "tool": {**cap_origin["tool"], "args": "O", "result": "R"},
+    }
+    eq_res_a = _merge_projected_tool_rows(
+        _merge_projected_tool_rows(
+            eq_origin,
+            _make_cap_cont(1, total=5, args_mode="none", args="", result_mode="append", result="x"),
+            max_records=1,
+        ),
+        _make_cap_cont(3, total=5, args_mode="none", args="", result_mode="none", result=""),
+        max_records=1,
+    )
+    eq_res_b = _merge_projected_tool_rows(
+        _merge_projected_tool_rows(
+            eq_origin,
+            _make_cap_cont(2, total=5, args_mode="none", args="", result_mode="append", result="x"),
+            max_records=1,
+        ),
+        _make_cap_cont(4, total=5, args_mode="none", args="", result_mode="none", result=""),
+        max_records=1,
+    )
+    assert eq_res_a["originBase"]["result"] == "Rx"
+    assert eq_res_b["originBase"]["result"] == "Rx"
+    assert eq_res_a["originBase"]["compactedIds"] == [f"{occ_a}:cont:boot-A:1"]
+    assert eq_res_b["originBase"]["compactedIds"] == [f"{occ_a}:cont:boot-A:2"]
+    for merged_eq_res in (
+        _merge_projected_tool_rows(eq_res_a, eq_res_b, max_records=1),
+        _merge_projected_tool_rows(eq_res_b, eq_res_a, max_records=1),
+    ):
+        assert merged_eq_res.get("previewIncomplete") is True
+        assert merged_eq_res["originBase"].get("resultIncomplete") is True
+        assert not merged_eq_res["originBase"].get("argsIncomplete")
+        assert (
+            merged_eq_res["tool"]["result"]
+            == "[earlier output incomplete — reload full history]"
+        )
+        assert merged_eq_res["tool"]["args"] == "O"
+        recovered = _merge_projected_tool_rows(
+            merged_eq_res,
+            _make_cap_cont(5, total=5, args_mode="none", args="", result_mode="replace", result="Rxx"),
+            max_records=1,
+        )
+        assert "previewIncomplete" not in recovered
+        assert recovered["tool"]["result"] == "Rxx"
+        assert recovered["tool"]["args"] == "O"
+
+    eq_args_a = _merge_projected_tool_rows(
+        _merge_projected_tool_rows(
+            eq_origin,
+            _make_cap_cont(1, total=5, args_mode="append", args="x", result_mode="none", result=""),
+            max_records=1,
+        ),
+        _make_cap_cont(3, total=5, args_mode="none", args="", result_mode="none", result=""),
+        max_records=1,
+    )
+    eq_args_b = _merge_projected_tool_rows(
+        _merge_projected_tool_rows(
+            eq_origin,
+            _make_cap_cont(2, total=5, args_mode="append", args="x", result_mode="none", result=""),
+            max_records=1,
+        ),
+        _make_cap_cont(4, total=5, args_mode="none", args="", result_mode="none", result=""),
+        max_records=1,
+    )
+    assert eq_args_a["originBase"]["args"] == "Ox"
+    assert eq_args_b["originBase"]["args"] == "Ox"
+    for merged_eq_args in (
+        _merge_projected_tool_rows(eq_args_a, eq_args_b, max_records=1),
+        _merge_projected_tool_rows(eq_args_b, eq_args_a, max_records=1),
+    ):
+        assert merged_eq_args.get("previewIncomplete") is True
+        assert merged_eq_args["originBase"].get("argsIncomplete") is True
+        assert not merged_eq_args["originBase"].get("resultIncomplete")
+        assert (
+            merged_eq_args["tool"]["args"]
+            == "[earlier output incomplete — reload full history]"
+        )
+        assert merged_eq_args["tool"]["result"] == "R"
+        recovered = _merge_projected_tool_rows(
+            merged_eq_args,
+            _make_cap_cont(5, total=5, args_mode="replace", args="Oxx", result_mode="none", result=""),
+            max_records=1,
+        )
+        assert "previewIncomplete" not in recovered
+        assert recovered["tool"]["args"] == "Oxx"
+        assert recovered["tool"]["result"] == "R"
+
+    # R11 Control 2 (upd_1154f0f8): Incomplete [C1, C3] (resultIncomplete from late C2,
+    # args clean) merged with clean [C1, C4] ({C1, C3, C4}, never saw C2) must preserve
+    # resultIncomplete in BOTH operand orders and keep clean args intact until exact replace.
+    clean_c1_c4 = _make_cap_cont(1, total=9)
+    for seq in (3, 4, 5, 6, 7):
+        clean_c1_c4 = _merge_projected_tool_rows(
+            clean_c1_c4, _make_cap_cont(seq, total=9), max_records=4
+        )
+    assert "previewIncomplete" not in clean_c1_c4
+    assert clean_c1_c4["continuationRecords"][0]["compactedIds"] == [
+        f"{occ_a}:cont:boot-A:1",
+        f"{occ_a}:cont:boot-A:3",
+        f"{occ_a}:cont:boot-A:4",
+    ]
+    for merged_cont_subset in (
+        _merge_projected_tool_rows(with_late_c2, clean_c1_c4, max_records=4),
+        _merge_projected_tool_rows(clean_c1_c4, with_late_c2, max_records=4),
+    ):
+        assert merged_cont_subset.get("previewIncomplete") is True
+        assert merged_cont_subset["continuationRecords"][0].get("resultIncomplete") is True
+        assert not merged_cont_subset["continuationRecords"][0].get("argsIncomplete")
+        assert (
+            merged_cont_subset["tool"]["result"]
+            == "[earlier output incomplete — reload full history]\n|c05|c06|c07"
+        )
+        assert (
+            merged_cont_subset["tool"]["args"]
+            == ',"c01":1,"c03":3,"c04":4,"c05":5,"c06":6,"c07":7'
+        )
+        cleared = _merge_projected_tool_rows(
+            merged_cont_subset,
+            _make_cap_cont(
+                8,
+                total=9,
+                args_mode="none",
+                args="",
+                result_mode="replace",
+                result="exact-c08-result",
+            ),
+            max_records=4,
+        )
+        assert "previewIncomplete" not in cleared
+        assert cleared["tool"]["result"] == "exact-c08-result"
+        assert (
+            cleared["tool"]["args"]
+            == ',"c01":1,"c03":3,"c04":4,"c05":5,"c06":6,"c07":7'
+        )
+
+    # Compacted origin [C1, C3, C4] (clean, never saw C2) merging with incomplete [C1, C3]
+    # must NOT swallow resultIncomplete in either order, and keeps clean args intact.
+    clean_origin_c1_c4 = cap_origin
+    for seq in (1, 3, 4, 5, 6, 7, 8):
+        clean_origin_c1_c4 = _merge_projected_tool_rows(
+            clean_origin_c1_c4, _make_cap_cont(seq, total=9), max_records=4
+        )
+    assert "previewIncomplete" not in clean_origin_c1_c4
+    assert clean_origin_c1_c4["originBase"]["compactedIds"] == [
+        f"{occ_a}:cont:boot-A:1",
+        f"{occ_a}:cont:boot-A:3",
+        f"{occ_a}:cont:boot-A:4",
+    ]
+    for merged_origin_subset in (
+        _merge_projected_tool_rows(clean_origin_c1_c4, with_late_c2, max_records=4),
+        _merge_projected_tool_rows(with_late_c2, clean_origin_c1_c4, max_records=4),
+    ):
+        assert merged_origin_subset.get("previewIncomplete") is True
+        assert merged_origin_subset["originBase"].get("resultIncomplete") is True
+        assert not merged_origin_subset["originBase"].get("argsIncomplete")
+        assert (
+            merged_origin_subset["tool"]["result"]
+            == "[earlier output incomplete — reload full history]\n|c05|c06|c07|c08"
+        )
+        assert (
+            merged_origin_subset["tool"]["args"]
+            == '{"head":0,"c01":1,"c03":3,"c04":4,"c05":5,"c06":6,"c07":7,"c08":8'
+        )
+        cleared = _merge_projected_tool_rows(
+            merged_origin_subset,
+            _make_cap_cont(
+                9,
+                total=9,
+                args_mode="none",
+                args="",
+                result_mode="replace",
+                result="exact-c09-result",
+            ),
+            max_records=4,
+        )
+        assert "previewIncomplete" not in cleared
+        assert cleared["tool"]["result"] == "exact-c09-result"
+        assert (
+            cleared["tool"]["args"]
+            == '{"head":0,"c01":1,"c03":3,"c04":4,"c05":5,"c06":6,"c07":7,"c08":8'
+        )

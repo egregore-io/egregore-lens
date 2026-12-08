@@ -7620,6 +7620,8 @@ class TopicEventReader:
     it is transport evidence, not a bus message or availability authority.
     """
 
+    _stream_epoch: str | None = None
+
     def __init__(
         self,
         base_url: str,

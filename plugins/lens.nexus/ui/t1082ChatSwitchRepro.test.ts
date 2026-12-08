@@ -601,4 +601,143 @@ describe("T-1082: chat-switch stale messages (open A, let B receive messages, sw
     expect(typeof stopCalls[0]!.observerEpoch).toBe("number");
     expect(stopCalls[0]!.observerEpoch).toBeGreaterThan(0);
   });
+
+  it("T-1082 chat-switch negative control: preserves uncommitted cached live row when saved history did NOT advance, and preserves live WS pushes on parked warm lanes", async () => {
+    vi.useFakeTimers();
+    const listeners = new Map<string, Set<(event: unknown) => void>>();
+    const emit = (channel: string, payload: unknown) => {
+      for (const cb of listeners.get(channel) ?? []) cb(payload);
+    };
+
+    const savedB = [
+      savedHook(authB, 1, { kind: "user_input", data: { text: "B prompt 1", clientMessageId: "cm-1" } }),
+    ];
+    const cachedUncommittedLive = [
+      liveText("live-uncommitted-1", "Uncommitted reply still waiting on PACT", 1_700_000_001_000),
+    ];
+
+    const invoke = vi.fn(async (verb: string, args?: Record<string, unknown>) => {
+      if (verb === "status") {
+        return {
+          configured: true,
+          connected: true,
+          writeAuthenticated: true,
+          gatewayUrl: gateway,
+          recordingMode: "gateway",
+          sourceGeneration: "gen-1",
+          localOperatorName: "Earl",
+          localOperatorProject: "egregore",
+        };
+      }
+      if (verb === "members") {
+        return {
+          members: [
+            { name: "alpha", agentId: authA.agentId, sessionId: authA.sessionId, agent: "claude", presence: "online" },
+            { name: "beta", agentId: authB.agentId, sessionId: authB.sessionId, agent: "claude", presence: "online" },
+          ],
+        };
+      }
+      if (verb === "threads" || verb === "runtimes") return { threads: [], runtimes: [] };
+      if (verb === "queue_snapshot") {
+        return { sessionId: args?.sessionId, commands: [], sourceGeneration: "gen-1" };
+      }
+      if (verb === "submission_recovery") {
+        return { sessionId: args?.sessionId, sourceGeneration: "gen-1", entries: [], dismissed: [] };
+      }
+      if (verb === "observe_stop" || verb === "observe_park") return { ok: true };
+      if (verb === "observe_tail") {
+        return { events: [], live: true, activityLive: true, turnActive: false, sourceGeneration: "gen-1" };
+      }
+      if (verb === "session_transcript_cached") {
+        if (args?.sessionId === authB.sessionId) {
+          return {
+            events: savedB,
+            liveEvents: cachedUncommittedLive,
+            head: { root_id: `file-${authB.sessionId}`, revision: 1 },
+            cursors: { before: null, after: { row_id: "c1" } },
+            has_before: false,
+            has_after: false,
+            tailRevision: "tail-uncommitted",
+            viewer,
+          };
+        }
+        return null;
+      }
+      if (verb === "session_transcript") {
+        if (args?.sessionId === authB.sessionId) {
+          // No new saved rows committed yet (still at revision 1).
+          return {
+            events: [],
+            head: { root_id: `file-${authB.sessionId}`, revision: 1 },
+            cursors: { before: null, after: { row_id: "c1" } },
+            has_before: false,
+            has_after: false,
+            mode: "append",
+          };
+        }
+        return {
+          events: [],
+          head: { root_id: `file-${authA.sessionId}`, revision: 0 },
+          cursors: { before: null, after: null },
+          has_before: false,
+          has_after: false,
+          mode: "replace",
+        };
+      }
+      return {};
+    });
+
+    const ctx = {
+      backend: { invoke },
+      events: {
+        on: (channel: string, cb: (event: unknown) => void) => {
+          const set = listeners.get(channel) ?? new Set();
+          set.add(cb);
+          listeners.set(channel, set);
+          return () => set.delete(cb);
+        },
+      },
+      storage: { get: (_k: string, f: unknown) => f, set: async () => {} },
+      fail: vi.fn(),
+    } as unknown as PluginContext;
+
+    const ui = new NexusUi(ctx);
+    instances.push(ui);
+    await ui.store.refresh();
+
+    // Cold open B: saved history did NOT advance past rev 1, so uncommitted cached live row stays visible.
+    const releaseB1 = ui.retainSessionObserver("beta", authB.sessionId, authB);
+    await ui.bootstrapSession("beta", authB.sessionId, true, authB);
+    expect(ui.sessionConversationRows("beta", "Earl", authB).map((r) => r.body)).toContain(
+      "Uncommitted reply still waiting on PACT",
+    );
+
+    // Switch to A (< 60s -> B parked warm), B receives a live WS push while parked, switch back to B.
+    releaseB1();
+    await Promise.resolve();
+    const releaseA = ui.retainSessionObserver("alpha", authA.sessionId, authA);
+    await ui.bootstrapSession("alpha", authA.sessionId, true, authA);
+
+    emit("session-stream", {
+      session: "beta",
+      gateway,
+      agentId: authB.agentId,
+      runtimeSessionId: authB.sessionId,
+      sourceGeneration: "gen-1",
+      op: "upsert",
+      row: liveText("live-while-parked", "Live WS push while B was parked", 1_700_000_009_000),
+    });
+    await vi.advanceTimersByTimeAsync(20);
+
+    releaseA();
+    await Promise.resolve();
+    const releaseB2 = ui.retainSessionObserver("beta", authB.sessionId, authB);
+    await ui.bootstrapSession("beta", authB.sessionId, true, authB);
+    try {
+      const bodies = ui.sessionConversationRows("beta", "Earl", authB).map((r) => r.body);
+      expect(bodies.at(-1)).toBe("Live WS push while B was parked");
+    } finally {
+      releaseB2();
+    }
+  });
 });

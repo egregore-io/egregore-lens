@@ -2195,6 +2195,7 @@ export class NexusUi {
     sessionId: string | null;
     authority?: NexusSessionLaneAuthority;
     gateway?: string;
+    mountEpoch?: number;
   }): void {
     const laneKey = this.sessionLaneKey(entry.target, entry.authority);
     this.sessionStream.clearCompaction(laneKey);
@@ -2211,11 +2212,16 @@ export class NexusUi {
     // LRU evicted, gateway moved, or disconnected), drop its transcript cache
     // so closed chats cannot accumulate unboundedly in V8 heap (T-645).
     // Before final retention on TTL expiry, re-verify the warm row budget in
-    // case live pushes grew the parked lane past its limit.
+    // case live pushes grew the parked lane past its limit, and demote any
+    // remaining warm live rows to cache-only provenance since the backend
+    // observer is being stopped (T-1082).
     if (!this.warmTranscriptLanes.has(laneKey)) {
       this.evictClosedTranscriptLane(laneKey);
     } else {
       this.enforceWarmClosedLaneLimit(laneKey);
+      if (this.warmTranscriptLanes.has(laneKey)) {
+        this.sessionStream.demoteLiveRowsToCached(laneKey);
+      }
     }
     void this.ctx.backend
       .invoke("observe_stop", {
@@ -2224,6 +2230,12 @@ export class NexusUi {
         ...(entry.sessionId ? { sessionId: entry.sessionId } : {}),
         ...(entry.authority?.node ? { node: entry.authority.node } : {}),
         ...(entry.gateway ? { gateway: entry.gateway } : {}),
+        ...(this.sessionSourceGeneration
+          ? { sourceGeneration: this.sessionSourceGeneration }
+          : {}),
+        ...(typeof entry.mountEpoch === "number"
+          ? { observerEpoch: entry.mountEpoch }
+          : {}),
       })
       .catch((error) =>
         this.ctx.fail(`nexus.observe_stop(${entry.target})`, error),
@@ -3478,7 +3490,7 @@ export class NexusUi {
         if (snapshot.pactRootId || (!page.events.length && !page.liveEvents?.length)) return;
         const live = page.liveEvents ?? [];
         this.sessionStream.seed(key, reconcilePactAndLiveRows(page.events, live), snapshot.turnActive, start,
-          { ...transcriptPageMeta(page), liveRowIds: live.map(rowIdentity) });
+          { ...transcriptPageMeta(page), liveRowIds: live.map(rowIdentity), cachedLiveOnly: true });
         if (page.tailRevision) this.observedTailRevisions.set(key, page.tailRevision);
         if (
           this.warmTranscriptLanes.has(key) &&
@@ -3615,6 +3627,7 @@ export class NexusUi {
     };
     let bothSettled = false;
     let pactPaintedEarly = false;
+    let earlyRetiredCachedLive = false;
     let earlyTurnActiveApplied = false;
     let postEarlyActivityReadCurrent: (() => boolean) | null = null;
     const isCurrentHydration = () =>
@@ -3696,6 +3709,15 @@ export class NexusUi {
         isAppend,
         page.mode,
       );
+      const retireCachedLive =
+        gatewayHistory &&
+        page.events.length > 0 &&
+        (tailReset ||
+          !cur.pactRootId ||
+          cur.pactRootId !== pageMeta.headRootId ||
+          cur.pactRevision === null ||
+          (pageMeta.headRevision != null &&
+            pageMeta.headRevision > cur.pactRevision));
       if (
         gatewayHistory &&
         overlaps &&
@@ -3715,10 +3737,12 @@ export class NexusUi {
           ...pageMeta,
           joinsPrevious: isAppend,
           ...(tailReset ? { tailReset: true } : {}),
+          ...(retireCachedLive ? { retireCachedLive: true } : {}),
         },
         !gatewayHistory,
       );
       pactPaintedEarly = true;
+      earlyRetiredCachedLive = earlyRetiredCachedLive || retireCachedLive;
     }).catch(() => undefined);
     const pending = Promise.allSettled([pact, observe])
       .then(([pactResult, observeResult]) => {
@@ -3775,6 +3799,17 @@ export class NexusUi {
             append,
             pactResult.value.mode,
           );
+        const retireCachedLive =
+          earlyRetiredCachedLive ||
+          (gatewayHistory &&
+            pactResult.status === "fulfilled" &&
+            durableRows.length > 0 &&
+            (tailReset ||
+              !current.pactRootId ||
+              current.pactRootId !== meta?.headRootId ||
+              current.pactRevision === null ||
+              (meta?.headRevision != null &&
+                meta.headRevision > current.pactRevision)));
         if (gatewayHistory && meta && overlapsCurrent &&
             new Set([...current.rows.keys(), ...rows.map(rowIdentity)]).size <= SESSION_STREAM_ROW_LIMIT) {
           meta.beforeCursor = current.beforeCursor;
@@ -3795,6 +3830,7 @@ export class NexusUi {
                   ...meta,
                   joinsPrevious: append,
                   ...(tailReset ? { tailReset: true } : {}),
+                  ...(retireCachedLive ? { retireCachedLive: true } : {}),
                   liveRowIds: tailRows.map(rowIdentity),
                 }
               : undefined,

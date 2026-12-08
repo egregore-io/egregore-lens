@@ -263,3 +263,16 @@ def test_t1082_delayed_observe_stop_cannot_kill_reopened_chat_reader(tmp_path):
     )
     assert key in backend._observers._readers
 
+    # Negative control: matching current observerEpoch=2 stops the reader cleanly.
+    current_stop = NexusObserveArgs(
+        name="beta",
+        agentId="a_s_beta",
+        sessionId="s_beta",
+        gateway=GATEWAY,
+        sourceGeneration="gen-1",
+        observerEpoch=2,
+    )
+    asyncio.run(backend.observe_stop(current_stop, app_handle))
+    assert reopened.stopped is True
+    assert key not in backend._observers._readers
+

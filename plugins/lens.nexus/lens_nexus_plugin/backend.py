@@ -6313,6 +6313,9 @@ class NexusBackend:
         self, body: NexusObserveArgs, app_handle: "AppHandle"
     ) -> NexusOkResult:
         """Stop observing a target.  wire: nexus.observe_stop"""
+        generation = self._session_source_generation
+        if body.source_generation is not None and body.source_generation != generation:
+            return NexusOkResult()
         stop_gateway = body.gateway or body.expected_gateway_url
         raw_events: list[dict[str, Any]] = []
         snapshot_stream_id: str | None = None
@@ -6330,6 +6333,16 @@ class NexusBackend:
                 else None
             )
             if target_reader is not None:
+                if (
+                    body.source_generation is not None
+                    and getattr(target_reader, "source_generation", None) != body.source_generation
+                ):
+                    return NexusOkResult()
+                if (
+                    body.observer_epoch is not None
+                    and getattr(target_reader, "mount_epoch", 0) > body.observer_epoch
+                ):
+                    return NexusOkResult()
                 raw_events, snapshot_stream_id, stream_id_cleared = (
                     self._snapshot_reader_tail(target_reader)
                 )

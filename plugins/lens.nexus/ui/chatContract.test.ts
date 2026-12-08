@@ -1121,4 +1121,204 @@ describe("buildNexusChatContract (session-lane suite)", () => {
       });
     });
   });
+
+  describe("T-1114 consecutive bus-triggered Claude no-op hiding via authoritative turn-end signals", () => {
+    const baseRow = (
+      key: string,
+      overrides: Partial<NexusConversationRow>,
+    ): NexusConversationRow => ({
+      ...ROWS[0],
+      key,
+      authorKind: "claude",
+      mine: false,
+      channel: null,
+      tool: null,
+      projection: "live-aggregate",
+      markdownSettled: true,
+      ...overrides,
+    });
+
+    const rawBus = (key: string, id: string, text: string) =>
+      baseRow(key, {
+        mine: true,
+        authorKind: "human",
+        body: `<nexus-batch>  <nexus id="${id}" from="trisha" kind="agent" scope="dm">${text}</nexus>\n</nexus-batch>`,
+      });
+
+    const pastedBus = (key: string, id: string, text: string) =>
+      baseRow(key, {
+        mine: true,
+        authorKind: "human",
+        body: `\n\n<pasted_content id="7be1">\n<nexus-batch>  <nexus id="${id}" from="trisha" kind="agent" scope="dm">${text}</nexus>\n</nexus-batch>\n</pasted_content id="7be1">`,
+      });
+
+    const buildSession = (
+      rows: NexusConversationRow[],
+      extra?: Partial<Parameters<typeof buildNexusChatContract>[0]>,
+    ) =>
+      buildNexusChatContract({
+        chatPlane: chatPlane2,
+        mode: "session",
+        target: "trisha",
+        operatorName: "me",
+        inFlight: false,
+        claudeSession: true,
+        onSubmit: async () => {},
+        rows,
+        ...extra,
+      });
+
+    it("hides consecutive live bus-triggered No response requested turns closed by liveTurnEnded", () => {
+      const contract = buildSession([
+        baseRow("op-1", { mine: true, authorKind: "human", body: "Status?" }),
+        baseRow("real-1", { body: "All green.", liveTurnEnded: true }),
+        pastedBus("bus-1", "m_1", "fyi 1"),
+        baseRow("noop-1", { body: "No response requested.", liveTurnEnded: true }),
+        rawBus("bus-2", "m_2", "fyi 2"),
+        baseRow("noop-2", { body: "No response requested.", liveTurnEnded: true }),
+        pastedBus("bus-3", "m_3", "fyi 3"),
+        baseRow("noop-3", { body: "No response requested.", liveTurnEnded: true }),
+      ]);
+
+      expect(contract.core.transcript.rows.map((r) => r.id)).toEqual(["op-1", "real-1"]);
+      expect(contract.core.transcript.messages.map((m) => m.id)).toEqual([
+        "op-1",
+        "real-1",
+        "bus-1",
+        "noop-1",
+        "bus-2",
+        "noop-2",
+        "bus-3",
+        "noop-3",
+      ]);
+    });
+
+    it("never splits an open turn on a T-1085 mid-turn bus steer (no-op text before real reply)", () => {
+      const contract = buildSession([
+        baseRow("op-1", { mine: true, authorKind: "human", body: "Check this" }),
+        baseRow("mid-1", { body: "No response requested." }),
+        rawBus("steer-bus", "m_steer", "urgent context"),
+        baseRow("mid-2", { body: "Actually here is the real reply.", liveTurnEnded: true }),
+      ]);
+
+      expect(contract.core.transcript.rows.map((r) => r.id)).toEqual([
+        "op-1",
+        "mid-1",
+        "mid-2",
+      ]);
+    });
+
+    it("never splits an open turn on a T-1085 mid-turn bus steer (real text before no-op tail)", () => {
+      const contract = buildSession([
+        baseRow("op-1", { mine: true, authorKind: "human", body: "Check this" }),
+        baseRow("mid-1", { body: "Working on it." }),
+        rawBus("steer-bus", "m_steer", "urgent context"),
+        baseRow("mid-2", { body: "No response requested.", liveTurnEnded: true }),
+      ]);
+
+      expect(contract.core.transcript.rows.map((r) => r.id)).toEqual([
+        "op-1",
+        "mid-1",
+        "mid-2",
+      ]);
+    });
+
+    it("keeps unsettled liveTurnEnded rows visible until affirmatively markdownSettled", () => {
+      const contract = buildSession([
+        baseRow("op-1", { mine: true, authorKind: "human", body: "Hi" }),
+        baseRow("noop-unsettled", {
+          body: "No response requested.",
+          markdownSettled: false,
+          liveTurnEnded: true,
+        }),
+      ]);
+
+      expect(contract.core.transcript.rows.map((r) => r.id)).toEqual([
+        "op-1",
+        "noop-unsettled",
+      ]);
+    });
+
+    it("hides completed earlier live no-op turn while keeping a newer in-flight turn visible", () => {
+      const contract = buildSession(
+        [
+          rawBus("bus-1", "m_1", "fyi 1"),
+          baseRow("noop-1", { body: "No response requested.", liveTurnEnded: true }),
+          rawBus("bus-2", "m_2", "fyi 2"),
+          baseRow("noop-2", { body: "No response requested.", markdownSettled: false }),
+        ],
+        { inFlight: true },
+      );
+
+      expect(contract.core.transcript.rows.map((r) => r.id)).toEqual(["noop-2"]);
+    });
+
+    it("flushes on tool rows carrying liveTurnEnded or recordedTurnEnded while keeping tool chips visible", () => {
+      const tool = {
+        id: "call-1",
+        name: "Bash",
+        status: "done",
+        args: '{"command":"true"}',
+        result: "",
+      };
+      const contract = buildSession(
+        [
+          baseRow("tool-0", { body: "", tool: { ...tool, id: "call-0" }, recordedTurnEnded: true }),
+          rawBus("bus-1", "m_1", "fyi 1"),
+          baseRow("noop-1", { body: "No response requested." }),
+          baseRow("tool-1", { body: "", tool, liveTurnEnded: true }),
+        ],
+        {
+          pagination: { hasBefore: true, loadingBefore: false, loadBefore: () => {} },
+        },
+      );
+
+      expect(contract.core.transcript.rows.map((r) => r.kind)).toEqual([
+        "tool_call_group",
+        "tool_call_group",
+      ]);
+      const callIds = contract.core.transcript.rows.flatMap((r) =>
+        r.kind === "tool_call_group" ? r.calls.map((c) => c.toolCallId) : [],
+      );
+      expect(callIds).toEqual(["call-0", "call-1"]);
+    });
+
+    it("fails closed on the first turn after hasBefore or gapBefore, then hides subsequent completed bus turns", () => {
+      const contract = buildSession(
+        [
+          baseRow("noop-before-cut", { body: "No response requested.", liveTurnEnded: true }),
+          rawBus("bus-1", "m_1", "fyi 1"),
+          baseRow("noop-after-cut", { body: "No response requested.", liveTurnEnded: true }),
+          baseRow("noop-after-gap", {
+            body: "No response requested.",
+            gapBefore: true,
+            liveTurnEnded: true,
+          }),
+          rawBus("bus-2", "m_2", "fyi 2"),
+          baseRow("noop-after-gap-next", { body: "No response requested.", liveTurnEnded: true }),
+        ],
+        {
+          pagination: { hasBefore: true, loadingBefore: false, loadBefore: () => {} },
+        },
+      );
+
+      expect(contract.core.transcript.rows.map((r) => r.id)).toEqual([
+        "noop-before-cut",
+        "nexus-history-gap:noop-after-gap",
+        "noop-after-gap",
+      ]);
+    });
+
+    it("never hides on non-Claude sessions", () => {
+      const contract = buildSession(
+        [
+          rawBus("bus-1", "m_1", "fyi 1"),
+          baseRow("noop-1", { body: "No response requested.", liveTurnEnded: true }),
+        ],
+        { claudeSession: false },
+      );
+
+      expect(contract.core.transcript.rows.map((r) => r.id)).toEqual(["noop-1"]);
+    });
+  });
 });

@@ -148,6 +148,8 @@ export type NexusStreamRow = {
   sourceSeq?: string | number | null;
   /** Affirmative settlement attested by ObserveReader.tail() for already-ended messages. */
   settled?: boolean;
+  /** Authoritative turn-end marker attested by ObserveReader on RUN_FINISHED. */
+  turnEnded?: boolean;
 };
 
 /** The agent-hook document a saved Gateway record carries, if it is one. */
@@ -1338,7 +1340,13 @@ export class NexusSessionStreamStore {
           (changedDuringBootstrap && !snapshotIsProvablyNewer))
       ) {
         const keptRev = prevRev ?? current.revision;
-        nextRows.set(id, row);
+        const keptRow =
+          snapshot?.turnEnded === true &&
+          !row.turnEnded &&
+          sameCanonicalContent(row, snapshot)
+            ? { ...row, turnEnded: true }
+            : row;
+        nextRows.set(id, keptRow);
         rowRevisions.set(id, keptRev);
         if (current.openRowIds.has(id)) {
           openRowIds.add(id);
@@ -1386,6 +1394,9 @@ export class NexusSessionStreamStore {
       ) {
         const snapRev = rowRevisions.get(id);
         if (snapRev !== undefined) settledRowRevisions.set(id, snapRev);
+        if (row.turnEnded === true && !snapshot.turnEnded) {
+          nextRows.set(id, { ...snapshot, turnEnded: true });
+        }
       }
     }
     const sameLedger =

@@ -6461,4 +6461,66 @@ describe("T-937 fast Stop turnActive settlement", () => {
     );
     expect(isRowMarkdownSettled(store.getSnapshot("otto"), stampedId)).toBe(false);
   });
+
+  it("T-1114 accepts RUN_FINISHED turnEnded upsert on a settled row without losing settlement and preserves turnEnded across equal-content snapshots", () => {
+    const store = new NexusSessionStreamStore();
+    const id = "occ-t1114-noop";
+    store.apply({
+      session: "trisha",
+      op: "upsert",
+      sourceSeq: "conn1:44",
+      row: {
+        id,
+        occurrenceId: id,
+        messageId: "m_noop_1",
+        role: "agent",
+        when: 100,
+        text: "No response requested.",
+        sourceSeq: "conn1:44",
+        settled: true,
+      },
+    });
+    expect(isRowMarkdownSettled(store.getSnapshot("trisha"), id)).toBe(true);
+    expect(store.getSnapshot("trisha").rows.get(id)?.turnEnded).toBeUndefined();
+
+    // RUN_FINISHED emits an attested upsert with both settled=true and turnEnded=true at the same sourceSeq.
+    store.apply({
+      session: "trisha",
+      op: "upsert",
+      row: {
+        id,
+        occurrenceId: id,
+        messageId: "m_noop_1",
+        role: "agent",
+        when: 100,
+        text: "No response requested.",
+        sourceSeq: "conn1:44",
+        settled: true,
+        turnEnded: true,
+      },
+    });
+    expect(store.getSnapshot("trisha").rows.get(id)?.turnEnded).toBe(true);
+    expect(isRowMarkdownSettled(store.getSnapshot("trisha"), id)).toBe(true);
+
+    // An equal-content snapshot missing turnEnded does not regress turnEnded.
+    store.seed(
+      "trisha",
+      [
+        {
+          id,
+          occurrenceId: id,
+          messageId: "m_noop_1",
+          role: "agent",
+          when: 100,
+          text: "No response requested.",
+          sourceSeq: "conn1:44",
+          settled: true,
+        },
+      ],
+      false,
+      store.getSnapshot("trisha").revision,
+    );
+    expect(store.getSnapshot("trisha").rows.get(id)?.turnEnded).toBe(true);
+    expect(isRowMarkdownSettled(store.getSnapshot("trisha"), id)).toBe(true);
+  });
 });

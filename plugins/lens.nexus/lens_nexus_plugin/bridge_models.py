@@ -1327,6 +1327,9 @@ class NexusObserveEvent(_Camel):
     text: str
     tool: NexusObserveToolCall | None = None
     settled: bool | None = Field(default=None, exclude_if=lambda value: value is None)
+    turn_ended: bool | None = Field(
+        default=None, alias="turnEnded", exclude_if=lambda value: value is None
+    )
     tool_args_mode: Literal["none", "append", "replace"] | None = Field(
         default=None, alias="toolArgsMode", exclude_if=lambda value: value is None
     )

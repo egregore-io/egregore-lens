@@ -60,3 +60,178 @@ def test_start_content_end_positive_controls_and_buffer_eviction():
     retained_ids = {id(ev) for ev in evict_reader._events}
     assert set(evict_reader._markdown_settled_rows) == retained_ids
     assert all(row.get("settled") is True for row in evict_reader.tail())
+
+
+def test_t1114_run_finished_marks_final_row_turn_ended_and_preserves_settled():
+    from lens_nexus_plugin.bridge_models import NexusObserveEvent
+    from lens_nexus_plugin.lane_history import observed_row
+
+    reader = _bound_reader(FakeRecorder())
+    reader._separate_recording = True
+    mutations = []
+    reader._on_mutation = mutations.append
+
+    turn1 = frames(41, "Real reply.", native="m-1")
+    turn2 = frames(51, "No response requested.", native="m-2")
+    turn3 = frames(61, "No response requested.", native="m-3")
+    feed(reader, turn1 + turn2 + turn3)
+
+    tail = reader.tail()
+    assert [row["text"] for row in tail] == [
+        "Real reply.",
+        "No response requested.",
+        "No response requested.",
+    ]
+    assert all(row.get("settled") is True for row in tail)
+    assert all(row.get("turnEnded") is True for row in tail)
+
+    # Every RUN_FINISHED upsert carries both turnEnded=True and settled=True.
+    turn_end_upserts = [
+        m["row"]
+        for m in mutations
+        if m.get("op") == "upsert" and m.get("row", {}).get("turnEnded") is True
+    ]
+    assert [row["text"] for row in turn_end_upserts] == [
+        "Real reply.",
+        "No response requested.",
+        "No response requested.",
+    ]
+    assert all(row.get("settled") is True for row in turn_end_upserts)
+
+    # Pydantic bridge model preserves turnEnded across IPC serialization.
+    dumped = NexusObserveEvent.model_validate(tail[1]).model_dump(by_alias=True)
+    assert dumped.get("turnEnded") is True
+    assert dumped.get("settled") is True
+
+    # Equal-version lane_history merge does not regress turnEnded.
+    stale_copy = {k: v for k, v in tail[1].items() if k != "turnEnded"}
+    assert observed_row(tail[1], stale_copy).get("turnEnded") is True
+
+
+def test_t1114_t1085_mid_turn_bus_steer_only_marks_final_row_on_run_finished():
+    from lens_nexus_plugin.tests.test_observe_recorder import _opaque_cursor
+
+    reader = _bound_reader(FakeRecorder())
+    reader._separate_recording = True
+    boot = "boot-A"
+
+    # Single open turn: RUN_STARTED -> text1 -> T-1085 mid-turn bus input -> text2 -> RUN_FINISHED.
+    steer_frames = [
+        {**ev, "role": "user"}
+        for ev in frames(
+            105,
+            '<nexus-batch><nexus id="m_1" from="trisha" kind="agent" scope="dm">ping</nexus></nexus-batch>',
+            native="m-steer-1",
+            terminal=False,
+            boot=boot,
+        )
+    ]
+    events = [
+        {
+            "type": "RUN_STARTED",
+            "streamEventId": 100,
+            "cursor": _opaque_cursor(boot, 100),
+            "epoch": boot,
+            "timestamp": 100,
+        },
+        *frames(101, "No response requested.", native="m-mid-1", terminal=False, boot=boot),
+        *steer_frames,
+        *frames(110, "Actually here is the real reply.", native="m-mid-2", terminal=True, boot=boot),
+    ]
+    feed(reader, events)
+
+    tail = reader.tail()
+    operator_rows = [row for row in tail if row.get("role") == "operator"]
+    agent_rows = [row for row in tail if row.get("role") == "agent"]
+    assert len(operator_rows) == 1
+    assert operator_rows[0].get("turnEnded") is None
+    assert [row["text"] for row in agent_rows] == [
+        "No response requested.",
+        "Actually here is the real reply.",
+    ]
+    assert agent_rows[0].get("turnEnded") is None
+    assert agent_rows[1].get("turnEnded") is True
+
+
+def test_t1114_run_error_foreign_boot_and_stale_run_finished_do_not_mark_turn_ended():
+    from collections import deque
+    from lens_nexus_plugin.tests.test_observe_recorder import _opaque_cursor
+
+    boot = "boot-A"
+
+    # 1) RUN_ERROR never marks turnEnded, and a later empty RUN_FINISHED never
+    # retroactively stamps the failed turn's row.
+    err_reader = _bound_reader(FakeRecorder())
+    err_reader._separate_recording = True
+    feed(
+        err_reader,
+        [
+            *frames(41, "No response requested.", native="m-err", terminal=False, boot=boot),
+            {
+                "type": "RUN_ERROR",
+                "message": "boom",
+                "streamEventId": 45,
+                "cursor": _opaque_cursor(boot, 45),
+                "epoch": boot,
+                "timestamp": 124,
+            },
+            {
+                "type": "RUN_STARTED",
+                "streamEventId": 46,
+                "cursor": _opaque_cursor(boot, 46),
+                "epoch": boot,
+                "timestamp": 125,
+            },
+            {
+                "type": "RUN_FINISHED",
+                "streamEventId": 47,
+                "cursor": _opaque_cursor(boot, 47),
+                "epoch": boot,
+                "timestamp": 126,
+            },
+        ],
+    )
+    assert err_reader.tail()[0].get("turnEnded") is None
+
+    # 2) Foreign-boot RUN_FINISHED never marks boot-A's row.
+    foreign_reader = _bound_reader(FakeRecorder())
+    foreign_reader._separate_recording = True
+    feed(foreign_reader, frames(41, "No response requested.", native="m-fb", terminal=False, boot=boot))
+    feed(foreign_reader, [frames(1, "other", native="m-other", boot="boot-B")[-1]])
+    assert foreign_reader.tail()[0].get("turnEnded") is None
+
+    # 3) Delayed RUN_FINISHED from an older turn after a newer RUN_STARTED never marks the newer row.
+    stale_reader = _bound_reader(FakeRecorder())
+    stale_reader._separate_recording = True
+    feed(
+        stale_reader,
+        [
+            {
+                "type": "RUN_STARTED",
+                "streamEventId": 60,
+                "cursor": _opaque_cursor(boot, 60),
+                "epoch": boot,
+                "timestamp": 200,
+            },
+            *frames(61, "No response requested.", native="m-new", terminal=False, boot=boot),
+            {
+                "type": "RUN_FINISHED",
+                "streamEventId": 50,
+                "cursor": _opaque_cursor(boot, 50),
+                "epoch": boot,
+                "timestamp": 150,
+            },
+        ],
+    )
+    assert stale_reader.tail()[0].get("turnEnded") is None
+
+    # 4) Buffer eviction cleans _turn_ended_rows and _current_turn_rows.
+    evict_reader = _bound_reader(FakeRecorder())
+    evict_reader._separate_recording = True
+    evict_reader._events = deque(maxlen=3)
+    for idx in range(8):
+        feed(evict_reader, frames(100 + idx * 10, f"msg-{idx}", native=f"m-{idx}"))
+    retained_ids = {id(ev) for ev in evict_reader._events}
+    assert evict_reader._turn_ended_rows <= retained_ids
+    assert set(evict_reader._current_turn_rows) <= retained_ids
+    assert all(row.get("turnEnded") is True for row in evict_reader.tail())

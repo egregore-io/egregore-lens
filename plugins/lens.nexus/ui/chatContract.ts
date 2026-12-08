@@ -93,8 +93,10 @@ export type NexusConversationRow = {
   tool?: NexusObserveToolCall | null;
   /** Affirmative exact-version settlement for static Markdown parsing only. */
   markdownSettled?: boolean;
-  /** A saved turn-end follows this exact final text item. */
+  /** A saved turn-end follows this exact final text/tool item. */
   recordedTurnEnded?: boolean;
+  /** An authoritative live RUN_FINISHED closed the turn at this final item. */
+  liveTurnEnded?: boolean;
   /** Set by the conversation; the proof list item answers need. In a channel
    * or DM: this row's exact sender is an agent by a roster read bound to the
    * same Gateway, in the same source epoch, as the history it came from. In
@@ -370,7 +372,17 @@ function claudeNoOpTextRows(
       flush(false);
       completeStart = false;
     }
-    if (isRecordingRow(row) || row.tool) continue;
+    if (isRecordingRow(row)) continue;
+    if (row.tool) {
+      if (row.recordedTurnEnded) {
+        flush(true, true);
+        completeStart = true;
+      } else if (row.liveTurnEnded) {
+        flush(true, false);
+        completeStart = true;
+      }
+      continue;
+    }
     if (row.mine) {
       const delivery = sessionDelivery(row, "session");
       if (row.channel || (delivery && !delivery.typed)) continue;
@@ -383,6 +395,9 @@ function claudeNoOpTextRows(
       else text.push(row);
       if (row.recordedTurnEnded) {
         flush(true, true);
+        completeStart = true;
+      } else if (row.liveTurnEnded) {
+        flush(true, false);
         completeStart = true;
       }
     }

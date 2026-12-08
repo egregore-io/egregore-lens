@@ -807,6 +807,14 @@ def observed_row(previous, row):
             return previous
     if row.get("occurrenceId") and previous.get("settled") and not row.get("settled"):
         return previous
+    if (
+        previous.get("turnEnded")
+        and not row.get("turnEnded")
+        and old == new
+        and (row.get("occurrenceId") or None) == (previous.get("occurrenceId") or None)
+        and row.get("text") == previous.get("text")
+    ):
+        return previous
     return row
 
 

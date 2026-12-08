@@ -784,6 +784,33 @@ def has_live_content(row):
     )
 
 
+def _same_exact_turn_end_version(previous, row, old, new):
+    """Turn-end proof carries only for exact proved identity, version, and payload."""
+    if previous.get("settled") is False or row.get("settled") is False:
+        return False
+    prev_occ = str(previous.get("occurrenceId") or "").strip()
+    row_occ = str(row.get("occurrenceId") or "").strip()
+    if prev_occ != row_occ:
+        return False
+    prev_seq = str(previous.get("sourceSeq") or "").strip()
+    row_seq = str(row.get("sourceSeq") or "").strip()
+    if prev_seq != row_seq or old != new:
+        return False
+    # Both versions absent (old is None) or unscoped bare numbers without an
+    # occurrenceId cannot prove the rows are the same version.
+    has_scoped_seq = bool(old and old[0])
+    if not prev_occ and not has_scoped_seq:
+        return False
+    return (
+        previous.get("role") == row.get("role")
+        and (previous.get("channel") or None) == (row.get("channel") or None)
+        and (previous.get("messageId") or None) == (row.get("messageId") or None)
+        and previous.get("text") == row.get("text")
+        and (previous.get("tool") or None) == (row.get("tool") or None)
+        and (previous.get("compaction") or None) == (row.get("compaction") or None)
+    )
+
+
 def observed_row(previous, row):
     if not previous:
         return row
@@ -808,13 +835,11 @@ def observed_row(previous, row):
     if row.get("occurrenceId") and previous.get("settled") and not row.get("settled"):
         return previous
     if (
-        previous.get("turnEnded")
+        previous.get("turnEnded") is True
         and not row.get("turnEnded")
-        and old == new
-        and (row.get("occurrenceId") or None) == (previous.get("occurrenceId") or None)
-        and row.get("text") == previous.get("text")
+        and _same_exact_turn_end_version(previous, row, old, new)
     ):
-        return previous
+        return {**row, "turnEnded": True}
     return row
 
 

@@ -1,4 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
+import { createChatPlaneContract } from "@/plugin/chat-plane";
+import { buildNexusChatContract } from "./chatContract";
 import {
   hasNonEmptyToolArgs,
   isRowMarkdownSettled,
@@ -6522,5 +6524,152 @@ describe("T-937 fast Stop turnActive settlement", () => {
     );
     expect(store.getSnapshot("trisha").rows.get(id)?.turnEnded).toBe(true);
     expect(isRowMarkdownSettled(store.getSnapshot("trisha"), id)).toBe(true);
+  });
+
+  it("T-1114 never inherits turnEnded across different source versions or unstamped legacy rows with matching ID/body", () => {
+    const store = new NexusSessionStreamStore();
+    const reusedId = "legacy-msg-reused";
+
+    // Active turn emits a newer settled text item reusing an older ID and no-op-looking prefix body.
+    store.apply({
+      session: "trisha",
+      op: "upsert",
+      sourceSeq: "conn1:200",
+      row: {
+        id: reusedId,
+        messageId: reusedId,
+        role: "agent",
+        when: 200,
+        text: "No response requested.",
+        sourceSeq: "conn1:200",
+        settled: true,
+      },
+    });
+    expect(isRowMarkdownSettled(store.getSnapshot("trisha"), reusedId)).toBe(true);
+    expect(store.getSnapshot("trisha").rows.get(reusedId)?.turnEnded).toBeUndefined();
+
+    // Older history snapshot arrives carrying turnEnded=true for the SAME ID/body at an OLDER sourceSeq.
+    store.seed(
+      "trisha",
+      [
+        {
+          id: reusedId,
+          messageId: reusedId,
+          role: "agent",
+          when: 100,
+          text: "No response requested.",
+          sourceSeq: "conn1:100",
+          settled: true,
+          turnEnded: true,
+        },
+      ],
+      false,
+      store.getSnapshot("trisha").revision,
+    );
+    expect(store.getSnapshot("trisha").rows.get(reusedId)?.sourceSeq).toBe("conn1:200");
+    expect(store.getSnapshot("trisha").rows.get(reusedId)?.turnEnded).toBeUndefined();
+
+    // End-to-end chat contract check: because the newer row did not inherit old
+    // turnEnded, its no-op-looking prefix stays visible while the active turn is inFlight.
+    const liveRow = store.getSnapshot("trisha").rows.get(reusedId)!;
+    const contract = buildNexusChatContract({
+      chatPlane: createChatPlaneContract(),
+      mode: "session",
+      target: "trisha",
+      operatorName: "me",
+      claudeSession: true,
+      onSubmit: async () => {},
+      rows: [
+        {
+          key: reusedId,
+          author: "trisha",
+          authorKind: "agent",
+          sessionId: "trisha",
+          when: liveRow.when,
+          summary: liveRow.text,
+          body: liveRow.text,
+          mine: false,
+          presence: "online",
+          markdownSettled: isRowMarkdownSettled(store.getSnapshot("trisha"), reusedId),
+          ...(liveRow.turnEnded === true ? { liveTurnEnded: true } : {}),
+        },
+      ],
+      inFlight: true,
+    });
+    expect(contract.core.transcript.rows.map((r) => r.id)).toEqual([reusedId]);
+
+    // Unstamped legacy row held across an in-flight bootstrap snapshot (no occurrenceId, no sourceSeq)
+    // must never inherit turnEnded by text equality alone.
+    const legacyId = "legacy-unstamped";
+    const legacyBootRev = store.getSnapshot("trisha").revision;
+    store.apply({
+      session: "trisha",
+      op: "upsert",
+      row: {
+        id: legacyId,
+        messageId: legacyId,
+        role: "agent",
+        when: 300,
+        text: "No response requested.",
+        settled: true,
+      },
+    });
+    store.seed(
+      "trisha",
+      [
+        {
+          id: legacyId,
+          messageId: legacyId,
+          role: "agent",
+          when: 250,
+          text: "No response requested.",
+          settled: true,
+          turnEnded: true,
+        },
+      ],
+      false,
+      legacyBootRev,
+    );
+    expect(store.getSnapshot("trisha").rows.get(legacyId)?.when).toBe(300);
+    expect(store.getSnapshot("trisha").rows.get(legacyId)?.turnEnded).toBeUndefined();
+
+    // Same-ledger exact-version snapshot (matching occurrenceId + sourceSeq + canonical content) DOES carry turnEnded
+    // onto a held row during bootstrap.
+    const exactId = "occ-exact-match";
+    const exactBootRev = store.getSnapshot("trisha").revision;
+    store.apply({
+      session: "trisha",
+      op: "upsert",
+      sourceSeq: "conn1:310",
+      row: {
+        id: exactId,
+        occurrenceId: exactId,
+        messageId: "m_exact",
+        role: "agent",
+        when: 310,
+        text: "No response requested.",
+        sourceSeq: "conn1:310",
+        settled: true,
+      },
+    });
+    store.seed(
+      "trisha",
+      [
+        {
+          id: exactId,
+          occurrenceId: exactId,
+          messageId: "m_exact",
+          role: "agent",
+          when: 310,
+          text: "No response requested.",
+          sourceSeq: "conn1:310",
+          settled: true,
+          turnEnded: true,
+        },
+      ],
+      false,
+      exactBootRev,
+    );
+    expect(store.getSnapshot("trisha").rows.get(exactId)?.turnEnded).toBe(true);
   });
 });

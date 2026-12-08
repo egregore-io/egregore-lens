@@ -235,3 +235,93 @@ def test_t1114_run_error_foreign_boot_and_stale_run_finished_do_not_mark_turn_en
     assert evict_reader._turn_ended_rows <= retained_ids
     assert set(evict_reader._current_turn_rows) <= retained_ids
     assert all(row.get("turnEnded") is True for row in evict_reader.tail())
+
+
+def test_t1114_lane_history_observed_row_never_clobbers_updated_tool_or_unstamped_rows():
+    from lens_nexus_plugin.lane_history import observed_row
+
+    # 1) Bob P1 control: cached unstamped tool carrying turnEnded, then same tool ID
+    # arrives with a different status/result. Must keep the new tool bytes and not
+    # carry stale turnEnded.
+    cached_unstamped_tool = {
+        "id": "tool:call-1",
+        "role": "tool",
+        "when": 100,
+        "text": "",
+        "tool": {
+            "id": "call-1",
+            "name": "bash",
+            "status": "running",
+            "args": '{"cmd":"ls"}',
+            "result": "",
+        },
+        "turnEnded": True,
+    }
+    updated_tool = {
+        "id": "tool:call-1",
+        "role": "tool",
+        "when": 120,
+        "text": "",
+        "tool": {
+            "id": "call-1",
+            "name": "bash",
+            "status": "done",
+            "args": '{"cmd":"ls"}',
+            "result": "file.txt",
+        },
+    }
+    merged = observed_row(cached_unstamped_tool, updated_tool)
+    assert merged["tool"]["status"] == "done"
+    assert merged["tool"]["result"] == "file.txt"
+    assert merged.get("turnEnded") is None
+
+    # 2) Even with matching occurrenceId + boot-scoped sourceSeq, changed tool
+    # status/result must keep the new tool bytes and never preserve stale bytes.
+    stamped_old_tool = {
+        **cached_unstamped_tool,
+        "occurrenceId": "occ-tool-1",
+        "sourceSeq": "boot-1:50",
+        "settled": True,
+    }
+    stamped_new_tool = {
+        **updated_tool,
+        "occurrenceId": "occ-tool-1",
+        "sourceSeq": "boot-1:50",
+        "settled": True,
+    }
+    merged_changed = observed_row(stamped_old_tool, stamped_new_tool)
+    assert merged_changed["tool"]["status"] == "done"
+    assert merged_changed["tool"]["result"] == "file.txt"
+    assert merged_changed.get("turnEnded") is None
+
+    # 3) Unscoped bare sequence without occurrenceId must not carry turnEnded.
+    unscoped_prev = {
+        "id": "msg-1",
+        "role": "agent",
+        "when": 100,
+        "text": "No response requested.",
+        "sourceSeq": "5",
+        "settled": True,
+        "turnEnded": True,
+    }
+    unscoped_next = {
+        "id": "msg-1",
+        "role": "agent",
+        "when": 200,
+        "text": "No response requested.",
+        "sourceSeq": "5",
+        "settled": True,
+    }
+    assert observed_row(unscoped_prev, unscoped_next).get("turnEnded") is None
+
+    # 4) Exact identity + exact boot-scoped version + identical tool payload DOES
+    # carry turnEnded onto the incoming row.
+    exact_incoming_tool = {
+        **stamped_old_tool,
+        "when": 105,
+    }
+    exact_incoming_tool.pop("turnEnded")
+    merged_exact = observed_row(stamped_old_tool, exact_incoming_tool)
+    assert merged_exact["when"] == 105
+    assert merged_exact["tool"] == stamped_old_tool["tool"]
+    assert merged_exact.get("turnEnded") is True

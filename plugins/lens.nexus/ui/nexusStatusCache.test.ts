@@ -73,7 +73,7 @@ describe("nexusStatusCache (T-1154 + T-1159)", () => {
     expect(getSpy).toHaveBeenCalledTimes(1);
   });
 
-  it("caches Session Brief runtime snapshots across reload and clears on explicit invalidation", () => {
+  it("caches Session Brief runtime snapshots across reload, isolates by gateway and viewerKey, and clears on explicit invalidation", () => {
     const row = {
       runtimeId: "s_trisha",
       agentId: "a_trisha",
@@ -82,19 +82,63 @@ describe("nexusStatusCache (T-1154 + T-1159)", () => {
       active: true,
       startedAt: 100,
     };
-    writeCachedRuntimeSnapshot("http://127.0.0.1:4100/", "a_trisha", "s_trisha", {
-      runtime: row,
-      runtimes: [row],
-    });
+    const otherRow = {
+      ...row,
+      harness: "codex",
+      startedAt: 200,
+    };
+    writeCachedRuntimeSnapshot(
+      "http://127.0.0.1:4100/",
+      "a_trisha",
+      "s_trisha",
+      { runtime: row, runtimes: [row] },
+      "earl\0default",
+    );
+    writeCachedRuntimeSnapshot(
+      "http://127.0.0.1:4100/",
+      "a_trisha",
+      "s_trisha",
+      { runtime: otherRow, runtimes: [otherRow] },
+      "bob\0default",
+    );
     flushNexusStatusCacheNow();
 
     resetNexusStatusCacheForTest();
-    const restored = readCachedRuntimeSnapshot("http://127.0.0.1:4100", "a_trisha", "s_trisha");
-    expect(restored?.runtime?.runtimeId).toBe("s_trisha");
-    expect(restored?.runtimes).toHaveLength(1);
-    expect(readCachedRuntimeSnapshot("http://127.0.0.1:4200", "a_trisha", "s_trisha")).toBeNull();
+    const restoredEarl = readCachedRuntimeSnapshot(
+      "http://127.0.0.1:4100",
+      "a_trisha",
+      "s_trisha",
+      "earl\0default",
+    );
+    const restoredBob = readCachedRuntimeSnapshot(
+      "http://127.0.0.1:4100",
+      "a_trisha",
+      "s_trisha",
+      "bob\0default",
+    );
+    expect(restoredEarl?.runtime?.harness).toBe("claude");
+    expect(restoredBob?.runtime?.harness).toBe("codex");
+    expect(
+      readCachedRuntimeSnapshot("http://127.0.0.1:4100", "a_trisha", "s_trisha", "alice\0default"),
+    ).toBeNull();
+    expect(
+      readCachedRuntimeSnapshot("http://127.0.0.1:4200", "a_trisha", "s_trisha", "earl\0default"),
+    ).toBeNull();
 
+    // Viewer-scoped clear only clears that viewer's cached runtime.
+    clearCachedRuntimeSnapshot("http://127.0.0.1:4100", "a_trisha", "s_trisha", "earl\0default");
+    expect(
+      readCachedRuntimeSnapshot("http://127.0.0.1:4100", "a_trisha", "s_trisha", "earl\0default"),
+    ).toBeNull();
+    expect(
+      readCachedRuntimeSnapshot("http://127.0.0.1:4100", "a_trisha", "s_trisha", "bob\0default")?.runtime
+        ?.harness,
+    ).toBe("codex");
+
+    // Unscoped clear (e.g. agent deleted) clears remaining viewers.
     clearCachedRuntimeSnapshot("http://127.0.0.1:4100", "a_trisha", "s_trisha");
-    expect(readCachedRuntimeSnapshot("http://127.0.0.1:4100", "a_trisha", "s_trisha")).toBeNull();
+    expect(
+      readCachedRuntimeSnapshot("http://127.0.0.1:4100", "a_trisha", "s_trisha", "bob\0default"),
+    ).toBeNull();
   });
 });

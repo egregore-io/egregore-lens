@@ -21,12 +21,20 @@ export type CachedFleetEntry = {
 
 export type CachedRuntimeSnapshotEntry = {
   gatewayUrl: string;
+  viewerKey: string;
   agentId: string;
   runtimeId: string;
   savedAt: number;
   runtime: RuntimeSnapshotRow | null;
   runtimes: RuntimeSnapshotRow[];
 };
+
+export function viewerCacheKey(
+  status: { localOperatorName?: string | null; localOperatorProject?: string | null } | null | undefined,
+): string {
+  if (!status) return "";
+  return `${status.localOperatorName ?? ""}\0${status.localOperatorProject ?? ""}`;
+}
 
 function normalizeGatewayKey(gatewayUrl: string | null | undefined): string {
   return typeof gatewayUrl === "string" ? gatewayUrl.trim().replace(/\/+$/, "") : "";
@@ -36,8 +44,13 @@ function fleetCacheKey(gatewayUrl: string, viewerKey: string): string {
   return `${normalizeGatewayKey(gatewayUrl)}\0${viewerKey}`;
 }
 
-function runtimeCacheKey(gatewayUrl: string, agentId: string, runtimeId: string): string {
-  return `${normalizeGatewayKey(gatewayUrl)}\0${agentId.trim()}\0${runtimeId.trim()}`;
+function runtimeCacheKey(
+  gatewayUrl: string,
+  viewerKey: string,
+  agentId: string,
+  runtimeId: string,
+): string {
+  return `${normalizeGatewayKey(gatewayUrl)}\0${viewerKey}\0${agentId.trim()}\0${runtimeId.trim()}`;
 }
 
 function canUseStorage(): boolean {
@@ -207,15 +220,17 @@ function ensureRuntimeLoaded(): void {
     for (const item of parsed.entries.slice(0, MAX_CACHED_BRIEFS)) {
       if (!isPlainRecord(item)) continue;
       const gw = normalizeGatewayKey(item.gatewayUrl as string | undefined);
+      const viewerKey = typeof item.viewerKey === "string" ? item.viewerKey : null;
       const agentId = typeof item.agentId === "string" ? item.agentId.trim() : "";
       const runtimeId = typeof item.runtimeId === "string" ? item.runtimeId.trim() : "";
-      if (!gw || !agentId) continue;
+      if (!gw || viewerKey === null || !agentId) continue;
       const runtimes = Array.isArray(item.runtimes)
         ? item.runtimes.map(sanitizeRuntimeSnapshotRow).filter((r): r is RuntimeSnapshotRow => r !== null)
         : [];
       const runtime = sanitizeRuntimeSnapshotRow(item.runtime);
-      runtimeMap.set(runtimeCacheKey(gw, agentId, runtimeId), {
+      runtimeMap.set(runtimeCacheKey(gw, viewerKey, agentId, runtimeId), {
         gatewayUrl: gw,
+        viewerKey,
         agentId,
         runtimeId,
         savedAt: typeof item.savedAt === "number" ? item.savedAt : 0,
@@ -375,36 +390,39 @@ export function writeCachedFleetStatus(
   scheduleFleetFlush();
 }
 
-/** Read the last accepted runtime snapshot for an agent/runtime from memory (loaded once). */
+/** Read the last accepted runtime snapshot for an agent/runtime + viewer from memory (loaded once). */
 export function readCachedRuntimeSnapshot(
   gatewayUrl: string | null | undefined,
   agentId: string | null | undefined,
   runtimeId: string | null | undefined,
+  viewerKey = "",
 ): CachedRuntimeSnapshotEntry | null {
   ensureRuntimeLoaded();
   const gw = normalizeGatewayKey(gatewayUrl);
   const agent = typeof agentId === "string" ? agentId.trim() : "";
   const rt = typeof runtimeId === "string" ? runtimeId.trim() : "";
   if (!gw || !agent) return null;
-  return runtimeMap.get(runtimeCacheKey(gw, agent, rt)) ?? null;
+  return runtimeMap.get(runtimeCacheKey(gw, viewerKey, agent, rt)) ?? null;
 }
 
-/** Cache a newly accepted runtime snapshot in memory and schedule a debounced persist. */
+/** Cache a newly accepted runtime snapshot in memory (isolated by gateway + viewer) and schedule a debounced persist. */
 export function writeCachedRuntimeSnapshot(
   gatewayUrl: string | null | undefined,
   agentId: string | null | undefined,
   runtimeId: string | null | undefined,
   data: { runtime: RuntimeSnapshotRow | null; runtimes: readonly RuntimeSnapshotRow[] },
+  viewerKey = "",
 ): void {
   ensureRuntimeLoaded();
   const gw = normalizeGatewayKey(gatewayUrl);
   const agent = typeof agentId === "string" ? agentId.trim() : "";
   const rt = typeof runtimeId === "string" ? runtimeId.trim() : "";
   if (!gw || !agent) return;
-  const key = runtimeCacheKey(gw, agent, rt);
+  const key = runtimeCacheKey(gw, viewerKey, agent, rt);
   runtimeMap.delete(key);
   runtimeMap.set(key, {
     gatewayUrl: gw,
+    viewerKey,
     agentId: agent,
     runtimeId: rt,
     savedAt: Date.now(),
@@ -424,18 +442,24 @@ export function clearCachedRuntimeSnapshot(
   gatewayUrl: string | null | undefined,
   agentId: string | null | undefined,
   runtimeId?: string | null,
+  viewerKey?: string,
 ): void {
   ensureRuntimeLoaded();
   const gw = normalizeGatewayKey(gatewayUrl);
   const agent = typeof agentId === "string" ? agentId.trim() : "";
   if (!gw || !agent) return;
   let removed = false;
-  if (typeof runtimeId === "string") {
-    removed = runtimeMap.delete(runtimeCacheKey(gw, agent, runtimeId));
+  if (typeof viewerKey === "string" && typeof runtimeId === "string") {
+    removed = runtimeMap.delete(runtimeCacheKey(gw, viewerKey, agent, runtimeId));
   } else {
-    const prefix = `${gw}\0${agent}\0`;
-    for (const key of [...runtimeMap.keys()]) {
-      if (key.startsWith(prefix)) {
+    const rtFilter = typeof runtimeId === "string" ? runtimeId.trim() : null;
+    for (const [key, entry] of [...runtimeMap.entries()]) {
+      if (
+        entry.gatewayUrl === gw &&
+        entry.agentId === agent &&
+        (viewerKey === undefined || entry.viewerKey === viewerKey) &&
+        (rtFilter === null || entry.runtimeId === rtFilter)
+      ) {
         runtimeMap.delete(key);
         removed = true;
       }

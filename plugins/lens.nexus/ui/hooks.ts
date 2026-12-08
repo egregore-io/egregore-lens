@@ -11,30 +11,27 @@ export function useNexusSnapshot(store: NexusStore): NexusSnapshot {
 /**
  * Subscribe to structural fleet changes only when `structuralOnly` is true, or
  * to the full store when volatile presence/work fields affect list filtering.
+ * Uses pure store-owned version snapshots so mutations between render and
+ * subscribe are never missed by `useSyncExternalStore`.
  */
 export function useNexusFleetSnapshot(
   store: NexusStore,
   structuralOnly: boolean,
 ): NexusSnapshot {
-  const versionRef = useRef(0);
+  const useStructure =
+    structuralOnly &&
+    typeof store.subscribeFleetStructure === "function" &&
+    typeof store.getStructureVersion === "function";
   const subscribe = useCallback(
-    (onStoreChange: () => void) => {
-      const notify = () => {
-        versionRef.current += 1;
-        onStoreChange();
-      };
-      if (structuralOnly && typeof store.subscribeFleetStructure === "function") {
-        return store.subscribeFleetStructure(notify);
-      }
-      return store.subscribe(notify);
-    },
-    [store, structuralOnly],
+    (onStoreChange: () => void) =>
+      useStructure ? store.subscribeFleetStructure(onStoreChange) : store.subscribe(onStoreChange),
+    [store, useStructure],
   );
-  useSyncExternalStore(
-    subscribe,
-    () => versionRef.current,
-    () => 0,
+  const getSelection = useCallback(
+    () => (useStructure ? store.getStructureVersion() : store.getSnapshot()),
+    [store, useStructure],
   );
+  useSyncExternalStore(subscribe, getSelection, getSelection);
   return store.getSnapshot();
 }
 
@@ -58,31 +55,66 @@ export function useNexusAgentSnapshot(
   const sid = selector.sessionId?.trim() || null;
   const aid = selector.agentId?.trim() || null;
   const name = selector.name?.trim() || null;
-  const versionRef = useRef(0);
-  const snapshotRef = useRef<NexusSnapshot>(store.getSnapshot());
+  const hasScoped =
+    typeof store.subscribeAgent === "function" &&
+    typeof store.getAgentVersion === "function";
   const subscribe = useCallback(
-    (onStoreChange: () => void) => {
-      const notify = () => {
-        versionRef.current += 1;
-        snapshotRef.current = store.getSnapshot();
-        onStoreChange();
-      };
-      if (typeof store.subscribeAgent === "function") {
-        return store.subscribeAgent({ sessionId: sid, agentId: aid, name }, notify);
-      }
-      return store.subscribe(notify);
-    },
-    [store, sid, aid, name],
+    (onStoreChange: () => void) =>
+      hasScoped
+        ? store.subscribeAgent({ sessionId: sid, agentId: aid, name }, onStoreChange)
+        : store.subscribe(onStoreChange),
+    [store, hasScoped, sid, aid, name],
   );
-  useSyncExternalStore(
-    subscribe,
-    () => versionRef.current,
-    () => 0,
+  const getSelection = useCallback(
+    () =>
+      hasScoped
+        ? store.getAgentVersion({ sessionId: sid, agentId: aid, name })
+        : store.getSnapshot(),
+    [store, hasScoped, sid, aid, name],
   );
+  useSyncExternalStore(subscribe, getSelection, getSelection);
   return store.getSnapshot();
 }
 
 const NOOP_STORE_SUB = () => () => {};
+
+function isRemotePeer(member: Pick<NexusMember, "remote" | "node">): boolean {
+  return Boolean(member.remote || (typeof member.node === "string" && member.node.trim().length > 0));
+}
+
+function samePeerScope(
+  a: Pick<NexusMember, "remote" | "node">,
+  b: Pick<NexusMember, "remote" | "node">,
+): boolean {
+  const aRemote = isRemotePeer(a);
+  const bRemote = isRemotePeer(b);
+  if (aRemote !== bRemote) return false;
+  return (a.node?.trim() || null) === (b.node?.trim() || null);
+}
+
+function resolveAgentEntryFromSnapshot(
+  snap: NexusSnapshot,
+  initialMember: NexusMember,
+  initialRuntime: NexusRuntime | null,
+  sid: string | null,
+  aid: string | null,
+  name: string | null,
+): { member: NexusMember; runtime: NexusRuntime | null } {
+  const liveMember =
+    (sid ? snap.members.find((m) => samePeerScope(m, initialMember) && m.sessionId === sid) : undefined) ??
+    (aid ? snap.members.find((m) => samePeerScope(m, initialMember) && m.agentId === aid) : undefined) ??
+    (name ? snap.members.find((m) => samePeerScope(m, initialMember) && m.name === name) : undefined) ??
+    initialMember;
+  // Remote peers must never bind to a local runtime even when agentId/sessionId collide.
+  const liveRuntime = isRemotePeer(liveMember)
+    ? null
+    : (liveMember.agentId && liveMember.sessionId
+        ? snap.runtimes.find(
+            (rt) => rt.agentId === liveMember.agentId && rt.runtimeId === liveMember.sessionId,
+          )
+        : undefined) ?? initialRuntime;
+  return { member: liveMember, runtime: liveRuntime };
+}
 
 /**
  * Read one live member row + its matching fleet runtime from `NexusStore`,
@@ -97,40 +129,81 @@ export function useNexusAgentEntry(
   const sid = initialMember.sessionId?.trim() || null;
   const aid = initialMember.agentId?.trim() || null;
   const name = initialMember.name?.trim() || null;
-  const versionRef = useRef(0);
+  const hasScoped = Boolean(
+    store &&
+      typeof store.subscribeAgent === "function" &&
+      typeof store.getAgentVersion === "function",
+  );
+  // For mock/custom stores that omit `subscribeAgent`/`getAgentVersion`, derive
+  // a per-agent selection token directly from `store.getSnapshot()` so sibling
+  // rows stay isolated AND render-to-subscribe mutations are never missed.
+  const fallbackTokenRef = useRef<{
+    token: number;
+    member: NexusMember;
+    runtime: NexusRuntime | null;
+    status: NexusSnapshot["status"];
+    gatewayOffline: boolean | undefined;
+    sourceEpoch: number | undefined;
+    rosterEpoch: number | null | undefined;
+  } | null>(null);
   const subscribe = useCallback(
     (onStoreChange: () => void) => {
       if (!store) return NOOP_STORE_SUB();
-      const notify = () => {
-        versionRef.current += 1;
-        onStoreChange();
-      };
-      if (typeof store.subscribeAgent === "function") {
-        return store.subscribeAgent({ sessionId: sid, agentId: aid, name }, notify);
+      if (hasScoped) {
+        return store.subscribeAgent({ sessionId: sid, agentId: aid, name }, onStoreChange);
       }
-      return store.subscribe(notify);
+      return store.subscribe(onStoreChange);
     },
-    [store, sid, aid, name],
+    [store, hasScoped, sid, aid, name],
   );
-  useSyncExternalStore(
-    subscribe,
-    () => versionRef.current,
-    () => 0,
-  );
+  const getSelection = useCallback(() => {
+    if (!store) return "";
+    if (hasScoped) {
+      return store.getAgentVersion({ sessionId: sid, agentId: aid, name });
+    }
+    const snap = store.getSnapshot();
+    const resolved = resolveAgentEntryFromSnapshot(
+      snap,
+      initialMember,
+      initialRuntime,
+      sid,
+      aid,
+      name,
+    );
+    const prev = fallbackTokenRef.current;
+    if (
+      prev &&
+      prev.member === resolved.member &&
+      prev.runtime === resolved.runtime &&
+      prev.status === snap.status &&
+      prev.gatewayOffline === snap.gatewayOffline &&
+      prev.sourceEpoch === snap.sourceEpoch &&
+      prev.rosterEpoch === snap.rosterEpoch
+    ) {
+      return prev.token;
+    }
+    const nextToken = (prev?.token ?? 0) + 1;
+    fallbackTokenRef.current = {
+      token: nextToken,
+      member: resolved.member,
+      runtime: resolved.runtime,
+      status: snap.status,
+      gatewayOffline: snap.gatewayOffline,
+      sourceEpoch: snap.sourceEpoch,
+      rosterEpoch: snap.rosterEpoch,
+    };
+    return nextToken;
+  }, [store, hasScoped, initialMember, initialRuntime, sid, aid, name]);
+  useSyncExternalStore(subscribe, getSelection, getSelection);
   if (!store) return { member: initialMember, runtime: initialRuntime };
-  const snap = store.getSnapshot();
-  const liveMember =
-    (sid ? snap.members.find((m) => m.sessionId === sid) : undefined) ??
-    (aid ? snap.members.find((m) => m.agentId === aid) : undefined) ??
-    (name ? snap.members.find((m) => m.name === name) : undefined) ??
-    initialMember;
-  const liveRuntime =
-    (liveMember.agentId && liveMember.sessionId
-      ? snap.runtimes.find(
-          (rt) => rt.agentId === liveMember.agentId && rt.runtimeId === liveMember.sessionId,
-        )
-      : undefined) ?? initialRuntime;
-  return { member: liveMember, runtime: liveRuntime };
+  return resolveAgentEntryFromSnapshot(
+    store.getSnapshot(),
+    initialMember,
+    initialRuntime,
+    sid,
+    aid,
+    name,
+  );
 }
 
 /**

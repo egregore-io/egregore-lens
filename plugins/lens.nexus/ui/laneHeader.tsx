@@ -64,7 +64,7 @@ import {
 import { memberPresenceMark, rosterFromCapturedSource } from "./conversationHeader";
 import { agentModel, selectRuntime } from "./agentBrief";
 import { useNexusAgentSnapshot } from "./hooks";
-import { readCachedRuntimeSnapshot } from "./nexusStatusCache";
+import { readCachedRuntimeSnapshot, viewerCacheKey } from "./nexusStatusCache";
 import { useRuntimeSnapshot } from "./useRuntimeSnapshot";
 import { avatarForMember } from "./store";
 import { useLaneAttention, type LaneAttention } from "./laneAttention";
@@ -506,11 +506,14 @@ function useAgentLaneHeader(ui: NexusUi, params: LaneParams, binding: SurfaceRen
     liveAuthority && ui.isSessionUnretained?.(target, liveAuthority),
   );
   const isRemoteLane = Boolean(memberNode || isRemoteMember(liveMember));
+  const headerViewerKey = snapshot.status ? viewerCacheKey(snapshot.status) : undefined;
   const runtimeSnapshot = useRuntimeSnapshot(
     ui.ctx,
     liveAuthority && !sessionUnretained && !isRemoteLane
       ? { gatewayUrl: liveAuthority.gatewayUrl, agentId: liveAuthority.agentId, runtimeId: liveAuthority.sessionId }
       : undefined,
+    snapshot.sourceEpoch,
+    headerViewerKey,
   );
   // Older hosts have no runtime stream. Accept REST evidence only for the
   // exact owner of this read, including when the pane is retargeted in place.
@@ -529,8 +532,17 @@ function useAgentLaneHeader(ui: NexusUi, params: LaneParams, binding: SurfaceRen
     return () => { cancelled = true; };
   }, [liveAuthority, hasWatch, isRemoteLane, sessionUnretained, ui]);
   const cachedHeaderRuntime =
-    liveAuthority && !sessionUnretained && !isRemoteLane && runtimeSnapshot?.phase === "awaitingSnapshot"
-      ? (readCachedRuntimeSnapshot(liveAuthority.gatewayUrl, liveAuthority.agentId, liveAuthority.sessionId)?.runtime ?? null)
+    liveAuthority &&
+    headerViewerKey !== undefined &&
+    !sessionUnretained &&
+    !isRemoteLane &&
+    runtimeSnapshot?.phase === "awaitingSnapshot"
+      ? (readCachedRuntimeSnapshot(
+          liveAuthority.gatewayUrl,
+          liveAuthority.agentId,
+          liveAuthority.sessionId,
+          headerViewerKey,
+        )?.runtime ?? null)
       : null;
   const liveRuntime = runtimeSnapshot
     ? runtimeSnapshot.phase === "ready"

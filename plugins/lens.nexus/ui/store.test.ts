@@ -1393,4 +1393,37 @@ describe("NexusStore live status coalescing (T-1154)", () => {
     unsubIris();
     unsubOtto();
   });
+
+  it("advances getStructureVersion and getAgentVersion unconditionally even with zero active subscribers (render-to-subscribe race)", async () => {
+    const { ctx } = contextWith({
+      status: CONNECTED,
+      threads: { threads: [] },
+      members: { members: [memberRow("s_iris", "online"), memberRow("s_otto", "online")] },
+    });
+    const store = new NexusStore(ctx, { statusCoalesceMs: 0 });
+    await store.refresh();
+
+    const irisSelector = { sessionId: "s_iris", agentId: "a_s_iris", name: "iris" };
+    const ottoSelector = { sessionId: "s_otto", agentId: "a_s_otto", name: "otto" };
+    const s0 = store.getStructureVersion();
+    const i0 = store.getAgentVersion(irisSelector);
+    const o0 = store.getAgentVersion(ottoSelector);
+
+    // Mutate iris BEFORE any subscriber attaches (simulates mutation between render & useSyncExternalStore subscribe).
+    store.applyBusEvent({
+      kind: "agent_lifecycle",
+      lifecycle: "status",
+      sessionId: "s_iris",
+      currentWork: "working",
+      data: { presence: "busy" },
+    });
+    expect(store.getStructureVersion()).toBe(s0);
+    expect(store.getAgentVersion(irisSelector)).not.toBe(i0);
+    expect(store.getAgentVersion(ottoSelector)).toBe(o0);
+
+    // Structural change advances structure version even with zero listeners attached.
+    store.retireDeletedAgent({ agentId: "a_s_iris", sessionId: "s_iris" });
+    expect(store.getStructureVersion()).toBeGreaterThan(s0);
+    expect(store.getAgentVersion(ottoSelector)).toBe(o0);
+  });
 });

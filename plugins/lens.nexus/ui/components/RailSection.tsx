@@ -753,12 +753,6 @@ export function makeRailSection(ui: NexusUi) {
         snapshot.runtimes,
         member,
       );
-      const compactionLive = isRuntimeCompactionLive({
-        gatewayOffline: offline,
-        connected: snapshot.status?.connected !== false,
-        memberPresence: member.presence,
-        runtime,
-      });
       const laneKey =
         !offline &&
         ui.sessionStream &&
@@ -777,11 +771,9 @@ export function makeRailSection(ui: NexusUi) {
       const laneStream = laneKey
         ? ui.sessionStream.getSnapshot(laneKey)
         : null;
-      const activeCompaction = compactionLive
-        ? (laneStream?.compaction.active ?? null)
-        : null;
+      const rawActiveCompaction = laneStream?.compaction.active ?? null;
       const waitingCount =
-        laneKey && laneStream && activeCompaction
+        laneKey && laneStream && rawActiveCompaction
           ? countWaitingMessagesDuringCompaction(laneStream, (id) =>
               ui.sessionStream.isQueueCommandDismissed(laneKey, id),
             )
@@ -826,9 +818,7 @@ export function makeRailSection(ui: NexusUi) {
         lifecycleOp,
         lifecycleSettled,
       );
-      const canInvokeLifecycle = Boolean(
-        !isRemoteMember(member) && lifecycleAvail.authorized && ui.runAgentLifecycleAction,
-      );
+      const hasLifecycleInvoker = Boolean(ui.runAgentLifecycleAction);
       const obsBaseline = !laneKey
         ? null
         : typeof ui.sessionLaneObservationBaseline === "function"
@@ -876,9 +866,10 @@ export function makeRailSection(ui: NexusUi) {
           laneKey={laneKey}
           obsBaseline={obsBaseline}
           activityEnabled={activityEnabled}
-          compaction={activeCompaction}
+          compaction={rawActiveCompaction}
           waitingCount={waitingCount}
           subagents={subagents}
+          lifecycleOp={lifecycleOp}
           lifecycleDisplay={agentActionsDisabled ? null : lifecycleDisplay}
           operatorStopped={
             !agentActionsDisabled && lifecycleAvail.isOperatorStopped
@@ -908,21 +899,9 @@ export function makeRailSection(ui: NexusUi) {
               ? handleSetAgentJobRole
               : undefined
           }
-          onRestart={
-            canInvokeLifecycle && lifecycleAvail.canRestart
-              ? handleRestartAgent
-              : undefined
-          }
-          onStop={
-            canInvokeLifecycle && lifecycleAvail.canStop
-              ? handleStopAgent
-              : undefined
-          }
-          onResume={
-            canInvokeLifecycle && lifecycleAvail.canResume
-              ? handleResumeAgent
-              : undefined
-          }
+          onRestart={hasLifecycleInvoker ? handleRestartAgent : undefined}
+          onStop={hasLifecycleInvoker ? handleStopAgent : undefined}
+          onResume={hasLifecycleInvoker ? handleResumeAgent : undefined}
           onRename={handleRenameAgent}
           onKill={handleKillAgent}
           onDelete={handleDeleteAgent}
@@ -1525,6 +1504,7 @@ type AgentRowProps = {
   compaction?: NexusCompactionEpisode | null;
   waitingCount?: number;
   subagents?: readonly NexusSubagent[];
+  lifecycleOp?: AgentLifecycleOperation | null;
   lifecycleDisplay?: AgentLifecycleDisplay | null;
   operatorStopped?: boolean;
   stopped?: boolean;
@@ -1621,6 +1601,7 @@ function areAgentRowPropsEqual(prev: AgentRowProps, next: AgentRowProps): boolea
     prev.compaction === next.compaction &&
     prev.waitingCount === next.waitingCount &&
     sameSubagents(prev.subagents, next.subagents) &&
+    prev.lifecycleOp === next.lifecycleOp &&
     sameLifecycleDisplay(prev.lifecycleDisplay, next.lifecycleDisplay) &&
     prev.operatorStopped === next.operatorStopped &&
     prev.stopped === next.stopped &&
@@ -1659,12 +1640,13 @@ const AgentRow = memo(function AgentRow({
   obsBaseline = null,
   activityEnabled: initialActivityEnabled = false,
   peekScope = null,
-  compaction = null,
-  waitingCount = 0,
+  compaction: initialCompaction = null,
+  waitingCount: initialWaitingCount = 0,
   subagents: initialSubagents = EMPTY_SUBAGENTS,
+  lifecycleOp = null,
   lifecycleDisplay = null,
-  operatorStopped = false,
-  stopped = false,
+  operatorStopped: initialOperatorStopped = false,
+  stopped: initialStopped = false,
   renaming,
   onOpen,
   onOpenBrief,
@@ -1672,9 +1654,9 @@ const AgentRow = memo(function AgentRow({
   onOpenInRail,
   onOpenDetails,
   onSetJobRole,
-  onRestart,
-  onStop,
-  onResume,
+  onRestart: onRestartProp,
+  onStop: onStopProp,
+  onResume: onResumeProp,
   onRename,
   onKill,
   onDelete,
@@ -1684,6 +1666,56 @@ const AgentRow = memo(function AgentRow({
   onHideFromRail,
 }: AgentRowProps) {
   const { member, runtime } = useNexusAgentEntry(store, initialMember, initialRuntime);
+  const liveSnap = store ? store.getSnapshot() : null;
+  const liveLifecycleAvail =
+    store && liveSnap
+      ? resolveAgentLifecycleAvailability({
+          status: liveSnap.status,
+          offline: readOnly,
+          member,
+          runtime: exactRuntimeForAgentLifecycle(member, liveSnap.runtimes),
+          operation: lifecycleOp,
+        })
+      : null;
+  const operatorStopped = liveLifecycleAvail
+    ? !readOnly && liveLifecycleAvail.isOperatorStopped
+    : initialOperatorStopped;
+  const stopped = liveLifecycleAvail
+    ? Boolean(
+        !isRemoteMember(member) &&
+          (liveLifecycleAvail.isOperatorStopped || liveLifecycleAvail.isStopped),
+      )
+    : initialStopped;
+  const canInvokeLiveLifecycle = liveLifecycleAvail
+    ? Boolean(!isRemoteMember(member) && liveLifecycleAvail.authorized)
+    : true;
+  const onRestart = liveLifecycleAvail
+    ? canInvokeLiveLifecycle && liveLifecycleAvail.canRestart
+      ? onRestartProp
+      : undefined
+    : onRestartProp;
+  const onStop = liveLifecycleAvail
+    ? canInvokeLiveLifecycle && liveLifecycleAvail.canStop
+      ? onStopProp
+      : undefined
+    : onStopProp;
+  const onResume = liveLifecycleAvail
+    ? canInvokeLiveLifecycle && liveLifecycleAvail.canResume
+      ? onResumeProp
+      : undefined
+    : onResumeProp;
+  const compaction =
+    store && liveSnap
+      ? isRuntimeCompactionLive({
+          gatewayOffline: Boolean(liveSnap.gatewayOffline),
+          connected: liveSnap.status?.connected !== false,
+          memberPresence: member.presence,
+          runtime,
+        })
+        ? initialCompaction
+        : null
+      : initialCompaction;
+  const waitingCount = compaction ? initialWaitingCount : 0;
   const subagents = store
     ? readOnly || !isLivePresence(member.presence)
       ? EMPTY_SUBAGENTS

@@ -7,7 +7,7 @@ from pydantic import BaseModel, ConfigDict, Field, StrictBool
 from lens.plugin import PluginCommandError
 from .loop_platform import PlatformLoops
 
-LOOPS_CHANGED_STREAM = "fleet"
+LOOPS_CHANGED_STREAM = "nexus:fleet"
 
 
 Scheduler = Literal["systemd", "in-process"]

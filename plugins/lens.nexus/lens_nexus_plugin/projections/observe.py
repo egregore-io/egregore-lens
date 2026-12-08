@@ -7542,7 +7542,7 @@ class TopicEventReader:
                     if self._stop.is_set():
                         return
                     if message.type == aiohttp.WSMsgType.TEXT:
-                        await self._consume(message.data)
+                        await self._consume(message.data, ws=ws)
                     elif message.type in (
                         aiohttp.WSMsgType.CLOSED,
                         aiohttp.WSMsgType.CLOSE,
@@ -7558,7 +7558,22 @@ class TopicEventReader:
                         f"(code {getattr(ws, 'close_code', None) or 'unknown'})"
                     )
 
-    async def _consume(self, payload: str) -> None:
+    async def _resubscribe_from_zero(
+        self, ws: Any, topics: tuple[str, ...] | list[str]
+    ) -> None:
+        if ws is None:
+            return
+        for topic_key in topics:
+            frame: dict[str, Any] = {
+                "t": "subscribe",
+                "topic": topic_key,
+                "afterSeq": 0,
+            }
+            if self._stream_epoch:
+                frame["streamEpoch"] = self._stream_epoch
+            await ws.send_json(frame)
+
+    async def _consume(self, payload: str, *, ws: Any = None) -> None:
         try:
             frame = json.loads(payload)
         except json.JSONDecodeError:
@@ -7568,15 +7583,34 @@ class TopicEventReader:
             if frame_type == "subscribe.ack":
                 epoch = frame.get("streamEpoch") or frame.get("bootId")
                 if isinstance(epoch, str) and epoch.strip():
-                    if self._stream_epoch is not None and self._stream_epoch != epoch.strip():
-                        for topic_key in self._after_seq:
+                    next_epoch = epoch.strip()
+                    epoch_changed = (
+                        self._stream_epoch is not None and self._stream_epoch != next_epoch
+                    )
+                    self._stream_epoch = next_epoch
+                    if epoch_changed:
+                        topics_to_reset = list(self._after_seq.keys())
+                        had_nonzero = any(seq > 0 for seq in self._after_seq.values())
+                        for topic_key in topics_to_reset:
                             self._after_seq[topic_key] = 0
-                    self._stream_epoch = epoch.strip()
+                        await self._resubscribe_from_zero(ws, topics_to_reset)
+                        if had_nonzero:
+                            for topic_key in topics_to_reset:
+                                try:
+                                    await self._emit({
+                                        "kind": "agent_lifecycle",
+                                        "topic": topic_key,
+                                        "lifecycle": "resync",
+                                        "gatewayUrl": self.base_url,
+                                    })
+                                except Exception:  # noqa: BLE001
+                                    logger.exception("topic epoch resync emit failed")
                 return
             if frame_type == "subscribe.gap":
                 gap_topic = frame.get("topic")
                 if isinstance(gap_topic, str) and gap_topic in self._after_seq:
                     self._after_seq[gap_topic] = 0
+                    await self._resubscribe_from_zero(ws, (gap_topic,))
                     try:
                         await self._emit({
                             "kind": "agent_lifecycle",

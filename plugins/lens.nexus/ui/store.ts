@@ -17,6 +17,7 @@ import { normalizeNexusSubagents } from "@/ui/features/subagents";
 import {
   clearCachedRuntimeSnapshot,
   readCachedFleetStatus,
+  viewerCacheKey,
   writeCachedFleetStatus,
 } from "./nexusStatusCache";
 
@@ -208,11 +209,6 @@ export type NexusStoreOptions = {
   statusCoalesceMs?: number;
 };
 
-function viewerCacheKey(status: NexusStatus | null | undefined): string {
-  if (!status) return "";
-  return `${status.localOperatorName ?? ""}\0${status.localOperatorProject ?? ""}`;
-}
-
 function memberStructureEqual(a: NexusMember, b: NexusMember): boolean {
   if (a === b) return true;
   return (
@@ -274,6 +270,12 @@ export class NexusStore {
   private pendingStatusSessionIds = new Set<string>();
   private statusCoalesceTimer: ReturnType<typeof setTimeout> | null = null;
   private lastStatusCommitAt = 0;
+  private commitVersion = 0;
+  private structureVersion = 0;
+  private agentAuthorityVersion = 0;
+  private agentVersionBySession = new Map<string, number>();
+  private agentVersionByAgent = new Map<string, number>();
+  private agentVersionByName = new Map<string, number>();
 
   constructor(private readonly ctx: PluginContext, options?: NexusStoreOptions) {
     this.statusCoalesceMs =
@@ -378,6 +380,27 @@ export class NexusStore {
 
   getSnapshot = (): NexusSnapshot => this.snapshot;
 
+  /** Monotonic version incremented ONLY on structural fleet changes (never volatile status churn). */
+  getStructureVersion = (): number => this.structureVersion;
+
+  /**
+   * Pure, deterministic version token for `useSyncExternalStore` per-agent
+   * subscriptions. Updated unconditionally during `commit()` so mutations
+   * occurring between React render and subscribe are never missed.
+   */
+  getAgentVersion = (selector: NexusAgentSelector): string => {
+    const sid = selector.sessionId?.trim() || null;
+    const aid = selector.agentId?.trim() || null;
+    const name = selector.name?.trim() || null;
+    if (!sid && !aid && !name) {
+      return `all:${this.commitVersion}`;
+    }
+    const sv = sid ? (this.agentVersionBySession.get(sid) ?? 0) : 0;
+    const av = aid ? (this.agentVersionByAgent.get(aid) ?? 0) : 0;
+    const nv = name ? (this.agentVersionByName.get(name) ?? 0) : 0;
+    return `${this.agentAuthorityVersion}:${sv}:${av}:${nv}`;
+  };
+
   subscribe = (listener: () => void): (() => void) => {
     this.listeners.add(listener);
     return () => this.listeners.delete(listener);
@@ -436,54 +459,71 @@ export class NexusStore {
   };
 
   private notifyScopedListeners(prev: NexusSnapshot, next: NexusSnapshot): void {
+    this.commitVersion += 1;
     const authorityChanged =
       prev.status !== next.status ||
       prev.gatewayOffline !== next.gatewayOffline ||
       prev.sourceEpoch !== next.sourceEpoch ||
       prev.rosterEpoch !== next.rosterEpoch;
 
-    if (this.structureListeners.size > 0) {
-      let membersStructurallyChanged = prev.members.length !== next.members.length;
-      if (!membersStructurallyChanged && prev.members !== next.members) {
-        for (let i = 0; i < prev.members.length; i += 1) {
-          if (!memberStructureEqual(prev.members[i]!, next.members[i]!)) {
-            membersStructurallyChanged = true;
-            break;
-          }
+    let membersStructurallyChanged = prev.members.length !== next.members.length;
+    if (!membersStructurallyChanged && prev.members !== next.members) {
+      for (let i = 0; i < prev.members.length; i += 1) {
+        if (!memberStructureEqual(prev.members[i]!, next.members[i]!)) {
+          membersStructurallyChanged = true;
+          break;
         }
       }
-      const structureChanged =
-        authorityChanged ||
-        membersStructurallyChanged ||
-        prev.loading !== next.loading ||
-        prev.errors !== next.errors ||
-        prev.threads !== next.threads ||
-        prev.runtimesAuthoritative !== next.runtimesAuthoritative ||
-        prev.hydratedFromCache !== next.hydratedFromCache;
-      if (structureChanged) {
+    }
+    const structureChanged =
+      authorityChanged ||
+      membersStructurallyChanged ||
+      prev.loading !== next.loading ||
+      prev.errors !== next.errors ||
+      prev.threads !== next.threads ||
+      prev.runtimesAuthoritative !== next.runtimesAuthoritative ||
+      prev.hydratedFromCache !== next.hydratedFromCache;
+    if (structureChanged) {
+      this.structureVersion += 1;
+      if (this.structureListeners.size > 0) {
         for (const listener of [...this.structureListeners]) listener();
       }
     }
 
-    if (this.allAgentListeners.size === 0) return;
     if (authorityChanged) {
-      for (const listener of [...this.allAgentListeners]) listener();
+      this.agentAuthorityVersion += 1;
+      this.agentVersionBySession.clear();
+      this.agentVersionByAgent.clear();
+      this.agentVersionByName.clear();
+      if (this.allAgentListeners.size > 0) {
+        for (const listener of [...this.allAgentListeners]) listener();
+      }
       return;
     }
 
     const toNotify = new Set<() => void>();
+    const bumpVersion = (map: Map<string, number>, key: string) => {
+      if (map.size >= 1024 && !map.has(key)) {
+        map.clear();
+        this.agentAuthorityVersion += 1;
+      }
+      map.set(key, (map.get(key) ?? 0) + 1);
+    };
     const collectByKeys = (
       sessionId: string | null | undefined,
       agentId: string | null | undefined,
       name: string | null | undefined,
     ) => {
       if (sessionId) {
+        bumpVersion(this.agentVersionBySession, sessionId);
         this.agentListenersBySession.get(sessionId)?.forEach((fn) => toNotify.add(fn));
       }
       if (agentId) {
+        bumpVersion(this.agentVersionByAgent, agentId);
         this.agentListenersByAgent.get(agentId)?.forEach((fn) => toNotify.add(fn));
       }
       if (name) {
+        bumpVersion(this.agentVersionByName, name);
         this.agentListenersByName.get(name)?.forEach((fn) => toNotify.add(fn));
       }
     };

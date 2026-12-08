@@ -9,11 +9,12 @@ export function useRuntimeSnapshot(
   ctx: Pick<PluginContext, "events" | "backend" | "fail">,
   binding: RuntimeReportBinding | undefined,
   sourceEpoch?: number,
+  viewerKey?: string,
 ): RuntimeSnapshotState | undefined {
   const gatewayUrl = binding ? normalizeGatewayUrl(binding.gatewayUrl) : "";
   const owner = useMemo(
-    () => ({ binding: binding && gatewayUrl ? { ...binding, gatewayUrl } : undefined, sourceEpoch }),
-    [ctx, gatewayUrl, binding?.agentId, binding?.runtimeId, sourceEpoch],
+    () => ({ binding: binding && gatewayUrl ? { ...binding, gatewayUrl } : undefined, sourceEpoch, viewerKey }),
+    [ctx, gatewayUrl, binding?.agentId, binding?.runtimeId, sourceEpoch, viewerKey],
   );
   const [current, setCurrent] = useState<{ owner: object; state: RuntimeSnapshotState }>();
   const [watchEpoch, setWatchEpoch] = useState(0);
@@ -24,6 +25,7 @@ export function useRuntimeSnapshot(
   );
   useEffect(() => {
     const target = owner.binding;
+    const targetViewerKey = owner.viewerKey;
     if (!target || !ctx.events) return;
     const watchId = crypto.randomUUID();
     let cancelled = false, started = false, settled = false, failed = false;
@@ -42,21 +44,35 @@ export function useRuntimeSnapshot(
         setCurrent(previous => {
           const next = reduceRuntimeSnapshotState(previous?.owner === owner ? previous.state : initial, event);
           // T-1159: Persist accepted runtime snapshots in memory (debounced to storage)
-          // so Session Brief and chat headers paint immediately on open, reload, or reconnect.
-          if (next.phase === "ready" && next.runtimes) {
-            writeCachedRuntimeSnapshot(target.gatewayUrl, target.agentId, target.runtimeId, {
-              runtime: next.runtime ?? null,
-              runtimes: next.runtimes,
-            });
-          } else if (
-            value.kind === "frame" &&
-            value.frame &&
-            typeof value.frame === "object" &&
-            (value.frame as Record<string, unknown>).t === "runtime.unavailable"
-          ) {
-            const reason = (value.frame as Record<string, unknown>).reason;
-            if (reason === "unauthorized" || reason === "notFound") {
-              clearCachedRuntimeSnapshot(target.gatewayUrl, target.agentId, target.runtimeId);
+          // isolated by (gatewayUrl, viewerKey, agentId, runtimeId) so Session Brief
+          // and chat headers paint immediately on open, reload, or reconnect.
+          if (targetViewerKey !== undefined) {
+            if (next.phase === "ready" && next.runtimes) {
+              writeCachedRuntimeSnapshot(
+                target.gatewayUrl,
+                target.agentId,
+                target.runtimeId,
+                {
+                  runtime: next.runtime ?? null,
+                  runtimes: next.runtimes,
+                },
+                targetViewerKey,
+              );
+            } else if (
+              value.kind === "frame" &&
+              value.frame &&
+              typeof value.frame === "object" &&
+              (value.frame as Record<string, unknown>).t === "runtime.unavailable"
+            ) {
+              const reason = (value.frame as Record<string, unknown>).reason;
+              if (reason === "unauthorized" || reason === "notFound") {
+                clearCachedRuntimeSnapshot(
+                  target.gatewayUrl,
+                  target.agentId,
+                  target.runtimeId,
+                  targetViewerKey,
+                );
+              }
             }
           }
           return { owner, state: next };

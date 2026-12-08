@@ -46,7 +46,7 @@ import {
   shortSession,
 } from "./model";
 import { useNexusAgentSnapshot } from "./hooks";
-import { readCachedRuntimeSnapshot } from "./nexusStatusCache";
+import { readCachedRuntimeSnapshot, viewerCacheKey } from "./nexusStatusCache";
 import { Identicon } from "./identicon";
 import {
   NO_COMPACTION_SIGNAL_HARNESSES,
@@ -159,24 +159,30 @@ export function AgentBrief({
   const briefGatewayUrl = snapshot.status?.gatewayUrl ?? gatewayUrl ?? null;
   const briefAgentId = member?.agentId ?? authority?.agentId ?? null;
   const briefRuntimeId = member?.sessionId ?? authority?.sessionId ?? null;
-  const runtimeSnapshot = useRuntimeSnapshot(ui.ctx,
+  const briefViewerKey = snapshot.status ? viewerCacheKey(snapshot.status) : undefined;
+  const runtimeSnapshot = useRuntimeSnapshot(
+    ui.ctx,
     !isRemoteBrief && snapshot.status?.connected && snapshot.status.gatewayUrl && member?.agentId && member.sessionId
       ? { gatewayUrl: snapshot.status.gatewayUrl, agentId: member.agentId, runtimeId: member.sessionId }
-      : undefined);
+      : undefined,
+    snapshot.sourceEpoch,
+    briefViewerKey,
+  );
   // T-1159: On open, reload, or reconnect (while runtime watch is awaitingSnapshot or
   // disconnected), paint immediately from the in-memory cached runtime snapshot for
-  // this exact (gatewayUrl, agentId, runtimeId) and update in place when fresh data
-  // arrives. Ready frames (including authoritative absence `[]`) and explicit
-  // `unavailable` frames own their own snapshot state directly.
+  // this exact (gatewayUrl, viewerKey, agentId, runtimeId) and update in place when
+  // fresh data arrives. Ready frames (including authoritative absence `[]`) and
+  // explicit `unavailable` frames own their own snapshot state directly.
   const cachedBriefRuntime =
     !isRemoteBrief &&
     sourceCurrent &&
     briefGatewayUrl &&
+    briefViewerKey !== undefined &&
     briefAgentId &&
     briefRuntimeId &&
     runtimeSnapshot?.phase !== "ready" &&
     runtimeSnapshot?.phase !== "unavailable"
-      ? readCachedRuntimeSnapshot(briefGatewayUrl, briefAgentId, briefRuntimeId)
+      ? readCachedRuntimeSnapshot(briefGatewayUrl, briefAgentId, briefRuntimeId, briefViewerKey)
       : null;
   // A supported watch owns its complete snapshot, including authoritative absence.
   // REST is only the legacy-host fallback, never a source to refill an empty live list.

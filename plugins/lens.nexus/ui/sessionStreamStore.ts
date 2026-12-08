@@ -228,6 +228,11 @@ export type NexusStreamCursor = {
   seq?: number | null;
 };
 
+export type NexusLiveSavedCeiling = Readonly<{
+  rootId: string | null;
+  revision: number | null;
+}>;
+
 export type NexusTranscriptPageMeta = {
   /** A strict forward delta continues the previously held page. */
   joinsPrevious?: boolean;
@@ -235,6 +240,10 @@ export type NexusTranscriptPageMeta = {
    * contiguous page (older pages load on scroll-up via beforeCursor, without
    * inserting a gap divider above the newest page). */
   tailReset?: boolean;
+  /** True only when hydrating cached display rows from session_transcript_cached
+   * so pre-reopen live rows can be causally ordered without deleting unrecorded
+   * replies when fresh observe_tail proves newer saved history moved past them. */
+  markLiveRowsParked?: boolean;
   /** Raw observe-tail order, before canonical/live content reconciliation. */
   liveRowIds?: readonly string[];
   /** Local canonical membership, before merging a latest page with live rows. */
@@ -503,6 +512,10 @@ export type NexusSessionStreamState = {
    * or an affirmatively attested warm tail `seed`. Absence means settlement is
    * unknown (e.g. mid-stream snapshot, unqualified upsert, or unstamped settle). */
   settledRowRevisions: ReadonlyMap<string, number>;
+  /** Causal saved-head ceilings for pre-reopen unanchored live rows that were
+   * not witnessed by a fresh post-reopen observe_tail; used strictly for
+   * non-destructive ordering ahead of strictly newer saved revisions (T-1082). */
+  liveSavedCeilings: ReadonlyMap<string, NexusLiveSavedCeiling>;
   openRowIds: ReadonlySet<string>;
   revision: number;
   /** Monotonic per-lane counter incremented ONLY by genuine turn-activity / native-observation updates. */
@@ -533,6 +546,7 @@ const EMPTY: NexusSessionStreamState = {
   seenSourceEvents: new Set(),
   rowRevisions: new Map(),
   settledRowRevisions: new Map(),
+  liveSavedCeilings: new Map(),
   openRowIds: new Set(),
   revision: 0,
   activityRevision: 0,
@@ -566,6 +580,12 @@ export class NexusSessionStreamStore {
     string,
     Map<string, { beforeCursor: NexusStreamCursor | null; hasBefore: boolean }>
   >();
+  // Pre-reopen live rows snapshotted at the saved head present when a lane
+  // parked/closed or hydrated from session_transcript_cached. Cleared on any
+  // live WS mutation or fresh observe_tail sighting; promoted to non-destructive
+  // liveSavedCeilings only after a fresh non-unchanged observe_tail + strictly
+  // newer saved head prove the live stream moved on without deleting the row.
+  private parkedLiveHeads = new Map<string, Map<string, NexusLiveSavedCeiling>>();
   private terminalReceipts = new Map<string, NexusTerminalCommandReceipt>();
   private dismissedQueueCommands = new Map<
     string,
@@ -848,12 +868,15 @@ export class NexusSessionStreamStore {
     this.canonicalContent.clear();
     this.pageBoundaries.clear();
     this.historyGaps.clear();
+    this.parkedLiveHeads.clear();
     for (const [key, current] of this.sessions) {
-      if (!current.rows.size && !current.pactRootId && current.compaction === EMPTY_COMPACTION_STATE && !current.turnEndRevision && !current.nativeTurnEvidence) continue;
+      if (!current.rows.size && !current.pactRootId && current.compaction === EMPTY_COMPACTION_STATE && !current.turnEndRevision && !current.nativeTurnEvidence && !current.liveSavedCeilings.size) continue;
       this.bumpArtifactRevision(key);
       this.commit(key, {
         ...current, rows: EMPTY.rows, rowRevisions: EMPTY.rowRevisions,
-        settledRowRevisions: EMPTY.settledRowRevisions, openRowIds: EMPTY.openRowIds,
+        settledRowRevisions: EMPTY.settledRowRevisions,
+        liveSavedCeilings: EMPTY.liveSavedCeilings,
+        openRowIds: EMPTY.openRowIds,
         seenSourceEvents: EMPTY.seenSourceEvents, beforeCursor: null, afterCursor: null,
         pactRootId: null, pactRevision: null, hasBefore: false, hasAfter: false,
         followingHistory: false, loadingBefore: false,
@@ -928,6 +951,7 @@ export class NexusSessionStreamStore {
     this.canonicalRows.delete(session);
     this.canonicalContent.delete(session);
     this.pageBoundaries.delete(session);
+    this.parkedLiveHeads.delete(session);
     this.queueOrdering.delete(session);
     this.dismissedQueueCommands.delete(session);
     const artifactRemoved = this.artifactRevisions.delete(session);
@@ -946,8 +970,9 @@ export class NexusSessionStreamStore {
     const hadCanonicalContent = this.canonicalContent.delete(session);
     const hadPageBoundaries = this.pageBoundaries.delete(session);
     const hadHistoryGaps = this.historyGaps.delete(session);
+    const hadParkedLive = this.parkedLiveHeads.delete(session);
     if (!current) {
-      return hadCanonicalRows || hadCanonicalContent || hadPageBoundaries || hadHistoryGaps;
+      return hadCanonicalRows || hadCanonicalContent || hadPageBoundaries || hadHistoryGaps || hadParkedLive;
     }
     const hadTranscript =
       current.rows.size > 0 ||
@@ -1000,6 +1025,7 @@ export class NexusSessionStreamStore {
       pactRevision: null,
       rowRevisions: new Map(),
       settledRowRevisions: new Map(),
+      liveSavedCeilings: new Map(),
       openRowIds: new Set(),
       seenSourceEvents: new Set(),
       revision: current.revision + 1,
@@ -1061,7 +1087,9 @@ export class NexusSessionStreamStore {
     const keptRows = new Map<string, NexusStreamRow>();
     const keptRowRevisions = new Map<string, number>();
     const keptSettledRevisions = new Map<string, number>();
+    const keptLiveCeilings = new Map<string, NexusLiveSavedCeiling>();
     const keptOpenRowIds = new Set<string>();
+    const parked = this.parkedLiveHeads.get(session);
     for (let idx = cutIndex; idx < orderedIds.length; idx += 1) {
       const id = orderedIds[idx]!;
       const row = current.rows.get(id);
@@ -1071,13 +1099,22 @@ export class NexusSessionStreamStore {
       if (rev !== undefined) keptRowRevisions.set(id, rev);
       const settledRev = current.settledRowRevisions.get(id);
       if (settledRev !== undefined) keptSettledRevisions.set(id, settledRev);
+      const ceiling = current.liveSavedCeilings.get(id);
+      if (ceiling !== undefined) keptLiveCeilings.set(id, ceiling);
       if (current.openRowIds.has(id)) keptOpenRowIds.add(id);
+    }
+    if (parked) {
+      for (const id of [...parked.keys()]) {
+        if (!keptRows.has(id)) parked.delete(id);
+      }
+      if (parked.size === 0) this.parkedLiveHeads.delete(session);
     }
     this.commit(session, {
       ...current,
       rows: keptRows,
       rowRevisions: keptRowRevisions,
       settledRowRevisions: keptSettledRevisions,
+      liveSavedCeilings: keptLiveCeilings,
       openRowIds: keptOpenRowIds,
       hasBefore: nextHasBefore,
       beforeCursor: nextBeforeCursor,
@@ -1234,6 +1271,88 @@ export class NexusSessionStreamStore {
           }
         }
       }
+    }
+  }
+
+  /** Record the saved-head watermark for closed/parked live rows without
+   * deleting them. A later live WS mutation or fresh observe_tail sighting
+   * clears the watermark; only a fresh non-unchanged observe_tail paired with
+   * strictly newer saved history promotes it to an ordering ceiling (T-1082). */
+  markLiveRowsParked(session: string): void {
+    const current = this.sessions.get(session);
+    if (!current || current.rows.size === 0) return;
+    let parked = this.parkedLiveHeads.get(session);
+    const head: NexusLiveSavedCeiling = {
+      rootId: current.pactRootId,
+      revision: current.pactRevision,
+    };
+    for (const [id, row] of current.rows) {
+      if (row.evidence || current.openRowIds.has(id)) continue;
+      if (current.liveSavedCeilings.has(id)) continue;
+      if (parked?.has(id)) continue;
+      if (!parked) {
+        parked = new Map();
+        this.parkedLiveHeads.set(session, parked);
+      }
+      parked.set(id, head);
+    }
+  }
+
+  /** Promote parked/cached unanchored live rows to non-destructive causal
+   * ordering ceilings after a fresh, complete observe_tail proves they are no
+   * longer in the live tail and saved history strictly advanced past their
+   * parked head (T-1082). Never deletes any row. */
+  promoteParkedLiveCeilings(
+    session: string,
+    savedHead: NexusLiveSavedCeiling,
+    freshLiveIds: ReadonlySet<string>,
+  ): void {
+    const current = this.sessions.get(session);
+    if (!current) return;
+    const parked = this.parkedLiveHeads.get(session);
+    let nextCeilings: Map<string, NexusLiveSavedCeiling> | null = null;
+    const ensureNextCeilings = (): Map<string, NexusLiveSavedCeiling> => {
+      if (!nextCeilings) nextCeilings = new Map(current.liveSavedCeilings);
+      return nextCeilings;
+    };
+    for (const id of freshLiveIds) {
+      parked?.delete(id);
+      if (current.liveSavedCeilings.has(id)) {
+        ensureNextCeilings().delete(id);
+      }
+    }
+    if (parked && parked.size > 0 && savedHead.rootId !== null) {
+      for (const [id, parkedHead] of [...parked.entries()]) {
+        const row = current.rows.get(id);
+        if (!row || row.evidence) {
+          parked.delete(id);
+          continue;
+        }
+        if (current.openRowIds.has(id) || freshLiveIds.has(id)) continue;
+        const savedAdvanced =
+          parkedHead.rootId === null ||
+          (parkedHead.rootId === savedHead.rootId &&
+            parkedHead.revision !== null &&
+            savedHead.revision !== null &&
+            savedHead.revision > parkedHead.revision);
+        if (!savedAdvanced) continue;
+        const prev = current.liveSavedCeilings.get(id);
+        if (
+          !prev ||
+          prev.rootId !== parkedHead.rootId ||
+          prev.revision !== parkedHead.revision
+        ) {
+          ensureNextCeilings().set(id, parkedHead);
+        }
+        parked.delete(id);
+      }
+      if (parked.size === 0) this.parkedLiveHeads.delete(session);
+    }
+    if (nextCeilings) {
+      this.commit(session, {
+        ...current,
+        liveSavedCeilings: nextCeilings,
+      });
     }
   }
 
@@ -1451,9 +1570,52 @@ export class NexusSessionStreamStore {
     if (page) this.recordHistoryPage(session, orderedRows, (id) => Boolean(page.joinsPrevious) || (!page.tailReset && current.rows.has(id)),
       page.canonicalRowIds ?? rows.map(rowIdentity), false);
     const nativeSubmissions = this.observeNativeSubmissions(current, orderedRows.values());
-    trimRows(orderedRows, rowRevisions, openRowIds, false, (evicted) =>
-      settledRowRevisions.delete(evicted),
-    );
+    const liveSavedCeilings = new Map(current.liveSavedCeilings);
+    let parked = this.parkedLiveHeads.get(session);
+    if (page?.markLiveRowsParked === true) {
+      const cachedHead: NexusLiveSavedCeiling = {
+        rootId: page.headRootId ?? null,
+        revision: page.headRevision ?? null,
+      };
+      for (const row of rows) {
+        if (row.evidence) continue;
+        const id = rowIdentity(row);
+        if (current.rows.has(id) || openRowIds.has(id) || !orderedRows.has(id)) {
+          continue;
+        }
+        if (liveSavedCeilings.has(id) || parked?.has(id)) continue;
+        if (!parked) {
+          parked = new Map();
+          this.parkedLiveHeads.set(session, parked);
+        }
+        parked.set(id, cachedHead);
+      }
+    } else {
+      for (const row of rows) {
+        if (row.evidence) continue;
+        const id = rowIdentity(row);
+        parked?.delete(id);
+        liveSavedCeilings.delete(id);
+      }
+    }
+    trimRows(orderedRows, rowRevisions, openRowIds, false, (evicted) => {
+      settledRowRevisions.delete(evicted);
+      liveSavedCeilings.delete(evicted);
+      parked?.delete(evicted);
+    });
+    for (const id of [...liveSavedCeilings.keys()]) {
+      if (!orderedRows.has(id) || orderedRows.get(id)?.evidence) {
+        liveSavedCeilings.delete(id);
+      }
+    }
+    if (parked) {
+      for (const id of [...parked.keys()]) {
+        if (!orderedRows.has(id) || orderedRows.get(id)?.evidence) {
+          parked.delete(id);
+        }
+      }
+      if (parked.size === 0) this.parkedLiveHeads.delete(session);
+    }
     this.bumpArtifactRevision(session);
     this.commit(session, {
       ...current,
@@ -1461,6 +1623,7 @@ export class NexusSessionStreamStore {
       nativeSubmissions,
       rowRevisions,
       settledRowRevisions,
+      liveSavedCeilings,
       openRowIds,
       hasBefore: page ? page.hasBefore : current.hasBefore,
       hasAfter: page ? Boolean(page.hasAfter) : current.hasAfter,
@@ -1588,13 +1751,22 @@ export class NexusSessionStreamStore {
     // that stretch from below: evict the oldest window's top instead, so the
     // newest rows (the ones being read) never drop out under the reader.
     const nativeSubmissions = this.observeNativeSubmissions(current, orderedRows.values());
+    let liveSavedCeilings = current.liveSavedCeilings;
     const evictedEvidence = trimRows(
       orderedRows,
       rowRevisions,
       openRowIds,
       rows.some(row => Boolean(row.evidence)) &&
         historyBreakIds(orderedRows, this.historyGaps.get(session)).size === 0,
-      (evicted) => settledRowRevisions.delete(evicted),
+      (evicted) => {
+        settledRowRevisions.delete(evicted);
+        this.parkedLiveHeads.get(session)?.delete(evicted);
+        if (liveSavedCeilings.has(evicted)) {
+          const next = new Map(liveSavedCeilings);
+          next.delete(evicted);
+          liveSavedCeilings = next;
+        }
+      },
     );
     this.commit(session, {
       ...current,
@@ -1602,6 +1774,7 @@ export class NexusSessionStreamStore {
       nativeSubmissions,
       rowRevisions,
       settledRowRevisions,
+      liveSavedCeilings,
       openRowIds,
       hasBefore: page.hasBefore,
       loadingBefore: false,
@@ -1685,9 +1858,16 @@ export class NexusSessionStreamStore {
     // A forward page starts where the saved rows it was read after end.
     this.recordHistoryPage(session, orderedRows, () => true, rows.map(rowIdentity), false);
     const nativeSubmissions = this.observeNativeSubmissions(current, orderedRows.values());
-    trimRows(orderedRows, rowRevisions, openRowIds, false, (evicted) =>
-      settledRowRevisions.delete(evicted),
-    );
+    let liveSavedCeilings = current.liveSavedCeilings;
+    trimRows(orderedRows, rowRevisions, openRowIds, false, (evicted) => {
+      settledRowRevisions.delete(evicted);
+      this.parkedLiveHeads.get(session)?.delete(evicted);
+      if (liveSavedCeilings.has(evicted)) {
+        const next = new Map(liveSavedCeilings);
+        next.delete(evicted);
+        liveSavedCeilings = next;
+      }
+    });
     if (artifactsChanged) this.bumpArtifactRevision(session);
     this.commit(session, {
       ...current,
@@ -1695,6 +1875,7 @@ export class NexusSessionStreamStore {
       nativeSubmissions,
       rowRevisions,
       settledRowRevisions,
+      liveSavedCeilings,
       openRowIds,
       hasAfter: Boolean(page.hasAfter),
       afterCursor: page.afterCursor ?? current.afterCursor,
@@ -3098,6 +3279,19 @@ export class NexusSessionStreamStore {
     const rowRevisions = this.writableMap(current.rowRevisions);
     let settledRowRevisions: ReadonlyMap<string, number> =
       current.settledRowRevisions;
+    let liveSavedCeilings: ReadonlyMap<string, NexusLiveSavedCeiling> =
+      current.liveSavedCeilings;
+    const clearLiveCeiling = (id: string) => {
+      const parked = this.parkedLiveHeads.get(mutation.session);
+      if (parked) {
+        parked.delete(id);
+        if (parked.size === 0) this.parkedLiveHeads.delete(mutation.session);
+      }
+      if (!liveSavedCeilings.has(id)) return;
+      const nextCeilings = this.writableMap(liveSavedCeilings);
+      nextCeilings.delete(id);
+      liveSavedCeilings = nextCeilings;
+    };
     const clearSettled = (rowId: string) => {
       if (!settledRowRevisions.has(rowId)) return;
       const nextSettled = this.writableMap(settledRowRevisions);
@@ -3113,9 +3307,11 @@ export class NexusSessionStreamStore {
       rowRevisions.delete(mutation.rowId);
       openRowIds.delete(mutation.rowId);
       clearSettled(mutation.rowId);
+      clearLiveCeiling(mutation.rowId);
       this.retireCanonicalRow(mutation.session, mutation.rowId);
     } else if (mutation.op === "upsert" && mutation.row) {
       const id = rowIdentity(mutation.row);
+      clearLiveCeiling(id);
       const incomingSourceSeq = mutation.sourceSeq ?? mutation.row.sourceSeq;
       // Upsert is an authoritative row snapshot, not a delta. Reconnect and
       // settled replays redraw incomplete rows by stable message/tool id.
@@ -3151,6 +3347,7 @@ export class NexusSessionStreamStore {
       }
       artifactsChanged = Boolean(mutation.row.tool);
     } else if (mutation.rowId && typeof mutation.delta === "string") {
+      clearLiveCeiling(mutation.rowId);
       const existing = rows.get(mutation.rowId) ?? fallbackRow(mutation.rowId);
       if (mutation.op === "append_text") {
         const updated = {
@@ -3181,6 +3378,7 @@ export class NexusSessionStreamStore {
     }
     trimRows(rows, rowRevisions, openRowIds, false, (evicted) => {
       clearSettled(evicted);
+      clearLiveCeiling(evicted);
       this.retireCanonicalRow(mutation.session, evicted);
     });
     if (artifactsChanged) this.bumpArtifactRevision(mutation.session);
@@ -3191,6 +3389,7 @@ export class NexusSessionStreamStore {
       nativeSubmissions,
       rowRevisions,
       settledRowRevisions,
+      liveSavedCeilings,
       openRowIds,
     });
   }

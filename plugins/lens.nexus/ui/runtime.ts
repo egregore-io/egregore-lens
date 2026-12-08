@@ -62,6 +62,7 @@ import {
   type NexusCompactionEpisode,
   type NexusCompactionKey,
   type NexusCompactionObservation,
+  type NexusLiveSavedCeiling,
   type NexusQueueCommand,
   type NexusQueueDismissal,
   type NexusQueueState,
@@ -2217,6 +2218,7 @@ export class NexusUi {
       this.evictClosedTranscriptLane(laneKey);
     } else {
       this.enforceWarmClosedLaneLimit(laneKey);
+      this.sessionStream.markLiveRowsParked(laneKey);
     }
     void this.ctx.backend
       .invoke("observe_stop", {
@@ -2244,6 +2246,8 @@ export class NexusUi {
     gateway?: string;
     mountEpoch: number;
   }): void {
+    const laneKey = this.sessionLaneKey(entry.target, entry.authority);
+    this.sessionStream.markLiveRowsParked(laneKey);
     void this.ctx.backend
       .invoke("observe_park", {
         name: entry.target,
@@ -3485,7 +3489,7 @@ export class NexusUi {
         if (snapshot.pactRootId || (!page.events.length && !page.liveEvents?.length)) return;
         const live = page.liveEvents ?? [];
         this.sessionStream.seed(key, reconcilePactAndLiveRows(page.events, live), snapshot.turnActive, start,
-          { ...transcriptPageMeta(page), liveRowIds: live.map(rowIdentity) });
+          { ...transcriptPageMeta(page), liveRowIds: live.map(rowIdentity), markLiveRowsParked: true });
         if (page.tailRevision) this.observedTailRevisions.set(key, page.tailRevision);
         if (
           this.warmTranscriptLanes.has(key) &&
@@ -3810,6 +3814,23 @@ export class NexusUi {
             // live-only rows even when their native generation already settled.
             !isRemoteLane && pactResult.status === "fulfilled" && !gatewayHistory,
             observedOrder,
+          );
+        }
+        if (
+          gatewayHistory &&
+          pactResult.status === "fulfilled" &&
+          observeResult.status === "fulfilled" &&
+          observeResult.value.live === true &&
+          observeResult.value.tailUnchanged !== true &&
+          observeResult.value.tailDelta !== true
+        ) {
+          this.sessionStream.promoteParkedLiveCeilings(
+            key,
+            {
+              rootId: meta?.headRootId ?? current.pactRootId,
+              revision: meta?.headRevision ?? current.pactRevision,
+            },
+            new Set(tailRows.map(rowIdentity)),
           );
         }
         // Acknowledge the live tail only once its rows are installed (or there
@@ -4961,6 +4982,7 @@ export class NexusUi {
     let scanLive = 0;
     let carriedGap = false;
     let carriedGapWhen: number | null = null;
+    let carriedGapSaved: { rootId: string | null; revision: number } | null = null;
     const isHiddenEvidenceRow = (row: HistoryRow): boolean =>
       Boolean(row.evidence) || row.authorKind === "evidence";
     const stripGap = (row: HistoryRow): HistoryRow => {
@@ -4968,12 +4990,32 @@ export class NexusUi {
       const { gapBefore: _removed, ...rest } = row;
       return rest;
     };
-    const recordCarriedGap = (when: number): void => {
+    const isCeilingBeforeSaved = (
+      ceiling: NexusLiveSavedCeiling | undefined,
+      savedMeta: { rootId: string | null; revision: number } | null,
+    ): boolean =>
+      ceiling !== undefined &&
+      savedMeta !== null &&
+      savedMeta.rootId !== null &&
+      (ceiling.rootId === null ||
+        (ceiling.rootId === savedMeta.rootId &&
+          ceiling.revision !== null &&
+          savedMeta.revision > ceiling.revision));
+    const recordCarriedGap = (
+      when: number,
+      savedMeta: { rootId: string | null; revision: number },
+    ): void => {
       if (!carriedGap) {
         carriedGap = true;
         carriedGapWhen = when > 0 ? when : null;
-      } else if (carriedGapWhen === null && when > 0) {
-        carriedGapWhen = when;
+        carriedGapSaved = savedMeta.rootId !== null ? savedMeta : null;
+      } else {
+        if (carriedGapWhen === null && when > 0) {
+          carriedGapWhen = when;
+        }
+        if (carriedGapSaved === null && savedMeta.rootId !== null) {
+          carriedGapSaved = savedMeta;
+        }
       }
     };
     for (const end of intervals) {
@@ -4982,18 +5024,24 @@ export class NexusUi {
       // evidence (`commands`, `plan`) records forward to the next actually
       // drawn saved row, shared anchor, or trailing live continuation.
       const savedSlice: HistoryRow[] = [];
+      const savedSliceMeta: Array<{ rootId: string | null; revision: number }> = [];
       for (let i = scanSaved; i < end.saved; i++) {
         const savedEvent = saved[i]!;
         const projected = byKey.get(observeEventKey(savedEvent));
         const hasBreak =
           breaks.has(rowIdentity(savedEvent)) || Boolean(projected?.gapBefore);
+        const savedMeta = {
+          rootId: savedEvent.evidence?.nativeVersion?.fileIdentity ?? null,
+          revision: savedEvent.evidence?.entry?.revision ?? 0,
+        };
         if (suppressedSavedIndices.has(i) || !projected) {
-          if (hasBreak) recordCarriedGap(savedEvent.when);
+          if (hasBreak) recordCarriedGap(savedEvent.when, savedMeta);
           continue;
         }
         if (isHiddenEvidenceRow(projected)) {
-          if (hasBreak) recordCarriedGap(savedEvent.when);
+          if (hasBreak) recordCarriedGap(savedEvent.when, savedMeta);
           savedSlice.push(stripGap(projected));
+          savedSliceMeta.push(savedMeta);
           continue;
         }
         const row =
@@ -5004,11 +5052,16 @@ export class NexusUi {
             : projected;
         carriedGap = false;
         carriedGapWhen = null;
+        carriedGapSaved = null;
         savedSlice.push(row);
+        savedSliceMeta.push(savedMeta);
       }
       const liveSlice: HistoryRow[] = [];
+      const liveSliceCeilings: Array<NexusLiveSavedCeiling | undefined> = [];
       for (let j = scanLive; j < end.live; j++) {
-        liveSlice.push(raw(live[j]!));
+        const liveEvent = live[j]!;
+        liveSlice.push(raw(liveEvent));
+        liveSliceCeilings.push(state.liveSavedCeilings.get(rowIdentity(liveEvent)));
       }
       // If the right-window tail ended on invisible/hidden saved records after
       // an unread break (no drawn saved row and no shared anchor after them),
@@ -5016,8 +5069,9 @@ export class NexusUi {
       // earlier than the gap record (never moving a divider backwards).
       if (end.live === live.length && carriedGap) {
         const firstDrawnLive = liveSlice.findIndex(
-          (row) =>
+          (row, idx) =>
             !isHiddenEvidenceRow(row) &&
+            !isCeilingBeforeSaved(liveSliceCeilings[idx], carriedGapSaved) &&
             !(row.when > 0 && carriedGapWhen !== null && row.when < carriedGapWhen),
         );
         if (firstDrawnLive >= 0) {
@@ -5027,17 +5081,25 @@ export class NexusUi {
             : { ...targetLive, gapBefore: true };
           carriedGap = false;
           carriedGapWhen = null;
+          carriedGapSaved = null;
         }
       }
       // Stable two-pointer merge: preserves each source's internal order and
-      // orders cross-source rows by provable timestamp (when > 0) instead of
-      // unconditionally placing later saved rows ahead of earlier live rows.
+      // orders cross-source rows by provable causal ceiling (non-destructive
+      // pre-reopen live rows whose saved head strictly precedes later saved
+      // revisions) or provable timestamp (when > 0) instead of unconditionally
+      // placing later saved rows ahead of earlier live rows.
       let si = 0;
       let li = 0;
       while (si < savedSlice.length && li < liveSlice.length) {
         const s = savedSlice[si]!;
         const l = liveSlice[li]!;
+        const liveBeforeSavedByCeiling = isCeilingBeforeSaved(
+          liveSliceCeilings[li],
+          savedSliceMeta[si]!,
+        );
         const liveProvablyEarlier =
+          liveBeforeSavedByCeiling ||
           (l.when > 0 && s.when > 0 && l.when < s.when) ||
           (s.gapBefore === true &&
             scanSaved > 0 &&
@@ -5099,6 +5161,7 @@ export class NexusUi {
           Boolean(savedRow?.gapBefore);
         carriedGap = false;
         carriedGapWhen = null;
+        carriedGapSaved = null;
         result.push(
           hasAnchorGap && !merged.gapBefore
             ? { ...merged, gapBefore: true }

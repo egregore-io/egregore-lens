@@ -235,9 +235,9 @@ export type NexusTranscriptPageMeta = {
    * contiguous page (older pages load on scroll-up via beforeCursor, without
    * inserting a gap divider above the newest page). */
   tailReset?: boolean;
-  /** True when incoming live rows came only from the local display cache
-   * (restoreKeptSession), not an active live observer in this mount. */
-  cachedLiveOnly?: boolean;
+  /** Non-evidence row IDs that came only from the local display cache
+   * (restoreKeptSession's page.liveEvents), not an active live observer. */
+  cachedLiveRowIds?: readonly string[];
   /** True when a newer or replacement Gateway saved page should retire
    * un-witnessed cache-only / pre-stop live rows while keeping any row
    * witnessed by the current live observer or still open/running (T-1082). */
@@ -1289,7 +1289,12 @@ export class NexusSessionStreamStore {
     const settledRowRevisions = new Map<string, number>();
     const openRowIds = new Set<string>();
     const cachedLive = this.cachedLiveRows.get(session);
-    const incomingLiveIds = new Set<string>(page?.liveRowIds ?? []);
+    const cachedLiveInput = page?.cachedLiveRowIds
+      ? new Set<string>(page.cachedLiveRowIds)
+      : null;
+    const incomingLiveIds = new Set<string>(
+      cachedLiveInput ? [] : (page?.liveRowIds ?? []),
+    );
     for (const row of rows) {
       const id = rowIdentity(row);
       const nextRev = current.revision + 1;
@@ -1304,7 +1309,7 @@ export class NexusSessionStreamStore {
           : row;
       nextRows.set(id, effective);
       if (!effective.evidence) {
-        if (page?.cachedLiveOnly) {
+        if (cachedLiveInput?.has(id)) {
           if (!current.rows.has(id) || cachedLive?.has(id)) {
             let set = this.cachedLiveRows.get(session);
             if (!set) {
@@ -1313,7 +1318,7 @@ export class NexusSessionStreamStore {
             }
             set.add(id);
           }
-        } else {
+        } else if (!cachedLiveInput) {
           incomingLiveIds.add(id);
           this.cachedLiveRows.get(session)?.delete(id);
         }

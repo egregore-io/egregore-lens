@@ -3489,8 +3489,9 @@ export class NexusUi {
         const snapshot = this.sessionStream.getSnapshot(key);
         if (snapshot.pactRootId || (!page.events.length && !page.liveEvents?.length)) return;
         const live = page.liveEvents ?? [];
+        const cachedLiveRowIds = live.map(rowIdentity);
         this.sessionStream.seed(key, reconcilePactAndLiveRows(page.events, live), snapshot.turnActive, start,
-          { ...transcriptPageMeta(page), liveRowIds: live.map(rowIdentity), cachedLiveOnly: true });
+          { ...transcriptPageMeta(page), liveRowIds: cachedLiveRowIds, cachedLiveRowIds });
         if (page.tailRevision) this.observedTailRevisions.set(key, page.tailRevision);
         if (
           this.warmTranscriptLanes.has(key) &&

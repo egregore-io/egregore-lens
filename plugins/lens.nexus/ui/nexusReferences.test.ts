@@ -570,4 +570,60 @@ describe("@agent jobRole & authRole metadata projection", () => {
       work: "Polishing T-646",
     });
   });
+
+  it("ignores volatile presence, currentWork, subagents, and conversationRevisions churn in reference subscriptions (T-1154)", () => {
+    const base = snapshotOf({
+      members: [member("trisha", "a_trisha", { presence: "online", currentWork: "idle", jobRole: "pm" })],
+    });
+    const state = owners(base);
+    const onAgent = vi.fn();
+    const onChannel = vi.fn();
+    const onMessage = vi.fn();
+    const unsubAgent = state.agent.subscribe!(onAgent);
+    const unsubChannel = state.channel.subscribe!(onChannel);
+    const unsubMessage = state.message.subscribe!(onMessage);
+
+    // Volatile fleet status churn must NOT notify scoped reference listeners.
+    state.set({
+      ...base,
+      members: [member("trisha", "a_trisha", { presence: "busy", currentWork: "triaging", jobRole: "pm", subagents: [{ id: "sub1" } as never] })],
+      conversationRevisions: { "thread:lens": 12 },
+    });
+    expect(onAgent).not.toHaveBeenCalled();
+    expect(onChannel).not.toHaveBeenCalled();
+    expect(onMessage).not.toHaveBeenCalled();
+
+    // Structural agent change (jobRole or rename) MUST notify agent listeners only.
+    state.set({
+      ...base,
+      members: [member("trisha", "a_trisha", { presence: "busy", currentWork: "triaging", jobRole: "reviewer" })],
+    });
+    expect(onAgent).toHaveBeenCalledTimes(1);
+    expect(onChannel).not.toHaveBeenCalled();
+    expect(onMessage).not.toHaveBeenCalled();
+
+    // Structural channel list change MUST notify channel listeners only.
+    state.set({
+      ...base,
+      members: [member("trisha", "a_trisha", { presence: "busy", currentWork: "triaging", jobRole: "reviewer" })],
+      threads: [...base.threads, { name: "design", members: [], lastAt: null }],
+    });
+    expect(onAgent).toHaveBeenCalledTimes(1);
+    expect(onChannel).toHaveBeenCalledTimes(1);
+    expect(onMessage).not.toHaveBeenCalled();
+
+    // Authority/epoch change notifies all three owners.
+    state.set({
+      ...base,
+      sourceEpoch: 4,
+      rosterEpoch: 4,
+    });
+    expect(onAgent).toHaveBeenCalledTimes(2);
+    expect(onChannel).toHaveBeenCalledTimes(2);
+    expect(onMessage).toHaveBeenCalledTimes(1);
+
+    unsubAgent();
+    unsubChannel();
+    unsubMessage();
+  });
 });

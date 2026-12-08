@@ -3,6 +3,7 @@ import type { PluginContext, Unsubscribe } from "./plugin-api";
 import type { RuntimeReportBinding } from "./runtimeReportState";
 import { createRuntimeSnapshotState, normalizeGatewayUrl, reduceRuntimeSnapshotState, type RuntimeSnapshotState } from "./runtimeSnapshotState";
 import { nextCompactionEpoch } from "./sessionStreamStore";
+import { clearCachedRuntimeSnapshot, writeCachedRuntimeSnapshot } from "./nexusStatusCache";
 
 export function useRuntimeSnapshot(
   ctx: Pick<PluginContext, "events" | "backend" | "fail">,
@@ -38,7 +39,28 @@ export function useRuntimeSnapshot(
           // credentials in a fresh command; never mutate or revive the old watch.
           restart = setTimeout(() => setWatchEpoch(epoch => epoch + 1), 1000);
         }
-        setCurrent(previous => ({ owner, state: reduceRuntimeSnapshotState(previous?.owner === owner ? previous.state : initial, event) }));
+        setCurrent(previous => {
+          const next = reduceRuntimeSnapshotState(previous?.owner === owner ? previous.state : initial, event);
+          // T-1159: Persist accepted runtime snapshots in memory (debounced to storage)
+          // so Session Brief and chat headers paint immediately on open, reload, or reconnect.
+          if (next.phase === "ready" && next.runtimes) {
+            writeCachedRuntimeSnapshot(target.gatewayUrl, target.agentId, target.runtimeId, {
+              runtime: next.runtime ?? null,
+              runtimes: next.runtimes,
+            });
+          } else if (
+            value.kind === "frame" &&
+            value.frame &&
+            typeof value.frame === "object" &&
+            (value.frame as Record<string, unknown>).t === "runtime.unavailable"
+          ) {
+            const reason = (value.frame as Record<string, unknown>).reason;
+            if (reason === "unauthorized" || reason === "notFound") {
+              clearCachedRuntimeSnapshot(target.gatewayUrl, target.agentId, target.runtimeId);
+            }
+          }
+          return { owner, state: next };
+        });
       });
     } catch {
       // Older hosts have no declared runtime stream. Their REST view stays Snapshot-only.

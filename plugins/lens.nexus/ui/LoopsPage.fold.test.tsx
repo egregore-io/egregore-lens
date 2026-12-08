@@ -2,7 +2,7 @@
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { LoopsPage } from "./LoopsPage";
-import type { LoopCandidate, LoopRow, LoopsBackend } from "./loopsApi";
+import { notifyLoopsChanged, resetLoopsCacheForTest, type LoopCandidate, type LoopRow, type LoopsBackend } from "./loopsApi";
 
 const FOLD_KEY = "lens.nexus.loops.folded.v1";
 
@@ -109,6 +109,7 @@ function makeScopedBackend(options: {
 
 beforeEach(() => {
   window.localStorage.clear();
+  resetLoopsCacheForTest();
 });
 
 afterEach(async () => {
@@ -488,9 +489,11 @@ describe("T-471: Global fold on the Loops page", () => {
     const editDialog = screen.getByRole("dialog", { name: "Edit job" });
     const saveBtn = within(editDialog).getByRole("button", { name: "Save changes" });
 
-    // Machine scan fails on the next poll while Edit dialog is open.
+    // Machine scan fails on the next pushed refresh while Edit dialog is open (T-1159).
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(30000);
+      notifyLoopsChanged();
+      await Promise.resolve();
+      await Promise.resolve();
     });
 
     expect(screen.queryByRole("dialog", { name: "Edit job" })).toBeNull();
@@ -502,7 +505,9 @@ describe("T-471: Global fold on the Loops page", () => {
     fireEvent.click(screen.getByRole("button", { name: "New job" }));
     expect(screen.getByRole("dialog", { name: "New job" })).toBeTruthy();
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(30000);
+      notifyLoopsChanged();
+      await Promise.resolve();
+      await Promise.resolve();
     });
     expect(screen.getByRole("dialog", { name: "New job" })).toBeTruthy();
   });

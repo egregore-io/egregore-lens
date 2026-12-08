@@ -48,6 +48,31 @@ let unsavedState: JobRolesStorageState | null = null;
 let cachedRaw: string | null | undefined = undefined;
 let cachedRoles: JobRoleDefinition[] | null = null;
 let cachedRetiredIds: string[] = [];
+// T-1154: Avoid synchronous localStorage.getItem() on every AgentMentionChip
+// render / useSyncExternalStore check while active subscribers hold a storage
+// listener. Cleared on cross-window storage events, explicit writes, and when
+// the last subscriber unsubscribes (keeping direct localStorage test setups fresh).
+let cachedHydrated = false;
+let storageListenerAttached = false;
+
+function onWindowStorage(event: StorageEvent): void {
+  if (event.key !== null && event.key !== STORAGE_KEY) return;
+  cachedHydrated = false;
+  cachedRaw = undefined;
+  notify();
+}
+
+function syncStorageListener(): void {
+  if (typeof window === "undefined" || typeof window.addEventListener !== "function") return;
+  if (listeners.size > 0 && !storageListenerAttached) {
+    window.addEventListener("storage", onWindowStorage);
+    storageListenerAttached = true;
+  } else if (listeners.size === 0 && storageListenerAttached) {
+    window.removeEventListener("storage", onWindowStorage);
+    storageListenerAttached = false;
+    cachedHydrated = false;
+  }
+}
 
 function cloneDefaultRoles(): JobRoleDefinition[] {
   return DEFAULT_JOB_ROLES.map((role) => ({ ...role }));
@@ -146,11 +171,13 @@ function writeJobRolesState(
     cachedRaw = serialized;
     cachedRoles = normalizedRoles;
     cachedRetiredIds = normalizedRetired;
+    cachedHydrated = listeners.size > 0;
   } catch {
     unsavedState = nextState;
     cachedRaw = undefined;
     cachedRoles = normalizedRoles;
     cachedRetiredIds = normalizedRetired;
+    cachedHydrated = false;
   }
   notify();
   return nextState;
@@ -166,6 +193,9 @@ function readState(): JobRolesStorageState {
   if (unsavedState !== null) {
     return unsavedState;
   }
+  if (listeners.size > 0 && cachedHydrated && cachedRoles !== null) {
+    return { roles: cachedRoles, retiredIds: cachedRetiredIds };
+  }
   let raw: string | null = null;
   try {
     raw = window.localStorage.getItem(STORAGE_KEY);
@@ -179,12 +209,14 @@ function readState(): JobRolesStorageState {
     return { roles: cachedRoles, retiredIds: cachedRetiredIds };
   }
   if (cachedRoles !== null && raw === cachedRaw) {
+    if (listeners.size > 0) cachedHydrated = true;
     return { roles: cachedRoles, retiredIds: cachedRetiredIds };
   }
   if (raw === null) {
     cachedRaw = null;
     cachedRoles = cloneDefaultRoles();
     cachedRetiredIds = [];
+    if (listeners.size > 0) cachedHydrated = true;
     return { roles: cachedRoles, retiredIds: cachedRetiredIds };
   }
   try {
@@ -193,11 +225,13 @@ function readState(): JobRolesStorageState {
     cachedRaw = raw;
     cachedRoles = normalized.roles;
     cachedRetiredIds = normalized.retiredIds;
+    if (listeners.size > 0) cachedHydrated = true;
     return { roles: cachedRoles, retiredIds: cachedRetiredIds };
   } catch {
     cachedRaw = raw;
     cachedRoles = cloneDefaultRoles();
     cachedRetiredIds = [];
+    if (listeners.size > 0) cachedHydrated = true;
     return { roles: cachedRoles, retiredIds: cachedRetiredIds };
   }
 }
@@ -403,8 +437,10 @@ export function resolveJobRole(
 
 export function subscribeJobRoles(listener: () => void): () => void {
   listeners.add(listener);
+  syncStorageListener();
   return () => {
     listeners.delete(listener);
+    syncStorageListener();
   };
 }
 
@@ -421,6 +457,7 @@ export function resetJobRolesStoreForTest(): void {
   cachedRaw = undefined;
   cachedRoles = null;
   cachedRetiredIds = [];
+  cachedHydrated = false;
   if (typeof window !== "undefined") {
     try {
       window.localStorage.removeItem(STORAGE_KEY);

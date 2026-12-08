@@ -16,6 +16,7 @@ import { SubmissionRecoveryLoop } from "./submissionRecovery";
 import type { RecordingEvidence } from "./recordingEvidence";
 import { nexusPaneContextFromParams } from "./nexusPaneContext";
 import { RailUnreadTracker } from "./railUnread";
+import { notifyLoopsChanged } from "./loopsApi";
 import { LaneInboxReads } from "./laneInboxReads";
 import { HookRequestStore } from "./hookRequests";
 import {
@@ -1234,23 +1235,26 @@ export class NexusUi {
     // The generic bus lane: the backend bridges every subscribed reserved
     // sys.* developer event onto the "fleet" stream once the first members
     // read runs; the store routes by kind (agent_lifecycle = rail presence).
-    const unsubscribeFleet = ctx.events.on("fleet", (event) =>
-      this.store.applyBusEvent(
-        event as {
-          kind?: string;
-          lifecycle?: string;
-          sessionId?: string;
-          currentWork?: string | null;
-          subagents?: unknown;
-          thread?: string;
-          dm?: string;
-          from?: string;
-          gatewayUrl?: string;
-          state?: string;
-          data?: { presence?: string; subagents?: unknown };
-        },
-      ),
-    );
+    const unsubscribeFleet = ctx.events.on("fleet", (event) => {
+      const payload = event as {
+        kind?: string;
+        lifecycle?: string;
+        sessionId?: string;
+        currentWork?: string | null;
+        subagents?: unknown;
+        thread?: string;
+        dm?: string;
+        from?: string;
+        gatewayUrl?: string;
+        state?: string;
+        data?: { presence?: string; subagents?: unknown };
+      };
+      if (payload?.kind === "loops_changed") {
+        notifyLoopsChanged();
+        return;
+      }
+      this.store.applyBusEvent(payload);
+    });
     if (typeof unsubscribeFleet === "function") {
       this.eventUnsubscribers.push(unsubscribeFleet);
     }

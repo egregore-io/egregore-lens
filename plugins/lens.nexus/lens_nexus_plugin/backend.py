@@ -4498,6 +4498,12 @@ class NexusBackend:
             elif name not in listed:
                 mark = rail_marks.unknown("not on this Gateway")
             else:
+                # T-1159: Subscribe tracked rail channels on this exact captured
+                # Gateway so new messages push into conversationRevisions instead
+                # of relying on a 30 s polling timer.
+                self._ensure_captured_topic(
+                    f"sys.message.thread.{name}", gateway, auth, app_handle
+                )
                 signal = json.dumps([listed[name], anchor], sort_keys=True)
                 mark = self._rail_cached((viewer, key), signal) if anchor is not None else None
                 if mark is None:

@@ -7366,21 +7366,29 @@ FLEET_STATUS_TOPIC = "sys.fleet.status"
 
 def fresh_socket_subscribe_frames(
     after_seq: dict[str, int],
+    *,
+    stream_epoch: str | None = None,
 ) -> list[dict[str, Any]]:
-    """Reset cursors and build the subscribe frames for a FRESH websocket.
+    """Build subscribe frames for a fresh websocket.
 
-    Topic seqs are boot-scoped on the daemon (a restart resets them to 1), so
-    resubscribing with a stored cursor from an older boot silently drops every
-    event of the new boot — ``seq > afterSeq`` filters on both the gateway and
-    the reader, and no gap frame fires for a cursor AHEAD of the ring. A from-0
-    subscribe replays the bounded retained ring (idempotent patches), a strict
-    superset of gap replay, and survives daemon/gateway restarts. The
-    in-connection cursor still dedupes within one socket.
+    When the Gateway has negotiated a ``stream_epoch`` (boot/instance ID),
+    resubscribe from each topic's last received ``afterSeq`` so reconnects
+    resume cleanly from the last event received (T-1159). When no epoch has
+    been negotiated (older Gateway with boot-scoped seqs), reset cursors to 0
+    so a daemon restart never silently drops post-restart events.
     """
     frames: list[dict[str, Any]] = []
-    for topic in after_seq:
-        after_seq[topic] = 0
-        frames.append({"t": "subscribe", "topic": topic, "afterSeq": 0})
+    for topic, seq in list(after_seq.items()):
+        if stream_epoch:
+            frames.append({
+                "t": "subscribe",
+                "topic": topic,
+                "afterSeq": max(0, int(seq)),
+                "streamEpoch": stream_epoch,
+            })
+        else:
+            after_seq[topic] = 0
+            frames.append({"t": "subscribe", "topic": topic, "afterSeq": 0})
     return frames
 
 
@@ -7427,6 +7435,7 @@ class TopicEventReader:
         self._headers = headers
         self._emit = emit
         self._after_seq: dict[str, int] = {topic: 0 for topic in topics}
+        self._stream_epoch: str | None = None
         self._stop = threading.Event()
         self._loop_lock = threading.Lock()
         self._loop: asyncio.AbstractEventLoop | None = None
@@ -7524,9 +7533,9 @@ class TopicEventReader:
         url = self._ws_url()
         async with aiohttp.ClientSession(headers=self._headers) as session:
             async with session.ws_connect(url, heartbeat=_HEARTBEAT_S) as ws:
-                # Fresh socket -> subscribe from 0 (see fresh_socket_subscribe_frames:
-                # boot-scoped seqs make stored cursors silently drop post-restart events).
-                for frame in fresh_socket_subscribe_frames(self._after_seq):
+                for frame in fresh_socket_subscribe_frames(
+                    self._after_seq, stream_epoch=self._stream_epoch
+                ):
                     await ws.send_json(frame)
                 self.live = True
                 async for message in ws:
@@ -7554,6 +7563,30 @@ class TopicEventReader:
             frame = json.loads(payload)
         except json.JSONDecodeError:
             return
+        if isinstance(frame, dict):
+            frame_type = frame.get("t")
+            if frame_type == "subscribe.ack":
+                epoch = frame.get("streamEpoch") or frame.get("bootId")
+                if isinstance(epoch, str) and epoch.strip():
+                    if self._stream_epoch is not None and self._stream_epoch != epoch.strip():
+                        for topic_key in self._after_seq:
+                            self._after_seq[topic_key] = 0
+                    self._stream_epoch = epoch.strip()
+                return
+            if frame_type == "subscribe.gap":
+                gap_topic = frame.get("topic")
+                if isinstance(gap_topic, str) and gap_topic in self._after_seq:
+                    self._after_seq[gap_topic] = 0
+                    try:
+                        await self._emit({
+                            "kind": "agent_lifecycle",
+                            "topic": gap_topic,
+                            "lifecycle": "resync",
+                            "gatewayUrl": self.base_url,
+                        })
+                    except Exception:  # noqa: BLE001
+                        logger.exception("topic gap resync emit failed")
+                return
         event = topic_event_from_frame(frame, self.topics)
         if event is None:
             return

@@ -37,8 +37,8 @@ import {
 import { AgentDetailsPeek } from "./AgentDetailsPeek";
 import { NewAgentModal } from "./NewAgentModal";
 import { formatNewChannelError, NewChannelModal } from "./NewChannelModal";
-import { useNexusSnapshot } from "../hooks";
-import { avatarForMember, isRosterCurrentForAuthority } from "../store";
+import { useNexusAgentEntry, useNexusFleetSnapshot } from "../hooks";
+import { avatarForMember, isRosterCurrentForAuthority, type NexusStore } from "../store";
 import { PeekFor } from "@/ui/features/references/chips/kindChips";
 import type { ReferenceScope as ReferenceScopeValue } from "@/ui/features/references/references";
 import type { NexusUi } from "../runtime";
@@ -189,7 +189,14 @@ function laneActivityEvidence(
 
 export function makeRailSection(ui: NexusUi) {
   return function NexusRailSection() {
-    const snapshot = useNexusSnapshot(ui.store);
+    const [filter, setFilter] = useState<AgentRailFilter>(() => ({
+      ...DEFAULT_AGENT_RAIL_FILTER,
+      ...ui.ctx.storage.get<Partial<AgentRailFilter>>(FILTER_KEY, {}),
+    }));
+    // T-1154/T-1159: Unless filtering by online presence, subscribe only to
+    // structural fleet changes here; each AgentRow subscribes to its own agent
+    // so a status update redraws only the single row that changed.
+    const snapshot = useNexusFleetSnapshot(ui.store, filter.presence !== "online");
     const offline = Boolean(snapshot.gatewayOffline);
     const compactionSubscribe = ui.sessionStream?.subscribeCompactionState;
     const getCompactionRevision = ui.sessionStream?.getCompactionLiveRevision;
@@ -278,10 +285,6 @@ export function makeRailSection(ui: NexusUi) {
           sourceGeneration: capturedSourceGeneration,
         }),
     );
-    const [filter, setFilter] = useState<AgentRailFilter>(() => ({
-      ...DEFAULT_AGENT_RAIL_FILTER,
-      ...ui.ctx.storage.get<Partial<AgentRailFilter>>(FILTER_KEY, {}),
-    }));
     // T-960: remote groups, their open state and what is hidden from the
     // rail live with the filter in plugin storage, so they survive restarts.
     const [remotePrefs, setRemotePrefs] = useState<RemoteRailPrefs>(() =>
@@ -859,6 +862,7 @@ export function makeRailSection(ui: NexusUi) {
       return (
         <AgentRow
           key={`${member.node ? `remote:${member.node}:` : ""}${member.agentId ?? "agent"}:${member.sessionId}`}
+          store={ui.store}
           member={member}
           runtime={runtime}
           avatarSeed={avatarForMember(member, snapshot.avatars).seed}
@@ -1507,6 +1511,7 @@ type AgentRowProps = {
   runtime?: NexusRuntime | null;
   avatarSeed?: string;
   gatewayUrl?: string | null;
+  store?: NexusStore | null;
   sourceEpoch?: number;
   ctx?: NexusUi["ctx"] | null;
   readOnly: boolean;
@@ -1599,6 +1604,7 @@ function sameSubagents(
 
 function areAgentRowPropsEqual(prev: AgentRowProps, next: AgentRowProps): boolean {
   return (
+    prev.store === next.store &&
     prev.member === next.member &&
     prev.runtime === next.runtime &&
     prev.avatarSeed === next.avatarSeed &&
@@ -1639,8 +1645,9 @@ function areAgentRowPropsEqual(prev: AgentRowProps, next: AgentRowProps): boolea
 }
 
 const AgentRow = memo(function AgentRow({
-  member,
-  runtime = null,
+  store = null,
+  member: initialMember,
+  runtime: initialRuntime = null,
   avatarSeed,
   gatewayUrl = null,
   sourceEpoch,
@@ -1650,11 +1657,11 @@ const AgentRow = memo(function AgentRow({
   sessionStream,
   laneKey = null,
   obsBaseline = null,
-  activityEnabled = false,
+  activityEnabled: initialActivityEnabled = false,
   peekScope = null,
   compaction = null,
   waitingCount = 0,
-  subagents = EMPTY_SUBAGENTS,
+  subagents: initialSubagents = EMPTY_SUBAGENTS,
   lifecycleDisplay = null,
   operatorStopped = false,
   stopped = false,
@@ -1676,6 +1683,24 @@ const AgentRow = memo(function AgentRow({
   onRenameBlur,
   onHideFromRail,
 }: AgentRowProps) {
+  const { member, runtime } = useNexusAgentEntry(store, initialMember, initialRuntime);
+  const subagents = store
+    ? readOnly || !isLivePresence(member.presence)
+      ? EMPTY_SUBAGENTS
+      : resolveAgentLiveSubagents({
+          runtime: runtime ?? undefined,
+          member,
+        })
+    : initialSubagents;
+  const activityEnabled = store
+    ? Boolean(
+        !readOnly &&
+        isLivePresence(member.presence) &&
+        !operatorStopped &&
+        !stopped &&
+        obsBaseline !== null,
+      )
+    : initialActivityEnabled;
   const [menuOpen, setMenuOpen] = useState(false);
   const triggerBtnRef = useRef<HTMLButtonElement | null>(null);
   const subscribeOwnLane = useCallback(

@@ -2,10 +2,14 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   __actionBoardStoreTest,
   hideActionBoardDetail,
+  readActionBoardItems,
+  subscribeActionBoardItems,
 } from "./actionBoardStore";
 
 const hostMocks = vi.hoisted(() => ({
   storage: new Map<string, string>(),
+  storageListeners: new Map<string, Set<() => void>>(),
+  readTextSpy: vi.fn(),
   listActionItems: vi.fn(),
   createActionItem: vi.fn(),
   updateActionItem: vi.fn(),
@@ -37,14 +41,28 @@ vi.mock("@/ui/extensions/host", () => {
         }
       },
       readText(key: string): string | null {
+        hostMocks.readTextSpy(storageKey(namespace, key));
         return hostMocks.storage.get(storageKey(namespace, key)) ?? null;
       },
       remove(key: string): void {
         hostMocks.storage.delete(storageKey(namespace, key));
       },
-      subscribe: () => () => {},
+      subscribe(key: string, listener: () => void): () => void {
+        const fullKey = storageKey(namespace, key);
+        let listeners = hostMocks.storageListeners.get(fullKey);
+        if (!listeners) {
+          listeners = new Set();
+          hostMocks.storageListeners.set(fullKey, listeners);
+        }
+        listeners.add(listener);
+        return () => {
+          listeners?.delete(listener);
+        };
+      },
       writeJson(key: string, value: unknown): void {
-        hostMocks.storage.set(storageKey(namespace, key), JSON.stringify(value));
+        const fullKey = storageKey(namespace, key);
+        hostMocks.storage.set(fullKey, JSON.stringify(value));
+        hostMocks.storageListeners.get(fullKey)?.forEach((fn) => fn());
       },
       writeText(key: string, value: string): void {
         hostMocks.storage.set(storageKey(namespace, key), value);
@@ -61,6 +79,8 @@ const storageKey = (key: string) => `lens:extension:action-board:${key}`;
 
 beforeEach(() => {
   hostMocks.storage.clear();
+  hostMocks.storageListeners.clear();
+  hostMocks.readTextSpy.mockReset();
   hostMocks.listActionItems.mockReset();
   hostMocks.createActionItem.mockReset();
   hostMocks.updateActionItem.mockReset();
@@ -150,5 +170,47 @@ describe("Action Board detail route", () => {
 
     expect(close).toHaveBeenCalledOnce();
     expect(routingMocks.requestPaneActivation).not.toHaveBeenCalled();
+  });
+});
+
+describe("Action Board item cache read memoization (T-1154)", () => {
+  it("serves readActionBoardItems from memory while subscribed and invalidates on cache change or unsubscribe", () => {
+    const cacheKey = storageKey("items:cache:v2");
+    hostMocks.storage.set(
+      cacheKey,
+      JSON.stringify([{ id: "t-1", title: "Alpha", status: "todo", createdAt: 1, updatedAt: 1 }]),
+    );
+
+    const listener = vi.fn();
+    const unsub = subscribeActionBoardItems(listener);
+
+    const first = readActionBoardItems();
+    expect(first.map((item) => item.id)).toEqual(["t-1"]);
+    const readsAfterHydrate = hostMocks.readTextSpy.mock.calls.filter(([k]) => k === cacheKey).length;
+    expect(readsAfterHydrate).toBe(1);
+
+    // Repeated reads while subscribed must not touch storage.readText again.
+    for (let i = 0; i < 30; i += 1) {
+      expect(readActionBoardItems()).toBe(first);
+    }
+    expect(hostMocks.readTextSpy.mock.calls.filter(([k]) => k === cacheKey)).toHaveLength(1);
+
+    // Storage cache change event invalidates the memoized read.
+    hostMocks.storage.set(
+      cacheKey,
+      JSON.stringify([{ id: "t-2", title: "Beta", status: "todo", createdAt: 2, updatedAt: 2 }]),
+    );
+    hostMocks.storageListeners.get(cacheKey)?.forEach((fn) => fn());
+    expect(listener).toHaveBeenCalledTimes(1);
+    expect(readActionBoardItems().map((item) => item.id)).toEqual(["t-2"]);
+    expect(hostMocks.readTextSpy.mock.calls.filter(([k]) => k === cacheKey)).toHaveLength(2);
+
+    // Unsubscribing to zero disables the in-memory gate so direct test writes are read fresh.
+    unsub();
+    hostMocks.storage.set(
+      cacheKey,
+      JSON.stringify([{ id: "t-3", title: "Gamma", status: "todo", createdAt: 3, updatedAt: 3 }]),
+    );
+    expect(readActionBoardItems().map((item) => item.id)).toEqual(["t-3"]);
   });
 });

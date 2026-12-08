@@ -48,15 +48,45 @@ function isLoopsList(value: unknown): value is LoopsList {
   );
 }
 
+const loopsChangedListeners = new Set<() => void>();
+const loopsScopeCache = new Map<string, { data: LoopsList; globalData: LoopsList | null }>();
+
+/** Push signal from the Nexus plugin backend when local jobs/loops change (T-1159). */
+export function notifyLoopsChanged(): void {
+  for (const listener of [...loopsChangedListeners]) listener();
+}
+
+export function subscribeLoopsChanged(listener: () => void): () => void {
+  loopsChangedListeners.add(listener);
+  return () => {
+    loopsChangedListeners.delete(listener);
+  };
+}
+
+export function resetLoopsCacheForTest(): void {
+  loopsScopeCache.clear();
+}
+
 export function useLoopsList(backend: LoopsBackend, projectId?: string, targets: readonly string[] = [], gatewayUrl?: string) {
   const scope = JSON.stringify([projectId ?? null, projectId ? [...new Set(targets)].sort() : [], projectId ? gatewayUrl ?? null : null]);
-  const [state, setState] = useState<ListState | null>(null);
+  const [state, setState] = useState<ListState | null>(() => {
+    const cached = loopsScopeCache.get(scope);
+    return cached ? { scope, data: cached.data, globalData: cached.globalData, error: "" } : null;
+  });
   const generation = useRef(0);
   const scopeEpoch = useRef(0);
+  const inFlightScoped = useRef(false);
+  const pendingRescan = useRef(false);
   const inFlightGlobal = useRef<GlobalScan | null>(null);
   const latestGlobal = useRef<GlobalSnapshot | null>(null);
 
   const refresh = useCallback(async () => {
+    if (inFlightScoped.current) {
+      pendingRescan.current = true;
+      return;
+    }
+    inFlightScoped.current = true;
+    pendingRescan.current = false;
     const request = ++generation.current;
     const epoch = scopeEpoch.current;
     const [project, linkedTargets, gateway] = JSON.parse(scope) as [string | null, string[], string | null];
@@ -100,10 +130,12 @@ export function useLoopsList(backend: LoopsBackend, projectId?: string, targets:
         const globalData = project && latest && latest.scope === scope && latest.epoch === epoch
           ? latest.result
           : null;
+        loopsScopeCache.set(scope, { data, globalData });
         setState({ scope, data, globalData, error: "" });
       }
     } catch {
       if (request === generation.current && epoch === scopeEpoch.current) {
+        if (!project) loopsScopeCache.delete(scope);
         setState(old => ({
           scope,
           // The machine-wide Jobs view's catalog IS the main list: a failed or
@@ -114,30 +146,43 @@ export function useLoopsList(backend: LoopsBackend, projectId?: string, targets:
           error: "Could not refresh jobs from this machine.",
         }));
       }
+    } finally {
+      if (epoch === scopeEpoch.current) {
+        inFlightScoped.current = false;
+        if (pendingRescan.current) {
+          pendingRescan.current = false;
+          void refresh();
+        }
+      }
     }
   }, [backend, scope]);
 
+  // T-1159: Event-driven refresh (no 30 s background polling timer). Loads once
+  // on mount/scope change, then refreshes on pushed `loops_changed` events or
+  // when the window returns to visible.
   useEffect(() => {
-    let active = true;
-    let timer: ReturnType<typeof setTimeout>;
-    async function poll() {
-      if (document.visibilityState !== "hidden") await refresh();
-      if (active) timer = setTimeout(poll, 30000);
-    }
-    void poll();
+    if (document.visibilityState !== "hidden") void refresh();
+    const onChanged = () => {
+      if (document.visibilityState !== "hidden") void refresh();
+    };
+    const unsubscribe = subscribeLoopsChanged(onChanged);
+    document.addEventListener("visibilitychange", onChanged);
     return () => {
-      active = false;
-      clearTimeout(timer);
+      unsubscribe();
+      document.removeEventListener("visibilitychange", onChanged);
       generation.current++;
       scopeEpoch.current++;
+      inFlightScoped.current = false;
+      pendingRescan.current = false;
       inFlightGlobal.current = null;
       latestGlobal.current = null;
     };
   }, [refresh]);
 
+  const cachedForScope = state?.scope === scope ? null : loopsScopeCache.get(scope) ?? null;
   return {
-    data: state?.scope === scope ? state.data : null,
-    globalData: state?.scope === scope ? state.globalData : null,
+    data: state?.scope === scope ? state.data : (cachedForScope?.data ?? null),
+    globalData: state?.scope === scope ? state.globalData : (cachedForScope?.globalData ?? null),
     error: state?.scope === scope ? state.error : "",
     refresh,
   };

@@ -1,4 +1,4 @@
-import { type ComponentProps, type ComponentType, createElement, useMemo, useSyncExternalStore } from "react";
+import { type ComponentProps, type ComponentType, createElement, useCallback, useDeferredValue, useMemo, useSyncExternalStore } from "react";
 import type { Root } from "hast";
 import { visit } from "unist-util-visit";
 import { defaultRehypePlugins, defaultRemarkPlugins, Streamdown } from "streamdown";
@@ -13,7 +13,6 @@ import {
   referenceKindsRevision,
   remarkReferences,
   resolveScopedReference,
-  scopedReferencesRevision,
   subscribeReferenceKinds,
   subscribeScopedReferences,
 } from "@/ui/features/references/references";
@@ -51,9 +50,13 @@ function ReferenceAwareLink({
 
 function BareCodeAgentLink(props: AnchorProps) {
   const scope = useReferenceScope();
-  useSyncExternalStore(subscribeScopedReferences, scopedReferencesRevision, scopedReferencesRevision);
-  const ref = referenceFromHref(props.href);
-  if (!ref || !resolveScopedReference(ref, scope)) return <>{props.children}</>;
+  const ref = useMemo(() => referenceFromHref(props.href), [props.href]);
+  const readResolved = useCallback(
+    () => Boolean(ref && resolveScopedReference(ref, scope)),
+    [ref, scope],
+  );
+  const resolved = useSyncExternalStore(subscribeScopedReferences, readResolved, readResolved);
+  if (!resolved) return <>{props.children}</>;
   return <BudgetedReference {...props} />;
 }
 
@@ -263,7 +266,12 @@ export default function StreamdownMarkdown({
   const rehypePlugins = relativeLinksAsText
     ? (htmlAsText ? PLAIN_LINKS_HTML_AS_TEXT_REHYPE : PLAIN_LINKS_REHYPE)
     : (htmlAsText ? HTML_AS_TEXT_REHYPE : DEFAULT_REHYPE_PLUGINS);
-  const markdownContent = linkifyBareLocalFilePaths(content, { provenance: true });
+  const deferredContent = useDeferredValue(content);
+  const effectiveContent = mode === "static" ? content : deferredContent;
+  const markdownContent = useMemo(
+    () => linkifyBareLocalFilePaths(effectiveContent, { provenance: true }),
+    [effectiveContent],
+  );
   const merged = useMemo(() => {
     const caller = components?.a as ComponentType<AnchorProps> | string | undefined;
     return {

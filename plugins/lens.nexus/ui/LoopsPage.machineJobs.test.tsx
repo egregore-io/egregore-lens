@@ -6,7 +6,7 @@
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { LoopsPage } from "./LoopsPage";
-import type { LoopCandidate, LoopRow, LoopsBackend, LoopsList } from "./loopsApi";
+import { notifyLoopsChanged, resetLoopsCacheForTest, type LoopCandidate, type LoopRow, type LoopsBackend, type LoopsList } from "./loopsApi";
 
 const machineLoop: LoopRow = {
   id: "global-housekeeping",
@@ -70,6 +70,7 @@ async function flush() {
 
 beforeEach(() => {
   window.localStorage.clear();
+  resetLoopsCacheForTest();
 });
 
 afterEach(async () => {
@@ -97,19 +98,19 @@ describe("Machine-wide Jobs view safety (ported from the retired project Global 
     await flush();
     expect(screen.getByText("Global housekeeping")).toBeTruthy();
 
-    await act(async () => { await vi.advanceTimersByTimeAsync(30000); });
+    await act(async () => { notifyLoopsChanged(); await Promise.resolve(); await Promise.resolve(); });
     expect(scan).toBe(2);
     expect(screen.getByRole("alert").textContent).toContain("Could not refresh jobs");
     expect(screen.queryByText("Global housekeeping")).toBeNull();
     expect(screen.queryByRole("button", { name: "Inspect Global housekeeping" })).toBeNull();
 
-    await act(async () => { await vi.advanceTimersByTimeAsync(30000); });
+    await act(async () => { notifyLoopsChanged(); await Promise.resolve(); await Promise.resolve(); });
     expect(scan).toBe(3);
     expect(screen.queryByText("Global housekeeping")).toBeNull();
     expect(screen.queryByText("No jobs found on this machine.")).toBeNull();
   });
 
-  it("single-flights a hung machine catalog scan: polls never pile up, scanning resumes after settlement", async () => {
+  it("single-flights a hung machine catalog scan with zero background polling, and rescans on push after settlement (T-1159)", async () => {
     vi.useFakeTimers();
     let resolveHung!: (value: unknown) => void;
     const hung = new Promise(resolve => { resolveHung = resolve; });
@@ -128,7 +129,7 @@ describe("Machine-wide Jobs view safety (ported from the retired project Global 
     expect(scans).toBe(1);
     expect(screen.getByText("Reading jobs…")).toBeTruthy();
 
-    // Several poll periods pass while the first scan is still hung.
+    // No background polling occurs even after 95 s while hung.
     await act(async () => { await vi.advanceTimersByTimeAsync(95000); });
     expect(scans).toBe(1);
 
@@ -139,8 +140,8 @@ describe("Machine-wide Jobs view safety (ported from the retired project Global 
     expect(screen.getByText("Global housekeeping")).toBeTruthy();
     expect(scans).toBe(1);
 
-    // After settlement the next poll starts exactly one fresh scan.
-    await act(async () => { await vi.advanceTimersByTimeAsync(30000); });
+    // After settlement, a pushed loops_changed notification starts one fresh scan.
+    await act(async () => { notifyLoopsChanged(); await Promise.resolve(); await Promise.resolve(); });
     expect(scans).toBe(2);
   });
 
@@ -164,7 +165,7 @@ describe("Machine-wide Jobs view safety (ported from the retired project Global 
     const dialog = screen.getByRole("dialog", { name: "Delete job" });
     const confirmBtn = within(dialog).getByRole("button", { name: "Delete job" });
 
-    await act(async () => { await vi.advanceTimersByTimeAsync(30000); });
+    await act(async () => { notifyLoopsChanged(); await Promise.resolve(); await Promise.resolve(); });
     expect(scan).toBe(2);
     expect(screen.queryByRole("dialog", { name: "Delete job" })).toBeNull();
     fireEvent.click(confirmBtn);
@@ -194,14 +195,14 @@ describe("Machine-wide Jobs view safety (ported from the retired project Global 
     const dialog = screen.getByRole("dialog", { name: "Delete job" });
     const confirmBtn = within(dialog).getByRole("button", { name: "Delete job" });
 
-    await act(async () => { await vi.advanceTimersByTimeAsync(30000); });
+    await act(async () => { notifyLoopsChanged(); await Promise.resolve(); await Promise.resolve(); });
     expect(scan).toBe(2);
     expect(screen.queryByRole("dialog", { name: "Delete job" })).toBeNull();
     fireEvent.click(confirmBtn);
     await flush();
     expect(invoke.mock.calls.filter(([verb]) => verb === "loops_delete")).toHaveLength(0);
 
-    await act(async () => { await vi.advanceTimersByTimeAsync(30000); });
+    await act(async () => { notifyLoopsChanged(); await Promise.resolve(); await Promise.resolve(); });
     expect(scan).toBe(3);
     expect(screen.queryByRole("dialog", { name: "Delete job" })).toBeNull();
     expect(invoke.mock.calls.filter(([verb]) => verb === "loops_delete")).toHaveLength(0);
@@ -226,7 +227,7 @@ describe("Machine-wide Jobs view safety (ported from the retired project Global 
     fireEvent.click(within(inspector).getByRole("button", { name: "Edit" }));
     const saveBtn = within(screen.getByRole("dialog", { name: "Edit job" })).getByRole("button", { name: "Save changes" });
 
-    await act(async () => { await vi.advanceTimersByTimeAsync(30000); });
+    await act(async () => { notifyLoopsChanged(); await Promise.resolve(); await Promise.resolve(); });
     expect(screen.queryByRole("dialog", { name: "Edit job" })).toBeNull();
     fireEvent.click(saveBtn);
     await flush();
@@ -234,7 +235,7 @@ describe("Machine-wide Jobs view safety (ported from the retired project Global 
 
     fireEvent.click(screen.getByRole("button", { name: "New job" }));
     expect(screen.getByRole("dialog", { name: "New job" })).toBeTruthy();
-    await act(async () => { await vi.advanceTimersByTimeAsync(30000); });
+    await act(async () => { notifyLoopsChanged(); await Promise.resolve(); await Promise.resolve(); });
     expect(screen.getByRole("dialog", { name: "New job" })).toBeTruthy();
   });
 

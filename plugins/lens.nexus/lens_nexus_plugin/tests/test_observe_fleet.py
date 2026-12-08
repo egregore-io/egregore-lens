@@ -60,6 +60,20 @@ def test_fresh_socket_subscribes_from_zero_not_the_stored_cursor():
     assert cursors == {FLEET_STATUS_TOPIC: 0, "sys.other.topic": 0}
 
 
+def test_fresh_socket_resumes_from_after_seq_when_stream_epoch_is_negotiated():
+    """T-1159: Once the Gateway negotiates a streamEpoch, reconnects resume from
+    each topic's last received afterSeq instead of resetting to 0."""
+    cursors = {FLEET_STATUS_TOPIC: 500, "sys.message.thread.ops": 42}
+
+    frames = fresh_socket_subscribe_frames(cursors, stream_epoch="boot-abc")
+
+    assert frames == [
+        {"t": "subscribe", "topic": FLEET_STATUS_TOPIC, "afterSeq": 500, "streamEpoch": "boot-abc"},
+        {"t": "subscribe", "topic": "sys.message.thread.ops", "afterSeq": 42, "streamEpoch": "boot-abc"},
+    ]
+    assert cursors == {FLEET_STATUS_TOPIC: 500, "sys.message.thread.ops": 42}
+
+
 def test_topic_event_reader_stop_exits_idle_websocket_promptly(monkeypatch):
     """stop() must cancel an idle ws receive immediately so replaced readers
     never leak zombie nexus-topic-events threads or open sockets (T-645)."""

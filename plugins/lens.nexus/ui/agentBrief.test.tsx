@@ -11,6 +11,7 @@ import {
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { NexusUi } from "./runtime";
 import { AgentBrief, dispatchAgentBriefLifecycle } from "./agentBrief";
+import { resetNexusStatusCacheForTest } from "./nexusStatusCache";
 import type { PluginContext } from "./plugin-api";
 import type { NexusRuntime } from "./model";
 import telemetryFixture from "../tests/fixtures/runtime.telemetry.json";
@@ -20,6 +21,8 @@ import type { SurfaceRenderProps } from "./plugin-api";
 
 afterEach(() => {
   cleanup();
+  resetNexusStatusCacheForTest();
+  window.localStorage.clear();
 });
 
 describe("AgentBrief", () => {

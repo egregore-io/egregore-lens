@@ -1227,3 +1227,170 @@ describe("T-601 deleted-agent tombstones and error classification", () => {
     expect(store.getSnapshot().members).toEqual([retainedMember]);
   });
 });
+
+describe("NexusStore live status coalescing (T-1154)", () => {
+  const memberRow = (sessionId: string, presence: string) => ({
+    agentId: `a_${sessionId}`,
+    identity: `id-${sessionId}`,
+    name: sessionId.replace("s_", ""),
+    sessionId,
+    agent: "claude",
+    role: null,
+    presence,
+    currentWork: null,
+  });
+
+  it("commits leading edge immediately and coalesces burst status events into one trailing commit", async () => {
+    vi.useFakeTimers();
+    try {
+      const { ctx } = contextWith({
+        status: CONNECTED,
+        threads: { threads: [] },
+        members: { members: [memberRow("s_iris", "online"), memberRow("s_otto", "online")] },
+      });
+      const store = new NexusStore(ctx, { statusCoalesceMs: 160 });
+      await store.refresh();
+
+      const commits = vi.fn();
+      store.subscribe(commits);
+
+      // Leading edge commits synchronously.
+      store.applyBusEvent({
+        kind: "agent_lifecycle",
+        lifecycle: "status",
+        sessionId: "s_iris",
+        currentWork: "step 0",
+        data: { presence: "busy" },
+      });
+      expect(commits).toHaveBeenCalledTimes(1);
+      expect(store.getSnapshot().members.find((m) => m.sessionId === "s_iris")?.currentWork).toBe("step 0");
+
+      // Rapid burst within the coalescing window buffers without committing on every event.
+      for (let i = 1; i <= 10; i++) {
+        store.applyBusEvent({
+          kind: "agent_lifecycle",
+          lifecycle: "status",
+          sessionId: i % 2 === 0 ? "s_iris" : "s_otto",
+          currentWork: `step ${i}`,
+          data: { presence: i % 2 === 0 ? "busy" : "online" },
+        });
+      }
+      expect(commits).toHaveBeenCalledTimes(1);
+
+      // Trailing edge flushes all latest values in one commit.
+      vi.advanceTimersByTime(160);
+      expect(commits).toHaveBeenCalledTimes(2);
+      expect(store.getSnapshot().members.find((m) => m.sessionId === "s_iris")?.currentWork).toBe("step 10");
+      expect(store.getSnapshot().members.find((m) => m.sessionId === "s_otto")?.currentWork).toBe("step 9");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("discards buffered status patches when an agent is retired or the store is disposed", async () => {
+    vi.useFakeTimers();
+    try {
+      const { ctx } = contextWith({
+        status: CONNECTED,
+        threads: { threads: [] },
+        members: { members: [memberRow("s_iris", "online"), memberRow("s_otto", "online")] },
+      });
+      const store = new NexusStore(ctx, { statusCoalesceMs: 160 });
+      await store.refresh();
+
+      const commits = vi.fn();
+      store.subscribe(commits);
+
+      store.applyBusEvent({
+        kind: "agent_lifecycle",
+        lifecycle: "status",
+        sessionId: "s_iris",
+        currentWork: "leading",
+        data: { presence: "busy" },
+      });
+      store.applyBusEvent({
+        kind: "agent_lifecycle",
+        lifecycle: "status",
+        sessionId: "s_iris",
+        currentWork: "buffered-before-delete",
+        data: { presence: "busy" },
+      });
+      expect(commits).toHaveBeenCalledTimes(1);
+
+      store.retireDeletedAgent({ agentId: "a_s_iris", sessionId: "s_iris" });
+      expect(store.getSnapshot().members.some((m) => m.sessionId === "s_iris")).toBe(false);
+      const commitsAfterRetire = commits.mock.calls.length;
+
+      vi.advanceTimersByTime(200);
+      expect(commits).toHaveBeenCalledTimes(commitsAfterRetire);
+      expect(store.getSnapshot().members.some((m) => m.sessionId === "s_iris")).toBe(false);
+
+      // Buffered patch before dispose must never fire after dispose.
+      store.applyBusEvent({
+        kind: "agent_lifecycle",
+        lifecycle: "status",
+        sessionId: "s_otto",
+        currentWork: "leading-otto",
+        data: { presence: "busy" },
+      });
+      store.applyBusEvent({
+        kind: "agent_lifecycle",
+        lifecycle: "status",
+        sessionId: "s_otto",
+        currentWork: "buffered-before-dispose",
+        data: { presence: "busy" },
+      });
+      const commitsBeforeDispose = commits.mock.calls.length;
+      store.dispose();
+      vi.advanceTimersByTime(200);
+      expect(commits).toHaveBeenCalledTimes(commitsBeforeDispose);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("notifies only the changed agent via subscribeAgent and skips subscribeFleetStructure on volatile status patches (T-1154/T-1159)", async () => {
+    const { ctx } = contextWith({
+      status: CONNECTED,
+      threads: { threads: [] },
+      members: { members: [memberRow("s_iris", "online"), memberRow("s_otto", "online")] },
+    });
+    const store = new NexusStore(ctx, { statusCoalesceMs: 0 });
+    await store.refresh();
+
+    const onStructure = vi.fn();
+    const onIris = vi.fn();
+    const onOtto = vi.fn();
+    const unsubStructure = store.subscribeFleetStructure(onStructure);
+    const unsubIris = store.subscribeAgent({ sessionId: "s_iris", agentId: "a_s_iris", name: "iris" }, onIris);
+    const unsubOtto = store.subscribeAgent({ sessionId: "s_otto", agentId: "a_s_otto", name: "otto" }, onOtto);
+
+    // Volatile status patch on iris notifies ONLY iris (not otto, not fleet structure).
+    store.applyBusEvent({
+      kind: "agent_lifecycle",
+      lifecycle: "status",
+      sessionId: "s_iris",
+      currentWork: "triaging",
+      data: { presence: "busy" },
+    });
+    expect(onIris).toHaveBeenCalledTimes(1);
+    expect(onOtto).not.toHaveBeenCalled();
+    expect(onStructure).not.toHaveBeenCalled();
+
+    // Conversation revision bump does not notify agent or fleet structure subscribers.
+    store.applyBusEvent({ kind: "message", thread: "lens" });
+    expect(onIris).toHaveBeenCalledTimes(1);
+    expect(onOtto).not.toHaveBeenCalled();
+    expect(onStructure).not.toHaveBeenCalled();
+
+    // Structural agent deletion notifies structure + affected agent.
+    store.retireDeletedAgent({ agentId: "a_s_iris", sessionId: "s_iris" });
+    expect(onStructure).toHaveBeenCalledTimes(1);
+    expect(onIris).toHaveBeenCalledTimes(2);
+    expect(onOtto).not.toHaveBeenCalled();
+
+    unsubStructure();
+    unsubIris();
+    unsubOtto();
+  });
+});

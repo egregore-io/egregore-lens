@@ -3,7 +3,7 @@
 // comments port, builds the delivery of the file's project (the project whose
 // linked folder holds it, else the active project) and owns what the side
 // pane shows.
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { X } from "lucide-react";
 import type { WorkspaceFileReadResult, ToolCallChip } from "@/lib/types";
 import type { SessionMeta } from "@/runtime/types/sessions";
@@ -215,15 +215,23 @@ export type StandaloneFileAgent = {
   selectOwner(linkId: string): void;
 };
 
+export type RequestedFileThreadFocus = Readonly<{
+  path: string;
+  threadAlias: string;
+  nonce: number;
+}>;
+
 export function useFileReaderComments({
   file,
   historical,
   refreshFile,
+  requestedThreadFocus = null,
 }: {
   file: WorkspaceFileReadResult | null;
   /** An earlier version is shown: no comments on it. */
   historical: boolean;
   refreshFile: (path: string) => Promise<unknown>;
+  requestedThreadFocus?: RequestedFileThreadFocus | null;
 }): {
   margin: FileReaderComments | null;
   panel: ReactNode;
@@ -364,6 +372,24 @@ export function useFileReaderComments({
     setOverviewOpenPath((current) => (current === path ? current : null));
     setSourceBlocked(null);
   }, [path]);
+  const handledThreadFocusNonceRef = useRef<number | null>(null);
+  useEffect(() => {
+    if (
+      !requestedThreadFocus ||
+      !path ||
+      requestedThreadFocus.path !== path ||
+      handledThreadFocusNonceRef.current === requestedThreadFocus.nonce
+    ) {
+      return;
+    }
+    handledThreadFocusNonceRef.current = requestedThreadFocus.nonce;
+    setOverviewOpenPath(null);
+    setFocus({
+      kind: "thread",
+      path,
+      threadAlias: requestedThreadFocus.threadAlias,
+    });
+  }, [path, requestedThreadFocus]);
   const close = useCallback(() => {
     setFocus(null);
     setOverviewOpenPath(null);

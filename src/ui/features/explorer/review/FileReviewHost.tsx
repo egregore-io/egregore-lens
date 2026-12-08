@@ -19,6 +19,7 @@ import { formatRelativeTime } from "@/ui/design/utils/relativeTime";
 import {
   fileCommentProjectId,
   useActiveProjectId,
+  type RequestedFileThreadFocus,
   type StandaloneFileAgent,
 } from "../useFileReaderComments";
 import { sendReviewNote } from "./sendReviewNote";
@@ -60,6 +61,7 @@ interface HostProps {
   kind: "pdf" | "image" | "html";
   projectRoot: string | null;
   standaloneAgent?: StandaloneFileAgent | null;
+  requestedThreadFocus?: RequestedFileThreadFocus | null;
 }
 
 type SnapshotResult = Awaited<ReturnType<typeof sendReviewSnapshot>>;
@@ -166,7 +168,13 @@ export function FileReviewHost(props: HostProps) {
   return <FileReviewVisit key={props.path} {...props} />;
 }
 
-function FileReviewVisit({ path, kind, projectRoot, standaloneAgent }: HostProps) {
+function FileReviewVisit({
+  path,
+  kind,
+  projectRoot,
+  standaloneAgent,
+  requestedThreadFocus = null,
+}: HostProps) {
   const api = useLensRuntimeOptional()?.comments.review;
   const port = useRuntimeCommentsPort();
   const [file, setFile] = useState<ReviewFile | null>(null);
@@ -203,6 +211,23 @@ function FileReviewVisit({ path, kind, projectRoot, standaloneAgent }: HostProps
   } | null>(null);
   const [pickerOpen, setPickerOpen] = useState(false);
   const [activeNoteId, setActiveNoteId] = useState<string | null>(null);
+  const handledThreadFocusNonceRef = useRef<number | null>(null);
+  useEffect(() => {
+    if (
+      !requestedThreadFocus ||
+      !file ||
+      (requestedThreadFocus.path !== path && requestedThreadFocus.path !== file.path) ||
+      handledThreadFocusNonceRef.current === requestedThreadFocus.nonce
+    ) {
+      return;
+    }
+    const matched = file.marks.find(
+      (mark) => mark.thread.ref === requestedThreadFocus.threadAlias,
+    );
+    if (!matched) return;
+    handledThreadFocusNonceRef.current = requestedThreadFocus.nonce;
+    setActiveNoteId(matched.thread.id);
+  }, [file, path, requestedThreadFocus]);
   const [storedChoice, setStoredChoice] = useState<{ id: string; linkId: string } | null>(null);
   const storedMark = fileOwnerMode
     ? file?.marks.find((mark) => mark.thread.id === activeNoteId && mark.thread.project_id !== null) ?? null

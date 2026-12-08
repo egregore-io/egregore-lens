@@ -322,6 +322,20 @@
   letter-spacing: 0.06em;
   line-height: 1.4;
 }
+.nx-inbox-place[data-kind="file"] {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 24ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  padding: 0 var(--lens-space-1);
+  border: var(--lens-border-width) solid color-mix(in srgb, var(--lens-accent) 32%, var(--lens-border-strong));
+  border-radius: var(--lens-radius-sm);
+  background: color-mix(in srgb, var(--lens-accent) 8%, transparent);
+  color: var(--lens-text-secondary);
+  font-size: calc(var(--lens-text-micro) * 0.92);
+  line-height: 1.45;
+}
 .nx-inbox-when {
   display: inline-flex;
   flex: none;

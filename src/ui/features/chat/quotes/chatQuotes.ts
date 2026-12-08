@@ -187,7 +187,7 @@ export function listItemRowProof(row: {
   if (row.role !== "assistant" || row.streaming === true) return null;
   const metadata = record(row.metadata);
   if (!metadata || metadata.source !== "nexus") return null;
-  if ("taskDiscussion" in metadata || "decisionDiscussion" in metadata || "recordingEvidence" in metadata) return null;
+  if ("taskDiscussion" in metadata || "decisionDiscussion" in metadata || "fileDiscussion" in metadata || "recordingEvidence" in metadata) return null;
   const session = record(metadata.nexusSession);
   if (session) return sessionRowProof(metadata, session);
   if ("projection" in metadata) return null;
@@ -308,7 +308,10 @@ export function quoteFromRow(
   const metadata = record(row.metadata) ?? {};
   const author = record(metadata.author);
   const nexus = record(metadata.nexus);
-  const discussion = record(metadata.taskDiscussion) ?? record(metadata.decisionDiscussion);
+  const discussion =
+    record(metadata.taskDiscussion) ??
+    record(metadata.decisionDiscussion) ??
+    record(metadata.fileDiscussion);
   const human = row.role === "user";
   const name =
     text(author?.name) ??
@@ -318,17 +321,19 @@ export function quoteFromRow(
   const kind = text(author?.kind);
   const mode = text(nexus?.mode);
   const target = text(nexus?.target);
-  // A task's T-<n> or a decision's D-<n>: either names its comment thread.
+  // A task's T-<n>, a decision's D-<n>, or a file comment's TH-<n> names its comment thread.
   const subjectRef = text(discussion?.taskRef) ?? text(discussion?.decisionRef);
   const threadRef = text(discussion?.threadRef);
   const where: ChatQuotePlace | null =
     subjectRef && threadRef
       ? { kind: "comment-thread", id: `${subjectRef}/${threadRef}` }
-      : mode === "thread" && target
-        ? { kind: "channel", name: target }
-        : mode === "dm" && target
-          ? { kind: "dm", peer: target }
-          : null;
+      : discussion && threadRef
+        ? { kind: "comment-thread", id: threadRef }
+        : mode === "thread" && target
+          ? { kind: "channel", name: target }
+          : mode === "dm" && target
+            ? { kind: "dm", peer: target }
+            : null;
   return {
     id: options.id ?? `${row.id}:${Date.now().toString(36)}:${Math.random().toString(36).slice(2, 8)}`,
     rowId: row.id,

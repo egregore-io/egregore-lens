@@ -30,7 +30,11 @@ import { isWorkspaceResource } from "@/ui/extensions/projects-dashboard/projectW
 import { ProjectFilesTree } from "./ProjectFilesTree";
 import { FileViewer, type FileViewerLeaveGuard } from "./FileViewer";
 import { FileVersionRail } from "./FileVersionRail";
-import { useActiveProjectId, useFileReaderComments } from "./useFileReaderComments";
+import {
+  useActiveProjectId,
+  useFileReaderComments,
+  type RequestedFileThreadFocus,
+} from "./useFileReaderComments";
 import { contentTypeFor } from "./browserTabs";
 import {
   FILES_SCAFFOLD_KEY,
@@ -86,6 +90,8 @@ export function ExplorerSurface({
   const contextScopeSnapshot = useContextScopeSnapshot();
   const previewPlacement = usePreviewPlacement(surfaceId);
   const leaveGuardRef = useRef<FileViewerLeaveGuard | null>(null);
+  const [requestedThreadFocus, setRequestedThreadFocus] =
+    useState<RequestedFileThreadFocus | null>(null);
   const explorer = useExplorerSurfaceState({
     associations:
       contract?.capabilities.scaffold.available === true
@@ -96,14 +102,24 @@ export function ExplorerSurface({
     contextScopeBinding: pane?.contextScopeBinding,
     contextScopeSnapshot,
     instanceState: contract?.instanceState,
-    onExternalFileOpen: (path, run) => {
+    onExternalFileOpen: (path, run, options) => {
       changeFace("edit");
-      if (leaveGuardRef.current) {
+      const finish = () => {
+        if (options?.commentThreadRef) {
+          setRequestedThreadFocus({
+            path,
+            threadAlias: options.commentThreadRef,
+            nonce: options.nonce ?? Date.now(),
+          });
+        }
+        run();
+      };
+      if (leaveGuardRef.current && !options?.alreadyOpen) {
         const name = path.split("/").filter(Boolean).pop() || path;
-        leaveGuardRef.current({ targetLabel: name, targetPath: path, run });
+        leaveGuardRef.current({ targetLabel: name, targetPath: path, run: finish });
         return;
       }
-      run();
+      finish();
     },
     preferredScaffoldKey: FILES_SCAFFOLD_KEY,
     surfaceId,
@@ -120,6 +136,7 @@ export function ExplorerSurface({
     file: explorer.activeFile,
     historical: Boolean(versions.preview),
     refreshFile: explorer.refreshFile,
+    requestedThreadFocus,
   });
   const [treeWidthPx, setTreeWidthPx] = useState(TREE_DEFAULT_WIDTH_PX);
   // The comment panel sits in its own right-side seat alongside the left tree (v27 B-179 / B-202).
@@ -351,6 +368,7 @@ export function ExplorerSurface({
                 kind={kind}
                 projectRoot={activeProjectRoot}
                 standaloneAgent={comments.standaloneAgent}
+                requestedThreadFocus={requestedThreadFocus}
               />
             </Suspense>
           )}
@@ -390,6 +408,7 @@ export function ExplorerSurface({
           onRefreshCleanPreview={explorer.refreshCleanPreview}
           leaveGuardRef={leaveGuardRef}
           fileComments={comments.margin}
+          requestedThreadFocus={requestedThreadFocus}
           ownerControl={comments.ownerControl}
           standaloneAgent={comments.standaloneAgent}
           ownershipBar={comments.ownershipBar}

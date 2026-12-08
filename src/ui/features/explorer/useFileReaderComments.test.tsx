@@ -906,4 +906,29 @@ describe("T-947 cross-project discovery, 3-tier auto-pick, and narrow header fol
     expect(shown.some((item) => item.id === "owner")).toBe(true);
     expect(folded.some((item) => item.id === "owner")).toBe(false);
   });
+
+  it("focuses the requested file comment thread when requestedThreadFocus matches the active file path and ignores mismatched paths", async () => {
+    hoisted.port = portWith(null);
+    const { result, rerender } = renderHook(
+      ({ requestedThreadFocus }: { requestedThreadFocus: { path: string; threadAlias: string; nonce: number } | null }) =>
+        useFileReaderComments({
+          file,
+          historical: false,
+          refreshFile: async () => undefined,
+          requestedThreadFocus,
+        }),
+      { initialProps: { requestedThreadFocus: { path: "/other/file.md", threadAlias: "TH-99", nonce: 1 } } },
+    );
+
+    expect(result.current.margin?.focus).toBeNull();
+
+    rerender({ requestedThreadFocus: { path: file.path, threadAlias: "TH-398", nonce: 2 } });
+    await waitFor(() =>
+      expect(result.current.margin?.focus).toEqual({
+        kind: "thread",
+        path: file.path,
+        threadAlias: "TH-398",
+      }),
+    );
+  });
 });

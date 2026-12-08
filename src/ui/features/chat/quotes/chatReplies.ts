@@ -160,7 +160,9 @@ export function replyTargetFromRow(
   const authorMeta = record(metadata.author);
   const nexus = record(metadata.nexus);
   const discussion =
-    record(metadata.taskDiscussion) ?? record(metadata.decisionDiscussion);
+    record(metadata.taskDiscussion) ??
+    record(metadata.decisionDiscussion) ??
+    record(metadata.fileDiscussion);
   const human = row.role === "user";
   const author =
     text(authorMeta?.name) ??

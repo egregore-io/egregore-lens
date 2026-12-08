@@ -26,6 +26,7 @@ import {
 } from "./channelMessage";
 import { makeChannelIntroTurn, NEXUS_CHANNEL_INTRO_KIND } from "./channelIntro";
 import { makeNexusSignalTurn, NEXUS_SIGNAL_KIND } from "./signalTile";
+import { openChatFileInRail } from "@/ui/workbench/routing/openChatFile";
 import { HarnessNoticeTurn, NEXUS_HARNESS_NOTICE_KIND } from "./harnessNotice";
 import {
   CompactionTranscriptMarker,
@@ -210,6 +211,13 @@ const plugin: LensPlugin = {
             ctx.nav.openSurface("lens.action-board:action-board-decision", { decisionRef, threadRef });
           } catch (error) {
             ctx.fail("Open decision", error);
+          }
+        },
+        (filePath, threadRef) => {
+          try {
+            openChatFileInRail(filePath, { commentThreadRef: threadRef });
+          } catch (error) {
+            ctx.fail("Open file comment", error);
           }
         },
       ),

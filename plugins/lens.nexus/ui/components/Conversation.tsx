@@ -125,6 +125,8 @@ import { countWaitingMessagesDuringCompaction } from "../sessionStreamStore";
 import { sendNowDisabledReason } from "../queueSendNow";
 import type { RailConversation, RailSeenAnchor } from "../railUnread";
 import { anchorFor, inboxItemsFromRows, isGatewayMessageId, type InboxItem } from "../laneInbox";
+import { isDecisionDiscussion, isFileDiscussion } from "../messageThread";
+import { openChatFileInRail } from "@/ui/workbench/routing/openChatFile";
 
 /** How long a lane's rows must stay unchanged before the inbox's first sight
  * places its anchor (a live lane replays its history when it attaches). */
@@ -2693,15 +2695,22 @@ function makeLiveConversation(ui: NexusUi) {
       const discussion = item.discussion;
       if (discussion) {
         try {
-          if ("decisionRef" in discussion) {
+          if (isFileDiscussion(discussion)) {
+            if (discussion.filePath) {
+              openChatFileInRail(discussion.filePath, { commentThreadRef: discussion.threadRef });
+              return;
+            }
+          } else if (isDecisionDiscussion(discussion)) {
             ui.ctx.nav.openSurface("lens.action-board:action-board-decision", { decisionRef: discussion.decisionRef, threadRef: discussion.threadRef });
+            return;
           } else {
             ui.ctx.nav.openSurface("lens.action-board:action-board-task", { taskRef: discussion.taskRef, threadRef: discussion.threadRef });
+            return;
           }
         } catch (error) {
           ui.ctx.fail("Open comment thread", error);
+          return;
         }
-        return;
       }
       if (item.thread) ui.openSideChat("thread", item.thread);
       else ui.openSideChat("dm", item.from, target || undefined);

@@ -449,4 +449,255 @@ describe("SessionAuxiliaryChatBar unified control requests and queue rows", () =
       );
     });
   });
+
+  it("T-1120: renders queued-in-agent tray count, Nexus overflow, Send now sending states, and clears when drained", () => {
+    const sendQueuedNow = vi.fn(async () => {});
+    const makeNativeQueueContract = (
+      pendingMessages: PendingMessage[],
+      nativeQueueSummary?: {
+        trayCount: number;
+        trayMessageCount: number;
+        trayCapacity: number;
+        overflowCount: number;
+        sending: boolean;
+        sendNowAvailable: boolean;
+        lastSendNowTrigger?: "manual" | "auto_threshold";
+      },
+    ): ChatContract =>
+      buildChatContract({
+        ...makeSessionContract(),
+        addOns: {
+          ...createUnavailableChatAddOns(),
+          queue: {
+            available: true,
+            authority: "runtime",
+            redirectMode: "none",
+            pendingMessages,
+            sendQueuedNow,
+            ...(nativeQueueSummary ? { nativeQueueSummary } : {}),
+          },
+        },
+      });
+
+    const waitingMessages: PendingMessage[] = [
+      {
+        id: "cmd_1",
+        commandId: "cmd_1",
+        content: "check the build log",
+        timestamp: 1000,
+        state: "completed",
+        deliveryEvidence: "native_queued",
+        queueOrigin: "operator",
+        queueLocation: "agent_tray",
+        queueMessageCount: 1,
+        readOnly: true,
+      },
+      {
+        id: "native-tray:bus:m_2",
+        content: "trisha ping",
+        timestamp: 0,
+        state: "completed",
+        deliveryEvidence: "native_queued",
+        queueOrigin: "bus",
+        queueLocation: "agent_tray",
+        queueMessageCount: 2,
+        readOnly: true,
+      },
+      {
+        id: "native-overflow:bus:m_17",
+        content: "overflow from peeta",
+        timestamp: 1700,
+        state: "queued",
+        deliveryEvidence: "nexus_overflow",
+        queueOrigin: "bus",
+        queueLocation: "nexus_overflow",
+        queueFrom: "peeta",
+        queueMessageCount: 1,
+        readOnly: true,
+      },
+    ];
+
+    const view = render(
+      <ChatContractProvider
+        contract={makeNativeQueueContract(waitingMessages, {
+          trayCount: 2,
+          trayMessageCount: 3,
+          trayCapacity: 16,
+          overflowCount: 1,
+          sending: false,
+          sendNowAvailable: true,
+        })}
+      >
+        <AuxiliaryChatBar />
+      </ChatContractProvider>,
+    );
+
+    expect(
+      screen.getByText("3 queued in agent · 1 waiting in Nexus"),
+    ).toBeTruthy();
+    expect(screen.getAllByText("Queued in agent")).toHaveLength(2);
+    expect(screen.getByText("Waiting in Nexus")).toBeTruthy();
+    expect(screen.getByText("Bus · 2 msgs ·")).toBeTruthy();
+    expect(screen.getByText("peeta ·")).toBeTruthy();
+    // Read-only tray and bus overflow rows must not expose edit/cancel buttons.
+    expect(screen.queryByRole("button", { name: "Edit queued message" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Cancel queued message" })).toBeNull();
+
+    const sendNowBtn = screen.getByRole("button", {
+      name: "Send queued now",
+    }) as HTMLButtonElement;
+    expect(sendNowBtn.disabled).toBe(false);
+    fireEvent.click(sendNowBtn);
+    expect(sendQueuedNow).toHaveBeenCalledTimes(1);
+
+    // Auto-10 Send now transitions summary and rows visibly to sending.
+    view.rerender(
+      <ChatContractProvider
+        contract={makeNativeQueueContract(
+          waitingMessages.slice(0, 2).map((m) => ({
+            ...m,
+            state: "started",
+            deliveryEvidence: "dispatching",
+          })),
+          {
+            trayCount: 2,
+            trayMessageCount: 10,
+            trayCapacity: 16,
+            overflowCount: 0,
+            sending: true,
+            sendNowAvailable: false,
+            lastSendNowTrigger: "auto_threshold",
+          },
+        )}
+      >
+        <AuxiliaryChatBar />
+      </ChatContractProvider>,
+    );
+    expect(screen.getByText("Auto-sending 10 to agent…")).toBeTruthy();
+    expect(screen.getAllByText("Sending")).toHaveLength(2);
+    const sendingBtn = screen.getByRole("button", {
+      name: "Sending…",
+    }) as HTMLButtonElement;
+    expect(sendingBtn.disabled).toBe(true);
+
+    // While sending is still true even after trayCount reaches 0, the bar and
+    // disabled Sending… button remain steady without flickering.
+    view.rerender(
+      <ChatContractProvider
+        contract={makeNativeQueueContract([], {
+          trayCount: 0,
+          trayMessageCount: 0,
+          trayCapacity: 16,
+          overflowCount: 0,
+          sending: true,
+          sendNowAvailable: false,
+          lastSendNowTrigger: "manual",
+        })}
+      >
+        <AuxiliaryChatBar />
+      </ChatContractProvider>,
+    );
+    expect(screen.getByText("Sending queued messages to agent…")).toBeTruthy();
+    expect(
+      (screen.getByRole("button", { name: "Sending…" }) as HTMLButtonElement).disabled,
+    ).toBe(true);
+
+    // Once agy drains the tray and clears sending, the queue bar disappears completely.
+    view.rerender(
+      <ChatContractProvider contract={makeNativeQueueContract([])}>
+        <AuxiliaryChatBar />
+      </ChatContractProvider>,
+    );
+    expect(screen.queryByTestId("durable-command-queue")).toBeNull();
+  });
+
+  it("T-1120 r2 (Finding 4): keeps reported TUI counts independent of unmatched durable commands and gates Dismiss off synthetic tray/overflow rows", () => {
+    const removeQueuedMessage = vi.fn();
+    const contract = buildChatContract({
+      ...makeSessionContract(),
+      addOns: {
+        ...createUnavailableChatAddOns(),
+        queue: {
+          available: true,
+          authority: "runtime",
+          redirectMode: "none",
+          removeQueuedMessage,
+          sendQueuedNow: vi.fn(async () => {}),
+          nativeQueueSummary: {
+            trayCount: 1,
+            trayMessageCount: 1,
+            trayCapacity: 16,
+            overflowCount: 1,
+            sending: false,
+            sendNowAvailable: true,
+          },
+          pendingMessages: [
+            {
+              id: "native-tray:bus:m_2",
+              content: "synthetic bus tray row",
+              timestamp: 0,
+              state: "completed",
+              deliveryEvidence: "native_queued",
+              queueOrigin: "bus",
+              queueLocation: "agent_tray",
+              queueMessageCount: 1,
+              readOnly: true,
+              dismissible: false,
+            },
+            {
+              id: "native-overflow:bus:m_17",
+              content: "synthetic bus overflow row",
+              timestamp: 1700,
+              state: "queued",
+              deliveryEvidence: "nexus_overflow",
+              queueOrigin: "bus",
+              queueLocation: "nexus_overflow",
+              queueFrom: "peeta",
+              queueMessageCount: 1,
+              readOnly: true,
+              dismissible: false,
+            },
+            {
+              id: "cmd_durable_unmatched",
+              commandId: "cmd_durable_unmatched",
+              content: "unmatched durable queued command",
+              timestamp: 1800,
+              state: "queued",
+            },
+            {
+              id: "cmd_unconfirmed",
+              commandId: "cmd_unconfirmed",
+              content: "unconfirmed awaiting native input",
+              timestamp: 1900,
+              state: "completed",
+              deliveryEvidence: "terminal_uncertain",
+              readOnly: true,
+            },
+          ],
+        },
+      },
+    });
+
+    render(
+      <ChatContractProvider contract={contract}>
+        <AuxiliaryChatBar />
+      </ChatContractProvider>,
+    );
+
+    // Reported TUI count stays 1 (NOT inflated to 2 by cmd_durable_unmatched!).
+    expect(
+      screen.getByText(
+        "1 queued in agent · 1 waiting in Nexus · 1 queued · 1 need attention",
+      ),
+    ).toBeTruthy();
+
+    // Only the command-backed read-only row (cmd_unconfirmed) offers Dismiss — NOT synthetic tray/overflow rows.
+    const dismissButtons = screen.getAllByRole("button", {
+      name: "Dismiss queue message",
+    });
+    expect(dismissButtons).toHaveLength(1);
+    fireEvent.click(dismissButtons[0]!);
+    expect(removeQueuedMessage).toHaveBeenCalledTimes(1);
+    expect(removeQueuedMessage).toHaveBeenCalledWith("cmd_unconfirmed");
+  });
 });

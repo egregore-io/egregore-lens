@@ -3177,8 +3177,33 @@ class NexusBackend:
         gateway = client.configured_gateway
         if not gateway or body.gateway_url.rstrip("/") != gateway.rstrip("/"):
             raise PluginCommandError("runtime watch Gateway no longer matches captured Gateway", kind="user")
-        self._runtime_watches.start(body.watch_id, gateway, body.agent_id, client.auth,
-                                    lambda event: app_handle.emit(RUNTIME_EVENT, event))
+        def emit_runtime_event(event: dict[str, Any]) -> None:
+            frame = event.get("frame") if isinstance(event, dict) and event.get("kind") == "frame" else None
+            if isinstance(frame, dict) and frame.get("t") == "runtime.snapshot":
+                runtimes = frame.get("runtimes")
+                lookup = getattr(getattr(self, "_observers", None), "lookup", None)
+                if isinstance(runtimes, list) and callable(lookup):
+                    for row in runtimes:
+                        if not isinstance(row, dict):
+                            continue
+                        row_agent = row.get("agentId") or body.agent_id
+                        row_session = row.get("runtimeId")
+                        if not isinstance(row_agent, str) or not isinstance(row_session, str) or not row_session:
+                            continue
+                        stopped = (
+                            row.get("active") is False
+                            or row.get("stoppedAt") is not None
+                            or row.get("presence") in ("offline", "stopped")
+                        )
+                        if not stopped:
+                            continue
+                        row_node = row.get("node") if isinstance(row.get("node"), str) and row.get("node").strip() else None
+                        reader = lookup(gateway, row_agent, row_session, row_node) if row_node else lookup(gateway, row_agent, row_session)
+                        revoke = getattr(reader, "revoke_native_queue", None)
+                        if callable(revoke):
+                            revoke(row_session)
+            app_handle.emit(RUNTIME_EVENT, event)
+        self._runtime_watches.start(body.watch_id, gateway, body.agent_id, client.auth, emit_runtime_event)
         return NexusOkResult()
 
     async def runtime_unwatch(self, body: RuntimeUnwatchArgs, app_handle: "AppHandle") -> NexusOkResult:

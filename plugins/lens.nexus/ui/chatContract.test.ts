@@ -122,7 +122,7 @@ describe("buildNexusChatContract", () => {
     const pastedBusDelivery = (key: string, id: string, from: string, body: string) =>
       row(
         key,
-        `\n\n<pasted_content id="7be1">\n<nexus-batch>  <nexus id="${id}" from="${from}" kind="notification" scope="dm" target="dm:s_trisha" receiver="s_trisha">${body}</nexus></nexus-batch>\n</pasted_content>`,
+        `\n\n<pasted_content id="7be1">\n<nexus-batch>  <nexus id="${id}" from="${from}" kind="notification" scope="dm" target="dm:s_trisha" receiver="s_trisha">${body}</nexus></nexus-batch>\n</pasted_content id="7be1">`,
         { mine: true },
       );
 
@@ -164,8 +164,8 @@ describe("buildNexusChatContract", () => {
       const bus3 = busDelivery("bus-3", "m_0013", "Theo", "FYI 2");
       const noop2 = row("noop-2", "No response requested.", { projection: "live-aggregate" });
 
-      expect(project([bus1, noop1, bus2, real, bus3, noop2]).rows.map(({ id, content }) => ({ id, content })))
-        .toEqual([{ id: "real-mid", content: "Here is the answer." }]);
+      expect(project([bus1, noop1, bus2, real, bus3, noop2]).rows)
+        .toMatchObject([{ id: "real-mid", content: "Here is the answer." }]);
 
       // Negative control: real text + no-op text inside the SAME bus turn must stay visible.
       const mixed = project([bus1, row("partial", "Done. ", { projection: "live-aggregate" }), tool, noop1]);

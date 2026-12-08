@@ -370,4 +370,51 @@ describe("ChatTurn", () => {
     );
     expect(renderCalls).toHaveBeenCalledTimes(2);
   });
+
+  it("renders Not delivered status and working Resend button on user bubbles with deliveryStatus=not_delivered", async () => {
+    const resendMessage = vi
+      .fn()
+      .mockRejectedValueOnce(new Error("Gateway offline"))
+      .mockResolvedValueOnce(undefined);
+
+    render(
+      <ChatRowActionsContext.Provider
+        value={{
+          messageAction: "quote",
+          quoteRow: vi.fn(),
+          replyToRow: vi.fn(),
+          resendMessage,
+          activeReply: null,
+          clearReply: vi.fn(),
+        }}
+      >
+        <ChatTurn
+          role="user"
+          content="Interrupted prompt text"
+          timestamp={1}
+          metadata={{
+            deliveryStatus: "not_delivered",
+            deliveryReason: "Interrupted before reply",
+          }}
+        />
+      </ChatRowActionsContext.Provider>,
+    );
+
+    expect(screen.getByText("Interrupted prompt text")).toBeTruthy();
+    expect(screen.getByText(/Not delivered · Interrupted before reply/)).toBeTruthy();
+
+    const resendBtn = screen.getByRole("button", { name: "Resend" });
+    fireEvent.click(resendBtn);
+    await waitFor(() => {
+      expect(screen.getByRole("alert").textContent).toBe("Gateway offline");
+    });
+    expect(resendMessage).toHaveBeenCalledTimes(1);
+    expect(resendMessage).toHaveBeenCalledWith("Interrupted prompt text");
+
+    fireEvent.click(screen.getByRole("button", { name: "Resend" }));
+    await waitFor(() => {
+      expect(screen.queryByRole("alert")).toBeNull();
+    });
+    expect(resendMessage).toHaveBeenCalledTimes(2);
+  });
 });

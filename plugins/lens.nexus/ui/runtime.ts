@@ -290,6 +290,9 @@ type HistoryRow = {
   slashCommand?: NexusSlashCommandPayload | null;
   occurrenceId?: string | null;
   messageId?: string | null;
+  clientMessageId?: string | null;
+  deliveryStatus?: "not_delivered";
+  deliveryReason?: string | null;
   author: string;
   authorKind: string;
   sessionId: string | null;
@@ -3116,9 +3119,19 @@ export class NexusUi {
     if (this.isSessionUnretained(target, exact ?? undefined)) {
       return Promise.resolve();
     }
-    if (exact && !this.memberForAgent(target, exact)) {
+    const needsStatusForLinked =
+      Boolean(exact?.gatewayUrl) && this.store.getSnapshot().status === null;
+    if (exact && (!this.memberForAgent(target, exact) || needsStatusForLinked)) {
       this.restoreKeptSession(target, exact);
       return this.store.refresh().then(async () => {
+        if (exact.gatewayUrl && !this.laneSourceCurrent(exact)) {
+          const currentStatus = this.store.getSnapshot().status;
+          throw new Error(
+            currentStatus === null || currentStatus.connected !== true
+              ? "The Nexus Gateway is not connected"
+              : "This conversation is linked on another Gateway",
+          );
+        }
         if (!this.memberForAgent(target, exact)) {
           if (await this.probeUnretainedExactSession(target, exact)) {
             return;
@@ -4290,6 +4303,7 @@ export class NexusUi {
     unresolved?: (row: NexusStreamRow) => HistoryRow,
     liveAnchors?: ReadonlyMap<string, LiveAnchor>,
     savedEntriesByAnchor?: Map<string, SavedAnchorEntry[]>,
+    interruptedUserInputs?: Map<string, string>,
   ): HistoryRow[] {
     const member = this.memberForAgent(target, authority);
     const sessionId = this.sessionForAgent(target, authority);
@@ -4299,6 +4313,7 @@ export class NexusUi {
     const textItemMeta = new Map<HistoryRow, SavedTextItemMeta>();
     const rowAnchorMeta = new Map<HistoryRow, SavedAnchorEntry>();
     const savedTextItemCounts = new Map<string, number>();
+    const userInputsByClientId = new Map<string, HistoryRow>();
     const openCompactionsByKey = new Map<string, HistoryRow>();
     const openKeyedCompactionsInWindow = new Set<string>();
     const terminatedCompactionKeys = new Set<string>();
@@ -4310,6 +4325,7 @@ export class NexusUi {
     let openUnkeyed: { kind: "text" | "thinking"; row: HistoryRow } | null = null;
     let finalText: HistoryRow | undefined;
     let finalTool: HistoryRow | undefined;
+    let lastUnansweredUserInput: HistoryRow | undefined;
     // An unread stretch of history before a record marks the next drawn row
     // (the record itself may draw nothing, such as a turn end).
     let gapPending = false;
@@ -4703,6 +4719,7 @@ export class NexusUi {
             );
             finalText = row;
             finalTool = undefined;
+            if (data.text.length > 0) lastUnansweredUserInput = undefined;
           }
           recordSavedAnchor(
             eventIndex,
@@ -4732,6 +4749,7 @@ export class NexusUi {
         if (kind === "text") {
           finalText = row;
           finalTool = undefined;
+          if (data.text.length > 0) lastUnansweredUserInput = undefined;
         }
         push(row);
       } else if (kind === "user_input" && typeof data.text === "string") {
@@ -4739,8 +4757,6 @@ export class NexusUi {
         finalTool = undefined;
         textItems.clear();
         openUnkeyed = null;
-        const row: HistoryRow = { ...base, author: me, authorKind: "human", mine: true, presence: null,
-          currentWork: null, body: data.text, tool: null };
         const rawClientMessageId =
           typeof data.clientMessageId === "string"
             ? data.clientMessageId
@@ -4748,6 +4764,21 @@ export class NexusUi {
               ? data.client_message_id
               : "";
         const clientMessageId = rawClientMessageId.trim();
+        const row: HistoryRow = {
+          ...base,
+          ...(clientMessageId ? { clientMessageId } : {}),
+          author: me,
+          authorKind: "human",
+          mine: true,
+          presence: null,
+          currentWork: null,
+          body: data.text,
+          tool: null,
+        };
+        lastUnansweredUserInput = row;
+        if (clientMessageId) {
+          userInputsByClientId.set(clientMessageId, row);
+        }
         recordSavedAnchor(
           eventIndex,
           clientMessageId ? JSON.stringify(["user_input", clientMessageId]) : null,
@@ -4757,12 +4788,35 @@ export class NexusUi {
         );
         push(row);
       } else if (kind === "turn_end") {
+        if (isInterruptedTurnEndData(data)) {
+          const rawTurnEndCid =
+            typeof data.clientMessageId === "string"
+              ? data.clientMessageId
+              : typeof data.client_message_id === "string"
+                ? data.client_message_id
+                : "";
+          const turnEndCid = rawTurnEndCid.trim();
+          const reason = interruptedTurnEndReason(data);
+          if (turnEndCid) {
+            interruptedUserInputs?.set(turnEndCid, reason);
+            const matched = userInputsByClientId.get(turnEndCid);
+            if (matched) {
+              matched.deliveryStatus = "not_delivered";
+              matched.deliveryReason = reason;
+            }
+          } else if (!finalText && !finalTool && lastUnansweredUserInput) {
+            lastUnansweredUserInput.deliveryStatus = "not_delivered";
+            lastUnansweredUserInput.deliveryReason = reason;
+          }
+        }
         if (finalText) finalText.recordedTurnEnded = true;
         else if (finalTool) finalTool.recordedTurnEnded = true;
         finalText = undefined;
         finalTool = undefined;
+        lastUnansweredUserInput = undefined;
         openUnkeyed = null;
       } else if (kind === "tool_call" && typeof data.id === "string" && data.id) {
+        lastUnansweredUserInput = undefined;
         const existing = tools.get(data.id);
         const previous = existing?.tool;
         const input = data.input == null ? undefined
@@ -4877,17 +4931,37 @@ export class NexusUi {
           settled,
         });
       }
-      return foldBareCompactBubbles(
-        this.historyFollowRows(target, me, authority, events, breaks, undefined, liveAnchors),
+      const interruptedByPact = new Map<string, string>();
+      return annotateInterruptedUserRows(
+        foldBareCompactBubbles(
+          this.historyFollowRows(
+            target,
+            me,
+            authority,
+            events,
+            breaks,
+            undefined,
+            liveAnchors,
+            undefined,
+            interruptedByPact,
+          ),
+        ),
+        state.queueCommands,
+        (commandId) => this.sessionStream.isQueueCommandDismissed(key, commandId),
+        interruptedByPact,
       );
     }
     const saved = events.filter(event => event.evidence);
     const live = events.filter(event => !event.evidence);
     if (!saved.some(event => savedHookDocument(event))) {
-      return foldBareCompactBubbles(
-        dedupeCompactionHistoryRows(
-          events.map(event => this.conversationRow(target, me, authority, state, event, breaks.has(rowIdentity(event)))),
+      return annotateInterruptedUserRows(
+        foldBareCompactBubbles(
+          dedupeCompactionHistoryRows(
+            events.map(event => this.conversationRow(target, me, authority, state, event, breaks.has(rowIdentity(event)))),
+          ),
         ),
+        state.queueCommands,
+        (commandId) => this.sessionStream.isQueueCommandDismissed(key, commandId),
       );
     }
     // Anchor live and saved rows strictly by producer-stamped stable ID across
@@ -4907,6 +4981,7 @@ export class NexusUi {
       this.conversationRow(target, me, authority, state, event, breaks.has(rowIdentity(event)));
 
     const savedEntriesByAnchor = new Map<string, SavedAnchorEntry[]>();
+    const interruptedByPact = new Map<string, string>();
     const projection = this.historyFollowRows(
       target,
       me,
@@ -4916,6 +4991,7 @@ export class NexusUi {
       raw,
       undefined,
       savedEntriesByAnchor,
+      interruptedByPact,
     );
     const byKey = new Map(projection.map(row => [row.key, row]));
 
@@ -5158,9 +5234,24 @@ export class NexusUi {
           !liveIncomplete &&
           savedRow?.recordedTurnEnded === true &&
           (Boolean(liveRow.tool) || savedNormalizedMatchesLive);
+        const mergedClientMessageId =
+          liveProjected.clientMessageId ?? savedRow?.clientMessageId ?? undefined;
+        const mergedDelivery =
+          savedRow?.deliveryStatus === "not_delivered"
+            ? {
+                deliveryStatus: "not_delivered" as const,
+                ...(savedRow.deliveryReason
+                  ? { deliveryReason: savedRow.deliveryReason }
+                  : {}),
+              }
+            : {};
         const merged: HistoryRow = preferSavedBody
           ? {
               ...liveProjected,
+              ...(mergedClientMessageId
+                ? { clientMessageId: mergedClientMessageId }
+                : {}),
+              ...mergedDelivery,
               body: savedRow.body,
               ...(savedRow.recordedTurnEnded ? { recordedTurnEnded: true } : {}),
               // Settlement proof belongs to exact rendered bytes, or a
@@ -5177,9 +5268,21 @@ export class NexusUi {
           : preserveRecordedTurnEnded
             ? {
                 ...liveProjected,
+                ...(mergedClientMessageId
+                  ? { clientMessageId: mergedClientMessageId }
+                  : {}),
+                ...mergedDelivery,
                 recordedTurnEnded: true,
               }
-            : liveProjected;
+            : mergedClientMessageId || savedRow?.deliveryStatus === "not_delivered"
+              ? {
+                  ...liveProjected,
+                  ...(mergedClientMessageId
+                    ? { clientMessageId: mergedClientMessageId }
+                    : {}),
+                  ...mergedDelivery,
+                }
+              : liveProjected;
         const hasAnchorGap =
           carriedGap ||
           breaks.has(rowIdentity(savedEvent)) ||
@@ -5196,7 +5299,12 @@ export class NexusUi {
       scanSaved = end.saved + 1;
       scanLive = end.live + 1;
     }
-    return foldBareCompactBubbles(dedupeCompactionHistoryRows(result));
+    return annotateInterruptedUserRows(
+      foldBareCompactBubbles(dedupeCompactionHistoryRows(result)),
+      state.queueCommands,
+      (commandId) => this.sessionStream.isQueueCommandDismissed(key, commandId),
+      interruptedByPact,
+    );
   }
 
   /** Read the moments preceding an offer without mounting a lane or starting an observer. */
@@ -5252,6 +5360,7 @@ export class NexusUi {
     state: ReturnType<NexusSessionStreamStore["getSnapshot"]>, event: NexusStreamRow, gapBefore: boolean,
   ): HistoryRow {
     const member = this.memberForAgent(target, authority);
+    const opInput = event.role === "operator" ? operatorInput(event) : null;
     return ({
       // A marked row always has a saved row before it (historyBreaks).
       ...(gapBefore ? { gapBefore: true } : {}),
@@ -5267,6 +5376,9 @@ export class NexusUi {
           }),
       ...(event.occurrenceId ? { occurrenceId: event.occurrenceId } : {}),
       messageId: event.evidence ? null : event.messageId ?? event.id ?? null,
+      ...(opInput?.clientMessageId
+        ? { clientMessageId: opInput.clientMessageId }
+        : {}),
       author: event.role === "operator" ? me : member?.name ?? target,
       authorKind:
         event.role === "operator" ? "human" : member?.agent ?? "other",
@@ -10824,4 +10936,105 @@ export function provenViewerKey(key: string | null | undefined): string | null {
   } catch {
     return null;
   }
+}
+
+function isInterruptedTurnEndData(data: Record<string, unknown>): boolean {
+  const rawReason =
+    typeof data.reason === "string" ? data.reason.trim().toLowerCase() : "";
+  const rawStatus =
+    typeof data.status === "string" ? data.status.trim().toLowerCase() : "";
+  return (
+    rawReason === "interrupted" ||
+    rawStatus === "interrupted" ||
+    rawReason === "cancelled" ||
+    rawStatus === "cancelled" ||
+    data.interrupted === true
+  );
+}
+
+function interruptedTurnEndReason(data: Record<string, unknown>): string {
+  const rawError = typeof data.error === "string" ? data.error.trim() : "";
+  if (rawError) {
+    if (rawError.toLowerCase() === "prompt interrupted before reply") {
+      return "Interrupted before reply";
+    }
+    return rawError;
+  }
+  const rawReason =
+    typeof data.reason === "string" ? data.reason.trim().toLowerCase() : "";
+  const rawStatus =
+    typeof data.status === "string" ? data.status.trim().toLowerCase() : "";
+  if (rawReason === "cancelled" || rawStatus === "cancelled") {
+    return "Cancelled before reply";
+  }
+  return "Interrupted before reply";
+}
+
+function cancelledQueueDeliveryReason(command: NexusQueueCommand): string {
+  const rawError = typeof command.error === "string" ? command.error.trim() : "";
+  if (rawError) {
+    if (rawError.toLowerCase() === "prompt interrupted before reply") {
+      return "Interrupted before reply";
+    }
+    return rawError;
+  }
+  if (command.errorCode === -32004) {
+    return "Interrupted before reply";
+  }
+  return "Cancelled before reply";
+}
+
+function annotateInterruptedUserRows(
+  rows: readonly HistoryRow[],
+  queueCommands: ReadonlyMap<string, NexusQueueCommand>,
+  isDismissed: (commandId: string) => boolean,
+  interruptedByPact?: ReadonlyMap<string, string>,
+): HistoryRow[] {
+  const cancelledById = new Map<string, string>();
+  for (const command of queueCommands.values()) {
+    if (command.state !== "cancelled") continue;
+    const interrupted =
+      command.errorCode === -32004 ||
+      (typeof command.error === "string" &&
+        command.error.toLowerCase().includes("interrupt"));
+    if (
+      !interrupted &&
+      isDismissed(command.localProjectionId ?? command.commandId)
+    ) {
+      continue;
+    }
+    const reason = cancelledQueueDeliveryReason(command);
+    if (command.commandId) cancelledById.set(command.commandId, reason);
+    if (command.clientMessageId) {
+      cancelledById.set(command.clientMessageId, reason);
+    }
+  }
+  if (!cancelledById.size && !interruptedByPact?.size) {
+    return rows as HistoryRow[];
+  }
+  let changed = false;
+  const next = rows.map((row) => {
+    if (!row.mine || row.tool || row.channel || row.evidence) return row;
+    const cid = row.clientMessageId?.trim() || null;
+    const mid =
+      typeof row.messageId === "string" && row.messageId.trim()
+        ? row.messageId.trim()
+        : null;
+    const reason =
+      (cid ? interruptedByPact?.get(cid) : undefined) ??
+      (mid ? interruptedByPact?.get(mid) : undefined) ??
+      (cid ? cancelledById.get(cid) : undefined) ??
+      (mid ? cancelledById.get(mid) : undefined);
+    if (!reason) return row;
+    if (row.deliveryStatus === "not_delivered" && row.deliveryReason === reason) {
+      return row;
+    }
+    changed = true;
+    return {
+      ...row,
+      deliveryStatus: "not_delivered" as const,
+      deliveryReason: reason,
+    };
+  });
+  return changed ? next : (rows as HistoryRow[]);
 }

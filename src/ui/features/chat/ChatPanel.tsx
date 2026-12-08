@@ -182,6 +182,17 @@ export function ChatPanel({
     [rowReveal],
   );
   const chatQuotes = useChatQuotes({ contract, focusComposer, focusItem, revealRow });
+  const submitMessage = contract.core.composer.submit;
+  const rowActionsValue = useMemo(
+    () =>
+      composer != null && !contract.core.composer.readonly
+        ? {
+            ...chatQuotes.rowActions,
+            resendMessage: (text: string) => submitMessage({ text }),
+          }
+        : INERT_CHAT_ROW_ACTIONS,
+    [chatQuotes.rowActions, composer, contract.core.composer.readonly, submitMessage],
+  );
   const auxQuoteSlot = useChatAuxQuoteSlotState({
     chatId: contract.core.identity.chatId,
     ownerId: composerOwnerId,
@@ -333,7 +344,7 @@ export function ChatPanel({
     <TicketReferenceTarget.Provider value={ticketTarget}>
     <ChatRowRevealContext.Provider value={rowReveal}>
     <ChatQuoteNavigationContext.Provider value={chatQuotes.navigation}>
-    <ChatRowActionsContext.Provider value={composer != null && !contract.core.composer.readonly ? chatQuotes.rowActions : INERT_CHAT_ROW_ACTIONS}>
+    <ChatRowActionsContext.Provider value={rowActionsValue}>
     <ChatComposerOwnerProvider ownerId={composerOwnerId}>
     <ChatAuxQuoteProvider slot={auxQuoteSlot}>
     <ChatContractProvider contract={chatQuotes.quotedContract}>

@@ -1173,6 +1173,16 @@ function makeLiveConversation(ui: NexusUi) {
     // read, send, queue or model authority.
     const waitingForRoster = mode === "session" && Boolean(linkedGatewayUrl && explicitSessionAuthority) &&
       !snapshot.status && (!status || (status.connected && status.gatewayUrl === linkedGatewayUrl));
+    // T-1082: Linked session bootstrap, live observer retention, and lane claim
+    // must wait for the shared store's published connected status for that
+    // Gateway (never race ahead on Conversation's private localStatus while
+    // snapshot.status is null). Non-linked sessions keep working with local/stub
+    // store state and still re-run when snapshot.status connects.
+    const sessionStoreReady =
+      mode !== "session" ||
+      linkedGatewayUrl === null ||
+      (snapshot.status?.connected === true &&
+        snapshot.status.gatewayUrl === linkedGatewayUrl);
     useEffect(() => {
       if (!waitingForRoster || !explicitSessionAuthority) return;
       void ui.restoreKeptSession(target, explicitSessionAuthority);
@@ -1565,10 +1575,29 @@ function makeLiveConversation(ui: NexusUi) {
     // scope read by name on whatever Gateway is connected.
     const linkedThread = mode === "thread" && surfaceRole === "side" && linkedGatewayUrl !== null;
     useEffect(() => {
-      if (!active || !target || linkedSourceBlocked || linkedThread || sessionUnretained) return;
+      if (
+        !active ||
+        !target ||
+        linkedSourceBlocked ||
+        linkedThread ||
+        sessionUnretained ||
+        !sessionStoreReady
+      ) {
+        return;
+      }
       ui.claimLane(mode, target, sessionAuthority);
       return () => ui.releaseLane(mode, target, sessionAuthority);
-    }, [active, linkedSourceBlocked, linkedThread, mode, sessionAuthority, sessionUnretained, target, ui]);
+    }, [
+      active,
+      linkedSourceBlocked,
+      linkedThread,
+      mode,
+      sessionAuthority,
+      sessionStoreReady,
+      sessionUnretained,
+      target,
+      ui,
+    ]);
     // Sessions open ON THE TRANSCRIPT in the main lane — the brief rides
     // the right rail (i chip) via openAgentSession (Earl 2026-07-05:
     // clicking an agent must never hide messages/history). Brief-in-main
@@ -2181,7 +2210,13 @@ function makeLiveConversation(ui: NexusUi) {
       };
       try {
         if (mode === "session") {
-          if (!sessionAuthority || ui.isSessionUnretained?.(target, sessionAuthority)) return;
+          if (
+            !sessionAuthority ||
+            !sessionStoreReady ||
+            ui.isSessionUnretained?.(target, sessionAuthority)
+          ) {
+            return;
+          }
           await ui.bootstrapSession(
             target,
             runtimeSessionId,
@@ -2350,19 +2385,37 @@ function makeLiveConversation(ui: NexusUi) {
       scheduleBoundReReadRetry,
       sessionAuthority,
       sessionLaneKey,
+      sessionStoreReady,
       target,
       ui,
       viewAs,
     ]);
 
     useEffect(() => {
-      if (mode !== "session" || !target || !runtimeSessionId || sessionUnretained) return;
+      if (
+        mode !== "session" ||
+        !target ||
+        !runtimeSessionId ||
+        sessionUnretained ||
+        !sessionStoreReady
+      ) {
+        return;
+      }
       return ui.retainSessionObserver(
         target,
         runtimeSessionId,
         sessionAuthority,
       );
-    }, [mode, runtimeSessionId, sessionAuthority, sessionLaneKey, sessionUnretained, target, ui]);
+    }, [
+      mode,
+      runtimeSessionId,
+      sessionAuthority,
+      sessionLaneKey,
+      sessionStoreReady,
+      sessionUnretained,
+      target,
+      ui,
+    ]);
 
     // Identity changes invalidate local history. A mere focus change does not:
     // opening a right-rail side chat makes the still-visible main thread
@@ -2576,11 +2629,26 @@ function makeLiveConversation(ui: NexusUi) {
         if (command.state === "started" || command.state === "completed") {
           continue;
         }
+        if (command.state === "cancelled") {
+          const dismissed = ui.sessionStream.isQueueCommandDismissed(
+            sessionLaneKey,
+            command.localProjectionId ?? command.commandId,
+          );
+          const interrupted =
+            command.errorCode === -32004 ||
+            (typeof command.error === "string" &&
+              command.error.toLowerCase().includes("interrupt"));
+          // Only withhold explicitly dismissed non-interrupted cancelled rows;
+          // an accepted prompt later rewound/cancelled must never vanish.
+          if (!dismissed || interrupted) {
+            continue;
+          }
+        }
         ids.add(command.commandId);
         if (command.clientMessageId) ids.add(command.clientMessageId);
       }
       return ids;
-    }, [mode, streamSnapshot.queueCommands]);
+    }, [mode, sessionLaneKey, streamSnapshot.queueCommands, ui.sessionStream]);
     const withheldQueueMessageIds = useStableValue(
       rawWithheldQueueMessageIds,
       sameStringSet,
@@ -2592,12 +2660,18 @@ function makeLiveConversation(ui: NexusUi) {
         mode === "session"
           ? ui.sessionConversationRows(target, operator, sessionAuthority)
           : (rows ?? []);
-      const filtered = canonicalRows.filter(
-        (row) =>
-          !row.mine ||
-          !row.messageId ||
-          !withheldQueueMessageIds.has(row.messageId),
-      );
+      const filtered = canonicalRows.filter((row) => {
+        if (!row.mine || row.deliveryStatus === "not_delivered") return true;
+        const rowMessageId = row.messageId?.trim() || null;
+        const rowClientId = row.clientMessageId?.trim() || null;
+        if (rowMessageId && withheldQueueMessageIds.has(rowMessageId)) {
+          return false;
+        }
+        if (rowClientId && withheldQueueMessageIds.has(rowClientId)) {
+          return false;
+        }
+        return true;
+      });
       const stabilized = stabilizeRows(
         prevTranscriptRowsRef.current,
         filtered,
@@ -2613,6 +2687,7 @@ function makeLiveConversation(ui: NexusUi) {
       sessionAuthority,
       streamSnapshot.followingHistory,
       streamSnapshot.openRowIds,
+      streamSnapshot.queueCommands,
       streamSnapshot.rowRevisions,
       streamSnapshot.rows,
       streamSnapshot.settledRowRevisions,
@@ -4653,6 +4728,9 @@ function sameConversationRow(
     a.channel !== b.channel ||
     a.occurrenceId !== b.occurrenceId ||
     a.messageId !== b.messageId ||
+    a.clientMessageId !== b.clientMessageId ||
+    a.deliveryStatus !== b.deliveryStatus ||
+    a.deliveryReason !== b.deliveryReason ||
     a.author !== b.author ||
     a.authorKind !== b.authorKind ||
     a.sessionId !== b.sessionId ||

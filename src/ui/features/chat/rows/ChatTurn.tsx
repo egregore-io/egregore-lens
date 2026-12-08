@@ -199,6 +199,17 @@ function ChatTurnImpl({
   }
   const author = chatItemAuthorFromMetadata(metadata);
   if (role === "user") {
+    const deliveryStatus =
+      metadata?.deliveryStatus === "not_delivered" ? "not_delivered" : undefined;
+    const deliveryReason =
+      typeof metadata?.deliveryReason === "string" &&
+      metadata.deliveryReason.trim()
+        ? metadata.deliveryReason.trim()
+        : undefined;
+    const resendAction =
+      deliveryStatus === "not_delivered" && rowActions.resendMessage
+        ? () => Promise.resolve(rowActions.resendMessage!(content))
+        : undefined;
     return (
       <ChatMessageItem layout="bubble-end" author={author}>
         <UserBubble
@@ -209,11 +220,14 @@ function ChatTurnImpl({
           mediaRefs={imageMediaRefsFromMetadata(metadata)}
           timestamp={timestamp}
           peerConversationCopy={isPeerConversationCopy}
+          deliveryStatus={deliveryStatus}
+          deliveryReason={deliveryReason}
           rewindDisabled={rewindDisabled}
           rewindDisabledReason={rewindDisabledReason}
           onQuote={quoteAction}
           onCopy={() => copyTextToClipboard(content)}
           onEdit={editAction}
+          onResend={resendAction}
         />
       </ChatMessageItem>
     );
@@ -406,9 +420,12 @@ function UserBubble({
   rewindDisabled,
   rewindDisabledReason,
   peerConversationCopy = false,
+  deliveryStatus,
+  deliveryReason,
   onQuote,
   onCopy,
   onEdit,
+  onResend,
 }: {
   content: string;
   reply?: ParsedChatReply | null;
@@ -419,23 +436,84 @@ function UserBubble({
   rewindDisabled: boolean;
   rewindDisabledReason?: string;
   peerConversationCopy?: boolean;
+  deliveryStatus?: "not_delivered";
+  deliveryReason?: string;
   onQuote?: (event: MouseEvent<HTMLElement>) => void;
   onCopy?: () => Promise<void>;
   onEdit?: () => Promise<void>;
+  onResend?: () => Promise<void>;
 }) {
+  const [resending, setResending] = useState(false);
+  const [resendError, setResendError] = useState<string | null>(null);
+  const handleResend = onResend
+    ? async () => {
+        if (resending) return;
+        setResending(true);
+        setResendError(null);
+        try {
+          await onResend();
+        } catch (error) {
+          setResendError(
+            error instanceof Error && error.message
+              ? error.message
+              : "Could not resend message",
+          );
+        } finally {
+          setResending(false);
+        }
+      }
+    : undefined;
+  const bubble = (
+    <div
+      className="lens-chat-user-bubble"
+      data-delivery-status={deliveryStatus}
+    >
+      <ChatMessageReplyHeader reply={reply} />
+      <ChatMessageQuotes quotes={quotes} />
+      {content ? <div className="lens-chat-user-text">{content}</div> : null}
+      <NexusAttachmentCards attachments={nexusAttachmentRefs} />
+      {mediaRefs.length > 0 ? <UserMediaGrid mediaRefs={mediaRefs} /> : null}
+    </div>
+  );
   return (
     <div
       className={`lens-chat-turn lens-chat-turn-user u-stack u-gap-1 ${
         peerConversationCopy ? "lens-chat-turn-peer-context" : ""
       }`}
     >
-      <div className="lens-chat-user-bubble">
-        <ChatMessageReplyHeader reply={reply} />
-        <ChatMessageQuotes quotes={quotes} />
-        {content ? <div className="lens-chat-user-text">{content}</div> : null}
-        <NexusAttachmentCards attachments={nexusAttachmentRefs} />
-        {mediaRefs.length > 0 ? <UserMediaGrid mediaRefs={mediaRefs} /> : null}
-      </div>
+      {deliveryStatus === "not_delivered" ? (
+        <div className="lens-chat-user-column">
+          {bubble}
+          <div
+            className="lens-chat-user-delivery-status"
+            data-delivery-status="not_delivered"
+            role="status"
+            title={deliveryReason}
+          >
+            <span className="lens-chat-user-delivery-label">
+              Not delivered
+              {deliveryReason ? ` · ${deliveryReason}` : ""}
+            </span>
+            {handleResend ? (
+              <button
+                type="button"
+                className="lens-chat-user-resend-btn"
+                disabled={resending}
+                onClick={() => void handleResend()}
+              >
+                {resending ? "Resending…" : "Resend"}
+              </button>
+            ) : null}
+          </div>
+          {resendError ? (
+            <div className="lens-chat-user-delivery-error" role="alert">
+              {resendError}
+            </div>
+          ) : null}
+        </div>
+      ) : (
+        bubble
+      )}
       <div className="lens-chat-user-actions">
         <TurnActionRow
           timestamp={timestamp}

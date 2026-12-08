@@ -55,7 +55,9 @@ const TRISHA_MEMBER = {
   name: "trisha",
   ...TRISHA_IDS,
   agent: "claude",
+  role: "agent",
   presence: "online",
+  currentWork: null,
 };
 
 const disposers: Array<() => void> = [];
@@ -285,5 +287,33 @@ describe("T-1082 reopened: restored linked session pane on cold boot / page relo
       laneObserved: true,
       activeLaneTarget: "trisha",
     });
+  });
+
+  it("direct bootstrapSession with T-1159 cached members while snapshot.status === null waits for store.refresh() instead of rejecting as another Gateway", async () => {
+    writeCachedFleetStatus(
+      GW,
+      { members: [TRISHA_MEMBER], threads: [], runtimes: [] },
+      viewerCacheKey(STATUS_CONNECTED),
+    );
+    flushNexusStatusCacheNow();
+    resetNexusStatusCacheForTest();
+
+    const { ui, invoke, completeInitialRoster } = makeHarness();
+    const refreshPromise = ui.store.refresh();
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(ui.store.getSnapshot().status).toBeNull();
+    expect(ui.store.getSnapshot().members.length).toBeGreaterThan(0);
+
+    const bootstrapPromise = ui.bootstrapSession("trisha", TRISHA_IDS.sessionId, true, {
+      ...TRISHA_IDS,
+      gatewayUrl: GW,
+    });
+    await completeInitialRoster();
+    await refreshPromise;
+    await expect(bootstrapPromise).resolves.toBeUndefined();
+    expect(invoke.mock.calls.some(([v]) => v === "observe_tail")).toBe(true);
   });
 });

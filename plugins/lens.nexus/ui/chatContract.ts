@@ -75,6 +75,14 @@ export type NexusConversationRow = {
   /** Stable upstream message identity, separate from the render key's stream
    * cursor prefix. Used to reconcile an optimistic WebStream input echo. */
   messageId?: string | null;
+  /** Producer clientMessageId correlation on operator input rows (preserved on
+   * PACT user_input records as well as live operator rows). */
+  clientMessageId?: string | null;
+  /** Delivery outcome when an accepted operator turn was subsequently rewound
+   * or cancelled before reply. Never hides the bubble — renders Not delivered
+   * with Resend. */
+  deliveryStatus?: "not_delivered";
+  deliveryReason?: string | null;
   author: string;
   authorKind: string;
   sessionId: string | null;
@@ -294,6 +302,12 @@ export function toChatMessage(
             laneOwner: laneOwner ?? null,
             ...(row.projection ? { projection: row.projection } : {}),
             ...(row.markdownSettled === true ? { markdownSettled: true } : {}),
+            ...(row.mine && row.deliveryStatus === "not_delivered"
+              ? {
+                  deliveryStatus: "not_delivered" as const,
+                  ...(row.deliveryReason ? { deliveryReason: row.deliveryReason } : {}),
+                }
+              : {}),
             // The lane's agent's settled message, answerable item by item
             // (no byline: the session row stays a 1:1 bubble).
             ...(row.boundAgent === true && row.messageId

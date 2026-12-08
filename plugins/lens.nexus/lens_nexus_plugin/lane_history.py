@@ -839,7 +839,15 @@ def observed_row(previous, row):
         and not row.get("turnEnded")
         and _same_exact_turn_end_version(previous, row, old, new)
     ):
-        return {**row, "turnEnded": True}
+        merged = {**row, "turnEnded": True}
+        prev_when = previous.get("when")
+        if (
+            isinstance(prev_when, (int, float))
+            and not isinstance(prev_when, bool)
+            and prev_when > 0
+        ):
+            merged["when"] = prev_when
+        return merged
     return row
 
 

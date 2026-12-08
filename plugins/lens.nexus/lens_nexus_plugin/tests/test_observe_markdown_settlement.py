@@ -315,13 +315,51 @@ def test_t1114_lane_history_observed_row_never_clobbers_updated_tool_or_unstampe
     assert observed_row(unscoped_prev, unscoped_next).get("turnEnded") is None
 
     # 4) Exact identity + exact boot-scoped version + identical tool payload DOES
-    # carry turnEnded onto the incoming row.
+    # carry turnEnded while preserving the original positive display timestamp
+    # (never advancing `when` on a timestamp-less reconnect replay).
     exact_incoming_tool = {
         **stamped_old_tool,
         "when": 105,
     }
     exact_incoming_tool.pop("turnEnded")
     merged_exact = observed_row(stamped_old_tool, exact_incoming_tool)
-    assert merged_exact["when"] == 105
+    assert merged_exact["when"] == 100
     assert merged_exact["tool"] == stamped_old_tool["tool"]
     assert merged_exact.get("turnEnded") is True
+
+    # 5) Bob P2 control: timestamp-less exact replay crossing a waiting request's
+    # opening time (opened_at_ms = 150) preserves original pre-request `when` (100)
+    # and terminal `turnEnded=True`, so waitingRequestContext keeps the reply in
+    # pre-request context (when <= opened_at_ms). Also when previous had when=0,
+    # a positive timestamp correction is accepted.
+    offer_opened_at_ms = 150
+    pre_offer_reply = {
+        "id": "occ-pre-offer",
+        "occurrenceId": "occ-pre-offer",
+        "messageId": "m-pre-offer",
+        "role": "agent",
+        "when": 100,
+        "text": "Checking files before asking.",
+        "sourceSeq": "boot-1:60",
+        "settled": True,
+        "turnEnded": True,
+    }
+    timeless_replay_after_offer = {
+        "id": "occ-pre-offer",
+        "occurrenceId": "occ-pre-offer",
+        "messageId": "m-pre-offer",
+        "role": "agent",
+        "when": 220,  # receiver time after waiting request opened
+        "text": "Checking files before asking.",
+        "sourceSeq": "boot-1:60",
+        "settled": True,
+    }
+    merged_replay = observed_row(pre_offer_reply, timeless_replay_after_offer)
+    assert merged_replay["when"] == 100
+    assert merged_replay["when"] <= offer_opened_at_ms
+    assert merged_replay.get("turnEnded") is True
+
+    untimed_prev = {**pre_offer_reply, "when": 0}
+    corrected = observed_row(untimed_prev, timeless_replay_after_offer)
+    assert corrected["when"] == 220
+    assert corrected.get("turnEnded") is True

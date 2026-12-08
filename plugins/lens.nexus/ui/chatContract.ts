@@ -370,12 +370,19 @@ function claudeNoOpTextRows(
       flush(false);
       completeStart = false;
     }
-    if (isRecordingRow(row) || row.tool) continue;
+    if (isRecordingRow(row)) continue;
+    if (row.tool) {
+      if (row.recordedTurnEnded) {
+        flush(true, true);
+        completeStart = true;
+      }
+      continue;
+    }
     if (row.mine) {
-      const delivery = sessionDelivery(row, "session");
-      if (row.channel || (delivery && !delivery.typed)) continue;
-      // A new visible operator turn bounds the preceding reply; individual
-      // live items still need affirmative settlement.
+      if (row.channel) continue;
+      // Any non-channel inbound turn (typed operator prompt or Nexus bus
+      // delivery) bounds the preceding reply; individual live items still
+      // need affirmative settlement.
       flush(true);
       completeStart = true;
     } else if (!row.channel) {

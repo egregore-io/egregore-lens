@@ -3401,6 +3401,7 @@ describe("conversation", () => {
       agentId: "a1",
       sessionId: "s_475",
       gateway: "http://gateway-a",
+      observerEpoch: 1,
     });
     expect(
       invoke.mock.calls

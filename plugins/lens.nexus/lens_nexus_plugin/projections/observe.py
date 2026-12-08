@@ -1089,6 +1089,12 @@ class ObserveReader:
         except Exception:  # noqa: BLE001 — UI observation must not kill the socket
             logger.exception("nexus stream mutation emit failed for %s", self.name)
 
+    def update_headers(self, headers: dict[str, str]) -> None:
+        """Update WS/HTTP auth headers in place on routine token rotation."""
+        updated = dict(headers)
+        self._headers = updated
+        self._recording_headers = dict(updated)
+
     def stop(self) -> None:
         active = getattr(self, "_source_active", None)
         if active is not None:
@@ -6896,6 +6902,27 @@ class ObserveRegistry:
             if callable(release):
                 release()
 
+    def refresh_headers(self, base_url: str, headers: dict[str, str]) -> None:
+        """Update auth headers in place for active readers on the same Gateway."""
+        target = base_url.rstrip("/")
+        with self._lock:
+            matched = [
+                reader
+                for key, reader in self._readers.items()
+                if (
+                    getattr(reader, "_base_url", None)
+                    or getattr(reader, "base_url", None)
+                    or (key[1] if isinstance(key, tuple) and len(key) > 1 and isinstance(key[1], str) else "")
+                ).rstrip("/") == target
+            ]
+        updated = dict(headers)
+        for reader in matched:
+            updater = getattr(reader, "update_headers", None)
+            if callable(updater):
+                updater(updated)
+            elif hasattr(reader, "_headers"):
+                reader._headers = dict(updated)
+
     @staticmethod
     def _invalidate_reader(reader) -> None:
         active = getattr(reader, "_source_active", None)
@@ -7384,6 +7411,39 @@ def fresh_socket_subscribe_frames(
     return frames
 
 
+_TOPIC_RESUBSCRIBE_BASE_S = 0.25
+_TRANSIENT_SUBSCRIBE_ERR_TOKENS = (
+    "sqlite_busy",
+    "sqlite_locked",
+    "database is locked",
+    "database table is locked",
+    "temporarily unavailable",
+    "try again",
+    "timed out",
+    "timeout",
+    "overloaded",
+    "eagain",
+    "ebusy",
+    "rate limit",
+    "1013",
+)
+
+
+def _is_transient_subscribe_error(error: Any) -> bool:
+    """True only for explicitly transient topic subscription errors (e.g. SQLITE_BUSY).
+
+    Permanent topic-local refusals (e.g. 'fleet status push unavailable on this gateway',
+    invalid topic, missing ?session, unauthorized) must NOT trigger socket teardown or
+    retry loops that starve healthy multiplexed topics on the same WebSocket.
+    """
+    if not isinstance(error, str):
+        return False
+    lowered = error.strip().lower()
+    if not lowered:
+        return False
+    return any(token in lowered for token in _TRANSIENT_SUBSCRIBE_ERR_TOKENS)
+
+
 def topic_event_from_frame(frame: Any, topics: tuple[str, ...]) -> dict[str, Any] | None:
     """Extract a subscribed developer event from one WS frame, or None.
 
@@ -7445,6 +7505,10 @@ class TopicEventReader:
             target=self._run, daemon=True, name="nexus-topic-events",
         )
         self._thread.start()
+
+    def update_headers(self, headers: dict[str, str]) -> None:
+        """Update WS auth headers in place so reconnects use the rotated token."""
+        self._headers = dict(headers)
 
     def stop(self) -> None:
         self._stop.set()
@@ -7522,42 +7586,146 @@ class TopicEventReader:
 
     async def _connect_and_consume(self) -> None:
         url = self._ws_url()
+        retry_tasks: dict[str, asyncio.Task[None]] = {}
+        retry_backoff: dict[str, float] = {}
+        refused_topics: set[str] = set()
         async with aiohttp.ClientSession(headers=self._headers) as session:
             async with session.ws_connect(url, heartbeat=_HEARTBEAT_S) as ws:
-                # Fresh socket -> subscribe from 0 (see fresh_socket_subscribe_frames:
-                # boot-scoped seqs make stored cursors silently drop post-restart events).
-                for frame in fresh_socket_subscribe_frames(self._after_seq):
-                    await ws.send_json(frame)
-                self.live = True
-                async for message in ws:
-                    if self._stop.is_set():
-                        return
-                    if message.type == aiohttp.WSMsgType.TEXT:
-                        await self._consume(message.data)
-                    elif message.type in (
-                        aiohttp.WSMsgType.CLOSED,
-                        aiohttp.WSMsgType.CLOSE,
-                        aiohttp.WSMsgType.ERROR,
-                    ):
+                self._ws = ws
+                self._retry_tasks = retry_tasks
+                self._retry_backoff = retry_backoff
+                self._refused_topics = refused_topics
+                try:
+                    # Fresh socket -> subscribe from 0 (see fresh_socket_subscribe_frames:
+                    # boot-scoped seqs make stored cursors silently drop post-restart events).
+                    for frame in fresh_socket_subscribe_frames(self._after_seq):
+                        await ws.send_json(frame)
+                    self.live = True
+                    async for message in ws:
+                        if self._stop.is_set():
+                            return
+                        if message.type == aiohttp.WSMsgType.TEXT:
+                            await self._consume(message.data)
+                        elif message.type in (
+                            aiohttp.WSMsgType.CLOSED,
+                            aiohttp.WSMsgType.CLOSE,
+                            aiohttp.WSMsgType.ERROR,
+                        ):
+                            raise RuntimeError(
+                                "topic event websocket closed "
+                                f"(code {getattr(ws, 'close_code', None) or 'unknown'})"
+                            )
+                    if not self._stop.is_set():
                         raise RuntimeError(
-                            "topic event websocket closed "
+                            "topic event websocket ended "
                             f"(code {getattr(ws, 'close_code', None) or 'unknown'})"
                         )
-                if not self._stop.is_set():
-                    raise RuntimeError(
-                        "topic event websocket ended "
-                        f"(code {getattr(ws, 'close_code', None) or 'unknown'})"
-                    )
+                finally:
+                    self._ws = None
+                    for task in retry_tasks.values():
+                        if not task.done():
+                            task.cancel()
+                    if retry_tasks:
+                        await asyncio.gather(*retry_tasks.values(), return_exceptions=True)
+                    retry_tasks.clear()
+                    retry_backoff.clear()
+                    refused_topics.clear()
+
+    def _schedule_topic_resubscribe(self, topic: str, error: str) -> bool:
+        """Schedule an in-place resubscribe for one transiently failed topic without
+        dropping healthy multiplexed topics on the same WebSocket."""
+        ws = getattr(self, "_ws", None)
+        if ws is None or getattr(ws, "closed", False):
+            return False
+        retry_tasks = getattr(self, "_retry_tasks", None)
+        retry_backoff = getattr(self, "_retry_backoff", None)
+        if retry_tasks is None or retry_backoff is None:
+            return False
+        existing = retry_tasks.get(topic)
+        if existing is not None and not existing.done():
+            existing.cancel()
+        delay = retry_backoff.get(topic, _TOPIC_RESUBSCRIBE_BASE_S)
+        retry_backoff[topic] = min(delay * 2, _BACKOFF_MAX_S)
+        logger.warning(
+            "transient topic subscription error for %s: %s (resubscribing in %.2fs)",
+            topic, error, delay,
+        )
+
+        async def _resubscribe() -> None:
+            try:
+                await asyncio.sleep(delay)
+                if self._stop.is_set() or getattr(ws, "closed", False):
+                    return
+                await ws.send_json({
+                    "t": "subscribe",
+                    "topic": topic,
+                    "afterSeq": self._after_seq.get(topic, 0),
+                })
+            except asyncio.CancelledError:
+                return
+            except (aiohttp.ClientError, OSError, RuntimeError):
+                logger.debug("in-place resubscribe skipped for %s on closing socket", topic)
+
+        retry_tasks[topic] = asyncio.create_task(_resubscribe())
+        return True
+
+    def _clear_topic_retry(self, topic: str) -> None:
+        retry_tasks = getattr(self, "_retry_tasks", None)
+        if retry_tasks is not None:
+            task = retry_tasks.pop(topic, None)
+            if task is not None and not task.done():
+                task.cancel()
+        retry_backoff = getattr(self, "_retry_backoff", None)
+        if retry_backoff is not None:
+            retry_backoff.pop(topic, None)
+        refused = getattr(self, "_refused_topics", None)
+        if refused is not None:
+            refused.discard(topic)
 
     async def _consume(self, payload: str) -> None:
         try:
             frame = json.loads(payload)
         except json.JSONDecodeError:
             return
+        if isinstance(frame, dict) and frame.get("t") in ("subscribe.ack", "subscribe.ok"):
+            ack_topic = frame.get("topic")
+            if isinstance(ack_topic, str) and ack_topic in self.topics:
+                self._clear_topic_retry(ack_topic)
+            return
+        if isinstance(frame, dict) and frame.get("t") == "subscribe.err":
+            topic = frame.get("topic")
+            error = str(frame.get("error") or "unknown")
+            if isinstance(topic, str) and topic not in self.topics:
+                return
+            if _is_transient_subscribe_error(error):
+                if isinstance(topic, str) and topic in self.topics:
+                    if self._schedule_topic_resubscribe(topic, error):
+                        return
+                raise RuntimeError(
+                    f"transient topic subscription failed for {topic or 'socket'}: {error}"
+                )
+            # Permanent topic-local refusal (e.g. fleet status unavailable on this
+            # gateway): record once and keep healthy multiplexed topics live on
+            # the same socket without disconnecting or retrying as socket loss.
+            if isinstance(topic, str) and topic in self.topics:
+                self._clear_topic_retry(topic)
+                refused = getattr(self, "_refused_topics", None)
+                if refused is None or topic not in refused:
+                    if refused is not None:
+                        refused.add(topic)
+                    logger.warning(
+                        "topic subscription permanently refused for %s: %s (keeping remaining topics live)",
+                        topic, error,
+                    )
+            else:
+                logger.warning("topic subscription refused on socket: %s", error)
+            return
         event = topic_event_from_frame(frame, self.topics)
         if event is None:
             return
         topic = event.get("topic")
+        if isinstance(topic, str) and topic in self.topics:
+            self._clear_topic_retry(topic)
         seq = event.get("seq")
         if (
             isinstance(topic, str)

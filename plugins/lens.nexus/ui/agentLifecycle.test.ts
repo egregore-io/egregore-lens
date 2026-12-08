@@ -422,8 +422,6 @@ describe("AgentLifecycleTracker", () => {
       readStatus: vi.fn(async () => responses[Math.min(pollIdx++, responses.length - 1)]!),
     };
     const tracker = new AgentLifecycleTracker(transport, {
-      activePollMs: 50,
-      waitingPollMs: 50,
       onTerminal,
     });
 
@@ -440,15 +438,43 @@ describe("AgentLifecycleTracker", () => {
       revision: 2,
     });
 
-    // Second poll returns stale revision 1 -> ignored, remains waiting_for_idle rev 2.
-    await vi.advanceTimersByTimeAsync(60);
+    // Second read triggered by pushed agent.lifecycle returns stale revision 1 -> ignored, remains waiting_for_idle rev 2.
+    tracker.applyPushedLifecycleEvent(GATEWAY, {
+      t: "agent.lifecycle",
+      commandId: "cmd_1",
+      agentId: "a_rover",
+      sessionId: "s_rover",
+      action: "restart",
+      phase: "starting",
+      revision: 1,
+      detail: null,
+      error: null,
+      incarnation: null,
+      incarnationRevision: null,
+      ts: "2026-12-08T14:00:00.000Z",
+    });
+    await vi.advanceTimersByTimeAsync(0);
     expect(tracker.getOperation(GATEWAY, "a_rover", "s_rover")).toMatchObject({
       phase: "waiting_for_idle",
       revision: 2,
     });
 
-    // Third poll returns resumed rev 4 -> terminal, triggers onTerminal, does NOT disappear until matching INC_NEW is idle.
-    await vi.advanceTimersByTimeAsync(60);
+    // Third read triggered by pushed agent.lifecycle returns resumed rev 4 -> terminal, triggers onTerminal, does NOT disappear until matching INC_NEW is idle.
+    tracker.applyPushedLifecycleEvent(GATEWAY, {
+      t: "agent.lifecycle",
+      commandId: "cmd_1",
+      agentId: "a_rover",
+      sessionId: "s_rover",
+      action: "restart",
+      phase: "ready",
+      revision: 2,
+      detail: null,
+      error: null,
+      incarnation: INC_NEW,
+      incarnationRevision: 3,
+      ts: "2026-12-08T14:00:01.000Z",
+    });
+    await vi.advanceTimersByTimeAsync(0);
     expect(tracker.getOperation(GATEWAY, "a_rover", "s_rover")).toMatchObject({
       phase: "resumed",
       reboundIncarnation: INC_NEW,
@@ -538,7 +564,7 @@ describe("AgentLifecycleTracker", () => {
           action: "restart", phase: "resuming", revision: 1,
         });
       }
-      const tracker = new AgentLifecycleTracker(transport, { activePollMs: 50 });
+      const tracker = new AgentLifecycleTracker(transport);
       await tracker.submit(target, "restart", CONTEXT);
       await vi.advanceTimersByTimeAsync(0);
       // Rebound incarnation seen busy, then stopped out-of-band before ever going idle.
@@ -643,7 +669,7 @@ describe("AgentLifecycleTracker", () => {
         };
       }),
     };
-    const tracker = new AgentLifecycleTracker(transport, { activePollMs: 50, waitingPollMs: 50 });
+    const tracker = new AgentLifecycleTracker(transport);
 
     await tracker.submit({ gatewayUrl: GATEWAY, agentId: "a_rover", sessionId: "s_rover" }, "restart", CONTEXT);
     await vi.advanceTimersByTimeAsync(0);
@@ -693,7 +719,7 @@ describe("AgentLifecycleTracker", () => {
         action: "restart", phase: "resumed", reboundIncarnation: INC_NEW, revision: 2,
       })),
     };
-    const tracker = new AgentLifecycleTracker(transport, { activePollMs: 50, waitingPollMs: 50 });
+    const tracker = new AgentLifecycleTracker(transport);
     const heldBeforeRestart = { ...RUNTIME_LIVE, incarnation: INC_OLD };
     tracker.reconcileCanonicalRuntimes(GATEWAY, [heldBeforeRestart]);
     await tracker.submit({ gatewayUrl: GATEWAY, agentId: "a_rover", sessionId: "s_rover" }, "restart", CONTEXT);
@@ -730,7 +756,7 @@ describe("AgentLifecycleTracker", () => {
           .mockResolvedValueOnce({ ...status, phase: "waiting_for_idle", revision: 2 })
           .mockResolvedValueOnce({ ...status, phase: "resumed", reboundIncarnation: INC_NEW, revision: 3 }),
       };
-      const tracker = new AgentLifecycleTracker(transport, { activePollMs: 50, waitingPollMs: 50 });
+      const tracker = new AgentLifecycleTracker(transport);
       const fleet = scenario.includes("fleet presence");
       const old = { ...RUNTIME_LIVE, startedAt: 100, lastHeartbeat: fleet ? 100 : 110, incarnation: INC_OLD, incarnationRevision: 1 };
       tracker.reconcileCanonicalRuntimes(GATEWAY, [old], { authoritativeFleet: fleet });
@@ -750,7 +776,21 @@ describe("AgentLifecycleTracker", () => {
           : [{ ...RUNTIME_LIVE, agentId: "a_other", runtimeId: "s_other" }],
         { authoritativeFleet: fleet },
       );
-      await vi.advanceTimersByTimeAsync(50);
+      tracker.applyPushedLifecycleEvent(GATEWAY, {
+        t: "agent.lifecycle",
+        commandId: status.commandId,
+        agentId: target.agentId,
+        sessionId: target.sessionId,
+        action: "restart",
+        phase: "ready",
+        revision: 2,
+        detail: null,
+        error: null,
+        incarnation: INC_NEW,
+        incarnationRevision: 2,
+        ts: "2026-12-08T14:00:01.000Z",
+      });
+      await vi.advanceTimersByTimeAsync(0);
       expect(tracker.getOperation(GATEWAY, target.agentId, target.sessionId)?.phase).toBe("resumed");
       tracker.reconcileCanonicalRuntimes(GATEWAY, [held], { authoritativeFleet: fleet });
       expect(tracker.getOperation(GATEWAY, target.agentId, target.sessionId)?.phase).toBe("resumed");
@@ -777,7 +817,7 @@ describe("AgentLifecycleTracker", () => {
         .mockResolvedValueOnce({ ...status, phase: "resuming", revision: 2 })
         .mockResolvedValueOnce({ ...status, phase: "resumed", reboundIncarnation: INC_NEW, revision: 3 }),
     };
-    const tracker = new AgentLifecycleTracker(transport, { activePollMs: 50, waitingPollMs: 50 });
+    const tracker = new AgentLifecycleTracker(transport);
     tracker.reconcileCanonicalRuntimes(GATEWAY, [RUNTIME_OPERATOR_STOPPED], { authoritativeFleet: true });
     await tracker.submit(target, "resume", CONTEXT);
     await vi.advanceTimersByTimeAsync(0);
@@ -806,7 +846,7 @@ describe("AgentLifecycleTracker", () => {
         .mockResolvedValueOnce({ ...status, phase: "stopping", revision: 2 })
         .mockResolvedValueOnce({ ...status, phase: "resumed", reboundIncarnation: INC_NEW, revision: 3 }),
     };
-    const tracker = new AgentLifecycleTracker(transport, { activePollMs: 50, waitingPollMs: 50 });
+    const tracker = new AgentLifecycleTracker(transport);
     const old = { ...RUNTIME_LIVE, startedAt: 100, lastHeartbeat: 110, incarnation: INC_OLD, incarnationRevision: 1 };
     tracker.reconcileCanonicalRuntimes(GATEWAY, [old], { authoritativeFleet: true });
     await tracker.submit(target, "restart", CONTEXT);
@@ -864,8 +904,6 @@ describe("AgentLifecycleTracker", () => {
       }),
     };
     const tracker = new AgentLifecycleTracker(transport, {
-      activePollMs: 50,
-      waitingPollMs: 50,
       generateKey: (action) => `${action}-${keys.length + 1}`,
     });
     const target = { gatewayUrl: GATEWAY, agentId: "a_rover", sessionId: "s_rover" };
@@ -910,7 +948,7 @@ describe("AgentLifecycleTracker", () => {
         revision: 3,
       })),
     };
-    const tracker = new AgentLifecycleTracker(transport, { activePollMs: 50, waitingPollMs: 50 });
+    const tracker = new AgentLifecycleTracker(transport);
 
     await tracker.submit({ gatewayUrl: GATEWAY, agentId: "a_rover", sessionId: "s_rover" }, "restart", CONTEXT);
     await vi.advanceTimersByTimeAsync(200);

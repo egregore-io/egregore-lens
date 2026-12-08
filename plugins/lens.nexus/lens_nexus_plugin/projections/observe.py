@@ -22,7 +22,15 @@ from urllib.parse import parse_qs, urlencode, urlsplit
 import aiohttp
 import httpx
 from lens_nexus.models.hook_requests import HOOK_FRAMES
-from lens_nexus.models.sessions import QueueTurnObservation, QueueSnapshot, QueueCommand, QueueReceipt, TerminalCommandReceipt
+from lens_nexus.models.sessions import (
+    NativeQueueSendNowEvent,
+    NativeQueueState,
+    QueueCommand,
+    QueueReceipt,
+    QueueSnapshot,
+    QueueTurnObservation,
+    TerminalCommandReceipt,
+)
 from .occurrence import text_occurrence_id, tool_occurrence_id, generated_message_identity
 
 
@@ -565,6 +573,10 @@ class ObserveReader:
         self._markdown_settled_rows: dict[
             int, tuple[tuple[str, str, str], str, str, str, bytes]
         ] = {}
+        # Active-turn output rows (id(row) -> cursor identity) and rows whose
+        # turn closed cleanly on RUN_FINISHED (T-1114). Evicted with _events.
+        self._current_turn_rows: dict[int, tuple[str, int] | None] = {}
+        self._turn_ended_rows: set[int] = set()
         self._open_tool_arg_chunks: dict[str, list[str]] = {}
         self._open_tool_arg_chars: dict[str, int] = {}
         self._input_queue = _InputDeque()
@@ -635,6 +647,7 @@ class ObserveReader:
         self._activity_witnessed_on_socket = False
         self._queue_snapshot_fresh_on_socket = False
         self._accepted_native_observation_owner: str | None = None
+        self._native_queue_send_now_seq: tuple[str, str | None, int] | None = None
         self._provenance_count = 0
         self._queue_authority_ok = True
         # True when the current degradation came from a typed queue.err
@@ -646,6 +659,7 @@ class ObserveReader:
         # Stamped native observation owns activity; otherwise run brackets do.
         # Text/tool row boundaries never prove that the whole turn is idle.
         self.turn_active = False
+        self._seen_turn_active_keys: set[str] = set()
         self._active_compaction: dict[str, Any] | None = None
         self._compaction_rows: dict[str, dict[str, Any]] = {}
         self._suppressed_reasoning_ids: set[str] = set()
@@ -986,6 +1000,7 @@ class ObserveReader:
             getattr(self, "_open_side_channel_open_cursors", {}).clear()
             getattr(self, "_open_message_open_cursors", {}).clear()
             self._latest_run_started_cursor = None
+            getattr(self, "_current_turn_rows", {}).clear()
             getattr(self, "_recording_carried_tools", {}).clear()
             self._recording_committed_checkpoint = _CHECKPOINT_UNREAD
             self._recording_receipt_dirty = False
@@ -1008,6 +1023,7 @@ class ObserveReader:
             getattr(self, "_open_side_channel_open_cursors", {}).clear()
             getattr(self, "_open_message_open_cursors", {}).clear()
             self._latest_run_started_cursor = None
+            getattr(self, "_current_turn_rows", {}).clear()
             getattr(self, "_recording_carried_tools", {}).clear()
             self._recording_committed_checkpoint = _CHECKPOINT_UNREAD
             self._recording_receipt_dirty = False
@@ -1035,6 +1051,7 @@ class ObserveReader:
                 getattr(self, "_open_message_open_cursors", {}).clear()
                 getattr(self, "_fenced_terminal_closure_keys", {}).clear()
                 self._latest_run_started_cursor = None
+                getattr(self, "_current_turn_rows", {}).clear()
                 self._initial_stream_id_unconfirmed = False
                 self._stream_id_cleared = True
             return
@@ -1055,6 +1072,7 @@ class ObserveReader:
                 getattr(self, "_open_message_open_cursors", {}).clear()
                 getattr(self, "_fenced_terminal_closure_keys", {}).clear()
                 self._latest_run_started_cursor = None
+                getattr(self, "_current_turn_rows", {}).clear()
                 self._initial_stream_id_unconfirmed = False
                 self._stream_id_cleared = True
 
@@ -1087,6 +1105,12 @@ class ObserveReader:
             callback(payload)
         except Exception:  # noqa: BLE001 — UI observation must not kill the socket
             logger.exception("nexus stream mutation emit failed for %s", self.name)
+
+    def update_headers(self, headers: dict[str, str]) -> None:
+        """Update WS/HTTP auth headers in place on routine token rotation."""
+        updated = dict(headers)
+        self._headers = updated
+        self._recording_headers = dict(updated)
 
     def stop(self) -> None:
         active = getattr(self, "_source_active", None)
@@ -1303,12 +1327,15 @@ class ObserveReader:
                 "_open_message_chars",
                 "_open_markdown_proof",
                 "_markdown_settled_rows",
+                "_current_turn_rows",
+                "_turn_ended_rows",
                 "_open_tool_arg_chunks",
                 "_open_tool_arg_chars",
                 "_settled_tools",
                 "_settled_messages",
                 "_settled_message_keys",
                 "_seen_event_keys",
+                "_seen_turn_active_keys",
                 "_pending_record_rows",
                 "_pending_record_turns",
                 "_command_results",
@@ -1352,35 +1379,43 @@ class ObserveReader:
             self._recording_committed_checkpoint = _CHECKPOINT_UNREAD
             self._recording_receipt_dirty = False
 
+    def _snapshot_with_settlement_locked(
+        self, event: dict[str, Any]
+    ) -> dict[str, Any]:
+        snapshot = _snapshot_row(event)
+        row_id = str(event.get("id") or "")
+        if row_id in self._open_message_chunks:
+            snapshot["text"] = "".join(
+                self._open_message_chunks[row_id]
+            )
+        tool = snapshot.get("tool")
+        if isinstance(tool, dict):
+            arg_key = row_id or str(event.get("occurrenceId") or "")
+            if arg_key and arg_key in self._open_tool_arg_chunks:
+                tool["args"] = "".join(self._open_tool_arg_chunks[arg_key])
+        bound = getattr(self, "_live_source_bound", None)
+        proof = getattr(self, "_markdown_settled_rows", {}).get(id(event))
+        source_seq = snapshot.get("sourceSeq")
+        if (
+            proof is not None
+            and bound is not None
+            and row_id not in getattr(self, "_open_messages", ())
+            and row_id not in self._open_message_chunks
+            and source_seq is not None
+            and proof[0] == bound
+            and proof[2] == snapshot.get("occurrenceId")
+            and proof[3] == str(source_seq)
+            and proof[4] == _markdown_text_digest(snapshot.get("text", ""))
+        ):
+            snapshot["settled"] = True
+        if id(event) in getattr(self, "_turn_ended_rows", ()):
+            snapshot["turnEnded"] = True
+        return snapshot
+
     def _tail_locked(self, limit: int = 200) -> list[dict[str, Any]]:
         rows: list[dict[str, Any]] = []
         for event in self._events:
-            snapshot = _snapshot_row(event)
-            row_id = str(event.get("id") or "")
-            if row_id in self._open_message_chunks:
-                snapshot["text"] = "".join(
-                    self._open_message_chunks[row_id]
-                )
-            tool = snapshot.get("tool")
-            if isinstance(tool, dict):
-                arg_key = row_id or str(event.get("occurrenceId") or "")
-                if arg_key and arg_key in self._open_tool_arg_chunks:
-                    tool["args"] = "".join(self._open_tool_arg_chunks[arg_key])
-            bound = getattr(self, "_live_source_bound", None)
-            proof = getattr(self, "_markdown_settled_rows", {}).get(id(event))
-            source_seq = snapshot.get("sourceSeq")
-            if (
-                proof is not None
-                and bound is not None
-                and row_id not in getattr(self, "_open_messages", ())
-                and row_id not in self._open_message_chunks
-                and source_seq is not None
-                and proof[0] == bound
-                and proof[2] == snapshot.get("occurrenceId")
-                and proof[3] == str(source_seq)
-                and proof[4] == _markdown_text_digest(snapshot.get("text", ""))
-            ):
-                snapshot["settled"] = True
+            snapshot = self._snapshot_with_settlement_locked(event)
             if (
                 snapshot.get("tool")
                 or snapshot.get("text")
@@ -1871,6 +1906,88 @@ class ObserveReader:
                 ],
             }
 
+    def _native_queue_send_now_handled_locked(
+        self, session_id: str, owner: str | None, seq: int
+    ) -> bool:
+        handled = getattr(self, "_native_queue_send_now_seq", None)
+        if not isinstance(handled, tuple) or len(handled) != 3:
+            return False
+        handled_sid, handled_owner, handled_seq = handled
+        if handled_sid != session_id:
+            return False
+        if handled_owner and owner and handled_owner != owner:
+            return False
+        return handled_seq >= seq
+
+    def _record_native_queue_send_now_locked(
+        self, session_id: str, owner: str | None, seq: int
+    ) -> None:
+        if seq <= 0:
+            return
+        handled = getattr(self, "_native_queue_send_now_seq", None)
+        if (
+            isinstance(handled, tuple)
+            and len(handled) == 3
+            and handled[0] == session_id
+            and (not handled[1] or not owner or handled[1] == owner)
+        ):
+            next_seq = max(handled[2], seq)
+            next_owner = owner or handled[1]
+            self._native_queue_send_now_seq = (session_id, next_owner, next_seq)
+        else:
+            self._native_queue_send_now_seq = (session_id, owner, seq)
+
+    def _note_native_queue_state_locked(self, nq: dict[str, Any] | None) -> None:
+        if not isinstance(nq, dict):
+            return
+        sid = nq.get("sessionId")
+        if not isinstance(sid, str) or not sid:
+            return
+        owner = nq.get("owner") if isinstance(nq.get("owner"), str) and nq.get("owner") else None
+        handled = getattr(self, "_native_queue_send_now_seq", None)
+        if isinstance(handled, tuple) and len(handled) == 3:
+            if handled[0] != sid or (handled[1] and owner and handled[1] != owner):
+                self._native_queue_send_now_seq = None
+        last_sn = nq.get("lastSendNow")
+        if (
+            isinstance(last_sn, dict)
+            and _non_negative_int(nq.get("trayCount")) == 0
+            and nq.get("sending") is not True
+        ):
+            sn_seq = _non_negative_int(last_sn.get("seq"))
+            if sn_seq > 0:
+                self._record_native_queue_send_now_locked(sid, owner, sn_seq)
+
+    def revoke_native_queue(self, session_id: str | None = None) -> bool:
+        """Revoke cached nativeQueue on a positive binding-loss/unsupported-state witness."""
+        revoked_session_id: str | None = None
+        with self._lock:
+            current_nq = self._queue_snapshot.get("nativeQueue")
+            if not isinstance(current_nq, dict):
+                return False
+            current_sid = current_nq.get("sessionId")
+            if session_id and current_sid and current_sid != session_id:
+                return False
+            self._queue_snapshot = {
+                key: value
+                for key, value in self._queue_snapshot.items()
+                if key != "nativeQueue"
+            }
+            self._native_queue_send_now_seq = None
+            revoked_session_id = (
+                session_id
+                or (current_sid if isinstance(current_sid, str) and current_sid else None)
+                or getattr(self, "expected_session_id", None)
+                or getattr(self, "observed_session_id", None)
+            )
+        self._emit_mutation(
+            {
+                "op": "native_queue_revoked",
+                **({"runtimeSessionId": revoked_session_id} if revoked_session_id else {}),
+            }
+        )
+        return True
+
     def queue_mutation_result(
         self, client_mutation_id: str
     ) -> dict[str, Any] | None:
@@ -1993,6 +2110,7 @@ class ObserveReader:
                         self._activity_witnessed_on_socket = False
                         self._queue_snapshot_fresh_on_socket = False
                         self._accepted_native_observation_owner = None
+                        self._last_pushed_transcript_seq = 0
                     # The typed flag is per-socket (Bravo's review,
                     # m_012345674fd541af15ecbee76090df37): a stale typed=true
                     # from a dropped socket must not suppress snapshot-restore
@@ -3203,6 +3321,109 @@ class ObserveReader:
                 elif getattr(self, "_active_compaction", None) is not None:
                     self._clear_live_compaction("reset")
                 return
+            if frame_t == "session.transcript.updated":
+                agent_id = event.get("agentId")
+                session_id = event.get("sessionId")
+                latest_seq = event.get("latestSeq")
+                if (
+                    not isinstance(agent_id, str)
+                    or not agent_id.strip()
+                    or not isinstance(session_id, str)
+                    or not session_id.strip()
+                    or not isinstance(latest_seq, int)
+                    or isinstance(latest_seq, bool)
+                    or latest_seq <= 0
+                ):
+                    return
+                expected_agent = getattr(self, "expected_agent_id", None) or getattr(
+                    self, "observed_agent_id", None
+                )
+                expected_session = getattr(self, "expected_session_id", None) or getattr(
+                    self, "observed_session_id", None
+                )
+                if expected_agent is not None and agent_id != expected_agent:
+                    return
+                if expected_session is not None and session_id != expected_session:
+                    return
+                last_seq = getattr(self, "_last_pushed_transcript_seq", 0)
+                if latest_seq <= last_seq:
+                    return
+                self._last_pushed_transcript_seq = latest_seq
+                self._emit_mutation(
+                    {
+                        "op": "transcript_updated",
+                        "latestSeq": latest_seq,
+                        **(
+                            {"ts": event["ts"]}
+                            if isinstance(event.get("ts"), str)
+                            else {}
+                        ),
+                    }
+                )
+                return
+            if frame_t == "session.model":
+                agent_id = event.get("agentId")
+                session_id = event.get("sessionId")
+                if (
+                    not isinstance(agent_id, str)
+                    or not agent_id.strip()
+                    or not isinstance(session_id, str)
+                    or not session_id.strip()
+                ):
+                    return
+                expected_agent = getattr(self, "expected_agent_id", None) or getattr(
+                    self, "observed_agent_id", None
+                )
+                expected_session = getattr(self, "expected_session_id", None) or getattr(
+                    self, "observed_session_id", None
+                )
+                if expected_agent is not None and agent_id != expected_agent:
+                    return
+                if expected_session is not None and session_id != expected_session:
+                    return
+                self._emit_mutation(
+                    {
+                        "op": "session_model",
+                        "runtimeId": event.get("runtimeId")
+                        if isinstance(event.get("runtimeId"), str)
+                        else None,
+                        "catalog": dict(event),
+                    }
+                )
+                return
+            if frame_t == "agent.lifecycle":
+                agent_id = event.get("agentId")
+                phase = event.get("phase")
+                if (
+                    not isinstance(agent_id, str)
+                    or not agent_id.strip()
+                    or not isinstance(phase, str)
+                    or not phase.strip()
+                ):
+                    return
+                expected_agent = getattr(self, "expected_agent_id", None) or getattr(
+                    self, "observed_agent_id", None
+                )
+                expected_session = getattr(self, "expected_session_id", None) or getattr(
+                    self, "observed_session_id", None
+                )
+                if expected_agent is not None and agent_id != expected_agent:
+                    return
+                frame_session = event.get("sessionId")
+                if (
+                    isinstance(frame_session, str)
+                    and frame_session.strip()
+                    and expected_session is not None
+                    and frame_session != expected_session
+                ):
+                    return
+                self._emit_mutation(
+                    {
+                        "op": "agent_lifecycle",
+                        "frame": dict(event),
+                    }
+                )
+                return
             if frame_t in (
                 "input.ack", "input.err", "steer.ack", "steer.err",
                 "interrupt.ack", "interrupt.err", "queue.mutation.ack",
@@ -3326,14 +3547,73 @@ class ObserveReader:
                 seq_present = _is_valid_nonneg_wire_int(event.get("seq"))
                 emit_full_snapshot = False
                 emit_observation_only = False
+                emit_native_queue_revoked = False
+                accepted_native_queue: dict[str, Any] | None = None
+                native_queue_revoked = False
                 with self._lock:
                     incoming = snapshot.get("observation")
                     previous = self._queue_snapshot.get("observation")
                     accepted = _current_observation(previous, incoming)
+                    incoming_nq = snapshot.get("nativeQueue")
+                    raw_previous_nq = self._queue_snapshot.get("nativeQueue")
+                    previous_nq = raw_previous_nq
+                    effective_obs_owner = (accepted or previous or {}).get("owner")
+                    if (
+                        effective_obs_owner
+                        and isinstance(previous_nq, dict)
+                        and previous_nq.get("owner")
+                        and previous_nq.get("owner") != effective_obs_owner
+                    ):
+                        previous_nq = None
+                    if (
+                        effective_obs_owner
+                        and isinstance(incoming_nq, dict)
+                        and incoming_nq.get("owner")
+                        and incoming_nq.get("owner") != effective_obs_owner
+                    ):
+                        incoming_nq = None
                     malformed_obs = (
                         "observation" in event
                         and event["observation"] is not None
                         and incoming is None
+                    )
+                    accepted_binding_lost = (
+                        accepted is not None
+                        and accepted.get("state") in ("unavailable", "unknown")
+                    )
+                    reconnect_binding_lost = (
+                        not getattr(self, "_queue_snapshot_fresh_on_socket", False)
+                        and has_valid_session
+                        and not malformed_obs
+                        and isinstance(incoming, dict)
+                        and incoming.get("state") in ("unavailable", "unknown")
+                    )
+                    binding_lost_without_nq = incoming_nq is None and (
+                        accepted_binding_lost or reconnect_binding_lost
+                    )
+                    owner_changed_without_nq = (
+                        incoming_nq is None
+                        and isinstance(raw_previous_nq, dict)
+                        and previous_nq is None
+                    )
+                    if binding_lost_without_nq:
+                        previous_nq = None
+                    accepted_native_queue = _current_native_queue(previous_nq, incoming_nq)
+                    preserved_nq = (
+                        previous_nq
+                        if isinstance(previous_nq, dict)
+                        and previous_nq.get("sessionId") == snapshot.get("sessionId")
+                        else None
+                    )
+                    next_nq = (
+                        accepted_native_queue
+                        if accepted_native_queue is not None
+                        else preserved_nq
+                    )
+                    native_queue_revoked = (
+                        (binding_lost_without_nq or owner_changed_without_nq)
+                        and isinstance(raw_previous_nq, dict)
+                        and next_nq is None
                     )
                     seq_ok = snapshot["seq"] >= _non_negative_int(
                         self._queue_snapshot.get("seq")
@@ -3352,23 +3632,59 @@ class ObserveReader:
                     )
                     if not seq_ok:
                         if accepted is None or not has_valid_session or malformed_obs:
-                            return
-                        self._queue_snapshot = {
-                            **self._queue_snapshot, "observation": accepted
-                        }
-                        emit_observation_only = True
+                            if native_queue_revoked:
+                                self._queue_snapshot.pop("nativeQueue", None)
+                                self._native_queue_send_now_seq = None
+                                emit_native_queue_revoked = True
+                            else:
+                                return
+                        else:
+                            self._queue_snapshot = {
+                                **self._queue_snapshot,
+                                "observation": accepted,
+                                **({"nativeQueue": next_nq} if next_nq is not None else {}),
+                            }
+                            if next_nq is None:
+                                self._queue_snapshot.pop("nativeQueue", None)
+                                if native_queue_revoked:
+                                    self._native_queue_send_now_seq = None
+                            else:
+                                self._note_native_queue_state_locked(next_nq)
+                            accepted_native_queue = next_nq
+                            emit_observation_only = True
                     elif membership_accepted:
                         self._queue_snapshot = {
                             **snapshot,
                             **({"observation": accepted or previous}
                                if accepted or previous else {}),
+                            **({"nativeQueue": next_nq} if next_nq is not None else {}),
                         }
+                        if next_nq is None:
+                            self._queue_snapshot.pop("nativeQueue", None)
+                            if native_queue_revoked:
+                                self._native_queue_send_now_seq = None
+                        else:
+                            self._note_native_queue_state_locked(next_nq)
+                        accepted_native_queue = next_nq
                         emit_full_snapshot = True
                     elif accepted is not None and has_valid_session and not malformed_obs:
                         self._queue_snapshot = {
-                            **self._queue_snapshot, "observation": accepted
+                            **self._queue_snapshot,
+                            "observation": accepted,
+                            **({"nativeQueue": next_nq} if next_nq is not None else {}),
                         }
+                        if next_nq is None:
+                            self._queue_snapshot.pop("nativeQueue", None)
+                            if native_queue_revoked:
+                                self._native_queue_send_now_seq = None
+                        else:
+                            self._note_native_queue_state_locked(next_nq)
+                        accepted_native_queue = next_nq
                         emit_observation_only = True
+                    elif native_queue_revoked:
+                        self._queue_snapshot.pop("nativeQueue", None)
+                        self._native_queue_send_now_seq = None
+                        emit_native_queue_revoked = True
                     if membership_accepted:
                         if getattr(self, "live", False) and self._has_verified_captured_binding():
                             self._queue_snapshot_fresh_on_socket = True
@@ -3414,6 +3730,8 @@ class ObserveReader:
                             "redirectMode": snapshot["steerCapability"],
                             "runtimeSessionId": snapshot["sessionId"],
                             **({"observation": accepted} if accepted is not None else {}),
+                            **({"nativeQueue": accepted_native_queue} if accepted_native_queue is not None else {}),
+                            **({"nativeQueueRevoked": True} if native_queue_revoked else {}),
                         }
                     )
                 elif emit_observation_only and accepted is not None:
@@ -3422,9 +3740,153 @@ class ObserveReader:
                             "op": "queue_snapshot",
                             "runtimeSessionId": snapshot["sessionId"],
                             "observation": accepted,
+                            **({"nativeQueue": accepted_native_queue} if accepted_native_queue is not None else {}),
+                            **({"nativeQueueRevoked": True} if native_queue_revoked else {}),
+                        }
+                    )
+                elif emit_native_queue_revoked:
+                    self._emit_mutation(
+                        {
+                            "op": "native_queue_revoked",
+                            "runtimeSessionId": snapshot["sessionId"],
                         }
                     )
                 self._emit_stop_verified_idle_diag(snapshot, accepted)
+                return
+            if frame_t == "queue.state":
+                expected_session_id = getattr(self, "expected_session_id", None)
+                raw_session_id = (
+                    event.get("sessionId")
+                    if isinstance(event.get("sessionId"), str) and event.get("sessionId")
+                    else None
+                )
+                if not raw_session_id or (expected_session_id and raw_session_id != expected_session_id):
+                    return
+                try:
+                    parsed_nq = NativeQueueState.model_validate(event).model_dump(by_alias=True)
+                except (ValueError, TypeError):
+                    return
+                emit_nq: dict[str, Any] | None = None
+                with self._lock:
+                    known_owner = getattr(self, "_accepted_native_observation_owner", None)
+                    incoming_owner = parsed_nq.get("owner")
+                    if known_owner and incoming_owner and incoming_owner != known_owner:
+                        return
+                    accepted_nq = _current_native_queue(
+                        self._queue_snapshot.get("nativeQueue"), parsed_nq
+                    )
+                    if accepted_nq is not None:
+                        self._queue_snapshot = {
+                            **self._queue_snapshot,
+                            "nativeQueue": accepted_nq,
+                        }
+                        self._note_native_queue_state_locked(accepted_nq)
+                        emit_nq = accepted_nq
+                if emit_nq is not None:
+                    self._emit_mutation(
+                        {
+                            "op": "native_queue_state",
+                            "runtimeSessionId": emit_nq["sessionId"],
+                            "nativeQueue": emit_nq,
+                        }
+                    )
+                return
+            if frame_t == "queue.send_now":
+                expected_session_id = getattr(self, "expected_session_id", None)
+                raw_session_id = (
+                    event.get("sessionId")
+                    if isinstance(event.get("sessionId"), str) and event.get("sessionId")
+                    else None
+                )
+                if not raw_session_id or (expected_session_id and raw_session_id != expected_session_id):
+                    return
+                raw_event = event.get("event")
+                if not isinstance(raw_event, dict):
+                    return
+                try:
+                    parsed_ev = NativeQueueSendNowEvent.model_validate(raw_event).model_dump(by_alias=True)
+                except (ValueError, TypeError):
+                    return
+                raw_owner = event.get("owner")
+                owner = raw_owner.strip() if isinstance(raw_owner, str) and raw_owner.strip() else None
+                event_seq = _non_negative_int(parsed_ev.get("seq"))
+                if event_seq <= 0:
+                    return
+                with self._lock:
+                    known_owner = getattr(self, "_accepted_native_observation_owner", None)
+                    if known_owner and owner and owner != known_owner:
+                        return
+                    prev_nq = self._queue_snapshot.get("nativeQueue")
+                    same_binding = (
+                        isinstance(prev_nq, dict)
+                        and prev_nq.get("sessionId") == raw_session_id
+                        and (
+                            not prev_nq.get("owner")
+                            or not owner
+                            or prev_nq.get("owner") == owner
+                        )
+                    )
+                    effective_owner = owner or (
+                        prev_nq.get("owner")
+                        if same_binding and isinstance(prev_nq, dict)
+                        and isinstance(prev_nq.get("owner"), str)
+                        and prev_nq.get("owner")
+                        else None
+                    )
+                    if self._native_queue_send_now_handled_locked(
+                        raw_session_id, effective_owner, event_seq
+                    ):
+                        return
+                    if (
+                        same_binding
+                        and isinstance(prev_nq, dict)
+                        and _non_negative_int(prev_nq.get("trayCount")) == 0
+                        and prev_nq.get("sending") is not True
+                        and _non_negative_int((prev_nq.get("lastSendNow") or {}).get("seq")) >= event_seq
+                    ):
+                        self._record_native_queue_send_now_locked(
+                            raw_session_id, effective_owner, event_seq
+                        )
+                        return
+                    self._record_native_queue_send_now_locked(
+                        raw_session_id, effective_owner, event_seq
+                    )
+                    if same_binding and isinstance(prev_nq, dict):
+                        updated_nq = {
+                            **prev_nq,
+                            "sending": True,
+                            "sendNowAvailable": False,
+                            "lastSendNow": parsed_ev,
+                        }
+                    else:
+                        updated_nq = {
+                            "sessionId": raw_session_id,
+                            **({"owner": effective_owner} if effective_owner else {}),
+                            "revision": 0,
+                            "trayObservable": True,
+                            "trayCount": _non_negative_int(parsed_ev.get("trayCount")),
+                            "trayMessageCount": _non_negative_int(parsed_ev.get("messageCount")),
+                            "trayCapacity": 16,
+                            "autoSendNowThreshold": 10,
+                            "sendNowAvailable": False,
+                            "sending": True,
+                            "tray": [],
+                            "overflowCount": 0,
+                            "overflow": [],
+                            "lastSendNow": parsed_ev,
+                        }
+                    self._queue_snapshot = {
+                        **self._queue_snapshot,
+                        "nativeQueue": updated_nq,
+                    }
+                self._emit_mutation(
+                    {
+                        "op": "native_queue_send_now",
+                        "runtimeSessionId": raw_session_id,
+                        **({"owner": effective_owner} if effective_owner else {}),
+                        "sendNowEvent": parsed_ev,
+                    }
+                )
                 return
             if frame_t == "command.transition":
                 try:
@@ -3883,7 +4345,7 @@ class ObserveReader:
                     # replayable facts, not instructions to reapply live state.
                     event_key = _event_dedupe_key({**event, "streamEventId": event["cursor"]})
             if event_key is not None:
-                owed_settled_rows: list[dict[str, Any]] = []
+                owed_settled_snapshots: list[dict[str, Any]] = []
                 owed_emit_idle = False
                 handled_duplicate = False
                 with self._lock:
@@ -3895,14 +4357,6 @@ class ObserveReader:
                             term_id = closure_keys.get(event_key)
                             if term_id is None:
                                 term_id = valid_cursor_identity
-                            owed_settled_rows = self._settle_terminal_rows_locked(
-                                failed=(event.get("type") == "RUN_ERROR"),
-                                event=event,
-                                before_cursor=term_id,
-                            )
-                            if not self._is_unprojectable_fenced_locked():
-                                closure_keys.pop(event_key, None)
-                            native_owned = self._has_accepted_native_observation_locked()
                             latest_run_started = getattr(self, "_latest_run_started_cursor", None)
                             newer_run_started = (
                                 term_id is not None
@@ -3910,6 +4364,22 @@ class ObserveReader:
                                 and latest_run_started[0] == term_id[0]
                                 and latest_run_started[1] > term_id[1]
                             )
+                            owed_settled_rows = self._settle_terminal_rows_locked(
+                                failed=(event.get("type") == "RUN_ERROR"),
+                                event=event,
+                                before_cursor=term_id,
+                                mark_turn_end=(
+                                    event.get("type") == "RUN_FINISHED"
+                                    and not newer_run_started
+                                ),
+                            )
+                            owed_settled_snapshots = [
+                                self._snapshot_with_settlement_locked(settled_row)
+                                for settled_row in owed_settled_rows
+                            ]
+                            if not self._is_unprojectable_fenced_locked():
+                                closure_keys.pop(event_key, None)
+                            native_owned = self._has_accepted_native_observation_locked()
                             if (
                                 not native_owned
                                 and not self._has_open_items_locked()
@@ -3981,8 +4451,7 @@ class ObserveReader:
                 if handled_duplicate:
                     if owed_emit_idle:
                         self._emit_mutation({"op": "turn_active", "turnActive": False})
-                    for settled_row in owed_settled_rows:
-                        snapshot = _snapshot_row(settled_row)
+                    for snapshot in owed_settled_snapshots:
                         self._emit_mutation({"op": "upsert", "row": snapshot})
                         row_id = snapshot.get("id")
                         if isinstance(row_id, str) and row_id:
@@ -4259,13 +4728,24 @@ class ObserveReader:
         # Native owner/revision evidence outranks uncorrelated run brackets,
         # including a delayed START arriving after verified idle. Keep row
         # projection/settlement below independent of the lane's working bit.
+        mark_turn_end = False
         if event_type in ("RUN_STARTED", "RUN_FINISHED", "RUN_ERROR"):
+            next_turn_active = event_type == "RUN_STARTED"
+            replay_id = event_key
+            if replay_id is None and isinstance(event, dict):
+                raw_id = event.get("sourceEventId")
+                if raw_id is None:
+                    raw_id = event.get("streamEventId")
+                if isinstance(raw_id, (int, str)) and str(raw_id):
+                    replay_id = f"{raw_id}:{event_type}"
+            should_emit_turn_active = False
             with self._lock:
+                advanced_run_started = False
                 if event_type == "RUN_STARTED":
                     run_id = _recording_cursor_identity(event.get("cursor"))
-                    if run_id is not None and (
-                        "epoch" not in event or event.get("epoch") == run_id[0]
-                    ):
+                    if run_id is None:
+                        advanced_run_started = True
+                    elif "epoch" not in event or event.get("epoch") == run_id[0]:
                         prev_run = getattr(self, "_latest_run_started_cursor", None)
                         if (
                             prev_run is None
@@ -4273,6 +4753,7 @@ class ObserveReader:
                             or run_id[1] > prev_run[1]
                         ):
                             self._latest_run_started_cursor = run_id
+                            advanced_run_started = True
                 native_owned = self._has_accepted_native_observation_locked()
                 newer_run_started = False
                 if event_type in ("RUN_FINISHED", "RUN_ERROR"):
@@ -4284,20 +4765,43 @@ class ObserveReader:
                         and latest_run[0] == term_run_id[0]
                         and latest_run[1] > term_run_id[1]
                     )
-                if not native_owned and not newer_run_started:
-                    self.turn_active = event_type == "RUN_STARTED"
-            if not native_owned and not newer_run_started:
+                seen_turn_keys = getattr(self, "_seen_turn_active_keys", None)
+                if seen_turn_keys is None:
+                    seen_turn_keys = self._seen_turn_active_keys = set()
+                already_seen = replay_id is not None and replay_id in seen_turn_keys
+                if replay_id is not None and not already_seen:
+                    _bounded_add(seen_turn_keys, replay_id, _SEEN_EVENT_LIMIT)
+                if event_type == "RUN_STARTED" and not already_seen and advanced_run_started:
+                    getattr(self, "_current_turn_rows", {}).clear()
+                if event_type == "RUN_FINISHED" and not newer_run_started and not already_seen:
+                    mark_turn_end = True
+                if not native_owned and not newer_run_started and not already_seen:
+                    self.turn_active = next_turn_active
+                    should_emit_turn_active = True
+            if should_emit_turn_active:
                 self._emit_mutation({
-                    "op": "turn_active", "turnActive": event_type == "RUN_STARTED"
+                    "op": "turn_active", "turnActive": next_turn_active
                 })
         if event_type in ("RUN_FINISHED", "RUN_ERROR"):
-            self._settle_terminal_rows(failed=event_type == "RUN_ERROR", event=event)
+            self._settle_terminal_rows(
+                failed=event_type == "RUN_ERROR",
+                event=event,
+                mark_turn_end=mark_turn_end,
+            )
             if event_type == "RUN_FINISHED":
                 return "projected"
         normalized = _normalize(event)
         if normalized is not None:
+            event_cursor_identity = (
+                _recording_cursor_identity(event.get("cursor"))
+                if isinstance(event, dict)
+                else None
+            )
             with self._lock:
-                self._append_event_locked(normalized)
+                self._append_event_locked(
+                    normalized,
+                    cursor_identity=event_cursor_identity,
+                )
             self._emit_mutation(
                 {
                     "op": "upsert",
@@ -4317,6 +4821,7 @@ class ObserveReader:
         failed: bool,
         event=None,
         before_cursor: tuple[str, int] | None = None,
+        mark_turn_end: bool = False,
     ) -> list[dict[str, Any]]:
         """Finalize the live overlay at a terminal turn boundary (caller holds _lock)."""
         def _within_scope(open_id: tuple[str, int] | None) -> bool:
@@ -4450,9 +4955,76 @@ class ObserveReader:
             self._open_message_chars.clear()
             if isinstance(open_markdown_proof, dict):
                 open_markdown_proof.clear()
+        turn_rows = getattr(self, "_current_turn_rows", None)
+        term_id = (
+            before_cursor
+            if before_cursor is not None
+            else (
+                _recording_cursor_identity(event.get("cursor"))
+                if isinstance(event, dict)
+                else None
+            )
+        )
+        valid_term_epoch = (
+            term_id is None
+            or not isinstance(event, dict)
+            or "epoch" not in event
+            or event.get("epoch") == term_id[0]
+        )
+        if failed:
+            if turn_rows is not None and valid_term_epoch:
+                if term_id is None:
+                    turn_rows.clear()
+                else:
+                    for key, rcur in list(turn_rows.items()):
+                        if rcur is None or (
+                            rcur[0] == term_id[0] and rcur[1] <= term_id[1]
+                        ):
+                            turn_rows.pop(key, None)
+        elif mark_turn_end and turn_rows and valid_term_epoch:
+            end_row: dict[str, Any] | None = None
+            for candidate in reversed(self._events):
+                cand_id = id(candidate)
+                if cand_id not in turn_rows:
+                    continue
+                if not (candidate.get("tool") or candidate.get("text")):
+                    continue
+                rcur = turn_rows.get(cand_id)
+                if term_id is not None:
+                    if rcur is not None and (
+                        rcur[0] != term_id[0] or rcur[1] > term_id[1]
+                    ):
+                        continue
+                    if rcur is None:
+                        latest_run = getattr(self, "_latest_run_started_cursor", None)
+                        if latest_run is not None and latest_run[0] != term_id[0]:
+                            continue
+                end_row = candidate
+                break
+            if end_row is not None:
+                ended_rows = getattr(self, "_turn_ended_rows", None)
+                if ended_rows is None:
+                    ended_rows = self._turn_ended_rows = set()
+                ended_rows.add(id(end_row))
+                if not any(existing is end_row for existing in settled):
+                    settled.append(end_row)
+            if term_id is None:
+                turn_rows.clear()
+            else:
+                for key, rcur in list(turn_rows.items()):
+                    if rcur is None or (
+                        rcur[0] == term_id[0] and rcur[1] <= term_id[1]
+                    ):
+                        turn_rows.pop(key, None)
         return settled
 
-    def _settle_terminal_rows(self, *, failed: bool, event=None) -> None:
+    def _settle_terminal_rows(
+        self,
+        *,
+        failed: bool,
+        event=None,
+        mark_turn_end: bool = False,
+    ) -> None:
         """Finalize the live overlay at a terminal turn boundary.
 
         A harness can terminate without TEXT_MESSAGE_END/TOOL_CALL_RESULT.
@@ -4461,21 +5033,34 @@ class ObserveReader:
         repaired by replay after the durable cursor.
         """
         with self._lock:
-            settled = self._settle_terminal_rows_locked(failed=failed, event=event)
-        for row in settled:
-            snapshot = _snapshot_row(row)
+            settled = self._settle_terminal_rows_locked(
+                failed=failed,
+                event=event,
+                mark_turn_end=mark_turn_end,
+            )
+            snapshots = [
+                self._snapshot_with_settlement_locked(row) for row in settled
+            ]
+        for snapshot in snapshots:
             self._emit_mutation({"op": "upsert", "row": snapshot})
             row_id = snapshot.get("id")
             if isinstance(row_id, str) and row_id:
                 self._emit_mutation({"op": "settle", "rowId": row_id})
 
-    def _append_event_locked(self, row: dict[str, Any]) -> None:
+    def _append_event_locked(
+        self,
+        row: dict[str, Any],
+        *,
+        cursor_identity: tuple[str, int] | None = None,
+    ) -> None:
         if (
             self._events.maxlen is not None
             and len(self._events) >= self._events.maxlen
         ):
             evicted = self._events[0]
             getattr(self, "_markdown_settled_rows", {}).pop(id(evicted), None)
+            getattr(self, "_turn_ended_rows", set()).discard(id(evicted))
+            getattr(self, "_current_turn_rows", {}).pop(id(evicted), None)
             if evicted.get("role") == "tool":
                 unfinished = getattr(self, "_unfinished_tool_rows", None)
                 if unfinished:
@@ -4497,6 +5082,15 @@ class ObserveReader:
                         if side_open_cursors is not None:
                             side_open_cursors.pop(key, None)
         self._events.append(row)
+        if (
+            row.get("role") in ("agent", "tool")
+            and not row.get("evidence")
+            and row.get("channel") not in ("reasoning", "compaction", "command")
+        ):
+            turn_rows = getattr(self, "_current_turn_rows", None)
+            if turn_rows is None:
+                turn_rows = self._current_turn_rows = {}
+            turn_rows[id(row)] = cursor_identity
 
     def _consume_line(self, line: str) -> None:
         if not line.startswith("data:"):
@@ -5086,7 +5680,7 @@ class ObserveReader:
                         open_item_cursors[bracket_key] = opened_cursor
                     self._open_message_chunks[message_id] = []
                     self._open_message_chars[message_id] = 0
-                    self._append_event_locked(row)
+                    self._append_event_locked(row, cursor_identity=identity)
                     mutations.append(
                         {
                             "op": "upsert",
@@ -5231,7 +5825,7 @@ class ObserveReader:
         self._open_tool_arg_chunks[arg_key] = [existing_args] if existing_args else []
         self._open_tool_arg_chars[arg_key] = len(existing_args)
         if not any(event is existing for event in self._events):
-            self._append_event_locked(existing)
+            self._append_event_locked(existing, cursor_identity=identity)
 
     def _apply_side_channel_tool_locked(
         self,
@@ -5248,7 +5842,10 @@ class ObserveReader:
         """Update a distinct unfinished/cold-materialized tool row in place without
         disturbing any currently open row in _open_tools[tool_id]."""
         if not any(ev is target_row for ev in self._events):
-            self._append_event_locked(target_row)
+            self._append_event_locked(
+                target_row,
+                cursor_identity=_recording_cursor_identity(event.get("cursor")),
+            )
         side_open = getattr(self, "_open_side_channel_tools", None)
         if side_open is None:
             side_open = self._open_side_channel_tools = {}
@@ -5576,7 +6173,7 @@ class ObserveReader:
                             arg_key = _tool_arg_key(row, tool_id)
                             self._open_tool_arg_chunks[arg_key] = []
                             self._open_tool_arg_chars[arg_key] = 0
-                            self._append_event_locked(row)
+                            self._append_event_locked(row, cursor_identity=identity)
                             cold_materialized = True
             if kind == "TOOL_CALL_START":
                 if row is not None:
@@ -5672,7 +6269,7 @@ class ObserveReader:
                         arg_key = _tool_arg_key(row, tool_id)
                         self._open_tool_arg_chunks[arg_key] = []
                         self._open_tool_arg_chars[arg_key] = 0
-                        self._append_event_locked(row)
+                        self._append_event_locked(row, cursor_identity=identity)
                         mutations.append(
                             {
                                 "op": "upsert",
@@ -6631,8 +7228,17 @@ def _normalize_queue_snapshot(
                 observation = candidate.model_dump(by_alias=True)
     except (ValueError, TypeError):
         pass
+    native_queue = None
+    try:
+        if value.get("nativeQueue") is not None:
+            candidate_nq = NativeQueueState.model_validate(value["nativeQueue"])
+            if candidate_nq.session_id == value.get("sessionId"):
+                native_queue = candidate_nq.model_dump(by_alias=True)
+    except (ValueError, TypeError):
+        pass
     return {
         **({"observation": observation} if observation is not None else {}),
+        **({"nativeQueue": native_queue} if native_queue is not None else {}),
         "target": str(value.get("target") or target),
         "sessionId": (
             value.get("sessionId")
@@ -6645,6 +7251,41 @@ def _normalize_queue_snapshot(
         "revision": _non_negative_int(value.get("revision")),
         "commands": commands,
     }
+
+
+def _current_native_queue(previous: dict | None, incoming: dict | None) -> dict | None:
+    """Native queue revisions are owner-local and monotonic."""
+    if incoming is None:
+        return None
+    if previous is None:
+        return incoming
+    if previous.get("sessionId") != incoming.get("sessionId"):
+        return incoming
+    prev_owner = previous.get("owner")
+    inc_owner = incoming.get("owner")
+    if prev_owner and not inc_owner:
+        return None
+    if prev_owner and inc_owner and prev_owner == inc_owner:
+        old = _non_negative_int(previous.get("revision"))
+        new = _non_negative_int(incoming.get("revision"))
+        if new < old:
+            return None
+        if (
+            new == old
+            and previous.get("sending") is True
+            and incoming.get("sending") is not True
+            and _non_negative_int(incoming.get("trayCount")) > 0
+        ):
+            prev_sn = previous.get("lastSendNow") if isinstance(previous.get("lastSendNow"), dict) else None
+            inc_sn = incoming.get("lastSendNow") if isinstance(incoming.get("lastSendNow"), dict) else None
+            if (
+                prev_sn is not None
+                and inc_sn is not None
+                and _non_negative_int(prev_sn.get("seq"))
+                == _non_negative_int(inc_sn.get("seq"))
+            ):
+                return {**incoming, "sending": True, "sendNowAvailable": False}
+    return incoming
 
 
 def _current_observation(previous: dict | None, incoming: dict | None) -> dict | None:
@@ -6877,6 +7518,27 @@ class ObserveRegistry:
             release = getattr(reader, "release_buffers", None)
             if callable(release):
                 release()
+
+    def refresh_headers(self, base_url: str, headers: dict[str, str]) -> None:
+        """Update auth headers in place for active readers on the same Gateway."""
+        target = base_url.rstrip("/")
+        with self._lock:
+            matched = [
+                reader
+                for key, reader in self._readers.items()
+                if (
+                    getattr(reader, "_base_url", None)
+                    or getattr(reader, "base_url", None)
+                    or (key[1] if isinstance(key, tuple) and len(key) > 1 and isinstance(key[1], str) else "")
+                ).rstrip("/") == target
+            ]
+        updated = dict(headers)
+        for reader in matched:
+            updater = getattr(reader, "update_headers", None)
+            if callable(updater):
+                updater(updated)
+            elif hasattr(reader, "_headers"):
+                reader._headers = dict(updated)
 
     @staticmethod
     def _invalidate_reader(reader) -> None:
@@ -7344,26 +8006,101 @@ class ObserveRegistry:
 # -- developer-event bus (reserved sys.* topics over the AG-UI socket) --------
 
 FLEET_STATUS_TOPIC = "sys.fleet.status"
+AGENT_LIFECYCLE_TOPIC = "sys.agent.lifecycle"
 
 
 def fresh_socket_subscribe_frames(
     after_seq: dict[str, int],
+    *,
+    stream_epoch: str | None = None,
 ) -> list[dict[str, Any]]:
-    """Reset cursors and build the subscribe frames for a FRESH websocket.
+    """Build subscribe frames for a fresh websocket.
 
-    Topic seqs are boot-scoped on the daemon (a restart resets them to 1), so
-    resubscribing with a stored cursor from an older boot silently drops every
-    event of the new boot — ``seq > afterSeq`` filters on both the gateway and
-    the reader, and no gap frame fires for a cursor AHEAD of the ring. A from-0
-    subscribe replays the bounded retained ring (idempotent patches), a strict
-    superset of gap replay, and survives daemon/gateway restarts. The
-    in-connection cursor still dedupes within one socket.
+    When the Gateway has negotiated a ``stream_epoch`` (boot/instance ID),
+    resubscribe from each topic's last received ``afterSeq`` so reconnects
+    resume cleanly from the last event received (T-1159). When no epoch has
+    been negotiated (older Gateway with boot-scoped seqs), reset cursors to 0
+    so a daemon restart never silently drops post-restart events.
     """
     frames: list[dict[str, Any]] = []
-    for topic in after_seq:
-        after_seq[topic] = 0
-        frames.append({"t": "subscribe", "topic": topic, "afterSeq": 0})
+    for topic, seq in list(after_seq.items()):
+        if stream_epoch:
+            frames.append({
+                "t": "subscribe",
+                "topic": topic,
+                "afterSeq": max(0, int(seq)),
+                "streamEpoch": stream_epoch,
+            })
+        else:
+            after_seq[topic] = 0
+            frames.append({"t": "subscribe", "topic": topic, "afterSeq": 0})
     return frames
+
+
+_TOPIC_RESUBSCRIBE_BASE_S = 0.25
+_TRANSIENT_SUBSCRIBE_ERR_TOKENS = (
+    "sqlite_busy",
+    "sqlite_locked",
+    "database is locked",
+    "database table is locked",
+    "temporarily unavailable",
+    "try again",
+    "timed out",
+    "timeout",
+    "overloaded",
+    "eagain",
+    "ebusy",
+    "rate limit",
+    "1013",
+)
+
+
+_UNSUPPORTED_PUSH_TOPIC_TOKENS = (
+    "not a gateway message topic",
+    "unavailable on this gateway",
+    "unknown topic",
+    "unsupported topic",
+    "unsupported",
+)
+
+_AUTH_SUBSCRIBE_ERR_TOKENS = (
+    "access required",
+    "unauthorized",
+    "forbidden",
+    "permission",
+    "authentication required",
+)
+
+
+def _is_transient_subscribe_error(error: Any) -> bool:
+    """True only for explicitly transient topic subscription errors (e.g. SQLITE_BUSY).
+
+    Permanent topic-local refusals (e.g. 'fleet status push unavailable on this gateway',
+    invalid topic, missing ?session, unauthorized) must NOT trigger socket teardown or
+    retry loops that starve healthy multiplexed topics on the same WebSocket.
+    """
+    if not isinstance(error, str):
+        return False
+    lowered = error.strip().lower()
+    if not lowered:
+        return False
+    return any(token in lowered for token in _TRANSIENT_SUBSCRIBE_ERR_TOKENS)
+
+
+def _is_unsupported_push_topic_error(error: Any) -> bool:
+    """True only when a pre-T-1161 Gateway permanently rejects a push topic as unsupported.
+
+    Auth/permission denials and transient errors must NOT be misclassified as an
+    outdated Gateway.
+    """
+    if not isinstance(error, str):
+        return False
+    lowered = error.strip().lower()
+    if not lowered or _is_transient_subscribe_error(lowered):
+        return False
+    if any(token in lowered for token in _AUTH_SUBSCRIBE_ERR_TOKENS):
+        return False
+    return any(token in lowered for token in _UNSUPPORTED_PUSH_TOPIC_TOKENS)
 
 
 def topic_event_from_frame(frame: Any, topics: tuple[str, ...]) -> dict[str, Any] | None:
@@ -7397,6 +8134,8 @@ class TopicEventReader:
     it is transport evidence, not a bus message or availability authority.
     """
 
+    _stream_epoch: str | None = None
+
     def __init__(
         self,
         base_url: str,
@@ -7409,6 +8148,8 @@ class TopicEventReader:
         self._headers = headers
         self._emit = emit
         self._after_seq: dict[str, int] = {topic: 0 for topic in topics}
+        self._stream_epoch: str | None = None
+        self._push_unsupported_emitted = False
         self._stop = threading.Event()
         self._loop_lock = threading.Lock()
         self._loop: asyncio.AbstractEventLoop | None = None
@@ -7427,6 +8168,10 @@ class TopicEventReader:
             target=self._run, daemon=True, name="nexus-topic-events",
         )
         self._thread.start()
+
+    def update_headers(self, headers: dict[str, str]) -> None:
+        """Update WS auth headers in place so reconnects use the rotated token."""
+        self._headers = dict(headers)
 
     def stop(self) -> None:
         self._stop.set()
@@ -7504,42 +8249,247 @@ class TopicEventReader:
 
     async def _connect_and_consume(self) -> None:
         url = self._ws_url()
+        retry_tasks: dict[str, asyncio.Task[None]] = {}
+        retry_backoff: dict[str, float] = {}
+        refused_topics: set[str] = set()
         async with aiohttp.ClientSession(headers=self._headers) as session:
             async with session.ws_connect(url, heartbeat=_HEARTBEAT_S) as ws:
-                # Fresh socket -> subscribe from 0 (see fresh_socket_subscribe_frames:
-                # boot-scoped seqs make stored cursors silently drop post-restart events).
-                for frame in fresh_socket_subscribe_frames(self._after_seq):
-                    await ws.send_json(frame)
-                self.live = True
-                async for message in ws:
-                    if self._stop.is_set():
-                        return
-                    if message.type == aiohttp.WSMsgType.TEXT:
-                        await self._consume(message.data)
-                    elif message.type in (
-                        aiohttp.WSMsgType.CLOSED,
-                        aiohttp.WSMsgType.CLOSE,
-                        aiohttp.WSMsgType.ERROR,
+                self._ws = ws
+                self._retry_tasks = retry_tasks
+                self._retry_backoff = retry_backoff
+                self._refused_topics = refused_topics
+                try:
+                    for frame in fresh_socket_subscribe_frames(
+                        self._after_seq, stream_epoch=self._stream_epoch
                     ):
+                        await ws.send_json(frame)
+                    self.live = True
+                    async for message in ws:
+                        if self._stop.is_set():
+                            return
+                        if message.type == aiohttp.WSMsgType.TEXT:
+                            await self._consume(message.data, ws=ws)
+                        elif message.type in (
+                            aiohttp.WSMsgType.CLOSED,
+                            aiohttp.WSMsgType.CLOSE,
+                            aiohttp.WSMsgType.ERROR,
+                        ):
+                            raise RuntimeError(
+                                "topic event websocket closed "
+                                f"(code {getattr(ws, 'close_code', None) or 'unknown'})"
+                            )
+                    if not self._stop.is_set():
                         raise RuntimeError(
-                            "topic event websocket closed "
+                            "topic event websocket ended "
                             f"(code {getattr(ws, 'close_code', None) or 'unknown'})"
                         )
-                if not self._stop.is_set():
-                    raise RuntimeError(
-                        "topic event websocket ended "
-                        f"(code {getattr(ws, 'close_code', None) or 'unknown'})"
-                    )
+                finally:
+                    self._ws = None
+                    for task in retry_tasks.values():
+                        if not task.done():
+                            task.cancel()
+                    if retry_tasks:
+                        await asyncio.gather(*retry_tasks.values(), return_exceptions=True)
+                    retry_tasks.clear()
+                    retry_backoff.clear()
+                    refused_topics.clear()
 
-    async def _consume(self, payload: str) -> None:
+    def _schedule_topic_resubscribe(self, topic: str, error: str) -> bool:
+        """Schedule an in-place resubscribe for one transiently failed topic without
+        dropping healthy multiplexed topics on the same WebSocket."""
+        ws = getattr(self, "_ws", None)
+        if ws is None or getattr(ws, "closed", False):
+            return False
+        retry_tasks = getattr(self, "_retry_tasks", None)
+        retry_backoff = getattr(self, "_retry_backoff", None)
+        if retry_tasks is None or retry_backoff is None:
+            return False
+        existing = retry_tasks.get(topic)
+        if existing is not None and not existing.done():
+            existing.cancel()
+        delay = retry_backoff.get(topic, _TOPIC_RESUBSCRIBE_BASE_S)
+        retry_backoff[topic] = min(delay * 2, _BACKOFF_MAX_S)
+        logger.warning(
+            "transient topic subscription error for %s: %s (resubscribing in %.2fs)",
+            topic, error, delay,
+        )
+
+        async def _resubscribe() -> None:
+            try:
+                await asyncio.sleep(delay)
+                if self._stop.is_set() or getattr(ws, "closed", False):
+                    return
+                await ws.send_json({
+                    "t": "subscribe",
+                    "topic": topic,
+                    "afterSeq": self._after_seq.get(topic, 0),
+                })
+            except asyncio.CancelledError:
+                return
+            except (aiohttp.ClientError, OSError, RuntimeError):
+                logger.debug("in-place resubscribe skipped for %s on closing socket", topic)
+
+        retry_tasks[topic] = asyncio.create_task(_resubscribe())
+        return True
+
+    def _clear_topic_retry(self, topic: str) -> None:
+        retry_tasks = getattr(self, "_retry_tasks", None)
+        if retry_tasks is not None:
+            task = retry_tasks.pop(topic, None)
+            if task is not None and not task.done():
+                task.cancel()
+        retry_backoff = getattr(self, "_retry_backoff", None)
+        if retry_backoff is not None:
+            retry_backoff.pop(topic, None)
+        refused = getattr(self, "_refused_topics", None)
+        if refused is not None:
+            refused.discard(topic)
+
+    async def _resubscribe_from_zero(
+        self, ws: Any, topics: tuple[str, ...] | list[str]
+    ) -> None:
+        if ws is None:
+            return
+        for topic_key in topics:
+            frame: dict[str, Any] = {
+                "t": "subscribe",
+                "topic": topic_key,
+                "afterSeq": 0,
+            }
+            if self._stream_epoch:
+                frame["streamEpoch"] = self._stream_epoch
+            await ws.send_json(frame)
+
+    async def _consume(self, payload: str, *, ws: Any = None) -> None:
         try:
             frame = json.loads(payload)
         except json.JSONDecodeError:
             return
+        if isinstance(frame, dict):
+            frame_type = frame.get("t")
+            active_ws = ws if ws is not None else getattr(self, "_ws", None)
+            if frame_type in ("subscribe.ack", "subscribe.ok"):
+                ack_topic = frame.get("topic")
+                if isinstance(ack_topic, str) and ack_topic in self.topics:
+                    self._clear_topic_retry(ack_topic)
+                    if (
+                        ack_topic == AGENT_LIFECYCLE_TOPIC
+                        and getattr(self, "_push_unsupported_emitted", False)
+                    ):
+                        self._push_unsupported_emitted = False
+                        try:
+                            await self._emit({
+                                "kind": "gateway_push_capability",
+                                "gatewayUrl": self.base_url,
+                                "topic": AGENT_LIFECYCLE_TOPIC,
+                                "supported": True,
+                            })
+                        except Exception:  # noqa: BLE001
+                            logger.exception("gateway push capability clear emit failed")
+                epoch = frame.get("streamEpoch") or frame.get("bootId")
+                if isinstance(epoch, str) and epoch.strip():
+                    next_epoch = epoch.strip()
+                    epoch_changed = (
+                        self._stream_epoch is not None and self._stream_epoch != next_epoch
+                    )
+                    self._stream_epoch = next_epoch
+                    if epoch_changed:
+                        topics_to_reset = list(self._after_seq.keys())
+                        had_nonzero = any(seq > 0 for seq in self._after_seq.values())
+                        for topic_key in topics_to_reset:
+                            self._after_seq[topic_key] = 0
+                        await self._resubscribe_from_zero(active_ws, topics_to_reset)
+                        if had_nonzero:
+                            for topic_key in topics_to_reset:
+                                try:
+                                    await self._emit({
+                                        "kind": "agent_lifecycle",
+                                        "topic": topic_key,
+                                        "lifecycle": "resync",
+                                        "gatewayUrl": self.base_url,
+                                    })
+                                except Exception:  # noqa: BLE001
+                                    logger.exception("topic epoch resync emit failed")
+                return
+            if frame_type == "subscribe.gap":
+                gap_topic = frame.get("topic")
+                if isinstance(gap_topic, str) and gap_topic in self._after_seq:
+                    self._after_seq[gap_topic] = 0
+                    await self._resubscribe_from_zero(active_ws, (gap_topic,))
+                    try:
+                        await self._emit({
+                            "kind": "agent_lifecycle",
+                            "topic": gap_topic,
+                            "lifecycle": "resync",
+                            "gatewayUrl": self.base_url,
+                        })
+                    except Exception:  # noqa: BLE001
+                        logger.exception("topic gap resync emit failed")
+                return
+            if frame_type == "subscribe.err":
+                topic = frame.get("topic")
+                error = str(frame.get("error") or "unknown")
+                if isinstance(topic, str) and topic not in self.topics:
+                    return
+                if _is_transient_subscribe_error(error):
+                    if isinstance(topic, str) and topic in self.topics:
+                        if self._schedule_topic_resubscribe(topic, error):
+                            return
+                    raise RuntimeError(
+                        f"transient topic subscription failed for {topic or 'socket'}: {error}"
+                    )
+                # Permanent topic-local refusal (e.g. fleet status unavailable on this
+                # gateway): record once and keep healthy multiplexed topics live on
+                # the same socket without disconnecting or retrying as socket loss.
+                if isinstance(topic, str) and topic in self.topics:
+                    self._clear_topic_retry(topic)
+                    refused = getattr(self, "_refused_topics", None)
+                    if refused is None or topic not in refused:
+                        if refused is not None:
+                            refused.add(topic)
+                        logger.warning(
+                            "topic subscription permanently refused for %s: %s (keeping remaining topics live)",
+                            topic, error,
+                        )
+                    if (
+                        topic == AGENT_LIFECYCLE_TOPIC
+                        and _is_unsupported_push_topic_error(error)
+                        and not getattr(self, "_push_unsupported_emitted", False)
+                    ):
+                        self._push_unsupported_emitted = True
+                        try:
+                            await self._emit({
+                                "kind": "gateway_push_capability",
+                                "gatewayUrl": self.base_url,
+                                "topic": AGENT_LIFECYCLE_TOPIC,
+                                "supported": False,
+                                "error": error,
+                            })
+                        except Exception:  # noqa: BLE001
+                            logger.exception("gateway push unsupported emit failed")
+                else:
+                    logger.warning("topic subscription refused on socket: %s", error)
+                return
         event = topic_event_from_frame(frame, self.topics)
         if event is None:
             return
         topic = event.get("topic")
+        if isinstance(topic, str) and topic in self.topics:
+            self._clear_topic_retry(topic)
+            if (
+                topic == AGENT_LIFECYCLE_TOPIC
+                and getattr(self, "_push_unsupported_emitted", False)
+            ):
+                self._push_unsupported_emitted = False
+                try:
+                    await self._emit({
+                        "kind": "gateway_push_capability",
+                        "gatewayUrl": self.base_url,
+                        "topic": AGENT_LIFECYCLE_TOPIC,
+                        "supported": True,
+                    })
+                except Exception:  # noqa: BLE001
+                    logger.exception("gateway push capability clear emit failed")
         seq = event.get("seq")
         if (
             isinstance(topic, str)

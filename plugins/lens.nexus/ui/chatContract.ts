@@ -47,7 +47,7 @@ import {
   type NexusSlashCommandPayload,
 } from "./components/SlashCommandMarker";
 import type { NexusCompactionEpisode } from "./sessionStreamStore";
-import { isDecisionDiscussion, parseTaskDiscussion } from "./messageThread";
+import { isDecisionDiscussion, isFileDiscussion, parseTaskDiscussion } from "./messageThread";
 import { parseHarnessNotice } from "./harnessNoticeParser";
 import { hasPastedContentWrapper, unwrapPastedContent } from "./pastedContent";
 import { sessionDelivery } from "./laneInbox";
@@ -75,6 +75,14 @@ export type NexusConversationRow = {
   /** Stable upstream message identity, separate from the render key's stream
    * cursor prefix. Used to reconcile an optimistic WebStream input echo. */
   messageId?: string | null;
+  /** Producer clientMessageId correlation on operator input rows (preserved on
+   * PACT user_input records as well as live operator rows). */
+  clientMessageId?: string | null;
+  /** Delivery outcome when an accepted operator turn was subsequently rewound
+   * or cancelled before reply. Never hides the bubble — renders Not delivered
+   * with Resend. */
+  deliveryStatus?: "not_delivered";
+  deliveryReason?: string | null;
   author: string;
   authorKind: string;
   sessionId: string | null;
@@ -93,8 +101,10 @@ export type NexusConversationRow = {
   tool?: NexusObserveToolCall | null;
   /** Affirmative exact-version settlement for static Markdown parsing only. */
   markdownSettled?: boolean;
-  /** A saved turn-end follows this exact final text item. */
+  /** A saved turn-end follows this exact final text/tool item. */
   recordedTurnEnded?: boolean;
+  /** An authoritative live RUN_FINISHED closed the turn at this final item. */
+  liveTurnEnded?: boolean;
   /** Set by the conversation; the proof list item answers need. In a channel
    * or DM: this row's exact sender is an agent by a roster read bound to the
    * same Gateway, in the same source epoch, as the history it came from. In
@@ -292,6 +302,12 @@ export function toChatMessage(
             laneOwner: laneOwner ?? null,
             ...(row.projection ? { projection: row.projection } : {}),
             ...(row.markdownSettled === true ? { markdownSettled: true } : {}),
+            ...(row.mine && row.deliveryStatus === "not_delivered"
+              ? {
+                  deliveryStatus: "not_delivered" as const,
+                  ...(row.deliveryReason ? { deliveryReason: row.deliveryReason } : {}),
+                }
+              : {}),
             // The lane's agent's settled message, answerable item by item
             // (no byline: the session row stays a 1:1 bubble).
             ...(row.boundAgent === true && row.messageId
@@ -370,7 +386,17 @@ function claudeNoOpTextRows(
       flush(false);
       completeStart = false;
     }
-    if (isRecordingRow(row) || row.tool) continue;
+    if (isRecordingRow(row)) continue;
+    if (row.tool) {
+      if (row.recordedTurnEnded) {
+        flush(true, true);
+        completeStart = true;
+      } else if (row.liveTurnEnded) {
+        flush(true, false);
+        completeStart = true;
+      }
+      continue;
+    }
     if (row.mine) {
       const delivery = sessionDelivery(row, "session");
       if (row.channel || (delivery && !delivery.typed)) continue;
@@ -383,6 +409,9 @@ function claudeNoOpTextRows(
       else text.push(row);
       if (row.recordedTurnEnded) {
         flush(true, true);
+        completeStart = true;
+      } else if (row.liveTurnEnded) {
+        flush(true, false);
         completeStart = true;
       }
     }
@@ -589,11 +618,25 @@ export function buildNexusChatContract(options: {
       options.surfaceRole ?? "main",
     );
     if (discussion) {
-      // A task's discussion and a decision's carry their own metadata key, so
-      // no reader of one ever takes a decision's ref for a task's.
-      const place = isDecisionDiscussion(discussion)
-        ? { decisionDiscussion: { decisionRef: discussion.decisionRef, threadRef: discussion.threadRef, sender: row.author } }
-        : { taskDiscussion: { taskRef: discussion.taskRef, threadRef: discussion.threadRef, sender: row.author } };
+      // Task, decision, and file discussions each carry their own metadata key
+      // so no reader ever mistakes one subject kind for another.
+      const place = isFileDiscussion(discussion)
+        ? {
+            fileDiscussion: {
+              fileKind: discussion.fileKind,
+              threadRef: discussion.threadRef,
+              sender: row.author,
+              ...(discussion.at ? { at: discussion.at } : {}),
+              ...(discussion.filePath ? { filePath: discussion.filePath } : {}),
+              ...(discussion.fileName ? { fileName: discussion.fileName } : {}),
+              ...(discussion.lines ? { lines: discussion.lines } : {}),
+              ...(discussion.markLabel ? { markLabel: discussion.markLabel } : {}),
+              ...(discussion.drifted ? { drifted: true } : {}),
+            },
+          }
+        : isDecisionDiscussion(discussion)
+          ? { decisionDiscussion: { decisionRef: discussion.decisionRef, threadRef: discussion.threadRef, sender: row.author } }
+          : { taskDiscussion: { taskRef: discussion.taskRef, threadRef: discussion.threadRef, sender: row.author } };
       const projected = {
         ...message, renderKind: NEXUS_SIGNAL_KIND,
         metadata: { ...message.metadata, ...place },

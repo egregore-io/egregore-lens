@@ -2285,7 +2285,7 @@ describe("conversation", () => {
       observe_tail: { events: [], live: true },
       observe_stop: { ok: true },
     };
-    const { ctx } = fakeCtx({ responses });
+    const { ctx, emitEvent } = fakeCtx({ responses });
     const ui = new NexusUi(ctx);
     await ui.store.refresh();
     const Conversation = makeConversation(ui);
@@ -2305,7 +2305,17 @@ describe("conversation", () => {
     expect(screen.getByText("readable saved history")).toBeTruthy();
     expect(screen.getByTestId("recording-warning-banner")).toBeTruthy();
     responses.session_transcript = { ...saved, recording_warning: null };
-    await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
+    await act(async () => {
+      emitEvent("session-stream", {
+        session: "harbor",
+        gateway: "http://g",
+        agentId: "a1",
+        runtimeSessionId: "s_475",
+        op: "transcript_updated",
+        latestSeq: 2,
+      });
+      await vi.advanceTimersByTimeAsync(32);
+    });
     expect(screen.queryByTestId("recording-warning-banner")).toBeNull();
     expect(screen.getByText("readable saved history")).toBeTruthy();
     remounted.unmount();
@@ -2467,7 +2477,16 @@ describe("conversation", () => {
         observe_tail: { events: [], turnActive: false },
         observe_stop: { ok: true },
       };
-      const { ctx, invoke } = fakeCtx({ responses });
+      const { ctx, invoke, emitEvent } = fakeCtx({ responses });
+      const pushTranscript = (latestSeq: number) =>
+        emitEvent("session-stream", {
+          session: "harbor",
+          gateway: "http://g",
+          agentId: "a1",
+          runtimeSessionId: "s_475",
+          op: "transcript_updated",
+          latestSeq,
+        });
       const ui = new NexusUi(ctx);
       await ui.store.refresh();
       const Conversation = makeConversation(ui);
@@ -2483,7 +2502,10 @@ describe("conversation", () => {
       expect(screen.getByText("verified background history")).toBeTruthy();
 
       responses.session_transcript = new Error("background history failed");
-      await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
+      await act(async () => {
+        pushTranscript(2);
+        await vi.advanceTimersByTimeAsync(32);
+      });
       expect(screen.getByRole("alert").textContent).toContain(
         "background history failed",
       );
@@ -2495,13 +2517,19 @@ describe("conversation", () => {
       responses.session_transcript = indexed
         ? { ...page, events: [], cursors: {} }
         : page;
-      await act(async () => { await vi.advanceTimersByTimeAsync(4_000); });
+      await act(async () => {
+        pushTranscript(3);
+        await vi.advanceTimersByTimeAsync(4_000);
+      });
       expect(invoke.mock.calls.filter(([verb]) => verb === "session_transcript")).toHaveLength(reads);
       await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Retry history" })); });
       expect(invoke.mock.calls.filter(([verb]) => verb === "session_transcript")).toHaveLength(reads + 1);
       expect(screen.queryByRole("alert")).toBeNull();
       expect(screen.getByText("verified background history")).toBeTruthy();
-      await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
+      await act(async () => {
+        pushTranscript(4);
+        await vi.advanceTimersByTimeAsync(32);
+      });
       expect(invoke.mock.calls.filter(([verb]) => verb === "session_transcript")).toHaveLength(reads + 2);
       view.unmount();
       ui.dispose();
@@ -2551,7 +2579,16 @@ describe("conversation", () => {
         observe_tail: { events: [], turnActive: false },
         observe_stop: { ok: true },
       };
-      const { ctx, invoke } = fakeCtx({ responses });
+      const { ctx, invoke, emitEvent } = fakeCtx({ responses });
+      const pushTranscript = (latestSeq: number) =>
+        emitEvent("session-stream", {
+          session: "harbor",
+          gateway: "http://g",
+          agentId: "a1",
+          runtimeSessionId: "s_475",
+          op: "transcript_updated",
+          latestSeq,
+        });
       const ui = new NexusUi(ctx);
       await ui.store.refresh();
       const Conversation = makeConversation(ui);
@@ -2572,11 +2609,15 @@ describe("conversation", () => {
       const reads = retry ? 2 : 1;
       expect(invoke.mock.calls.filter(([verb]) => verb === "session_transcript")).toHaveLength(reads);
       responses.session_transcript = new Error("newer background failure");
-      await act(async () => { await vi.advanceTimersByTimeAsync(4_000); });
+      await act(async () => {
+        pushTranscript(2);
+        await vi.advanceTimersByTimeAsync(4_000);
+      });
       expect(invoke.mock.calls.filter(([verb]) => verb === "session_transcript")).toHaveLength(reads);
-      await act(async () => resolveOld({ events: [] }));
-      expect(screen.queryByRole("alert")).toBeNull();
-      await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
+      await act(async () => {
+        resolveOld({ events: [] });
+        await vi.advanceTimersByTimeAsync(0);
+      });
       expect(invoke.mock.calls.filter(([verb]) => verb === "session_transcript")).toHaveLength(reads + 1);
       expect(screen.getByRole("alert").textContent).toContain(
         "newer background failure",
@@ -2611,7 +2652,16 @@ describe("conversation", () => {
         observe_tail: { events: [], turnActive: false },
         observe_stop: { ok: true },
       };
-      const { ctx, invoke } = fakeCtx({ responses });
+      const { ctx, invoke, emitEvent } = fakeCtx({ responses });
+      const pushTranscript = (latestSeq: number) =>
+        emitEvent("session-stream", {
+          session: "harbor",
+          gateway: "http://g",
+          agentId: "a1",
+          runtimeSessionId: "s_475",
+          op: "transcript_updated",
+          latestSeq,
+        });
       const ui = new NexusUi(ctx);
       await ui.store.refresh();
       // Both exact lanes already have verified history before either read races.
@@ -2629,9 +2679,15 @@ describe("conversation", () => {
       expect(screen.getByText("verified concurrent history")).toBeTruthy();
       const reads = invoke.mock.calls.filter(([verb]) => verb === "session_transcript").length;
       responses.session_transcript = () => oldRead;
-      await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
+      await act(async () => {
+        pushTranscript(2);
+        await vi.advanceTimersByTimeAsync(32);
+      });
       expect(invoke.mock.calls.filter(([verb]) => verb === "session_transcript")).toHaveLength(reads + 1);
-      await act(async () => { await vi.advanceTimersByTimeAsync(4_000); });
+      await act(async () => {
+        pushTranscript(3);
+        await vi.advanceTimersByTimeAsync(4_000);
+      });
       expect(invoke.mock.calls.filter(([verb]) => verb === "session_transcript")).toHaveLength(reads + 1);
       responses.session_transcript = oldSucceeds
         ? new Error("current background failure")
@@ -3401,6 +3457,7 @@ describe("conversation", () => {
       agentId: "a1",
       sessionId: "s_475",
       gateway: "http://gateway-a",
+      observerEpoch: 1,
     });
     expect(
       invoke.mock.calls

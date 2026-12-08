@@ -46,6 +46,7 @@ import { UncountedTag, useListContext } from "./ActionBoardList";
 import { listSignals } from "./actionBoardListModel";
 import { BoardRowMenu, useBoardRowCloseHost } from "./ActionBoardRowMenu";
 import type { TicketTarget } from "./actionBoardTicketOpen";
+import { useActionBoardVirtualList } from "./useActionBoardVirtualList";
 
 export function EmptyActionBoard({
   onCreate,
@@ -271,72 +272,129 @@ export function TickTickActionList({
   // Done sections start folded: finished work is reference, not the list to work from.
   const doneSections = new Set(groups.filter((group) => group.items.every(isDone)).map((group) => group.status));
   const { isFolded, toggleFold } = useFoldChoices(FOLDED_GROUPS_KEY, scope, (status) => doneSections.has(status));
+
+  type TriageGroup = (typeof groups)[number];
+  type TriageVirtualEntry =
+    | { kind: "group-head"; key: string; estimatePx: number; group: TriageGroup }
+    | { kind: "item"; key: string; estimatePx: number; group: TriageGroup; item: ActionItem };
+
+  const virtualEntries: TriageVirtualEntry[] = [];
+  for (const group of groups) {
+    virtualEntries.push({ kind: "group-head", key: `head:${group.status}`, estimatePx: 34, group });
+    if (!isFolded(group.status)) {
+      for (const item of group.items) {
+        virtualEntries.push({ kind: "item", key: `item:${item.id}`, estimatePx: 38, group, item });
+      }
+    }
+  }
+  const { containerRef, pendingProbe, virtualize, virtualizer, scrollMargin } = useActionBoardVirtualList(virtualEntries);
+
+  const renderGroupHead = (group: TriageGroup) => (
+    <SectionHeaderCount
+      as="header"
+      className="lens-board-triage-head"
+      leading={<StatusRing status={group.status} scope={scope ?? ""} />}
+      title={group.column?.name ?? group.label ?? statusLabel(group.status)}
+      titleClassName="lens-board-triage-head-label"
+      count={group.items.length}
+      countClassName="lens-board-triage-head-count"
+      data-folded={isFolded(group.status) || undefined}
+      onClick={() => toggleFold(group.status)}
+    >
+      <button
+        type="button"
+        className="lens-board-triage-fold"
+        aria-expanded={!isFolded(group.status)}
+        aria-label={`${isFolded(group.status) ? "Unfold" : "Fold"} ${group.column?.name ?? group.label ?? statusLabel(group.status)}`}
+        onClick={(event) => {
+          event.stopPropagation();
+          toggleFold(group.status);
+        }}
+      >
+        <ChevronDown aria-hidden="true" className="lens-board-triage-fold-icon" />
+      </button>
+    </SectionHeaderCount>
+  );
+
+  const renderItem = (item: ActionItem) => (
+    <div className="lens-board-triage-item" data-open={inline?.openId === item.id ? "true" : undefined}>
+      <TriageRow
+        disclosureProps={disclosure(item, inline)}
+        item={item}
+        compact={compact}
+        projectColor={
+          item.project ? (projectColors.get(item.project) ?? null) : null
+        }
+        selected={selectedId === item.id}
+        onMove={move}
+        onSelect={onSelect}
+        onCloseTicket={rowClose.openClose}
+        onReopenTicket={rowClose.openReopen}
+        onMoveToIdeas={rowClose.moveToIdeas}
+      />
+      {/* The open task stays right under its row; then the story's subtasks (reveal, open, add) here in the list. */}
+      {inline?.openId === item.id && inline.content}
+      {/* An open task lists its own subtasks: the folded line steps aside. */}
+      {inline?.openId === item.id ? null : <StorySubtasks
+        story={item}
+        subtasks={stories.get(item.id) ?? []}
+        defaultOpen={revealed.has(item.id)}
+        onOpen={(id) => {
+          const subtask = stories.get(item.id)?.find((entry) => entry.id === id);
+          if (subtask?.ref && openTask) openTask(subtask.ref);
+          else onSelect(id);
+        }}
+        onCreate={onCreateSubtask ? (title, intent) => attempt(intent, onCreateSubtask(item, title, intent)) : undefined}
+      />}
+    </div>
+  );
+
   return (
-    <div className="lens-board-triage">
+    <div ref={containerRef} className="lens-board-triage">
       {error ? <p className="lens-board-columns-error" role="alert">{error}</p> : null}
       {rowClose.noticeBanner}
-      {groups.map((group) => (
+      {pendingProbe ? null : virtualize ? (
+        <div
+          className="lens-board-triage-virtual"
+          style={{
+            blockSize: virtualizer.getTotalSize(),
+            position: "relative",
+            inlineSize: "100%",
+          }}
+        >
+          {virtualizer.getVirtualItems().map((vRow) => {
+            const entry = virtualEntries[vRow.index];
+            if (!entry) return null;
+            return (
+              <div
+                key={entry.key}
+                data-index={vRow.index}
+                ref={virtualizer.measureElement}
+                className="lens-board-triage-group"
+                data-status={entry.group.status}
+                style={{
+                  position: "absolute",
+                  insetBlockStart: 0,
+                  insetInlineStart: 0,
+                  inlineSize: "100%",
+                  transform: `translateY(${vRow.start - scrollMargin}px)`,
+                }}
+              >
+                {entry.kind === "group-head" ? renderGroupHead(entry.group) : renderItem(entry.item)}
+              </div>
+            );
+          })}
+        </div>
+      ) : groups.map((group) => (
         <section
           key={group.status}
           className="lens-board-triage-group"
           data-status={group.status}
         >
-          <SectionHeaderCount
-            as="header"
-            className="lens-board-triage-head"
-            leading={<StatusRing status={group.status} scope={scope ?? ""} />}
-            title={group.column?.name ?? group.label ?? statusLabel(group.status)}
-            titleClassName="lens-board-triage-head-label"
-            count={group.items.length}
-            countClassName="lens-board-triage-head-count"
-            data-folded={isFolded(group.status) || undefined}
-            onClick={() => toggleFold(group.status)}
-          >
-            <button
-              type="button"
-              className="lens-board-triage-fold"
-              aria-expanded={!isFolded(group.status)}
-              aria-label={`${isFolded(group.status) ? "Unfold" : "Fold"} ${group.column?.name ?? group.label ?? statusLabel(group.status)}`}
-              onClick={(event) => {
-                event.stopPropagation();
-                toggleFold(group.status);
-              }}
-            >
-              <ChevronDown aria-hidden="true" className="lens-board-triage-fold-icon" />
-            </button>
-          </SectionHeaderCount>
+          {renderGroupHead(group)}
           {isFolded(group.status) ? null : group.items.map((item) => (
             <Fragment key={item.id}>
-              <div className="lens-board-triage-item" data-open={inline?.openId === item.id ? "true" : undefined}>
-                <TriageRow
-                  disclosureProps={disclosure(item, inline)}
-                  item={item}
-                  compact={compact}
-                  projectColor={
-                    item.project ? (projectColors.get(item.project) ?? null) : null
-                  }
-                  selected={selectedId === item.id}
-                  onMove={move}
-                  onSelect={onSelect}
-                  onCloseTicket={rowClose.openClose}
-                  onReopenTicket={rowClose.openReopen}
-                  onMoveToIdeas={rowClose.moveToIdeas}
-                />
-                {/* The open task stays right under its row; then the story's subtasks (reveal, open, add) here in the list. */}
-                {inline?.openId === item.id && inline.content}
-                {/* An open task lists its own subtasks: the folded line steps aside. */}
-                {inline?.openId === item.id ? null : <StorySubtasks
-                  story={item}
-                  subtasks={stories.get(item.id) ?? []}
-                  defaultOpen={revealed.has(item.id)}
-                  onOpen={(id) => {
-                    const subtask = stories.get(item.id)?.find((entry) => entry.id === id);
-                    if (subtask?.ref && openTask) openTask(subtask.ref);
-                    else onSelect(id);
-                  }}
-                  onCreate={onCreateSubtask ? (title, intent) => attempt(intent, onCreateSubtask(item, title, intent)) : undefined}
-                />}
-              </div>
+              {renderItem(item)}
             </Fragment>
           ))}
         </section>

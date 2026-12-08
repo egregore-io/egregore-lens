@@ -26,7 +26,11 @@ from pydantic import (
 
 from lens_nexus.models import (
     AppliedSessionModel,
+    ApproveEnrollmentResult,
+    DeviceScope,
+    DevicesOverview,
     FrozenSessionModelSelection,
+    IssuedEnrollment,
     PeerGrant,
     PeerGrantCapability,
     PeerGrantsPage,
@@ -48,6 +52,10 @@ from lens_nexus.models import (
     PeerSessionPresenceResult,
     PeerSharedThread,
     PeerSharedThreadsPage,
+    RefuseEnrollmentResult,
+    RemoteAccessCarrierMode,
+    RemoteAccessSettingsResult,
+    RevokeDeviceResult,
     RuntimeIncarnation,
     RuntimeLifecycleAction,
     RuntimeLifecycleJournalStatus,
@@ -58,9 +66,15 @@ from lens_nexus.models import (
     NativeConfigSessionModelCatalog,
     Subagent,
     SupervisionReport,
+    UpdateDeviceGrantsResult,
     parse_subagents_field,
 )
-from lens_nexus.models.sessions import ConfigureSessionModelResult, QueueTurnObservation, PromptOutcome
+from lens_nexus.models.sessions import (
+    ConfigureSessionModelResult,
+    NativeQueueState,
+    PromptOutcome,
+    QueueTurnObservation,
+)
 from lens_nexus.models.runtime_telemetry import RuntimeModelReport
 
 
@@ -915,6 +929,9 @@ class NexusQueueSnapshotResult(_Camel):
     observation: QueueTurnObservation | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
+    native_queue: NativeQueueState | None = Field(
+        default=None, alias="nativeQueue", exclude_if=lambda value: value is None
+    )
     target: str
     session_id: str | None = Field(default=None, alias="sessionId")
     turn_active: bool = Field(default=False, alias="turnActive")
@@ -942,6 +959,11 @@ class NexusQueueSnapshotResult(_Camel):
             and self.observation.session_id != self.session_id
         ):
             raise ValueError("observation does not match the queue session")
+        if (
+            self.native_queue is not None
+            and self.native_queue.session_id != self.session_id
+        ):
+            raise ValueError("nativeQueue does not match the queue session")
         return self
 
 
@@ -1327,6 +1349,9 @@ class NexusObserveEvent(_Camel):
     text: str
     tool: NexusObserveToolCall | None = None
     settled: bool | None = Field(default=None, exclude_if=lambda value: value is None)
+    turn_ended: bool | None = Field(
+        default=None, alias="turnEnded", exclude_if=lambda value: value is None
+    )
     tool_args_mode: Literal["none", "append", "replace"] | None = Field(
         default=None, alias="toolArgsMode", exclude_if=lambda value: value is None
     )
@@ -1768,3 +1793,60 @@ class NexusAgentMemorySettingsResult(_Camel):
     apply_policy: StrictStr = Field(
         default="next_natural_restart", alias="applyPolicy"
     )
+
+
+# -- owner devices & per-node remote access (T-956 / T-957) -------------------
+
+
+class NexusDevicesOverviewArgs(_GatewaySelectorArgs):
+    pass
+
+
+class NexusDeviceIssueEnrollmentArgs(_GatewaySelectorArgs):
+    ttl_ms: StrictInt | None = Field(default=None, alias="ttlMs")
+
+
+class NexusDeviceApproveEnrollmentArgs(_GatewaySelectorArgs):
+    enrollment_id: StrictStr = Field(alias="enrollmentId", min_length=1, max_length=256)
+    confirmation_code: StrictStr = Field(alias="confirmationCode", min_length=1, max_length=64)
+
+
+class NexusDeviceRefuseEnrollmentArgs(_GatewaySelectorArgs):
+    enrollment_id: StrictStr = Field(alias="enrollmentId", min_length=1, max_length=256)
+    reason: StrictStr | None = Field(default=None, max_length=240)
+
+
+class NexusDeviceUpdateGrantsArgs(_GatewaySelectorArgs):
+    device_id: StrictStr = Field(alias="deviceId", min_length=1, max_length=256)
+    scopes: list[DeviceScope]
+
+
+class NexusDeviceRevokeArgs(_GatewaySelectorArgs):
+    device_id: StrictStr = Field(alias="deviceId", min_length=1, max_length=256)
+    reason: StrictStr | None = Field(default=None, max_length=240)
+
+
+class NexusRemoteAccessGetArgs(_GatewaySelectorArgs):
+    pass
+
+
+class NexusRemoteAccessUpdateArgs(_GatewaySelectorArgs):
+    enabled: StrictBool
+    carrier_mode: RemoteAccessCarrierMode | None = Field(
+        default=None, alias="carrierMode"
+    )
+    public_url: StrictStr | None = Field(
+        default=None, alias="publicUrl", max_length=2048
+    )
+    relay_url: StrictStr | None = Field(
+        default=None, alias="relayUrl", max_length=2048
+    )
+
+
+NexusDevicesOverviewResult = DevicesOverview
+NexusIssuedEnrollmentResult = IssuedEnrollment
+NexusApproveEnrollmentResult = ApproveEnrollmentResult
+NexusRefuseEnrollmentResult = RefuseEnrollmentResult
+NexusUpdateDeviceGrantsResult = UpdateDeviceGrantsResult
+NexusRevokeDeviceResult = RevokeDeviceResult
+NexusRemoteAccessSettingsResult = RemoteAccessSettingsResult

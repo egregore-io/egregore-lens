@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { makeRailSection } from "./RailSection";
 import {
@@ -7,7 +7,8 @@ import {
   type AgentLifecycleOperation,
 } from "../agentLifecycle";
 import type { NexusUi } from "../runtime";
-import type { NexusSnapshot } from "../store";
+import { NexusStore, type NexusSnapshot } from "../store";
+import type { PluginContext } from "../plugin-api";
 import type { NexusMember, NexusRuntime } from "../model";
 
 const GATEWAY = "http://127.0.0.1:4551";
@@ -213,5 +214,71 @@ describe("RailSection operator lifecycle controls", () => {
     const stopItem = await screen.findByRole("menuitem", { name: "Stop agent" });
     fireEvent.click(stopItem);
     expect(runAgentLifecycleAction).toHaveBeenCalledWith(LIVE_MEMBER, "stop");
+  });
+
+  it("recomputes AgentRow stopped state and Stop/Resume/Restart actions on volatile presence updates without structural rail redraw", async () => {
+    const storeCtx = {
+      manifest: { id: "lens.nexus", name: "Nexus", version: "0.0.1" },
+      storage: { get: (_key: string, fallback: unknown) => fallback, set: vi.fn() },
+      backend: {
+        invoke: vi.fn(async (verb: string) => {
+          if (verb === "status") {
+            return {
+              configured: true,
+              connected: true,
+              gatewayUrl: GATEWAY,
+              writeAuthenticated: true,
+              agentLifecycleAuthorized: true,
+              localOperatorName: "Owner",
+              localOperatorProject: "egregore",
+              sourceGeneration: "gen-1",
+            };
+          }
+          if (verb === "threads") return { threads: [] };
+          if (verb === "members") return { members: [LIVE_MEMBER] };
+          if (verb === "runtimes") return { runtimes: [] };
+          return {};
+        }),
+      },
+      events: { on: () => Object.assign(() => {}, { ready: Promise.resolve() }) },
+      fail: vi.fn(),
+    } as unknown as PluginContext;
+    const realStore = new NexusStore(storeCtx, { statusCoalesceMs: 0 });
+    await realStore.refresh();
+
+    const structureNotifies = vi.fn();
+    const unsubStruct = realStore.subscribeFleetStructure(structureNotifies);
+    const { ui } = makeHarness({ agentLifecycleAuthorized: true });
+    (ui as unknown as { store: NexusStore }).store = realStore;
+
+    const Rail = makeRailSection(ui);
+    render(<Rail />);
+
+    // Initially online -> Stop + Restart present, Resume absent.
+    const agentRow = screen.getByRole("button", { name: /rook/i });
+    fireEvent.contextMenu(agentRow);
+    expect(await screen.findByRole("menuitem", { name: "Stop agent" })).toBeTruthy();
+    expect(screen.getByRole("menuitem", { name: "Restart agent" })).toBeTruthy();
+    expect(screen.queryByRole("menuitem", { name: "Resume agent" })).toBeNull();
+    fireEvent.keyDown(document, { key: "Escape" });
+
+    // Volatile bus status transitions rover to offline (no structural fleet redraw).
+    act(() => {
+      realStore.applyBusEvent({
+        kind: "agent_lifecycle",
+        lifecycle: "status",
+        sessionId: "s_rover",
+        data: { presence: "offline" },
+      });
+    });
+    expect(structureNotifies).not.toHaveBeenCalled();
+
+    // AgentRow must reflect stopped state live: Resume present, Stop & Restart absent.
+    fireEvent.contextMenu(screen.getByRole("button", { name: /rook/i }));
+    expect(await screen.findByRole("menuitem", { name: "Resume agent" })).toBeTruthy();
+    expect(screen.queryByRole("menuitem", { name: "Stop agent" })).toBeNull();
+    expect(screen.queryByRole("menuitem", { name: "Restart agent" })).toBeNull();
+    unsubStruct();
+    realStore.dispose();
   });
 });

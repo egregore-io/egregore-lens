@@ -63,7 +63,8 @@ import {
 } from "./linksApi";
 import { memberPresenceMark, rosterFromCapturedSource } from "./conversationHeader";
 import { agentModel, selectRuntime } from "./agentBrief";
-import { useNexusSnapshot } from "./hooks";
+import { useNexusAgentSnapshot } from "./hooks";
+import { readCachedRuntimeSnapshot, viewerCacheKey } from "./nexusStatusCache";
 import { useRuntimeSnapshot } from "./useRuntimeSnapshot";
 import { avatarForMember } from "./store";
 import { useLaneAttention, type LaneAttention } from "./laneAttention";
@@ -444,15 +445,19 @@ const NO_UNRETAINED_VERSION = () => 0;
 
 /** The session lane's live header: member, runtime, turn and face. */
 function useAgentLaneHeader(ui: NexusUi, params: LaneParams, binding: SurfaceRenderProps["chatBinding"]) {
-  const snapshot = useNexusSnapshot(ui.store);
+  const target = stringParam(params, "target");
+  const agentId = stringParam(params, "agentId");
+  const sessionId = stringParam(params, "sessionId");
+  const snapshot = useNexusAgentSnapshot(ui.store, {
+    agentId: agentId || null,
+    sessionId: sessionId || null,
+    name: target || null,
+  });
   useSyncExternalStore(
     ui.onUnretainedSessionChange ?? NO_UNRETAINED_SUB,
     ui.unretainedSessionVersionSnapshot ?? NO_UNRETAINED_VERSION,
     ui.unretainedSessionVersionSnapshot ?? NO_UNRETAINED_VERSION,
   );
-  const target = stringParam(params, "target");
-  const agentId = stringParam(params, "agentId");
-  const sessionId = stringParam(params, "sessionId");
   const gatewayUrl = stringParam(params, "gatewayUrl");
   const nodeParam = stringParam(params, "node").trim().toLowerCase() || undefined;
   const connectedGateway = snapshot.status?.connected ? snapshot.status.gatewayUrl : null;
@@ -501,11 +506,14 @@ function useAgentLaneHeader(ui: NexusUi, params: LaneParams, binding: SurfaceRen
     liveAuthority && ui.isSessionUnretained?.(target, liveAuthority),
   );
   const isRemoteLane = Boolean(memberNode || isRemoteMember(liveMember));
+  const headerViewerKey = snapshot.status ? viewerCacheKey(snapshot.status) : undefined;
   const runtimeSnapshot = useRuntimeSnapshot(
     ui.ctx,
     liveAuthority && !sessionUnretained && !isRemoteLane
       ? { gatewayUrl: liveAuthority.gatewayUrl, agentId: liveAuthority.agentId, runtimeId: liveAuthority.sessionId }
       : undefined,
+    snapshot.sourceEpoch,
+    headerViewerKey,
   );
   // Older hosts have no runtime stream. Accept REST evidence only for the
   // exact owner of this read, including when the pane is retargeted in place.
@@ -523,8 +531,25 @@ function useAgentLaneHeader(ui: NexusUi, params: LaneParams, binding: SurfaceRen
     }).catch(() => { if (!cancelled) setRestRead(undefined); });
     return () => { cancelled = true; };
   }, [liveAuthority, hasWatch, isRemoteLane, sessionUnretained, ui]);
+  const cachedHeaderRuntime =
+    liveAuthority &&
+    headerViewerKey !== undefined &&
+    !sessionUnretained &&
+    !isRemoteLane &&
+    runtimeSnapshot?.phase === "awaitingSnapshot"
+      ? (readCachedRuntimeSnapshot(
+          liveAuthority.gatewayUrl,
+          liveAuthority.agentId,
+          liveAuthority.sessionId,
+          headerViewerKey,
+        )?.runtime ?? null)
+      : null;
   const liveRuntime = runtimeSnapshot
-    ? runtimeSnapshot.phase === "ready" ? runtimeSnapshot.runtime ?? null : null
+    ? runtimeSnapshot.phase === "ready"
+      ? (runtimeSnapshot.runtime ?? null)
+      : runtimeSnapshot.phase === "awaitingSnapshot"
+        ? cachedHeaderRuntime
+        : null
     : restRead && restRead.owner === liveAuthority ? restRead.runtime : null;
   // Only a last-proved exact lane supplies terminal presentation. Its daemon
   // connection is independent of Gateway status (including C6 stale-PID loss).

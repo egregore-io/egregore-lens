@@ -94,10 +94,12 @@ export function PeerLinksView({
   ui,
   initialNode = null,
   onBack,
+  onOpenDevices,
 }: {
   ui: NexusUi;
   initialNode?: string | null;
   onBack: () => void;
+  onOpenDevices?: () => void;
 }) {
   const snapshot = useNexusSnapshot(ui.store);
   const gatewayUrl = snapshot.status?.connected
@@ -1237,6 +1239,16 @@ export function PeerLinksView({
             <h3>Machines</h3>
           </div>
           <div className="nx-links-header-actions">
+            {onOpenDevices ? (
+              <button
+                type="button"
+                className="nx-btn nx-btn-ghost"
+                data-testid="nexus-links-open-devices"
+                onClick={onOpenDevices}
+              >
+                <span>Devices &amp; Remote access</span>
+              </button>
+            ) : null}
             <button
               type="button"
               className="nx-btn nx-btn-ghost"

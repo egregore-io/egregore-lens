@@ -528,9 +528,77 @@ class QueueTurnObservation(WireModel):
         return self
 
 
+NativeQueueItemOrigin = Literal["operator", "bus", "terminal"]
+NativeQueueSendNowTrigger = Literal["manual", "auto_threshold"]
+
+
+class NativeQueueTrayItem(WireModel):
+    index: StrictInt = Field(ge=0, le=9007199254740991)
+    preview: StrictStr = ""
+    truncated: StrictBool = False
+    send_now: StrictBool = Field(default=False, alias="sendNow")
+    origin: NativeQueueItemOrigin = "terminal"
+    message_count: StrictInt = Field(default=1, alias="messageCount", ge=1, le=9007199254740991)
+    message_ids: list[StrictStr] = Field(default_factory=list, alias="messageIds")
+    command_id: StrictStr | None = Field(
+        default=None, alias="commandId", exclude_if=lambda value: value is None
+    )
+    client_message_id: StrictStr | None = Field(
+        default=None, alias="clientMessageId", exclude_if=lambda value: value is None
+    )
+
+
+class NativeQueueOverflowItem(WireModel):
+    index: StrictInt = Field(ge=0, le=9007199254740991)
+    origin: NativeQueueItemOrigin = "bus"
+    id: StrictStr = Field(min_length=1)
+    from_: StrictStr | None = Field(
+        default=None, alias="from", exclude_if=lambda value: value is None
+    )
+    preview: StrictStr = ""
+    created_at: StrictInt = Field(default=0, alias="createdAt", ge=0, le=9007199254740991)
+    client_message_id: StrictStr | None = Field(
+        default=None, alias="clientMessageId", exclude_if=lambda value: value is None
+    )
+
+
+class NativeQueueSendNowEvent(WireModel):
+    seq: StrictInt = Field(ge=1, le=9007199254740991)
+    trigger: NativeQueueSendNowTrigger
+    tray_count: StrictInt = Field(default=0, alias="trayCount", ge=0, le=9007199254740991)
+    message_count: StrictInt = Field(default=0, alias="messageCount", ge=0, le=9007199254740991)
+    triggered_at: StrictInt = Field(default=0, alias="triggeredAt", ge=0, le=9007199254740991)
+
+
+class NativeQueueState(WireModel):
+    session_id: StrictStr = Field(alias="sessionId", min_length=1)
+    owner: StrictStr | None = Field(
+        default=None, min_length=1, exclude_if=lambda value: value is None
+    )
+    revision: StrictInt = Field(default=0, ge=0, le=9007199254740991)
+    tray_observable: StrictBool = Field(default=False, alias="trayObservable")
+    tray_count: StrictInt = Field(default=0, alias="trayCount", ge=0, le=9007199254740991)
+    tray_message_count: StrictInt = Field(default=0, alias="trayMessageCount", ge=0, le=9007199254740991)
+    tray_capacity: StrictInt = Field(default=0, alias="trayCapacity", ge=0, le=9007199254740991)
+    auto_send_now_threshold: StrictInt = Field(
+        default=0, alias="autoSendNowThreshold", ge=0, le=9007199254740991
+    )
+    send_now_available: StrictBool = Field(default=False, alias="sendNowAvailable")
+    sending: StrictBool = False
+    tray: list[NativeQueueTrayItem] = Field(default_factory=list)
+    overflow_count: StrictInt = Field(default=0, alias="overflowCount", ge=0, le=9007199254740991)
+    overflow: list[NativeQueueOverflowItem] = Field(default_factory=list)
+    last_send_now: NativeQueueSendNowEvent | None = Field(
+        default=None, alias="lastSendNow", exclude_if=lambda value: value is None
+    )
+
+
 class QueueSnapshot(WireModel):
     observation: QueueTurnObservation | None = Field(
         default=None, exclude_if=lambda value: value is None
+    )
+    native_queue: NativeQueueState | None = Field(
+        default=None, alias="nativeQueue", exclude_if=lambda value: value is None
     )
     target: str
     session_id: str | None = Field(default=None, alias="sessionId")
@@ -549,6 +617,11 @@ class QueueSnapshot(WireModel):
             and self.observation.session_id != self.session_id
         ):
             raise ValueError("observation does not match the queue session")
+        if (
+            self.native_queue is not None
+            and self.native_queue.session_id != self.session_id
+        ):
+            raise ValueError("nativeQueue does not match the queue session")
         return self
 
 

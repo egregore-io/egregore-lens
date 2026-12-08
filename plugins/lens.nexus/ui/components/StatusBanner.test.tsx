@@ -14,6 +14,19 @@ describe("StatusBanner gateway affordance", () => {
   it("renders nothing when connected", () => {
     render(<StatusBanner snapshot={snap({ configured: true, connected: true })} onRetry={() => {}} onSetGateway={async () => {}} />);
     expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.queryByTestId("gateway-push-unsupported-banner")).toBeNull();
+  });
+
+  it("shows visible 'Gateway too old for live updates' notice when connected Gateway lacks push events", () => {
+    const snapshot = {
+      gatewayPushUnsupported: true,
+      gatewayOffline: false,
+      status: { configured: true, connected: true, gatewayUrl: "http://g" },
+    } as never;
+    render(<StatusBanner snapshot={snapshot} onRetry={() => {}} onSetGateway={vi.fn()} />);
+    expect(screen.getByTestId("gateway-push-unsupported-banner").textContent).toContain(
+      "Gateway too old for live updates",
+    );
   });
 
   it("shows a compact retry for a previously verified Gateway outage", () => {

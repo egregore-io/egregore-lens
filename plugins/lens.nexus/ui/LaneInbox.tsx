@@ -42,6 +42,7 @@ import {
 import { AssistantMarkdown } from "@/ui/features/chat/rendering/xmlRenderers";
 import { ReferenceText } from "@/ui/features/references/ReferenceLink";
 import { Identicon } from "./identicon";
+import { formatFileDiscussionBadge, isDecisionDiscussion, isFileDiscussion } from "./messageThread";
 import {
   firstLine,
   groupItems,
@@ -149,7 +150,15 @@ function Avatar({ item, large = false }: { item: InboxItem; large?: boolean }) {
 function PlaceMark({ item }: { item: InboxItem }) {
   const place = inboxPlace(item);
   if (place.kind === "source") return null;
-  return <span className="nx-inbox-place" data-kind={place.kind}>{place.label}</span>;
+  const drifted = Boolean(item.discussion && isFileDiscussion(item.discussion) && item.discussion.drifted);
+  return (
+    <>
+      <span className="nx-inbox-place" data-kind={place.kind} title={place.title}>
+        {place.label}
+      </span>
+      {drifted ? <span className="nx-inbox-pill">drifted</span> : null}
+    </>
+  );
 }
 
 function When({ item, now }: { item: InboxItem; now: number }) {
@@ -256,7 +265,11 @@ function Row({
             <button
               type="button"
               className="nx-inbox-row-act"
-              aria-label={`Quick open ${inboxPlace(item).kind === "channel" ? inboxPlace(item).label : `DM with ${item.from}`}`}
+              aria-label={`Quick open ${
+                inboxPlace(item).kind === "channel" || inboxPlace(item).kind === "file"
+                  ? inboxPlace(item).label
+                  : `DM with ${item.from}`
+              }`}
               title="Open (O)"
               onClick={(event) => {
                 event.stopPropagation();
@@ -305,9 +318,20 @@ function Detail({
   onDismiss(): void;
 }) {
   const place = inboxPlace(item);
-  const openLabel = item.discussion
-    ? `Open ${"decisionRef" in item.discussion ? item.discussion.decisionRef : item.discussion.taskRef}`
-    : place.kind === "channel" ? `Open ${place.label}` : `Open DM with ${item.from}`;
+  const discussion = item.discussion ?? null;
+  const fileDiscussion = discussion && isFileDiscussion(discussion) ? discussion : null;
+  const fileBadge = fileDiscussion ? formatFileDiscussionBadge(fileDiscussion) : null;
+  const openLabel = discussion
+    ? isFileDiscussion(discussion)
+      ? discussion.filePath
+        ? fileBadge!.openLabel
+        : `Open DM with ${item.from}`
+      : isDecisionDiscussion(discussion)
+        ? `Open ${discussion.decisionRef}`
+        : `Open ${discussion.taskRef}`
+    : place.kind === "channel"
+      ? `Open ${place.label}`
+      : `Open DM with ${item.from}`;
   return (
     <section className="nx-inbox-detail" aria-label={[inboxTitle(item), itemTime(item) !== null ? exactTime(itemTime(item)!) : ""].filter(Boolean).join(", ")} data-testid="nexus-inbox-detail">
       <header className="nx-inbox-dhead">
@@ -320,9 +344,20 @@ function Detail({
         <span className="nx-inbox-dmeta">
           <span className="nx-inbox-dwho">{inboxTitle(item)}</span>
           <span className="nx-inbox-dsub">
-            {isPersonMessage(item)
-              ? <span>{place.kind === "channel" ? place.label : `DM to ${owner}`}</span>
-              : <span className="nx-inbox-srcname">{item.from}</span>}
+            {isPersonMessage(item) ? (
+              fileBadge ? (
+                <>
+                  <span title={fileBadge.title}>{fileBadge.detailPlace}</span>
+                  {fileDiscussion?.drifted ? (
+                    <span className="nx-inbox-pill">drifted</span>
+                  ) : null}
+                </>
+              ) : (
+                <span>{place.kind === "channel" ? place.label : `DM to ${owner}`}</span>
+              )
+            ) : (
+              <span className="nx-inbox-srcname">{item.from}</span>
+            )}
             {itemTime(item) !== null ? (
               <>
                 <span className="nx-inbox-sep" aria-hidden="true">·</span>
@@ -536,7 +571,12 @@ function MarkPeek({ mark, owner }: { mark: InboxMark; owner: string }) {
       {shown.map((item) => (
         <span key={item.id} className="nx-inbox-mark-peek-row">
           <span className="nx-inbox-mark-peek-who">{item.failure ? inboxTitle(item) : item.from}</span>
-          {inboxPlace(item).kind !== "source" ? <span className="nx-inbox-place" data-kind={inboxPlace(item).kind}>{inboxPlace(item).label}</span> : null}
+          {(() => {
+            const p = inboxPlace(item);
+            return p.kind !== "source" ? (
+              <span className="nx-inbox-place" data-kind={p.kind} title={p.title}>{p.label}</span>
+            ) : null;
+          })()}
           {/* Inline code and references as everywhere else (the safe plain-text path, never markup). */}
           <span className="nx-inbox-mark-peek-snip"><ReferenceText code text={firstLine(item.body, 60)} /></span>
         </span>

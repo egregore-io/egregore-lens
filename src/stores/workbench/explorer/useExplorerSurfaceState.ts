@@ -59,6 +59,12 @@ type FileManagerTreeState = {
   working_dir?: string | null;
 };
 
+export type ExternalFileOpenOptions = {
+  commentThreadRef?: string;
+  nonce?: number;
+  alreadyOpen?: boolean;
+};
+
 export type ExplorerSurfaceStateInput =
   | {
       associations?: readonly ScaffoldAssociation[] | null;
@@ -66,8 +72,16 @@ export type ExplorerSurfaceStateInput =
       contextScopeSnapshot?: ContextScopeSnapshot;
       instanceState?: SurfaceInstanceStateContract;
       /** Guard invoked before an external file-open request replaces the active file. */
-      onBeforeExternalOpen?: (path: string, run: () => void) => void;
-      onExternalFileOpen?: (path: string, run: () => void) => void;
+      onBeforeExternalOpen?: (
+        path: string,
+        run: () => void,
+        options?: ExternalFileOpenOptions,
+      ) => void;
+      onExternalFileOpen?: (
+        path: string,
+        run: () => void,
+        options?: ExternalFileOpenOptions,
+      ) => void;
       preferredScaffoldKey?: string;
       surfaceId?: string | null;
     }
@@ -493,19 +507,35 @@ export function useExplorerSurfaceState(input?: ExplorerSurfaceStateInput) {
     // If this Files seat is already showing this exact file (and not in an
     // error state or on the blank new-file tab), revealing it must NOT advance
     // `fileVisit` — advancing `fileVisit` discards active binary staging.
+    const openOptions: ExternalFileOpenOptions | undefined = openRequest.commentThreadRef
+      ? {
+          commentThreadRef: openRequest.commentThreadRef,
+          nonce: openRequest.nonce,
+        }
+      : undefined;
     if (
       !newFileTabActiveRef.current &&
       !fileErrorRef.current &&
       activeFileRef.current?.path === openRequest.path &&
       activePathRef.current === openRequest.path
     ) {
+      if (openOptions && onExternalFileOpenRef.current) {
+        onExternalFileOpenRef.current(openRequest.path, () => {}, {
+          ...openOptions,
+          alreadyOpen: true,
+        });
+      }
       return;
     }
     const run = () => {
       void selectOpenFile(openRequest.path);
     };
     if (onExternalFileOpenRef.current) {
-      onExternalFileOpenRef.current(openRequest.path, run);
+      if (openOptions) {
+        onExternalFileOpenRef.current(openRequest.path, run, openOptions);
+      } else {
+        onExternalFileOpenRef.current(openRequest.path, run);
+      }
       return;
     }
     run();

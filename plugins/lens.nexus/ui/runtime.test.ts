@@ -881,7 +881,7 @@ describe("NexusUi session runtime contract", () => {
       let deliverNow = false;
       let queueSeq = 9;
       let historyRevision = 10;
-      const { ctx, invoke } = fakeCtx({
+      const { ctx, invoke, emit } = fakeCtx({
         ...CONNECTED,
         status,
         queue_snapshot: () => ({
@@ -950,39 +950,57 @@ describe("NexusUi session runtime contract", () => {
         expect(ui.queueProjection(target, authority).messages.map(({ commandId }) => commandId))
           .toEqual([cmd.commandId]);
 
-        // Now mount the real 2s gateway history poll.
-        // Tick 1 (+2s) loads saved history for the first time (pactRevision null -> 10),
+        // Now mount the observer and drive history reads via pushed session.transcript.updated (T-1159).
+        // Push 1 loads saved history for the first time (pactRevision null -> 10),
         // which is genuine accepted history progress and runs call #3 (miss #3 -> 16s backoff).
+        let pushSeq = 0;
+        const pushTranscript = async () => {
+          emit("session-stream", {
+            session: target,
+            gateway: status.gatewayUrl,
+            agentId: authority.agentId,
+            runtimeSessionId: authority.sessionId,
+            op: "transcript_updated",
+            latestSeq: ++pushSeq,
+          });
+          await vi.advanceTimersByTimeAsync(16);
+        };
         releaseObserver = ui.retainSessionObserver(target, authority.sessionId, authority);
         await vi.advanceTimersByTimeAsync(2_000);
+        await pushTranscript();
         expect(calls).toBe(3);
 
-        // With queue and history revisions unchanged, the next 7 consecutive 2s polls (+4s..+16s)
+        // With queue and history revisions unchanged, the next 7 consecutive pushes (+4s..+16s)
         // must all respect the 16s backoff and NOT re-scan.
         for (let tick = 0; tick < 7; tick += 1) {
           await vi.advanceTimersByTimeAsync(2_000);
+          await pushTranscript();
           expect(calls).toBe(3);
         }
         expect(invoke.mock.calls.filter(([verb]) => verb === "session_transcript").length).toBeGreaterThanOrEqual(8);
 
-        // At +18s (16s after miss #3), bounded backoff elapses and one poll retry runs (miss #4 -> 30s backoff).
+        // At +18s (16s after miss #3), bounded backoff elapses and one push retry runs (miss #4 -> 30s backoff).
         await vi.advanceTimersByTimeAsync(2_000);
+        await pushTranscript();
         expect(calls).toBe(4);
 
-        // Next unchanged 2s poll (+20s) stays quiet under 30s backoff.
+        // Next unchanged push (+20s) stays quiet under 30s backoff.
         await vi.advanceTimersByTimeAsync(2_000);
+        await pushTranscript();
         expect(calls).toBe(4);
 
         // Publish a newer accepted saved-history revision with the proof committed:
-        // the very next 2s poll bypasses the remaining 30s backoff, retires the row in one retry,
-        // and subsequent polls issue no more reconciles.
+        // the very next push bypasses the remaining 30s backoff, retires the row in one retry,
+        // and subsequent pushes issue no more reconciles.
         historyRevision = 11;
         deliverNow = true;
         await vi.advanceTimersByTimeAsync(2_000);
+        await pushTranscript();
         expect(calls).toBe(5);
         expect(ui.queueProjection(target, authority).messages).toEqual([]);
 
         await vi.advanceTimersByTimeAsync(4_000);
+        await pushTranscript();
         expect(calls).toBe(5);
       } finally {
         releaseObserver?.();
@@ -4015,7 +4033,7 @@ describe("NexusUi session runtime contract", () => {
     };
     let serverMembers = [currentDeleted, distinctSameName];
     const transcriptRequests: string[] = [];
-    const { ctx, invoke } = fakeCtx({
+    const { ctx, invoke, emit } = fakeCtx({
       ...CONNECTED,
       status: {
         ...CONNECTED.status,
@@ -4105,7 +4123,23 @@ describe("NexusUi session runtime contract", () => {
       expect(ui.sessionStream.getSnapshot("harbor").rows.size).toBe(1);
 
       transcriptRequests.length = 0;
-      await vi.advanceTimersByTimeAsync(2500);
+      emit("session-stream", {
+        session: "harbor",
+        gateway: "http://g",
+        agentId: "a_harbor",
+        runtimeSessionId: "s_harbor_old",
+        op: "transcript_updated",
+        latestSeq: 1,
+      });
+      emit("session-stream", {
+        session: "harbor",
+        gateway: "http://g",
+        agentId: "a_harbor_other",
+        runtimeSessionId: "s_harbor_other",
+        op: "transcript_updated",
+        latestSeq: 1,
+      });
+      await vi.advanceTimersByTimeAsync(32);
       expect(transcriptRequests).not.toContain("s_harbor_old");
       expect(transcriptRequests).toContain("s_harbor_other");
     } finally {
@@ -8917,7 +8951,7 @@ describe("exact native model configuration", () => {
     } finally { ui.dispose(); }
   });
 
-  it("keeps one spent confirmation budget across subscribers and remounts", async () => {
+  it("does not run periodic polling timers across subscribers and remounts (push-driven model confirmation)", async () => {
     const { ctx, invoke } = fakeCtx({ ...CONNECTED, models: catalog,
       configure_model: { status: "acknowledged", method: "_nexus/session/queue_model_switch" } });
     const ui = new NexusUi(ctx);
@@ -8928,15 +8962,15 @@ describe("exact native model configuration", () => {
       const count = () => invoke.mock.calls.filter(([verb]) => verb === "models").length - 1;
       vi.useFakeTimers();
       const release = ui.watchNativeModelConfirmation("harbor",id,lane);
-      await vi.advanceTimersByTimeAsync(7000); expect(count()).toBe(7);
+      await vi.advanceTimersByTimeAsync(7000); expect(count()).toBe(0);
       release(); release();
-      await vi.advanceTimersByTimeAsync(5000); expect(count()).toBe(7);
+      await vi.advanceTimersByTimeAsync(5000); expect(count()).toBe(0);
       const main = ui.watchNativeModelConfirmation("harbor",id,lane);
       const side = ui.watchNativeModelConfirmation("harbor",id,lane);
-      await vi.advanceTimersByTimeAsync(30000); expect(count()).toBe(20);
+      await vi.advanceTimersByTimeAsync(30000); expect(count()).toBe(0);
       main(); side();
       const remount = ui.watchNativeModelConfirmation("harbor",id,lane);
-      await vi.advanceTimersByTimeAsync(30000); expect(count()).toBe(20);
+      await vi.advanceTimersByTimeAsync(30000); expect(count()).toBe(0);
       remount();
       expect(invoke.mock.calls.filter(([verb]) => verb === "configure_model")).toHaveLength(1);
     } finally { ui.dispose(); vi.useRealTimers(); }
@@ -8946,7 +8980,7 @@ describe("exact native model configuration", () => {
     ["waiting_for_turn", "waiting_for_turn"],
     ["waiting_for_native_proof", "waiting_for_native_proof"],
     ["waiting_for_idle", "waiting_for_native_proof"],
-  ])("polls an owned queued switch (%s) past the old budget without resending", async (reason, wait) => {
+  ])("settles an owned queued switch (%s) on pushed session.model without periodic polling or resending", async (reason, wait) => {
     const requested = { bindingId: "native-owner", requestId: 1, modelId: "opaque-native", observedAt: 100 };
     const busyCatalog = {
       ...catalog, modelSwitch: { bindingId: "native-owner", requested, reason },
@@ -8955,7 +8989,7 @@ describe("exact native model configuration", () => {
       ...CONNECTED, models: busyCatalog,
       configure_model: { status: "acknowledged", method: "_nexus/session/queue_model_switch", nativeRequest: requested },
     };
-    const { ctx, invoke } = fakeCtx(responses);
+    const { ctx, invoke, emit } = fakeCtx(responses);
     const ui = new NexusUi(ctx);
     try {
       await ui.store.refresh();
@@ -8967,12 +9001,27 @@ describe("exact native model configuration", () => {
       const release = ui.watchNativeModelConfirmation("harbor", snapshot().nativeSwitch!.id, lane);
       await vi.advanceTimersByTimeAsync(125_000);
       expect(snapshot().nativeSwitch?.wait).toBe(wait);
-      expect(invoke.mock.calls.filter(([verb]) => verb === "models")).toHaveLength(26);
+      expect(invoke.mock.calls.filter(([verb]) => verb === "models")).toHaveLength(1);
       const confirmed = { ...requested, source: "antigravity.native.model_footer", observedAt: 101 };
-      responses.models = {
-        ...busyCatalog, modelSwitch: { ...busyCatalog.modelSwitch, reason: null, confirmed },
-      };
-      await vi.advanceTimersByTimeAsync(5000);
+      emit("session-stream", {
+        session: "harbor",
+        gateway: "http://g",
+        agentId: lane.agentId,
+        runtimeSessionId: lane.sessionId,
+        op: "session_model",
+        runtimeId: "runtime-native",
+        catalog: {
+          ...busyCatalog,
+          t: "session.model",
+          agentId: lane.agentId,
+          sessionId: lane.sessionId,
+          runtimeId: "runtime-native",
+          revision: 8,
+          modelSwitch: { ...busyCatalog.modelSwitch, reason: null, confirmed },
+          ts: "2026-12-08T14:00:00.000Z",
+        },
+      });
+      await vi.advanceTimersByTimeAsync(32);
       expect(snapshot().nativeSwitch).toBeUndefined();
       expect(invoke.mock.calls.filter(([verb]) => verb === "configure_model")).toHaveLength(1);
       release();
@@ -9132,7 +9181,7 @@ describe("exact native model configuration", () => {
         { name: "one", agentId: "a_one", sessionId: "s_old", agent: "claude", presence: "online" },
         { name: "two", agentId: "a_two", sessionId: "s_two", agent: "codex", presence: "online" },
       ];
-      const { ctx, invoke } = fakeCtx({
+      const { ctx, invoke, emit } = fakeCtx({
         ...CONNECTED,
         status: { ...CONNECTED.status, gatewayUrl: "http://g", recordingMode: "gateway", sourceGeneration: "gen-1" },
         members: () => ({ members: serverMembers }),
@@ -9184,6 +9233,22 @@ describe("exact native model configuration", () => {
           ([verb, args]) => verb === "session_transcript" && (args as { sessionId?: string })?.sessionId === "s_two",
         ).length;
 
+        emit("session-stream", {
+          session: "one",
+          gateway: "http://g",
+          agentId: "a_one",
+          runtimeSessionId: "s_old",
+          op: "transcript_updated",
+          latestSeq: 1,
+        });
+        emit("session-stream", {
+          session: "two",
+          gateway: "http://g",
+          agentId: "a_two",
+          runtimeSessionId: "s_two",
+          op: "transcript_updated",
+          latestSeq: 1,
+        });
         await vi.advanceTimersByTimeAsync(10_000);
 
         // Zero further polls for the retired ghost session.

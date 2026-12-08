@@ -129,7 +129,11 @@ export function cachedItemScope(id: string): string | null {
  * refreshes from the backend on it; the returned function is idempotent.
  */
 export function subscribeActionBoardItems(refresh: () => void) {
-  const unsubscribeCache = actionBoardStorage.subscribe(ITEMS_CACHE_KEY, refresh);
+  const onCacheChange = () => {
+    cachedReadFresh = false;
+    refresh();
+  };
+  const unsubscribeCache = actionBoardStorage.subscribe(ITEMS_CACHE_KEY, onCacheChange);
   const statusListener = () => refresh();
   readStatusListeners.add(statusListener);
   itemSubscribers += 1;
@@ -139,6 +143,7 @@ export function subscribeActionBoardItems(refresh: () => void) {
     if (!subscribed) return;
     subscribed = false;
     itemSubscribers = Math.max(0, itemSubscribers - 1);
+    if (itemSubscribers === 0) cachedReadFresh = false;
     readStatusListeners.delete(statusListener);
     unsubscribeCache();
     releaseBackendChangeListener();
@@ -248,11 +253,22 @@ function parseCachedArray(raw: string | null): unknown[] {
 // refresh that only changed other items does not re-key or reset a view
 // (for example the detail editor's draft) bound to an unchanged one.
 let cachedRead: { fingerprint: string | null; items: ActionItem[] } | null = null;
+// T-1154: While at least one subscriber holds the `actionBoardStorage` cache
+// listener (same-window custom event + cross-window `storage` event), serve
+// `readCachedItems()` from memory in O(1) instead of copying and FNV-hashing
+// the multi-MB `items:cache:v2` JSON string from localStorage on every read.
+let cachedReadFresh = false;
 
 function readCachedItems(): ActionItem[] {
+  if (itemSubscribers > 0 && cachedReadFresh && cachedRead) {
+    return cachedRead.items;
+  }
   const raw = actionBoardStorage.readText(ITEMS_CACHE_KEY);
   const fingerprint = cacheTextFingerprint(raw);
-  if (cachedRead && cachedRead.fingerprint === fingerprint) return cachedRead.items;
+  if (cachedRead && cachedRead.fingerprint === fingerprint) {
+    if (itemSubscribers > 0) cachedReadFresh = true;
+    return cachedRead.items;
+  }
   const fresh = parseCachedArray(raw)
     .map(normalizeActionItem)
     .filter(Boolean) as ActionItem[];
@@ -264,11 +280,13 @@ function readCachedItems(): ActionItem[] {
     return known && JSON.stringify(known) === JSON.stringify(item) ? known : item;
   });
   cachedRead = { fingerprint, items };
+  if (itemSubscribers > 0) cachedReadFresh = true;
   return items;
 }
 
 /** Write the cache. Never throws: a storage failure is logged and reported. */
 function writeCachedItems(items: ActionItem[]): unknown {
+  cachedReadFresh = false;
   try {
     actionBoardStorage.writeJson(ITEMS_CACHE_KEY, items);
     return null;

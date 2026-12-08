@@ -10,10 +10,13 @@ export interface ExplorerFileOpenRequest {
   nonce: number;
   /** When set, only the Files surface with this exact surfaceId may consume the request. */
   targetSurfaceId?: string;
+  /** Optional file comment thread alias (`TH-<n>`) to focus once the file is shown. */
+  commentThreadRef?: string;
 }
 
 export interface ExplorerFileOpenRequestOptions {
   targetSurfaceId?: string;
+  commentThreadRef?: string;
 }
 
 let pending: ExplorerFileOpenRequest | null = null;
@@ -29,6 +32,7 @@ export function requestExplorerFileOpen(
     nonce,
     path,
     ...(options?.targetSurfaceId ? { targetSurfaceId: options.targetSurfaceId } : {}),
+    ...(options?.commentThreadRef ? { commentThreadRef: options.commentThreadRef } : {}),
   };
   for (const listener of listeners) listener();
 }

@@ -873,15 +873,18 @@ export type LifecycleAuthorityContext = {
   expectedSourceGeneration?: string;
 };
 
-type PollHandle = {
-  timer: ReturnType<typeof setTimeout> | null;
+type StatusRefreshHandle = {
+  context: LifecycleAuthorityContext;
+  commandId: string;
+  idempotencyKey: string;
+  inFlight: boolean;
+  pendingRefresh: boolean;
   cancelled: boolean;
   consecutiveErrors: number;
+  lastPushRevision: number;
 };
 
-const ACTIVE_POLL_MS = 1_000;
-const WAITING_POLL_MS = 2_000;
-const MAX_CONSECUTIVE_POLL_ERRORS = 4;
+const MAX_CONSECUTIVE_REFRESH_ERRORS = 4;
 
 type RuntimeIncarnationEvidence = {
   incarnationId: string | null;
@@ -948,8 +951,9 @@ const DEFAULT_WATCH_WITNESS_ID = "__default__";
  * Per-(gatewayUrl, agentId, sessionId) operator lifecycle controller.
  * - Retains exact (agentId, sessionId, action) across 202 acceptance receipts.
  * - Reuses the frozen Idempotency-Key on retry after uncertain acceptance (lost 202)
- *   and polls an already-known commandId rather than minting a second operation.
- * - Polls GET status with monotonic revision enforcement.
+ *   and reads an already-known commandId rather than minting a second operation.
+ * - Advances status on Gateway pushed `agent.lifecycle` events and canonical
+ *   runtime transitions with monotonic revision enforcement (zero polling timers).
  * - Allows Stop to preempt/supersede an active Restart without blocking.
  * - Settles terminal `"resumed"` strictly on exact AID/SID + equality of
  *   `status.reboundIncarnation.id` to the effective row's `incarnation.id`
@@ -963,7 +967,7 @@ export class AgentLifecycleTracker {
   private readonly listeners = new Set<() => void>();
   private readonly operations = new Map<string, AgentLifecycleOperation>();
   private readonly settledResults = new Map<string, AgentLifecycleSettledResult>();
-  private readonly polls = new Map<string, PollHandle>();
+  private readonly refreshes = new Map<string, StatusRefreshHandle>();
   private readonly watchWitnesses = new Map<string, Map<string, RuntimeIncarnationEvidence>>();
   private readonly fleetEvidence = new Map<string, RuntimeIncarnationEvidence>();
   private readonly seenIncarnationMaxRev = new Map<string, Map<string, number>>();
@@ -974,8 +978,6 @@ export class AgentLifecycleTracker {
   constructor(
     private readonly transport: LifecycleTransport,
     private readonly options: {
-      activePollMs?: number;
-      waitingPollMs?: number;
       now?: () => number;
       generateKey?: (action: RuntimeLifecycleAction) => string;
       onTerminal?: (operation: AgentLifecycleOperation) => void;
@@ -1264,6 +1266,7 @@ export class AgentLifecycleTracker {
     const now = this.options.now ?? Date.now;
     let changed = false;
     const touchedKeys = new Set<string>();
+    const refreshKeys = new Set<string>();
 
     for (const row of runtimes) {
       if (!row.agentId || !row.runtimeId) continue;
@@ -1273,6 +1276,7 @@ export class AgentLifecycleTracker {
         row.runtimeId,
       );
       touchedKeys.add(rowKey);
+      const beforeEffective = this.effectiveEvidence(rowKey);
       const nextEvidence = runtimeIncarnationEvidenceOf(row, ++this.evidenceSeq);
 
       const prevChannel = isFleet
@@ -1343,6 +1347,22 @@ export class AgentLifecycleTracker {
       if (this.reconcileTargetState(rowKey, now)) {
         changed = true;
       }
+      const afterEffective = this.effectiveEvidence(rowKey);
+      const op = this.operations.get(rowKey);
+      if (
+        op &&
+        isActiveLifecyclePhase(op.phase) &&
+        this.refreshes.has(rowKey) &&
+        afterEffective &&
+        (!beforeEffective ||
+          beforeEffective.live !== afterEffective.live ||
+          beforeEffective.idle !== afterEffective.idle ||
+          beforeEffective.operatorStopped !== afterEffective.operatorStopped ||
+          beforeEffective.incarnationId !== afterEffective.incarnationId ||
+          beforeEffective.incarnationRevision !== afterEffective.incarnationRevision)
+      ) {
+        refreshKeys.add(rowKey);
+      }
     }
 
     // For an explicit per-subscription watch witness, absence of a previously
@@ -1363,6 +1383,83 @@ export class AgentLifecycleTracker {
     }
 
     if (changed) this.publish();
+    for (const key of refreshKeys) {
+      this.triggerStatusRefresh(key);
+    }
+  }
+
+  /**
+   * Consume a Gateway pushed `agent.lifecycle` frame (T-1161 / T-1159).
+   * Validates Gateway URL, target identity, commandId, and monotonic push
+   * revision, then triggers one coalesced authoritative status read for any
+   * matching active lifecycle operation (zero polling timers).
+   */
+  applyPushedLifecycleEvent(
+    gatewayUrl: string | null | undefined,
+    rawFrame: unknown,
+  ): boolean {
+    const normalizedGateway = normalizeGatewayUrl(gatewayUrl ?? "");
+    if (!normalizedGateway || !rawFrame || typeof rawFrame !== "object" || Array.isArray(rawFrame)) {
+      return false;
+    }
+    const frame = rawFrame as Record<string, unknown>;
+    if (frame.t !== "agent.lifecycle") return false;
+    const agentId = typeof frame.agentId === "string" ? frame.agentId.trim() : "";
+    const phase = typeof frame.phase === "string" ? frame.phase.trim() : "";
+    if (!agentId || !phase) return false;
+    const sessionId =
+      typeof frame.sessionId === "string" && frame.sessionId.trim()
+        ? frame.sessionId.trim()
+        : null;
+    const commandId =
+      typeof frame.commandId === "string" && frame.commandId.trim()
+        ? frame.commandId.trim()
+        : null;
+    const pushRevision =
+      typeof frame.revision === "number" &&
+      Number.isSafeInteger(frame.revision) &&
+      frame.revision >= 0
+        ? frame.revision
+        : null;
+
+    const matchedKeys: string[] = [];
+    if (sessionId) {
+      const exactKey = agentLifecycleTargetKey(normalizedGateway, agentId, sessionId);
+      if (this.operations.has(exactKey)) {
+        matchedKeys.push(exactKey);
+      }
+    } else {
+      for (const [key, op] of this.operations.entries()) {
+        if (
+          normalizeGatewayUrl(op.gatewayUrl) === normalizedGateway &&
+          op.agentId === agentId
+        ) {
+          matchedKeys.push(key);
+        }
+      }
+    }
+    if (matchedKeys.length === 0) return false;
+
+    let applied = false;
+    for (const key of matchedKeys) {
+      const op = this.operations.get(key);
+      const handle = this.refreshes.get(key);
+      if (!op || !handle || handle.cancelled || isTerminalLifecyclePhase(op.phase)) {
+        continue;
+      }
+      if (commandId !== null && op.commandId !== commandId) {
+        continue;
+      }
+      if (pushRevision !== null && pushRevision < handle.lastPushRevision) {
+        continue;
+      }
+      if (pushRevision !== null) {
+        handle.lastPushRevision = pushRevision;
+      }
+      applied = true;
+      this.triggerStatusRefresh(key);
+    }
+    return applied;
   }
 
   clearOperation(
@@ -1380,7 +1477,7 @@ export class AgentLifecycleTracker {
   }
 
   disposeAll(): void {
-    for (const key of Array.from(this.polls.keys())) {
+    for (const key of Array.from(this.refreshes.keys())) {
       this.cancelPoll(key);
     }
     this.watchWitnesses.clear();
@@ -1420,9 +1517,9 @@ export class AgentLifecycleTracker {
         this.cancelPoll(key);
       } else if (action === existing.action) {
         if (existing.commandId !== null) {
-          // Already accepted with a known commandId: resume polling instead of
+          // Already accepted with a known commandId: re-read status instead of
           // minting a duplicate command.
-          this.startPolling(key, existing, context);
+          this.startStatusTracking(key, existing, context);
           return existing;
         }
         // Lost 202 receipt after uncertain dispatch: retry the exact frozen
@@ -1551,173 +1648,189 @@ export class AgentLifecycleTracker {
     this.operations.set(key, accepted);
     this.publish();
 
-    // Immediately poll GET status once, then continue polling until terminal.
-    this.startPolling(key, accepted, context);
+    // Immediately read initial status once, then advance strictly via pushed
+    // Gateway agent.lifecycle / canonical runtime events (no polling timers).
+    this.startStatusTracking(key, accepted, context);
     return accepted;
   }
 
-  private startPolling(
+  private startStatusTracking(
     key: string,
     accepted: AgentLifecycleOperation,
     context: LifecycleAuthorityContext,
   ): void {
     this.cancelPoll(key);
     if (!accepted.commandId) return;
-    const handle: PollHandle = {
-      timer: null,
+    const handle: StatusRefreshHandle = {
+      context,
+      commandId: accepted.commandId,
+      idempotencyKey: accepted.idempotencyKey,
+      inFlight: false,
+      pendingRefresh: false,
       cancelled: false,
       consecutiveErrors: 0,
+      lastPushRevision: -1,
     };
-    this.polls.set(key, handle);
+    this.refreshes.set(key, handle);
+    this.triggerStatusRefresh(key);
+  }
 
-    const pollOnce = async (): Promise<void> => {
-      if (handle.cancelled || this.authorityKey !== context.authorityKey) {
+  private triggerStatusRefresh(key: string): void {
+    const handle = this.refreshes.get(key);
+    if (!handle || handle.cancelled) return;
+    if (this.authorityKey !== handle.context.authorityKey) return;
+    if (handle.inFlight) {
+      handle.pendingRefresh = true;
+      return;
+    }
+    void this.readStatusOnce(key, handle);
+  }
+
+  private async readStatusOnce(
+    key: string,
+    handle: StatusRefreshHandle,
+  ): Promise<void> {
+    if (handle.cancelled || this.authorityKey !== handle.context.authorityKey) {
+      return;
+    }
+    if (this.refreshes.get(key) !== handle) return;
+    const current = this.operations.get(key);
+    if (
+      !current ||
+      current.commandId !== handle.commandId ||
+      current.idempotencyKey !== handle.idempotencyKey
+    ) {
+      return;
+    }
+
+    handle.inFlight = true;
+    handle.pendingRefresh = false;
+    const now = this.options.now ?? Date.now;
+    let shouldRetryPending = false;
+    try {
+      const rawStatus = await this.transport.readStatus({
+        agentId: current.agentId,
+        commandId: handle.commandId,
+        sessionId: current.sessionId,
+        action: current.action,
+        expectedGatewayUrl: current.gatewayUrl,
+        ...(handle.context.expectedOperator
+          ? { expectedOperator: handle.context.expectedOperator }
+          : {}),
+        ...(handle.context.expectedSourceGeneration
+          ? { expectedSourceGeneration: handle.context.expectedSourceGeneration }
+          : {}),
+      });
+      if (handle.cancelled || this.authorityKey !== handle.context.authorityKey) {
         return;
       }
-      const current = this.operations.get(key);
+      if (this.refreshes.get(key) !== handle) return;
+      const latest = this.operations.get(key);
       if (
-        !current ||
-        current.commandId !== accepted.commandId ||
-        current.idempotencyKey !== accepted.idempotencyKey
+        !latest ||
+        latest.commandId !== handle.commandId ||
+        latest.idempotencyKey !== handle.idempotencyKey
       ) {
         return;
       }
 
-      const now = this.options.now ?? Date.now;
-      try {
-        const rawStatus = await this.transport.readStatus({
-          agentId: current.agentId,
-          commandId: accepted.commandId!,
-          sessionId: current.sessionId,
-          action: current.action,
-          expectedGatewayUrl: current.gatewayUrl,
-          ...(context.expectedOperator
-            ? { expectedOperator: context.expectedOperator }
-            : {}),
-          ...(context.expectedSourceGeneration
-            ? { expectedSourceGeneration: context.expectedSourceGeneration }
-            : {}),
-        });
-        if (handle.cancelled || this.authorityKey !== context.authorityKey) {
-          return;
-        }
-        const latest = this.operations.get(key);
-        if (
-          !latest ||
-          latest.commandId !== accepted.commandId ||
-          latest.idempotencyKey !== accepted.idempotencyKey
-        ) {
-          return;
-        }
+      const status = parseLifecycleStatus(rawStatus, {
+        commandId: handle.commandId,
+        agentId: latest.agentId,
+        sessionId: latest.sessionId,
+        action: latest.action,
+      });
+      handle.consecutiveErrors = 0;
 
-        const status = parseLifecycleStatus(rawStatus, {
-          commandId: accepted.commandId!,
-          agentId: latest.agentId,
-          sessionId: latest.sessionId,
-          action: latest.action,
-        });
-        handle.consecutiveErrors = 0;
+      // Monotonic revision guard: ignore stale lower revisions.
+      if (status.revision < latest.revision) {
+        shouldRetryPending = handle.pendingRefresh;
+        return;
+      }
 
-        // Monotonic revision guard: ignore stale lower revisions.
-        if (status.revision < latest.revision) {
-          this.scheduleNext(key, handle, latest.phase, pollOnce);
-          return;
-        }
+      const next: AgentLifecycleOperation = {
+        ...latest,
+        phase: status.phase,
+        reason: status.reason ?? null,
+        memory: status.memory ?? null,
+        reboundIncarnation: status.reboundIncarnation ?? null,
+        revision: status.revision,
+        error: null,
+        updatedAt: now(),
+      };
+      this.operations.set(key, next);
+      // Handle reverse arrival ordering (e.g. cold Resume where the new
+      // incarnation arrived idle before the status read returned "resumed").
+      if (next.phase === "resumed") {
+        this.settleResumedIfMatched(
+          key,
+          next,
+          this.effectiveEvidence(key),
+          now,
+        );
+      }
+      this.publish();
 
-        const next: AgentLifecycleOperation = {
+      if (isTerminalLifecyclePhase(next.phase)) {
+        this.cancelPoll(key);
+        this.options.onTerminal?.(next);
+        return;
+      }
+      shouldRetryPending = handle.pendingRefresh;
+    } catch (error) {
+      if (handle.cancelled || this.authorityKey !== handle.context.authorityKey) {
+        return;
+      }
+      if (this.refreshes.get(key) !== handle) return;
+      const latest = this.operations.get(key);
+      if (
+        !latest ||
+        latest.commandId !== handle.commandId ||
+        latest.idempotencyKey !== handle.idempotencyKey
+      ) {
+        return;
+      }
+      handle.consecutiveErrors += 1;
+      const message = error instanceof Error ? error.message : String(error);
+      const fatal =
+        /mismatch|unexpected lifecycle status field|invalid lifecycle status|40[134]/i.test(
+          message,
+        ) || handle.consecutiveErrors >= MAX_CONSECUTIVE_REFRESH_ERRORS;
+      if (fatal) {
+        this.cancelPoll(key);
+        const unknownOp: AgentLifecycleOperation = {
           ...latest,
-          phase: status.phase,
-          reason: status.reason ?? null,
-          memory: status.memory ?? null,
-          reboundIncarnation: status.reboundIncarnation ?? null,
-          revision: status.revision,
-          error: null,
+          phase: "unknown",
+          reason: "outcome_unconfirmed",
+          error: message,
           updatedAt: now(),
         };
-        this.operations.set(key, next);
-        // Handle reverse arrival ordering (e.g. cold Resume where the new
-        // incarnation arrived idle before the status poll returned "resumed").
-        if (next.phase === "resumed") {
-          this.settleResumedIfMatched(
-            key,
-            next,
-            this.effectiveEvidence(key),
-            now,
-          );
-        }
+        this.operations.set(key, unknownOp);
         this.publish();
-
-        if (isTerminalLifecyclePhase(next.phase)) {
-          this.cancelPoll(key);
-          this.options.onTerminal?.(next);
-          return;
-        }
-        this.scheduleNext(key, handle, next.phase, pollOnce);
-      } catch (error) {
-        if (handle.cancelled || this.authorityKey !== context.authorityKey) {
-          return;
-        }
-        const latest = this.operations.get(key);
-        if (
-          !latest ||
-          latest.commandId !== accepted.commandId ||
-          latest.idempotencyKey !== accepted.idempotencyKey
-        ) {
-          return;
-        }
-        handle.consecutiveErrors += 1;
-        const message = error instanceof Error ? error.message : String(error);
-        const fatal =
-          /mismatch|unexpected lifecycle status field|invalid lifecycle status|40[134]/i.test(
-            message,
-          ) || handle.consecutiveErrors >= MAX_CONSECUTIVE_POLL_ERRORS;
-        if (fatal) {
-          this.cancelPoll(key);
-          const unknownOp: AgentLifecycleOperation = {
-            ...latest,
-            phase: "unknown",
-            reason: "outcome_unconfirmed",
-            error: message,
-            updatedAt: now(),
-          };
-          this.operations.set(key, unknownOp);
-          this.publish();
-          this.options.onTerminal?.(unknownOp);
-          return;
-        }
-        this.scheduleNext(key, handle, latest.phase, pollOnce);
+        this.options.onTerminal?.(unknownOp);
+        return;
       }
-    };
-
-    void pollOnce();
-  }
-
-  private scheduleNext(
-    key: string,
-    handle: PollHandle,
-    phase: RuntimeLifecyclePhase,
-    pollOnce: () => Promise<void>,
-  ): void {
-    if (handle.cancelled || this.polls.get(key) !== handle) return;
-    const delay =
-      phase === "waiting_for_idle"
-        ? (this.options.waitingPollMs ?? WAITING_POLL_MS)
-        : (this.options.activePollMs ?? ACTIVE_POLL_MS);
-    handle.timer = setTimeout(() => {
-      handle.timer = null;
-      void pollOnce();
-    }, delay);
+      shouldRetryPending = handle.pendingRefresh;
+    } finally {
+      handle.inFlight = false;
+      if (
+        shouldRetryPending &&
+        !handle.cancelled &&
+        this.refreshes.get(key) === handle &&
+        this.authorityKey === handle.context.authorityKey
+      ) {
+        handle.pendingRefresh = false;
+        void this.readStatusOnce(key, handle);
+      }
+    }
   }
 
   private cancelPoll(key: string): void {
-    const existing = this.polls.get(key);
+    const existing = this.refreshes.get(key);
     if (!existing) return;
     existing.cancelled = true;
-    if (existing.timer !== null) {
-      clearTimeout(existing.timer);
-      existing.timer = null;
-    }
-    this.polls.delete(key);
+    existing.pendingRefresh = false;
+    this.refreshes.delete(key);
   }
 
   private publish(): void {

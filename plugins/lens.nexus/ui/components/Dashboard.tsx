@@ -29,6 +29,7 @@ import {
   type LoopRow,
 } from "../loopsApi";
 import { AgentsGrid } from "./AgentsGrid";
+import { DevicesRemoteAccessView } from "./DevicesRemoteAccessView";
 import { LaunchAgentForm } from "./LaunchAgentForm";
 import { PeerLinksView } from "./PeerLinksView";
 import {
@@ -100,6 +101,16 @@ export function makeDashboard(ui: NexusUi) {
           ui={ui}
           initialNode={initialNode}
           onBack={() => openDashboardView({})}
+          onOpenDevices={() => openDashboardView({ view: "devices" })}
+        />
+      );
+    }
+    if (view === "devices") {
+      return (
+        <DevicesRemoteAccessView
+          ui={ui}
+          onBack={() => openDashboardView({})}
+          onOpenPeerLinks={() => openDashboardView({ view: "links" })}
         />
       );
     }
@@ -370,6 +381,15 @@ function DashboardNavigation({
         >
           <span className="nx-card-label">Machines</span>
           <span className="nx-card-sub">Linked machines, invites &amp; Talk only</span>
+        </button>
+        <button
+          type="button"
+          className="nx-card"
+          data-testid="nexus-dashboard-devices-card"
+          onClick={() => open("devices")}
+        >
+          <span className="nx-card-label">Devices</span>
+          <span className="nx-card-sub">Owner devices &amp; remote access</span>
         </button>
       </div>
 

@@ -1,4 +1,5 @@
 from .agents import AgentsResource
+from .devices import DevicesResource
 from .events import EventsResource
 from .identity import IdentityResource
 from .links import LinksResource
@@ -10,6 +11,7 @@ from .threads import ThreadsResource
 __all__ = [
     "AgentsResource",
     "BoundSession",
+    "DevicesResource",
     "EventsResource",
     "IdentityResource",
     "LinksResource",

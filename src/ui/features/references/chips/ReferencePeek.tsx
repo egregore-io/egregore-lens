@@ -30,6 +30,8 @@ import {
   type ScopedReferenceEntry,
 } from "../references";
 
+const NO_SUBSCRIPTION = () => () => {};
+
 /** What a peek shows: its target, as the chip knows it. */
 export type PeekTarget =
   | { kind: "discussion"; discussion: DiscussionReference }
@@ -217,11 +219,13 @@ export function ReferencePeek({
   const discardReply = useRef<(() => void) | null>(null);
   const cancelAction = useRef<(() => boolean) | null>(null);
   const isAgentPeek = target.kind === "scoped" && target.style === "agent";
+  const isChannelTarget = target.kind === "scoped" && target.style === "channel";
+  const subscribeChannelSession = isChannelTarget ? subscribeScopedReferences : NO_SUBSCRIPTION;
   const readChannelSession = useCallback(
-    () => target.kind === "scoped" && target.style === "channel" && hasScopedChannelPeekSession(target.reference),
-    [target],
+    () => isChannelTarget && hasScopedChannelPeekSession(target.reference),
+    [isChannelTarget, target],
   );
-  const isChannelPeek = useSyncExternalStore(subscribeScopedReferences, readChannelSession, readChannelSession);
+  const isChannelPeek = useSyncExternalStore(subscribeChannelSession, readChannelSession, readChannelSession);
   const opensFullOnHover = isAgentPeek || isChannelPeek;
   const interactive = target.kind === "ticket" || target.kind === "decision" || target.kind === "question" || isAgentPeek || isChannelPeek;
   const pinned = opensFullOnHover ? editing : interactive && (popout || discussionOpen || actionOpen || expanded || editing);
@@ -556,13 +560,15 @@ export function ReferencePeek({
           <span className="lens-peek-anchor" data-anchor={anchor} onKeyDown={onKeyDown}>{child}</span>
         ) : cloneElement(child as ReactElement<{ onKeyDown?: unknown }>, { onKeyDown })}
       </HoverCardTrigger>
-      {target.kind === "scoped" && target.style === "channel" ? (
-        open && <Suspense fallback={null}><PeekCard {...cardProps} channelFrame={frame} /></Suspense>
-      ) : frame(
-        <Suspense fallback={<div className="lens-peek-loading" aria-hidden="true" />}>
-          <PeekCard {...cardProps} />
-        </Suspense>,
-      )}
+      {open ? (
+        target.kind === "scoped" && target.style === "channel" ? (
+          <Suspense fallback={null}><PeekCard {...cardProps} channelFrame={frame} /></Suspense>
+        ) : frame(
+          <Suspense fallback={<div className="lens-peek-loading" aria-hidden="true" />}>
+            <PeekCard {...cardProps} />
+          </Suspense>,
+        )
+      ) : null}
     </HoverCard>
   );
   const wrapped = target.kind === "ticket" || target.kind === "decision" ? <PeekReplyProvider>{card}</PeekReplyProvider> : card;

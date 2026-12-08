@@ -45,7 +45,8 @@ import {
   runtimeCapabilities,
   shortSession,
 } from "./model";
-import { useNexusSnapshot } from "./hooks";
+import { useNexusAgentSnapshot } from "./hooks";
+import { readCachedRuntimeSnapshot, viewerCacheKey } from "./nexusStatusCache";
 import { Identicon } from "./identicon";
 import {
   NO_COMPACTION_SIGNAL_HARNESSES,
@@ -133,7 +134,11 @@ export function AgentBrief({
   onBack?: () => void;
   initialTab?: "drilldown" | "tasks" | "session" | "details";
 }) {
-  const snapshot = useNexusSnapshot(ui.store);
+  const snapshot = useNexusAgentSnapshot(ui.store, {
+    agentId: authority?.agentId,
+    sessionId: authority?.sessionId,
+    name,
+  });
   const sourceCurrent = !gatewayUrl || snapshot.status?.gatewayUrl === gatewayUrl;
   const liveSource = sourceCurrent && !snapshot.gatewayOffline;
   const member = sourceCurrent ? ui.memberForAgent(name, authority) : null;
@@ -151,14 +156,43 @@ export function AgentBrief({
     setRuntimeRead({ binding: readBinding, rows });
   }, [readBinding]);
   const isRemoteBrief = Boolean(authority?.node?.trim() || isRemoteMember(member));
-  const runtimeSnapshot = useRuntimeSnapshot(ui.ctx,
+  const briefGatewayUrl = snapshot.status?.gatewayUrl ?? gatewayUrl ?? null;
+  const briefAgentId = member?.agentId ?? authority?.agentId ?? null;
+  const briefRuntimeId = member?.sessionId ?? authority?.sessionId ?? null;
+  const briefViewerKey = snapshot.status ? viewerCacheKey(snapshot.status) : undefined;
+  const runtimeSnapshot = useRuntimeSnapshot(
+    ui.ctx,
     !isRemoteBrief && snapshot.status?.connected && snapshot.status.gatewayUrl && member?.agentId && member.sessionId
       ? { gatewayUrl: snapshot.status.gatewayUrl, agentId: member.agentId, runtimeId: member.sessionId }
-      : undefined);
+      : undefined,
+    snapshot.sourceEpoch,
+    briefViewerKey,
+  );
+  // T-1159: On open, reload, or reconnect (while runtime watch is awaitingSnapshot or
+  // disconnected), paint immediately from the in-memory cached runtime snapshot for
+  // this exact (gatewayUrl, viewerKey, agentId, runtimeId) and update in place when
+  // fresh data arrives. Ready frames (including authoritative absence `[]`) and
+  // explicit `unavailable` frames own their own snapshot state directly.
+  const cachedBriefRuntime =
+    !isRemoteBrief &&
+    sourceCurrent &&
+    briefGatewayUrl &&
+    briefViewerKey !== undefined &&
+    briefAgentId &&
+    briefRuntimeId &&
+    runtimeSnapshot?.phase !== "ready" &&
+    runtimeSnapshot?.phase !== "unavailable"
+      ? readCachedRuntimeSnapshot(briefGatewayUrl, briefAgentId, briefRuntimeId, briefViewerKey)
+      : null;
   // A supported watch owns its complete snapshot, including authoritative absence.
   // REST is only the legacy-host fallback, never a source to refill an empty live list.
-  const runtimes = runtimeSnapshot ? runtimeSnapshot.runtimes ?? null
-    : runtimeRead.binding === readBinding ? runtimeRead.rows : null;
+  const runtimes = runtimeSnapshot
+    ? runtimeSnapshot.phase === "ready" || runtimeSnapshot.phase === "unavailable"
+      ? (runtimeSnapshot.runtimes ?? null)
+      : (runtimeSnapshot.runtimes ?? cachedBriefRuntime?.runtimes ?? null)
+    : runtimeRead.binding === readBinding
+      ? (runtimeRead.rows ?? cachedBriefRuntime?.runtimes ?? null)
+      : (cachedBriefRuntime?.runtimes ?? null);
   const readRuntimes = useCallback(async (): Promise<
     readonly NexusRuntime[]
   > => {
@@ -176,7 +210,6 @@ export function AgentBrief({
 
   useEffect(() => {
     let cancelled = false;
-    setRuntimes(null);
     void readRuntimes().then((result) => {
       if (!cancelled) setRuntimes(result);
     });
@@ -185,7 +218,11 @@ export function AgentBrief({
     };
   }, [readRuntimes, setRuntimes]);
 
-  const runtime = runtimeSnapshot ? runtimeSnapshot.runtime ?? null : selectRuntime(runtimes);
+  const runtime = runtimeSnapshot
+    ? runtimeSnapshot.phase === "ready" || runtimeSnapshot.phase === "unavailable"
+      ? (runtimeSnapshot.runtime ?? null)
+      : (runtimeSnapshot.runtime ?? cachedBriefRuntime?.runtime ?? null)
+    : selectRuntime(runtimes);
   const fleetRuntime = exactSessionRuntimeForMember(member, snapshot.runtimes);
   const effectiveRuntime = isRemoteBrief ? (runtime ?? fleetRuntime) : runtime;
   const effectiveRuntimes = isRemoteBrief

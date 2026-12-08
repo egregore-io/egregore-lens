@@ -70,6 +70,17 @@ export function GatewayOfflineMark({ onRetry }: { onRetry: () => void }) {
   );
 }
 
+export function GatewayPushUnsupportedBanner() {
+  return (
+    <div className="nx-banner" role="status" data-testid="gateway-push-unsupported-banner">
+      <span className="nx-banner-body">
+        <span>Gateway too old for live updates</span>
+        <span>Upgrade Nexus Gateway for live session, model, and lifecycle push events.</span>
+      </span>
+    </div>
+  );
+}
+
 export function StatusBanner({
   snapshot,
   onRetry,
@@ -80,7 +91,13 @@ export function StatusBanner({
   onSetGateway?: (url: string | null) => Promise<void>;
 }) {
   const status = snapshot.status;
-  if (!status || status.connected) return null;
+  if (!status) return null;
+  if (status.connected) {
+    if (!snapshot.gatewayOffline && snapshot.gatewayPushUnsupported) {
+      return <GatewayPushUnsupportedBanner />;
+    }
+    return null;
+  }
   if (snapshot.gatewayOffline) return <GatewayOfflineMark onRetry={onRetry} />;
   const message = !status.configured
     ? "Nexus gateway is not configured — enter a gateway URL below, or start the nexus daemon for auto-detect."

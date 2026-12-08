@@ -1,4 +1,4 @@
-import { GatewayOfflineMark } from "./StatusBanner";
+import { GatewayOfflineMark, GatewayPushUnsupportedBanner } from "./StatusBanner";
 import { useEffect, useMemo, useState } from "react";
 import { Identicon } from "../identicon";
 import { useNexusSnapshot } from "../hooks";
@@ -97,6 +97,9 @@ export function makeNexusContextPane(ui: NexusUi) {
         </header>
 
         {snapshot.gatewayOffline && <GatewayOfflineMark onRetry={() => void ui.store.refresh()} />}
+        {!snapshot.gatewayOffline && snapshot.status?.connected && snapshot.gatewayPushUnsupported && (
+          <GatewayPushUnsupportedBanner />
+        )}
         <div className="nx-chat-chooser-body">
           {props.params.mode === "session" || launched ? (
             <p role="status">Select the agent from the current Gateway to open its exact session.</p>

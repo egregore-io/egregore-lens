@@ -4,8 +4,12 @@ const PREFIX = "lens:comments:seen:v1:";
 const RECENT_LIMIT = 32;
 const visits = new Map<string, { ids: readonly string[]; persisted: boolean }>();
 const subscribers = new Map<string, Set<() => void>>();
+// T-1154: Cache parsed per-task seen entry lists in memory while subscribed so
+// virtualized / dense Action Board rows do not hit localStorage.getItem + JSON.parse
+// on every keystroke or re-render. Invalidated on storage events and last unsubscribe.
+const cachedSeen = new Map<string, readonly string[]>();
 
-function seenEntries(taskId: string): readonly string[] {
+function readSeenFromStorage(taskId: string): readonly string[] {
   const visit = visits.get(taskId);
   try {
     const raw = window.localStorage.getItem(PREFIX + taskId);
@@ -15,6 +19,17 @@ function seenEntries(taskId: string): readonly string[] {
   } catch {
     return visit?.ids ?? [];
   }
+}
+
+function seenEntries(taskId: string): readonly string[] {
+  if (subscribers.has(taskId)) {
+    const cached = cachedSeen.get(taskId);
+    if (cached !== undefined) return cached;
+    const fresh = readSeenFromStorage(taskId);
+    cachedSeen.set(taskId, fresh);
+    return fresh;
+  }
+  return readSeenFromStorage(taskId);
 }
 
 export function hasSeenTaskEntry(taskId: string, entryId: string): boolean {
@@ -34,14 +49,19 @@ export function markTaskDiscussionSeen(taskId: string, displayedEntryIds: readon
   } catch {
     visits.set(taskId, { ids: next, persisted: false });
   }
+  if (subscribers.has(taskId)) cachedSeen.set(taskId, next);
+  else cachedSeen.delete(taskId);
   subscribers.get(taskId)?.forEach((notify) => notify());
 }
 
 function onStorage(event: StorageEvent): void {
   if (event.key === null) {
+    cachedSeen.clear();
     subscribers.forEach((listeners) => listeners.forEach((notify) => notify()));
   } else if (event.key.startsWith(PREFIX)) {
-    subscribers.get(event.key.slice(PREFIX.length))?.forEach((notify) => notify());
+    const taskId = event.key.slice(PREFIX.length);
+    cachedSeen.delete(taskId);
+    subscribers.get(taskId)?.forEach((notify) => notify());
   }
 }
 
@@ -52,7 +72,10 @@ export function subscribeTaskSeen(taskId: string, notify: () => void): () => voi
   listeners.add(notify);
   return () => {
     listeners.delete(notify);
-    if (!listeners.size) subscribers.delete(taskId);
+    if (!listeners.size) {
+      subscribers.delete(taskId);
+      cachedSeen.delete(taskId);
+    }
     if (!subscribers.size) window.removeEventListener("storage", onStorage);
   };
 }

@@ -6,9 +6,12 @@
 import "./references.css";
 import {
   Fragment,
+  memo,
   type MouseEvent,
   type ReactNode,
+  useCallback,
   useEffect,
+  useRef,
   useState,
   useMemo,
   useSyncExternalStore,
@@ -149,19 +152,44 @@ function KindReferenceLink({ reference, children }: { reference: Reference; chil
   );
 }
 
+function sameScopedEntry(
+  a: ReturnType<typeof resolveScopedReference>,
+  b: ReturnType<typeof resolveScopedReference>,
+): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return a.id === b.id && a.label === b.label && a.jobRole === b.jobRole;
+}
+
 /**
  * A plugin's kind: linked only when its owner resolves the token in THIS
  * surface's scope; a click opens what the owner confirms for the same
  * identity then (never another one, never by name alone).
  */
-function ScopedReferenceLink({ reference, children }: { reference: Reference; children: ReactNode }) {
+const ScopedReferenceLink = memo(function ScopedReferenceLink({
+  reference,
+  children,
+}: {
+  reference: Reference;
+  children: ReactNode;
+}) {
   const scope = useReferenceScope();
-  useSyncExternalStore(subscribeScopedReferences, scopedReferencesRevision, scopedReferencesRevision);
-  const entry = resolveScopedReference(reference, scope);
+  // T-1154: Subscribe to this single reference's resolved entry rather than
+  // the raw global scopedRevision counter so unrelated reference updates
+  // (e.g. a channel/message lookup or another agent spawning) do not re-render
+  // unchanged chips.
+  const cachedEntryRef = useRef<ReturnType<typeof resolveScopedReference>>(undefined as never);
+  const readEntry = useCallback(() => {
+    const next = resolveScopedReference(reference, scope);
+    if (sameScopedEntry(cachedEntryRef.current, next)) return cachedEntryRef.current;
+    cachedEntryRef.current = next;
+    return next;
+  }, [reference, scope]);
+  const entry = useSyncExternalStore(subscribeScopedReferences, readEntry, readEntry);
   if (!entry) return <>{children}</>;
   // An agent, a channel or a message: its chip, its peek (the owner's own answer).
   return <ScopedChip reference={reference} entry={entry} scope={scope} />;
-}
+});
 
 // The user's home, read once PER RUNTIME (a replaced runtime reads its own), for `~/` paths.
 type Home = { value: string | null | undefined; ready: Promise<void> };

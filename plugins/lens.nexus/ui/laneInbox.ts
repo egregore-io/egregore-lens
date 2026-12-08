@@ -16,7 +16,12 @@ import type { NexusConversationRow } from "./chatContract";
 import type { ConversationMode } from "./runtime";
 import { nexusBlockAt, parseNexusSegments, type NexusBlock } from "./signalTile";
 import { unwrapPastedContent } from "./pastedContent";
-import { parseTaskDiscussion, type DiscussionMessage } from "./messageThread";
+import {
+  formatFileDiscussionBadge,
+  isFileDiscussion,
+  parseTaskDiscussion,
+  type DiscussionMessage,
+} from "./messageThread";
 import { parseHarnessNotice } from "./harnessNoticeParser";
 
 /** A direct message to the agent, a post in a channel it received, or a
@@ -511,9 +516,17 @@ export function heldFor(since: number, now: number): string {
   return `${Math.floor(minutes / 60)}h`;
 }
 
-/** Where an item came from, as a mark: "#Nexus", "DM", or the source name. */
-export function inboxPlace(item: InboxItem): { kind: "channel" | "dm" | "source"; label: string } {
+/** Where an item came from, as a mark: "#Nexus", "DM", file:line, or the source name. */
+export function inboxPlace(item: InboxItem): {
+  kind: "channel" | "dm" | "file" | "source";
+  label: string;
+  title?: string;
+} {
   if (item.category === "notification") return { kind: "source", label: item.from };
+  if (item.discussion && isFileDiscussion(item.discussion)) {
+    const badge = formatFileDiscussionBadge(item.discussion);
+    return { kind: "file", label: badge.label, title: badge.title };
+  }
   if (item.category === "channel") return { kind: "channel", label: item.thread ? `#${item.thread}` : "#channel" };
   return { kind: "dm", label: "DM" };
 }

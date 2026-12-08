@@ -63,6 +63,86 @@ class SessionTarget:
         )
 
 
+def _non_negative_wire_int(value: Any) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        return 0
+    return value
+
+
+def _merge_native_queue(
+    previous: dict[str, Any] | None,
+    incoming: dict[str, Any] | None,
+    *,
+    observation: dict[str, Any] | None = None,
+) -> dict[str, Any] | None:
+    """Merge nativeQueue monotonically per (sessionId, owner), revoking only on positive binding loss."""
+    prev = dict(previous) if isinstance(previous, dict) else None
+    inc = (
+        {key: value for key, value in incoming.items() if key != "t"}
+        if isinstance(incoming, dict)
+        else None
+    )
+    obs_owner = (
+        observation.get("owner").strip()
+        if isinstance(observation, dict)
+        and isinstance(observation.get("owner"), str)
+        and observation.get("owner").strip()
+        else None
+    )
+    obs_state = (
+        observation.get("state")
+        if isinstance(observation, dict) and isinstance(observation.get("state"), str)
+        else None
+    )
+    if (
+        obs_owner
+        and prev is not None
+        and isinstance(prev.get("owner"), str)
+        and prev.get("owner")
+        and prev.get("owner") != obs_owner
+    ):
+        prev = None
+    if (
+        obs_owner
+        and inc is not None
+        and isinstance(inc.get("owner"), str)
+        and inc.get("owner")
+        and inc.get("owner") != obs_owner
+    ):
+        inc = None
+    if inc is None:
+        if obs_state in ("unavailable", "unknown"):
+            return None
+        return prev
+    if prev is None or prev.get("sessionId") != inc.get("sessionId"):
+        return inc
+    prev_owner = prev.get("owner") if isinstance(prev.get("owner"), str) and prev.get("owner") else None
+    inc_owner = inc.get("owner") if isinstance(inc.get("owner"), str) and inc.get("owner") else None
+    if prev_owner and not inc_owner:
+        return prev
+    if prev_owner and inc_owner and prev_owner == inc_owner:
+        old_rev = _non_negative_wire_int(prev.get("revision"))
+        new_rev = _non_negative_wire_int(inc.get("revision"))
+        if new_rev < old_rev:
+            return prev
+        if (
+            new_rev == old_rev
+            and prev.get("sending") is True
+            and inc.get("sending") is not True
+            and _non_negative_wire_int(inc.get("trayCount")) > 0
+        ):
+            prev_sn = prev.get("lastSendNow") if isinstance(prev.get("lastSendNow"), dict) else None
+            inc_sn = inc.get("lastSendNow") if isinstance(inc.get("lastSendNow"), dict) else None
+            if (
+                prev_sn is not None
+                and inc_sn is not None
+                and _non_negative_wire_int(prev_sn.get("seq"))
+                == _non_negative_wire_int(inc_sn.get("seq"))
+            ):
+                return {**inc, "sending": True, "sendNowAvailable": False}
+    return inc
+
+
 class SessionStream:
     def __init__(
         self,
@@ -98,6 +178,7 @@ class SessionStream:
         self._pending_command_ids: set[str] = set()
         self._catalog: dict[str, Any] | None = None
         self._queue_snapshot: dict[str, Any] | None = None
+        self._native_queue: dict[str, Any] | None = None
         self._terminal_snapshot_sequence = 0
         self._events: deque[dict[str, Any]] = deque(maxlen=500)
         self._closed = False
@@ -360,8 +441,48 @@ class SessionStream:
                     f"{self.target.session_id}, received {observed or 'none'}"
                 )
             self.reconcile_queue_snapshot(frame)
-            self._queue_snapshot = frame
+            prev_snapshot = self._queue_snapshot if isinstance(self._queue_snapshot, dict) else None
+            prev_nq = (
+                prev_snapshot.get("nativeQueue")
+                if prev_snapshot and isinstance(prev_snapshot.get("nativeQueue"), dict)
+                else self._native_queue
+            )
+            merged_nq = _merge_native_queue(
+                prev_nq,
+                frame.get("nativeQueue") if isinstance(frame.get("nativeQueue"), dict) else None,
+                observation=frame.get("observation") if isinstance(frame.get("observation"), dict) else None,
+            )
+            self._native_queue = merged_nq
+            next_snapshot = dict(frame)
+            if merged_nq is not None:
+                next_snapshot["nativeQueue"] = merged_nq
+            else:
+                next_snapshot.pop("nativeQueue", None)
+            self._queue_snapshot = next_snapshot
             self._binding_ready.set()
+            return
+        if frame_type in ("queue.state", "queue.send_now"):
+            self._require_target_session(frame, required=True)
+            if frame_type == "queue.state":
+                obs = (
+                    self._queue_snapshot.get("observation")
+                    if isinstance(self._queue_snapshot, dict)
+                    else None
+                )
+                prev_nq = (
+                    self._queue_snapshot.get("nativeQueue")
+                    if isinstance(self._queue_snapshot, dict)
+                    and isinstance(self._queue_snapshot.get("nativeQueue"), dict)
+                    else self._native_queue
+                )
+                merged_nq = _merge_native_queue(
+                    prev_nq,
+                    frame,
+                    observation=obs if isinstance(obs, dict) else None,
+                )
+                self._native_queue = merged_nq
+                if merged_nq is not None and isinstance(self._queue_snapshot, dict):
+                    self._queue_snapshot = {**self._queue_snapshot, "nativeQueue": merged_nq}
             return
         if frame_type in ("input.ack", "input.err"):
             self._require_target_session(

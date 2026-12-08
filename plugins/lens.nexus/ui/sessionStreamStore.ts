@@ -148,6 +148,8 @@ export type NexusStreamRow = {
   sourceSeq?: string | number | null;
   /** Affirmative settlement attested by ObserveReader.tail() for already-ended messages. */
   settled?: boolean;
+  /** Authoritative turn-end marker attested by ObserveReader on RUN_FINISHED. */
+  turnEnded?: boolean;
 };
 
 /** The agent-hook document a saved Gateway record carries, if it is one. */
@@ -228,6 +230,11 @@ export type NexusStreamCursor = {
   seq?: number | null;
 };
 
+export type NexusLiveSavedCeiling = Readonly<{
+  rootId: string | null;
+  revision: number | null;
+}>;
+
 export type NexusTranscriptPageMeta = {
   /** A strict forward delta continues the previously held page. */
   joinsPrevious?: boolean;
@@ -235,6 +242,10 @@ export type NexusTranscriptPageMeta = {
    * contiguous page (older pages load on scroll-up via beforeCursor, without
    * inserting a gap divider above the newest page). */
   tailReset?: boolean;
+  /** True only when hydrating cached display rows from session_transcript_cached
+   * so pre-reopen live rows can be causally ordered without deleting unrecorded
+   * replies when fresh observe_tail proves newer saved history moved past them. */
+  markLiveRowsParked?: boolean;
   /** Raw observe-tail order, before canonical/live content reconciliation. */
   liveRowIds?: readonly string[];
   /** Local canonical membership, before merging a latest page with live rows. */
@@ -356,6 +367,288 @@ export function normalizeTurnObservation(
   };
 }
 
+export type NexusNativeQueueItemOrigin = "operator" | "bus" | "terminal";
+
+export type NexusNativeQueueSendNowTrigger = "manual" | "auto_threshold";
+
+export type NexusNativeQueueTrayItem = Readonly<{
+  index: number;
+  preview: string;
+  truncated: boolean;
+  sendNow: boolean;
+  origin: NexusNativeQueueItemOrigin;
+  messageCount: number;
+  messageIds?: readonly string[];
+  commandId?: string;
+  clientMessageId?: string;
+}>;
+
+export type NexusNativeQueueOverflowItem = Readonly<{
+  index: number;
+  origin: NexusNativeQueueItemOrigin;
+  id: string;
+  from?: string;
+  preview: string;
+  createdAt: number;
+  clientMessageId?: string;
+}>;
+
+export type NexusNativeQueueSendNowEvent = Readonly<{
+  seq: number;
+  trigger: NexusNativeQueueSendNowTrigger;
+  trayCount: number;
+  messageCount: number;
+  triggeredAt: number;
+}>;
+
+export type NexusNativeQueueState = Readonly<{
+  sessionId: string;
+  owner?: string;
+  revision: number;
+  trayObservable: boolean;
+  trayCount: number;
+  trayMessageCount: number;
+  trayCapacity: number;
+  autoSendNowThreshold: number;
+  sendNowAvailable: boolean;
+  sending: boolean;
+  tray: readonly NexusNativeQueueTrayItem[];
+  overflowCount: number;
+  overflow: readonly NexusNativeQueueOverflowItem[];
+  lastSendNow?: NexusNativeQueueSendNowEvent;
+}>;
+
+function isNativeQueueOrigin(value: unknown): value is NexusNativeQueueItemOrigin {
+  return value === "operator" || value === "bus" || value === "terminal";
+}
+
+function isNonNegSafeInt(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+}
+
+export function normalizeNativeQueueSendNowEvent(
+  value: unknown,
+): NexusNativeQueueSendNowEvent | undefined {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+  const wire = value as Record<string, unknown>;
+  if (
+    !isNonNegSafeInt(wire.seq) ||
+    wire.seq < 1 ||
+    (wire.trigger !== "manual" && wire.trigger !== "auto_threshold")
+  ) {
+    return undefined;
+  }
+  return {
+    seq: wire.seq,
+    trigger: wire.trigger,
+    trayCount: isNonNegSafeInt(wire.trayCount) ? wire.trayCount : 0,
+    messageCount: isNonNegSafeInt(wire.messageCount) ? wire.messageCount : 0,
+    triggeredAt: isNonNegSafeInt(wire.triggeredAt) ? wire.triggeredAt : 0,
+  };
+}
+
+export function normalizeNativeQueueState(
+  value: unknown,
+  sessionId: string | null,
+): NexusNativeQueueState | undefined {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+  const wire = value as Record<string, unknown>;
+  const resolvedSessionId =
+    typeof wire.sessionId === "string" && wire.sessionId.trim()
+      ? wire.sessionId
+      : null;
+  if (!resolvedSessionId || (sessionId && resolvedSessionId !== sessionId)) {
+    return undefined;
+  }
+  if (!isNonNegSafeInt(wire.revision)) return undefined;
+  const owner =
+    typeof wire.owner === "string" && wire.owner.trim()
+      ? wire.owner
+      : undefined;
+  const rawTray = Array.isArray(wire.tray) ? wire.tray : [];
+  const tray: NexusNativeQueueTrayItem[] = [];
+  for (let i = 0; i < Math.min(rawTray.length, 64); i += 1) {
+    const item = rawTray[i];
+    if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+    const rec = item as Record<string, unknown>;
+    const preview = typeof rec.preview === "string" ? rec.preview : "";
+    const messageIds = Array.isArray(rec.messageIds)
+      ? rec.messageIds.filter((id): id is string => typeof id === "string" && id.length > 0)
+      : undefined;
+    tray.push({
+      index: isNonNegSafeInt(rec.index) ? rec.index : i,
+      preview,
+      truncated: rec.truncated === true,
+      sendNow: rec.sendNow === true,
+      origin: isNativeQueueOrigin(rec.origin) ? rec.origin : "terminal",
+      messageCount:
+        isNonNegSafeInt(rec.messageCount) && rec.messageCount >= 1
+          ? rec.messageCount
+          : 1,
+      ...(messageIds && messageIds.length > 0 ? { messageIds } : {}),
+      ...(typeof rec.commandId === "string" && rec.commandId.trim()
+        ? { commandId: rec.commandId }
+        : {}),
+      ...(typeof rec.clientMessageId === "string" && rec.clientMessageId.trim()
+        ? { clientMessageId: rec.clientMessageId }
+        : {}),
+    });
+  }
+  const rawOverflow = Array.isArray(wire.overflow) ? wire.overflow : [];
+  const overflow: NexusNativeQueueOverflowItem[] = [];
+  for (let i = 0; i < Math.min(rawOverflow.length, 128); i += 1) {
+    const item = rawOverflow[i];
+    if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+    const rec = item as Record<string, unknown>;
+    if (typeof rec.id !== "string" || !rec.id.trim()) continue;
+    overflow.push({
+      index: isNonNegSafeInt(rec.index) ? rec.index : i,
+      origin: isNativeQueueOrigin(rec.origin) ? rec.origin : "bus",
+      id: rec.id,
+      ...(typeof rec.from === "string" && rec.from.trim()
+        ? { from: rec.from }
+        : {}),
+      preview: typeof rec.preview === "string" ? rec.preview : "",
+      createdAt: isNonNegSafeInt(rec.createdAt) ? rec.createdAt : 0,
+      ...(typeof rec.clientMessageId === "string" && rec.clientMessageId.trim()
+        ? { clientMessageId: rec.clientMessageId }
+        : {}),
+    });
+  }
+  const lastSendNow = normalizeNativeQueueSendNowEvent(wire.lastSendNow);
+  const trayCount = isNonNegSafeInt(wire.trayCount) ? wire.trayCount : tray.length;
+  const computedTrayMsgCount = tray.reduce((sum, item) => sum + item.messageCount, 0);
+  const trayMessageCount = isNonNegSafeInt(wire.trayMessageCount)
+    ? wire.trayMessageCount
+    : computedTrayMsgCount;
+  const overflowCount = isNonNegSafeInt(wire.overflowCount)
+    ? wire.overflowCount
+    : overflow.length;
+  return {
+    sessionId: resolvedSessionId,
+    ...(owner ? { owner } : {}),
+    revision: wire.revision,
+    trayObservable: wire.trayObservable === true,
+    trayCount,
+    trayMessageCount,
+    trayCapacity: isNonNegSafeInt(wire.trayCapacity) ? wire.trayCapacity : 16,
+    autoSendNowThreshold: isNonNegSafeInt(wire.autoSendNowThreshold)
+      ? wire.autoSendNowThreshold
+      : 10,
+    sendNowAvailable: wire.sendNowAvailable === true,
+    sending: wire.sending === true,
+    tray,
+    overflowCount,
+    overflow,
+    ...(lastSendNow ? { lastSendNow } : {}),
+  };
+}
+
+function sameNativeQueueState(
+  a: NexusNativeQueueState | null | undefined,
+  b: NexusNativeQueueState | null | undefined,
+): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  if (
+    a.sessionId !== b.sessionId ||
+    a.owner !== b.owner ||
+    a.revision !== b.revision ||
+    a.trayObservable !== b.trayObservable ||
+    a.trayCount !== b.trayCount ||
+    a.trayMessageCount !== b.trayMessageCount ||
+    a.trayCapacity !== b.trayCapacity ||
+    a.autoSendNowThreshold !== b.autoSendNowThreshold ||
+    a.sendNowAvailable !== b.sendNowAvailable ||
+    a.sending !== b.sending ||
+    a.overflowCount !== b.overflowCount ||
+    a.tray.length !== b.tray.length ||
+    a.overflow.length !== b.overflow.length ||
+    a.lastSendNow?.seq !== b.lastSendNow?.seq ||
+    a.lastSendNow?.trigger !== b.lastSendNow?.trigger ||
+    a.lastSendNow?.triggeredAt !== b.lastSendNow?.triggeredAt
+  ) {
+    return false;
+  }
+  for (let i = 0; i < a.tray.length; i += 1) {
+    const x = a.tray[i]!;
+    const y = b.tray[i]!;
+    if (
+      x.index !== y.index ||
+      x.preview !== y.preview ||
+      x.truncated !== y.truncated ||
+      x.sendNow !== y.sendNow ||
+      x.origin !== y.origin ||
+      x.messageCount !== y.messageCount ||
+      x.commandId !== y.commandId ||
+      x.clientMessageId !== y.clientMessageId ||
+      (x.messageIds?.length ?? 0) !== (y.messageIds?.length ?? 0)
+    ) {
+      return false;
+    }
+    if (x.messageIds && y.messageIds) {
+      for (let j = 0; j < x.messageIds.length; j += 1) {
+        if (x.messageIds[j] !== y.messageIds[j]) return false;
+      }
+    }
+  }
+  for (let i = 0; i < a.overflow.length; i += 1) {
+    const x = a.overflow[i]!;
+    const y = b.overflow[i]!;
+    if (
+      x.index !== y.index ||
+      x.origin !== y.origin ||
+      x.id !== y.id ||
+      x.from !== y.from ||
+      x.preview !== y.preview ||
+      x.createdAt !== y.createdAt ||
+      x.clientMessageId !== y.clientMessageId
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function acceptNativeQueueUpdate(
+  current: NexusNativeQueueState | null,
+  incoming: NexusNativeQueueState | undefined,
+  observationOwner: string | undefined,
+  allowSameRevision: boolean,
+): NexusNativeQueueState | null {
+  if (!incoming) return current;
+  if (observationOwner && incoming.owner && incoming.owner !== observationOwner) {
+    return current;
+  }
+  if (!current || current.sessionId !== incoming.sessionId) {
+    return incoming;
+  }
+  if (current.owner && !incoming.owner) {
+    return current;
+  }
+  if (current.owner && incoming.owner && current.owner === incoming.owner) {
+    if (incoming.revision < current.revision) return current;
+    if (!allowSameRevision && incoming.revision === current.revision) return current;
+    if (
+      incoming.revision === current.revision &&
+      current.sending &&
+      !incoming.sending &&
+      incoming.trayCount > 0 &&
+      current.lastSendNow &&
+      incoming.lastSendNow &&
+      current.lastSendNow.seq === incoming.lastSendNow.seq
+    ) {
+      const preserved: NexusNativeQueueState = {
+        ...incoming,
+        sending: true,
+        sendNowAvailable: false,
+      };
+      return sameNativeQueueState(current, preserved) ? current : preserved;
+    }
+  }
+  return sameNativeQueueState(current, incoming) ? current : incoming;
+}
+
 export type NexusSessionStreamMutation = {
   sourceGeneration?: string;
   /** Installed by a captured local read, never trusted from an IPC flag. */
@@ -381,14 +674,24 @@ export type NexusSessionStreamMutation = {
     | "queue_transition"
     | "queue_inspection"
     | "queue_authority"
+    | "native_queue_state"
+    | "native_queue_send_now"
+    | "native_queue_revoked"
     | "input_ack"
     | "input_error"
     | "input_uncertain"
     | "command_receipt"
-    | "compaction_state";
+    | "compaction_state"
+    | "transcript_updated"
+    | "session_model"
+    | "agent_lifecycle";
   row?: NexusStreamRow;
   rowId?: string;
   delta?: string;
+  latestSeq?: number;
+  runtimeId?: string | null;
+  catalog?: unknown;
+  frame?: unknown;
   compaction?: NexusCompactionEpisode | (NexusCompactionKey & { phase: "cleared" }) | null;
   /** False when the observer recovered an already-active operation from a snapshot. */
   compactionStartObserved?: boolean;
@@ -405,6 +708,10 @@ export type NexusSessionStreamMutation = {
   redirectMode?: NexusRedirectMode;
   commands?: readonly NexusQueueCommand[];
   command?: NexusQueueCommand;
+  nativeQueue?: NexusNativeQueueState;
+  nativeQueueRevoked?: boolean;
+  sendNowEvent?: NexusNativeQueueSendNowEvent;
+  owner?: string;
   queueRevision?: number;
   queueSequence?: number;
   clientMessageId?: string | null;
@@ -489,6 +796,8 @@ export type NexusSessionStreamState = {
   compaction: NexusLaneCompactionState;
   redirectMode: NexusRedirectMode;
   queueCommands: ReadonlyMap<string, NexusQueueCommand>;
+  /** Live TUI tray + Nexus FIFO overflow state from T-1095/T-1120. */
+  nativeQueue: NexusNativeQueueState | null;
   /** Exact native input observed for retained queue commands, keyed by client message ID. */
   nativeSubmissions: ReadonlyMap<string, NativeSubmission>;
   queueRevision: number;
@@ -503,6 +812,10 @@ export type NexusSessionStreamState = {
    * or an affirmatively attested warm tail `seed`. Absence means settlement is
    * unknown (e.g. mid-stream snapshot, unqualified upsert, or unstamped settle). */
   settledRowRevisions: ReadonlyMap<string, number>;
+  /** Causal saved-head ceilings for pre-reopen unanchored live rows that were
+   * not witnessed by a fresh post-reopen observe_tail; used strictly for
+   * non-destructive ordering ahead of strictly newer saved revisions (T-1082). */
+  liveSavedCeilings: ReadonlyMap<string, NexusLiveSavedCeiling>;
   openRowIds: ReadonlySet<string>;
   revision: number;
   /** Monotonic per-lane counter incremented ONLY by genuine turn-activity / native-observation updates. */
@@ -524,6 +837,7 @@ const EMPTY: NexusSessionStreamState = {
   compaction: EMPTY_COMPACTION_STATE,
   redirectMode: "none",
   queueCommands: new Map(),
+  nativeQueue: null,
   nativeSubmissions: new Map(),
   queueRevision: 0,
   queueSequence: 0,
@@ -533,6 +847,7 @@ const EMPTY: NexusSessionStreamState = {
   seenSourceEvents: new Set(),
   rowRevisions: new Map(),
   settledRowRevisions: new Map(),
+  liveSavedCeilings: new Map(),
   openRowIds: new Set(),
   revision: 0,
   activityRevision: 0,
@@ -566,6 +881,12 @@ export class NexusSessionStreamStore {
     string,
     Map<string, { beforeCursor: NexusStreamCursor | null; hasBefore: boolean }>
   >();
+  // Pre-reopen live rows snapshotted at the saved head present when a lane
+  // parked/closed or hydrated from session_transcript_cached. Cleared on any
+  // live WS mutation or fresh observe_tail sighting; promoted to non-destructive
+  // liveSavedCeilings only after a fresh non-unchanged observe_tail + strictly
+  // newer saved head prove the live stream moved on without deleting the row.
+  private parkedLiveHeads = new Map<string, Map<string, NexusLiveSavedCeiling>>();
   private terminalReceipts = new Map<string, NexusTerminalCommandReceipt>();
   private dismissedQueueCommands = new Map<
     string,
@@ -573,8 +894,16 @@ export class NexusSessionStreamStore {
   >();
   private artifactRevisions = new Map<string, number>();
   private listeners = new Set<() => void>();
+  private laneListeners = new Map<string, Set<() => void>>();
+  private laneActivityListeners = new Map<string, Set<() => void>>();
+  private compactionListeners = new Set<() => void>();
+  private laneCompactionSummaries = new Map<string, string>();
+  private compactionLiveRevision = 0;
   private batchDepth = 0;
   private batchDirty = false;
+  private batchDirtyLanes = new Set<string>();
+  private batchDirtyActivityLanes = new Set<string>();
+  private batchCompactionDirty = false;
   // Copy-on-write ownership for collections allocated during the active
   // top-level applyBatch(): each touched collection is cloned once per batch
   // (leaving all previously exposed snapshots immutable) and mutated in place
@@ -630,6 +959,43 @@ export class NexusSessionStreamStore {
     this.listeners.add(listener);
     return () => this.listeners.delete(listener);
   };
+
+  subscribeLane = (laneKey: string, listener: () => void): (() => void) => {
+    let set = this.laneListeners.get(laneKey);
+    if (!set) {
+      set = new Set();
+      this.laneListeners.set(laneKey, set);
+    }
+    set.add(listener);
+    return () => {
+      const current = this.laneListeners.get(laneKey);
+      if (!current) return;
+      current.delete(listener);
+      if (current.size === 0) this.laneListeners.delete(laneKey);
+    };
+  };
+
+  subscribeLaneActivity = (laneKey: string, listener: () => void): (() => void) => {
+    let set = this.laneActivityListeners.get(laneKey);
+    if (!set) {
+      set = new Set();
+      this.laneActivityListeners.set(laneKey, set);
+    }
+    set.add(listener);
+    return () => {
+      const current = this.laneActivityListeners.get(laneKey);
+      if (!current) return;
+      current.delete(listener);
+      if (current.size === 0) this.laneActivityListeners.delete(laneKey);
+    };
+  };
+
+  subscribeCompactionState = (listener: () => void): (() => void) => {
+    this.compactionListeners.add(listener);
+    return () => this.compactionListeners.delete(listener);
+  };
+
+  getCompactionLiveRevision = (): number => this.compactionLiveRevision;
 
   private currentState(session: string): NexusSessionStreamState {
     return this.sessions.get(session) ?? EMPTY;
@@ -716,6 +1082,7 @@ export class NexusSessionStreamStore {
     const namespace = crypto.randomUUID();
     this.terminalReceipts.clear();
     for (const ordering of this.queueOrdering.values()) {
+      ordering.handledSendNow = null;
       for (const [id, evidence] of ordering.commands) {
         ordering.commands.set(id, { ...evidence, correlationOwned: false });
       }
@@ -761,6 +1128,7 @@ export class NexusSessionStreamStore {
       this.commit(session, {
         ...current,
         queueCommands,
+        nativeQueue: null,
         inputResults: new Map(
           [...current.inputResults].map(([id, value]) => [
             `${namespace}:${id}`,
@@ -803,18 +1171,36 @@ export class NexusSessionStreamStore {
     this.canonicalContent.clear();
     this.pageBoundaries.clear();
     this.historyGaps.clear();
+    this.parkedLiveHeads.clear();
     for (const [key, current] of this.sessions) {
-      if (!current.rows.size && !current.pactRootId && current.compaction === EMPTY_COMPACTION_STATE && !current.turnEndRevision && !current.nativeTurnEvidence) continue;
+      if (!current.rows.size && !current.pactRootId && current.compaction === EMPTY_COMPACTION_STATE && !current.turnEndRevision && !current.nativeTurnEvidence && !current.liveSavedCeilings.size) continue;
       this.bumpArtifactRevision(key);
       this.commit(key, {
         ...current, rows: EMPTY.rows, rowRevisions: EMPTY.rowRevisions,
-        settledRowRevisions: EMPTY.settledRowRevisions, openRowIds: EMPTY.openRowIds,
+        settledRowRevisions: EMPTY.settledRowRevisions,
+        liveSavedCeilings: EMPTY.liveSavedCeilings,
+        openRowIds: EMPTY.openRowIds,
         seenSourceEvents: EMPTY.seenSourceEvents, beforeCursor: null, afterCursor: null,
         pactRootId: null, pactRevision: null, hasBefore: false, hasAfter: false,
         followingHistory: false, loadingBefore: false,
         turnEndRevision: 0,
         nativeTurnEvidence: undefined,
         compaction: EMPTY_COMPACTION_STATE,
+      });
+    }
+  }
+
+  /** Revoke cached nativeQueue for an exact runtimeSessionId on a positive binding-loss witness. */
+  revokeNativeQueueForSession(runtimeSessionId: string): void {
+    const sid = runtimeSessionId.trim();
+    if (!sid) return;
+    for (const [session, current] of this.sessions) {
+      if (current.nativeQueue?.sessionId !== sid) continue;
+      const ordering = this.queueOrdering.get(session);
+      if (ordering) ordering.handledSendNow = null;
+      this.commit(session, {
+        ...current,
+        nativeQueue: null,
       });
     }
   }
@@ -883,10 +1269,14 @@ export class NexusSessionStreamStore {
     this.canonicalRows.delete(session);
     this.canonicalContent.delete(session);
     this.pageBoundaries.delete(session);
+    this.parkedLiveHeads.delete(session);
     this.queueOrdering.delete(session);
     this.dismissedQueueCommands.delete(session);
     const artifactRemoved = this.artifactRevisions.delete(session);
-    if (removed || artifactRemoved) this.notify();
+    const compactionChanged = this.syncLaneCompactionSummary(session, EMPTY);
+    if (removed || artifactRemoved || compactionChanged) {
+      this.notify(session, compactionChanged);
+    }
   }
 
   /** Evict rebuildable transcript rows/evidence for an idle closed lane so
@@ -898,8 +1288,9 @@ export class NexusSessionStreamStore {
     const hadCanonicalContent = this.canonicalContent.delete(session);
     const hadPageBoundaries = this.pageBoundaries.delete(session);
     const hadHistoryGaps = this.historyGaps.delete(session);
+    const hadParkedLive = this.parkedLiveHeads.delete(session);
     if (!current) {
-      return hadCanonicalRows || hadCanonicalContent || hadPageBoundaries || hadHistoryGaps;
+      return hadCanonicalRows || hadCanonicalContent || hadPageBoundaries || hadHistoryGaps || hadParkedLive;
     }
     const hadTranscript =
       current.rows.size > 0 ||
@@ -932,11 +1323,14 @@ export class NexusSessionStreamStore {
       this.queueOrdering.delete(session);
       this.dismissedQueueCommands.delete(session);
       const artifactRemoved = this.artifactRevisions.delete(session);
-      if (hadTranscript || artifactRemoved) this.notify();
+      const compactionChanged = this.syncLaneCompactionSummary(session, EMPTY);
+      if (hadTranscript || artifactRemoved || compactionChanged) {
+        this.notify(session, compactionChanged);
+      }
       return true;
     }
     if (!hadTranscript) return false;
-    this.sessions.set(session, {
+    const nextState: NexusSessionStreamState = {
       ...current,
       followingHistory: false,
       rows: new Map(),
@@ -949,11 +1343,14 @@ export class NexusSessionStreamStore {
       pactRevision: null,
       rowRevisions: new Map(),
       settledRowRevisions: new Map(),
+      liveSavedCeilings: new Map(),
       openRowIds: new Set(),
       seenSourceEvents: new Set(),
       revision: current.revision + 1,
-    });
-    this.notify();
+    };
+    this.sessions.set(session, nextState);
+    const compactionChanged = this.syncLaneCompactionSummary(session, nextState);
+    this.notify(session, compactionChanged);
     return true;
   }
 
@@ -1008,7 +1405,9 @@ export class NexusSessionStreamStore {
     const keptRows = new Map<string, NexusStreamRow>();
     const keptRowRevisions = new Map<string, number>();
     const keptSettledRevisions = new Map<string, number>();
+    const keptLiveCeilings = new Map<string, NexusLiveSavedCeiling>();
     const keptOpenRowIds = new Set<string>();
+    const parked = this.parkedLiveHeads.get(session);
     for (let idx = cutIndex; idx < orderedIds.length; idx += 1) {
       const id = orderedIds[idx]!;
       const row = current.rows.get(id);
@@ -1018,13 +1417,22 @@ export class NexusSessionStreamStore {
       if (rev !== undefined) keptRowRevisions.set(id, rev);
       const settledRev = current.settledRowRevisions.get(id);
       if (settledRev !== undefined) keptSettledRevisions.set(id, settledRev);
+      const ceiling = current.liveSavedCeilings.get(id);
+      if (ceiling !== undefined) keptLiveCeilings.set(id, ceiling);
       if (current.openRowIds.has(id)) keptOpenRowIds.add(id);
+    }
+    if (parked) {
+      for (const id of [...parked.keys()]) {
+        if (!keptRows.has(id)) parked.delete(id);
+      }
+      if (parked.size === 0) this.parkedLiveHeads.delete(session);
     }
     this.commit(session, {
       ...current,
       rows: keptRows,
       rowRevisions: keptRowRevisions,
       settledRowRevisions: keptSettledRevisions,
+      liveSavedCeilings: keptLiveCeilings,
       openRowIds: keptOpenRowIds,
       hasBefore: nextHasBefore,
       beforeCursor: nextBeforeCursor,
@@ -1057,6 +1465,7 @@ export class NexusSessionStreamStore {
       compaction: EMPTY_COMPACTION_STATE,
       redirectMode: "none",
       queueCommands: new Map(),
+      nativeQueue: null,
       queueRevision: 0,
       queueSequence: 0,
       queueAuthority: QUEUE_AUTHORITY_OK,
@@ -1165,11 +1574,104 @@ export class NexusSessionStreamStore {
       this.batchDepth -= 1;
       if (this.batchDepth === 0) {
         this.batchOwnedCollections = null;
-        if (this.batchDirty) {
+        if (this.batchDirty || this.batchDirtyActivityLanes.size > 0) {
+          const dirty = this.batchDirty;
           this.batchDirty = false;
-          this.notify();
+          const dirtyLanes = [...this.batchDirtyLanes];
+          this.batchDirtyLanes.clear();
+          const dirtyActivityLanes = [...this.batchDirtyActivityLanes];
+          this.batchDirtyActivityLanes.clear();
+          const compactionDirty = this.batchCompactionDirty;
+          this.batchCompactionDirty = false;
+          if (dirty) {
+            this.notifyBatch(dirtyLanes, compactionDirty, dirtyActivityLanes);
+          } else {
+            this.notifyLaneActivityBatch(dirtyActivityLanes);
+          }
         }
       }
+    }
+  }
+
+  /** Record the saved-head watermark for closed/parked live rows without
+   * deleting them. A later live WS mutation or fresh observe_tail sighting
+   * clears the watermark; only a fresh non-unchanged observe_tail paired with
+   * strictly newer saved history promotes it to an ordering ceiling (T-1082). */
+  markLiveRowsParked(session: string): void {
+    const current = this.sessions.get(session);
+    if (!current || current.rows.size === 0) return;
+    let parked = this.parkedLiveHeads.get(session);
+    const head: NexusLiveSavedCeiling = {
+      rootId: current.pactRootId,
+      revision: current.pactRevision,
+    };
+    for (const [id, row] of current.rows) {
+      if (row.evidence || current.openRowIds.has(id)) continue;
+      if (current.liveSavedCeilings.has(id)) continue;
+      if (parked?.has(id)) continue;
+      if (!parked) {
+        parked = new Map();
+        this.parkedLiveHeads.set(session, parked);
+      }
+      parked.set(id, head);
+    }
+  }
+
+  /** Promote parked/cached unanchored live rows to non-destructive causal
+   * ordering ceilings after a fresh, complete observe_tail proves they are no
+   * longer in the live tail and saved history strictly advanced past their
+   * parked head (T-1082). Never deletes any row. */
+  promoteParkedLiveCeilings(
+    session: string,
+    savedHead: NexusLiveSavedCeiling,
+    freshLiveIds: ReadonlySet<string>,
+  ): void {
+    const current = this.sessions.get(session);
+    if (!current) return;
+    const parked = this.parkedLiveHeads.get(session);
+    let nextCeilings: Map<string, NexusLiveSavedCeiling> | null = null;
+    const ensureNextCeilings = (): Map<string, NexusLiveSavedCeiling> => {
+      if (!nextCeilings) nextCeilings = new Map(current.liveSavedCeilings);
+      return nextCeilings;
+    };
+    for (const id of freshLiveIds) {
+      parked?.delete(id);
+      if (current.liveSavedCeilings.has(id)) {
+        ensureNextCeilings().delete(id);
+      }
+    }
+    if (parked && parked.size > 0 && savedHead.rootId !== null) {
+      for (const [id, parkedHead] of [...parked.entries()]) {
+        const row = current.rows.get(id);
+        if (!row || row.evidence) {
+          parked.delete(id);
+          continue;
+        }
+        if (current.openRowIds.has(id) || freshLiveIds.has(id)) continue;
+        const savedAdvanced =
+          parkedHead.rootId === null ||
+          (parkedHead.rootId === savedHead.rootId &&
+            parkedHead.revision !== null &&
+            savedHead.revision !== null &&
+            savedHead.revision > parkedHead.revision);
+        if (!savedAdvanced) continue;
+        const prev = current.liveSavedCeilings.get(id);
+        if (
+          !prev ||
+          prev.rootId !== parkedHead.rootId ||
+          prev.revision !== parkedHead.revision
+        ) {
+          ensureNextCeilings().set(id, parkedHead);
+        }
+        parked.delete(id);
+      }
+      if (parked.size === 0) this.parkedLiveHeads.delete(session);
+    }
+    if (nextCeilings) {
+      this.commit(session, {
+        ...current,
+        liveSavedCeilings: nextCeilings,
+      });
     }
   }
 
@@ -1274,7 +1776,15 @@ export class NexusSessionStreamStore {
           (changedDuringBootstrap && !snapshotIsProvablyNewer))
       ) {
         const keptRev = prevRev ?? current.revision;
-        nextRows.set(id, row);
+        const keptRow =
+          snapshot &&
+          snapshot.turnEnded === true &&
+          !row.turnEnded &&
+          !current.openRowIds.has(id) &&
+          sameExactTurnEndVersion(row, snapshot, sameLedger)
+            ? { ...row, turnEnded: true }
+            : row;
+        nextRows.set(id, keptRow);
         rowRevisions.set(id, keptRev);
         if (current.openRowIds.has(id)) {
           openRowIds.add(id);
@@ -1310,14 +1820,25 @@ export class NexusSessionStreamStore {
         sameLedger &&
         wasAffirmativelySettled &&
         !openRowIds.has(id) &&
-        row.sourceSeq != null &&
-        snapshot.sourceSeq != null &&
-        snapshot.sourceSeq === row.sourceSeq &&
-        (row.occurrenceId ?? null) === (snapshot.occurrenceId ?? null) &&
+        snapshot.settled !== false &&
+        ((typeof row.occurrenceId === "string" &&
+          row.occurrenceId.trim().length > 0 &&
+          row.occurrenceId === snapshot.occurrenceId) ||
+          (row.sourceSeq != null &&
+            snapshot.sourceSeq != null &&
+            String(snapshot.sourceSeq) === String(row.sourceSeq) &&
+            (row.occurrenceId ?? null) === (snapshot.occurrenceId ?? null))) &&
         sameCanonicalContent(row, snapshot)
       ) {
         const snapRev = rowRevisions.get(id);
         if (snapRev !== undefined) settledRowRevisions.set(id, snapRev);
+        if (
+          row.turnEnded === true &&
+          !snapshot.turnEnded &&
+          sameExactTurnEndVersion(row, snapshot, sameLedger)
+        ) {
+          nextRows.set(id, { ...snapshot, turnEnded: true });
+        }
       }
     }
     const sameLedger =
@@ -1383,9 +1904,52 @@ export class NexusSessionStreamStore {
     if (page) this.recordHistoryPage(session, orderedRows, (id) => Boolean(page.joinsPrevious) || (!page.tailReset && current.rows.has(id)),
       page.canonicalRowIds ?? rows.map(rowIdentity), false);
     const nativeSubmissions = this.observeNativeSubmissions(current, orderedRows.values());
-    trimRows(orderedRows, rowRevisions, openRowIds, false, (evicted) =>
-      settledRowRevisions.delete(evicted),
-    );
+    const liveSavedCeilings = new Map(current.liveSavedCeilings);
+    let parked = this.parkedLiveHeads.get(session);
+    if (page?.markLiveRowsParked === true) {
+      const cachedHead: NexusLiveSavedCeiling = {
+        rootId: page.headRootId ?? null,
+        revision: page.headRevision ?? null,
+      };
+      for (const row of rows) {
+        if (row.evidence) continue;
+        const id = rowIdentity(row);
+        if (current.rows.has(id) || openRowIds.has(id) || !orderedRows.has(id)) {
+          continue;
+        }
+        if (liveSavedCeilings.has(id) || parked?.has(id)) continue;
+        if (!parked) {
+          parked = new Map();
+          this.parkedLiveHeads.set(session, parked);
+        }
+        parked.set(id, cachedHead);
+      }
+    } else {
+      for (const row of rows) {
+        if (row.evidence) continue;
+        const id = rowIdentity(row);
+        parked?.delete(id);
+        liveSavedCeilings.delete(id);
+      }
+    }
+    trimRows(orderedRows, rowRevisions, openRowIds, false, (evicted) => {
+      settledRowRevisions.delete(evicted);
+      liveSavedCeilings.delete(evicted);
+      parked?.delete(evicted);
+    });
+    for (const id of [...liveSavedCeilings.keys()]) {
+      if (!orderedRows.has(id) || orderedRows.get(id)?.evidence) {
+        liveSavedCeilings.delete(id);
+      }
+    }
+    if (parked) {
+      for (const id of [...parked.keys()]) {
+        if (!orderedRows.has(id) || orderedRows.get(id)?.evidence) {
+          parked.delete(id);
+        }
+      }
+      if (parked.size === 0) this.parkedLiveHeads.delete(session);
+    }
     this.bumpArtifactRevision(session);
     this.commit(session, {
       ...current,
@@ -1393,6 +1957,7 @@ export class NexusSessionStreamStore {
       nativeSubmissions,
       rowRevisions,
       settledRowRevisions,
+      liveSavedCeilings,
       openRowIds,
       hasBefore: page ? page.hasBefore : current.hasBefore,
       hasAfter: page ? Boolean(page.hasAfter) : current.hasAfter,
@@ -1520,13 +2085,22 @@ export class NexusSessionStreamStore {
     // that stretch from below: evict the oldest window's top instead, so the
     // newest rows (the ones being read) never drop out under the reader.
     const nativeSubmissions = this.observeNativeSubmissions(current, orderedRows.values());
+    let liveSavedCeilings = current.liveSavedCeilings;
     const evictedEvidence = trimRows(
       orderedRows,
       rowRevisions,
       openRowIds,
       rows.some(row => Boolean(row.evidence)) &&
         historyBreakIds(orderedRows, this.historyGaps.get(session)).size === 0,
-      (evicted) => settledRowRevisions.delete(evicted),
+      (evicted) => {
+        settledRowRevisions.delete(evicted);
+        this.parkedLiveHeads.get(session)?.delete(evicted);
+        if (liveSavedCeilings.has(evicted)) {
+          const next = new Map(liveSavedCeilings);
+          next.delete(evicted);
+          liveSavedCeilings = next;
+        }
+      },
     );
     this.commit(session, {
       ...current,
@@ -1534,6 +2108,7 @@ export class NexusSessionStreamStore {
       nativeSubmissions,
       rowRevisions,
       settledRowRevisions,
+      liveSavedCeilings,
       openRowIds,
       hasBefore: page.hasBefore,
       loadingBefore: false,
@@ -1617,9 +2192,16 @@ export class NexusSessionStreamStore {
     // A forward page starts where the saved rows it was read after end.
     this.recordHistoryPage(session, orderedRows, () => true, rows.map(rowIdentity), false);
     const nativeSubmissions = this.observeNativeSubmissions(current, orderedRows.values());
-    trimRows(orderedRows, rowRevisions, openRowIds, false, (evicted) =>
-      settledRowRevisions.delete(evicted),
-    );
+    let liveSavedCeilings = current.liveSavedCeilings;
+    trimRows(orderedRows, rowRevisions, openRowIds, false, (evicted) => {
+      settledRowRevisions.delete(evicted);
+      this.parkedLiveHeads.get(session)?.delete(evicted);
+      if (liveSavedCeilings.has(evicted)) {
+        const next = new Map(liveSavedCeilings);
+        next.delete(evicted);
+        liveSavedCeilings = next;
+      }
+    });
     if (artifactsChanged) this.bumpArtifactRevision(session);
     this.commit(session, {
       ...current,
@@ -1627,6 +2209,7 @@ export class NexusSessionStreamStore {
       nativeSubmissions,
       rowRevisions,
       settledRowRevisions,
+      liveSavedCeilings,
       openRowIds,
       hasAfter: Boolean(page.hasAfter),
       afterCursor: page.afterCursor ?? current.afterCursor,
@@ -1638,6 +2221,13 @@ export class NexusSessionStreamStore {
 
   apply(mutation: NexusSessionStreamMutation): void {
     if (!mutation.session) return;
+    if (
+      mutation.op === "transcript_updated" ||
+      mutation.op === "session_model" ||
+      mutation.op === "agent_lifecycle"
+    ) {
+      return;
+    }
     const laneKey = mutation.laneKey?.trim() || mutation.session;
     if (laneKey !== mutation.session) {
       mutation = { ...mutation, session: laneKey, laneKey };
@@ -2003,15 +2593,37 @@ export class NexusSessionStreamStore {
         mutation.turnEndObserved !== false && !current.observation?.owner;
       const liveTurnBegan = turnActive && mutation.turnEndObserved !== false && !current.observation?.owner;
       const evidence = current.nativeTurnEvidence;
+      const nextTurnEndRevision = turnActive ? 0 :
+        liveTurnEnded && current.turnEndRevision === 0 ? current.revision + 1 : current.turnEndRevision;
+      const nextNativeTurnEvidence = liveTurnBegan && evidence?.liveIdleRevision
+        ? { ...evidence, liveIdleRevision: 0 } : evidence;
+      const seenSourceEvents = commitSeen();
+      if (
+        turnActive === current.turnActive &&
+        nextTurnEndRevision === current.turnEndRevision &&
+        nextNativeTurnEvidence === current.nativeTurnEvidence
+      ) {
+        if (seenSourceEvents !== current.seenSourceEvents || liveActivityProof) {
+          this.sessions.set(mutation.session, {
+            ...current,
+            seenSourceEvents,
+            ...(liveActivityProof
+              ? { activityRevision: current.activityRevision + 1 }
+              : {}),
+          });
+          if (liveActivityProof) {
+            this.notifyLaneActivity(mutation.session);
+          }
+        }
+        return;
+      }
       this.commit(mutation.session, {
         ...current,
-        seenSourceEvents: commitSeen(),
+        seenSourceEvents,
         turnActive,
-        turnEndRevision: turnActive ? 0 :
-          liveTurnEnded ? current.revision + 1 : current.turnEndRevision,
+        turnEndRevision: nextTurnEndRevision,
         // A new live turn retires idle proof but keeps its native replay fence.
-        nativeTurnEvidence: liveTurnBegan && evidence?.liveIdleRevision
-          ? { ...evidence, liveIdleRevision: 0 } : evidence,
+        nativeTurnEvidence: nextNativeTurnEvidence,
         ...(liveActivityProof
           ? { activityRevision: current.activityRevision + 1 }
           : {}),
@@ -2029,26 +2641,186 @@ export class NexusSessionStreamStore {
       if (turnActive !== undefined && turnActive !== current.turnActive) {
         this.bumpArtifactRevision(mutation.session);
       }
+      const nextTurnActive =
+        turnActive === undefined ? current.turnActive : turnActive;
+      const nextTurnEndRevision = turnActive ? 0 : current.turnEndRevision;
+      const nextRedirectMode =
+        current.observation?.steerCapability ??
+        mutation.redirectMode ??
+        current.redirectMode;
+      const nextQueueRevision = Math.max(
+        current.queueRevision,
+        mutation.queueRevision ?? 0,
+      );
+      const nextQueueSequence = Math.max(
+        current.queueSequence,
+        mutation.queueSequence ?? 0,
+      );
+      const bumpedLaneActivity =
+        mutation.turnActive !== undefined && !current.observation?.owner;
+      const seenSourceEvents = commitSeen();
+      if (
+        seenSourceEvents === current.seenSourceEvents &&
+        nextTurnActive === current.turnActive &&
+        nextTurnEndRevision === current.turnEndRevision &&
+        nextRedirectMode === current.redirectMode &&
+        nextQueueRevision === current.queueRevision &&
+        nextQueueSequence === current.queueSequence
+      ) {
+        if (bumpedLaneActivity) {
+          this.sessions.set(mutation.session, {
+            ...current,
+            activityRevision: current.activityRevision + 1,
+          });
+          this.notifyLaneActivity(mutation.session);
+        }
+        return;
+      }
       this.commit(mutation.session, {
         ...current,
-        seenSourceEvents: commitSeen(),
-        turnActive: turnActive === undefined ? current.turnActive : turnActive,
-        turnEndRevision: turnActive ? 0 : current.turnEndRevision,
-        redirectMode:
-          current.observation?.steerCapability ??
-          mutation.redirectMode ??
-          current.redirectMode,
-        queueRevision: Math.max(
-          current.queueRevision,
-          mutation.queueRevision ?? 0,
-        ),
-        queueSequence: Math.max(
-          current.queueSequence,
-          mutation.queueSequence ?? 0,
-        ),
-        ...(mutation.turnActive !== undefined && !current.observation?.owner
+        seenSourceEvents,
+        turnActive: nextTurnActive,
+        turnEndRevision: nextTurnEndRevision,
+        redirectMode: nextRedirectMode,
+        queueRevision: nextQueueRevision,
+        queueSequence: nextQueueSequence,
+        ...(bumpedLaneActivity
           ? { activityRevision: current.activityRevision + 1 }
           : {}),
+      });
+      return;
+    }
+    if (mutation.op === "native_queue_revoked") {
+      const targetSessionId =
+        mutation.runtimeSessionId ?? current.runtimeSessionId ?? null;
+      if (
+        !current.nativeQueue ||
+        (targetSessionId && current.nativeQueue.sessionId !== targetSessionId)
+      ) {
+        return;
+      }
+      const ordering = this.queueOrder(mutation.session);
+      ordering.handledSendNow = null;
+      this.commit(mutation.session, {
+        ...current,
+        nativeQueue: null,
+      });
+      return;
+    }
+    if (mutation.op === "native_queue_state") {
+      const targetSessionId =
+        current.runtimeSessionId ?? mutation.runtimeSessionId ?? null;
+      const incoming = normalizeNativeQueueState(
+        mutation.nativeQueue,
+        targetSessionId,
+      );
+      if (!incoming) return;
+      const nextNativeQueue = acceptNativeQueueUpdate(
+        current.nativeQueue,
+        incoming,
+        current.observation?.owner,
+        true,
+      );
+      noteNativeQueueSendNowState(
+        this.queueOrder(mutation.session),
+        nextNativeQueue,
+      );
+      if (nextNativeQueue === current.nativeQueue) return;
+      this.commit(mutation.session, {
+        ...current,
+        nativeQueue: nextNativeQueue,
+      });
+      return;
+    }
+    if (mutation.op === "native_queue_send_now") {
+      const targetSessionId =
+        current.runtimeSessionId ?? mutation.runtimeSessionId ?? null;
+      if (
+        !targetSessionId ||
+        (mutation.runtimeSessionId &&
+          mutation.runtimeSessionId !== targetSessionId)
+      ) {
+        return;
+      }
+      const event = normalizeNativeQueueSendNowEvent(mutation.sendNowEvent);
+      if (!event) return;
+      const incomingOwner =
+        typeof mutation.owner === "string" && mutation.owner.trim()
+          ? mutation.owner
+          : undefined;
+      if (
+        current.observation?.owner &&
+        incomingOwner &&
+        incomingOwner !== current.observation.owner
+      ) {
+        return;
+      }
+      const prev = current.nativeQueue;
+      const sameBinding = Boolean(
+        prev &&
+          prev.sessionId === targetSessionId &&
+          (!prev.owner || !incomingOwner || prev.owner === incomingOwner),
+      );
+      const effectiveOwner =
+        incomingOwner ?? (sameBinding ? prev?.owner : undefined);
+      const ordering = this.queueOrder(mutation.session);
+      if (
+        isSendNowHandled(
+          ordering,
+          targetSessionId,
+          effectiveOwner,
+          event.seq,
+        )
+      ) {
+        return;
+      }
+      if (
+        sameBinding &&
+        prev &&
+        prev.trayCount === 0 &&
+        !prev.sending &&
+        (prev.lastSendNow?.seq ?? 0) >= event.seq
+      ) {
+        recordSendNowHandled(
+          ordering,
+          targetSessionId,
+          effectiveOwner,
+          event.seq,
+        );
+        return;
+      }
+      recordSendNowHandled(
+        ordering,
+        targetSessionId,
+        effectiveOwner,
+        event.seq,
+      );
+      const nextNativeQueue: NexusNativeQueueState = sameBinding
+        ? {
+            ...prev!,
+            sending: true,
+            sendNowAvailable: false,
+            lastSendNow: event,
+          }
+        : {
+            sessionId: targetSessionId,
+            ...(effectiveOwner ? { owner: effectiveOwner } : {}),
+            revision: 0,
+            trayObservable: true,
+            trayCount: event.trayCount,
+            trayMessageCount: event.messageCount,
+            trayCapacity: 16,
+            autoSendNowThreshold: 10,
+            sendNowAvailable: false,
+            sending: true,
+            tray: [],
+            overflowCount: 0,
+            overflow: [],
+            lastSendNow: event,
+          };
+      this.commit(mutation.session, {
+        ...current,
+        nativeQueue: nextNativeQueue,
       });
       return;
     }
@@ -2080,7 +2852,9 @@ export class NexusSessionStreamStore {
             (incoming.state === observation.state &&
               incoming.steerCapability === observation.steerCapability)
           ) {
-            observation = incoming;
+            observation = sameTurnObservation(observation, incoming)
+              ? observation
+              : incoming;
             observed = true;
           }
         }
@@ -2089,151 +2863,21 @@ export class NexusSessionStreamStore {
         mutation.commands !== undefined &&
         sequence >= ordering.snapshotSequence &&
         !(sequence === 0 && current.queueSequence > 0);
-      const queueCommands = new Map<string, NexusQueueCommand>(
-        replaceMembership ? [] : current.queueCommands,
-      );
+      const commands = mutation.commands ?? [];
       let queueRevision = Math.max(
         current.queueRevision,
         replaceMembership ? (mutation.queueRevision ?? 0) : 0,
       );
       let queueSequence = Math.max(current.queueSequence, sequence);
-      for (const command of mutation.commands ?? []) {
-        if (!command.commandId) continue;
-        const previous = current.queueCommands.get(command.commandId);
-        const knownClientMessageId =
-          ordering.commands.get(command.commandId)?.clientMessageId ??
-          previous?.clientMessageId;
-        if (
-          knownClientMessageId &&
-          command.clientMessageId &&
-          knownClientMessageId !== command.clientMessageId
-        ) {
-          if (previous) queueCommands.set(command.commandId, previous);
-          continue;
-        }
-        const commandSequence = command.sequence || sequence;
-        const commandRevision = command.revision ?? 0;
-        if (
-          previous &&
-          ["completed", "failed", "cancelled"].includes(previous.state) &&
-          (previous.sequence ?? 0) > 0 &&
-          (previous.revision ?? 0) > 0 &&
-          (!Number.isSafeInteger(command.sequence) ||
-            (command.sequence ?? 0) <= 0 ||
-            !Number.isSafeInteger(command.revision) ||
-            (command.revision ?? 0) <= 0 ||
-            (command.sequence ?? 0) < previous.sequence! ||
-            (command.revision ?? 0) < previous.revision!)
-        ) {
-          queueCommands.set(command.commandId, previous);
-          continue;
-        }
-        const [knownSequence, knownRevision] = queueEvidenceClock(
-          ordering,
-          command,
-        );
-        const previousEvidence = ordering.commands.get(command.commandId);
-        if (
-          previousEvidence &&
-          compareQueueClock(
-            commandSequence,
-            commandRevision,
-            previousEvidence.sequence,
-            previousEvidence.revision,
-          ) <= 0
-        ) {
-          rememberQueueEvidence(ordering, command, commandSequence);
-        }
-        if (
-          previous &&
-          (previous.sequence ?? 0) > 0 &&
-          compareQueueClock(
-            previous.sequence!,
-            previous.revision ?? 0,
-            commandSequence,
-            commandRevision,
-          ) >= 0
-        ) {
-          const receiptOnly = ordering.receiptOnlyCompletions.get(
-            command.commandId,
-          );
-          const reconciled = reconcileReceiptOnlyNativeQueued(
-            previous,
-            command,
-            receiptOnly,
-            commandSequence,
-            commandRevision,
-          );
-          const nextPrevious = reconciled.updated;
-          if (reconciled.changed) {
-            queueRevision = Math.max(queueRevision, commandRevision);
-            queueSequence = Math.max(queueSequence, commandSequence);
-          }
-          if (reconciled.clearProvenance) {
-            ordering.receiptOnlyCompletions.delete(command.commandId);
-          }
-          queueCommands.set(command.commandId, nextPrevious);
-          enrichVisibleQueueIdentity(
-            queueCommands,
-            nextPrevious,
-            knownClientMessageId ?? command.clientMessageId,
-            command.correlationOwned === true,
-          );
-          continue;
-        }
-        if (
-          !replaceMembership &&
-          (compareQueueClock(
-            commandSequence,
-            commandRevision,
-            knownSequence,
-            knownRevision,
-          ) <= 0 ||
-            (commandSequence <= ordering.snapshotSequence &&
-              !current.queueCommands.has(command.commandId)))
-        )
-          continue;
-        queueRevision = Math.max(queueRevision, commandRevision);
-        queueSequence = Math.max(queueSequence, commandSequence);
-        rememberQueueEvidence(ordering, command, commandSequence);
-        const [updatedKnownSequence, updatedKnownRevision] = queueEvidenceClock(
-          ordering,
-          command,
-        );
-        if (
-          compareQueueClock(
-            updatedKnownSequence,
-            updatedKnownRevision,
-            commandSequence,
-            commandRevision,
-          ) > 0 &&
-          !current.queueCommands.has(command.commandId)
-        )
-          continue;
-        for (const [id, previous] of queueCommands) {
-          if (id !== command.commandId && sameQueueCommand(previous, command)) {
-            queueCommands.delete(id);
-          }
-        }
-        ordering.receiptOnlyCompletions.delete(command.commandId);
-        queueCommands.set(command.commandId, {
-          ...command,
-          ...(knownClientMessageId
-            ? { clientMessageId: knownClientMessageId }
-            : {}),
-          ...(commandSequence > 0 ? { sequence: commandSequence } : {}),
-        });
-      }
       const targetSessionId =
         mutation.runtimeSessionId ?? current.runtimeSessionId ?? null;
-      for (const [id, command] of current.queueCommands) {
+      const shouldRetainExisting = (
+        id: string,
+        command: NexusQueueCommand,
+        snapshotCommand: NexusQueueCommand | undefined,
+        matchedByIncoming: boolean,
+      ): boolean => {
         const commandSequence = command.sequence ?? 0;
-        const snapshotCommand = queueCommands.get(id);
-        const matchedByIncoming =
-          Boolean(snapshotCommand) ||
-          [...queueCommands.values()].some((incoming) =>
-            sameQueueCommand(incoming, command),
-          );
         const nativeSubmitted = isNativeSubmitted(
           command,
           current.nativeSubmissions,
@@ -2249,18 +2893,383 @@ export class NexusSessionStreamStore {
           command.correlationOwned !== false &&
           Boolean(command.clientMessageId) &&
           (command.sessionId ?? null) === targetSessionId;
-        if (
+        return (
           commandSequence > (snapshotCommand?.sequence ?? sequence) ||
           (commandSequence === 0 &&
             queueEvidenceSequence(ordering, command) === 0) ||
           retainNativeQueued ||
           (!isCompletedNativeQueued && !matchedByIncoming && dismissed)
+        );
+      };
+      // Check if replaceMembership keeps current.queueCommands structurally identical
+      // without allocating a Map.
+      const shouldRejectSnapshotCommand = (
+        command: NexusQueueCommand,
+        previous: NexusQueueCommand | undefined,
+        knownClientMessageId: string | null | undefined,
+      ): boolean => {
+        if (
+          knownClientMessageId &&
+          command.clientMessageId &&
+          knownClientMessageId !== command.clientMessageId
         ) {
-          queueCommands.set(id, command);
+          return true;
+        }
+        if (
+          previous &&
+          ["completed", "failed", "cancelled"].includes(previous.state) &&
+          (previous.sequence ?? 0) > 0 &&
+          (previous.revision ?? 0) > 0 &&
+          (!Number.isSafeInteger(command.sequence) ||
+            (command.sequence ?? 0) <= 0 ||
+            !Number.isSafeInteger(command.revision) ||
+            (command.revision ?? 0) <= 0 ||
+            (command.sequence ?? 0) < previous.sequence! ||
+            (command.revision ?? 0) < previous.revision!)
+        ) {
+          return true;
+        }
+        return false;
+      };
+      let queueCommands: ReadonlyMap<string, NexusQueueCommand> = current.queueCommands;
+      let mutatedQueueCommands: Map<string, NexusQueueCommand> | null = null;
+      const canSkipReplaceMap = (): boolean => {
+        if (!replaceMembership) return false;
+        if (current.queueCommands.size > SESSION_QUEUE_COMMAND_LIMIT) return false;
+        let matchedCount = 0;
+        const existingOrder = current.queueCommands.keys();
+        for (const command of commands) {
+          if (!command.commandId) continue;
+          const previous = current.queueCommands.get(command.commandId);
+          if (!previous) return false;
+          const nextKey = existingOrder.next();
+          if (nextKey.done || nextKey.value !== command.commandId) return false;
+          const knownClientMessageId =
+            ordering.commands.get(command.commandId)?.clientMessageId ??
+            previous.clientMessageId;
+          if (
+            shouldRejectSnapshotCommand(command, previous, knownClientMessageId)
+          ) {
+            matchedCount += 1;
+            continue;
+          }
+          const commandSequence = command.sequence || sequence;
+          const commandRevision = command.revision ?? 0;
+          const previousSeq = previous.sequence ?? 0;
+          if (
+            previousSeq > 0 &&
+            compareQueueClock(
+              previousSeq,
+              previous.revision ?? 0,
+              commandSequence,
+              commandRevision,
+            ) >= 0
+          ) {
+            const receiptOnly = ordering.receiptOnlyCompletions.get(
+              command.commandId,
+            );
+            const reconciled = reconcileReceiptOnlyNativeQueued(
+              previous,
+              command,
+              receiptOnly,
+              commandSequence,
+              commandRevision,
+            );
+            if (
+              reconciled.changed ||
+              !sameQueueCommandState(previous, reconciled.updated) ||
+              needsEnrichVisibleQueueIdentity(
+                current.queueCommands,
+                reconciled.updated,
+                knownClientMessageId ?? command.clientMessageId,
+                command.correlationOwned === true,
+              )
+            ) {
+              return false;
+            }
+            matchedCount += 1;
+            continue;
+          }
+          const candidate: NexusQueueCommand = {
+            ...command,
+            ...(knownClientMessageId
+              ? { clientMessageId: knownClientMessageId }
+              : {}),
+            ...(commandSequence > 0 ? { sequence: commandSequence } : {}),
+          };
+          if (!sameQueueCommandState(previous, candidate)) return false;
+          for (const [id, existing] of current.queueCommands) {
+            if (id !== command.commandId && sameQueueCommand(existing, command)) {
+              return false;
+            }
+          }
+          matchedCount += 1;
+        }
+        if (matchedCount === current.queueCommands.size) return true;
+        for (const [id, existing] of current.queueCommands) {
+          const incomingMatch = commands.find((c) => c.commandId === id);
+          if (incomingMatch) continue;
+          const matchedByAnother = commands.some(
+            (incomingCmd) =>
+              Boolean(incomingCmd.commandId) &&
+              sameQueueCommand(incomingCmd, existing),
+          );
+          if (!shouldRetainExisting(id, existing, undefined, matchedByAnother)) {
+            return false;
+          }
+        }
+        return true;
+      };
+      if (canSkipReplaceMap()) {
+        for (const command of commands) {
+          if (!command.commandId) continue;
+          const previous = current.queueCommands.get(command.commandId)!;
+          const knownClientMessageId =
+            ordering.commands.get(command.commandId)?.clientMessageId ??
+            previous.clientMessageId;
+          if (
+            shouldRejectSnapshotCommand(command, previous, knownClientMessageId)
+          ) {
+            continue;
+          }
+          const commandSequence = command.sequence || sequence;
+          const commandRevision = command.revision ?? 0;
+          const previousEvidence = ordering.commands.get(command.commandId);
+          if (
+            previousEvidence &&
+            compareQueueClock(
+              commandSequence,
+              commandRevision,
+              previousEvidence.sequence,
+              previousEvidence.revision,
+            ) <= 0
+          ) {
+            rememberQueueEvidence(ordering, command, commandSequence);
+          }
+          if (
+            (previous.sequence ?? 0) > 0 &&
+            compareQueueClock(
+              previous.sequence!,
+              previous.revision ?? 0,
+              commandSequence,
+              commandRevision,
+            ) >= 0
+          ) {
+            const receiptOnly = ordering.receiptOnlyCompletions.get(
+              command.commandId,
+            );
+            const reconciled = reconcileReceiptOnlyNativeQueued(
+              previous,
+              command,
+              receiptOnly,
+              commandSequence,
+              commandRevision,
+            );
+            if (reconciled.clearProvenance) {
+              ordering.receiptOnlyCompletions.delete(command.commandId);
+            }
+          } else {
+            queueRevision = Math.max(queueRevision, commandRevision);
+            queueSequence = Math.max(queueSequence, commandSequence);
+            rememberQueueEvidence(ordering, command, commandSequence);
+            ordering.receiptOnlyCompletions.delete(command.commandId);
+          }
+        }
+      } else {
+        const ensureMutable = (): Map<string, NexusQueueCommand> => {
+          if (!mutatedQueueCommands) {
+            mutatedQueueCommands = new Map<string, NexusQueueCommand>(
+              replaceMembership ? [] : current.queueCommands,
+            );
+            queueCommands = mutatedQueueCommands;
+          }
+          return mutatedQueueCommands;
+        };
+        const currentMutable = (): Map<string, NexusQueueCommand> | null =>
+          mutatedQueueCommands;
+        if (replaceMembership && current.queueCommands.size === 0 && commands.length === 0) {
+          // Empty snapshot onto empty queue: no Map allocation needed.
+        } else if (replaceMembership) {
+          ensureMutable();
+        }
+        for (const command of commands) {
+          if (!command.commandId) continue;
+          const previous = current.queueCommands.get(command.commandId);
+          const knownClientMessageId =
+            ordering.commands.get(command.commandId)?.clientMessageId ??
+            previous?.clientMessageId;
+          if (
+            shouldRejectSnapshotCommand(command, previous, knownClientMessageId)
+          ) {
+            if (previous) ensureMutable().set(command.commandId, previous);
+            continue;
+          }
+          const commandSequence = command.sequence || sequence;
+          const commandRevision = command.revision ?? 0;
+          const [knownSequence, knownRevision] = queueEvidenceClock(
+            ordering,
+            command,
+          );
+          const previousEvidence = ordering.commands.get(command.commandId);
+          if (
+            previousEvidence &&
+            compareQueueClock(
+              commandSequence,
+              commandRevision,
+              previousEvidence.sequence,
+              previousEvidence.revision,
+            ) <= 0
+          ) {
+            rememberQueueEvidence(ordering, command, commandSequence);
+          }
+          if (
+            previous &&
+            (previous.sequence ?? 0) > 0 &&
+            compareQueueClock(
+              previous.sequence!,
+              previous.revision ?? 0,
+              commandSequence,
+              commandRevision,
+            ) >= 0
+          ) {
+            const receiptOnly = ordering.receiptOnlyCompletions.get(
+              command.commandId,
+            );
+            const reconciled = reconcileReceiptOnlyNativeQueued(
+              previous,
+              command,
+              receiptOnly,
+              commandSequence,
+              commandRevision,
+            );
+            const nextPrevious = reconciled.updated;
+            if (reconciled.changed) {
+              queueRevision = Math.max(queueRevision, commandRevision);
+              queueSequence = Math.max(queueSequence, commandSequence);
+            }
+            if (reconciled.clearProvenance) {
+              ordering.receiptOnlyCompletions.delete(command.commandId);
+            }
+            const clientIdForEnrich =
+              knownClientMessageId ?? command.clientMessageId;
+            const enrichNeeded = needsEnrichVisibleQueueIdentity(
+              currentMutable() ?? current.queueCommands,
+              nextPrevious,
+              clientIdForEnrich,
+              command.correlationOwned === true,
+            );
+            if (
+              replaceMembership ||
+              !sameQueueCommandState(previous, nextPrevious) ||
+              enrichNeeded
+            ) {
+              const targetMap = ensureMutable();
+              targetMap.set(command.commandId, nextPrevious);
+              enrichVisibleQueueIdentity(
+                targetMap,
+                nextPrevious,
+                clientIdForEnrich,
+                command.correlationOwned === true,
+              );
+            }
+            continue;
+          }
+          if (
+            !replaceMembership &&
+            (compareQueueClock(
+              commandSequence,
+              commandRevision,
+              knownSequence,
+              knownRevision,
+            ) <= 0 ||
+              (commandSequence <= ordering.snapshotSequence &&
+                !current.queueCommands.has(command.commandId)))
+          )
+            continue;
+          queueRevision = Math.max(queueRevision, commandRevision);
+          queueSequence = Math.max(queueSequence, commandSequence);
+          rememberQueueEvidence(ordering, command, commandSequence);
+          const [updatedKnownSequence, updatedKnownRevision] = queueEvidenceClock(
+            ordering,
+            command,
+          );
+          if (
+            compareQueueClock(
+              updatedKnownSequence,
+              updatedKnownRevision,
+              commandSequence,
+              commandRevision,
+            ) > 0 &&
+            !current.queueCommands.has(command.commandId)
+          )
+            continue;
+          const candidate: NexusQueueCommand = {
+            ...command,
+            ...(knownClientMessageId
+              ? { clientMessageId: knownClientMessageId }
+              : {}),
+            ...(commandSequence > 0 ? { sequence: commandSequence } : {}),
+          };
+          const activeView = currentMutable() ?? current.queueCommands;
+          let hasDuplicate = false;
+          for (const [id, existing] of activeView) {
+            if (id !== command.commandId && sameQueueCommand(existing, command)) {
+              hasDuplicate = true;
+              break;
+            }
+          }
+          ordering.receiptOnlyCompletions.delete(command.commandId);
+          if (
+            replaceMembership ||
+            hasDuplicate ||
+            !previous ||
+            !sameQueueCommandState(previous, candidate)
+          ) {
+            const targetMap = ensureMutable();
+            if (hasDuplicate) {
+              for (const [id, existing] of targetMap) {
+                if (id !== command.commandId && sameQueueCommand(existing, command)) {
+                  targetMap.delete(id);
+                }
+              }
+            }
+            targetMap.set(command.commandId, candidate);
+          }
+        }
+        const preRetainMutable = currentMutable();
+        if (replaceMembership || preRetainMutable !== null) {
+          const snapshotView = preRetainMutable ?? current.queueCommands;
+          const snapshotValues = [...snapshotView.values()];
+          for (const [id, command] of current.queueCommands) {
+            const snapshotCommand = (currentMutable() ?? current.queueCommands).get(id);
+            const matchedByIncoming =
+              Boolean(snapshotCommand) ||
+              snapshotValues.some((incomingCmd) =>
+                sameQueueCommand(incomingCmd, command),
+              );
+            if (
+              shouldRetainExisting(id, command, snapshotCommand, matchedByIncoming)
+            ) {
+              const targetMap = ensureMutable();
+              if (targetMap.get(id) !== command) {
+                targetMap.set(id, command);
+              }
+            }
+          }
+          const postRetainMutable = currentMutable();
+          if (postRetainMutable && postRetainMutable.size > SESSION_QUEUE_COMMAND_LIMIT) {
+            trimQueueCommands(postRetainMutable, current.nativeSubmissions);
+          }
+        }
+        const finalMutable = currentMutable();
+        if (
+          finalMutable &&
+          sameQueueCommandMaps(finalMutable, current.queueCommands)
+        ) {
+          queueCommands = current.queueCommands;
         }
       }
       ordering.snapshotSequence = Math.max(ordering.snapshotSequence, sequence);
-      trimQueueCommands(queueCommands, current.nativeSubmissions);
       // Queue ordering cannot prove native activity is newer. Snapshots only
       // bootstrap activity until this lane has an explicit live activity fact.
       const turnActive =
@@ -2303,25 +3312,89 @@ export class NexusSessionStreamStore {
             ordering.activityRevision === 0 &&
             replaceMembership &&
             mutation.turnActive !== undefined));
+      const nextRuntimeSessionId = replaceMembership
+        ? (mutation.runtimeSessionId ?? current.runtimeSessionId)
+        : current.runtimeSessionId;
+      const seenSourceEvents = commitSeen();
+      const nextRedirectMode = observation
+        ? observation.steerCapability
+        : replaceMembership
+          ? (mutation.redirectMode ?? current.redirectMode)
+          : current.redirectMode;
+      const nextTurnEndRevision =
+        turnActive || lostObservation
+          ? 0
+          : verifiedLiveIdle
+            ? current.revision + 1
+            : current.turnEndRevision;
+      const incomingNativeQueue = normalizeNativeQueueState(
+        mutation.nativeQueue,
+        nextRuntimeSessionId,
+      );
+      const obsOwner = observation?.owner;
+      const explicitBindingLoss =
+        mutation.nativeQueueRevoked === true ||
+        (!incomingNativeQueue &&
+          ((observed &&
+            (observation?.state === "unavailable" ||
+              observation?.state === "unknown")) ||
+            (incoming !== undefined &&
+              (incoming.state === "unavailable" ||
+                incoming.state === "unknown") &&
+              !incoming.owner &&
+              mutation.observationReadCurrent === true)));
+      const baseNativeQueue =
+        explicitBindingLoss ||
+        (current.nativeQueue &&
+          ((nextRuntimeSessionId &&
+            current.nativeQueue.sessionId !== nextRuntimeSessionId) ||
+            (obsOwner &&
+              current.nativeQueue.owner &&
+              current.nativeQueue.owner !== obsOwner)))
+          ? null
+          : current.nativeQueue;
+      const nextNativeQueue = acceptNativeQueueUpdate(
+        baseNativeQueue,
+        incomingNativeQueue,
+        obsOwner,
+        true,
+      );
+      noteNativeQueueSendNowState(ordering, nextNativeQueue);
+      if (
+        nextRuntimeSessionId === current.runtimeSessionId &&
+        seenSourceEvents === current.seenSourceEvents &&
+        queueCommands === current.queueCommands &&
+        nextNativeQueue === current.nativeQueue &&
+        queueRevision === current.queueRevision &&
+        queueSequence === current.queueSequence &&
+        observation === current.observation &&
+        nativeTurnEvidence === current.nativeTurnEvidence &&
+        nextRedirectMode === current.redirectMode &&
+        turnActive === current.turnActive &&
+        nextTurnEndRevision === current.turnEndRevision
+      ) {
+        if (bumpedActivity) {
+          this.sessions.set(mutation.session, {
+            ...current,
+            activityRevision: current.activityRevision + 1,
+          });
+          this.notifyLaneActivity(mutation.session);
+        }
+        return;
+      }
       this.commit(mutation.session, {
         ...current,
-        runtimeSessionId: replaceMembership
-          ? (mutation.runtimeSessionId ?? current.runtimeSessionId)
-          : current.runtimeSessionId,
-        seenSourceEvents: commitSeen(),
+        runtimeSessionId: nextRuntimeSessionId,
+        seenSourceEvents,
         queueCommands,
+        nativeQueue: nextNativeQueue,
         queueRevision,
         queueSequence,
         observation,
         nativeTurnEvidence,
-        redirectMode: observation
-          ? observation.steerCapability
-          : replaceMembership
-            ? (mutation.redirectMode ?? current.redirectMode)
-            : current.redirectMode,
+        redirectMode: nextRedirectMode,
         turnActive,
-        turnEndRevision: turnActive || lostObservation ? 0 :
-          verifiedLiveIdle ? current.revision + 1 : current.turnEndRevision,
+        turnEndRevision: nextTurnEndRevision,
         ...(bumpedActivity
           ? { activityRevision: current.activityRevision + 1 }
           : {}),
@@ -2458,16 +3531,24 @@ export class NexusSessionStreamStore {
           if (reconciledExisting?.clearProvenance) {
             ordering.receiptOnlyCompletions.delete(mutation.command.commandId);
           }
-          const queueCommands = new Map(current.queueCommands);
+          const enrichClientId =
+            knownClientMessageId ?? mutation.command.clientMessageId;
           if (
             sequence > 0 &&
-            enrichVisibleQueueIdentity(
-              queueCommands,
+            needsEnrichVisibleQueueIdentity(
+              current.queueCommands,
               existing,
-              knownClientMessageId ?? mutation.command.clientMessageId,
+              enrichClientId,
               mutation.command.correlationOwned === true,
             )
           ) {
+            const queueCommands = new Map(current.queueCommands);
+            enrichVisibleQueueIdentity(
+              queueCommands,
+              existing,
+              enrichClientId,
+              mutation.command.correlationOwned === true,
+            );
             this.commit(mutation.session, {
               ...current,
               seenSourceEvents: commitSeen(),
@@ -2483,24 +3564,23 @@ export class NexusSessionStreamStore {
         mutation.queueRevision ?? 0,
         commandRevision,
       );
-      const queueCommands = new Map(current.queueCommands);
       let optimisticId: string | null = null;
       if (
         mutation.command.clientMessageId &&
         mutation.command.correlationOwned === true
       ) {
-        for (const [id, queued] of queueCommands) {
+        for (const [id, queued] of current.queueCommands) {
           if (
             id !== mutation.command.commandId &&
             sameQueueCommand(queued, mutation.command)
           ) {
             optimisticId = id;
-            queueCommands.delete(id);
+            break;
           }
         }
       }
       const previous =
-        queueCommands.get(mutation.command.commandId) ??
+        current.queueCommands.get(mutation.command.commandId) ??
         (optimisticId ? current.queueCommands.get(optimisticId) : undefined);
       const updated: NexusQueueCommand = {
         ...previous,
@@ -2534,18 +3614,47 @@ export class NexusSessionStreamStore {
       } else {
         delete updated.nativeQueued;
       }
+      const nextQueueSequence = Math.max(current.queueSequence, sequence);
+      const nextRedirectMode =
+        current.observation?.steerCapability ??
+        mutation.redirectMode ??
+        current.redirectMode;
+      const seenSourceEvents = commitSeen();
+      if (
+        !optimisticId &&
+        previous &&
+        sameQueueCommandState(previous, updated) &&
+        queueRevision === current.queueRevision &&
+        nextQueueSequence === current.queueSequence &&
+        nextRedirectMode === current.redirectMode &&
+        seenSourceEvents === current.seenSourceEvents &&
+        current.queueCommands.size <= SESSION_QUEUE_COMMAND_LIMIT
+      ) {
+        return;
+      }
+      const queueCommands = new Map(current.queueCommands);
+      if (
+        mutation.command.clientMessageId &&
+        mutation.command.correlationOwned === true
+      ) {
+        for (const [id, queued] of queueCommands) {
+          if (
+            id !== mutation.command.commandId &&
+            sameQueueCommand(queued, mutation.command)
+          ) {
+            queueCommands.delete(id);
+          }
+        }
+      }
       queueCommands.set(mutation.command.commandId, updated);
       trimQueueCommands(queueCommands, current.nativeSubmissions);
       this.commit(mutation.session, {
         ...current,
-        seenSourceEvents: commitSeen(),
+        seenSourceEvents,
         queueCommands,
         queueRevision,
-        queueSequence: Math.max(current.queueSequence, sequence),
-        redirectMode:
-          current.observation?.steerCapability ??
-          mutation.redirectMode ??
-          current.redirectMode,
+        queueSequence: nextQueueSequence,
+        redirectMode: nextRedirectMode,
       });
       this.notifyPromptRejected(mutation.session, updated, mutation.runtimeSessionId ?? current.runtimeSessionId);
       return;
@@ -2680,6 +3789,19 @@ export class NexusSessionStreamStore {
     const rowRevisions = this.writableMap(current.rowRevisions);
     let settledRowRevisions: ReadonlyMap<string, number> =
       current.settledRowRevisions;
+    let liveSavedCeilings: ReadonlyMap<string, NexusLiveSavedCeiling> =
+      current.liveSavedCeilings;
+    const clearLiveCeiling = (id: string) => {
+      const parked = this.parkedLiveHeads.get(mutation.session);
+      if (parked) {
+        parked.delete(id);
+        if (parked.size === 0) this.parkedLiveHeads.delete(mutation.session);
+      }
+      if (!liveSavedCeilings.has(id)) return;
+      const nextCeilings = this.writableMap(liveSavedCeilings);
+      nextCeilings.delete(id);
+      liveSavedCeilings = nextCeilings;
+    };
     const clearSettled = (rowId: string) => {
       if (!settledRowRevisions.has(rowId)) return;
       const nextSettled = this.writableMap(settledRowRevisions);
@@ -2695,9 +3817,11 @@ export class NexusSessionStreamStore {
       rowRevisions.delete(mutation.rowId);
       openRowIds.delete(mutation.rowId);
       clearSettled(mutation.rowId);
+      clearLiveCeiling(mutation.rowId);
       this.retireCanonicalRow(mutation.session, mutation.rowId);
     } else if (mutation.op === "upsert" && mutation.row) {
       const id = rowIdentity(mutation.row);
+      clearLiveCeiling(id);
       const incomingSourceSeq = mutation.sourceSeq ?? mutation.row.sourceSeq;
       // Upsert is an authoritative row snapshot, not a delta. Reconnect and
       // settled replays redraw incomplete rows by stable message/tool id.
@@ -2733,6 +3857,7 @@ export class NexusSessionStreamStore {
       }
       artifactsChanged = Boolean(mutation.row.tool);
     } else if (mutation.rowId && typeof mutation.delta === "string") {
+      clearLiveCeiling(mutation.rowId);
       const existing = rows.get(mutation.rowId) ?? fallbackRow(mutation.rowId);
       if (mutation.op === "append_text") {
         const updated = {
@@ -2763,6 +3888,7 @@ export class NexusSessionStreamStore {
     }
     trimRows(rows, rowRevisions, openRowIds, false, (evicted) => {
       clearSettled(evicted);
+      clearLiveCeiling(evicted);
       this.retireCanonicalRow(mutation.session, evicted);
     });
     if (artifactsChanged) this.bumpArtifactRevision(mutation.session);
@@ -2773,6 +3899,7 @@ export class NexusSessionStreamStore {
       nativeSubmissions,
       rowRevisions,
       settledRowRevisions,
+      liveSavedCeilings,
       openRowIds,
     });
   }
@@ -2785,6 +3912,7 @@ export class NexusSessionStreamStore {
         activityRevision: 0,
         commands: new Map(),
         receiptOnlyCompletions: new Map(),
+        handledSendNow: null,
       };
       this.queueOrdering.set(session, ordering);
     }
@@ -3004,13 +4132,42 @@ export class NexusSessionStreamStore {
         if (!state.rows.has(id)) boundaries!.delete(id);
       }
     }
-    this.sessions.set(session, { ...state, revision: state.revision + 1 });
-    this.syncCompactionTimer(session, state.compaction.active);
+    const nextState: NexusSessionStreamState = { ...state, revision: state.revision + 1 };
+    this.sessions.set(session, nextState);
+    this.syncCompactionTimer(session, nextState.compaction.active);
+    const compactionChanged = this.syncLaneCompactionSummary(session, nextState);
     if (this.batchDepth > 0) {
       this.batchDirty = true;
+      this.batchDirtyLanes.add(session);
+      if (compactionChanged) this.batchCompactionDirty = true;
       return;
     }
-    this.notify();
+    this.notify(session, compactionChanged);
+  }
+
+  private laneCompactionSummary(
+    session: string,
+    state: NexusSessionStreamState,
+  ): string {
+    const active = state.compaction.active;
+    if (!active) return "";
+    const waitingCount = countWaitingMessagesDuringCompaction(state, (id) =>
+      this.isQueueCommandDismissed(session, id),
+    );
+    return `${active.operationId}\0${active.source ?? ""}\0${active.trigger ?? ""}\0${active.startedEpoch ?? ""}\0${waitingCount}`;
+  }
+
+  private syncLaneCompactionSummary(
+    session: string,
+    state: NexusSessionStreamState,
+  ): boolean {
+    const next = this.laneCompactionSummary(session, state);
+    const prev = this.laneCompactionSummaries.get(session) ?? "";
+    if (next === prev) return false;
+    if (next) this.laneCompactionSummaries.set(session, next);
+    else this.laneCompactionSummaries.delete(session);
+    this.compactionLiveRevision += 1;
+    return true;
   }
 
   private rememberEndedCompaction(session: string, key: NexusCompactionKey): void {
@@ -3128,8 +4285,66 @@ export class NexusSessionStreamStore {
     this.artifactRevisions.set(session, this.getArtifactRevision(session) + 1);
   }
 
-  private notify(): void {
+  private notifyLaneActivity(session: string): void {
+    if (this.batchDepth > 0) {
+      this.batchDirtyActivityLanes.add(session);
+      return;
+    }
+    const scoped = this.laneActivityListeners.get(session);
+    if (scoped) {
+      for (const listener of [...scoped]) listener();
+    }
+  }
+
+  private notifyLaneActivityBatch(sessions: readonly string[]): void {
+    for (const session of sessions) {
+      const scoped = this.laneActivityListeners.get(session);
+      if (scoped) {
+        for (const listener of [...scoped]) listener();
+      }
+    }
+  }
+
+  private notify(session?: string, compactionChanged = false): void {
     for (const listener of this.listeners) listener();
+    if (session) {
+      const scoped = this.laneListeners.get(session);
+      if (scoped) {
+        for (const listener of [...scoped]) listener();
+      }
+      const activityScoped = this.laneActivityListeners.get(session);
+      if (activityScoped) {
+        for (const listener of [...activityScoped]) listener();
+      }
+    }
+    if (compactionChanged) {
+      for (const listener of [...this.compactionListeners]) listener();
+    }
+  }
+
+  private notifyBatch(
+    sessions: readonly string[],
+    compactionChanged: boolean,
+    activitySessions: readonly string[] = [],
+  ): void {
+    for (const listener of this.listeners) listener();
+    for (const session of sessions) {
+      const scoped = this.laneListeners.get(session);
+      if (scoped) {
+        for (const listener of [...scoped]) listener();
+      }
+    }
+    const notifiedActivity = new Set<string>(sessions);
+    for (const session of activitySessions) notifiedActivity.add(session);
+    for (const session of notifiedActivity) {
+      const activityScoped = this.laneActivityListeners.get(session);
+      if (activityScoped) {
+        for (const listener of [...activityScoped]) listener();
+      }
+    }
+    if (compactionChanged) {
+      for (const listener of [...this.compactionListeners]) listener();
+    }
   }
 }
 
@@ -3394,6 +4609,34 @@ function sameCanonicalContent(
     Boolean(row.previewIncomplete) === Boolean(saved.previewIncomplete);
 }
 
+/**
+ * Authoritative `turnEnded` proof belongs only to the exact proved row identity
+ * and source version on the same ledger. Visible text equality alone is never
+ * turn proof, and an older/different source version or unstamped legacy row
+ * must never project `turnEnded` onto a newer or distinct row.
+ */
+function sameExactTurnEndVersion(
+  left: NexusStreamRow,
+  right: NexusStreamRow,
+  sameLedger: boolean,
+): boolean {
+  if (!sameLedger) return false;
+  if (left.settled === false || right.settled === false) return false;
+  const leftOcc =
+    typeof left.occurrenceId === "string" ? left.occurrenceId.trim() : "";
+  const rightOcc =
+    typeof right.occurrenceId === "string" ? right.occurrenceId.trim() : "";
+  if (leftOcc !== rightOcc) return false;
+  const leftSeq =
+    left.sourceSeq != null ? String(left.sourceSeq).trim() : "";
+  const rightSeq =
+    right.sourceSeq != null ? String(right.sourceSeq).trim() : "";
+  if (leftSeq !== rightSeq) return false;
+  const hasScopedSeq = /^.+:\d+$/.test(leftSeq);
+  if (!leftOcc && !hasScopedSeq) return false;
+  return sameCanonicalContent(left, right);
+}
+
 function hasCurrentQueueCorrelation(command: NexusQueueCommand): boolean {
   return (
     command.correlationOwned === true ||
@@ -3422,7 +4665,73 @@ type QueueOrdering = {
   activityRevision: number;
   commands: Map<string, QueueEvidence>;
   receiptOnlyCompletions: Map<string, ReceiptOnlyCompletion>;
+  handledSendNow: { sessionId: string; owner?: string; seq: number } | null;
 };
+
+function isSendNowHandled(
+  ordering: QueueOrdering,
+  sessionId: string,
+  owner: string | undefined,
+  seq: number,
+): boolean {
+  const handled = ordering.handledSendNow;
+  if (!handled || handled.sessionId !== sessionId) return false;
+  if (handled.owner && owner && handled.owner !== owner) return false;
+  return handled.seq >= seq;
+}
+
+function recordSendNowHandled(
+  ordering: QueueOrdering,
+  sessionId: string,
+  owner: string | undefined,
+  seq: number,
+): void {
+  if (seq <= 0) return;
+  const handled = ordering.handledSendNow;
+  if (
+    handled &&
+    handled.sessionId === sessionId &&
+    (!handled.owner || !owner || handled.owner === owner)
+  ) {
+    ordering.handledSendNow = {
+      sessionId,
+      ...(owner ?? handled.owner ? { owner: owner ?? handled.owner } : {}),
+      seq: Math.max(handled.seq, seq),
+    };
+    return;
+  }
+  ordering.handledSendNow = {
+    sessionId,
+    ...(owner ? { owner } : {}),
+    seq,
+  };
+}
+
+function noteNativeQueueSendNowState(
+  ordering: QueueOrdering,
+  nq: NexusNativeQueueState | null,
+): void {
+  if (!nq) {
+    ordering.handledSendNow = null;
+    return;
+  }
+  const handled = ordering.handledSendNow;
+  if (
+    handled &&
+    (handled.sessionId !== nq.sessionId ||
+      (handled.owner && nq.owner && handled.owner !== nq.owner))
+  ) {
+    ordering.handledSendNow = null;
+  }
+  if (
+    nq.trayCount === 0 &&
+    !nq.sending &&
+    nq.lastSendNow &&
+    nq.lastSendNow.seq > 0
+  ) {
+    recordSendNowHandled(ordering, nq.sessionId, nq.owner, nq.lastSendNow.seq);
+  }
+}
 
 function compareQueueClock(
   leftSeq: number,
@@ -3547,6 +4856,95 @@ function applyReceiptOnlyCompletionProvenance(
     ordering.receiptOnlyCompletions.delete(commandId);
   }
   return preservedNativeQueued;
+}
+
+function sameTurnObservation(
+  a: NexusTurnObservation | undefined,
+  b: NexusTurnObservation | undefined,
+): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return (
+    a.sessionId === b.sessionId &&
+    a.state === b.state &&
+    a.owner === b.owner &&
+    a.revision === b.revision &&
+    a.steerCapability === b.steerCapability
+  );
+}
+
+function sameQueueCommandState(
+  a: NexusQueueCommand,
+  b: NexusQueueCommand,
+): boolean {
+  if (a === b) return true;
+  return (
+    a.commandId === b.commandId &&
+    a.clientMessageId === b.clientMessageId &&
+    a.sessionId === b.sessionId &&
+    a.text === b.text &&
+    a.state === b.state &&
+    a.mode === b.mode &&
+    a.createdAt === b.createdAt &&
+    a.revision === b.revision &&
+    a.sequence === b.sequence &&
+    a.error === b.error &&
+    a.errorCode === b.errorCode &&
+    a.correlationOwned === b.correlationOwned &&
+    a.nativeQueued === b.nativeQueued &&
+    a.deliveryEvidence === b.deliveryEvidence &&
+    a.localProjectionId === b.localProjectionId
+  );
+}
+
+function sameQueueCommandMaps(
+  a: ReadonlyMap<string, NexusQueueCommand>,
+  b: ReadonlyMap<string, NexusQueueCommand>,
+): boolean {
+  if (a === b) return true;
+  if (a.size !== b.size) return false;
+  const iterB = b.entries();
+  for (const [idA, cmdA] of a) {
+    const nextB = iterB.next();
+    if (nextB.done) return false;
+    const [idB, cmdB] = nextB.value;
+    if (idA !== idB || !sameQueueCommandState(cmdA, cmdB)) return false;
+  }
+  return true;
+}
+
+function needsEnrichVisibleQueueIdentity(
+  commands: ReadonlyMap<string, NexusQueueCommand>,
+  previous: NexusQueueCommand | undefined,
+  clientMessageId: string | null | undefined,
+  correlationOwned = false,
+): boolean {
+  if (
+    !previous ||
+    !clientMessageId ||
+    (previous.clientMessageId && previous.clientMessageId !== clientMessageId)
+  ) {
+    return false;
+  }
+  const owned = previous.correlationOwned === true || correlationOwned;
+  if (
+    previous.clientMessageId !== clientMessageId ||
+    owned !== (previous.correlationOwned === true)
+  ) {
+    return true;
+  }
+  if (!owned) return false;
+  for (const [id, command] of commands) {
+    if (
+      id !== previous.commandId &&
+      !command.sequence &&
+      command.correlationOwned !== false &&
+      command.clientMessageId === clientMessageId
+    ) {
+      return true;
+    }
+  }
+  return false;
 }
 
 function enrichVisibleQueueIdentity(

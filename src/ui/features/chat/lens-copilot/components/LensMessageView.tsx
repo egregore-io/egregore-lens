@@ -409,10 +409,59 @@ export function LensMessageView({
           ? "No rewind target is available for this turn yet"
           : undefined;
 
+  const viewModelRef = useRef(viewModel);
+  viewModelRef.current = viewModel;
+
+  const branchFromMessage = useCallback(
+    (messageOrdinal: number, messageId: string) =>
+      viewModelRef.current.branchFromMessage(messageOrdinal, messageId),
+    [],
+  );
+  const editMessage = useCallback(
+    (messageOrdinal: number, messageId: string, content: string) =>
+      viewModelRef.current.editMessage(messageOrdinal, messageId, content),
+    [],
+  );
+  const inspectAuxiliary = useCallback(
+    (sessionId: string) => viewModelRef.current.inspectAuxiliary(sessionId),
+    [],
+  );
+  const handleAuxiliaryMinimizedChange = useCallback(
+    (id: string, minimized: boolean) =>
+      setMinimizedAuxiliaryRows((previous) => {
+        const next = new Set(previous);
+        if (minimized) next.add(id);
+        else next.delete(id);
+        return next;
+      }),
+    [],
+  );
+  const handleToolCallOpenChange = useCallback(
+    (id: string, open: boolean) =>
+      setToolLayout((previous) =>
+        updateToolLayoutSet(previous, "openCalls", id, open),
+      ),
+    [],
+  );
+  const handleToolCallRawChange = useCallback(
+    (id: string, raw: boolean) =>
+      setToolLayout((previous) =>
+        updateToolLayoutSet(previous, "rawCalls", id, raw),
+      ),
+    [],
+  );
+  const handleToolGroupOpenChange = useCallback(
+    (id: string, open: boolean) =>
+      setToolLayout((previous) =>
+        updateToolLayoutSet(previous, "openGroups", id, open),
+      ),
+    [],
+  );
+
   const undoFromMessage = useCallback(
     async (messageOrdinal: number) => {
       try {
-        await viewModel.undoFromMessage(messageOrdinal);
+        await viewModelRef.current.undoFromMessage(messageOrdinal);
       } catch (error) {
         surfaceUserActionError(error, {
           action: "rewind.undo",
@@ -421,7 +470,7 @@ export function LensMessageView({
         });
       }
     },
-    [viewModel],
+    [],
   );
 
   // "Expand all" is scoped to ONE group: it opens that group plus every
@@ -457,30 +506,15 @@ export function LensMessageView({
         assistantMarkdownTransform,
         contentWidth,
         minimizedAuxiliaryRows,
-        onAuxiliaryMinimizedChange: (id, minimized) =>
-          setMinimizedAuxiliaryRows((previous) => {
-            const next = new Set(previous);
-            if (minimized) next.add(id);
-            else next.delete(id);
-            return next;
-          }),
-        onBranchFromMessage: viewModel.branchFromMessage,
+        onAuxiliaryMinimizedChange: handleAuxiliaryMinimizedChange,
+        onBranchFromMessage: branchFromMessage,
         branchDisabled: historyActionsDisabled,
         branchDisabledReason: historyActionsDisabledReason,
-        onEditFromMessage: viewModel.editMessage,
-        onInspectAuxiliary: viewModel.inspectAuxiliary,
-        onToolCallOpenChange: (id, open) =>
-          setToolLayout((previous) =>
-            updateToolLayoutSet(previous, "openCalls", id, open),
-          ),
-        onToolCallRawChange: (id, raw) =>
-          setToolLayout((previous) =>
-            updateToolLayoutSet(previous, "rawCalls", id, raw),
-          ),
-        onToolGroupOpenChange: (id, open) =>
-          setToolLayout((previous) =>
-            updateToolLayoutSet(previous, "openGroups", id, open),
-          ),
+        onEditFromMessage: editMessage,
+        onInspectAuxiliary: inspectAuxiliary,
+        onToolCallOpenChange: handleToolCallOpenChange,
+        onToolCallRawChange: handleToolCallRawChange,
+        onToolGroupOpenChange: handleToolGroupOpenChange,
         onToggleAllToolGroups: toggleAllInToolGroup,
         isToolGroupFullyOpen,
         onUndoFromMessage: undoFromMessage,
@@ -493,14 +527,18 @@ export function LensMessageView({
     [
       assistantMarkdownComponents,
       assistantMarkdownTransform,
+      branchFromMessage,
       contentWidth,
+      editMessage,
+      handleAuxiliaryMinimizedChange,
+      handleToolCallOpenChange,
+      handleToolCallRawChange,
+      handleToolGroupOpenChange,
+      inspectAuxiliary,
       minimizedAuxiliaryRows,
       toolLayout,
       isToolGroupFullyOpen,
       toggleAllInToolGroup,
-      viewModel.branchFromMessage,
-      viewModel.editMessage,
-      viewModel.inspectAuxiliary,
       historyActionsDisabled,
       historyActionsDisabledReason,
       undoFromMessage,

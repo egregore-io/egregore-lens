@@ -309,4 +309,112 @@ describe("ChatTurn", () => {
       "/home/developer/Pictures/wire.png",
     );
   });
+
+  it("skips re-renders of unchanged historical ChatTurn rows when metadata wrapper objects and stable callbacks stay equivalent", () => {
+    const renderCalls = vi.fn();
+    const transform = (text: string) => {
+      renderCalls();
+      return text;
+    };
+    const onBranchFromMessage = vi.fn(async () => {});
+    const onEditFromMessage = vi.fn(async () => {});
+    const onUndoFromMessage = vi.fn(async () => {});
+
+    const { rerender } = render(
+      <ChatTurn
+        role="assistant"
+        content="Historical reply"
+        timestamp={100}
+        metadata={{ author: { id: "a1", name: "osprey", kind: "agent" }, settled: true }}
+        assistantMarkdownTransform={transform}
+        messageOrdinal={1}
+        messageId="m-1"
+        onBranchFromMessage={onBranchFromMessage}
+        onEditFromMessage={onEditFromMessage}
+        onUndoFromMessage={onUndoFromMessage}
+      />,
+    );
+    expect(renderCalls).toHaveBeenCalledTimes(1);
+
+    // Fresh metadata object reference with identical contents + identical stable callbacks: must bail out.
+    rerender(
+      <ChatTurn
+        role="assistant"
+        content="Historical reply"
+        timestamp={100}
+        metadata={{ author: { id: "a1", name: "osprey", kind: "agent" }, settled: true }}
+        assistantMarkdownTransform={transform}
+        messageOrdinal={1}
+        messageId="m-1"
+        onBranchFromMessage={onBranchFromMessage}
+        onEditFromMessage={onEditFromMessage}
+        onUndoFromMessage={onUndoFromMessage}
+      />,
+    );
+    expect(renderCalls).toHaveBeenCalledTimes(1);
+
+    // Actual content change DOES re-render.
+    rerender(
+      <ChatTurn
+        role="assistant"
+        content="Updated reply"
+        timestamp={100}
+        metadata={{ author: { id: "a1", name: "osprey", kind: "agent" }, settled: true }}
+        assistantMarkdownTransform={transform}
+        messageOrdinal={1}
+        messageId="m-1"
+        onBranchFromMessage={onBranchFromMessage}
+        onEditFromMessage={onEditFromMessage}
+        onUndoFromMessage={onUndoFromMessage}
+      />,
+    );
+    expect(renderCalls).toHaveBeenCalledTimes(2);
+  });
+
+  it("renders Not delivered status and working Resend button on user bubbles with deliveryStatus=not_delivered", async () => {
+    const resendMessage = vi
+      .fn()
+      .mockRejectedValueOnce(new Error("Gateway offline"))
+      .mockResolvedValueOnce(undefined);
+
+    render(
+      <ChatRowActionsContext.Provider
+        value={{
+          messageAction: "quote",
+          quoteRow: vi.fn(),
+          replyToRow: vi.fn(),
+          resendMessage,
+          activeReply: null,
+          clearReply: vi.fn(),
+        }}
+      >
+        <ChatTurn
+          role="user"
+          content="Interrupted prompt text"
+          timestamp={1}
+          metadata={{
+            deliveryStatus: "not_delivered",
+            deliveryReason: "Interrupted before reply",
+          }}
+        />
+      </ChatRowActionsContext.Provider>,
+    );
+
+    expect(screen.getByText("Interrupted prompt text")).toBeTruthy();
+    expect(screen.getByText(/Not delivered · Interrupted before reply/)).toBeTruthy();
+
+    const resendBtn = screen.getByRole("button", { name: "Resend" });
+    fireEvent.click(resendBtn);
+    await waitFor(() => {
+      expect(screen.getByRole("alert").textContent).toBe("Gateway offline");
+    });
+    expect(resendMessage).toHaveBeenCalledTimes(1);
+    expect(resendMessage).toHaveBeenCalledWith("Interrupted prompt text");
+
+    fireEvent.click(screen.getByRole("button", { name: "Resend" }));
+    await waitFor(() => {
+      expect(screen.queryByRole("alert")).toBeNull();
+    });
+    expect(resendMessage).toHaveBeenCalledTimes(2);
+  });
 });

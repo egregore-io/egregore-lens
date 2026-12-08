@@ -39,12 +39,20 @@ function setup(answer: (verb: string, args: Record<string, unknown>) => unknown)
     if (verb === "submission_recovery") return { sessionId: authority.sessionId, sourceGeneration: "g", entries: [], dismissed: [] };
     return {};
   });
+  const listeners = new Map<string, (payload: unknown) => void>();
   const ui = new NexusUi({
-    backend: { invoke }, events: { on: () => () => {} }, storage: { get: (_: string, v: unknown) => v },
+    backend: { invoke },
+    events: {
+      on: (stream: string, listener: (payload: unknown) => void) => {
+        listeners.set(stream, listener);
+        return () => { listeners.delete(stream); };
+      },
+    },
+    storage: { get: (_: string, v: unknown) => v },
     fail: vi.fn(), chatPlane: createChatPlaneContract(),
   } as unknown as PluginContext);
   instances.push(ui);
-  return { invoke, ui };
+  return { invoke, ui, emit: (stream: string, payload: unknown) => listeners.get(stream)?.(payload) };
 }
 
 function live(id: string, text: string) {
@@ -188,7 +196,7 @@ it("uses the current reader to prove catch-up when old cached tool and agent row
       liveEvents: [live("previous-agent", "Previous agent turn"),
         { ...live("previous-tool", ""), role: "tool", tool: { id: toolId, name: "tool", status: "completed", args: "", result: "" } }] };
     let caughtUp = false;
-    const { ui, invoke } = setup((verb, args) => {
+    const { ui, invoke, emit } = setup((verb, args) => {
       if (verb === "session_transcript_cached") return { ...held, viewer: verifiedViewer };
       if (verb === "session_transcript") return { ...fixture.transcript, mode: "append", events: [] };
       if (verb === "observe_tail") return { events: [], live: true, tailRevision: "reader-now", tailDelta: true,
@@ -199,10 +207,13 @@ it("uses the current reader to prove catch-up when old cached tool and agent row
     const release = ui.retainSessionObserver(target, authority.sessionId, authority);
     await ui.bootstrapSession(target, authority.sessionId, true, authority);
     await vi.advanceTimersByTimeAsync(14_000);
+    emit("session-stream", { session: target, gateway, agentId: authority.agentId, runtimeSessionId: authority.sessionId, op: "transcript_updated", latestSeq: 1 });
+    await vi.advanceTimersByTimeAsync(16);
     expect(ui.sessionFollowingHistory(key)).toBe(true);
     expect(invoke.mock.calls.filter(([verb]) => verb === "observe_tail").at(-1)?.[1]).toMatchObject({ probeToolId: toolId });
     caughtUp = true;
-    await vi.advanceTimersByTimeAsync(2_200);
+    emit("session-stream", { session: target, gateway, agentId: authority.agentId, runtimeSessionId: authority.sessionId, op: "transcript_updated", latestSeq: 2 });
+    await vi.advanceTimersByTimeAsync(16);
     expect(ui.sessionFollowingHistory(key)).toBe(false);
     release();
   } finally {

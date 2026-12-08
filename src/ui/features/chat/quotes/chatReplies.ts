@@ -39,6 +39,7 @@ export type ChatRowActionsContextValue = {
   messageAction: "quote" | "reply";
   replyToRow(rowId: string, fallback?: Partial<ChatMessageReplyTarget>): void;
   quoteRow(rowId: string): void;
+  resendMessage?: (text: string) => Promise<void> | void;
   activeReply: ChatMessageReplyTarget | null;
   clearReply(): void;
 };
@@ -160,7 +161,9 @@ export function replyTargetFromRow(
   const authorMeta = record(metadata.author);
   const nexus = record(metadata.nexus);
   const discussion =
-    record(metadata.taskDiscussion) ?? record(metadata.decisionDiscussion);
+    record(metadata.taskDiscussion) ??
+    record(metadata.decisionDiscussion) ??
+    record(metadata.fileDiscussion);
   const human = row.role === "user";
   const author =
     text(authorMeta?.name) ??

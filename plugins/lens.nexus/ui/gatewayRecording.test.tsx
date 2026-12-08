@@ -31,12 +31,21 @@ function setup(mode: string | null = "gateway", rejectPact = false) {
       has_before: true, has_after: false, recording_warning: counter > 1 ? "Gateway recording gap: source_gap" : null };
     return {};
   });
-  const on = vi.fn((stream: string) => {
+  const listeners = new Map<string, (payload: unknown) => void>();
+  const on = vi.fn((stream: string, listener: (payload: unknown) => void) => {
     if (rejectPact && stream === "pact") throw new Error("events:pact capability is not declared");
-    return () => {};
+    listeners.set(stream, listener);
+    return () => { listeners.delete(stream); };
   });
   const ctx = { backend: { invoke }, events: { on }, storage: { get: (_key: string, fallback: unknown) => fallback, set: async () => {} }, fail: vi.fn() } as unknown as PluginContext;
-  return { ui: new NexusUi(ctx), invoke, on, setGateway: (value: string) => { gateway = value; }, setMode: (value: string | null) => { mode = value; } };
+  return {
+    ui: new NexusUi(ctx),
+    invoke,
+    on,
+    emit: (stream: string, payload: unknown) => listeners.get(stream)?.(payload),
+    setGateway: (value: string) => { gateway = value; },
+    setMode: (value: string | null) => { mode = value; },
+  };
 }
 
 it("mounts with no local PACT event capability and keeps live subscriptions", () => {
@@ -120,16 +129,21 @@ it("keeps processing records immutable and does not apply their Core disposition
   } finally { ui.dispose(); }
 });
 
-it("polls retained exact lanes for durable changes and recording health; stops on release", async () => {
+it("fetches durable changes and recording health for retained exact lanes on transcript_updated push; stops on release", async () => {
   vi.useFakeTimers();
-  const { ui, invoke } = setup();
+  const { ui, invoke, emit } = setup();
   await ui.store.refresh();
   const authority = { agentId: binding.agentId, sessionId: binding.sessionId };
   const release = ui.retainSessionObserver("one", "s_one", authority);
   await ui.refreshSessionDelta("one", authority);
   expect(invoke).toHaveBeenCalledWith("session_transcript", expect.objectContaining({ name: "one", ...authority, expectedGatewayUrl: binding.gateway }));
   const before = invoke.mock.calls.filter(([verb]) => verb === "session_transcript").length;
-  await vi.advanceTimersByTimeAsync(2100);
+  // No periodic polling timer fires while idle.
+  await vi.advanceTimersByTimeAsync(8000);
+  expect(invoke.mock.calls.filter(([verb]) => verb === "session_transcript")).toHaveLength(before);
+  // Pushed session.transcript.updated triggers immediate delta hydration.
+  emit("session-stream", { session: "one", gateway: binding.gateway, agentId: binding.agentId, runtimeSessionId: binding.sessionId, op: "transcript_updated", latestSeq: 2 });
+  await vi.advanceTimersByTimeAsync(32);
   expect(invoke.mock.calls.filter(([verb]) => verb === "session_transcript").length).toBeGreaterThan(before);
   expect(ui.sessionRecordingWarning(ui.sessionLaneKey("one", authority))).toContain("source_gap");
   const rows = ui.sessionConversationRows("one", "me", authority);
@@ -140,6 +154,7 @@ it("polls retained exact lanes for durable changes and recording health; stops o
   release();
   await Promise.resolve();
   const count = invoke.mock.calls.filter(([verb]) => verb === "session_transcript").length;
+  emit("session-stream", { session: "one", gateway: binding.gateway, agentId: binding.agentId, runtimeSessionId: binding.sessionId, op: "transcript_updated", latestSeq: 3 });
   await vi.advanceTimersByTimeAsync(8000);
   expect(invoke.mock.calls.filter(([verb]) => verb === "session_transcript")).toHaveLength(count);
   ui.dispose();
@@ -258,7 +273,7 @@ it("does not accept a conflicting immutable record on an overlapping page", asyn
 
 it("appends newer records while retaining the oldest pinned before cursor", async () => {
   vi.useFakeTimers();
-  const { ui, invoke } = setup();
+  const { ui, invoke, emit } = setup();
   await ui.store.refresh();
   const original = invoke.getMockImplementation()!;
   const event = (n: number) => ({ ...row, id: `e${n}`, occurrenceId: `e${n}`,
@@ -279,7 +294,8 @@ it("appends newer records while retaining the oldest pinned before cursor", asyn
   await ui.loadEarlierSessionPage("one", authority);
   const key = ui.sessionLaneKey("one", authority);
   const before = ui.sessionStream.getSnapshot(key).beforeCursor;
-  await vi.advanceTimersByTimeAsync(2100);
+  emit("session-stream", { session: "one", gateway: binding.gateway, agentId: binding.agentId, runtimeSessionId: binding.sessionId, op: "transcript_updated", latestSeq: 7 });
+  await vi.advanceTimersByTimeAsync(32);
   expect(ui.sessionConversationRows("one", "me", authority).filter(row => row.evidence).map(row => row.key)).toEqual(["e3", "e4", "e5", "e6", "e7"]);
   expect(ui.sessionStream.getSnapshot(key).beforeCursor).toEqual(before);
   expect(invoke.mock.calls.filter(([verb]) => verb === "session_transcript").at(-1)?.[1]).toEqual({ name: "one", ...authority, expectedGatewayUrl: binding.gateway, direction: "after", limit: 80, syncLatest: true, anchorRowId: "snapshot6:after6", anchorSeq: 6 });

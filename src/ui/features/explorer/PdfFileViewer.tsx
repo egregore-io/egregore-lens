@@ -42,7 +42,11 @@ import { canDeliver, sameRecipient } from "@/ui/features/comments/useCommentThre
 import { useLayoutPortOptional } from "@/stores/workbench/layout";
 import { useSessionStore as useSessionSliceStore } from "@/stores/session/store/sessionStore";
 import { activeProjectIdForRail } from "@/ui/features/projects/rail/projectRailScope";
-import { fileCommentProjectId, type StandaloneFileAgent } from "./useFileReaderComments";
+import {
+  fileCommentProjectId,
+  type RequestedFileThreadFocus,
+  type StandaloneFileAgent,
+} from "./useFileReaderComments";
 import { captureReviewSnapshot } from "./review/captureReviewSnapshot";
 import {
   resolveReviewSnapshotRetryTarget,
@@ -247,10 +251,14 @@ export interface PdfFileViewerProps {
   surfaceId?: string | null;
   sessionId?: string | null;
   file: WorkspaceFileReadResult;
+  /** Explorer file-visit token; scopes pending mark jumps across cached switches. */
+  fileVisit?: number;
   projectRoot?: string | null;
   projectId?: string | null;
   /** Shared Editor owner, null while routing is not available for this file. */
   standaloneAgent?: StandaloneFileAgent | null;
+  /** Optional file-mark thread alias (`TH-<n>`) requested by an external open. */
+  requestedThreadFocus?: RequestedFileThreadFocus | null;
   editable?: boolean;
   editSessionReady?: boolean;
   onEnsureEditReady?: () => Promise<boolean>;
@@ -325,9 +333,11 @@ export function PdfFileViewer({
   surfaceId = null,
   sessionId = null,
   file,
+  fileVisit,
   projectRoot: _projectRoot = null,
   projectId: propProjectId = null,
   standaloneAgent,
+  requestedThreadFocus = null,
   editable = false,
   editSessionReady = false,
   onEnsureEditReady,
@@ -371,6 +381,8 @@ export function PdfFileViewer({
   const pendingRelocatedRestoreRef = useRef<RelocatedPdfViewerSnapshot | null>(initialRelocated);
 
   const [loadState, setLoadState] = useState<"loading" | "ready" | "encrypted" | "error">("loading");
+  const [loadedDoc, setLoadedDoc] = useState<{ path: string; pathSession: number } | null>(null);
+  const [mountedPageTick, setMountedPageTick] = useState(0);
   const [reloadingBaseline, setReloadingBaseline] = useState(false);
   const [ensuringEdit, setEnsuringEdit] = useState(false);
   const [restoringVersion, setRestoringVersion] = useState<number | null>(null);
@@ -663,6 +675,7 @@ export function PdfFileViewer({
 
   useEffect(() => {
     pathSessionRef.current += 1;
+    setLoadedDoc(null);
     inFlightSuggestionIdsRef.current.clear();
     suggestionSyncSeqRef.current.clear();
     lastSavedDiskShaRef.current = null;
@@ -791,6 +804,7 @@ export function PdfFileViewer({
         }
         loadStateRef.current = "ready";
         setLoadState("ready");
+        setLoadedDoc({ path: filePathRef.current, pathSession: pathSessionRef.current });
         setPasswordError(null);
         setStatusMsg(`Page 1 of ${doc.numPages}`);
       };
@@ -977,6 +991,7 @@ export function PdfFileViewer({
     loadStateRef.current = "loading";
     canMutateRef.current = false;
     setLoadState("loading");
+    setLoadedDoc(null);
     setStatusMsg("Loading PDF");
     setPasswordError(null);
 
@@ -1062,6 +1077,7 @@ export function PdfFileViewer({
           }
           loadStateRef.current = "ready";
           setLoadState("ready");
+          setLoadedDoc({ path: filePathRef.current, pathSession: pathSessionRef.current });
           syncCanMutateRef();
           setPasswordError(null);
           setStatusMsg(`Page 1 of ${doc.numPages}`);
@@ -2120,6 +2136,117 @@ export function PdfFileViewer({
     if (!id) return;
     pageElsRef.current.get(id)?.scrollIntoView?.({ behavior: "smooth", block: "start" });
   }, []);
+
+  const handledThreadFocusNonceRef = useRef<number | null>(null);
+  const pendingFocusPageRef = useRef<{
+    path: string;
+    fileVisit: number | undefined;
+    pathSession: number;
+    nonce: number;
+    page: number;
+  } | null>(null);
+
+  useEffect(() => {
+    if (
+      pendingFocusPageRef.current &&
+      (pendingFocusPageRef.current.path !== file.path ||
+        pendingFocusPageRef.current.fileVisit !== fileVisit ||
+        pendingFocusPageRef.current.pathSession !== pathSessionRef.current)
+    ) {
+      pendingFocusPageRef.current = null;
+    }
+  }, [file.path, fileVisit]);
+
+  useEffect(() => {
+    if (
+      !requestedThreadFocus ||
+      !reviewFile ||
+      reviewFileRef.current !== reviewFile ||
+      (requestedThreadFocus.path !== file.path &&
+        requestedThreadFocus.path !== reviewFile.path &&
+        requestedThreadFocus.path !== canonicalPathRef.current) ||
+      handledThreadFocusNonceRef.current === requestedThreadFocus.nonce
+    ) {
+      return;
+    }
+    const matched = reviewFile.marks.find(
+      (mark) => mark.thread.ref === requestedThreadFocus.threadAlias,
+    );
+    if (!matched) return;
+    handledThreadFocusNonceRef.current = requestedThreadFocus.nonce;
+    setDraftAnchor(null);
+    setActiveSuggestionId(null);
+    setActiveMarkId(matched.thread.id);
+    setCardMinimized(false);
+    setCardJumpSeq((s) => s + 1);
+    const currentPathSession = pathSessionRef.current;
+    const docReadyForFile =
+      loadState === "ready" &&
+      loadStateRef.current === "ready" &&
+      loadedDoc !== null &&
+      loadedDoc.path === file.path &&
+      loadedDoc.pathSession === currentPathSession &&
+      snapshot.pages.length > 0;
+    const pageIdx = docReadyForFile
+      ? snapshot.pages.findIndex(
+          (p) => p.origin === "source" && p.sourceIndex === matched.page - 1,
+        )
+      : -1;
+    const clampedIdx = docReadyForFile
+      ? Math.max(
+          0,
+          Math.min(snapshot.pages.length - 1, pageIdx >= 0 ? pageIdx : matched.page - 1),
+        )
+      : -1;
+    const targetPageId = docReadyForFile ? snapshot.pages[clampedIdx]?.id : undefined;
+    if (docReadyForFile && targetPageId && pageElsRef.current.has(targetPageId)) {
+      pendingFocusPageRef.current = null;
+      scrollToPage(clampedIdx);
+    } else {
+      pendingFocusPageRef.current = {
+        path: file.path,
+        fileVisit,
+        pathSession: currentPathSession,
+        nonce: requestedThreadFocus.nonce,
+        page: matched.page,
+      };
+    }
+  }, [file.path, fileVisit, loadState, loadedDoc, requestedThreadFocus, reviewFile, scrollToPage, snapshot.pages]);
+
+  useEffect(() => {
+    const pending = pendingFocusPageRef.current;
+    if (!pending) return;
+    const currentPathSession = pathSessionRef.current;
+    if (
+      pending.path !== file.path ||
+      pending.fileVisit !== fileVisit ||
+      pending.pathSession !== currentPathSession
+    ) {
+      pendingFocusPageRef.current = null;
+      return;
+    }
+    if (
+      loadState !== "ready" ||
+      loadStateRef.current !== "ready" ||
+      loadedDoc === null ||
+      loadedDoc.path !== file.path ||
+      loadedDoc.pathSession !== currentPathSession ||
+      snapshot.pages.length === 0
+    ) {
+      return;
+    }
+    const pageIdx = snapshot.pages.findIndex(
+      (p) => p.origin === "source" && p.sourceIndex === pending.page - 1,
+    );
+    const clampedIdx = Math.max(
+      0,
+      Math.min(snapshot.pages.length - 1, pageIdx >= 0 ? pageIdx : pending.page - 1),
+    );
+    const targetPageId = snapshot.pages[clampedIdx]?.id;
+    if (!targetPageId || !pageElsRef.current.has(targetPageId)) return;
+    pendingFocusPageRef.current = null;
+    scrollToPage(clampedIdx);
+  }, [file.path, fileVisit, loadState, loadedDoc, mountedPageTick, scrollToPage, snapshot.pages]);
 
   const stepSearch = (delta: number) => {
     if (searchHits.length === 0) return;
@@ -3289,8 +3416,14 @@ export function PdfFileViewer({
   }, [inlineSelection, zoom, railOpen, historyOpen]);
 
   const registerPageEl = useCallback((pageId: string, el: HTMLDivElement | null) => {
-    if (el) pageElsRef.current.set(pageId, el);
-    else pageElsRef.current.delete(pageId);
+    if (el) {
+      pageElsRef.current.set(pageId, el);
+      if (pendingFocusPageRef.current) {
+        setMountedPageTick((t) => t + 1);
+      }
+    } else {
+      pageElsRef.current.delete(pageId);
+    }
   }, []);
 
   const handleViewportGeometry = useCallback((pageId: string, geom: PdfPageViewportGeometry) => {

@@ -44,18 +44,25 @@ export function AgentsGrid({ ui }: { ui: NexusUi }) {
   const snapshot = useNexusSnapshot(ui.store);
   const offline = Boolean(snapshot.gatewayOffline);
   const jobRoles = useJobRoles();
+  const compactionSubscribe = ui.sessionStream?.subscribeCompactionState;
+  const getCompactionRevision = ui.sessionStream?.getCompactionLiveRevision;
   const streamSubscribe = ui.sessionStream?.subscribe ?? NOOP_SUBSCRIBE;
   const streamVersionRef = useRef(0);
   useSyncExternalStore(
     useCallback(
       (onStoreChange: () => void) =>
-        streamSubscribe(() => {
-          streamVersionRef.current += 1;
-          onStoreChange();
-        }),
-      [streamSubscribe],
+        compactionSubscribe
+          ? compactionSubscribe(onStoreChange)
+          : streamSubscribe(() => {
+              streamVersionRef.current += 1;
+              onStoreChange();
+            }),
+      [compactionSubscribe, streamSubscribe],
     ),
-    () => streamVersionRef.current,
+    () =>
+      getCompactionRevision
+        ? getCompactionRevision()
+        : streamVersionRef.current,
     () => 0,
   );
   const members = visibleMembers(snapshot.members);

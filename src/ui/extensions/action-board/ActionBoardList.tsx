@@ -53,6 +53,7 @@ import { TaskTypeGlyph } from "./ActionBoardTaskOpen";
 import { semanticDestination } from "./ActionBoardViews";
 import { linkActivation } from "@/ui/design/utils/linkActivation";
 import { isRepeatTicketClick, openTicketOnDoubleClick, ticketTargetOf, type TicketTarget } from "./actionBoardTicketOpen";
+import { useActionBoardVirtualList } from "./useActionBoardVirtualList";
 import "./action-board-list.css";
 import "./action-board-i2.css";
 
@@ -265,69 +266,155 @@ export function ActionBoardList({
     onReopenTicket: onMove ? rowClose.openReopen : undefined,
     onMoveToIdeas: onMove ? rowClose.moveToIdeas : undefined,
   };
+
+  type ListVirtualEntry =
+    | { kind: "group-head"; key: string; estimatePx: number; group: ListGroup; folded: boolean }
+    | { kind: "quick-add"; key: string; estimatePx: number; group: ListGroup }
+    | { kind: "row"; key: string; estimatePx: number; group: ListGroup; item: ActionItem }
+    | { kind: "add-subtask"; key: string; estimatePx: number; group: ListGroup; story: ActionItem }
+    | { kind: "more"; key: string; estimatePx: number; group: ListGroup; remaining: number };
+
+  const virtualEntries: ListVirtualEntry[] = [];
+  for (const group of groups) {
+    const folded = folds.isFolded(group);
+    const capped = rowCap !== undefined && group.rows.length > rowCap;
+    const shown = capped && !expanded.has(group.id) ? group.rows.slice(0, rowCap) : group.rows;
+    virtualEntries.push({ kind: "group-head", key: `head:${group.id}`, estimatePx: 34, group, folded });
+    if (!folded) {
+      if (onQuickCreate && group.status && adding?.target === group.status) {
+        virtualEntries.push({ kind: "quick-add", key: `quick-add:${group.id}`, estimatePx: 44, group });
+      }
+      for (const item of shown) {
+        virtualEntries.push({ kind: "row", key: `row:${group.id}:${item.id}`, estimatePx: 40, group, item });
+      }
+      if (group.kind === "story" && group.story && onCreateSubtask) {
+        virtualEntries.push({ kind: "add-subtask", key: `subtask:${group.id}`, estimatePx: 34, group, story: group.story });
+      }
+      if (capped && !expanded.has(group.id)) {
+        virtualEntries.push({ kind: "more", key: `more:${group.id}`, estimatePx: 30, group, remaining: group.rows.length - rowCap! });
+      }
+    }
+  }
+  const { containerRef, pendingProbe, virtualize, virtualizer, scrollMargin } = useActionBoardVirtualList(virtualEntries);
+
+  const renderGroupHeader = (group: ListGroup, folded: boolean) => (
+    <GroupHeader group={group} folded={folded} scope={scope} onToggle={() => folds.toggle(group)} onOpen={openRow}
+      grouping={group.kind === "loose" && canGroup ? (
+        <GroupIntoStory picking={picking} count={group.rows.length} busy={grouping_}
+          onStart={() => { if (folded) folds.toggle(group); setPicking({ intent: captureBoardIntent(scope ?? "", ""), picked: new Map(), title: "" }); }}
+          onTitle={(title) => setPicking((current) => current && { ...current, title })}
+          onCreate={createStory} onCancel={() => setPicking(null)} />
+      ) : null}
+      quickAdd={onQuickCreate && group.status && group.kind === "status" && group.status !== "__unplaced" ? <QuickAddButton name={group.label}
+        open={adding?.target === group.status} onToggle={() => {
+          if (folded) folds.toggle(group);
+          setAdding(adding?.target === group.status ? null : captureBoardIntent(scope ?? "", group.status!));
+        }} /> : null} />
+  );
+
+  const renderListRow = (group: ListGroup, item: ActionItem) => (
+    <ListRow key={item.id} item={item} parent={item.parent_id && group.kind !== "story" ? byId.get(item.parent_id) : undefined}
+      widgetSubtasks={widgetStories?.get(item.id)} widget={variant === "widget"} level={group.kind === "story" ? 1 : 0}
+      pick={group.kind === "loose" && picking ? {
+        checked: picking.picked.has(item.id),
+        onToggle: () => setPicking((current) => {
+          if (!current || grouping_) return current;
+          const picked = new Map(current.picked);
+          if (picked.has(item.id)) picked.delete(item.id);
+          else picked.set(item.id, item.updatedAt);
+          return { ...current, picked };
+        }),
+      } : undefined}
+      selected={openId === item.id} groupedByStatus={group.kind === "status"} {...rowProps} />
+  );
+
+  const renderAddSubtask = (story: ActionItem) => (
+    <AddSubtaskRow story={story}
+      open={addingSubtask?.story === story.id}
+      onOpen={() => setAddingSubtask({ story: story.id, intent: captureBoardIntent(story.egregoreProjectId || "", story.id) })}
+      onClose={() => setAddingSubtask(null)}
+      onCreate={(title) => {
+        const intent = addingSubtask?.intent ?? captureBoardIntent(story.egregoreProjectId || "", story.id);
+        setError(null);
+        reportBoardGesture(intent, onCreateSubtask!(story, title, intent), setError, backendRefusalText);
+      }} />
+  );
+
   const list = (
     <div className="lens-abl" data-variant={variant} data-grouping={grouping}>
       {!hideSummary && <SummaryAndFilters counts={counts} filter={filter} setFilter={setFilter} items={whole} variant={variant} />}
       {error ? <p className="lens-board-columns-error" role="alert">{error}</p> : null}
       {rowClose.noticeBanner}
       {groups.length === 0 ? <p className="lens-abl-empty">{listFilterActive(filter) ? "No tickets match these filters." : "No tickets."}</p> : null}
-      {groups.map((group) => {
-        const folded = folds.isFolded(group);
-        const capped = rowCap !== undefined && group.rows.length > rowCap;
-        const shown = capped && !expanded.has(group.id) ? group.rows.slice(0, rowCap) : group.rows;
-        return (
-          <section key={group.id} className="lens-abl-group" data-group={group.id} data-kind={group.kind} data-folded={folded || undefined}>
-            <GroupHeader group={group} folded={folded} scope={scope} onToggle={() => folds.toggle(group)} onOpen={openRow}
-              grouping={group.kind === "loose" && canGroup ? (
-                <GroupIntoStory picking={picking} count={group.rows.length} busy={grouping_}
-                  onStart={() => { if (folded) folds.toggle(group); setPicking({ intent: captureBoardIntent(scope ?? "", ""), picked: new Map(), title: "" }); }}
-                  onTitle={(title) => setPicking((current) => current && { ...current, title })}
-                  onCreate={createStory} onCancel={() => setPicking(null)} />
-              ) : null}
-              quickAdd={onQuickCreate && group.status && group.kind === "status" && group.status !== "__unplaced" ? <QuickAddButton name={group.label}
-                open={adding?.target === group.status} onToggle={() => {
-                  if (folded) folds.toggle(group);
-                  setAdding(adding?.target === group.status ? null : captureBoardIntent(scope ?? "", group.status!));
-                }} /> : null} />
-            {!folded && onQuickCreate && group.status && adding?.target === group.status && (
-              <QuickAddForm key={group.id} intent={adding} create={onQuickCreate} onClose={() => setAdding(null)} />
-            )}
-            {folded ? null : (
-              <div className="lens-abl-body">
-                {shown.map(item => (
-                  <ListRow key={item.id} item={item} parent={item.parent_id && group.kind !== "story" ? byId.get(item.parent_id) : undefined}
-                    widgetSubtasks={widgetStories?.get(item.id)} widget={variant === "widget"} level={group.kind === "story" ? 1 : 0}
-                    pick={group.kind === "loose" && picking ? {
-                      checked: picking.picked.has(item.id),
-                      onToggle: () => setPicking((current) => {
-                        if (!current || grouping_) return current;
-                        const picked = new Map(current.picked);
-                        if (picked.has(item.id)) picked.delete(item.id);
-                        else picked.set(item.id, item.updatedAt);
-                        return { ...current, picked };
-                      }),
-                    } : undefined}
-                    selected={openId === item.id} groupedByStatus={group.kind === "status"} {...rowProps} />
-                ))}
-                {group.kind === "story" && group.story && onCreateSubtask ? (
-                  <AddSubtaskRow story={group.story}
-                    open={addingSubtask?.story === group.story.id}
-                    onOpen={() => setAddingSubtask({ story: group.story!.id, intent: captureBoardIntent(group.story!.egregoreProjectId || "", group.story!.id) })}
-                    onClose={() => setAddingSubtask(null)}
-                    onCreate={(title) => {
-                      const intent = addingSubtask?.intent ?? captureBoardIntent(group.story!.egregoreProjectId || "", group.story!.id);
-                      setError(null);
-                      reportBoardGesture(intent, onCreateSubtask(group.story!, title, intent), setError, backendRefusalText);
-                    }} />
-                ) : null}
-                {capped && !expanded.has(group.id) ? (
-                  <MoreLine label={`${group.rows.length - rowCap!} more`} onClick={() => setExpanded(current => toggled(current, group.id))} />
-                ) : null}
-              </div>
-            )}
-          </section>
-        );
-      })}
+      <div ref={containerRef} className="lens-abl-groups">
+        {pendingProbe ? null : virtualize ? (
+          <div
+            className="lens-abl-virtual"
+            style={{
+              blockSize: virtualizer.getTotalSize(),
+              position: "relative",
+              inlineSize: "100%",
+            }}
+          >
+            {virtualizer.getVirtualItems().map((vRow) => {
+              const entry = virtualEntries[vRow.index];
+              if (!entry) return null;
+              return (
+                <div
+                  key={entry.key}
+                  data-index={vRow.index}
+                  ref={virtualizer.measureElement}
+                  className="lens-abl-group"
+                  data-group={entry.group.id}
+                  data-kind={entry.group.kind}
+                  data-folded={entry.kind === "group-head" && entry.folded ? true : undefined}
+                  style={{
+                    position: "absolute",
+                    insetBlockStart: 0,
+                    insetInlineStart: 0,
+                    inlineSize: "100%",
+                    transform: `translateY(${vRow.start - scrollMargin}px)`,
+                  }}
+                >
+                  {entry.kind === "group-head" ? renderGroupHeader(entry.group, entry.folded)
+                    : entry.kind === "quick-add" && onQuickCreate && adding ? (
+                      <QuickAddForm key={entry.group.id} intent={adding} create={onQuickCreate} onClose={() => setAdding(null)} />
+                    )
+                    : entry.kind === "row" ? <div className="lens-abl-body">{renderListRow(entry.group, entry.item)}</div>
+                    : entry.kind === "add-subtask" ? <div className="lens-abl-body">{renderAddSubtask(entry.story)}</div>
+                    : entry.kind === "more" ? (
+                      <div className="lens-abl-body">
+                        <MoreLine label={`${entry.remaining} more`} onClick={() => setExpanded(current => toggled(current, entry.group.id))} />
+                      </div>
+                    )
+                    : null}
+                </div>
+              );
+            })}
+          </div>
+        ) : groups.map((group) => {
+          const folded = folds.isFolded(group);
+          const capped = rowCap !== undefined && group.rows.length > rowCap;
+          const shown = capped && !expanded.has(group.id) ? group.rows.slice(0, rowCap) : group.rows;
+          return (
+            <section key={group.id} className="lens-abl-group" data-group={group.id} data-kind={group.kind} data-folded={folded || undefined}>
+              {renderGroupHeader(group, folded)}
+              {!folded && onQuickCreate && group.status && adding?.target === group.status && (
+                <QuickAddForm key={group.id} intent={adding} create={onQuickCreate} onClose={() => setAdding(null)} />
+              )}
+              {folded ? null : (
+                <div className="lens-abl-body">
+                  {shown.map(item => renderListRow(group, item))}
+                  {group.kind === "story" && group.story && onCreateSubtask ? renderAddSubtask(group.story) : null}
+                  {capped && !expanded.has(group.id) ? (
+                    <MoreLine label={`${group.rows.length - rowCap!} more`} onClick={() => setExpanded(current => toggled(current, group.id))} />
+                  ) : null}
+                </div>
+              )}
+            </section>
+          );
+        })}
+      </div>
       {rowClose.dialog}
     </div>
   );

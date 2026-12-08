@@ -139,6 +139,7 @@ def _rail_now_ms() -> int:
     return int(time.time() * 1000)
 from lens_nexus_plugin.runtime_watches import RuntimeWatchArgs, RuntimeUnwatchArgs, RuntimeWatchRegistry, RUNTIME_EVENT
 from lens_nexus_plugin.projections.observe import (
+    AGENT_LIFECYCLE_TOPIC,
     FLEET_STATUS_TOPIC,
     ObserveRegistry,
     TopicEventReader,
@@ -175,6 +176,15 @@ from lens_nexus_plugin.bridge_models import (
     NexusAgentLaunchArgs,
     NexusAgentLaunchResult,
     NexusAgentLifecycleArgs,
+    NexusApproveEnrollmentResult,
+    NexusDeviceApproveEnrollmentArgs,
+    NexusDeviceIssueEnrollmentArgs,
+    NexusDeviceRefuseEnrollmentArgs,
+    NexusDeviceRevokeArgs,
+    NexusDevicesOverviewArgs,
+    NexusDevicesOverviewResult,
+    NexusDeviceUpdateGrantsArgs,
+    NexusIssuedEnrollmentResult,
     NexusLinksListArgs,
     NexusLinksListResult,
     NexusLinkDetailResult,
@@ -195,6 +205,12 @@ from lens_nexus_plugin.bridge_models import (
     NexusSessionPresenceResult,
     NexusSessionHitlStatusArgs,
     NexusSessionHitlStatusResult,
+    NexusRefuseEnrollmentResult,
+    NexusRemoteAccessGetArgs,
+    NexusRemoteAccessSettingsResult,
+    NexusRemoteAccessUpdateArgs,
+    NexusRevokeDeviceResult,
+    NexusUpdateDeviceGrantsResult,
     NexusAgentLifecycleReceiptResult,
     NexusAgentLifecycleStatusArgs,
     NexusAgentLifecycleStatusResult,
@@ -824,9 +840,10 @@ TICKET_UPDATES_TOPIC = f"sys.message.thread.{TICKET_UPDATES_CHANNEL}"
 _TICKET_UPDATES_SYNC_LIMIT = 50
 
 #: Reserved topics the plugin subscribes to. sys.fleet.status carries
-#: agent_lifecycle events (rail presence); sys.message.thread.ticket-updates
-#: delivers quiet Action Board ticket-update pushes.
-_BUS_TOPICS = (FLEET_STATUS_TOPIC, TICKET_UPDATES_TOPIC)
+#: agent_lifecycle events (rail presence); sys.agent.lifecycle delivers
+#: command/projection lifecycle progress pushes (T-1159/T-1161);
+#: sys.message.thread.ticket-updates delivers quiet Action Board updates.
+_BUS_TOPICS = (FLEET_STATUS_TOPIC, AGENT_LIFECYCLE_TOPIC, TICKET_UPDATES_TOPIC)
 
 
 def _is_ticket_updates_event(event: Any) -> bool:
@@ -973,6 +990,16 @@ class _IntegrationTransport:
 _LINK_ADMIN_ALLOWED_METHODS = frozenset({"GET", "POST", "PUT", "PATCH", "DELETE"})
 
 
+def _is_link_admin_path(normalized: str) -> bool:
+    return (
+        normalized == "/api/v1/links"
+        or normalized.startswith("/api/v1/links/")
+        or normalized == "/api/v1/devices"
+        or normalized.startswith("/api/v1/devices/")
+        or normalized == "/api/v1/admin/settings/remote-access"
+    )
+
+
 def _validate_link_admin_request(
     method: str, path: str, outgoing_url: httpx.URL | None = None
 ) -> None:
@@ -1002,9 +1029,10 @@ def _validate_link_admin_request(
             "Gateway link transport refused encoded path traversal", kind="user"
         )
     normalized = posixpath.normpath(path)
-    if normalized != "/api/v1/links" and not normalized.startswith("/api/v1/links/"):
+    if not _is_link_admin_path(normalized):
         raise PluginCommandError(
-            "Gateway link transport restricted to /api/v1/links", kind="user"
+            "Gateway link transport restricted to /api/v1/links, /api/v1/devices, and /api/v1/admin/settings/remote-access",
+            kind="user",
         )
     if outgoing_url is not None:
         final_raw_path = outgoing_url.raw_path.decode("ascii", errors="strict")
@@ -1020,9 +1048,10 @@ def _validate_link_admin_request(
                 "Gateway link transport refused path traversal", kind="user"
             )
         final_norm = posixpath.normpath(outgoing_url.path)
-        if final_norm != "/api/v1/links" and not final_norm.startswith("/api/v1/links/"):
+        if not _is_link_admin_path(final_norm):
             raise PluginCommandError(
-                "Gateway link transport restricted to /api/v1/links", kind="user"
+                "Gateway link transport restricted to /api/v1/links, /api/v1/devices, and /api/v1/admin/settings/remote-access",
+                kind="user",
             )
 
 
@@ -1201,6 +1230,9 @@ class _LinkAdminTransport:
     async def patch(self, path: str, payload: dict[str, Any]) -> Any:
         return await self._request("PATCH", path, json_body=payload)
 
+    async def put(self, path: str, payload: dict[str, Any]) -> Any:
+        return await self._request("PUT", path, json_body=payload)
+
     async def delete(
         self, path: str, *, params: dict[str, Any] | None = None
     ) -> Any:
@@ -1291,6 +1323,35 @@ class NexusBackend:
             self._session_source_generation = uuid.uuid4().hex
         self._observers.invalidate_source(self._session_source_generation)
 
+    def _rotate_local_operator_clients(self, url: str, bearer: str) -> None:
+        """Rotate short-lived local-operator bearer credentials on the same
+        authority without silently tearing down active ObserveReaders or leaving
+        TopicEventReader on the revoked token (T-1082)."""
+        cache = getattr(self, "_operator_lifecycle_auth_cache", None)
+        if isinstance(cache, dict):
+            cache.clear()
+        if hasattr(self, "_hook_watches"):
+            self._hook_watches.invalidate_all()
+        if hasattr(self, "_runtime_watches"):
+            self._runtime_watches.invalidate_all()
+        for client in getattr(self, "_portable_clients", {}).values():
+            client.sessions.invalidate()
+        self._portable_clients = {}
+        self._portable_scope = None
+        self._clear_http_pool()
+        headers = self._fleet_headers_for(bearer, None)
+        self._observers.refresh_headers(url, headers)
+        if (
+            self._fleet is not None
+            and self._fleet.base_url.rstrip("/") == url.rstrip("/")
+        ):
+            updater = getattr(self._fleet, "update_headers", None)
+            if callable(updater):
+                updater(headers)
+            elif hasattr(self._fleet, "_headers"):
+                self._fleet._headers = dict(headers)
+            self._fleet_headers = dict(headers)
+
     async def _nexus(self) -> Nexus:
         """One portable client per resolved Gateway/auth scope."""
         url, _source = await self._resolve_gateway()
@@ -1299,9 +1360,20 @@ class NexusBackend:
         bearer = self._scoped_bearer(url)
         cookie, csrf = self._scoped_pair(url)
         key = (url, bearer, cookie, csrf)
-        if getattr(self, "_portable_scope", None) not in (None, key):
-            # Token rotation replaces clients, not the authority that minted it.
-            self._invalidate_session_sources(retire_control=self._control_scope is None)
+        prev_scope = getattr(self, "_portable_scope", None)
+        if prev_scope not in (None, key):
+            same_control_rotation = (
+                self._control_scope is not None
+                and prev_scope[0] == url
+                and bearer is not None
+                and cookie is None
+                and csrf is None
+            )
+            if same_control_rotation:
+                self._rotate_local_operator_clients(url, bearer)
+            else:
+                # Authority or explicit credential change invalidates all session sources.
+                self._invalidate_session_sources(retire_control=self._control_scope is None)
         self._portable_scope = key
         clients = getattr(self, "_portable_clients", None)
         if clients is None:
@@ -1448,6 +1520,8 @@ class NexusBackend:
             if _is_ticket_updates_event(event):
                 await self._handle_ticket_updates_event(url, event, app_handle)
                 return
+            if event.get("topic") == AGENT_LIFECYCLE_TOPIC and not event.get("gatewayUrl"):
+                event = {**event, "gatewayUrl": url}
             app_handle.emit(FLEET_EVENT, event)
 
         self._fleet = TopicEventReader(url, dict(headers), desired_topics, emit)
@@ -1572,9 +1646,24 @@ class NexusBackend:
         """Subscription for a source-fenced lane, called only AFTER its
         selector was checked: the topic is recorded for `gateway` alone and the
         reader runs on the captured URL and auth, with no second resolution."""
+        self._ensure_captured_topics((topic,), gateway, auth, app_handle)
+
+    def _ensure_captured_topics(
+        self, topics: tuple[str, ...] | list[str], gateway: str, auth: NexusAuth, app_handle: "AppHandle"
+    ) -> None:
+        """Register one or more source-fenced topics on `gateway` and start or
+        refresh the shared fleet reader at most once for the whole batch."""
+        if not topics:
+            return
         _assert_loopback(gateway)
-        if (topic, gateway) not in self._source_topics:
-            self._source_topics = (*self._source_topics, (topic, gateway))
+        existing = set(self._source_topics)
+        added = [
+            (topic, gateway)
+            for topic in topics
+            if (topic, gateway) not in existing and not existing.add((topic, gateway))
+        ]
+        if added:
+            self._source_topics = (*self._source_topics, *added)
         self._ensure_fleet_reader(
             gateway, app_handle, self._topics_for(gateway), auth,
         )
@@ -3122,8 +3211,33 @@ class NexusBackend:
         gateway = client.configured_gateway
         if not gateway or body.gateway_url.rstrip("/") != gateway.rstrip("/"):
             raise PluginCommandError("runtime watch Gateway no longer matches captured Gateway", kind="user")
-        self._runtime_watches.start(body.watch_id, gateway, body.agent_id, client.auth,
-                                    lambda event: app_handle.emit(RUNTIME_EVENT, event))
+        def emit_runtime_event(event: dict[str, Any]) -> None:
+            frame = event.get("frame") if isinstance(event, dict) and event.get("kind") == "frame" else None
+            if isinstance(frame, dict) and frame.get("t") == "runtime.snapshot":
+                runtimes = frame.get("runtimes")
+                lookup = getattr(getattr(self, "_observers", None), "lookup", None)
+                if isinstance(runtimes, list) and callable(lookup):
+                    for row in runtimes:
+                        if not isinstance(row, dict):
+                            continue
+                        row_agent = row.get("agentId") or body.agent_id
+                        row_session = row.get("runtimeId")
+                        if not isinstance(row_agent, str) or not isinstance(row_session, str) or not row_session:
+                            continue
+                        stopped = (
+                            row.get("active") is False
+                            or row.get("stoppedAt") is not None
+                            or row.get("presence") in ("offline", "stopped")
+                        )
+                        if not stopped:
+                            continue
+                        row_node = row.get("node") if isinstance(row.get("node"), str) and row.get("node").strip() else None
+                        reader = lookup(gateway, row_agent, row_session, row_node) if row_node else lookup(gateway, row_agent, row_session)
+                        revoke = getattr(reader, "revoke_native_queue", None)
+                        if callable(revoke):
+                            revoke(row_session)
+            app_handle.emit(RUNTIME_EVENT, event)
+        self._runtime_watches.start(body.watch_id, gateway, body.agent_id, client.auth, emit_runtime_event)
         return NexusOkResult()
 
     async def runtime_unwatch(self, body: RuntimeUnwatchArgs, app_handle: "AppHandle") -> NexusOkResult:
@@ -4487,6 +4601,7 @@ class NexusBackend:
             except Exception:  # noqa: BLE001 - an unreadable list proves nothing
                 # (a source change is refused once, after the reads, below)
                 listed = None
+        tracked_thread_topics: list[str] = []
         for name in body.threads:
             if name == TICKET_UPDATES_CHANNEL:
                 marks.append({"kind": "thread", "name": name, "state": "read"})
@@ -4498,6 +4613,7 @@ class NexusBackend:
             elif name not in listed:
                 mark = rail_marks.unknown("not on this Gateway")
             else:
+                tracked_thread_topics.append(f"sys.message.thread.{name}")
                 signal = json.dumps([listed[name], anchor], sort_keys=True)
                 mark = self._rail_cached((viewer, key), signal) if anchor is not None else None
                 if mark is None:
@@ -4531,6 +4647,13 @@ class NexusBackend:
         await self._check_captured_source(gateway, auth)
         if generation != self._session_source_generation or self._read_viewer(gateway) != proved:
             raise PluginCommandError("Gateway or operator changed; discard stale marks", kind="user")
+        if tracked_thread_topics:
+            try:
+                self._ensure_captured_topics(
+                    tracked_thread_topics, gateway, auth, app_handle
+                )
+            except Exception:  # noqa: BLE001 — unread marks still return if push subscribe fails
+                logger.exception("rail_unread thread push subscription failed")
         return NexusRailUnreadResult(gatewayUrl=gateway, marks=marks)
 
     async def rail_seen(
@@ -6273,6 +6396,9 @@ class NexusBackend:
         self, body: NexusObserveArgs, app_handle: "AppHandle"
     ) -> NexusOkResult:
         """Stop observing a target.  wire: nexus.observe_stop"""
+        generation = self._session_source_generation
+        if body.source_generation is not None and body.source_generation != generation:
+            return NexusOkResult()
         stop_gateway = body.gateway or body.expected_gateway_url
         raw_events: list[dict[str, Any]] = []
         snapshot_stream_id: str | None = None
@@ -6290,6 +6416,16 @@ class NexusBackend:
                 else None
             )
             if target_reader is not None:
+                if (
+                    body.source_generation is not None
+                    and getattr(target_reader, "source_generation", None) != body.source_generation
+                ):
+                    return NexusOkResult()
+                if (
+                    body.observer_epoch is not None
+                    and getattr(target_reader, "mount_epoch", 0) > body.observer_epoch
+                ):
+                    return NexusOkResult()
                 raw_events, snapshot_stream_id, stream_id_cleared = (
                     self._snapshot_reader_tail(target_reader)
                 )
@@ -6641,6 +6777,99 @@ class NexusBackend:
         except (NexusError, PluginCommandError) as error:
             self._raise_link_error(error)
         return NexusSessionHitlStatusResult.model_validate(result.model_dump(by_alias=True))
+
+    # -- owner devices & per-node remote access (T-956 / T-957) ---------------
+
+    async def devices_overview(
+        self, body: NexusDevicesOverviewArgs, app_handle: "AppHandle"
+    ) -> NexusDevicesOverviewResult:
+        client = await self._link_client(body.expected_gateway_url)
+        try:
+            overview = await client.devices.overview()
+        except (NexusError, PluginCommandError) as error:
+            self._raise_link_error(error)
+        return NexusDevicesOverviewResult.model_validate(overview.model_dump(by_alias=True))
+
+    async def device_issue_enrollment(
+        self, body: NexusDeviceIssueEnrollmentArgs, app_handle: "AppHandle"
+    ) -> NexusIssuedEnrollmentResult:
+        client = await self._link_client(body.expected_gateway_url)
+        try:
+            issued = await client.devices.issue_enrollment(ttl_ms=body.ttl_ms)
+        except (NexusError, PluginCommandError) as error:
+            self._raise_link_error(error)
+        return NexusIssuedEnrollmentResult.model_validate(issued.model_dump(by_alias=True))
+
+    async def device_approve_enrollment(
+        self, body: NexusDeviceApproveEnrollmentArgs, app_handle: "AppHandle"
+    ) -> NexusApproveEnrollmentResult:
+        client = await self._link_client(body.expected_gateway_url)
+        try:
+            result = await client.devices.approve_enrollment(
+                body.enrollment_id, body.confirmation_code
+            )
+        except (NexusError, PluginCommandError) as error:
+            self._raise_link_error(error)
+        return NexusApproveEnrollmentResult.model_validate(result.model_dump(by_alias=True))
+
+    async def device_refuse_enrollment(
+        self, body: NexusDeviceRefuseEnrollmentArgs, app_handle: "AppHandle"
+    ) -> NexusRefuseEnrollmentResult:
+        client = await self._link_client(body.expected_gateway_url)
+        try:
+            result = await client.devices.refuse_enrollment(
+                body.enrollment_id, reason=body.reason
+            )
+        except (NexusError, PluginCommandError) as error:
+            self._raise_link_error(error)
+        return NexusRefuseEnrollmentResult.model_validate(result.model_dump(by_alias=True))
+
+    async def device_update_grants(
+        self, body: NexusDeviceUpdateGrantsArgs, app_handle: "AppHandle"
+    ) -> NexusUpdateDeviceGrantsResult:
+        client = await self._link_client(body.expected_gateway_url)
+        try:
+            result = await client.devices.update_grants(body.device_id, body.scopes)
+        except (NexusError, PluginCommandError) as error:
+            self._raise_link_error(error)
+        return NexusUpdateDeviceGrantsResult.model_validate(result.model_dump(by_alias=True))
+
+    async def device_revoke(
+        self, body: NexusDeviceRevokeArgs, app_handle: "AppHandle"
+    ) -> NexusRevokeDeviceResult:
+        client = await self._link_client(body.expected_gateway_url)
+        try:
+            result = await client.devices.revoke_device(body.device_id, reason=body.reason)
+        except (NexusError, PluginCommandError) as error:
+            self._raise_link_error(error)
+        return NexusRevokeDeviceResult.model_validate(result.model_dump(by_alias=True))
+
+    async def remote_access_get(
+        self, body: NexusRemoteAccessGetArgs, app_handle: "AppHandle"
+    ) -> NexusRemoteAccessSettingsResult:
+        client = await self._link_client(body.expected_gateway_url)
+        try:
+            result = await client.devices.get_remote_access()
+        except (NexusError, PluginCommandError) as error:
+            self._raise_link_error(error)
+        return NexusRemoteAccessSettingsResult.model_validate(result.model_dump(by_alias=True))
+
+    async def remote_access_update(
+        self, body: NexusRemoteAccessUpdateArgs, app_handle: "AppHandle"
+    ) -> NexusRemoteAccessSettingsResult:
+        client = await self._link_client(body.expected_gateway_url)
+        kwargs: dict[str, Any] = {}
+        if body.carrier_mode is not None:
+            kwargs["carrier_mode"] = body.carrier_mode
+        if "public_url" in body.model_fields_set:
+            kwargs["public_url"] = body.public_url
+        if "relay_url" in body.model_fields_set:
+            kwargs["relay_url"] = body.relay_url
+        try:
+            result = await client.devices.update_remote_access(body.enabled, **kwargs)
+        except (NexusError, PluginCommandError) as error:
+            self._raise_link_error(error)
+        return NexusRemoteAccessSettingsResult.model_validate(result.model_dump(by_alias=True))
 
     async def terminal_attach(
         self, body: NexusTerminalAttachArgs, app_handle: "AppHandle"
@@ -7022,6 +7251,14 @@ def register(host: BackendHost) -> None:
     host.command(backend.link_thread_unshare)
     host.command(backend.session_presence)
     host.command(backend.session_hitl_status)
+    host.command(backend.devices_overview)
+    host.command(backend.device_issue_enrollment)
+    host.command(backend.device_approve_enrollment)
+    host.command(backend.device_refuse_enrollment)
+    host.command(backend.device_update_grants)
+    host.command(backend.device_revoke)
+    host.command(backend.remote_access_get)
+    host.command(backend.remote_access_update)
     host.command(backend.terminal_attach)
     host.command(backend.terminal_start)
     host.command(backend.terminal_input)

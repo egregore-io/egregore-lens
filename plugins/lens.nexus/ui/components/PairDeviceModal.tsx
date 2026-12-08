@@ -1,28 +1,54 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { Check, Copy, Info, Shield } from "lucide-react";
+import { Check, Copy, ExternalLink, Info, RefreshCw, Shield } from "lucide-react";
 import { ModalDialog } from "@/ui/design/patterns/frames";
 import {
   formatAuthKindLabel,
   formatCountdownMmSs,
   formatDeviceError,
   type DeviceEnrollment,
+  type DevicesOverview,
   type IssuedEnrollment,
 } from "../devicesApi";
 import { buildQrSvgGeometry } from "../qrSvg";
 
 const POLL_INTERVAL_MS = 1_500;
 
+function resolvePairingBaseUrl(
+  issued: IssuedEnrollment | null,
+  publicUrl?: string | null,
+  relayUrl?: string | null,
+): { baseUrl: string | null; hasPublicUrl: boolean } {
+  const qrPublic = issued?.qrPayload.publicUrl?.trim() || "";
+  const policyPublic = publicUrl?.trim() || "";
+  const directPublic = qrPublic || policyPublic;
+  if (directPublic) {
+    return { baseUrl: directPublic, hasPublicUrl: true };
+  }
+  const policyRelay = relayUrl?.trim() || "";
+  if (policyRelay) {
+    const normalizedRelay = policyRelay
+      .replace(/^wss:/i, "https:")
+      .replace(/^ws:/i, "http:");
+    return { baseUrl: normalizedRelay, hasPublicUrl: false };
+  }
+  return { baseUrl: null, hasPublicUrl: false };
+}
+
 export type PairDeviceModalProps = {
   open: boolean;
   nodeId: string;
   signingFingerprint: string;
-  remoteAccessEnabled: boolean;
+  remoteAccessState: "on" | "off" | "unknown";
+  publicUrl?: string | null;
+  relayUrl?: string | null;
+  overviewError?: string | null;
   enrollments: readonly DeviceEnrollment[];
+  returnFocusTo?: HTMLElement | null;
   onClose: () => void;
-  onEnableRemoteAccess: () => Promise<void>;
+  onEnableRemoteAccess: () => Promise<boolean | void>;
   onIssueEnrollment: () => Promise<IssuedEnrollment>;
-  onRefreshOverview: () => Promise<void>;
+  onRefreshOverview: () => Promise<DevicesOverview | null | void>;
   onApproveEnrollment: (
     enrollmentId: string,
     confirmationCode: string,
@@ -34,8 +60,12 @@ export function PairDeviceModal({
   open,
   nodeId,
   signingFingerprint,
-  remoteAccessEnabled,
+  remoteAccessState,
+  publicUrl,
+  relayUrl,
+  overviewError,
   enrollments,
+  returnFocusTo,
   onClose,
   onEnableRemoteAccess,
   onIssueEnrollment,
@@ -44,20 +74,25 @@ export function PairDeviceModal({
   onRefuseEnrollment,
 }: PairDeviceModalProps) {
   const [issued, setIssued] = useState<IssuedEnrollment | null>(null);
+  const [hadTrackedEnrollment, setHadTrackedEnrollment] = useState(false);
   const [issuing, setIssuing] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [copied, setCopied] = useState(false);
+  const [copiedTarget, setCopiedTarget] = useState<"code" | "url" | null>(null);
   const [now, setNow] = useState(() => Date.now());
   const sessionIdRef = useRef(0);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const fallbackReturnFocusRef = useRef<HTMLElement | null>(null);
 
   const startIssuingEnrollment = async (sessionId: number) => {
     setIssuing(true);
     setError(null);
+    setHadTrackedEnrollment(false);
+    setCopiedTarget(null);
     try {
       const next = await onIssueEnrollment();
       if (sessionIdRef.current !== sessionId) return;
+      setHadTrackedEnrollment(false);
       setIssued(next);
       setNow(Date.now());
     } catch (err) {
@@ -73,19 +108,29 @@ export function PairDeviceModal({
   useEffect(() => {
     const sessionId = ++sessionIdRef.current;
     if (!open) {
+      fallbackReturnFocusRef.current = null;
       setIssued(null);
+      setHadTrackedEnrollment(false);
       setIssuing(false);
       setBusy(false);
       setError(null);
-      setCopied(false);
+      setCopiedTarget(null);
       return;
     }
+    if (
+      returnFocusTo === undefined &&
+      document.activeElement instanceof HTMLElement &&
+      document.activeElement !== document.body
+    ) {
+      fallbackReturnFocusRef.current = document.activeElement;
+    }
     setIssued(null);
+    setHadTrackedEnrollment(false);
     setBusy(false);
     setError(null);
-    setCopied(false);
+    setCopiedTarget(null);
     setNow(Date.now());
-    if (remoteAccessEnabled) {
+    if (remoteAccessState === "on" && !overviewError) {
       void startIssuingEnrollment(sessionId);
     }
     return () => {
@@ -119,11 +164,30 @@ export function PairDeviceModal({
     );
   }, [enrollments, issued]);
 
-  const isClaimed = trackedEnrollment?.status === "claimed";
+  useEffect(() => {
+    if (trackedEnrollment) {
+      setHadTrackedEnrollment(true);
+    }
+  }, [trackedEnrollment]);
+
+  const trackedStatus = trackedEnrollment?.status ?? null;
+  const isClaimed = trackedStatus === "claimed";
+  const enrollmentDisappeared = Boolean(
+    issued && hadTrackedEnrollment && !trackedEnrollment,
+  );
   const isResolvedExternally =
-    trackedEnrollment?.status === "approved" ||
-    trackedEnrollment?.status === "refused" ||
-    trackedEnrollment?.status === "expired";
+    trackedStatus === "approved" ||
+    trackedStatus === "refused" ||
+    trackedStatus === "expired" ||
+    enrollmentDisappeared;
+  const shouldPoll = Boolean(
+    open &&
+      issued &&
+      !isResolvedExternally &&
+      (trackedStatus === null ||
+        trackedStatus === "issued" ||
+        trackedStatus === "claimed"),
+  );
 
   // Live countdown while Step 1 is waiting for a claim.
   useEffect(() => {
@@ -134,9 +198,9 @@ export function PairDeviceModal({
     return () => clearInterval(id);
   }, [open, issued, isClaimed, isResolvedExternally]);
 
-  // Poll overview while waiting for the remote device to claim the pairing code.
+  // Poll overview while the active enrollment is unresolved ("issued" or "claimed").
   useEffect(() => {
-    if (!open || !issued || isClaimed || isResolvedExternally) return;
+    if (!shouldPoll) return;
     let cancelled = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const tick = async () => {
@@ -154,25 +218,50 @@ export function PairDeviceModal({
       cancelled = true;
       if (timer) clearTimeout(timer);
     };
-  }, [open, issued, isClaimed, isResolvedExternally, onRefreshOverview]);
+  }, [shouldPoll, onRefreshOverview]);
+
+  const { baseUrl, hasPublicUrl } = useMemo(
+    () => resolvePairingBaseUrl(issued, publicUrl, relayUrl),
+    [issued, publicUrl, relayUrl],
+  );
+
+  const pairingUrl = useMemo(() => {
+    if (!issued || !baseUrl) return null;
+    return `${baseUrl.replace(/\/+$/, "")}/login?mode=device&pair=${encodeURIComponent(issued.pairingCode)}`;
+  }, [issued, baseUrl]);
 
   const qrGeometry = useMemo(() => {
-    if (!issued) return null;
+    if (!pairingUrl) return null;
     try {
-      return buildQrSvgGeometry(JSON.stringify(issued.qrPayload));
+      return buildQrSvgGeometry(pairingUrl);
     } catch {
       return null;
     }
-  }, [issued]);
+  }, [pairingUrl]);
 
   if (!open) return null;
 
-  const showGuard = !remoteAccessEnabled && !issued;
+  const showRefreshRetry = Boolean(
+    !issued &&
+      !issuing &&
+      remoteAccessState !== "off" &&
+      (overviewError || remoteAccessState === "unknown"),
+  );
+  const showGuard = !issued && !showRefreshRetry && remoteAccessState === "off";
+
   const title = showGuard
     ? "Remote access required"
-    : isClaimed
-      ? "Confirm device match"
-      : `Pair a device to ${nodeId}`;
+    : showRefreshRetry
+      ? "Could not refresh device status"
+      : isResolvedExternally
+        ? trackedStatus === "approved"
+          ? "Device approved"
+          : trackedStatus === "refused"
+            ? "Pairing refused"
+            : "Pairing code expired"
+        : isClaimed
+          ? "Confirm device match"
+          : `Pair a device to ${nodeId}`;
 
   const totalTtlMs = issued
     ? Math.max(1_000, issued.expiresAt - issued.createdAt)
@@ -189,9 +278,11 @@ export function PairDeviceModal({
     setBusy(true);
     setError(null);
     try {
-      await onEnableRemoteAccess();
+      const refreshedOk = await onEnableRemoteAccess();
       if (sessionIdRef.current !== sessionId) return;
-      await startIssuingEnrollment(sessionId);
+      if (refreshedOk !== false) {
+        await startIssuingEnrollment(sessionId);
+      }
     } catch (err) {
       if (sessionIdRef.current !== sessionId) return;
       setError(formatDeviceError(err));
@@ -202,15 +293,42 @@ export function PairDeviceModal({
     }
   };
 
-  const handleCopyCode = async () => {
-    if (!issued) return;
+  const handleRetryRefresh = async () => {
+    const sessionId = sessionIdRef.current;
+    setBusy(true);
+    setError(null);
     try {
-      await navigator.clipboard.writeText(issued.pairingCode);
-      setCopied(true);
+      const refreshed = await onRefreshOverview();
+      if (sessionIdRef.current !== sessionId) return;
+      if (
+        refreshed &&
+        typeof refreshed === "object" &&
+        refreshed.remoteAccess.enabled
+      ) {
+        await startIssuingEnrollment(sessionId);
+      }
+    } catch (err) {
+      if (sessionIdRef.current !== sessionId) return;
+      setError(formatDeviceError(err));
+    } finally {
+      if (sessionIdRef.current === sessionId) {
+        setBusy(false);
+      }
+    }
+  };
+
+  const copyValue = async (
+    text: string,
+    target: "code" | "url",
+    errorMessage: string,
+  ) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedTarget(target);
       if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
-      copyTimerRef.current = setTimeout(() => setCopied(false), 1_800);
+      copyTimerRef.current = setTimeout(() => setCopiedTarget(null), 1_800);
     } catch {
-      setError("Could not copy pairing code to clipboard.");
+      setError(errorMessage);
     }
   };
 
@@ -228,6 +346,11 @@ export function PairDeviceModal({
     } catch (err) {
       if (sessionIdRef.current !== sessionId) return;
       setError(formatDeviceError(err));
+      try {
+        await onRefreshOverview();
+      } catch {
+        // Overview errors surface via parent banner; keep approval error visible.
+      }
     } finally {
       if (sessionIdRef.current === sessionId) {
         setBusy(false);
@@ -247,6 +370,11 @@ export function PairDeviceModal({
     } catch (err) {
       if (sessionIdRef.current !== sessionId) return;
       setError(formatDeviceError(err));
+      try {
+        await onRefreshOverview();
+      } catch {
+        // Overview errors surface via parent banner; keep refusal error visible.
+      }
     } finally {
       if (sessionIdRef.current === sessionId) {
         setBusy(false);
@@ -254,11 +382,17 @@ export function PairDeviceModal({
     }
   };
 
+  const resolvedReturnFocusTo =
+    returnFocusTo !== undefined
+      ? returnFocusTo
+      : fallbackReturnFocusRef.current;
+
   const modalNode = (
     <ModalDialog
       open
       title={title}
       onClose={onClose}
+      returnFocusTo={resolvedReturnFocusTo}
       panelClassName="nx-modal-panel nx-dev-modal-panel"
       panelProps={{ "data-testid": "pair-device-modal" }}
       footer={
@@ -281,6 +415,47 @@ export function PairDeviceModal({
             >
               {busy ? "Turning on…" : "Turn Remote access On"}
             </button>
+          </div>
+        ) : showRefreshRetry ? (
+          <div className="nx-modal-actions">
+            <button
+              type="button"
+              className="nx-btn nx-btn-ghost"
+              disabled={busy || issuing}
+              onClick={onClose}
+            >
+              Close
+            </button>
+            <button
+              type="button"
+              className="nx-btn nx-btn-primary"
+              disabled={busy || issuing}
+              data-testid="pair-modal-retry-refresh"
+              onClick={() => void handleRetryRefresh()}
+            >
+              <RefreshCw size={13} aria-hidden="true" />
+              <span>{busy || issuing ? "Retrying…" : "Retry"}</span>
+            </button>
+          </div>
+        ) : isResolvedExternally ? (
+          <div className="nx-modal-actions">
+            <button
+              type="button"
+              className="nx-btn nx-btn-ghost"
+              onClick={onClose}
+            >
+              {trackedStatus === "approved" ? "Done" : "Close"}
+            </button>
+            {trackedStatus !== "approved" ? (
+              <button
+                type="button"
+                className="nx-btn nx-btn-primary"
+                disabled={issuing}
+                onClick={() => void startIssuingEnrollment(sessionIdRef.current)}
+              >
+                {issuing ? "Generating…" : "Generate new code"}
+              </button>
+            ) : null}
           </div>
         ) : isClaimed && trackedEnrollment ? (
           <div className="nx-modal-actions">
@@ -312,7 +487,7 @@ export function PairDeviceModal({
             >
               Cancel
             </button>
-            {expiredLocally || isResolvedExternally || error ? (
+            {expiredLocally || error ? (
               <button
                 type="button"
                 className="nx-btn nx-btn-primary"
@@ -342,6 +517,64 @@ export function PairDeviceModal({
               Owner-device pairing issues an enrollment URL and key bound to{" "}
               <code>{nodeId}</code>&apos;s remote endpoint. Keep Remote access Off
               if you only use node-to-node agent peer links.
+            </p>
+          </div>
+        ) : showRefreshRetry ? (
+          <div
+            className="nx-dev-modal-stack"
+            data-testid="pair-modal-refresh-error"
+          >
+            <div className="nx-links-note nx-links-note--bad" role="alert">
+              <span>
+                Could not refresh device status
+                {overviewError ? `: ${overviewError}` : "."}
+              </span>
+            </div>
+            <div className="nx-links-note">
+              <Info size={14} aria-hidden="true" />
+              <span>
+                {remoteAccessState === "on"
+                  ? "Remote access is On. Retry refreshing device status before issuing a pairing code."
+                  : "Retry refreshing device status from the gateway before pairing."}
+              </span>
+            </div>
+          </div>
+        ) : issued && isResolvedExternally ? (
+          <div
+            className="nx-dev-confirm-box"
+            role="status"
+            data-testid="pair-modal-terminal"
+          >
+            <span
+              className={`nx-dev-pill ${
+                trackedStatus === "approved"
+                  ? "nx-dev-pill-good"
+                  : trackedStatus === "refused"
+                    ? "nx-dev-pill-bad"
+                    : "nx-dev-pill-warn"
+              }`}
+            >
+              {trackedStatus === "approved"
+                ? "Approved"
+                : trackedStatus === "refused"
+                  ? "Refused"
+                  : enrollmentDisappeared
+                    ? "Unavailable"
+                    : "Expired"}
+            </span>
+            {trackedEnrollment?.label ? (
+              <div className="nx-dev-confirm-device-row">
+                <strong>{trackedEnrollment.label}</strong>
+              </div>
+            ) : null}
+            <p className="nx-dev-confirm-prompt">
+              {trackedStatus === "approved"
+                ? `Enrollment ${issued.enrollmentId} was approved.`
+                : trackedStatus === "refused"
+                  ? `Enrollment ${issued.enrollmentId} was refused. This pairing code is no longer valid.`
+                  : enrollmentDisappeared
+                    ? `Enrollment ${issued.enrollmentId} is no longer active.`
+                    : `Enrollment ${issued.enrollmentId} expired before approval.`}
             </p>
           </div>
         ) : isClaimed && trackedEnrollment ? (
@@ -389,19 +622,20 @@ export function PairDeviceModal({
         ) : issued ? (
           <div className="nx-dev-modal-stack" data-testid="pair-modal-step1">
             <div className="nx-dev-qr-wrap">
-              <div
-                className="nx-dev-qr-frame"
-                aria-label="Single-use pairing QR code"
-              >
-                {qrGeometry ? (
+              {pairingUrl && qrGeometry ? (
+                <div
+                  className="nx-dev-qr-frame"
+                  aria-label="Single-use pairing QR code"
+                >
                   <svg
                     width="128"
                     height="128"
                     viewBox={`0 0 ${qrGeometry.total} ${qrGeometry.total}`}
                     shapeRendering="crispEdges"
                     role="img"
-                    aria-label={`QR code for ${issued.pairingCode}`}
+                    aria-label={`QR code for ${pairingUrl}`}
                     data-testid="pair-modal-qr-svg"
+                    data-qr-value={pairingUrl}
                   >
                     <rect
                       width={qrGeometry.total}
@@ -410,10 +644,54 @@ export function PairDeviceModal({
                     />
                     <path d={qrGeometry.pathData} fill="currentColor" />
                   </svg>
-                ) : null}
-              </div>
+                </div>
+              ) : null}
 
               <div className="nx-dev-qr-meta">
+                {pairingUrl ? (
+                  <div>
+                    <div className="nx-dev-field-label">
+                      Browser pairing link
+                    </div>
+                    <div
+                      className="nx-dev-pair-link-box"
+                      data-testid="pair-modal-pairing-url-box"
+                    >
+                      <a
+                        href={pairingUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="nx-dev-pair-link"
+                        data-testid="pair-modal-pairing-url"
+                      >
+                        <span>{pairingUrl}</span>
+                        <ExternalLink size={12} aria-hidden="true" />
+                      </a>
+                      <button
+                        type="button"
+                        className="nx-btn nx-btn-ghost nx-btn-sm"
+                        data-testid="pair-modal-copy-url"
+                        onClick={() =>
+                          void copyValue(
+                            pairingUrl,
+                            "url",
+                            "Could not copy browser pairing link to clipboard.",
+                          )
+                        }
+                      >
+                        {copiedTarget === "url" ? (
+                          <Check size={12} aria-hidden="true" />
+                        ) : (
+                          <Copy size={12} aria-hidden="true" />
+                        )}
+                        <span>
+                          {copiedTarget === "url" ? "Copied link" : "Copy link"}
+                        </span>
+                      </button>
+                    </div>
+                  </div>
+                ) : null}
+
                 <div>
                   <div className="nx-dev-field-label">One-time pairing code</div>
                   <div className="nx-dev-pair-code-box">
@@ -423,14 +701,21 @@ export function PairDeviceModal({
                     <button
                       type="button"
                       className="nx-btn nx-btn-ghost nx-btn-sm"
-                      onClick={() => void handleCopyCode()}
+                      data-testid="pair-modal-copy-code"
+                      onClick={() =>
+                        void copyValue(
+                          issued.pairingCode,
+                          "code",
+                          "Could not copy pairing code to clipboard.",
+                        )
+                      }
                     >
-                      {copied ? (
+                      {copiedTarget === "code" ? (
                         <Check size={12} aria-hidden="true" />
                       ) : (
                         <Copy size={12} aria-hidden="true" />
                       )}
-                      <span>{copied ? "Copied" : "Copy"}</span>
+                      <span>{copiedTarget === "code" ? "Copied" : "Copy"}</span>
                     </button>
                   </div>
                 </div>
@@ -464,6 +749,22 @@ export function PairDeviceModal({
               </div>
             </div>
 
+            {!hasPublicUrl ? (
+              <div
+                className="nx-links-note nx-links-note--warn"
+                role="status"
+                data-testid="pair-modal-no-public-url"
+              >
+                <Info size={14} aria-hidden="true" />
+                <span>
+                  Public HTTPS URL is not yet configured. Set a public HTTPS URL
+                  under Remote access settings for direct QR scanning, or copy
+                  the manual pairing code above on your browser&apos;s Gateway{" "}
+                  <code>/login</code> page.
+                </span>
+              </div>
+            ) : null}
+
             <div className="nx-links-note">
               <Shield size={14} aria-hidden="true" />
               <span>
@@ -482,14 +783,6 @@ export function PairDeviceModal({
                 {issued.confirmationCode}
               </code>
             </div>
-
-            {isResolvedExternally ? (
-              <div className="nx-links-note nx-links-note--warn" role="status">
-                <span>
-                  Enrollment {issued.enrollmentId} is {trackedEnrollment?.status}.
-                </span>
-              </div>
-            ) : null}
           </div>
         ) : null}
 

@@ -5525,6 +5525,33 @@ button.nx-session-presence-chip:hover {
   word-break: break-all;
 }
 
+.nx-dev-pair-link-box {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--lens-space-2, 8px);
+  padding: var(--lens-space-2, 8px) var(--lens-space-3, 10px);
+  border-radius: var(--lens-radius-md);
+  border: 1px solid var(--lens-border-default);
+  background: var(--lens-bg-secondary);
+}
+
+.nx-dev-pair-link {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--lens-space-1, 4px);
+  min-width: 0;
+  font-family: var(--lens-font-mono);
+  font-size: calc(var(--lens-font-ui-size) * 0.78);
+  color: var(--lens-accent);
+  text-decoration: underline;
+  word-break: break-all;
+}
+
+.nx-dev-pair-link svg {
+  flex: none;
+}
+
 .nx-dev-ttl-block {
   display: flex;
   flex-direction: column;

@@ -20,6 +20,7 @@ import {
   type DeviceScope,
   type OwnerDevice,
   type RemoteAccessCarrierMode,
+  type RemoteAccessSettingsResult,
 } from "../devicesApi";
 import { usePeerLinks } from "../linksApi";
 import { PairDeviceModal } from "./PairDeviceModal";
@@ -33,6 +34,12 @@ const CARRIER_OPTIONS: ReadonlyArray<{
   { value: "direct", label: "Direct HTTPS / Reverse proxy" },
   { value: "proxy", label: "Tunnel / Proxy (Tailscale, Cloudflare)" },
   { value: "relay", label: "Self-hosted relay" },
+];
+
+const DEVICE_SCOPES: ReadonlyArray<{ scope: DeviceScope; label: string }> = [
+  { scope: "read", label: "Read" },
+  { scope: "message", label: "Message" },
+  { scope: "operate", label: "Operate" },
 ];
 
 function DeviceIcon({ kind }: { kind: DeviceKind | null | undefined }) {
@@ -75,6 +82,12 @@ export function DevicesRemoteAccessView({
   const scopeReady = Boolean(gatewayUrl) && ready && scopeId === expectedScopeId;
 
   const [pairModalOpen, setPairModalOpen] = useState(false);
+  const [pairReturnFocusTo, setPairReturnFocusTo] = useState<HTMLElement | null>(null);
+  const pairBtnRef = useRef<HTMLButtonElement | null>(null);
+  const [confirmedRemoteAccess, setConfirmedRemoteAccess] = useState<{
+    scopeId: string;
+    policy: RemoteAccessSettingsResult;
+  } | null>(null);
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
@@ -108,6 +121,8 @@ export function DevicesRemoteAccessView({
     if (mountedScopeRef.current === expectedScopeId) return;
     mountedScopeRef.current = expectedScopeId;
     setPairModalOpen(false);
+    setPairReturnFocusTo(null);
+    setConfirmedRemoteAccess(null);
     setBusyKey(null);
     setActionError(null);
     setToast(null);
@@ -119,12 +134,15 @@ export function DevicesRemoteAccessView({
 
   useEffect(() => {
     if (!scopeReady || !overview) return;
+    setConfirmedRemoteAccess((prev) =>
+      prev?.scopeId === expectedScopeId ? null : prev,
+    );
     if (!policyDirty) {
       setCarrierMode(overview.remoteAccess.carrierMode);
       setPublicUrl(overview.remoteAccess.publicUrl ?? "");
       setRelayUrl(overview.remoteAccess.relayUrl ?? "");
     }
-  }, [scopeReady, overview, policyDirty]);
+  }, [scopeReady, overview, policyDirty, expectedScopeId]);
 
   const activeDevices = useMemo(
     () =>
@@ -148,10 +166,29 @@ export function DevicesRemoteAccessView({
     [scopeReady, overview],
   );
 
-  const remoteAccess = scopeReady && overview ? overview.remoteAccess : null;
-  const nodeId = scopeReady && overview ? overview.nodeId : "local-node";
+  const confirmedPolicy =
+    confirmedRemoteAccess?.scopeId === expectedScopeId
+      ? confirmedRemoteAccess.policy
+      : null;
+  const remoteAccess =
+    scopeReady && overview ? overview.remoteAccess : confirmedPolicy;
+  const remoteAccessState: "on" | "off" | "unknown" = remoteAccess
+    ? remoteAccess.enabled
+      ? "on"
+      : "off"
+    : "unknown";
+  const nodeId =
+    scopeReady && overview
+      ? overview.nodeId
+      : confirmedPolicy
+        ? confirmedPolicy.nodeId
+        : "local-node";
   const signingFingerprint =
-    scopeReady && overview ? overview.signingFingerprint : "";
+    scopeReady && overview
+      ? overview.signingFingerprint
+      : confirmedPolicy
+        ? confirmedPolicy.signingFingerprint
+        : "";
 
   const connectedPeerCount = useMemo(
     () =>
@@ -186,9 +223,13 @@ export function DevicesRemoteAccessView({
   const handleToggleRemoteAccess = async () => {
     if (!remoteAccess) return;
     const nextEnabled = !remoteAccess.enabled;
+    const capturedScope = expectedScopeId;
     try {
       await runAction("toggle-ra", async () => {
         const updated = await api.updateRemoteAccess({ enabled: nextEnabled });
+        if (latestScopeRef.current === capturedScope) {
+          setConfirmedRemoteAccess({ scopeId: capturedScope, policy: updated });
+        }
         await refresh();
         showToast(
           updated.enabled
@@ -204,6 +245,7 @@ export function DevicesRemoteAccessView({
   const handleSavePolicy = async (event: React.FormEvent) => {
     event.preventDefault();
     if (!remoteAccess) return;
+    const capturedScope = expectedScopeId;
     try {
       await runAction("save-ra", async () => {
         const updated = await api.updateRemoteAccess({
@@ -212,6 +254,9 @@ export function DevicesRemoteAccessView({
           publicUrl: publicUrl.trim() ? publicUrl.trim() : null,
           relayUrl: relayUrl.trim() ? relayUrl.trim() : null,
         });
+        if (latestScopeRef.current === capturedScope) {
+          setConfirmedRemoteAccess({ scopeId: capturedScope, policy: updated });
+        }
         setPolicyDirty(false);
         await refresh();
         showToast(
@@ -249,18 +294,19 @@ export function DevicesRemoteAccessView({
 
   const handleToggleScope = async (
     device: OwnerDevice,
-    targetScope: "message" | "operate",
+    targetScope: DeviceScope,
   ) => {
     const nextSet = new Set<DeviceScope>(device.scopes);
-    nextSet.add("read");
     if (nextSet.has(targetScope)) {
       nextSet.delete(targetScope);
     } else {
       nextSet.add(targetScope);
     }
-    const ordered: DeviceScope[] = (
-      ["read", "message", "operate"] as const
-    ).filter((scope) => nextSet.has(scope));
+    const knownOrder: DeviceScope[] = ["read", "message", "operate"];
+    const ordered: DeviceScope[] = [
+      ...knownOrder.filter((scope) => nextSet.has(scope)),
+      ...[...nextSet].filter((scope) => !knownOrder.includes(scope)),
+    ];
 
     try {
       await runAction(`grants:${device.deviceId}`, async () => {
@@ -287,9 +333,14 @@ export function DevicesRemoteAccessView({
     }
   };
 
-  const handleEnableRemoteAccessFromModal = async () => {
-    await api.updateRemoteAccess({ enabled: true });
-    await refresh();
+  const handleEnableRemoteAccessFromModal = async (): Promise<boolean> => {
+    const capturedScope = expectedScopeId;
+    const updated = await api.updateRemoteAccess({ enabled: true });
+    if (latestScopeRef.current === capturedScope) {
+      setConfirmedRemoteAccess({ scopeId: capturedScope, policy: updated });
+    }
+    const refreshed = await refresh();
+    return Boolean(refreshed);
   };
 
   const handleIssueEnrollmentFromModal = async () => {
@@ -346,11 +397,21 @@ export function DevicesRemoteAccessView({
               <span>Refresh</span>
             </button>
             <button
+              ref={pairBtnRef}
               type="button"
               className="nx-btn nx-btn-primary"
               data-testid="devices-pair-btn"
               disabled={!scopeReady || busyKey !== null}
-              onClick={() => setPairModalOpen(true)}
+              onClick={() => {
+                setPairReturnFocusTo(
+                  pairBtnRef.current ??
+                    (document.activeElement instanceof HTMLElement &&
+                    document.activeElement !== document.body
+                      ? document.activeElement
+                      : null),
+                );
+                setPairModalOpen(true);
+              }}
             >
               <Plus size={13} aria-hidden="true" />
               <span>Pair a device</span>
@@ -387,7 +448,7 @@ export function DevicesRemoteAccessView({
           </div>
 
           <div className="nx-dev-panel" data-testid="devices-remote-access-card">
-            {loading && !overview ? (
+            {loading && !remoteAccess ? (
               <div className="nx-dev-empty">Loading remote access policy…</div>
             ) : remoteAccess ? (
               <>
@@ -521,6 +582,19 @@ export function DevicesRemoteAccessView({
                   </div>
                 </div>
               </>
+            ) : error ? (
+              <div className="nx-dev-row" data-testid="devices-ra-retry-row">
+                <span className="nx-dev-meta-inline">
+                  Could not load remote access status.
+                </span>
+                <button
+                  type="button"
+                  className="nx-btn nx-btn-ghost nx-btn-sm"
+                  onClick={() => void refresh()}
+                >
+                  Retry
+                </button>
+              </div>
             ) : null}
           </div>
         </section>
@@ -632,9 +706,13 @@ export function DevicesRemoteAccessView({
               activeDevices.map((device) => {
                 const seenRel = formatRelativeTimestamp(device.lastSeenAt);
                 const approvedRel = formatRelativeTimestamp(device.approvedAt);
-                const hasMessage = device.scopes.includes("message");
-                const hasOperate = device.scopes.includes("operate");
-                const streamLive = Boolean(remoteAccess?.enabled);
+                const policyAllowed = remoteAccessState === "on";
+                const policyLabel =
+                  remoteAccessState === "on"
+                    ? "Allowed (Remote access On)"
+                    : remoteAccessState === "off"
+                      ? "Blocked (Remote access Off)"
+                      : "Status unknown";
                 const deviceBusy =
                   busyKey === `grants:${device.deviceId}` ||
                   busyKey === `revoke:${device.deviceId}`;
@@ -654,18 +732,14 @@ export function DevicesRemoteAccessView({
                           <div className="nx-dev-title-line">
                             <span>{device.label}</span>
                             <span
-                              className={`nx-dev-pill${streamLive ? " nx-dev-pill-good" : ""}`}
+                              className={`nx-dev-pill${policyAllowed ? " nx-dev-pill-good" : ""}`}
                               data-testid={`device-stream-pill-${device.deviceId}`}
                             >
                               <span
-                                className={`nx-dev-dot${streamLive ? " is-on" : ""}`}
+                                className={`nx-dev-dot${policyAllowed ? " is-on" : ""}`}
                                 aria-hidden="true"
                               />
-                              <span>
-                                {streamLive
-                                  ? "Live stream"
-                                  : "Blocked (Remote access Off)"}
-                              </span>
+                              <span>{policyLabel}</span>
                             </span>
                           </div>
                           <div className="nx-dev-meta">
@@ -700,50 +774,26 @@ export function DevicesRemoteAccessView({
 
                     <div className="nx-dev-caps-bar">
                       <div className="nx-dev-caps-list">
-                        <label className="nx-dev-cap-toggle nx-dev-cap-toggle-locked">
-                          <button
-                            type="button"
-                            role="switch"
-                            aria-checked="true"
-                            disabled
-                            className="nx-switch"
-                            data-on="true"
-                            aria-label={`Read capability locked on for ${device.label}`}
-                          />
-                          <span>Read (default)</span>
-                        </label>
-
-                        <label className="nx-dev-cap-toggle">
-                          <button
-                            type="button"
-                            role="switch"
-                            aria-checked={hasMessage}
-                            className="nx-switch"
-                            data-on={hasMessage ? "true" : undefined}
-                            disabled={deviceBusy || busyKey !== null}
-                            aria-label={`Toggle Message capability for ${device.label}`}
-                            onClick={() =>
-                              void handleToggleScope(device, "message")
-                            }
-                          />
-                          <span>Message</span>
-                        </label>
-
-                        <label className="nx-dev-cap-toggle">
-                          <button
-                            type="button"
-                            role="switch"
-                            aria-checked={hasOperate}
-                            className="nx-switch"
-                            data-on={hasOperate ? "true" : undefined}
-                            disabled={deviceBusy || busyKey !== null}
-                            aria-label={`Toggle Operate capability for ${device.label}`}
-                            onClick={() =>
-                              void handleToggleScope(device, "operate")
-                            }
-                          />
-                          <span>Operate</span>
-                        </label>
+                        {DEVICE_SCOPES.map(({ scope, label }) => {
+                          const enabled = device.scopes.includes(scope);
+                          return (
+                            <label key={scope} className="nx-dev-cap-toggle">
+                              <button
+                                type="button"
+                                role="switch"
+                                aria-checked={enabled}
+                                className="nx-switch"
+                                data-on={enabled ? "true" : undefined}
+                                disabled={deviceBusy || busyKey !== null}
+                                aria-label={`Toggle ${label} capability for ${device.label}`}
+                                onClick={() =>
+                                  void handleToggleScope(device, scope)
+                                }
+                              />
+                              <span>{label}</span>
+                            </label>
+                          );
+                        })}
                       </div>
 
                       <span className="nx-dev-approval-lock">
@@ -896,8 +946,12 @@ export function DevicesRemoteAccessView({
         open={pairModalOpen}
         nodeId={nodeId}
         signingFingerprint={signingFingerprint}
-        remoteAccessEnabled={Boolean(remoteAccess?.enabled)}
+        remoteAccessState={remoteAccessState}
+        publicUrl={remoteAccess?.publicUrl ?? null}
+        relayUrl={remoteAccess?.relayUrl ?? null}
+        overviewError={error}
         enrollments={overview?.enrollments ?? []}
+        returnFocusTo={pairReturnFocusTo ?? pairBtnRef.current}
         onClose={() => setPairModalOpen(false)}
         onEnableRemoteAccess={handleEnableRemoteAccessFromModal}
         onIssueEnrollment={handleIssueEnrollmentFromModal}

@@ -13,12 +13,14 @@ import type { NexusSnapshot } from "../store";
 import type { NexusUi } from "../runtime";
 import type {
   DeviceEnrollment,
+  DeviceEnrollmentStatus,
   DevicesOverview,
   DeviceScope,
   IssuedEnrollment,
   OwnerDevice,
   RemoteAccessCarrierMode,
 } from "../devicesApi";
+import { buildQrSvgGeometry } from "../qrSvg";
 import { DevicesRemoteAccessView } from "./DevicesRemoteAccessView";
 import { makeDashboard } from "./Dashboard";
 import { NexusSettingsView } from "./NexusSettingsView";
@@ -119,8 +121,16 @@ function createHarness(initial?: Partial<DevicesOverview>) {
   };
 
   let seq = 1;
+  let failOverviewCount = 0;
+  let failApproveError: string | null = null;
+  let failRefuseError: string | null = null;
+
   const invoke = vi.fn(async (cmd: string, args?: Record<string, unknown>) => {
     if (cmd === "devices_overview") {
+      if (failOverviewCount > 0) {
+        failOverviewCount -= 1;
+        throw new Error("Gateway overview unavailable");
+      }
       return structuredClone(state);
     }
     if (cmd === "remote_access_get") {
@@ -201,6 +211,11 @@ function createHarness(initial?: Partial<DevicesOverview>) {
       return issued;
     }
     if (cmd === "device_approve_enrollment") {
+      if (failApproveError) {
+        const message = failApproveError;
+        failApproveError = null;
+        throw new Error(message);
+      }
       const targetId = String(args?.enrollmentId ?? "");
       const target = state.enrollments.find((e) => e.enrollmentId === targetId);
       const newDevice: OwnerDevice = {
@@ -232,6 +247,11 @@ function createHarness(initial?: Partial<DevicesOverview>) {
       return { ok: true, device: newDevice, grants: ["read"] };
     }
     if (cmd === "device_refuse_enrollment") {
+      if (failRefuseError) {
+        const message = failRefuseError;
+        failRefuseError = null;
+        throw new Error(message);
+      }
       const targetId = String(args?.enrollmentId ?? "");
       state = {
         ...state,
@@ -342,6 +362,23 @@ function createHarness(initial?: Partial<DevicesOverview>) {
     ui,
     invoke,
     openSurface,
+    setFailNextOverview: (count = 1) => {
+      failOverviewCount = count;
+    },
+    setFailNextApprove: (message: string | null) => {
+      failApproveError = message;
+    },
+    setFailNextRefuse: (message: string | null) => {
+      failRefuseError = message;
+    },
+    setEnrollmentStatus: (enrollmentId: string, status: DeviceEnrollmentStatus) => {
+      state = {
+        ...state,
+        enrollments: state.enrollments.map((e) =>
+          e.enrollmentId === enrollmentId ? { ...e, status } : e,
+        ),
+      };
+    },
     markClaimed: (enrollmentId: string, label = "New Pixel Phone") => {
       state = {
         ...state,
@@ -411,7 +448,7 @@ describe("DevicesRemoteAccessView & PairDeviceModal (T-956, T-957)", () => {
       );
       expect(
         screen.getByTestId("device-stream-pill-dev_iphone").textContent,
-      ).toContain("Live stream");
+      ).toContain("Allowed (Remote access On)");
     });
 
     // Edit carrier + URLs and Save.
@@ -441,15 +478,15 @@ describe("DevicesRemoteAccessView & PairDeviceModal (T-956, T-957)", () => {
     expect(onOpenPeerLinks).toHaveBeenCalledTimes(1);
   });
 
-  it("handles capability toggles (locked Read + Message/Operate), pending approve/refuse, and device revoke", async () => {
+  it("handles capability toggles (Read/Message/Operate without forcing Read), pending approve/refuse, and device revoke", async () => {
     const { ui, invoke } = createHarness();
     render(<DevicesRemoteAccessView ui={ui} onBack={vi.fn()} />);
 
     const pairedCard = await screen.findByTestId("paired-device-dev_iphone");
     const readSwitch = within(pairedCard).getByRole("switch", {
-      name: "Read capability locked on for Earl's iPhone",
+      name: "Toggle Read capability for Earl's iPhone",
     }) as HTMLButtonElement;
-    expect(readSwitch.disabled).toBe(true);
+    expect(readSwitch.disabled).toBe(false);
     expect(readSwitch.getAttribute("aria-checked")).toBe("true");
     expect(
       within(pairedCard).getByText(
@@ -664,5 +701,352 @@ describe("DevicesRemoteAccessView & PairDeviceModal (T-956, T-957)", () => {
     );
     expect(await screen.findByTestId("nexus-settings-devices")).toBeTruthy();
     expect(screen.getByTestId("nexus-devices-view")).toBeTruthy();
+  });
+
+  it("preserves existing grants without silently adding Read for a Read-off device", async () => {
+    const now = Date.now();
+    const { ui, invoke } = createHarness({
+      devices: [
+        {
+          deviceId: "dev_msg_only",
+          label: "Message Only Browser",
+          deviceKind: "browser",
+          authKind: "ed25519",
+          publicKeySpkiB64: "MFkwMsg",
+          publicKeyFingerprint: "fp_msg",
+          credentialId: null,
+          keyEpoch: 2,
+          status: "active",
+          scopes: ["message"],
+          createdAt: now - 3600_000,
+          approvedAt: now - 3500_000,
+          lastSeenAt: null,
+          revokedAt: null,
+          revokedReason: null,
+        },
+      ],
+    });
+    render(<DevicesRemoteAccessView ui={ui} onBack={vi.fn()} />);
+
+    const card = await screen.findByTestId("paired-device-dev_msg_only");
+    const readSwitch = within(card).getByRole("switch", {
+      name: "Toggle Read capability for Message Only Browser",
+    });
+    const messageSwitch = within(card).getByRole("switch", {
+      name: "Toggle Message capability for Message Only Browser",
+    });
+    const operateSwitch = within(card).getByRole("switch", {
+      name: "Toggle Operate capability for Message Only Browser",
+    });
+
+    expect(readSwitch.getAttribute("aria-checked")).toBe("false");
+    expect(messageSwitch.getAttribute("aria-checked")).toBe("true");
+    expect(operateSwitch.getAttribute("aria-checked")).toBe("false");
+
+    fireEvent.click(operateSwitch);
+    await waitFor(() => {
+      expect(invoke).toHaveBeenCalledWith("device_update_grants", {
+        expectedGatewayUrl: "http://127.0.0.1:4551",
+        deviceId: "dev_msg_only",
+        scopes: ["message", "operate"],
+      });
+    });
+
+    await waitFor(() => {
+      expect(readSwitch.getAttribute("aria-checked")).toBe("false");
+      expect(operateSwitch.getAttribute("aria-checked")).toBe("true");
+    });
+
+    // Toggling Read on/off does not clobber existing message/operate grants.
+    fireEvent.click(readSwitch);
+    await waitFor(() => {
+      expect(invoke).toHaveBeenCalledWith("device_update_grants", {
+        expectedGatewayUrl: "http://127.0.0.1:4551",
+        deviceId: "dev_msg_only",
+        scopes: ["read", "message", "operate"],
+      });
+    });
+  });
+
+  it("keeps polling claimed enrollments, updates Step 2 on external resolution/expiry, and refreshes on approval/refusal errors", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const {
+      ui,
+      invoke,
+      markClaimed,
+      setEnrollmentStatus,
+      setFailNextApprove,
+      setFailNextRefuse,
+    } = createHarness({
+      remoteAccess: {
+        enabled: true,
+        carrierMode: "direct",
+        publicUrl: "https://nexus.local",
+        relayUrl: null,
+        policyRevision: 1,
+        updatedAt: Date.now(),
+      },
+    });
+    render(<DevicesRemoteAccessView ui={ui} onBack={vi.fn()} />);
+
+    const pairBtn = await screen.findByTestId("devices-pair-btn");
+    await waitFor(() => expect((pairBtn as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(pairBtn);
+    expect(await screen.findByTestId("pair-modal-step1")).toBeTruthy();
+
+    // Claimed -> enters Step 2 and continues polling.
+    markClaimed("denr_new_1", "Earl's Phone");
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1_600);
+    });
+    expect(await screen.findByTestId("pair-modal-step2")).toBeTruthy();
+
+    const overviewCallsAtClaim = invoke.mock.calls.filter(
+      ([cmd]) => cmd === "devices_overview",
+    ).length;
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1_600);
+    });
+    const overviewCallsWhileClaimed = invoke.mock.calls.filter(
+      ([cmd]) => cmd === "devices_overview",
+    ).length;
+    expect(overviewCallsWhileClaimed).toBeGreaterThan(overviewCallsAtClaim);
+
+    // External expiry while Step 2 is open -> immediately transitions out of Step 2 and stops polling.
+    setEnrollmentStatus("denr_new_1", "expired");
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1_600);
+    });
+    const terminalExpired = await screen.findByTestId("pair-modal-terminal");
+    expect(terminalExpired.textContent).toContain("Expired");
+    expect(screen.queryByTestId("pair-modal-approve")).toBeNull();
+
+    const callsAfterExpired = invoke.mock.calls.filter(
+      ([cmd]) => cmd === "devices_overview",
+    ).length;
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(3_500);
+    });
+    expect(
+      invoke.mock.calls.filter(([cmd]) => cmd === "devices_overview").length,
+    ).toBe(callsAfterExpired);
+
+    // Generate new code -> claimed -> external approved transition.
+    fireEvent.click(screen.getByRole("button", { name: "Generate new code" }));
+    expect(await screen.findByTestId("pair-modal-step1")).toBeTruthy();
+    markClaimed("denr_new_2", "Earl's Tablet");
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1_600);
+    });
+    expect(await screen.findByTestId("pair-modal-step2")).toBeTruthy();
+
+    setEnrollmentStatus("denr_new_2", "approved");
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1_600);
+    });
+    const terminalApproved = await screen.findByTestId("pair-modal-terminal");
+    expect(terminalApproved.textContent).toContain("Approved");
+
+    fireEvent.click(screen.getByRole("button", { name: "Done" }));
+    await waitFor(() => {
+      expect(screen.queryByTestId("pair-device-modal")).toBeNull();
+    });
+
+    // Reopen -> claimed -> approval error triggers immediate overview refresh.
+    fireEvent.click(pairBtn);
+    expect(await screen.findByTestId("pair-modal-step1")).toBeTruthy();
+    markClaimed("denr_new_3", "Earl's Laptop");
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1_600);
+    });
+    expect(await screen.findByTestId("pair-modal-step2")).toBeTruthy();
+
+    setFailNextApprove("Enrollment expired before approval");
+    setEnrollmentStatus("denr_new_3", "expired");
+    const callsBeforeApproveErr = invoke.mock.calls.filter(
+      ([cmd]) => cmd === "devices_overview",
+    ).length;
+    fireEvent.click(screen.getByTestId("pair-modal-approve"));
+
+    await waitFor(() => {
+      expect(
+        invoke.mock.calls.filter(([cmd]) => cmd === "devices_overview").length,
+      ).toBeGreaterThan(callsBeforeApproveErr);
+      expect(screen.getByTestId("pair-modal-terminal").textContent).toContain(
+        "Expired",
+      );
+    });
+
+    // Generate new code -> claimed -> refusal error triggers immediate overview refresh.
+    fireEvent.click(screen.getByRole("button", { name: "Generate new code" }));
+    expect(await screen.findByTestId("pair-modal-step1")).toBeTruthy();
+    markClaimed("denr_new_4", "Earl's Watch");
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1_600);
+    });
+    expect(await screen.findByTestId("pair-modal-step2")).toBeTruthy();
+
+    setFailNextRefuse("Enrollment already refused");
+    setEnrollmentStatus("denr_new_4", "refused");
+    const callsBeforeRefuseErr = invoke.mock.calls.filter(
+      ([cmd]) => cmd === "devices_overview",
+    ).length;
+    fireEvent.click(screen.getByTestId("pair-modal-refuse"));
+
+    await waitFor(() => {
+      expect(
+        invoke.mock.calls.filter(([cmd]) => cmd === "devices_overview").length,
+      ).toBeGreaterThan(callsBeforeRefuseErr);
+      expect(screen.getByTestId("pair-modal-terminal").textContent).toContain(
+        "Refused",
+      );
+    });
+  });
+
+  it("distinguishes failed overview refresh from Remote access Off and retries without re-writing", async () => {
+    const { ui, invoke, setFailNextOverview } = createHarness();
+    render(<DevicesRemoteAccessView ui={ui} onBack={vi.fn()} />);
+
+    const pairBtn = await screen.findByTestId("devices-pair-btn");
+    await waitFor(() => expect((pairBtn as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(pairBtn);
+    expect(await screen.findByTestId("pair-modal-guard")).toBeTruthy();
+
+    // Enable succeeds, then overview refresh fails.
+    setFailNextOverview(1);
+    fireEvent.click(screen.getByTestId("pair-modal-enable-remote-access"));
+
+    expect(await screen.findByTestId("pair-modal-refresh-error")).toBeTruthy();
+    expect(screen.queryByTestId("pair-modal-enable-remote-access")).toBeNull();
+    expect(screen.getByTestId("pair-modal-refresh-error").textContent).toContain(
+      "Could not refresh device status",
+    );
+    expect(
+      invoke.mock.calls.filter(([cmd]) => cmd === "remote_access_update").length,
+    ).toBe(1);
+
+    // Retry refreshes overview ONLY (never calls remote_access_update a second time) and issues pairing code.
+    fireEvent.click(screen.getByTestId("pair-modal-retry-refresh"));
+    expect(await screen.findByTestId("pair-modal-step1")).toBeTruthy();
+    expect(
+      invoke.mock.calls.filter(([cmd]) => cmd === "remote_access_update").length,
+    ).toBe(1);
+    expect(
+      invoke.mock.calls.filter(([cmd]) => cmd === "device_issue_enrollment").length,
+    ).toBe(1);
+  });
+
+  it("encodes navigable /login?mode=device&pair= URL in QR when publicUrl is set and guides manual handoff when unset", async () => {
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText: vi.fn().mockResolvedValue(undefined) },
+    });
+
+    // Case 1: publicUrl configured (with trailing slash normalized).
+    const withPublic = createHarness({
+      remoteAccess: {
+        enabled: true,
+        carrierMode: "proxy",
+        publicUrl: "https://nexus.agent-box.ts.net/",
+        relayUrl: null,
+        policyRevision: 2,
+        updatedAt: Date.now(),
+      },
+    });
+    render(<DevicesRemoteAccessView ui={withPublic.ui} onBack={vi.fn()} />);
+
+    const pairBtn1 = await screen.findByTestId("devices-pair-btn");
+    await waitFor(() => expect((pairBtn1 as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(pairBtn1);
+
+    expect(await screen.findByTestId("pair-modal-step1")).toBeTruthy();
+    const expectedUrl =
+      "https://nexus.agent-box.ts.net/login?mode=device&pair=nx_pair_code_2";
+    const qrSvg = screen.getByTestId("pair-modal-qr-svg");
+    expect(qrSvg.getAttribute("data-qr-value")).toBe(expectedUrl);
+    expect(qrSvg.querySelector("path")?.getAttribute("d")).toBe(
+      buildQrSvgGeometry(expectedUrl).pathData,
+    );
+
+    const link = screen.getByTestId("pair-modal-pairing-url") as HTMLAnchorElement;
+    expect(link.getAttribute("href")).toBe(expectedUrl);
+    expect(link.textContent).toContain(expectedUrl);
+    expect(screen.queryByTestId("pair-modal-no-public-url")).toBeNull();
+
+    fireEvent.click(screen.getByTestId("pair-modal-copy-url"));
+    await waitFor(() => {
+      expect(screen.getByTestId("pair-modal-copy-url").textContent).toContain(
+        "Copied link",
+      );
+    });
+    expect(navigator.clipboard.writeText).toHaveBeenCalledWith(expectedUrl);
+
+    cleanup();
+
+    // Case 2: publicUrl and relayUrl unset -> no raw JSON QR, shows explicit guidance + manual pairing code.
+    const withoutPublic = createHarness({
+      remoteAccess: {
+        enabled: true,
+        carrierMode: "direct",
+        publicUrl: null,
+        relayUrl: null,
+        policyRevision: 2,
+        updatedAt: Date.now(),
+      },
+    });
+    render(<DevicesRemoteAccessView ui={withoutPublic.ui} onBack={vi.fn()} />);
+
+    const pairBtn2 = await screen.findByTestId("devices-pair-btn");
+    await waitFor(() => expect((pairBtn2 as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(pairBtn2);
+
+    expect(await screen.findByTestId("pair-modal-step1")).toBeTruthy();
+    expect(screen.queryByTestId("pair-modal-qr-svg")).toBeNull();
+    expect(screen.queryByTestId("pair-modal-pairing-url")).toBeNull();
+    expect(screen.getByTestId("pair-modal-no-public-url").textContent).toContain(
+      "Public HTTPS URL is not yet configured",
+    );
+    expect(screen.getByTestId("pair-modal-pairing-code").textContent).toContain(
+      "nx_pair_code_",
+    );
+  });
+
+  it("wires returnFocusTo to the Pair a device trigger with keyboard entry, Tab containment, and Escape restoration", async () => {
+    const { ui } = createHarness();
+    render(<DevicesRemoteAccessView ui={ui} onBack={vi.fn()} />);
+
+    const pairBtn = (await screen.findByTestId(
+      "devices-pair-btn",
+    )) as HTMLButtonElement;
+    await waitFor(() => expect(pairBtn.disabled).toBe(false));
+
+    pairBtn.focus();
+    expect(document.activeElement).toBe(pairBtn);
+    fireEvent.click(pairBtn);
+
+    const modal = await screen.findByTestId("pair-device-modal");
+    await waitFor(() => {
+      expect(modal.contains(document.activeElement)).toBe(true);
+    });
+
+    // Tab and Shift+Tab keep focus trapped inside the modal.
+    for (let i = 0; i < 6; i += 1) {
+      fireEvent.keyDown(document.activeElement ?? document, { key: "Tab" });
+      expect(modal.contains(document.activeElement)).toBe(true);
+    }
+    for (let i = 0; i < 6; i += 1) {
+      fireEvent.keyDown(document.activeElement ?? document, {
+        key: "Tab",
+        shiftKey: true,
+      });
+      expect(modal.contains(document.activeElement)).toBe(true);
+    }
+
+    // Escape closes modal and restores focus to the trigger button.
+    fireEvent.keyDown(window, { key: "Escape" });
+    await waitFor(() => {
+      expect(screen.queryByTestId("pair-device-modal")).toBeNull();
+      expect(document.activeElement).toBe(pairBtn);
+    });
   });
 });

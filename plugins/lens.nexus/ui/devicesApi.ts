@@ -348,12 +348,12 @@ export function useDevicesOverview(
     };
   }, []);
 
-  const refresh = useCallback(async () => {
+  const refresh = useCallback(async (): Promise<DevicesOverview | null> => {
     const requestScopeId = currentScopeId;
     if (!cleanGateway) {
       readyScopeRef.current = null;
       setState(emptyDevicesState(requestScopeId, false, null));
-      return;
+      return null;
     }
     const requestEpoch = ++epochRef.current;
     setState((prev) =>
@@ -369,7 +369,7 @@ export function useDevicesOverview(
         epochRef.current !== requestEpoch ||
         activeScopeRef.current !== requestScopeId
       ) {
-        return;
+        return null;
       }
       readyScopeRef.current = requestScopeId;
       setState({
@@ -379,13 +379,14 @@ export function useDevicesOverview(
         error: null,
         ready: true,
       });
+      return overview;
     } catch (error) {
       if (
         !mountedRef.current ||
         epochRef.current !== requestEpoch ||
         activeScopeRef.current !== requestScopeId
       ) {
-        return;
+        return null;
       }
       readyScopeRef.current = null;
       setState({
@@ -395,6 +396,7 @@ export function useDevicesOverview(
         error: formatDeviceError(error),
         ready: false,
       });
+      return null;
     }
   }, [backend, cleanGateway, currentScopeId]);
 

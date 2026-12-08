@@ -111,6 +111,125 @@ describe("buildNexusChatContract", () => {
       expect(project([prompt, exact, nextPrompt, nextReply], { inFlight: true }).rows.map(({ id }) => id))
         .toEqual(["prompt", "next-prompt", "next-reply"]);
     });
+
+    const busDelivery = (key: string, id: string, from: string, body: string, props: Partial<NexusConversationRow> = {}) =>
+      row(
+        key,
+        `<nexus-batch>  <nexus id="${id}" from="${from}" kind="agent" scope="dm" target="dm:s_trisha" receiver="s_trisha">${body}</nexus></nexus-batch>`,
+        { mine: true, ...props },
+      );
+
+    const pastedBusDelivery = (key: string, id: string, from: string, body: string) =>
+      row(
+        key,
+        `\n\n<pasted_content id="7be1">\n<nexus-batch>  <nexus id="${id}" from="${from}" kind="notification" scope="dm" target="dm:s_trisha" receiver="s_trisha">${body}</nexus></nexus-batch>\n</pasted_content>`,
+        { mine: true },
+      );
+
+    it("T-1114: hides consecutive bus-triggered No response requested turns while retaining verbatim messages", () => {
+      const bus1 = pastedBusDelivery("bus-1", "m_0001", "Theo", "Status update 1");
+      const noop1 = row("noop-1", "No response requested.", { projection: "live-aggregate" });
+      const bus2 = busDelivery("bus-2", "m_0002", "build-queue", "Build finished");
+      const noop2 = row("noop-2", "No response requested.", { projection: "live-aggregate" });
+      const bus3 = busDelivery("bus-3", "m_0003", "Theo", "Status update 2");
+      const noop3 = row("noop-3", " \nNo response requested.\t", { projection: "live-aggregate" });
+
+      const two = project([bus1, noop1, bus2, noop2]);
+      expect(two.rows).toEqual([]);
+      expect(two.messages).toMatchObject([
+        { id: "bus-1" },
+        { id: "noop-1", content: "No response requested." },
+        { id: "bus-2", content: bus2.body },
+        { id: "noop-2", content: "No response requested." },
+      ]);
+
+      const threeAfterReal = project([
+        prompt,
+        row("real-before", "Everyone has answered.", { projection: "live-aggregate" }),
+        bus1,
+        noop1,
+        bus2,
+        noop2,
+        bus3,
+        noop3,
+      ]);
+      expect(threeAfterReal.rows.map(({ id }) => id)).toEqual(["prompt", "real-before"]);
+    });
+
+    it("T-1114: keeps a real reply between consecutive bus-triggered no-op turns and preserves same-turn mixed text", () => {
+      const bus1 = busDelivery("bus-1", "m_0011", "Theo", "FYI 1");
+      const noop1 = row("noop-1", "No response requested.", { projection: "live-aggregate" });
+      const bus2 = busDelivery("bus-2", "m_0012", "paul", "Question for trisha");
+      const real = row("real-mid", "Here is the answer.", { projection: "live-aggregate" });
+      const bus3 = busDelivery("bus-3", "m_0013", "Theo", "FYI 2");
+      const noop2 = row("noop-2", "No response requested.", { projection: "live-aggregate" });
+
+      expect(project([bus1, noop1, bus2, real, bus3, noop2]).rows.map(({ id, content }) => ({ id, content })))
+        .toEqual([{ id: "real-mid", content: "Here is the answer." }]);
+
+      // Negative control: real text + no-op text inside the SAME bus turn must stay visible.
+      const mixed = project([bus1, row("partial", "Done. ", { projection: "live-aggregate" }), tool, noop1]);
+      expect(mixed.rows.map(({ id }) => id)).toEqual(["partial", "nexus-tools:nexus-tool:read-id", "noop-1"]);
+    });
+
+    it("T-1114: preserves tool chips across consecutive bus-triggered no-op turns and honors recordedTurnEnded on tool rows", () => {
+      const bus1 = busDelivery("bus-1", "m_0021", "Theo", "Check 1");
+      const tool1 = row("tool-1", "", {
+        tool: { id: "tool-a", name: "read", args: "{}", status: "done", result: "out-a" },
+      });
+      const noop1 = row("noop-1", "No response requested.", { projection: "live-aggregate" });
+      const bus2 = busDelivery("bus-2", "m_0022", "Theo", "Check 2");
+      const tool2 = row("tool-2", "", {
+        tool: { id: "tool-b", name: "read", args: "{}", status: "done", result: "out-b" },
+      });
+      const noop2 = row("noop-2", "No response requested.", { projection: "live-aggregate" });
+
+      expect(project([bus1, tool1, noop1, bus2, tool2, noop2]).rows).toMatchObject([
+        { kind: "tool_call_group", calls: [{ toolCallId: "tool-a", result: "out-a" }] },
+        { kind: "tool_call_group", calls: [{ toolCallId: "tool-b", result: "out-b" }] },
+      ]);
+
+      // Recorded turn end on a trailing tool row bounds the preceding no-op turn without touching the next turn.
+      const recordedNoop = row("rec-noop", "No response requested.", { markdownSettled: undefined });
+      const recordedEndTool = row("rec-tool", "", {
+        recordedTurnEnded: true,
+        tool: { id: "tool-rec", name: "read", args: "{}", status: "done", result: "out-rec" },
+      });
+      const nextLive = row("next-live", "Still streaming", { markdownSettled: false });
+      expect(project([recordedNoop, recordedEndTool, nextLive], { inFlight: true }).rows.map(({ id }) => id))
+        .toEqual(["nexus-tools:nexus-tool:tool-rec", "next-live"]);
+    });
+
+    it("T-1114: keeps trailing in-flight bus turn, paginated pre-boundary no-op, and pre-gap no-op visible", () => {
+      const bus1 = busDelivery("bus-1", "m_0031", "Theo", "Msg 1");
+      const noop1 = row("noop-1", "No response requested.", { projection: "live-aggregate" });
+      const bus2 = busDelivery("bus-2", "m_0032", "Theo", "Msg 2");
+      const noop2 = row("noop-2", "No response requested.", { projection: "live-aggregate" });
+
+      // While turn 2 is still in flight, prior settled turn 1 hides and trailing turn 2 stays visible.
+      expect(project([bus1, noop1, bus2, noop2], { inFlight: true }).rows.map(({ id }) => id))
+        .toEqual(["noop-2"]);
+
+      // Paginated history (hasBefore: true): partial prefix before first bus boundary stays visible,
+      // while complete bus-triggered no-op turns after the boundary both hide.
+      const partial = row("noop-partial", "No response requested.", { projection: "live-aggregate" });
+      const paginated = buildNexusChatContract({
+        chatPlane,
+        mode: "session",
+        target: "hugo",
+        operatorName: "earl",
+        rows: [partial, bus1, noop1, bus2, noop2],
+        inFlight: false,
+        claudeSession: true,
+        pagination: { hasBefore: true, loadingBefore: false, loadBefore: () => {} },
+        onSubmit: async () => {},
+      }).core.transcript;
+      expect(paginated.rows.map(({ id }) => id)).toEqual(["noop-partial"]);
+
+      // History gap before bus2: noop1 stays visible (gap may hide more text), bus2 starts a clean turn so noop2 hides.
+      const gapped = project([bus1, noop1, { ...bus2, gapBefore: true }, noop2]);
+      expect(gapped.rows.map(({ id }) => id)).toEqual(["noop-1"]);
+    });
   });
 
   it.each([["thread", "reply"], ["dm", "quote"], ["session", "quote"]] as const)(

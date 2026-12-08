@@ -1,11 +1,13 @@
 """Nexus plugin command boundary for operator-managed loops on this machine."""
 import asyncio
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StrictBool
 
 from lens.plugin import PluginCommandError
 from .loop_platform import PlatformLoops
+
+LOOPS_CHANGED_STREAM = "nexus:fleet"
 
 
 Scheduler = Literal["systemd", "in-process"]
@@ -115,17 +117,33 @@ class LoopCommands:
                 targets = body.targets
         return LoopList.model_validate(await _call(self.service.snapshot, body.project, targets))
 
-    async def loops_save(self, body: SaveLoop) -> LoopReceipt:
-        return LoopReceipt.model_validate(await _call(self.service.save, body.draft.model_dump(), body.loop_id))
+    @staticmethod
+    def _emit_changed(app_handle: Any, loop_id: str | None = None) -> None:
+        if app_handle is None:
+            return
+        emit = getattr(app_handle, "emit", None)
+        if callable(emit):
+            emit(LOOPS_CHANGED_STREAM, {"kind": "loops_changed", "loopId": loop_id})
 
-    async def loops_set_enabled(self, body: ToggleLoop) -> LoopReceipt:
-        return LoopReceipt.model_validate(await _call(self.service.set_enabled, body.loop_id, body.enabled))
+    async def loops_save(self, body: SaveLoop, app_handle: Any = None) -> LoopReceipt:
+        receipt = LoopReceipt.model_validate(await _call(self.service.save, body.draft.model_dump(), body.loop_id))
+        self._emit_changed(app_handle, receipt.id)
+        return receipt
 
-    async def loops_run(self, body: LoopId) -> LoopReceipt:
-        return LoopReceipt.model_validate(await _call(self.service.run_now, body.loop_id))
+    async def loops_set_enabled(self, body: ToggleLoop, app_handle: Any = None) -> LoopReceipt:
+        receipt = LoopReceipt.model_validate(await _call(self.service.set_enabled, body.loop_id, body.enabled))
+        self._emit_changed(app_handle, receipt.id)
+        return receipt
 
-    async def loops_delete(self, body: LoopId) -> LoopReceipt:
-        return LoopReceipt.model_validate(await _call(self.service.delete, body.loop_id))
+    async def loops_run(self, body: LoopId, app_handle: Any = None) -> LoopReceipt:
+        receipt = LoopReceipt.model_validate(await _call(self.service.run_now, body.loop_id))
+        self._emit_changed(app_handle, receipt.id)
+        return receipt
+
+    async def loops_delete(self, body: LoopId, app_handle: Any = None) -> LoopReceipt:
+        receipt = LoopReceipt.model_validate(await _call(self.service.delete, body.loop_id))
+        self._emit_changed(app_handle, receipt.id)
+        return receipt
 
     async def loops_history(self, body: LoopId) -> LoopLog:
         return LoopLog(entries=await _call(self.service.history, body.loop_id))

@@ -14,6 +14,12 @@ import type {
 import { memberIdentity } from "./model";
 import { normalizeGatewayUrl } from "./runtimeSnapshotState";
 import { normalizeNexusSubagents } from "@/ui/features/subagents";
+import {
+  clearCachedRuntimeSnapshot,
+  readCachedFleetStatus,
+  viewerCacheKey,
+  writeCachedFleetStatus,
+} from "./nexusStatusCache";
 
 export type NexusAvatar = {
   kind: "identicon";
@@ -50,6 +56,15 @@ export type NexusSnapshot = {
    * when the current epoch has not read its roster (an older roster may
    * still be shown, but proves no author for this source). */
   rosterEpoch?: number | null;
+  /** True when the displayed fleet rows were hydrated from the local cache
+   * before this epoch's authoritative Gateway roster read completed (T-1159). */
+  hydratedFromCache?: boolean;
+};
+
+export type NexusAgentSelector = {
+  agentId?: string | null;
+  sessionId?: string | null;
+  name?: string | null;
 };
 
 export type RecoveryProbe = {
@@ -182,9 +197,45 @@ type DeletedAgentTombstone = {
   sessionIds: Set<string>;
 };
 
+/**
+ * T-1154: Trailing coalescing window for bursty `sys.fleet.status` live patches.
+ * First status update in a quiet window commits synchronously (0 ms latency);
+ * subsequent updates inside the window accumulate in `memberLivePatches` /
+ * `runtimeLivePatches` and flush together in one commit. Shaped so T-1159's
+ * local status cache can layer directly on top of the live-patch overlay.
+ */
+const DEFAULT_STATUS_COALESCE_MS = 160;
+
+export type NexusStoreOptions = {
+  /** Override trailing coalesce window for `agent_lifecycle: status` bursts (0 disables). */
+  statusCoalesceMs?: number;
+};
+
+function memberStructureEqual(a: NexusMember, b: NexusMember): boolean {
+  if (a === b) return true;
+  return (
+    a.agentId === b.agentId &&
+    a.sessionId === b.sessionId &&
+    a.name === b.name &&
+    a.agent === b.agent &&
+    a.role === b.role &&
+    a.jobRole === b.jobRole &&
+    a.tier === b.tier &&
+    a.kind === b.kind &&
+    a.remote === b.remote &&
+    a.node === b.node &&
+    a.remoteName === b.remoteName
+  );
+}
+
 export class NexusStore {
   private snapshot: NexusSnapshot = EMPTY;
   private listeners = new Set<() => void>();
+  private structureListeners = new Set<() => void>();
+  private agentListenersBySession = new Map<string, Set<() => void>>();
+  private agentListenersByAgent = new Map<string, Set<() => void>>();
+  private agentListenersByName = new Map<string, Set<() => void>>();
+  private allAgentListeners = new Set<() => void>();
   private offlineViewer: NexusStatus | null = null;
   private readonly recoveryProbes = new Map<string, RecoveryProbe>();
   private offlineReadEpoch: number | undefined;
@@ -217,11 +268,27 @@ export class NexusStore {
       subagents: readonly NexusSubagent[];
     }
   >();
+  private readonly statusCoalesceMs: number;
+  private pendingStatusSessionIds = new Set<string>();
+  private statusCoalesceTimer: ReturnType<typeof setTimeout> | null = null;
+  private lastStatusCommitAt = 0;
+  private commitVersion = 0;
+  private structureVersion = 0;
+  private agentAuthorityVersion = 0;
+  private agentVersionBySession = new Map<string, number>();
+  private agentVersionByAgent = new Map<string, number>();
+  private agentVersionByName = new Map<string, number>();
 
-  constructor(private readonly ctx: PluginContext) {}
+  constructor(private readonly ctx: PluginContext, options?: NexusStoreOptions) {
+    this.statusCoalesceMs =
+      options?.statusCoalesceMs !== undefined
+        ? Math.max(0, options.statusCoalesceMs)
+        : DEFAULT_STATUS_COALESCE_MS;
+  }
 
   dispose(): void {
     this.disposed = true;
+    this.clearPendingStatusFlush();
     this.refreshPending = false;
     this.refreshCanQueuePending = false;
     this.refreshInFlight = null;
@@ -230,12 +297,279 @@ export class NexusStore {
     followUp?.resolve();
   }
 
+  private clearPendingStatusFlush(): void {
+    if (this.statusCoalesceTimer !== null) {
+      clearTimeout(this.statusCoalesceTimer);
+      this.statusCoalesceTimer = null;
+    }
+    this.pendingStatusSessionIds.clear();
+  }
+
+  /**
+   * Apply all buffered `memberLivePatches` / `runtimeLivePatches` for
+   * `pendingStatusSessionIds` in a single snapshot pass and commit once.
+   * Exposed so T-1159 cache persistence or callers can flush deterministically.
+   */
+  flushPendingStatusPatches(): void {
+    if (this.statusCoalesceTimer !== null) {
+      clearTimeout(this.statusCoalesceTimer);
+      this.statusCoalesceTimer = null;
+    }
+    if (this.disposed || this.pendingStatusSessionIds.size === 0) {
+      this.pendingStatusSessionIds.clear();
+      return;
+    }
+    const dirty = new Set(this.pendingStatusSessionIds);
+    this.pendingStatusSessionIds.clear();
+    if (this.snapshot.gatewayOffline) return;
+
+    let membersChanged = false;
+    const members = this.snapshot.members.map((member) => {
+      const sid = member.sessionId;
+      if (!sid || !dirty.has(sid)) return member;
+      const mp = this.memberLivePatches.get(sid);
+      const rp = this.runtimeLivePatches.get(sid);
+      if (!mp && !rp) return member;
+      const nextPresence = mp?.presence !== undefined ? mp.presence : member.presence;
+      const nextCurrentWork =
+        mp && Object.prototype.hasOwnProperty.call(mp, "currentWork")
+          ? (mp.currentWork ?? null)
+          : member.currentWork;
+      const resolvedSubagents = rp ? rp.subagents : member.subagents;
+      if (
+        member.presence === nextPresence &&
+        member.currentWork === nextCurrentWork &&
+        sameValue(member.subagents, resolvedSubagents) === member.subagents
+      ) {
+        return member;
+      }
+      membersChanged = true;
+      return {
+        ...member,
+        presence: nextPresence,
+        currentWork: nextCurrentWork,
+        ...(rp ? { subagents: resolvedSubagents } : {}),
+      };
+    });
+
+    let runtimesChanged = false;
+    const hasRuntimePatches = [...dirty].some((sid) => this.runtimeLivePatches.has(sid));
+    const runtimes = hasRuntimePatches
+      ? this.snapshot.runtimes.map((runtime) => {
+          const sid = runtime.runtimeId;
+          if (!sid || !dirty.has(sid)) return runtime;
+          const rp = this.runtimeLivePatches.get(sid);
+          if (!rp) return runtime;
+          if (sameValue(runtime.subagents, rp.subagents) === runtime.subagents) {
+            return runtime;
+          }
+          runtimesChanged = true;
+          return {
+            ...runtime,
+            subagents: rp.subagents,
+          };
+        })
+      : this.snapshot.runtimes;
+
+    if (membersChanged || runtimesChanged) {
+      this.lastStatusCommitAt = Date.now();
+      this.commit({
+        ...(membersChanged ? { members } : {}),
+        ...(runtimesChanged ? { runtimes } : {}),
+      });
+    }
+  }
+
   getSnapshot = (): NexusSnapshot => this.snapshot;
+
+  /** Monotonic version incremented ONLY on structural fleet changes (never volatile status churn). */
+  getStructureVersion = (): number => this.structureVersion;
+
+  /**
+   * Pure, deterministic version token for `useSyncExternalStore` per-agent
+   * subscriptions. Updated unconditionally during `commit()` so mutations
+   * occurring between React render and subscribe are never missed.
+   */
+  getAgentVersion = (selector: NexusAgentSelector): string => {
+    const sid = selector.sessionId?.trim() || null;
+    const aid = selector.agentId?.trim() || null;
+    const name = selector.name?.trim() || null;
+    if (!sid && !aid && !name) {
+      return `all:${this.commitVersion}`;
+    }
+    const sv = sid ? (this.agentVersionBySession.get(sid) ?? 0) : 0;
+    const av = aid ? (this.agentVersionByAgent.get(aid) ?? 0) : 0;
+    const nv = name ? (this.agentVersionByName.get(name) ?? 0) : 0;
+    return `${this.agentAuthorityVersion}:${sv}:${av}:${nv}`;
+  };
 
   subscribe = (listener: () => void): (() => void) => {
     this.listeners.add(listener);
     return () => this.listeners.delete(listener);
   };
+
+  /**
+   * Subscribe only to structural fleet changes (member additions/removals/renames/jobRole,
+   * threads, Gateway status/offline/loading/errors/epochs). Volatile single-agent status
+   * updates (presence, currentWork, subagents) and conversationRevisions do NOT fire this
+   * listener, so list shells never redraw every row when one agent changes state (T-1154/T-1159).
+   */
+  subscribeFleetStructure = (listener: () => void): (() => void) => {
+    this.structureListeners.add(listener);
+    return () => this.structureListeners.delete(listener);
+  };
+
+  /**
+   * Subscribe only to status/runtime changes for ONE specific agent (plus Gateway
+   * connection/authority transitions), so a status update on agent A never redraws
+   * agent B's row, chat header, or Session Brief (T-1154/T-1159).
+   */
+  subscribeAgent = (
+    selector: NexusAgentSelector,
+    listener: () => void,
+  ): (() => void) => {
+    const sid = selector.sessionId?.trim() || null;
+    const aid = selector.agentId?.trim() || null;
+    const name = selector.name?.trim() || null;
+    if (!sid && !aid && !name) {
+      return this.subscribe(listener);
+    }
+    const addTo = (map: Map<string, Set<() => void>>, key: string) => {
+      let bucket = map.get(key);
+      if (!bucket) {
+        bucket = new Set();
+        map.set(key, bucket);
+      }
+      bucket.add(listener);
+    };
+    const removeFrom = (map: Map<string, Set<() => void>>, key: string) => {
+      const bucket = map.get(key);
+      if (!bucket) return;
+      bucket.delete(listener);
+      if (bucket.size === 0) map.delete(key);
+    };
+    if (sid) addTo(this.agentListenersBySession, sid);
+    if (aid) addTo(this.agentListenersByAgent, aid);
+    if (name) addTo(this.agentListenersByName, name);
+    this.allAgentListeners.add(listener);
+    return () => {
+      if (sid) removeFrom(this.agentListenersBySession, sid);
+      if (aid) removeFrom(this.agentListenersByAgent, aid);
+      if (name) removeFrom(this.agentListenersByName, name);
+      this.allAgentListeners.delete(listener);
+    };
+  };
+
+  private notifyScopedListeners(prev: NexusSnapshot, next: NexusSnapshot): void {
+    this.commitVersion += 1;
+    const authorityChanged =
+      prev.status !== next.status ||
+      prev.gatewayOffline !== next.gatewayOffline ||
+      prev.sourceEpoch !== next.sourceEpoch ||
+      prev.rosterEpoch !== next.rosterEpoch;
+
+    let membersStructurallyChanged = prev.members.length !== next.members.length;
+    if (!membersStructurallyChanged && prev.members !== next.members) {
+      for (let i = 0; i < prev.members.length; i += 1) {
+        if (!memberStructureEqual(prev.members[i]!, next.members[i]!)) {
+          membersStructurallyChanged = true;
+          break;
+        }
+      }
+    }
+    const structureChanged =
+      authorityChanged ||
+      membersStructurallyChanged ||
+      prev.loading !== next.loading ||
+      prev.errors !== next.errors ||
+      prev.threads !== next.threads ||
+      prev.runtimesAuthoritative !== next.runtimesAuthoritative ||
+      prev.hydratedFromCache !== next.hydratedFromCache;
+    if (structureChanged) {
+      this.structureVersion += 1;
+      if (this.structureListeners.size > 0) {
+        for (const listener of [...this.structureListeners]) listener();
+      }
+    }
+
+    if (authorityChanged) {
+      this.agentAuthorityVersion += 1;
+      this.agentVersionBySession.clear();
+      this.agentVersionByAgent.clear();
+      this.agentVersionByName.clear();
+      if (this.allAgentListeners.size > 0) {
+        for (const listener of [...this.allAgentListeners]) listener();
+      }
+      return;
+    }
+
+    const toNotify = new Set<() => void>();
+    const bumpVersion = (map: Map<string, number>, key: string) => {
+      if (map.size >= 1024 && !map.has(key)) {
+        map.clear();
+        this.agentAuthorityVersion += 1;
+      }
+      map.set(key, (map.get(key) ?? 0) + 1);
+    };
+    const collectByKeys = (
+      sessionId: string | null | undefined,
+      agentId: string | null | undefined,
+      name: string | null | undefined,
+    ) => {
+      if (sessionId) {
+        bumpVersion(this.agentVersionBySession, sessionId);
+        this.agentListenersBySession.get(sessionId)?.forEach((fn) => toNotify.add(fn));
+      }
+      if (agentId) {
+        bumpVersion(this.agentVersionByAgent, agentId);
+        this.agentListenersByAgent.get(agentId)?.forEach((fn) => toNotify.add(fn));
+      }
+      if (name) {
+        bumpVersion(this.agentVersionByName, name);
+        this.agentListenersByName.get(name)?.forEach((fn) => toNotify.add(fn));
+      }
+    };
+
+    if (prev.members !== next.members) {
+      const prevByKey = new Map<string, NexusMember>();
+      for (const m of prev.members) prevByKey.set(memberRowKey(m), m);
+      const seenKeys = new Set<string>();
+      for (const m of next.members) {
+        const key = memberRowKey(m);
+        seenKeys.add(key);
+        const before = prevByKey.get(key);
+        if (before !== m) {
+          collectByKeys(m.sessionId, m.agentId, m.name);
+          if (before) collectByKeys(before.sessionId, before.agentId, before.name);
+        }
+      }
+      for (const [key, before] of prevByKey) {
+        if (!seenKeys.has(key)) {
+          collectByKeys(before.sessionId, before.agentId, before.name);
+        }
+      }
+    }
+
+    if (prev.runtimes !== next.runtimes) {
+      const prevRtByKey = new Map<string, NexusRuntime>();
+      for (const rt of prev.runtimes) prevRtByKey.set(`${rt.agentId}\0${rt.runtimeId}`, rt);
+      const seenRt = new Set<string>();
+      for (const rt of next.runtimes) {
+        const key = `${rt.agentId}\0${rt.runtimeId}`;
+        seenRt.add(key);
+        if (prevRtByKey.get(key) !== rt) {
+          collectByKeys(rt.runtimeId, rt.agentId, null);
+        }
+      }
+      for (const [key, before] of prevRtByKey) {
+        if (!seenRt.has(key)) {
+          collectByKeys(before.runtimeId, before.agentId, null);
+        }
+      }
+    }
+
+    for (const listener of toNotify) listener();
+  }
 
   /**
    * Immediately remove a deleted agent identity from the local snapshot and
@@ -282,6 +616,14 @@ export class NexusStore {
     if (sessionId) {
       this.memberLivePatches.delete(sessionId);
       this.runtimeLivePatches.delete(sessionId);
+      this.pendingStatusSessionIds.delete(sessionId);
+    }
+    if (agentId) {
+      clearCachedRuntimeSnapshot(
+        gatewayUrl ?? this.snapshot.status?.gatewayUrl ?? null,
+        agentId,
+        sessionId ?? undefined,
+      );
     }
     if (this.snapshot.status === null) return;
     const activeGateway = this.snapshot.status.gatewayUrl?.trim() ?? "";
@@ -350,6 +692,7 @@ export class NexusStore {
       // A status already announced (its epoch already begun) is not a second change.
       if (key !== sourceAuthorityKey(this.snapshot.status) && key !== this.announcedAuthority) {
         next = { ...next, sourceEpoch: (this.snapshot.sourceEpoch ?? 0) + 1, rosterEpoch: null };
+        this.clearPendingStatusFlush();
       }
       if (
         !("conversationRevisions" in patch) &&
@@ -357,13 +700,39 @@ export class NexusStore {
           normalizeGatewayUrl(this.snapshot.status?.gatewayUrl ?? "")
       ) {
         next = { ...next, conversationRevisions: {} };
+        this.clearPendingStatusFlush();
       }
       this.announcedAuthority = undefined;
       this.announcedViewerAuthority = undefined;
     }
-    if (options.rosterRead) next = { ...next, rosterEpoch: next.sourceEpoch ?? 0 };
+    if (patch.gatewayOffline === true || options.rosterRead) {
+      this.clearPendingStatusFlush();
+    }
+    if (options.rosterRead) {
+      next = { ...next, rosterEpoch: next.sourceEpoch ?? 0, hydratedFromCache: false };
+    }
+    const prev = this.snapshot;
     this.snapshot = next;
+    // Persist the live in-memory fleet snapshot (debounced) whenever we have an
+    // authoritative roster or live status patch on top of it (T-1159).
+    if (
+      !next.gatewayOffline &&
+      next.status?.connected === true &&
+      next.status.gatewayUrl &&
+      next.rosterEpoch === (next.sourceEpoch ?? 0) &&
+      (options.rosterRead ||
+        next.members !== prev.members ||
+        next.threads !== prev.threads ||
+        next.runtimes !== prev.runtimes)
+    ) {
+      writeCachedFleetStatus(
+        next.status.gatewayUrl,
+        { members: next.members, threads: next.threads, runtimes: next.runtimes },
+        viewerCacheKey(next.status),
+      );
+    }
     for (const listener of this.listeners) listener();
+    this.notifyScopedListeners(prev, next);
   }
 
   // The authority a returned status named, already given its own epoch but
@@ -452,8 +821,10 @@ export class NexusStore {
     if (key === sourceAuthorityKey(this.snapshot.status) || key === this.announcedAuthority) return;
     this.announcedAuthority = key;
     this.announcedViewerAuthority = viewerAuthorityKeyFromStatus(status);
+    const prev = this.snapshot;
     this.snapshot = { ...this.snapshot, sourceEpoch: (this.snapshot.sourceEpoch ?? 0) + 1, rosterEpoch: null };
     for (const listener of this.listeners) listener();
+    this.notifyScopedListeners(prev, this.snapshot);
   }
 
   /** An operator identity change the owner knows of (sign-in as someone
@@ -471,8 +842,10 @@ export class NexusStore {
     this.announcedAuthority = undefined;
     this.announcedViewerAuthority = undefined;
     if (this.offlineViewer) { this.revokeOfflineView(); return; }
+    const prev = this.snapshot;
     this.snapshot = { ...this.snapshot, sourceEpoch: (this.snapshot.sourceEpoch ?? 0) + 1, rosterEpoch: null };
     for (const listener of this.listeners) listener();
+    this.notifyScopedListeners(prev, this.snapshot);
   }
 
   /** The generic bus lane: every subscribed reserved `sys.*` developer event
@@ -602,60 +975,46 @@ export class NexusStore {
         subagents: nextSubagents,
       });
     }
-    let membersChanged = false;
-    let matched = false;
-    const members = this.snapshot.members.map((member) => {
-      if (member.sessionId !== event.sessionId) {
-        return member;
-      }
-      matched = true;
-      const nextPresence =
-        typeof presence === "string" ? presence : member.presence;
-      const nextCurrentWork = hasCurrentWork
-        ? (event.currentWork ?? null)
-        : member.currentWork;
-      const resolvedSubagents = hasSubagents ? nextSubagents : member.subagents;
-      if (
-        member.presence === nextPresence &&
-        member.currentWork === nextCurrentWork &&
-        sameValue(member.subagents, resolvedSubagents) === member.subagents
-      ) {
-        return member;
-      }
-      membersChanged = true;
-      return {
-        ...member,
-        presence: nextPresence,
-        currentWork: nextCurrentWork,
-        ...(hasSubagents ? { subagents: resolvedSubagents } : {}),
-      };
-    });
-    let runtimesChanged = false;
-    const runtimes = hasSubagents
-      ? this.snapshot.runtimes.map((runtime) => {
-          if (runtime.runtimeId !== event.sessionId) {
-            return runtime;
-          }
-          if (sameValue(runtime.subagents, nextSubagents) === runtime.subagents) {
-            return runtime;
-          }
-          runtimesChanged = true;
-          return {
-            ...runtime,
-            subagents: nextSubagents,
-          };
-        })
-      : this.snapshot.runtimes;
+    const matched = this.snapshot.members.some(
+      (member) => member.sessionId === event.sessionId,
+    );
     if (!matched) {
+      let runtimesChanged = false;
+      const runtimes = hasSubagents
+        ? this.snapshot.runtimes.map((runtime) => {
+            if (runtime.runtimeId !== event.sessionId) {
+              return runtime;
+            }
+            if (sameValue(runtime.subagents, nextSubagents) === runtime.subagents) {
+              return runtime;
+            }
+            runtimesChanged = true;
+            return {
+              ...runtime,
+              subagents: nextSubagents,
+            };
+          })
+        : this.snapshot.runtimes;
       if (runtimesChanged) this.commit({ runtimes });
       void this.refresh();
       return;
     }
-    if (membersChanged || runtimesChanged) {
-      this.commit({
-        ...(membersChanged ? { members } : {}),
-        ...(runtimesChanged ? { runtimes } : {}),
-      });
+    this.pendingStatusSessionIds.add(event.sessionId);
+    const now = Date.now();
+    const withinWindow =
+      this.statusCoalesceMs > 0 &&
+      this.lastStatusCommitAt > 0 &&
+      now - this.lastStatusCommitAt < this.statusCoalesceMs;
+    if (!withinWindow) {
+      this.flushPendingStatusPatches();
+      return;
+    }
+    if (this.statusCoalesceTimer === null) {
+      const waitMs = Math.max(1, this.statusCoalesceMs - (now - this.lastStatusCommitAt));
+      this.statusCoalesceTimer = setTimeout(() => {
+        this.statusCoalesceTimer = null;
+        this.flushPendingStatusPatches();
+      }, waitMs);
     }
   }
 
@@ -789,6 +1148,30 @@ export class NexusStore {
     // Every read below belongs to the authority this refresh started under; if
     // it is retired before they return, they prove no roster for the new one.
     const startedUnder = this.snapshot.sourceEpoch;
+    // T-1159: On a cold boot/reload, paint immediately from the in-memory local
+    // status cache for this exact Gateway + viewer while the authoritative reads
+    // run in the background (keeping rosterEpoch null until proved).
+    if (
+      this.snapshot.members.length === 0 &&
+      this.snapshot.threads.length === 0 &&
+      !this.offlineViewer &&
+      status.gatewayUrl
+    ) {
+      const cached = readCachedFleetStatus(status.gatewayUrl, viewerCacheKey(status));
+      if (cached && (cached.members.length > 0 || cached.threads.length > 0)) {
+        const gw = status.gatewayUrl.trim();
+        const visibleCachedMembers = cached.members.filter(
+          (member) => !this.isMemberTombstoned(member, gw),
+        );
+        this.commit({
+          members: visibleCachedMembers,
+          threads: cached.threads,
+          runtimes: cached.runtimes,
+          avatars: buildAvatars(visibleCachedMembers),
+          hydratedFromCache: true,
+        });
+      }
+    }
     // Sessions derive from members (each member row IS an agent session lane).
     // The fleet /runtimes read adds bounded runtime evidence for the same Gateway.
     const errors: Record<string, string> = {};

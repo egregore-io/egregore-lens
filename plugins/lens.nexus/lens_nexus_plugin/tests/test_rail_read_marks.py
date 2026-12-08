@@ -706,3 +706,44 @@ def test_a_kept_copy_behind_the_channel_list_is_not_trusted(monkeypatch, tmp_pat
     [mark] = _marks(backend)
     assert {key: mark[key] for key in ("state", "count")} == {"state": "unread", "count": 3}
     assert sum(1 for request in requests if request.url.path.endswith("/history")) == 1
+
+
+def test_rail_unread_batches_thread_topic_subscriptions_once_and_tolerates_subscribe_errors(
+    monkeypatch, tmp_path
+):
+    """T-1159: Subscribing multiple tracked rail channels must refresh the fleet
+    reader once for the batch (not N restarts) and never abort unread marks if
+    push subscription raises."""
+    threads = [
+        {"name": "Alpha", "members": [_ME], "lastAt": 1_007},
+        {"name": "Beta", "members": [_ME], "lastAt": 1_007},
+        {"name": "Gamma", "members": [_ME], "lastAt": 1_007},
+    ]
+    histories = {row["name"]: [_message(index) for index in range(1, 8)] for row in threads}
+    backend, _state, _requests = _backend(
+        monkeypatch, tmp_path, threads=threads, histories=histories
+    )
+    reader_calls: list[tuple[str, tuple[str, ...]]] = []
+
+    def record_reader(url, _app_handle, topics, _auth=None):
+        reader_calls.append((url, tuple(topics)))
+
+    backend._ensure_fleet_reader = record_reader
+    for name in ("Alpha", "Beta", "Gamma"):
+        assert _seen_thread(backend, name, 4).recorded is True
+
+    marks = _marks(backend, threads=("Alpha", "Beta", "Gamma"))
+    assert [m["count"] for m in marks] == [3, 3, 3]
+    assert len(reader_calls) == 1
+    assert set(reader_calls[0][1]) >= {
+        "sys.message.thread.Alpha",
+        "sys.message.thread.Beta",
+        "sys.message.thread.Gamma",
+    }
+
+    def failing_reader(*_args, **_kwargs):
+        raise RuntimeError("socket unavailable")
+
+    backend._ensure_fleet_reader = failing_reader
+    marks_after_err = _marks(backend, threads=("Alpha", "Beta", "Gamma"))
+    assert [m["count"] for m in marks_after_err] == [3, 3, 3]

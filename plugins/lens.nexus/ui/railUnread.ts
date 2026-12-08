@@ -151,7 +151,6 @@ export class RailUnreadTracker {
   private readonly agentTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private flushTimer: ReturnType<typeof setTimeout> | null = null;
   private seenTimer: ReturnType<typeof setTimeout> | null = null;
-  private pollTimer: ReturnType<typeof setInterval> | null = null;
   private inFlight = false;
   private disposed = false;
   private readonly attended: () => boolean;
@@ -207,7 +206,6 @@ export class RailUnreadTracker {
         added.push(key);
       }
     }
-    this.ensurePoll();
     this.queue(added);
     let released = false;
     return () => {
@@ -230,7 +228,6 @@ export class RailUnreadTracker {
             const entry = this.tracked.get(key);
             if (entry && entry.count <= 0) this.forget(key);
           }
-          this.ensurePoll();
         });
       }
       this.emit();
@@ -317,8 +314,7 @@ export class RailUnreadTracker {
     this.agentTimers.clear();
     if (this.flushTimer !== null) clearTimeout(this.flushTimer);
     if (this.seenTimer !== null) clearTimeout(this.seenTimer);
-    if (this.pollTimer !== null) clearInterval(this.pollTimer);
-    this.flushTimer = this.seenTimer = this.pollTimer = null;
+    this.flushTimer = this.seenTimer = null;
     this.tracked.clear();
     this.marks.clear();
     this.pending.clear();
@@ -348,19 +344,6 @@ export class RailUnreadTracker {
     const timer = this.agentTimers.get(key);
     if (timer !== undefined) clearTimeout(timer);
     this.agentTimers.delete(key);
-  }
-
-  private ensurePoll(): void {
-    const wanted = [...this.tracked.values()].some((entry) => entry.conversation.kind === "thread");
-    if (wanted && this.pollTimer === null && !this.disposed) {
-      this.pollTimer = setInterval(() => {
-        if (!this.attended()) return;
-        this.queue([...this.tracked].filter(([, entry]) => entry.conversation.kind === "thread").map(([key]) => key));
-      }, this.deps.pollMs ?? 30_000);
-    } else if (!wanted && this.pollTimer !== null) {
-      clearInterval(this.pollTimer);
-      this.pollTimer = null;
-    }
   }
 
   private onStore(): void {

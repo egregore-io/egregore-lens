@@ -60,6 +60,20 @@ def test_fresh_socket_subscribes_from_zero_not_the_stored_cursor():
     assert cursors == {FLEET_STATUS_TOPIC: 0, "sys.other.topic": 0}
 
 
+def test_fresh_socket_resumes_from_after_seq_when_stream_epoch_is_negotiated():
+    """T-1159: Once the Gateway negotiates a streamEpoch, reconnects resume from
+    each topic's last received afterSeq instead of resetting to 0."""
+    cursors = {FLEET_STATUS_TOPIC: 500, "sys.message.thread.ops": 42}
+
+    frames = fresh_socket_subscribe_frames(cursors, stream_epoch="boot-abc")
+
+    assert frames == [
+        {"t": "subscribe", "topic": FLEET_STATUS_TOPIC, "afterSeq": 500, "streamEpoch": "boot-abc"},
+        {"t": "subscribe", "topic": "sys.message.thread.ops", "afterSeq": 42, "streamEpoch": "boot-abc"},
+    ]
+    assert cursors == {FLEET_STATUS_TOPIC: 500, "sys.message.thread.ops": 42}
+
+
 def test_topic_event_reader_stop_exits_idle_websocket_promptly(monkeypatch):
     """stop() must cancel an idle ws receive immediately so replaced readers
     never leak zombie nexus-topic-events threads or open sockets (T-645)."""
@@ -129,3 +143,68 @@ def test_topic_event_reader_stop_exits_idle_websocket_promptly(monkeypatch):
     finally:
         reader.stop()
         reader._thread.join(timeout=1.0)
+
+
+def test_topic_event_reader_resubscribes_at_zero_on_epoch_change_and_gap():
+    """T-1159: When subscribe.ack reports a new streamEpoch or subscribe.gap fires
+    on an open WS, TopicEventReader must immediately re-send subscribe at
+    afterSeq=0 on that open WS and emit resync."""
+    import asyncio
+    import json
+    from lens_nexus_plugin.projections.observe import TopicEventReader
+
+    sent: list[dict] = []
+    emitted: list[dict] = []
+
+    class _FakeWs:
+        async def send_json(self, frame):
+            sent.append(frame)
+
+    async def _emit(event):
+        emitted.append(event)
+
+    reader = TopicEventReader.__new__(TopicEventReader)
+    reader.base_url = "http://127.0.0.1:4100"
+    reader.topics = (FLEET_STATUS_TOPIC, "sys.message.thread.ops")
+    reader._emit = _emit
+    reader._after_seq = {FLEET_STATUS_TOPIC: 50, "sys.message.thread.ops": 12}
+    reader._stream_epoch = "boot-1"
+
+    ws = _FakeWs()
+
+    async def _run():
+        # 1. Epoch change on subscribe.ack resets cursors, re-subscribes from 0 on ws, and emits resync.
+        await reader._consume(
+            json.dumps({"t": "subscribe.ack", "topic": FLEET_STATUS_TOPIC, "streamEpoch": "boot-2"}),
+            ws=ws,
+        )
+        assert reader._stream_epoch == "boot-2"
+        assert reader._after_seq == {FLEET_STATUS_TOPIC: 0, "sys.message.thread.ops": 0}
+        assert sent == [
+            {"t": "subscribe", "topic": FLEET_STATUS_TOPIC, "afterSeq": 0, "streamEpoch": "boot-2"},
+            {"t": "subscribe", "topic": "sys.message.thread.ops", "afterSeq": 0, "streamEpoch": "boot-2"},
+        ]
+        assert [e["lifecycle"] for e in emitted] == ["resync", "resync"]
+
+        # 2. Advance seq then receive subscribe.gap: resets that topic, re-subscribes at 0 on ws, emits resync.
+        sent.clear()
+        emitted.clear()
+        reader._after_seq[FLEET_STATUS_TOPIC] = 99
+        await reader._consume(
+            json.dumps({"t": "subscribe.gap", "topic": FLEET_STATUS_TOPIC}),
+            ws=ws,
+        )
+        assert reader._after_seq[FLEET_STATUS_TOPIC] == 0
+        assert sent == [
+            {"t": "subscribe", "topic": FLEET_STATUS_TOPIC, "afterSeq": 0, "streamEpoch": "boot-2"},
+        ]
+        assert emitted == [
+            {
+                "kind": "agent_lifecycle",
+                "topic": FLEET_STATUS_TOPIC,
+                "lifecycle": "resync",
+                "gatewayUrl": "http://127.0.0.1:4100",
+            }
+        ]
+
+    asyncio.run(_run())

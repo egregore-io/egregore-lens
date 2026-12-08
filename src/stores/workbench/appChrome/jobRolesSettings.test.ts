@@ -211,4 +211,41 @@ describe("jobRolesSettings", () => {
     const added = addJobRole({ label: "Ops" });
     expect(readJobRoles().some((r) => r.id === added.id)).toBe(true);
   });
+
+  it("serves readJobRoles from memory while subscribed and invalidates on writes, storage events, and unsubscribe (T-1154)", () => {
+    const getItemSpy = vi.spyOn(Storage.prototype, "getItem");
+    const listener = vi.fn();
+    const unsub = subscribeJobRoles(listener);
+
+    const first = readJobRoles();
+    expect(getItemSpy).toHaveBeenCalledTimes(1);
+
+    // Repeated reads while subscribed must not hit localStorage.getItem again.
+    for (let i = 0; i < 50; i += 1) {
+      expect(readJobRoles()).toBe(first);
+    }
+    expect(getItemSpy).toHaveBeenCalledTimes(1);
+
+    // Local write updates memory immediately without needing a re-read.
+    addJobRole({ label: "Triage Lead" });
+    expect(readJobRoles().some((r) => r.id === "triage-lead")).toBe(true);
+    expect(getItemSpy).toHaveBeenCalledTimes(1);
+
+    // Cross-window storage event invalidates cache and notifies listeners.
+    window.localStorage.setItem(
+      STORAGE_KEY,
+      JSON.stringify([{ id: "pm", label: "Product Lead", icon: "compass", color: "amber" }]),
+    );
+    window.dispatchEvent(new StorageEvent("storage", { key: STORAGE_KEY }));
+    expect(readJobRoles()).toEqual([{ id: "pm", label: "Product Lead", icon: "compass", color: "amber" }]);
+    expect(getItemSpy).toHaveBeenCalledTimes(2);
+
+    // Dropping to 0 subscribers invalidates the in-memory gate so direct storage edits are seen.
+    unsub();
+    window.localStorage.setItem(
+      STORAGE_KEY,
+      JSON.stringify([{ id: "ops", label: "Ops", icon: "wrench", color: "green" }]),
+    );
+    expect(readJobRoles()).toEqual([{ id: "ops", label: "Ops", icon: "wrench", color: "green" }]);
+  });
 });

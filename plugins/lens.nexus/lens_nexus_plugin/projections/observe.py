@@ -7530,21 +7530,29 @@ FLEET_STATUS_TOPIC = "sys.fleet.status"
 
 def fresh_socket_subscribe_frames(
     after_seq: dict[str, int],
+    *,
+    stream_epoch: str | None = None,
 ) -> list[dict[str, Any]]:
-    """Reset cursors and build the subscribe frames for a FRESH websocket.
+    """Build subscribe frames for a fresh websocket.
 
-    Topic seqs are boot-scoped on the daemon (a restart resets them to 1), so
-    resubscribing with a stored cursor from an older boot silently drops every
-    event of the new boot — ``seq > afterSeq`` filters on both the gateway and
-    the reader, and no gap frame fires for a cursor AHEAD of the ring. A from-0
-    subscribe replays the bounded retained ring (idempotent patches), a strict
-    superset of gap replay, and survives daemon/gateway restarts. The
-    in-connection cursor still dedupes within one socket.
+    When the Gateway has negotiated a ``stream_epoch`` (boot/instance ID),
+    resubscribe from each topic's last received ``afterSeq`` so reconnects
+    resume cleanly from the last event received (T-1159). When no epoch has
+    been negotiated (older Gateway with boot-scoped seqs), reset cursors to 0
+    so a daemon restart never silently drops post-restart events.
     """
     frames: list[dict[str, Any]] = []
-    for topic in after_seq:
-        after_seq[topic] = 0
-        frames.append({"t": "subscribe", "topic": topic, "afterSeq": 0})
+    for topic, seq in list(after_seq.items()):
+        if stream_epoch:
+            frames.append({
+                "t": "subscribe",
+                "topic": topic,
+                "afterSeq": max(0, int(seq)),
+                "streamEpoch": stream_epoch,
+            })
+        else:
+            after_seq[topic] = 0
+            frames.append({"t": "subscribe", "topic": topic, "afterSeq": 0})
     return frames
 
 
@@ -7624,6 +7632,7 @@ class TopicEventReader:
         self._headers = headers
         self._emit = emit
         self._after_seq: dict[str, int] = {topic: 0 for topic in topics}
+        self._stream_epoch: str | None = None
         self._stop = threading.Event()
         self._loop_lock = threading.Lock()
         self._loop: asyncio.AbstractEventLoop | None = None
@@ -7733,16 +7742,16 @@ class TopicEventReader:
                 self._retry_backoff = retry_backoff
                 self._refused_topics = refused_topics
                 try:
-                    # Fresh socket -> subscribe from 0 (see fresh_socket_subscribe_frames:
-                    # boot-scoped seqs make stored cursors silently drop post-restart events).
-                    for frame in fresh_socket_subscribe_frames(self._after_seq):
+                    for frame in fresh_socket_subscribe_frames(
+                        self._after_seq, stream_epoch=self._stream_epoch
+                    ):
                         await ws.send_json(frame)
                     self.live = True
                     async for message in ws:
                         if self._stop.is_set():
                             return
                         if message.type == aiohttp.WSMsgType.TEXT:
-                            await self._consume(message.data)
+                            await self._consume(message.data, ws=ws)
                         elif message.type in (
                             aiohttp.WSMsgType.CLOSED,
                             aiohttp.WSMsgType.CLOSE,
@@ -7819,44 +7828,101 @@ class TopicEventReader:
         if refused is not None:
             refused.discard(topic)
 
-    async def _consume(self, payload: str) -> None:
+    async def _resubscribe_from_zero(
+        self, ws: Any, topics: tuple[str, ...] | list[str]
+    ) -> None:
+        if ws is None:
+            return
+        for topic_key in topics:
+            frame: dict[str, Any] = {
+                "t": "subscribe",
+                "topic": topic_key,
+                "afterSeq": 0,
+            }
+            if self._stream_epoch:
+                frame["streamEpoch"] = self._stream_epoch
+            await ws.send_json(frame)
+
+    async def _consume(self, payload: str, *, ws: Any = None) -> None:
         try:
             frame = json.loads(payload)
         except json.JSONDecodeError:
             return
-        if isinstance(frame, dict) and frame.get("t") in ("subscribe.ack", "subscribe.ok"):
-            ack_topic = frame.get("topic")
-            if isinstance(ack_topic, str) and ack_topic in self.topics:
-                self._clear_topic_retry(ack_topic)
-            return
-        if isinstance(frame, dict) and frame.get("t") == "subscribe.err":
-            topic = frame.get("topic")
-            error = str(frame.get("error") or "unknown")
-            if isinstance(topic, str) and topic not in self.topics:
-                return
-            if _is_transient_subscribe_error(error):
-                if isinstance(topic, str) and topic in self.topics:
-                    if self._schedule_topic_resubscribe(topic, error):
-                        return
-                raise RuntimeError(
-                    f"transient topic subscription failed for {topic or 'socket'}: {error}"
-                )
-            # Permanent topic-local refusal (e.g. fleet status unavailable on this
-            # gateway): record once and keep healthy multiplexed topics live on
-            # the same socket without disconnecting or retrying as socket loss.
-            if isinstance(topic, str) and topic in self.topics:
-                self._clear_topic_retry(topic)
-                refused = getattr(self, "_refused_topics", None)
-                if refused is None or topic not in refused:
-                    if refused is not None:
-                        refused.add(topic)
-                    logger.warning(
-                        "topic subscription permanently refused for %s: %s (keeping remaining topics live)",
-                        topic, error,
+        if isinstance(frame, dict):
+            frame_type = frame.get("t")
+            active_ws = ws if ws is not None else getattr(self, "_ws", None)
+            if frame_type in ("subscribe.ack", "subscribe.ok"):
+                ack_topic = frame.get("topic")
+                if isinstance(ack_topic, str) and ack_topic in self.topics:
+                    self._clear_topic_retry(ack_topic)
+                epoch = frame.get("streamEpoch") or frame.get("bootId")
+                if isinstance(epoch, str) and epoch.strip():
+                    next_epoch = epoch.strip()
+                    epoch_changed = (
+                        self._stream_epoch is not None and self._stream_epoch != next_epoch
                     )
-            else:
-                logger.warning("topic subscription refused on socket: %s", error)
-            return
+                    self._stream_epoch = next_epoch
+                    if epoch_changed:
+                        topics_to_reset = list(self._after_seq.keys())
+                        had_nonzero = any(seq > 0 for seq in self._after_seq.values())
+                        for topic_key in topics_to_reset:
+                            self._after_seq[topic_key] = 0
+                        await self._resubscribe_from_zero(active_ws, topics_to_reset)
+                        if had_nonzero:
+                            for topic_key in topics_to_reset:
+                                try:
+                                    await self._emit({
+                                        "kind": "agent_lifecycle",
+                                        "topic": topic_key,
+                                        "lifecycle": "resync",
+                                        "gatewayUrl": self.base_url,
+                                    })
+                                except Exception:  # noqa: BLE001
+                                    logger.exception("topic epoch resync emit failed")
+                return
+            if frame_type == "subscribe.gap":
+                gap_topic = frame.get("topic")
+                if isinstance(gap_topic, str) and gap_topic in self._after_seq:
+                    self._after_seq[gap_topic] = 0
+                    await self._resubscribe_from_zero(active_ws, (gap_topic,))
+                    try:
+                        await self._emit({
+                            "kind": "agent_lifecycle",
+                            "topic": gap_topic,
+                            "lifecycle": "resync",
+                            "gatewayUrl": self.base_url,
+                        })
+                    except Exception:  # noqa: BLE001
+                        logger.exception("topic gap resync emit failed")
+                return
+            if frame_type == "subscribe.err":
+                topic = frame.get("topic")
+                error = str(frame.get("error") or "unknown")
+                if isinstance(topic, str) and topic not in self.topics:
+                    return
+                if _is_transient_subscribe_error(error):
+                    if isinstance(topic, str) and topic in self.topics:
+                        if self._schedule_topic_resubscribe(topic, error):
+                            return
+                    raise RuntimeError(
+                        f"transient topic subscription failed for {topic or 'socket'}: {error}"
+                    )
+                # Permanent topic-local refusal (e.g. fleet status unavailable on this
+                # gateway): record once and keep healthy multiplexed topics live on
+                # the same socket without disconnecting or retrying as socket loss.
+                if isinstance(topic, str) and topic in self.topics:
+                    self._clear_topic_retry(topic)
+                    refused = getattr(self, "_refused_topics", None)
+                    if refused is None or topic not in refused:
+                        if refused is not None:
+                            refused.add(topic)
+                        logger.warning(
+                            "topic subscription permanently refused for %s: %s (keeping remaining topics live)",
+                            topic, error,
+                        )
+                else:
+                    logger.warning("topic subscription refused on socket: %s", error)
+                return
         event = topic_event_from_frame(frame, self.topics)
         if event is None:
             return

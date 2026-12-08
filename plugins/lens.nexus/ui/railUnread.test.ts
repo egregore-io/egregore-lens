@@ -325,8 +325,8 @@ describe("rail unread marks", () => {
     });
   });
 
-  it("polls only the channels, only while Lens is attended, and forgets what is no longer tracked", async () => {
-    const h = harness({ attended: false });
+  it("uses pushed channel events with zero background polling and forgets what is no longer tracked (T-1159)", async () => {
+    const h = harness({ attended: true });
     const untrack = h.tracker.track(A, [NEXUS, TRISHA]);
     await settle();
     h.answers[0]!.resolve({
@@ -337,10 +337,12 @@ describe("rail unread marks", () => {
       ],
     });
     await settle();
-    await vi.advanceTimersByTimeAsync(31_000);
+    // No 30 s background polling even when attended.
+    await vi.advanceTimersByTimeAsync(65_000);
     expect(unreadCalls(h.invoke)).toHaveLength(1);
-    h.setAttended(true);
-    await vi.advanceTimersByTimeAsync(31_000);
+    // Pushed sys.message.thread.<name> event triggers an immediate check.
+    h.setSnapshot({ ...h.snapshot, conversationRevisions: { "thread:Nexus": 1 } });
+    await settle();
     expect(unreadCalls(h.invoke)[1]).toEqual({ expectedGatewayUrl: A, threads: ["Nexus"], agents: [] });
     h.answers[1]!.resolve({ gatewayUrl: A, marks: [] });
     await settle();

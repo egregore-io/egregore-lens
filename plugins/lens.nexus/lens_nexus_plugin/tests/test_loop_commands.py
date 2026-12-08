@@ -78,3 +78,39 @@ def test_native_stubs_route_new_loops_to_the_daemon_companion(tmp_path, platform
     assert platform_loops.snapshot() == {
         "loops": [], "candidates": [], "scheduler": "in-process", "companion_ready": False,
     }
+
+
+def test_loop_mutations_emit_loops_changed_on_nexus_fleet_stream(tmp_path):
+    """T-1159: Loop mutations must emit on 'nexus:fleet' (matching runtime.ts)."""
+    from lens_nexus_plugin.backend import FLEET_EVENT
+    from lens_nexus_plugin.loop_commands import LoopId, SaveLoop, ToggleLoop
+
+    emitted: list[tuple[str, dict]] = []
+
+    class _Handle:
+        def emit(self, event: str, payload: dict) -> None:
+            emitted.append((event, payload))
+
+    machine = ManagedMachine()
+
+    def run(argv, **kwargs):
+        if "--property=Version" in argv:
+            return subprocess.CompletedProcess(argv, 0, "257")
+        return machine(argv, **kwargs)
+
+    units = tmp_path / "units"
+    units.mkdir()
+    service = PlatformLoops(tmp_path / "loops", SystemdAdapter(units, run), platform="linux")
+    commands = LoopCommands(lambda: "http://127.0.0.1:4100", service=service)
+    handle = _Handle()
+
+    saved = asyncio.run(commands.loops_save(SaveLoop(draft=reminder()), handle))
+    asyncio.run(commands.loops_set_enabled(ToggleLoop(loopId=saved.id, enabled=False), handle))
+    asyncio.run(commands.loops_delete(LoopId(loopId=saved.id), handle))
+
+    assert emitted == [
+        (FLEET_EVENT, {"kind": "loops_changed", "loopId": saved.id}),
+        (FLEET_EVENT, {"kind": "loops_changed", "loopId": saved.id}),
+        (FLEET_EVENT, {"kind": "loops_changed", "loopId": saved.id}),
+    ]
+    assert FLEET_EVENT == "nexus:fleet"

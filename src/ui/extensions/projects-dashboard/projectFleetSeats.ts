@@ -102,9 +102,23 @@ export function useProjectFleetSeats({
     for (const entry of latestEntries.current) {
       const source = entry.owned.integration.fleet;
       if (!source || entry.links.length === 0) continue;
+      const snapshotSignature = () => {
+        const current = latestEntries.current.find((candidate) => candidate.key === entry.key);
+        if (!current || current.links.length === 0) return "";
+        try {
+          const rows = source.getSnapshot(current.links);
+          return JSON.stringify(rows ?? null);
+        } catch {
+          return null;
+        }
+      };
+      let lastSignature = snapshotSignature();
       try {
         const unsubscribe = source.subscribe(() => {
           if (!live) return;
+          const nextSignature = snapshotSignature();
+          if (nextSignature !== null && nextSignature === lastSignature) return;
+          lastSignature = nextSignature;
           setFailure(entry.key, false);
           setEpoch((value) => value + 1);
         });

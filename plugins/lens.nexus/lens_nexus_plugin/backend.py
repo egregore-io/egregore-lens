@@ -1612,9 +1612,24 @@ class NexusBackend:
         """Subscription for a source-fenced lane, called only AFTER its
         selector was checked: the topic is recorded for `gateway` alone and the
         reader runs on the captured URL and auth, with no second resolution."""
+        self._ensure_captured_topics((topic,), gateway, auth, app_handle)
+
+    def _ensure_captured_topics(
+        self, topics: tuple[str, ...] | list[str], gateway: str, auth: NexusAuth, app_handle: "AppHandle"
+    ) -> None:
+        """Register one or more source-fenced topics on `gateway` and start or
+        refresh the shared fleet reader at most once for the whole batch."""
+        if not topics:
+            return
         _assert_loopback(gateway)
-        if (topic, gateway) not in self._source_topics:
-            self._source_topics = (*self._source_topics, (topic, gateway))
+        existing = set(self._source_topics)
+        added = [
+            (topic, gateway)
+            for topic in topics
+            if (topic, gateway) not in existing and not existing.add((topic, gateway))
+        ]
+        if added:
+            self._source_topics = (*self._source_topics, *added)
         self._ensure_fleet_reader(
             gateway, app_handle, self._topics_for(gateway), auth,
         )
@@ -4527,6 +4542,7 @@ class NexusBackend:
             except Exception:  # noqa: BLE001 - an unreadable list proves nothing
                 # (a source change is refused once, after the reads, below)
                 listed = None
+        tracked_thread_topics: list[str] = []
         for name in body.threads:
             if name == TICKET_UPDATES_CHANNEL:
                 marks.append({"kind": "thread", "name": name, "state": "read"})
@@ -4538,6 +4554,7 @@ class NexusBackend:
             elif name not in listed:
                 mark = rail_marks.unknown("not on this Gateway")
             else:
+                tracked_thread_topics.append(f"sys.message.thread.{name}")
                 signal = json.dumps([listed[name], anchor], sort_keys=True)
                 mark = self._rail_cached((viewer, key), signal) if anchor is not None else None
                 if mark is None:
@@ -4571,6 +4588,13 @@ class NexusBackend:
         await self._check_captured_source(gateway, auth)
         if generation != self._session_source_generation or self._read_viewer(gateway) != proved:
             raise PluginCommandError("Gateway or operator changed; discard stale marks", kind="user")
+        if tracked_thread_topics:
+            try:
+                self._ensure_captured_topics(
+                    tracked_thread_topics, gateway, auth, app_handle
+                )
+            except Exception:  # noqa: BLE001 — unread marks still return if push subscribe fails
+                logger.exception("rail_unread thread push subscription failed")
         return NexusRailUnreadResult(gatewayUrl=gateway, marks=marks)
 
     async def rail_seen(

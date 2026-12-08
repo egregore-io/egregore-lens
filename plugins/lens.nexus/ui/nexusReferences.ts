@@ -34,7 +34,7 @@ import {
 import { createNexusChannelPeekSession, type NexusChannelPeekRuntime } from "./nexusChannelPeek";
 import { NEXUS_AGENT_LINK_KIND, NEXUS_THREAD_LINK_KIND } from "./projectNexusLinkWrite";
 import { membershipThread, type NexusSnapshot } from "./store";
-import { agentAttentionEndpoint, laneAttentionOf, subscribeLaneAttention } from "./laneAttention";
+import { agentAttentionEndpoint, laneAttentionOf } from "./laneAttention";
 
 type StoreView = {
   getSnapshot(): NexusSnapshot;
@@ -515,8 +515,49 @@ export function createNexusReferenceOwners(deps: {
     if (!bySnapshot.has(key)) bySnapshot.set(key, build(snapshot));
     return bySnapshot.get(key) ?? null;
   };
-  const subscribeAll = (listener: () => void) => {
-    const offStore = store.subscribe(listener);
+  // T-1154: Reference resolution depends ONLY on structural identity/naming
+  // fields — never on live presence, currentWork, subagents, or unrelated
+  // channel conversationRevisions. Filtering store notifications by structural
+  // signature prevents 20 Hz fleet status updates from bumping global
+  // scopedRevision and re-rendering hundreds of mounted @mention/ticket chips.
+  const agentStructureSignature = (snapshot: NexusSnapshot): string => {
+    const gateway = readGateway(snapshot) ?? "";
+    const memberErr = snapshot.errors.members !== undefined ? "1" : "0";
+    const roster = visibleMembers(snapshot.members);
+    let out = `${gateway}\0${snapshot.sourceEpoch ?? 0}\0${snapshot.rosterEpoch ?? ""}\0${memberErr}\0${roster.length}`;
+    for (let i = 0; i < roster.length; i += 1) {
+      const m = roster[i]!;
+      out += `\x1f${m.agentId ?? ""}\x1e${m.sessionId ?? ""}\x1e${m.name ?? ""}\x1e${remoteNodeOf(m) ?? ""}\x1e${isRemoteMember(m) ? 1 : 0}\x1e${isHumanMember(m) ? 1 : 0}\x1e${m.agent ?? ""}\x1e${m.jobRole?.trim() ?? ""}`;
+    }
+    return out;
+  };
+  const channelStructureSignature = (snapshot: NexusSnapshot): string => {
+    const gateway = readGateway(snapshot) ?? "";
+    const threadErr = snapshot.errors.threads !== undefined ? "1" : "0";
+    let out = `${gateway}\0${snapshot.sourceEpoch ?? 0}\0${snapshot.rosterEpoch ?? ""}\0${threadErr}\0${snapshot.threads.length}`;
+    for (let i = 0; i < snapshot.threads.length; i += 1) {
+      const t = snapshot.threads[i]!;
+      out += `\x1f${t.threadId ?? ""}\x1e${t.name ?? ""}`;
+    }
+    return out;
+  };
+  const messageStructureSignature = (snapshot: NexusSnapshot): string =>
+    `${readGateway(snapshot) ?? ""}\0${snapshot.sourceEpoch ?? 0}`;
+
+  const subscribeFilteredStore = (
+    signatureOf: (snapshot: NexusSnapshot) => string,
+    listener: () => void,
+  ) => {
+    let lastSig = signatureOf(store.getSnapshot());
+    return store.subscribe(() => {
+      const nextSig = signatureOf(store.getSnapshot());
+      if (nextSig === lastSig) return;
+      lastSig = nextSig;
+      listener();
+    });
+  };
+  const subscribeMessages = (listener: () => void) => {
+    const offStore = subscribeFilteredStore(messageStructureSignature, listener);
     const offMessages = messages.subscribe(listener);
     readListeners.add(listener);
     return () => {
@@ -541,9 +582,7 @@ export function createNexusReferenceOwners(deps: {
       } : null;
     },
     subscribe(listener) {
-      const off = subscribeAll(listener);
-      const offAttention = subscribeLaneAttention(listener);
-      return () => { off(); offAttention(); };
+      return subscribeFilteredStore(agentStructureSignature, listener);
     },
     // The hover peek: the member as the roster has it (harness, presence, current work).
     peek(token, entry, scope): ReferencePeekData | null {
@@ -596,8 +635,9 @@ export function createNexusReferenceOwners(deps: {
       if (!now || now.id !== entry.id) return null;
       return { mode: "thread", target: token };
     },
-    subscribe: subscribeAll,
-    // The hover peek: the channel's latest two messages, read only when the peek opens.
+    subscribe(listener) {
+      return subscribeFilteredStore(channelStructureSignature, listener);
+    },
     async peek(token, entry, scope, signal): Promise<ReferencePeekData | null> {
       const built = channels(scope);
       if (signal.aborted || !built || built.entries.get(token)?.id !== entry.id || !store.threadHistory) return null;
@@ -685,7 +725,7 @@ export function createNexusReferenceOwners(deps: {
       landing += 1;
       return { mode: row.mode, target: row.target, focusMessage: row.messageId, focusLanding: landing };
     },
-    subscribe: subscribeAll,
+    subscribe: subscribeMessages,
     // The overlay: the message with up to three before and after it, in its
     // channel (the existing thread_history read); a DM, or one not in the
     // channel's recent history, shows the message alone.

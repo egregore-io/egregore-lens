@@ -37,8 +37,8 @@ import {
 import { AgentDetailsPeek } from "./AgentDetailsPeek";
 import { NewAgentModal } from "./NewAgentModal";
 import { formatNewChannelError, NewChannelModal } from "./NewChannelModal";
-import { useNexusSnapshot } from "../hooks";
-import { avatarForMember, isRosterCurrentForAuthority } from "../store";
+import { useNexusAgentEntry, useNexusFleetSnapshot } from "../hooks";
+import { avatarForMember, isRosterCurrentForAuthority, type NexusStore } from "../store";
 import { PeekFor } from "@/ui/features/references/chips/kindChips";
 import type { ReferenceScope as ReferenceScopeValue } from "@/ui/features/references/references";
 import type { NexusUi } from "../runtime";
@@ -189,7 +189,14 @@ function laneActivityEvidence(
 
 export function makeRailSection(ui: NexusUi) {
   return function NexusRailSection() {
-    const snapshot = useNexusSnapshot(ui.store);
+    const [filter, setFilter] = useState<AgentRailFilter>(() => ({
+      ...DEFAULT_AGENT_RAIL_FILTER,
+      ...ui.ctx.storage.get<Partial<AgentRailFilter>>(FILTER_KEY, {}),
+    }));
+    // T-1154/T-1159: Unless filtering by online presence, subscribe only to
+    // structural fleet changes here; each AgentRow subscribes to its own agent
+    // so a status update redraws only the single row that changed.
+    const snapshot = useNexusFleetSnapshot(ui.store, filter.presence !== "online");
     const offline = Boolean(snapshot.gatewayOffline);
     const compactionSubscribe = ui.sessionStream?.subscribeCompactionState;
     const getCompactionRevision = ui.sessionStream?.getCompactionLiveRevision;
@@ -278,10 +285,6 @@ export function makeRailSection(ui: NexusUi) {
           sourceGeneration: capturedSourceGeneration,
         }),
     );
-    const [filter, setFilter] = useState<AgentRailFilter>(() => ({
-      ...DEFAULT_AGENT_RAIL_FILTER,
-      ...ui.ctx.storage.get<Partial<AgentRailFilter>>(FILTER_KEY, {}),
-    }));
     // T-960: remote groups, their open state and what is hidden from the
     // rail live with the filter in plugin storage, so they survive restarts.
     const [remotePrefs, setRemotePrefs] = useState<RemoteRailPrefs>(() =>
@@ -750,12 +753,6 @@ export function makeRailSection(ui: NexusUi) {
         snapshot.runtimes,
         member,
       );
-      const compactionLive = isRuntimeCompactionLive({
-        gatewayOffline: offline,
-        connected: snapshot.status?.connected !== false,
-        memberPresence: member.presence,
-        runtime,
-      });
       const laneKey =
         !offline &&
         ui.sessionStream &&
@@ -774,11 +771,9 @@ export function makeRailSection(ui: NexusUi) {
       const laneStream = laneKey
         ? ui.sessionStream.getSnapshot(laneKey)
         : null;
-      const activeCompaction = compactionLive
-        ? (laneStream?.compaction.active ?? null)
-        : null;
+      const rawActiveCompaction = laneStream?.compaction.active ?? null;
       const waitingCount =
-        laneKey && laneStream && activeCompaction
+        laneKey && laneStream && rawActiveCompaction
           ? countWaitingMessagesDuringCompaction(laneStream, (id) =>
               ui.sessionStream.isQueueCommandDismissed(laneKey, id),
             )
@@ -823,9 +818,7 @@ export function makeRailSection(ui: NexusUi) {
         lifecycleOp,
         lifecycleSettled,
       );
-      const canInvokeLifecycle = Boolean(
-        !isRemoteMember(member) && lifecycleAvail.authorized && ui.runAgentLifecycleAction,
-      );
+      const hasLifecycleInvoker = Boolean(ui.runAgentLifecycleAction);
       const obsBaseline = !laneKey
         ? null
         : typeof ui.sessionLaneObservationBaseline === "function"
@@ -859,6 +852,7 @@ export function makeRailSection(ui: NexusUi) {
       return (
         <AgentRow
           key={`${member.node ? `remote:${member.node}:` : ""}${member.agentId ?? "agent"}:${member.sessionId}`}
+          store={ui.store}
           member={member}
           runtime={runtime}
           avatarSeed={avatarForMember(member, snapshot.avatars).seed}
@@ -872,9 +866,10 @@ export function makeRailSection(ui: NexusUi) {
           laneKey={laneKey}
           obsBaseline={obsBaseline}
           activityEnabled={activityEnabled}
-          compaction={activeCompaction}
+          compaction={rawActiveCompaction}
           waitingCount={waitingCount}
           subagents={subagents}
+          lifecycleOp={lifecycleOp}
           lifecycleDisplay={agentActionsDisabled ? null : lifecycleDisplay}
           operatorStopped={
             !agentActionsDisabled && lifecycleAvail.isOperatorStopped
@@ -904,21 +899,9 @@ export function makeRailSection(ui: NexusUi) {
               ? handleSetAgentJobRole
               : undefined
           }
-          onRestart={
-            canInvokeLifecycle && lifecycleAvail.canRestart
-              ? handleRestartAgent
-              : undefined
-          }
-          onStop={
-            canInvokeLifecycle && lifecycleAvail.canStop
-              ? handleStopAgent
-              : undefined
-          }
-          onResume={
-            canInvokeLifecycle && lifecycleAvail.canResume
-              ? handleResumeAgent
-              : undefined
-          }
+          onRestart={hasLifecycleInvoker ? handleRestartAgent : undefined}
+          onStop={hasLifecycleInvoker ? handleStopAgent : undefined}
+          onResume={hasLifecycleInvoker ? handleResumeAgent : undefined}
           onRename={handleRenameAgent}
           onKill={handleKillAgent}
           onDelete={handleDeleteAgent}
@@ -1507,6 +1490,7 @@ type AgentRowProps = {
   runtime?: NexusRuntime | null;
   avatarSeed?: string;
   gatewayUrl?: string | null;
+  store?: NexusStore | null;
   sourceEpoch?: number;
   ctx?: NexusUi["ctx"] | null;
   readOnly: boolean;
@@ -1520,6 +1504,7 @@ type AgentRowProps = {
   compaction?: NexusCompactionEpisode | null;
   waitingCount?: number;
   subagents?: readonly NexusSubagent[];
+  lifecycleOp?: AgentLifecycleOperation | null;
   lifecycleDisplay?: AgentLifecycleDisplay | null;
   operatorStopped?: boolean;
   stopped?: boolean;
@@ -1599,6 +1584,7 @@ function sameSubagents(
 
 function areAgentRowPropsEqual(prev: AgentRowProps, next: AgentRowProps): boolean {
   return (
+    prev.store === next.store &&
     prev.member === next.member &&
     prev.runtime === next.runtime &&
     prev.avatarSeed === next.avatarSeed &&
@@ -1615,6 +1601,7 @@ function areAgentRowPropsEqual(prev: AgentRowProps, next: AgentRowProps): boolea
     prev.compaction === next.compaction &&
     prev.waitingCount === next.waitingCount &&
     sameSubagents(prev.subagents, next.subagents) &&
+    prev.lifecycleOp === next.lifecycleOp &&
     sameLifecycleDisplay(prev.lifecycleDisplay, next.lifecycleDisplay) &&
     prev.operatorStopped === next.operatorStopped &&
     prev.stopped === next.stopped &&
@@ -1639,8 +1626,9 @@ function areAgentRowPropsEqual(prev: AgentRowProps, next: AgentRowProps): boolea
 }
 
 const AgentRow = memo(function AgentRow({
-  member,
-  runtime = null,
+  store = null,
+  member: initialMember,
+  runtime: initialRuntime = null,
   avatarSeed,
   gatewayUrl = null,
   sourceEpoch,
@@ -1650,14 +1638,15 @@ const AgentRow = memo(function AgentRow({
   sessionStream,
   laneKey = null,
   obsBaseline = null,
-  activityEnabled = false,
+  activityEnabled: initialActivityEnabled = false,
   peekScope = null,
-  compaction = null,
-  waitingCount = 0,
-  subagents = EMPTY_SUBAGENTS,
+  compaction: initialCompaction = null,
+  waitingCount: initialWaitingCount = 0,
+  subagents: initialSubagents = EMPTY_SUBAGENTS,
+  lifecycleOp = null,
   lifecycleDisplay = null,
-  operatorStopped = false,
-  stopped = false,
+  operatorStopped: initialOperatorStopped = false,
+  stopped: initialStopped = false,
   renaming,
   onOpen,
   onOpenBrief,
@@ -1665,9 +1654,9 @@ const AgentRow = memo(function AgentRow({
   onOpenInRail,
   onOpenDetails,
   onSetJobRole,
-  onRestart,
-  onStop,
-  onResume,
+  onRestart: onRestartProp,
+  onStop: onStopProp,
+  onResume: onResumeProp,
   onRename,
   onKill,
   onDelete,
@@ -1676,6 +1665,74 @@ const AgentRow = memo(function AgentRow({
   onRenameBlur,
   onHideFromRail,
 }: AgentRowProps) {
+  const { member, runtime } = useNexusAgentEntry(store, initialMember, initialRuntime);
+  const liveSnap = store ? store.getSnapshot() : null;
+  const liveLifecycleAvail =
+    store && liveSnap
+      ? resolveAgentLifecycleAvailability({
+          status: liveSnap.status,
+          offline: readOnly,
+          member,
+          runtime: exactRuntimeForAgentLifecycle(member, liveSnap.runtimes),
+          operation: lifecycleOp,
+        })
+      : null;
+  const operatorStopped = liveLifecycleAvail
+    ? !readOnly && liveLifecycleAvail.isOperatorStopped
+    : initialOperatorStopped;
+  const stopped = liveLifecycleAvail
+    ? Boolean(
+        !isRemoteMember(member) &&
+          (liveLifecycleAvail.isOperatorStopped || liveLifecycleAvail.isStopped),
+      )
+    : initialStopped;
+  const canInvokeLiveLifecycle = liveLifecycleAvail
+    ? Boolean(!isRemoteMember(member) && liveLifecycleAvail.authorized)
+    : true;
+  const onRestart = liveLifecycleAvail
+    ? canInvokeLiveLifecycle && liveLifecycleAvail.canRestart
+      ? onRestartProp
+      : undefined
+    : onRestartProp;
+  const onStop = liveLifecycleAvail
+    ? canInvokeLiveLifecycle && liveLifecycleAvail.canStop
+      ? onStopProp
+      : undefined
+    : onStopProp;
+  const onResume = liveLifecycleAvail
+    ? canInvokeLiveLifecycle && liveLifecycleAvail.canResume
+      ? onResumeProp
+      : undefined
+    : onResumeProp;
+  const compaction =
+    store && liveSnap
+      ? isRuntimeCompactionLive({
+          gatewayOffline: Boolean(liveSnap.gatewayOffline),
+          connected: liveSnap.status?.connected !== false,
+          memberPresence: member.presence,
+          runtime,
+        })
+        ? initialCompaction
+        : null
+      : initialCompaction;
+  const waitingCount = compaction ? initialWaitingCount : 0;
+  const subagents = store
+    ? readOnly || !isLivePresence(member.presence)
+      ? EMPTY_SUBAGENTS
+      : resolveAgentLiveSubagents({
+          runtime: runtime ?? undefined,
+          member,
+        })
+    : initialSubagents;
+  const activityEnabled = store
+    ? Boolean(
+        !readOnly &&
+        isLivePresence(member.presence) &&
+        !operatorStopped &&
+        !stopped &&
+        obsBaseline !== null,
+      )
+    : initialActivityEnabled;
   const [menuOpen, setMenuOpen] = useState(false);
   const triggerBtnRef = useRef<HTMLButtonElement | null>(null);
   const subscribeOwnLane = useCallback(

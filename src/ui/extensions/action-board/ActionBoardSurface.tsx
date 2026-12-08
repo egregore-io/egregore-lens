@@ -13,7 +13,7 @@ import {
 } from "./actionBoardColumns";
 import { useFilteredActionItems } from "./useBoardFilter";
 import "./action-board.css";
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { startTransition, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { Columns3, CalendarDays, List, Plus, Search, Sparkles } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Input } from "@/ui/design/primitives";
@@ -343,7 +343,10 @@ function ActionBoard({ params, setParams, selection, openDetail, lockedProject, 
   }, [refreshAssistantHistory]);
 
   // Filters that read kinds run again when the boards' columns land (C37).
-  const filteredItems = useFilteredActionItems(items, { filter, routeProject, routeProjectId, search, track: trackTab });
+  // Defer filtering on the search query so keystrokes commit immediately even
+  // when route updates arrive through an external layout/param store (T-1154).
+  const deferredSearch = useDeferredValue(search);
+  const filteredItems = useFilteredActionItems(items, { filter, routeProject, routeProjectId, search: deferredSearch, track: trackTab });
 
   const selectAction = useCallback(
     (id: string) => {
@@ -815,6 +818,48 @@ export function ActionBoardHeaderControls({
   return <ActionBoardControls params={surfaceParams} writeParams={writeParams} />;
 }
 
+/**
+ * Echo search keystrokes immediately in local input state while committing the
+ * board route/filter update inside a non-blocking React transition (T-1154).
+ * External route changes still resync the input without clobbering in-flight
+ * typing.
+ */
+function useDeferredSearchInput(externalValue: string, onCommit: (next: string) => void) {
+  const [value, setValue] = useState(externalValue);
+  const externalRef = useRef(externalValue);
+  externalRef.current = externalValue;
+  const pendingRef = useRef<string[]>([]);
+
+  useEffect(() => {
+    const queue = pendingRef.current;
+    const idx = queue.indexOf(externalValue);
+    if (idx !== -1) {
+      queue.splice(0, idx + 1);
+      return;
+    }
+    queue.length = 0;
+    setValue(externalValue);
+  }, [externalValue]);
+
+  const onChange = useCallback(
+    (next: string) => {
+      if (next !== externalRef.current) {
+        pendingRef.current.push(next);
+        if (pendingRef.current.length > 64) {
+          pendingRef.current.splice(0, pendingRef.current.length - 64);
+        }
+      }
+      setValue(next);
+      startTransition(() => {
+        onCommit(next);
+      });
+    },
+    [onCommit],
+  );
+
+  return [value, onChange] as const;
+}
+
 /** The global board's pane header: title, count (by the one counting rule), search, the Ideas door and the view switch. */
 function ActionBoardControls({
   params,
@@ -833,7 +878,10 @@ function ActionBoardControls({
     routeProjectId ? projectTracks(tracks, routeProjectId) : [],
   );
   // Filters that read kinds run again when the boards' columns land (C37).
-  const filteredItems = useFilteredActionItems(items, { filter, routeProject, routeProjectId, search, track: trackTab });
+  // Defer filtering on the search query so keystrokes commit immediately even
+  // when route updates arrive through an external layout/param store (T-1154).
+  const deferredSearch = useDeferredValue(search);
+  const filteredItems = useFilteredActionItems(items, { filter, routeProject, routeProjectId, search: deferredSearch, track: trackTab });
   const grouping = listGrouping(params.group);
   const ideaScope = routeProjectId || (filter === "noproject" ? "" : null);
   const ideaCount = ideasOf(storeItems, ideaScope).length;
@@ -852,6 +900,9 @@ function ActionBoardControls({
     },
     [filter, grouping, routeProject, routeProjectId, search, view, writeParams],
   );
+
+  const commitSearch = useCallback((q: string) => setActionRoute({ q }), [setActionRoute]);
+  const [searchValue, handleSearchChange] = useDeferredSearchInput(search, commitSearch);
 
   // Track Overview (a project chosen on the global board) shows no view:
   // choosing one, Ideas included, leaves it for All tasks, as on the project tab.
@@ -877,8 +928,8 @@ function ActionBoardControls({
           className="lens-board-search-input"
           aria-label="Search tickets"
           placeholder="Search actions..."
-          value={search}
-          onChange={(event) => setActionRoute({ q: event.target.value })}
+          value={searchValue}
+          onChange={(event) => handleSearchChange(event.target.value)}
         />
       </div>
       <IdeasDoor view={overview ? "list" : view} count={ideaCount} onChoose={chooseView} />
@@ -971,18 +1022,19 @@ function ProjectToolbar({ project, params, writeParams, items, filter, setFilter
  */
 function ToolbarSearch({ query, onChange }: { query: string; onChange(next: string): void }) {
   const [open, setOpen] = useState(false);
-  const label = query ? `Search: ${query}` : "Search tickets";
+  const [value, handleChange] = useDeferredSearchInput(query, onChange);
+  const label = value ? `Search: ${value}` : "Search tickets";
   return (
-    <div className="lens-board-search-wrap u-relative" data-open={open || undefined} data-query={query ? "true" : undefined} title={query ? label : undefined}>
+    <div className="lens-board-search-wrap u-relative" data-open={open || undefined} data-query={value ? "true" : undefined} title={value ? label : undefined}>
       <Search className="lens-board-search-icon" />
       <Input className="lens-board-search-input" aria-label={label} placeholder="Search tickets…"
-        value={query} onChange={(event) => onChange(event.target.value)}
+        value={value} onChange={(event) => handleChange(event.target.value)}
         onFocus={() => setOpen(true)} onBlur={() => setOpen(false)}
         onKeyDown={(event) => {
-          if (event.key !== "Escape" || !query) return;
+          if (event.key !== "Escape" || !value) return;
           event.preventDefault();
           event.stopPropagation();
-          onChange("");
+          handleChange("");
         }} />
     </div>
   );

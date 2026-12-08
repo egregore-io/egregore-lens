@@ -127,6 +127,7 @@ describe("T-1120: Lens GUI and agy TUI queue synchronization", () => {
       session: "agy",
       laneKey,
       runtimeSessionId: "s_agy",
+      correlationCurrent: true,
       op: "queue_snapshot",
       queueRevision: 2,
       queueSequence: 2,
@@ -241,6 +242,7 @@ describe("T-1120: Lens GUI and agy TUI queue synchronization", () => {
       session: "agy",
       laneKey,
       runtimeSessionId: "s_agy",
+      correlationCurrent: true,
       op: "queue_snapshot",
       queueRevision: 1,
       queueSequence: 1,
@@ -418,5 +420,104 @@ describe("T-1120: Lens GUI and agy TUI queue synchronization", () => {
     });
     expect(store.getSnapshot("agy").nativeQueue?.owner).toBe("owner-1");
     expect(store.getSnapshot("agy").nativeQueue?.trayCount).toBe(1);
+
+    // Owner change on queue_snapshot without nativeQueue clears stale owner-1 tray.
+    store.apply({
+      session: "agy",
+      runtimeSessionId: "s_agy",
+      op: "queue_snapshot",
+      queueRevision: 2,
+      queueSequence: 2,
+      commands: [],
+      observation: {
+        sessionId: "s_agy",
+        state: "nativeOpen",
+        owner: "owner-2",
+        revision: 1,
+        steerCapability: "none",
+      },
+    });
+    expect(store.getSnapshot("agy").nativeQueue).toBeNull();
+
+    // native_queue_send_now for owner-2 never inherits stale tray from owner-1.
+    store.apply({
+      session: "agy",
+      runtimeSessionId: "s_agy",
+      op: "native_queue_send_now",
+      owner: "owner-2",
+      sendNowEvent: {
+        seq: 1,
+        trigger: "manual",
+        trayCount: 2,
+        messageCount: 2,
+        triggeredAt: 3000,
+      },
+    });
+    expect(store.getSnapshot("agy").nativeQueue?.owner).toBe("owner-2");
+    expect(store.getSnapshot("agy").nativeQueue?.sending).toBe(true);
+    expect(store.getSnapshot("agy").nativeQueue?.tray).toEqual([]);
+  });
+
+  it("T-1120: keeps Nexus FIFO overflow visible even when TUI tray is momentarily unobservable", async () => {
+    const { ui, authority } = await makeBusyAgyUi();
+    const laneKey = ui.sessionLaneKey("agy", authority);
+    ui.sessionStream.apply({
+      session: "agy",
+      laneKey,
+      runtimeSessionId: "s_agy",
+      correlationCurrent: true,
+      op: "queue_snapshot",
+      queueRevision: 1,
+      queueSequence: 1,
+      redirectMode: "none",
+      commands: [
+        {
+          commandId: "cmd_in_tray",
+          clientMessageId: "cm_in_tray",
+          sessionId: "s_agy",
+          text: "operator waiting while screen redraws",
+          state: "completed",
+          nativeQueued: true,
+          createdAt: 1000,
+          revision: 1,
+          sequence: 1,
+          correlationOwned: true,
+        },
+      ],
+      nativeQueue: {
+        sessionId: "s_agy",
+        owner: "owner-1",
+        revision: 2,
+        trayObservable: false,
+        trayCount: 0,
+        trayMessageCount: 0,
+        trayCapacity: 16,
+        autoSendNowThreshold: 10,
+        sendNowAvailable: false,
+        sending: false,
+        tray: [],
+        overflowCount: 1,
+        overflow: [
+          {
+            index: 0,
+            origin: "bus",
+            id: "m_99",
+            from: "trisha",
+            preview: "overflow during redraw",
+            createdAt: 1800,
+          },
+        ],
+      },
+    });
+
+    const proj = ui.queueProjection("agy", authority);
+    expect(proj.messages.map((m) => [m.content, m.deliveryEvidence])).toEqual([
+      ["operator waiting while screen redraws", "native_queued"],
+      ["overflow during redraw", "nexus_overflow"],
+    ]);
+    expect(proj.nativeQueueSummary).toMatchObject({
+      overflowCount: 1,
+      sendNowAvailable: false,
+    });
   });
 });

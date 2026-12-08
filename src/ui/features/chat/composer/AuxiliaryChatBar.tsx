@@ -861,7 +861,10 @@ function DurableQueueRows({ queue }: { queue: RuntimeQueueCapability }) {
     queue.pendingMessages.some(
       (message) => message.deliveryEvidence === "native_queued",
     ) ||
-    Boolean(nativeQueueSummary && nativeQueueSummary.trayCount > 0);
+    Boolean(
+      nativeQueueSummary &&
+        (nativeQueueSummary.trayCount > 0 || nativeQueueSummary.sending),
+    );
   // Claimed/started rows stay visible but are no longer queue-mutable. Reorder
   // only the still-queued subset so a claimed row never enters the runtime CAS.
   const mutableIds = queue.pendingMessages

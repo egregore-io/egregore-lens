@@ -3367,6 +3367,21 @@ class ObserveReader:
                     accepted = _current_observation(previous, incoming)
                     incoming_nq = snapshot.get("nativeQueue")
                     previous_nq = self._queue_snapshot.get("nativeQueue")
+                    effective_obs_owner = (accepted or previous or {}).get("owner")
+                    if (
+                        effective_obs_owner
+                        and isinstance(previous_nq, dict)
+                        and previous_nq.get("owner")
+                        and previous_nq.get("owner") != effective_obs_owner
+                    ):
+                        previous_nq = None
+                    if (
+                        effective_obs_owner
+                        and isinstance(incoming_nq, dict)
+                        and incoming_nq.get("owner")
+                        and incoming_nq.get("owner") != effective_obs_owner
+                    ):
+                        incoming_nq = None
                     accepted_native_queue = _current_native_queue(previous_nq, incoming_nq)
                     malformed_obs = (
                         "observation" in event
@@ -3407,6 +3422,8 @@ class ObserveReader:
                                if accepted or previous else {}),
                             **({"nativeQueue": next_nq} if next_nq is not None else {}),
                         }
+                        if next_nq is None:
+                            self._queue_snapshot.pop("nativeQueue", None)
                         accepted_native_queue = next_nq
                         emit_full_snapshot = True
                     elif accepted is not None and has_valid_session and not malformed_obs:
@@ -3533,6 +3550,51 @@ class ObserveReader:
                     known_owner = getattr(self, "_accepted_native_observation_owner", None)
                     if known_owner and owner and owner != known_owner:
                         return
+                    prev_nq = self._queue_snapshot.get("nativeQueue")
+                    same_binding = (
+                        isinstance(prev_nq, dict)
+                        and prev_nq.get("sessionId") == raw_session_id
+                        and (
+                            not prev_nq.get("owner")
+                            or not owner
+                            or prev_nq.get("owner") == owner
+                        )
+                    )
+                    prev_seq = (
+                        _non_negative_int((prev_nq.get("lastSendNow") or {}).get("seq"))
+                        if same_binding and isinstance(prev_nq, dict)
+                        else 0
+                    )
+                    if same_binding and prev_seq >= _non_negative_int(parsed_ev.get("seq")):
+                        return
+                    if same_binding and isinstance(prev_nq, dict):
+                        updated_nq = {
+                            **prev_nq,
+                            "sending": True,
+                            "sendNowAvailable": False,
+                            "lastSendNow": parsed_ev,
+                        }
+                    else:
+                        updated_nq = {
+                            "sessionId": raw_session_id,
+                            **({"owner": owner} if owner else {}),
+                            "revision": 0,
+                            "trayObservable": True,
+                            "trayCount": _non_negative_int(parsed_ev.get("trayCount")),
+                            "trayMessageCount": _non_negative_int(parsed_ev.get("messageCount")),
+                            "trayCapacity": 16,
+                            "autoSendNowThreshold": 10,
+                            "sendNowAvailable": False,
+                            "sending": True,
+                            "tray": [],
+                            "overflowCount": 0,
+                            "overflow": [],
+                            "lastSendNow": parsed_ev,
+                        }
+                    self._queue_snapshot = {
+                        **self._queue_snapshot,
+                        "nativeQueue": updated_nq,
+                    }
                 self._emit_mutation(
                     {
                         "op": "native_queue_send_now",

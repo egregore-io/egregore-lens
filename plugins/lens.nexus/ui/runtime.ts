@@ -5384,11 +5384,14 @@ export class NexusUi {
       ...overrides,
     });
 
-    const nq: NexusNativeQueueState | null =
+    const sessionNativeQueue: NexusNativeQueueState | null =
       state.nativeQueue &&
-      state.nativeQueue.trayObservable &&
       (!state.runtimeSessionId || state.nativeQueue.sessionId === state.runtimeSessionId)
         ? state.nativeQueue
+        : null;
+    const nq: NexusNativeQueueState | null =
+      sessionNativeQueue && sessionNativeQueue.trayObservable
+        ? sessionNativeQueue
         : null;
 
     if (nq) {
@@ -5513,6 +5516,88 @@ export class NexusUi {
               },
             }
           : {}),
+      };
+    }
+
+    if (sessionNativeQueue && sessionNativeQueue.overflowCount > 0) {
+      const byCommandId = new Map<string, NexusQueueCommand>();
+      const byClientId = new Map<string, NexusQueueCommand>();
+      for (const command of commands.values()) {
+        byCommandId.set(command.commandId, command);
+        if (command.clientMessageId) {
+          byClientId.set(command.clientMessageId, command);
+        }
+      }
+      const representedCommandIds = new Set<string>();
+      const messages: PendingMessage[] = [];
+      for (const command of commands.values()) {
+        if (
+          (command.state !== "completed" || awaitingNativeSubmit(command)) &&
+          command.state !== "cancelled" &&
+          !isDismissedOrCompact(command)
+        ) {
+          const matchedOverflow = sessionNativeQueue.overflow.some(
+            (item) =>
+              item.origin === "operator" &&
+              (item.id === command.commandId ||
+                (item.clientMessageId && item.clientMessageId === command.clientMessageId)),
+          );
+          if (!matchedOverflow) {
+            representedCommandIds.add(command.commandId);
+            messages.push(mapCommandRow(command));
+          }
+        }
+      }
+      for (const item of sessionNativeQueue.overflow) {
+        if (item.origin === "operator") {
+          const matched =
+            byCommandId.get(item.id) ??
+            (item.clientMessageId ? byClientId.get(item.clientMessageId) : undefined);
+          if (matched && !representedCommandIds.has(matched.commandId)) {
+            representedCommandIds.add(matched.commandId);
+            if (isDismissedOrCompact(matched)) continue;
+            messages.push(
+              mapCommandRow(matched, {
+                deliveryEvidence: "nexus_overflow",
+                queueOrigin: "operator",
+                queueLocation: "nexus_overflow",
+                queueMessageCount: 1,
+              }),
+            );
+            continue;
+          }
+        }
+        messages.push({
+          id: `native-overflow:${item.origin}:${item.id}`,
+          ...(item.clientMessageId ? { clientMessageId: item.clientMessageId } : {}),
+          sessionId: sessionNativeQueue.sessionId,
+          content: item.preview,
+          timestamp: item.createdAt,
+          state: "queued",
+          deliveryEvidence: "nexus_overflow",
+          queueOrigin: item.origin,
+          queueLocation: "nexus_overflow",
+          ...(item.from ? { queueFrom: item.from } : {}),
+          queueMessageCount: 1,
+          readOnly: true,
+        });
+      }
+      return {
+        messages,
+        redirectMode: state.redirectMode ?? "none",
+        revision: state.queueRevision ?? 0,
+        sequence: state.queueSequence ?? 0,
+        nativeQueueSummary: {
+          trayCount: 0,
+          trayMessageCount: 0,
+          trayCapacity: sessionNativeQueue.trayCapacity,
+          overflowCount: sessionNativeQueue.overflowCount,
+          sending: sessionNativeQueue.sending,
+          sendNowAvailable: false,
+          ...(sessionNativeQueue.lastSendNow
+            ? { lastSendNowTrigger: sessionNativeQueue.lastSendNow.trigger }
+            : {}),
+        },
       };
     }
 

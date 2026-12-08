@@ -580,7 +580,29 @@ describe("SessionAuxiliaryChatBar unified control requests and queue rows", () =
     }) as HTMLButtonElement;
     expect(sendingBtn.disabled).toBe(true);
 
-    // Once agy drains the tray, the queue bar disappears completely.
+    // While sending is still true even after trayCount reaches 0, the bar and
+    // disabled Sending… button remain steady without flickering.
+    view.rerender(
+      <ChatContractProvider
+        contract={makeNativeQueueContract([], {
+          trayCount: 0,
+          trayMessageCount: 0,
+          trayCapacity: 16,
+          overflowCount: 0,
+          sending: true,
+          sendNowAvailable: false,
+          lastSendNowTrigger: "manual",
+        })}
+      >
+        <AuxiliaryChatBar />
+      </ChatContractProvider>,
+    );
+    expect(screen.getByText("Sending queued messages to agent…")).toBeTruthy();
+    expect(
+      (screen.getByRole("button", { name: "Sending…" }) as HTMLButtonElement).disabled,
+    ).toBe(true);
+
+    // Once agy drains the tray and clears sending, the queue bar disappears completely.
     view.rerender(
       <ChatContractProvider contract={makeNativeQueueContract([])}>
         <AuxiliaryChatBar />

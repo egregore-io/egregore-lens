@@ -2687,16 +2687,17 @@ export class NexusSessionStreamStore {
         return;
       }
       const prev = current.nativeQueue;
-      if (
+      const sameBinding = Boolean(
         prev &&
-        prev.owner === incomingOwner &&
-        (prev.lastSendNow?.seq ?? 0) >= event.seq
-      ) {
+          prev.sessionId === targetSessionId &&
+          (!prev.owner || !incomingOwner || prev.owner === incomingOwner),
+      );
+      if (sameBinding && (prev!.lastSendNow?.seq ?? 0) >= event.seq) {
         return;
       }
-      const nextNativeQueue: NexusNativeQueueState = prev
+      const nextNativeQueue: NexusNativeQueueState = sameBinding
         ? {
-            ...prev,
+            ...prev!,
             sending: true,
             sendNowAvailable: false,
             lastSendNow: event,
@@ -3230,16 +3231,20 @@ export class NexusSessionStreamStore {
         mutation.nativeQueue,
         nextRuntimeSessionId,
       );
+      const obsOwner = observation?.owner;
       const baseNativeQueue =
         current.nativeQueue &&
-        nextRuntimeSessionId &&
-        current.nativeQueue.sessionId !== nextRuntimeSessionId
+        ((nextRuntimeSessionId &&
+          current.nativeQueue.sessionId !== nextRuntimeSessionId) ||
+          (obsOwner &&
+            current.nativeQueue.owner &&
+            current.nativeQueue.owner !== obsOwner))
           ? null
           : current.nativeQueue;
       const nextNativeQueue = acceptNativeQueueUpdate(
         baseNativeQueue,
         incomingNativeQueue,
-        observation?.owner,
+        obsOwner,
         true,
       );
       if (

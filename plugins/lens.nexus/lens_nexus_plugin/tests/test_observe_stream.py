@@ -5583,3 +5583,65 @@ def test_t1120_queue_snapshot_and_live_native_queue_state_and_send_now_frames() 
     assert len(state_muts) == 1
     assert state_muts[0]["nativeQueue"]["trayCount"] == 0
     assert reader.queue_snapshot()["nativeQueue"]["revision"] == 2
+
+    # Duplicate queue.send_now for already-observed seq must not re-flip sending=True.
+    _feed(
+        reader,
+        {
+            "t": "queue.send_now",
+            "sessionId": "s_agy",
+            "owner": "owner-1",
+            "event": {
+                "seq": 1,
+                "trigger": "manual",
+                "trayCount": 3,
+                "messageCount": 3,
+                "triggeredAt": 1800,
+            },
+        },
+    )
+    assert reader.queue_snapshot()["nativeQueue"]["sending"] is False
+    assert len([m for m in mutations if m.get("op") == "native_queue_send_now"]) == 1
+
+    # Respawn / owner change (owner-1 -> owner-2) with no nativeQueue clears stale owner-1 tray.
+    _feed(
+        reader,
+        {
+            "t": "queue.state",
+            "sessionId": "s_agy",
+            "owner": "owner-1",
+            "revision": 3,
+            "trayObservable": True,
+            "trayCount": 1,
+            "trayMessageCount": 1,
+            "trayCapacity": 16,
+            "autoSendNowThreshold": 10,
+            "sendNowAvailable": True,
+            "sending": False,
+            "tray": [{"index": 0, "preview": "before respawn", "truncated": False, "sendNow": True, "origin": "terminal", "messageCount": 1}],
+            "overflowCount": 0,
+            "overflow": [],
+        },
+    )
+    assert reader.queue_snapshot()["nativeQueue"]["trayCount"] == 1
+    _feed(
+        reader,
+        {
+            "t": "queue.snapshot",
+            "target": "agy",
+            "sessionId": "s_agy",
+            "turnActive": True,
+            "steerCapability": "none",
+            "seq": 4,
+            "revision": 4,
+            "commands": [],
+            "observation": {
+                "sessionId": "s_agy",
+                "state": "nativeOpen",
+                "owner": "owner-2",
+                "revision": 1,
+                "steerCapability": "none",
+            },
+        },
+    )
+    assert "nativeQueue" not in reader.queue_snapshot()

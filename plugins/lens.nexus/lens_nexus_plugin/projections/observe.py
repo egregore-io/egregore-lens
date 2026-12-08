@@ -647,6 +647,7 @@ class ObserveReader:
         self._activity_witnessed_on_socket = False
         self._queue_snapshot_fresh_on_socket = False
         self._accepted_native_observation_owner: str | None = None
+        self._native_queue_send_now_seq: tuple[str, str | None, int] | None = None
         self._provenance_count = 0
         self._queue_authority_ok = True
         # True when the current degradation came from a typed queue.err
@@ -1904,6 +1905,88 @@ class ObserveReader:
                     for command in self._queue_snapshot.get("commands", [])
                 ],
             }
+
+    def _native_queue_send_now_handled_locked(
+        self, session_id: str, owner: str | None, seq: int
+    ) -> bool:
+        handled = getattr(self, "_native_queue_send_now_seq", None)
+        if not isinstance(handled, tuple) or len(handled) != 3:
+            return False
+        handled_sid, handled_owner, handled_seq = handled
+        if handled_sid != session_id:
+            return False
+        if handled_owner and owner and handled_owner != owner:
+            return False
+        return handled_seq >= seq
+
+    def _record_native_queue_send_now_locked(
+        self, session_id: str, owner: str | None, seq: int
+    ) -> None:
+        if seq <= 0:
+            return
+        handled = getattr(self, "_native_queue_send_now_seq", None)
+        if (
+            isinstance(handled, tuple)
+            and len(handled) == 3
+            and handled[0] == session_id
+            and (not handled[1] or not owner or handled[1] == owner)
+        ):
+            next_seq = max(handled[2], seq)
+            next_owner = owner or handled[1]
+            self._native_queue_send_now_seq = (session_id, next_owner, next_seq)
+        else:
+            self._native_queue_send_now_seq = (session_id, owner, seq)
+
+    def _note_native_queue_state_locked(self, nq: dict[str, Any] | None) -> None:
+        if not isinstance(nq, dict):
+            return
+        sid = nq.get("sessionId")
+        if not isinstance(sid, str) or not sid:
+            return
+        owner = nq.get("owner") if isinstance(nq.get("owner"), str) and nq.get("owner") else None
+        handled = getattr(self, "_native_queue_send_now_seq", None)
+        if isinstance(handled, tuple) and len(handled) == 3:
+            if handled[0] != sid or (handled[1] and owner and handled[1] != owner):
+                self._native_queue_send_now_seq = None
+        last_sn = nq.get("lastSendNow")
+        if (
+            isinstance(last_sn, dict)
+            and _non_negative_int(nq.get("trayCount")) == 0
+            and nq.get("sending") is not True
+        ):
+            sn_seq = _non_negative_int(last_sn.get("seq"))
+            if sn_seq > 0:
+                self._record_native_queue_send_now_locked(sid, owner, sn_seq)
+
+    def revoke_native_queue(self, session_id: str | None = None) -> bool:
+        """Revoke cached nativeQueue on a positive binding-loss/unsupported-state witness."""
+        revoked_session_id: str | None = None
+        with self._lock:
+            current_nq = self._queue_snapshot.get("nativeQueue")
+            if not isinstance(current_nq, dict):
+                return False
+            current_sid = current_nq.get("sessionId")
+            if session_id and current_sid and current_sid != session_id:
+                return False
+            self._queue_snapshot = {
+                key: value
+                for key, value in self._queue_snapshot.items()
+                if key != "nativeQueue"
+            }
+            self._native_queue_send_now_seq = None
+            revoked_session_id = (
+                session_id
+                or (current_sid if isinstance(current_sid, str) and current_sid else None)
+                or getattr(self, "expected_session_id", None)
+                or getattr(self, "observed_session_id", None)
+            )
+        self._emit_mutation(
+            {
+                "op": "native_queue_revoked",
+                **({"runtimeSessionId": revoked_session_id} if revoked_session_id else {}),
+            }
+        )
+        return True
 
     def queue_mutation_result(
         self, client_mutation_id: str
@@ -3360,13 +3443,16 @@ class ObserveReader:
                 seq_present = _is_valid_nonneg_wire_int(event.get("seq"))
                 emit_full_snapshot = False
                 emit_observation_only = False
+                emit_native_queue_revoked = False
                 accepted_native_queue: dict[str, Any] | None = None
+                native_queue_revoked = False
                 with self._lock:
                     incoming = snapshot.get("observation")
                     previous = self._queue_snapshot.get("observation")
                     accepted = _current_observation(previous, incoming)
                     incoming_nq = snapshot.get("nativeQueue")
-                    previous_nq = self._queue_snapshot.get("nativeQueue")
+                    raw_previous_nq = self._queue_snapshot.get("nativeQueue")
+                    previous_nq = raw_previous_nq
                     effective_obs_owner = (accepted or previous or {}).get("owner")
                     if (
                         effective_obs_owner
@@ -3382,11 +3468,48 @@ class ObserveReader:
                         and incoming_nq.get("owner") != effective_obs_owner
                     ):
                         incoming_nq = None
-                    accepted_native_queue = _current_native_queue(previous_nq, incoming_nq)
                     malformed_obs = (
                         "observation" in event
                         and event["observation"] is not None
                         and incoming is None
+                    )
+                    accepted_binding_lost = (
+                        accepted is not None
+                        and accepted.get("state") in ("unavailable", "unknown")
+                    )
+                    reconnect_binding_lost = (
+                        not getattr(self, "_queue_snapshot_fresh_on_socket", False)
+                        and has_valid_session
+                        and not malformed_obs
+                        and isinstance(incoming, dict)
+                        and incoming.get("state") in ("unavailable", "unknown")
+                    )
+                    binding_lost_without_nq = incoming_nq is None and (
+                        accepted_binding_lost or reconnect_binding_lost
+                    )
+                    owner_changed_without_nq = (
+                        incoming_nq is None
+                        and isinstance(raw_previous_nq, dict)
+                        and previous_nq is None
+                    )
+                    if binding_lost_without_nq:
+                        previous_nq = None
+                    accepted_native_queue = _current_native_queue(previous_nq, incoming_nq)
+                    preserved_nq = (
+                        previous_nq
+                        if isinstance(previous_nq, dict)
+                        and previous_nq.get("sessionId") == snapshot.get("sessionId")
+                        else None
+                    )
+                    next_nq = (
+                        accepted_native_queue
+                        if accepted_native_queue is not None
+                        else preserved_nq
+                    )
+                    native_queue_revoked = (
+                        (binding_lost_without_nq or owner_changed_without_nq)
+                        and isinstance(raw_previous_nq, dict)
+                        and next_nq is None
                     )
                     seq_ok = snapshot["seq"] >= _non_negative_int(
                         self._queue_snapshot.get("seq")
@@ -3405,17 +3528,27 @@ class ObserveReader:
                     )
                     if not seq_ok:
                         if accepted is None or not has_valid_session or malformed_obs:
-                            return
-                        self._queue_snapshot = {
-                            **self._queue_snapshot, "observation": accepted,
-                            **({"nativeQueue": accepted_native_queue} if accepted_native_queue is not None else {}),
-                        }
-                        emit_observation_only = True
+                            if native_queue_revoked:
+                                self._queue_snapshot.pop("nativeQueue", None)
+                                self._native_queue_send_now_seq = None
+                                emit_native_queue_revoked = True
+                            else:
+                                return
+                        else:
+                            self._queue_snapshot = {
+                                **self._queue_snapshot,
+                                "observation": accepted,
+                                **({"nativeQueue": next_nq} if next_nq is not None else {}),
+                            }
+                            if next_nq is None:
+                                self._queue_snapshot.pop("nativeQueue", None)
+                                if native_queue_revoked:
+                                    self._native_queue_send_now_seq = None
+                            else:
+                                self._note_native_queue_state_locked(next_nq)
+                            accepted_native_queue = next_nq
+                            emit_observation_only = True
                     elif membership_accepted:
-                        next_nq = accepted_native_queue if accepted_native_queue is not None else (
-                            previous_nq if incoming_nq is None and previous_nq is not None
-                            and previous_nq.get("sessionId") == snapshot.get("sessionId") else None
-                        )
                         self._queue_snapshot = {
                             **snapshot,
                             **({"observation": accepted or previous}
@@ -3424,14 +3557,30 @@ class ObserveReader:
                         }
                         if next_nq is None:
                             self._queue_snapshot.pop("nativeQueue", None)
+                            if native_queue_revoked:
+                                self._native_queue_send_now_seq = None
+                        else:
+                            self._note_native_queue_state_locked(next_nq)
                         accepted_native_queue = next_nq
                         emit_full_snapshot = True
                     elif accepted is not None and has_valid_session and not malformed_obs:
                         self._queue_snapshot = {
-                            **self._queue_snapshot, "observation": accepted,
-                            **({"nativeQueue": accepted_native_queue} if accepted_native_queue is not None else {}),
+                            **self._queue_snapshot,
+                            "observation": accepted,
+                            **({"nativeQueue": next_nq} if next_nq is not None else {}),
                         }
+                        if next_nq is None:
+                            self._queue_snapshot.pop("nativeQueue", None)
+                            if native_queue_revoked:
+                                self._native_queue_send_now_seq = None
+                        else:
+                            self._note_native_queue_state_locked(next_nq)
+                        accepted_native_queue = next_nq
                         emit_observation_only = True
+                    elif native_queue_revoked:
+                        self._queue_snapshot.pop("nativeQueue", None)
+                        self._native_queue_send_now_seq = None
+                        emit_native_queue_revoked = True
                     if membership_accepted:
                         if getattr(self, "live", False) and self._has_verified_captured_binding():
                             self._queue_snapshot_fresh_on_socket = True
@@ -3478,6 +3627,7 @@ class ObserveReader:
                             "runtimeSessionId": snapshot["sessionId"],
                             **({"observation": accepted} if accepted is not None else {}),
                             **({"nativeQueue": accepted_native_queue} if accepted_native_queue is not None else {}),
+                            **({"nativeQueueRevoked": True} if native_queue_revoked else {}),
                         }
                     )
                 elif emit_observation_only and accepted is not None:
@@ -3487,6 +3637,14 @@ class ObserveReader:
                             "runtimeSessionId": snapshot["sessionId"],
                             "observation": accepted,
                             **({"nativeQueue": accepted_native_queue} if accepted_native_queue is not None else {}),
+                            **({"nativeQueueRevoked": True} if native_queue_revoked else {}),
+                        }
+                    )
+                elif emit_native_queue_revoked:
+                    self._emit_mutation(
+                        {
+                            "op": "native_queue_revoked",
+                            "runtimeSessionId": snapshot["sessionId"],
                         }
                     )
                 self._emit_stop_verified_idle_diag(snapshot, accepted)
@@ -3518,6 +3676,7 @@ class ObserveReader:
                             **self._queue_snapshot,
                             "nativeQueue": accepted_nq,
                         }
+                        self._note_native_queue_state_locked(accepted_nq)
                         emit_nq = accepted_nq
                 if emit_nq is not None:
                     self._emit_mutation(
@@ -3546,6 +3705,9 @@ class ObserveReader:
                     return
                 raw_owner = event.get("owner")
                 owner = raw_owner.strip() if isinstance(raw_owner, str) and raw_owner.strip() else None
+                event_seq = _non_negative_int(parsed_ev.get("seq"))
+                if event_seq <= 0:
+                    return
                 with self._lock:
                     known_owner = getattr(self, "_accepted_native_observation_owner", None)
                     if known_owner and owner and owner != known_owner:
@@ -3560,13 +3722,31 @@ class ObserveReader:
                             or prev_nq.get("owner") == owner
                         )
                     )
-                    prev_seq = (
-                        _non_negative_int((prev_nq.get("lastSendNow") or {}).get("seq"))
+                    effective_owner = owner or (
+                        prev_nq.get("owner")
                         if same_binding and isinstance(prev_nq, dict)
-                        else 0
+                        and isinstance(prev_nq.get("owner"), str)
+                        and prev_nq.get("owner")
+                        else None
                     )
-                    if same_binding and prev_seq >= _non_negative_int(parsed_ev.get("seq")):
+                    if self._native_queue_send_now_handled_locked(
+                        raw_session_id, effective_owner, event_seq
+                    ):
                         return
+                    if (
+                        same_binding
+                        and isinstance(prev_nq, dict)
+                        and _non_negative_int(prev_nq.get("trayCount")) == 0
+                        and prev_nq.get("sending") is not True
+                        and _non_negative_int((prev_nq.get("lastSendNow") or {}).get("seq")) >= event_seq
+                    ):
+                        self._record_native_queue_send_now_locked(
+                            raw_session_id, effective_owner, event_seq
+                        )
+                        return
+                    self._record_native_queue_send_now_locked(
+                        raw_session_id, effective_owner, event_seq
+                    )
                     if same_binding and isinstance(prev_nq, dict):
                         updated_nq = {
                             **prev_nq,
@@ -3577,7 +3757,7 @@ class ObserveReader:
                     else:
                         updated_nq = {
                             "sessionId": raw_session_id,
-                            **({"owner": owner} if owner else {}),
+                            **({"owner": effective_owner} if effective_owner else {}),
                             "revision": 0,
                             "trayObservable": True,
                             "trayCount": _non_negative_int(parsed_ev.get("trayCount")),
@@ -3599,7 +3779,7 @@ class ObserveReader:
                     {
                         "op": "native_queue_send_now",
                         "runtimeSessionId": raw_session_id,
-                        **({"owner": owner} if owner else {}),
+                        **({"owner": effective_owner} if effective_owner else {}),
                         "sendNowEvent": parsed_ev,
                     }
                 )
@@ -6986,6 +7166,21 @@ def _current_native_queue(previous: dict | None, incoming: dict | None) -> dict 
         new = _non_negative_int(incoming.get("revision"))
         if new < old:
             return None
+        if (
+            new == old
+            and previous.get("sending") is True
+            and incoming.get("sending") is not True
+            and _non_negative_int(incoming.get("trayCount")) > 0
+        ):
+            prev_sn = previous.get("lastSendNow") if isinstance(previous.get("lastSendNow"), dict) else None
+            inc_sn = incoming.get("lastSendNow") if isinstance(incoming.get("lastSendNow"), dict) else None
+            if (
+                prev_sn is not None
+                and inc_sn is not None
+                and _non_negative_int(prev_sn.get("seq"))
+                == _non_negative_int(inc_sn.get("seq"))
+            ):
+                return {**incoming, "sending": True, "sendNowAvailable": False}
     return incoming
 
 

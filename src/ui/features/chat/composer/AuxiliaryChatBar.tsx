@@ -875,7 +875,8 @@ function DurableQueueRows({ queue }: { queue: RuntimeQueueCapability }) {
         !message.readOnly,
     )
     .map((message) => message.id);
-  let queuedCount = 0;
+  let trayQueuedCount = 0;
+  let durableQueuedCount = 0;
   let inProgressCount = 0;
   let attentionCount = 0;
   let overflowCount = 0;
@@ -887,23 +888,32 @@ function DurableQueueRows({ queue }: { queue: RuntimeQueueCapability }) {
       evidence === "terminal_uncertain";
     if (uncertain || state === "failed") {
       attentionCount += 1;
-    } else if (evidence === "nexus_overflow") {
+    } else if (
+      evidence === "nexus_overflow" ||
+      message.queueLocation === "nexus_overflow"
+    ) {
       overflowCount += message.queueMessageCount ?? 1;
+    } else if (message.queueLocation === "agent_tray") {
+      trayQueuedCount += message.queueMessageCount ?? 1;
     } else if (
       evidence === "native_queued" ||
       (!evidence && state === "queued")
     ) {
-      queuedCount += message.queueMessageCount ?? 1;
+      durableQueuedCount += message.queueMessageCount ?? 1;
     } else {
       inProgressCount += 1;
     }
   }
+  const queuedCount = trayQueuedCount + durableQueuedCount;
+  // Keep reported TUI tray / Nexus overflow counts strictly independent of
+  // unmatched durable commands so a local/unmatched row never inflates
+  // "queued in agent" or "waiting in Nexus".
   const effectiveOverflow = nativeQueueSummary
-    ? Math.max(overflowCount, nativeQueueSummary.overflowCount)
+    ? nativeQueueSummary.overflowCount
     : overflowCount;
   const effectiveTrayMessages = nativeQueueSummary
-    ? Math.max(queuedCount, nativeQueueSummary.trayMessageCount)
-    : queuedCount;
+    ? nativeQueueSummary.trayMessageCount
+    : trayQueuedCount;
   let queueSummary: string;
   if (nativeQueueSummary) {
     const parts: string[] = [];
@@ -923,9 +933,13 @@ function DurableQueueRows({ queue }: { queue: RuntimeQueueCapability }) {
     if (effectiveOverflow > 0) {
       parts.push(`${effectiveOverflow} waiting in Nexus`);
     }
+    if (durableQueuedCount > 0) {
+      parts.push(`${durableQueuedCount} queued`);
+    }
     if (attentionCount > 0) {
       parts.push(`${attentionCount} need attention`);
-    } else if (!nativeSending && inProgressCount > 0) {
+    }
+    if (!nativeSending && inProgressCount > 0) {
       parts.push(`${inProgressCount} in progress`);
     }
     queueSummary = parts.join(" · ") || `${queuedCount} queued · sent when this turn ends`;
@@ -982,6 +996,15 @@ function DurableQueueRows({ queue }: { queue: RuntimeQueueCapability }) {
       </div>
       {queue.pendingMessages.map((message) => {
         const mutableIndex = mutableIds.indexOf(message.id);
+        const canDismiss =
+          Boolean(queue.removeQueuedMessage) &&
+          message.dismissible !== false &&
+          !(
+            message.readOnly &&
+            !message.commandId &&
+            (message.queueLocation === "agent_tray" ||
+              message.queueLocation === "nexus_overflow")
+          );
         return (
           <DurableQueueRow
             key={message.commandId ?? message.clientMessageId ?? message.id}
@@ -994,7 +1017,7 @@ function DurableQueueRows({ queue }: { queue: RuntimeQueueCapability }) {
                 : undefined
             }
             onDismiss={
-              queue.removeQueuedMessage
+              canDismiss
                 ? () => queue.removeQueuedMessage!(message.id)
                 : undefined
             }

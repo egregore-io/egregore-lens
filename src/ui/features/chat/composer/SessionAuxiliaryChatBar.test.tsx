@@ -610,4 +610,94 @@ describe("SessionAuxiliaryChatBar unified control requests and queue rows", () =
     );
     expect(screen.queryByTestId("durable-command-queue")).toBeNull();
   });
+
+  it("T-1120 r2 (Finding 4): keeps reported TUI counts independent of unmatched durable commands and gates Dismiss off synthetic tray/overflow rows", () => {
+    const removeQueuedMessage = vi.fn();
+    const contract = buildChatContract({
+      ...makeSessionContract(),
+      addOns: {
+        ...createUnavailableChatAddOns(),
+        queue: {
+          available: true,
+          authority: "runtime",
+          redirectMode: "none",
+          removeQueuedMessage,
+          sendQueuedNow: vi.fn(async () => {}),
+          nativeQueueSummary: {
+            trayCount: 1,
+            trayMessageCount: 1,
+            trayCapacity: 16,
+            overflowCount: 1,
+            sending: false,
+            sendNowAvailable: true,
+          },
+          pendingMessages: [
+            {
+              id: "native-tray:bus:m_2",
+              content: "synthetic bus tray row",
+              timestamp: 0,
+              state: "completed",
+              deliveryEvidence: "native_queued",
+              queueOrigin: "bus",
+              queueLocation: "agent_tray",
+              queueMessageCount: 1,
+              readOnly: true,
+              dismissible: false,
+            },
+            {
+              id: "native-overflow:bus:m_17",
+              content: "synthetic bus overflow row",
+              timestamp: 1700,
+              state: "queued",
+              deliveryEvidence: "nexus_overflow",
+              queueOrigin: "bus",
+              queueLocation: "nexus_overflow",
+              queueFrom: "peeta",
+              queueMessageCount: 1,
+              readOnly: true,
+              dismissible: false,
+            },
+            {
+              id: "cmd_durable_unmatched",
+              commandId: "cmd_durable_unmatched",
+              content: "unmatched durable queued command",
+              timestamp: 1800,
+              state: "queued",
+            },
+            {
+              id: "cmd_unconfirmed",
+              commandId: "cmd_unconfirmed",
+              content: "unconfirmed awaiting native input",
+              timestamp: 1900,
+              state: "completed",
+              deliveryEvidence: "terminal_uncertain",
+              readOnly: true,
+            },
+          ],
+        },
+      },
+    });
+
+    render(
+      <ChatContractProvider contract={contract}>
+        <AuxiliaryChatBar />
+      </ChatContractProvider>,
+    );
+
+    // Reported TUI count stays 1 (NOT inflated to 2 by cmd_durable_unmatched!).
+    expect(
+      screen.getByText(
+        "1 queued in agent · 1 waiting in Nexus · 1 queued · 1 need attention",
+      ),
+    ).toBeTruthy();
+
+    // Only the command-backed read-only row (cmd_unconfirmed) offers Dismiss — NOT synthetic tray/overflow rows.
+    const dismissButtons = screen.getAllByRole("button", {
+      name: "Dismiss queue message",
+    });
+    expect(dismissButtons).toHaveLength(1);
+    fireEvent.click(dismissButtons[0]!);
+    expect(removeQueuedMessage).toHaveBeenCalledTimes(1);
+    expect(removeQueuedMessage).toHaveBeenCalledWith("cmd_unconfirmed");
+  });
 });

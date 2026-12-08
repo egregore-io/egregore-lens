@@ -5645,3 +5645,505 @@ def test_t1120_queue_snapshot_and_live_native_queue_state_and_send_now_frames() 
         },
     )
     assert "nativeQueue" not in reader.queue_snapshot()
+
+
+def test_t1120_r2_held_snapshot_rev4_preserves_live_rev5_across_observer_and_sdk() -> None:
+    """Finding 2: live revision 5 arriving during an in-flight snapshot read returning rev 4
+    with valid durable membership must stay at rev 5 in BOTH ObserveReader and SDK SessionStream."""
+    from lens_nexus.transport.websocket import SessionStream, SessionTarget
+
+    mutations: list[dict] = []
+    reader = _reader(mutations)
+    reader.expected_session_id = "s_agy"
+    reader.live = True
+
+    sdk = SessionStream(
+        SessionTarget(
+            gateway="http://localhost:4100",
+            name="agy",
+            agent_id="a_agy",
+            session_id="s_agy",
+        ),
+        connect=False,
+    )
+
+    def nq(rev: int, count: int, preview: str) -> dict:
+        return {
+            "sessionId": "s_agy",
+            "owner": "owner-1",
+            "revision": rev,
+            "trayObservable": True,
+            "trayCount": count,
+            "trayMessageCount": count,
+            "trayCapacity": 16,
+            "autoSendNowThreshold": 10,
+            "sendNowAvailable": count > 0,
+            "sending": False,
+            "tray": [
+                {
+                    "index": 0,
+                    "preview": preview,
+                    "truncated": False,
+                    "sendNow": True,
+                    "origin": "terminal",
+                    "messageCount": 1,
+                }
+            ]
+            if count > 0
+            else [],
+            "overflowCount": 0,
+            "overflow": [],
+        }
+
+    initial_snap = {
+        "t": "queue.snapshot",
+        "target": "agy",
+        "sessionId": "s_agy",
+        "turnActive": True,
+        "steerCapability": "none",
+        "seq": 3,
+        "revision": 3,
+        "commands": [],
+        "observation": {
+            "sessionId": "s_agy",
+            "state": "nativeOpen",
+            "owner": "owner-1",
+            "revision": 1,
+            "steerCapability": "none",
+        },
+        "nativeQueue": nq(3, 1, "rev3"),
+    }
+    _feed(reader, initial_snap)
+    sdk.feed_frame(initial_snap)
+
+    # Live queue.state revision 5 arrives while snapshot read (returning rev 4) is in flight.
+    live_rev5 = {"t": "queue.state", **nq(5, 1, "rev5-live")}
+    _feed(reader, live_rev5)
+    sdk.feed_frame(live_rev5)
+    assert reader.queue_snapshot()["nativeQueue"]["revision"] == 5
+    assert sdk._queue_snapshot["nativeQueue"]["revision"] == 5
+
+    # Held snapshot returns valid newer durable membership (seq 10) + stale nativeQueue rev 4.
+    held_snap_rev4 = {
+        "t": "queue.snapshot",
+        "target": "agy",
+        "sessionId": "s_agy",
+        "turnActive": True,
+        "steerCapability": "none",
+        "seq": 10,
+        "revision": 4,
+        "commands": [
+            {
+                "commandId": "cmd_durable",
+                "clientMessageId": "cm_durable",
+                "sessionId": "s_agy",
+                "text": "durable follow-up",
+                "state": "queued",
+                "mode": "queue",
+                "createdAt": 1900,
+                "revision": 1,
+                "seq": 10,
+                "correlationOwned": True,
+            }
+        ],
+        "observation": {
+            "sessionId": "s_agy",
+            "state": "nativeOpen",
+            "owner": "owner-1",
+            "revision": 1,
+            "steerCapability": "none",
+        },
+        "nativeQueue": nq(4, 1, "rev4-stale"),
+    }
+    _feed(reader, held_snap_rev4)
+    sdk.feed_frame(held_snap_rev4)
+
+    # Observer tail, emitted Lens mutation, and SDK cache ALL stay at rev 5 while applying cmd_durable.
+    tail_snap = reader.queue_snapshot()
+    assert tail_snap["seq"] == 10
+    assert [c["commandId"] for c in tail_snap["commands"]] == ["cmd_durable"]
+    assert tail_snap["nativeQueue"]["revision"] == 5
+    assert tail_snap["nativeQueue"]["tray"][0]["preview"] == "rev5-live"
+
+    lens_snaps = [m for m in mutations if m.get("op") == "queue_snapshot"]
+    assert lens_snaps[-1]["queueSequence"] == 10
+    assert [c["commandId"] for c in lens_snaps[-1]["commands"]] == ["cmd_durable"]
+    assert lens_snaps[-1]["nativeQueue"]["revision"] == 5
+
+    assert sdk._queue_snapshot["seq"] == 10
+    assert [c["commandId"] for c in sdk._queue_snapshot["commands"]] == ["cmd_durable"]
+    assert sdk._queue_snapshot["nativeQueue"]["revision"] == 5
+    assert sdk._queue_snapshot["nativeQueue"]["tray"][0]["preview"] == "rev5-live"
+
+
+def test_t1120_r2_binding_loss_revokes_tray_on_mounted_and_reconnect_but_not_delayed_omission() -> None:
+    """Finding 2 extra control (Gateway 34bab7c7): delayed/partial omission alone must NOT
+    drain nativeQueue, while positive binding-loss/unsupported-state witnesses revoke it on
+    both mounted (runtime_watch stopped / unavailable obs) and reconnect (ownerless unavailable) paths."""
+    import asyncio
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock, Mock
+
+    from lens_nexus.config import NexusAuth
+    from lens_nexus.transport.websocket import SessionStream, SessionTarget
+    from lens_nexus_plugin.backend import NexusBackend
+    from lens_nexus_plugin.runtime_watches import RuntimeWatchArgs
+
+    mutations: list[dict] = []
+    reader = _reader(mutations)
+    reader._base_url = "http://localhost:4100"
+    reader.expected_agent_id = "a_agy"
+    reader.expected_session_id = "s_agy"
+    reader.live = True
+    _feed(reader, {"t": "session.bound", "agentId": "a_agy", "sessionId": "s_agy"})
+    reader._queue_snapshot_fresh_on_socket = True
+
+    sdk = SessionStream(
+        SessionTarget(
+            gateway="http://localhost:4100",
+            name="agy",
+            agent_id="a_agy",
+            session_id="s_agy",
+        ),
+        connect=False,
+    )
+
+    live_nq = {
+        "sessionId": "s_agy",
+        "owner": "owner-1",
+        "revision": 5,
+        "trayObservable": True,
+        "trayCount": 2,
+        "trayMessageCount": 2,
+        "trayCapacity": 16,
+        "autoSendNowThreshold": 10,
+        "sendNowAvailable": True,
+        "sending": False,
+        "tray": [
+            {"index": 0, "preview": "one", "truncated": False, "sendNow": False, "origin": "terminal", "messageCount": 1},
+            {"index": 1, "preview": "two", "truncated": False, "sendNow": True, "origin": "terminal", "messageCount": 1},
+        ],
+        "overflowCount": 0,
+        "overflow": [],
+    }
+    hydrated = {
+        "t": "queue.snapshot",
+        "target": "agy",
+        "sessionId": "s_agy",
+        "turnActive": True,
+        "steerCapability": "none",
+        "seq": 5,
+        "revision": 5,
+        "commands": [],
+        "observation": {
+            "sessionId": "s_agy",
+            "state": "nativeOpen",
+            "owner": "owner-1",
+            "revision": 1,
+            "steerCapability": "none",
+        },
+        "nativeQueue": live_nq,
+    }
+    _feed(reader, hydrated)
+    sdk.feed_frame(hydrated)
+    assert reader.queue_snapshot()["nativeQueue"]["sendNowAvailable"] is True
+    assert sdk._queue_snapshot["nativeQueue"]["sendNowAvailable"] is True
+
+    # Negative control: delayed/partial omission while binding is live retains nativeQueue.
+    omitted_while_live = {
+        "t": "queue.snapshot",
+        "target": "agy",
+        "sessionId": "s_agy",
+        "turnActive": True,
+        "steerCapability": "none",
+        "seq": 6,
+        "revision": 5,
+        "commands": [],
+        "observation": {
+            "sessionId": "s_agy",
+            "state": "nativeOpen",
+            "owner": "owner-1",
+            "revision": 1,
+            "steerCapability": "none",
+        },
+    }
+    _feed(reader, omitted_while_live)
+    sdk.feed_frame(omitted_while_live)
+    assert reader.queue_snapshot()["nativeQueue"]["trayCount"] == 2
+    assert reader.queue_snapshot()["nativeQueue"]["sendNowAvailable"] is True
+    assert sdk._queue_snapshot["nativeQueue"]["trayCount"] == 2
+
+    # Mounted path (Gateway 34bab7c7 retains observationFence, daemon stops headed binding):
+    # positive runtime.snapshot stopped witness via backend.runtime_watch revokes reader nativeQueue.
+    backend = NexusBackend.__new__(NexusBackend)
+    backend._host = SimpleNamespace(require_capability=Mock())
+    backend._runtime_watches = SimpleNamespace(start=Mock(), stop=Mock(), invalidate_all=Mock())
+    backend._observers = SimpleNamespace(
+        lookup=lambda gw, aid, sid, node=None: reader if (aid == "a_agy" and sid == "s_agy") else None
+    )
+    auth = NexusAuth(bearer="tok", gateway="http://localhost:4100")
+    backend._nexus = AsyncMock(return_value=SimpleNamespace(configured_gateway=auth.gateway, auth=auth))
+    app = SimpleNamespace(emit=Mock())
+    asyncio.run(
+        backend.runtime_watch(
+            RuntimeWatchArgs(watchId="w1", agentId="a_agy", gatewayUrl=auth.gateway),
+            app,
+        )
+    )
+    emit_cb = backend._runtime_watches.start.call_args.args[4]
+    emit_cb(
+        {
+            "kind": "frame",
+            "frame": {
+                "t": "runtime.snapshot",
+                "agentId": "a_agy",
+                "runtimes": [
+                    {
+                        "agentId": "a_agy",
+                        "runtimeId": "s_agy",
+                        "active": False,
+                        "stoppedAt": 5000,
+                        "presence": "offline",
+                    }
+                ],
+            },
+        }
+    )
+    assert "nativeQueue" not in reader.queue_snapshot()
+    assert any(
+        m.get("op") == "native_queue_revoked" and m.get("runtimeSessionId") == "s_agy"
+        for m in mutations
+    )
+
+    # Re-hydrate, then test mounted unavailable observation witness without nativeQueue.
+    _feed(reader, {**hydrated, "seq": 7})
+    assert reader.queue_snapshot()["nativeQueue"]["trayCount"] == 2
+    _feed(
+        reader,
+        {
+            "t": "queue.snapshot",
+            "target": "agy",
+            "sessionId": "s_agy",
+            "turnActive": False,
+            "steerCapability": "none",
+            "seq": 8,
+            "revision": 6,
+            "commands": [],
+            "observation": {
+                "sessionId": "s_agy",
+                "state": "unavailable",
+                "owner": "owner-1",
+                "revision": 2,
+                "steerCapability": "none",
+            },
+        },
+    )
+    assert "nativeQueue" not in reader.queue_snapshot()
+    assert any(
+        m.get("op") == "queue_snapshot" and m.get("nativeQueueRevoked") is True
+        for m in mutations
+    )
+
+    # Reconnect path (Gateway 34bab7c7): headed binding stopped/reaped while disconnected.
+    # Reader still caches pre-disconnect owner-1 observation + nativeQueue, then reconnects
+    # (fresh socket: _queue_snapshot_fresh_on_socket=False, _accepted_native_observation_owner=None)
+    # and Gateway hydrates with ownerless observation.state="unavailable" and omitted nativeQueue.
+    _feed(reader, {**hydrated, "seq": 9, "observation": {**hydrated["observation"], "revision": 3}})
+    assert reader.queue_snapshot()["nativeQueue"]["trayCount"] == 2
+    mutations.clear()
+    reader._queue_snapshot_fresh_on_socket = False
+    reader._accepted_native_observation_owner = None
+
+    # Negative reconnect control: fresh reconnect omitting nativeQueue while observation is still
+    # nativeOpen does NOT revoke nativeQueue.
+    _feed(reader, {**omitted_while_live, "seq": 9, "observation": {**omitted_while_live["observation"], "revision": 3}})
+    assert reader.queue_snapshot()["nativeQueue"]["trayCount"] == 2
+
+    # Now fresh reconnect arrives with ownerless unavailable observation + omitted nativeQueue.
+    reader._queue_snapshot_fresh_on_socket = False
+    reader._accepted_native_observation_owner = None
+    ownerless_unavailable = {
+        "t": "queue.snapshot",
+        "target": "agy",
+        "sessionId": "s_agy",
+        "turnActive": False,
+        "steerCapability": "none",
+        "seq": 10,
+        "revision": 6,
+        "commands": [],
+        "observation": {
+            "sessionId": "s_agy",
+            "state": "unavailable",
+            "steerCapability": "none",
+        },
+    }
+    _feed(reader, ownerless_unavailable)
+    sdk.feed_frame(ownerless_unavailable)
+    assert "nativeQueue" not in reader.queue_snapshot()
+    assert "nativeQueue" not in sdk._queue_snapshot
+    assert any(
+        m.get("op") == "native_queue_revoked" and m.get("runtimeSessionId") == "s_agy"
+        for m in mutations
+    )
+
+
+def test_t1120_r2_actual_gateway_send_now_ordering_arms_sending_and_never_rearms_after_drain() -> None:
+    """Finding 5: Gateway ws.mjs:1298-1300 & 1594-1598 sends queue.state/queue.snapshot
+    carrying lastSendNow BEFORE companion queue.send_now. ObserveReader must accept the
+    companion event even when TUI sending readback is still False, and must NEVER re-arm
+    sending on a historical/duplicate trigger after drain."""
+    mutations: list[dict] = []
+    reader = _reader(mutations)
+    reader.expected_session_id = "s_agy"
+    reader.live = True
+
+    send_now_ev = {
+        "seq": 1,
+        "trigger": "manual",
+        "trayCount": 3,
+        "messageCount": 3,
+        "triggeredAt": 2000,
+    }
+    state_with_last_send_now = {
+        "t": "queue.state",
+        "sessionId": "s_agy",
+        "owner": "owner-1",
+        "revision": 2,
+        "trayObservable": True,
+        "trayCount": 3,
+        "trayMessageCount": 3,
+        "trayCapacity": 16,
+        "autoSendNowThreshold": 10,
+        "sendNowAvailable": False,
+        "sending": False,  # TUI readback has not flipped to Sending yet!
+        "tray": [
+            {"index": 0, "preview": "a", "truncated": False, "sendNow": False, "origin": "operator", "messageCount": 1},
+            {"index": 1, "preview": "b", "truncated": False, "sendNow": False, "origin": "bus", "messageCount": 1},
+            {"index": 2, "preview": "c", "truncated": False, "sendNow": True, "origin": "terminal", "messageCount": 1},
+        ],
+        "overflowCount": 0,
+        "overflow": [],
+        "lastSendNow": send_now_ev,
+    }
+    # 1. Gateway sends queue.state carrying lastSendNow(seq=1) BEFORE queue.send_now(seq=1).
+    _feed(reader, state_with_last_send_now)
+    assert reader.queue_snapshot()["nativeQueue"]["sending"] is False
+
+    # 2. Companion queue.send_now(seq=1) arrives immediately after -> MUST arm sending=True!
+    _feed(
+        reader,
+        {
+            "t": "queue.send_now",
+            "sessionId": "s_agy",
+            "owner": "owner-1",
+            "event": send_now_ev,
+        },
+    )
+    assert reader.queue_snapshot()["nativeQueue"]["sending"] is True
+    assert reader.queue_snapshot()["nativeQueue"]["sendNowAvailable"] is False
+    assert len([m for m in mutations if m.get("op") == "native_queue_send_now"]) == 1
+
+    # 3. Same-revision refresh snapshot (still sending=False while TUI repaints) keeps sending=True.
+    _feed(
+        reader,
+        {
+            "t": "queue.snapshot",
+            "target": "agy",
+            "sessionId": "s_agy",
+            "turnActive": True,
+            "steerCapability": "none",
+            "seq": 4,
+            "revision": 4,
+            "commands": [],
+            "observation": {
+                "sessionId": "s_agy",
+                "state": "nativeOpen",
+                "owner": "owner-1",
+                "revision": 1,
+                "steerCapability": "none",
+            },
+            "nativeQueue": {k: v for k, v in state_with_last_send_now.items() if k != "t"},
+        },
+    )
+    assert reader.queue_snapshot()["nativeQueue"]["sending"] is True
+
+    # 4. Tray drains at revision 3 -> sending clears to False.
+    _feed(
+        reader,
+        {
+            **state_with_last_send_now,
+            "revision": 3,
+            "trayCount": 0,
+            "trayMessageCount": 0,
+            "sending": False,
+            "tray": [],
+        },
+    )
+    assert reader.queue_snapshot()["nativeQueue"]["sending"] is False
+
+    # 5. Duplicate/historical queue.send_now(seq=1) after drain NEVER re-arms sending=True.
+    _feed(
+        reader,
+        {
+            "t": "queue.send_now",
+            "sessionId": "s_agy",
+            "owner": "owner-1",
+            "event": send_now_ev,
+        },
+    )
+    assert reader.queue_snapshot()["nativeQueue"]["sending"] is False
+    assert len([m for m in mutations if m.get("op") == "native_queue_send_now"]) == 1
+
+    # 6. Separate fresh reader receiving a drained snapshot carrying historical lastSendNow(seq=1)
+    # followed by historical queue.send_now(seq=1) must NEVER arm sending=True either.
+    fresh_mutations: list[dict] = []
+    fresh_reader = _reader(fresh_mutations)
+    fresh_reader.expected_session_id = "s_agy"
+    fresh_reader.live = True
+    _feed(
+        fresh_reader,
+        {
+            "t": "queue.snapshot",
+            "target": "agy",
+            "sessionId": "s_agy",
+            "turnActive": True,
+            "steerCapability": "none",
+            "seq": 5,
+            "revision": 5,
+            "commands": [],
+            "observation": {
+                "sessionId": "s_agy",
+                "state": "nativeOpen",
+                "owner": "owner-1",
+                "revision": 1,
+                "steerCapability": "none",
+            },
+            "nativeQueue": {
+                "sessionId": "s_agy",
+                "owner": "owner-1",
+                "revision": 3,
+                "trayObservable": True,
+                "trayCount": 0,
+                "trayMessageCount": 0,
+                "trayCapacity": 16,
+                "autoSendNowThreshold": 10,
+                "sendNowAvailable": False,
+                "sending": False,
+                "tray": [],
+                "overflowCount": 0,
+                "overflow": [],
+                "lastSendNow": send_now_ev,
+            },
+        },
+    )
+    _feed(
+        fresh_reader,
+        {
+            "t": "queue.send_now",
+            "sessionId": "s_agy",
+            "owner": "owner-1",
+            "event": send_now_ev,
+        },
+    )
+    assert fresh_reader.queue_snapshot()["nativeQueue"]["sending"] is False
+    assert [m for m in fresh_mutations if m.get("op") == "native_queue_send_now"] == []

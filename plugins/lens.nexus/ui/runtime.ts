@@ -971,6 +971,7 @@ export class NexusUi {
         "queue_transition",
         "native_queue_state",
         "native_queue_send_now",
+        "native_queue_revoked",
         "input_ack",
         "input_error",
         "input_uncertain",
@@ -1156,6 +1157,26 @@ export class NexusUi {
               );
             }
             this.sessionStream.clearCompaction(this.sessionLaneKey(member.name));
+          }
+          if (
+            member.sessionId &&
+            (!isLivePresence(member.presence) ||
+              (exactRuntime !== null &&
+                (exactRuntime.active === false ||
+                  exactRuntime.stoppedAt != null ||
+                  exactRuntime.presence === "offline")))
+          ) {
+            this.sessionStream.revokeNativeQueueForSession(member.sessionId);
+          }
+        }
+        for (const runtime of snapshot.runtimes ?? []) {
+          if (
+            runtime.runtimeId &&
+            (runtime.active === false ||
+              runtime.stoppedAt != null ||
+              runtime.presence === "offline")
+          ) {
+            this.sessionStream.revokeNativeQueueForSession(runtime.runtimeId);
           }
         }
       }
@@ -5309,6 +5330,106 @@ export class NexusUi {
     ).turnActive;
   }
 
+  /** True only when a positive binding-loss / unsupported-state witness proves
+   * the headed runtime binding for this session is gone or stopped. Never treats
+   * delayed or partial nativeQueue omission alone as a drain. */
+  private hasPositiveBindingLossWitness(
+    target: string,
+    authority: NexusSessionLaneAuthority | undefined,
+    state: ReturnType<NexusSessionStreamStore["getSnapshot"]>,
+  ): boolean {
+    if (
+      state.observation?.state === "unavailable" ||
+      state.observation?.state === "unknown"
+    ) {
+      return true;
+    }
+    const snapshot = this.store.getSnapshot();
+    const member = this.memberForAgent(target, authority);
+    const runtimes = snapshot.runtimes;
+    if (
+      member &&
+      (!isLivePresence(member.presence) ||
+        isExactMemberRuntimeStopped(member, runtimes))
+    ) {
+      return true;
+    }
+    if (runtimes?.length) {
+      const sid =
+        state.runtimeSessionId ??
+        authority?.sessionId ??
+        member?.sessionId ??
+        null;
+      const aid = authority?.agentId ?? member?.agentId ?? null;
+      if (sid && aid) {
+        const expectedNode = authority?.node?.trim().toLowerCase() ?? null;
+        const runtime = runtimes.find((row) => {
+          if (row.agentId !== aid || row.runtimeId !== sid) return false;
+          const rowNode = row.node?.trim().toLowerCase() ?? null;
+          return expectedNode
+            ? rowNode === expectedNode
+            : !row.remote && !rowNode;
+        });
+        if (
+          runtime &&
+          (runtime.active === false ||
+            runtime.stoppedAt != null ||
+            runtime.presence === "offline")
+        ) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  private matchNativeQueueCommand(
+    expectedSessionId: string,
+    byCommandId: ReadonlyMap<string, NexusQueueCommand>,
+    byClientId: ReadonlyMap<string, NexusQueueCommand>,
+    itemCommandId: string | undefined,
+    itemClientId: string | undefined,
+  ): NexusQueueCommand | undefined {
+    const normalizedCmdId = itemCommandId?.trim() || undefined;
+    const normalizedClientId = itemClientId?.trim() || undefined;
+    if (!normalizedCmdId && !normalizedClientId) return undefined;
+    let candidate: NexusQueueCommand | undefined;
+    if (normalizedCmdId) {
+      // Explicit commandId must match directly; never fall back to clientMessageId
+      // across a different/missing commandId (prevents retained/foreign tray rows
+      // with an old commandId and reused clientMessageId from hijacking a command).
+      candidate = byCommandId.get(normalizedCmdId);
+      if (!candidate) return undefined;
+      if (
+        normalizedClientId &&
+        candidate.clientMessageId &&
+        candidate.clientMessageId !== normalizedClientId
+      ) {
+        return undefined;
+      }
+      if (candidate.correlationOwned === false) {
+        return undefined;
+      }
+      if (
+        normalizedClientId &&
+        !this.isCurrentQueueCorrelation(candidate, normalizedClientId)
+      ) {
+        return undefined;
+      }
+    } else if (normalizedClientId) {
+      candidate = byClientId.get(normalizedClientId);
+      if (!candidate) return undefined;
+      if (!this.isCurrentQueueCorrelation(candidate, normalizedClientId)) {
+        return undefined;
+      }
+    }
+    if (!candidate) return undefined;
+    if (candidate.sessionId && candidate.sessionId !== expectedSessionId) {
+      return undefined;
+    }
+    return candidate;
+  }
+
   queueProjection(
     target: string,
     authority?: NexusSessionLaneAuthority,
@@ -5384,7 +5505,13 @@ export class NexusUi {
       ...overrides,
     });
 
+    const bindingLost = this.hasPositiveBindingLossWitness(
+      target,
+      authority,
+      state,
+    );
     const sessionNativeQueue: NexusNativeQueueState | null =
+      !bindingLost &&
       state.nativeQueue &&
       (!state.runtimeSessionId || state.nativeQueue.sessionId === state.runtimeSessionId)
         ? state.nativeQueue
@@ -5399,7 +5526,10 @@ export class NexusUi {
       const byClientId = new Map<string, NexusQueueCommand>();
       for (const command of commands.values()) {
         byCommandId.set(command.commandId, command);
-        if (command.clientMessageId) {
+        if (
+          command.clientMessageId &&
+          this.isCurrentQueueCorrelation(command, command.clientMessageId)
+        ) {
           byClientId.set(command.clientMessageId, command);
         }
       }
@@ -5408,9 +5538,13 @@ export class NexusUi {
 
       // 1. Live TUI tray items in exact TUI order (operator, bus, or terminal).
       for (const item of nq.tray) {
-        const matched =
-          (item.commandId ? byCommandId.get(item.commandId) : undefined) ??
-          (item.clientMessageId ? byClientId.get(item.clientMessageId) : undefined);
+        const matched = this.matchNativeQueueCommand(
+          nq.sessionId,
+          byCommandId,
+          byClientId,
+          item.commandId,
+          item.clientMessageId,
+        );
         if (matched) {
           representedCommandIds.add(matched.commandId);
           if (isDismissedOrCompact(matched)) continue;
@@ -5447,15 +5581,20 @@ export class NexusUi {
           queueLocation: "agent_tray",
           queueMessageCount: item.messageCount,
           readOnly: true,
+          dismissible: false,
         });
       }
 
       // 2. Nexus FIFO overflow items (past cap 16) in exact FIFO order.
       for (const item of nq.overflow) {
         if (item.origin === "operator") {
-          const matched =
-            byCommandId.get(item.id) ??
-            (item.clientMessageId ? byClientId.get(item.clientMessageId) : undefined);
+          const matched = this.matchNativeQueueCommand(
+            nq.sessionId,
+            byCommandId,
+            byClientId,
+            item.id,
+            item.clientMessageId,
+          );
           if (matched) {
             representedCommandIds.add(matched.commandId);
             if (isDismissedOrCompact(matched)) continue;
@@ -5483,16 +5622,27 @@ export class NexusUi {
           ...(item.from ? { queueFrom: item.from } : {}),
           queueMessageCount: 1,
           readOnly: true,
+          dismissible: false,
         });
       }
 
       // 3. Remaining local/in-flight/failed/uncertain operator commands not yet in tray/overflow.
-      // Completed nativeQueued commands that are NO LONGER in the observable TUI tray are cleared
-      // immediately so GUI and TUI stay in lockstep on Send now or natural turn drain.
+      // An owned completed nativeQueued command whose exact matching native input has NOT yet
+      // arrived stays inspectable separately from rows actually in the TUI (no agent_tray
+      // location) until ONLY its matching native input retires it.
       for (const command of commands.values()) {
         if (representedCommandIds.has(command.commandId)) continue;
         if (command.state === "cancelled" || isDismissedOrCompact(command)) continue;
-        if (command.state === "completed") continue;
+        if (command.state === "completed") {
+          if (!awaitingNativeSubmit(command)) continue;
+          messages.push(
+            mapCommandRow(command, {
+              deliveryEvidence: nq.sending ? "dispatching" : "terminal_uncertain",
+              readOnly: true,
+            }),
+          );
+          continue;
+        }
         messages.push(mapCommandRow(command));
       }
 
@@ -5524,9 +5674,24 @@ export class NexusUi {
       const byClientId = new Map<string, NexusQueueCommand>();
       for (const command of commands.values()) {
         byCommandId.set(command.commandId, command);
-        if (command.clientMessageId) {
+        if (
+          command.clientMessageId &&
+          this.isCurrentQueueCorrelation(command, command.clientMessageId)
+        ) {
           byClientId.set(command.clientMessageId, command);
         }
+      }
+      const overflowMatchedCommandIds = new Set<string>();
+      for (const item of sessionNativeQueue.overflow) {
+        if (item.origin !== "operator") continue;
+        const matched = this.matchNativeQueueCommand(
+          sessionNativeQueue.sessionId,
+          byCommandId,
+          byClientId,
+          item.id,
+          item.clientMessageId,
+        );
+        if (matched) overflowMatchedCommandIds.add(matched.commandId);
       }
       const representedCommandIds = new Set<string>();
       const messages: PendingMessage[] = [];
@@ -5534,25 +5699,22 @@ export class NexusUi {
         if (
           (command.state !== "completed" || awaitingNativeSubmit(command)) &&
           command.state !== "cancelled" &&
-          !isDismissedOrCompact(command)
+          !isDismissedOrCompact(command) &&
+          !overflowMatchedCommandIds.has(command.commandId)
         ) {
-          const matchedOverflow = sessionNativeQueue.overflow.some(
-            (item) =>
-              item.origin === "operator" &&
-              (item.id === command.commandId ||
-                (item.clientMessageId && item.clientMessageId === command.clientMessageId)),
-          );
-          if (!matchedOverflow) {
-            representedCommandIds.add(command.commandId);
-            messages.push(mapCommandRow(command));
-          }
+          representedCommandIds.add(command.commandId);
+          messages.push(mapCommandRow(command));
         }
       }
       for (const item of sessionNativeQueue.overflow) {
         if (item.origin === "operator") {
-          const matched =
-            byCommandId.get(item.id) ??
-            (item.clientMessageId ? byClientId.get(item.clientMessageId) : undefined);
+          const matched = this.matchNativeQueueCommand(
+            sessionNativeQueue.sessionId,
+            byCommandId,
+            byClientId,
+            item.id,
+            item.clientMessageId,
+          );
           if (matched && !representedCommandIds.has(matched.commandId)) {
             representedCommandIds.add(matched.commandId);
             if (isDismissedOrCompact(matched)) continue;
@@ -5580,6 +5742,7 @@ export class NexusUi {
           ...(item.from ? { queueFrom: item.from } : {}),
           queueMessageCount: 1,
           readOnly: true,
+          dismissible: false,
         });
       }
       return {
@@ -5721,8 +5884,14 @@ export class NexusUi {
       throw new Error("Queue state unavailable");
     }
     const nq = streamSnap.nativeQueue;
+    const bindingLost = this.hasPositiveBindingLossWitness(
+      target,
+      authority,
+      streamSnap,
+    );
     const observableTrayWaiting = Boolean(
-      nq &&
+      !bindingLost &&
+        nq &&
         nq.trayObservable &&
         nq.sessionId === lane.args.sessionId &&
         nq.trayCount > 0 &&

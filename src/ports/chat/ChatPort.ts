@@ -63,6 +63,8 @@ export type PendingMessage = {
   queueMessageCount?: number;
   /** True for non-editable rows (e.g. bus/terminal items in the agent TUI tray or Nexus overflow). */
   readOnly?: boolean;
+  /** False when the row is purely observational and not backed by a dismissible queue command. */
+  dismissible?: boolean;
 };
 
 export type ChatSessionStatus = "booting" | "ready" | "running" | "error";

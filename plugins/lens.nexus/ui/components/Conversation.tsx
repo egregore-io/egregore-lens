@@ -2890,6 +2890,22 @@ function makeLiveConversation(ui: NexusUi) {
           : conversationIdentity,
       [conversationIdentity, laneSession, liveSourceKey, localSessionFolder, operatorGateway, operatorNode, operatorRosterValid, params.projectId, sourceKey],
     );
+    const exactRuntimeStopped = Boolean(
+      mode === "session" &&
+        sessionAuthority &&
+        runtimeSnapshot?.phase === "ready" &&
+        runtimeSnapshot.runtime &&
+        runtimeSnapshot.runtime.agentId === sessionAuthority.agentId &&
+        runtimeSnapshot.runtime.runtimeId === sessionAuthority.sessionId &&
+        (runtimeSnapshot.runtime.active === false ||
+          runtimeSnapshot.runtime.stoppedAt != null ||
+          runtimeSnapshot.runtime.presence === "offline"),
+    );
+    useEffect(() => {
+      if (exactRuntimeStopped && sessionAuthority?.sessionId) {
+        ui.sessionStream.revokeNativeQueueForSession(sessionAuthority.sessionId);
+      }
+    }, [exactRuntimeStopped, sessionAuthority?.sessionId, ui]);
     const queueSendNowGateway = sessionAuthority?.gatewayUrl ?? currentVisit.gateway;
     const queueSendNowBlocked = mode === "session"
       ? (sendNowDisabledReason({
@@ -2899,11 +2915,13 @@ function makeLiveConversation(ui: NexusUi) {
           queueAuthorityAvailable: streamSnapshot.queueAuthority.available,
           daemonAvailable: status?.sendNowAvailable === true && status.gatewayUrl === queueSendNowGateway,
         }) ??
-        (queueProjection?.nativeQueueSummary &&
-        !queueProjection.nativeQueueSummary.sending &&
-        !queueProjection.nativeQueueSummary.sendNowAvailable
-          ? "Waiting for the agent to accept Send now"
-          : undefined))
+        (exactRuntimeStopped
+          ? "Agent runtime is stopped"
+          : queueProjection?.nativeQueueSummary &&
+              !queueProjection.nativeQueueSummary.sending &&
+              !queueProjection.nativeQueueSummary.sendNowAvailable
+            ? "Waiting for the agent to accept Send now"
+            : undefined))
       : undefined;
     const remoteUnreachable =
       ((mode === "session" && !linkedSourceBlocked && !sessionUnretained) ||
@@ -3046,7 +3064,7 @@ function makeLiveConversation(ui: NexusUi) {
                   ...(queueSendNowBlocked
                     ? { sendNowDisabledReason: queueSendNowBlocked }
                     : {}),
-                  ...(queueProjection.nativeQueueSummary
+                  ...(!exactRuntimeStopped && queueProjection.nativeQueueSummary
                     ? { nativeQueueSummary: queueProjection.nativeQueueSummary }
                     : {}),
                 },

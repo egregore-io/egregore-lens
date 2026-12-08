@@ -629,6 +629,22 @@ function acceptNativeQueueUpdate(
   if (current.owner && incoming.owner && current.owner === incoming.owner) {
     if (incoming.revision < current.revision) return current;
     if (!allowSameRevision && incoming.revision === current.revision) return current;
+    if (
+      incoming.revision === current.revision &&
+      current.sending &&
+      !incoming.sending &&
+      incoming.trayCount > 0 &&
+      current.lastSendNow &&
+      incoming.lastSendNow &&
+      current.lastSendNow.seq === incoming.lastSendNow.seq
+    ) {
+      const preserved: NexusNativeQueueState = {
+        ...incoming,
+        sending: true,
+        sendNowAvailable: false,
+      };
+      return sameNativeQueueState(current, preserved) ? current : preserved;
+    }
   }
   return sameNativeQueueState(current, incoming) ? current : incoming;
 }
@@ -660,6 +676,7 @@ export type NexusSessionStreamMutation = {
     | "queue_authority"
     | "native_queue_state"
     | "native_queue_send_now"
+    | "native_queue_revoked"
     | "input_ack"
     | "input_error"
     | "input_uncertain"
@@ -685,6 +702,7 @@ export type NexusSessionStreamMutation = {
   commands?: readonly NexusQueueCommand[];
   command?: NexusQueueCommand;
   nativeQueue?: NexusNativeQueueState;
+  nativeQueueRevoked?: boolean;
   sendNowEvent?: NexusNativeQueueSendNowEvent;
   owner?: string;
   queueRevision?: number;
@@ -1057,6 +1075,7 @@ export class NexusSessionStreamStore {
     const namespace = crypto.randomUUID();
     this.terminalReceipts.clear();
     for (const ordering of this.queueOrdering.values()) {
+      ordering.handledSendNow = null;
       for (const [id, evidence] of ordering.commands) {
         ordering.commands.set(id, { ...evidence, correlationOwned: false });
       }
@@ -1160,6 +1179,21 @@ export class NexusSessionStreamStore {
         turnEndRevision: 0,
         nativeTurnEvidence: undefined,
         compaction: EMPTY_COMPACTION_STATE,
+      });
+    }
+  }
+
+  /** Revoke cached nativeQueue for an exact runtimeSessionId on a positive binding-loss witness. */
+  revokeNativeQueueForSession(runtimeSessionId: string): void {
+    const sid = runtimeSessionId.trim();
+    if (!sid) return;
+    for (const [session, current] of this.sessions) {
+      if (current.nativeQueue?.sessionId !== sid) continue;
+      const ordering = this.queueOrdering.get(session);
+      if (ordering) ordering.handledSendNow = null;
+      this.commit(session, {
+        ...current,
+        nativeQueue: null,
       });
     }
   }
@@ -2642,6 +2676,23 @@ export class NexusSessionStreamStore {
       });
       return;
     }
+    if (mutation.op === "native_queue_revoked") {
+      const targetSessionId =
+        mutation.runtimeSessionId ?? current.runtimeSessionId ?? null;
+      if (
+        !current.nativeQueue ||
+        (targetSessionId && current.nativeQueue.sessionId !== targetSessionId)
+      ) {
+        return;
+      }
+      const ordering = this.queueOrder(mutation.session);
+      ordering.handledSendNow = null;
+      this.commit(mutation.session, {
+        ...current,
+        nativeQueue: null,
+      });
+      return;
+    }
     if (mutation.op === "native_queue_state") {
       const targetSessionId =
         current.runtimeSessionId ?? mutation.runtimeSessionId ?? null;
@@ -2655,6 +2706,10 @@ export class NexusSessionStreamStore {
         incoming,
         current.observation?.owner,
         true,
+      );
+      noteNativeQueueSendNowState(
+        this.queueOrder(mutation.session),
+        nextNativeQueue,
       );
       if (nextNativeQueue === current.nativeQueue) return;
       this.commit(mutation.session, {
@@ -2692,9 +2747,40 @@ export class NexusSessionStreamStore {
           prev.sessionId === targetSessionId &&
           (!prev.owner || !incomingOwner || prev.owner === incomingOwner),
       );
-      if (sameBinding && (prev!.lastSendNow?.seq ?? 0) >= event.seq) {
+      const effectiveOwner =
+        incomingOwner ?? (sameBinding ? prev?.owner : undefined);
+      const ordering = this.queueOrder(mutation.session);
+      if (
+        isSendNowHandled(
+          ordering,
+          targetSessionId,
+          effectiveOwner,
+          event.seq,
+        )
+      ) {
         return;
       }
+      if (
+        sameBinding &&
+        prev &&
+        prev.trayCount === 0 &&
+        !prev.sending &&
+        (prev.lastSendNow?.seq ?? 0) >= event.seq
+      ) {
+        recordSendNowHandled(
+          ordering,
+          targetSessionId,
+          effectiveOwner,
+          event.seq,
+        );
+        return;
+      }
+      recordSendNowHandled(
+        ordering,
+        targetSessionId,
+        effectiveOwner,
+        event.seq,
+      );
       const nextNativeQueue: NexusNativeQueueState = sameBinding
         ? {
             ...prev!,
@@ -2704,7 +2790,7 @@ export class NexusSessionStreamStore {
           }
         : {
             sessionId: targetSessionId,
-            ...(incomingOwner ? { owner: incomingOwner } : {}),
+            ...(effectiveOwner ? { owner: effectiveOwner } : {}),
             revision: 0,
             trayObservable: true,
             trayCount: event.trayCount,
@@ -3232,13 +3318,25 @@ export class NexusSessionStreamStore {
         nextRuntimeSessionId,
       );
       const obsOwner = observation?.owner;
+      const explicitBindingLoss =
+        mutation.nativeQueueRevoked === true ||
+        (!incomingNativeQueue &&
+          ((observed &&
+            (observation?.state === "unavailable" ||
+              observation?.state === "unknown")) ||
+            (incoming !== undefined &&
+              (incoming.state === "unavailable" ||
+                incoming.state === "unknown") &&
+              !incoming.owner &&
+              mutation.observationReadCurrent === true)));
       const baseNativeQueue =
-        current.nativeQueue &&
-        ((nextRuntimeSessionId &&
-          current.nativeQueue.sessionId !== nextRuntimeSessionId) ||
-          (obsOwner &&
-            current.nativeQueue.owner &&
-            current.nativeQueue.owner !== obsOwner))
+        explicitBindingLoss ||
+        (current.nativeQueue &&
+          ((nextRuntimeSessionId &&
+            current.nativeQueue.sessionId !== nextRuntimeSessionId) ||
+            (obsOwner &&
+              current.nativeQueue.owner &&
+              current.nativeQueue.owner !== obsOwner)))
           ? null
           : current.nativeQueue;
       const nextNativeQueue = acceptNativeQueueUpdate(
@@ -3247,6 +3345,7 @@ export class NexusSessionStreamStore {
         obsOwner,
         true,
       );
+      noteNativeQueueSendNowState(ordering, nextNativeQueue);
       if (
         nextRuntimeSessionId === current.runtimeSessionId &&
         seenSourceEvents === current.seenSourceEvents &&
@@ -3799,6 +3898,7 @@ export class NexusSessionStreamStore {
         activityRevision: 0,
         commands: new Map(),
         receiptOnlyCompletions: new Map(),
+        handledSendNow: null,
       };
       this.queueOrdering.set(session, ordering);
     }
@@ -4551,7 +4651,73 @@ type QueueOrdering = {
   activityRevision: number;
   commands: Map<string, QueueEvidence>;
   receiptOnlyCompletions: Map<string, ReceiptOnlyCompletion>;
+  handledSendNow: { sessionId: string; owner?: string; seq: number } | null;
 };
+
+function isSendNowHandled(
+  ordering: QueueOrdering,
+  sessionId: string,
+  owner: string | undefined,
+  seq: number,
+): boolean {
+  const handled = ordering.handledSendNow;
+  if (!handled || handled.sessionId !== sessionId) return false;
+  if (handled.owner && owner && handled.owner !== owner) return false;
+  return handled.seq >= seq;
+}
+
+function recordSendNowHandled(
+  ordering: QueueOrdering,
+  sessionId: string,
+  owner: string | undefined,
+  seq: number,
+): void {
+  if (seq <= 0) return;
+  const handled = ordering.handledSendNow;
+  if (
+    handled &&
+    handled.sessionId === sessionId &&
+    (!handled.owner || !owner || handled.owner === owner)
+  ) {
+    ordering.handledSendNow = {
+      sessionId,
+      ...(owner ?? handled.owner ? { owner: owner ?? handled.owner } : {}),
+      seq: Math.max(handled.seq, seq),
+    };
+    return;
+  }
+  ordering.handledSendNow = {
+    sessionId,
+    ...(owner ? { owner } : {}),
+    seq,
+  };
+}
+
+function noteNativeQueueSendNowState(
+  ordering: QueueOrdering,
+  nq: NexusNativeQueueState | null,
+): void {
+  if (!nq) {
+    ordering.handledSendNow = null;
+    return;
+  }
+  const handled = ordering.handledSendNow;
+  if (
+    handled &&
+    (handled.sessionId !== nq.sessionId ||
+      (handled.owner && nq.owner && handled.owner !== nq.owner))
+  ) {
+    ordering.handledSendNow = null;
+  }
+  if (
+    nq.trayCount === 0 &&
+    !nq.sending &&
+    nq.lastSendNow &&
+    nq.lastSendNow.seq > 0
+  ) {
+    recordSendNowHandled(ordering, nq.sessionId, nq.owner, nq.lastSendNow.seq);
+  }
+}
 
 function compareQueueClock(
   leftSeq: number,

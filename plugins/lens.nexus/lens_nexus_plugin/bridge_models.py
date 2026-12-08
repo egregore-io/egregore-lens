@@ -60,7 +60,12 @@ from lens_nexus.models import (
     SupervisionReport,
     parse_subagents_field,
 )
-from lens_nexus.models.sessions import ConfigureSessionModelResult, QueueTurnObservation, PromptOutcome
+from lens_nexus.models.sessions import (
+    ConfigureSessionModelResult,
+    NativeQueueState,
+    PromptOutcome,
+    QueueTurnObservation,
+)
 from lens_nexus.models.runtime_telemetry import RuntimeModelReport
 
 
@@ -915,6 +920,9 @@ class NexusQueueSnapshotResult(_Camel):
     observation: QueueTurnObservation | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
+    native_queue: NativeQueueState | None = Field(
+        default=None, alias="nativeQueue", exclude_if=lambda value: value is None
+    )
     target: str
     session_id: str | None = Field(default=None, alias="sessionId")
     turn_active: bool = Field(default=False, alias="turnActive")
@@ -942,6 +950,11 @@ class NexusQueueSnapshotResult(_Camel):
             and self.observation.session_id != self.session_id
         ):
             raise ValueError("observation does not match the queue session")
+        if (
+            self.native_queue is not None
+            and self.native_queue.session_id != self.session_id
+        ):
+            raise ValueError("nativeQueue does not match the queue session")
         return self
 
 

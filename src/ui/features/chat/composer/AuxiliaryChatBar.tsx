@@ -848,23 +848,34 @@ type RuntimeQueueCapability = Extract<
 function DurableQueueRows({ queue }: { queue: RuntimeQueueCapability }) {
   const [sending, setSending] = useState(false);
   const sendingRef = useRef(false);
-  const { sendQueuedNow, sendNowDisabledReason } = queue;
-  if (queue.pendingMessages.length === 0) return null;
+  const { sendQueuedNow, sendNowDisabledReason, nativeQueueSummary } = queue;
+  if (
+    queue.pendingMessages.length === 0 &&
+    !nativeQueueSummary?.sending
+  ) {
+    return null;
+  }
   const isClientQueue = queue.authority === "client";
-  const hasNativeQueued = queue.pendingMessages.some(
-    (message) => message.deliveryEvidence === "native_queued",
-  );
+  const nativeSending = nativeQueueSummary?.sending === true;
+  const hasNativeQueued =
+    queue.pendingMessages.some(
+      (message) => message.deliveryEvidence === "native_queued",
+    ) ||
+    Boolean(nativeQueueSummary && nativeQueueSummary.trayCount > 0);
   // Claimed/started rows stay visible but are no longer queue-mutable. Reorder
   // only the still-queued subset so a claimed row never enters the runtime CAS.
   const mutableIds = queue.pendingMessages
     .filter(
       (message) =>
-        (message.state ?? "queued") === "queued" && message.mode !== "redirect",
+        (message.state ?? "queued") === "queued" &&
+        message.mode !== "redirect" &&
+        !message.readOnly,
     )
     .map((message) => message.id);
   let queuedCount = 0;
   let inProgressCount = 0;
   let attentionCount = 0;
+  let overflowCount = 0;
   for (const message of queue.pendingMessages) {
     const evidence = message.deliveryEvidence;
     const state = message.state ?? "queued";
@@ -873,27 +884,63 @@ function DurableQueueRows({ queue }: { queue: RuntimeQueueCapability }) {
       evidence === "terminal_uncertain";
     if (uncertain || state === "failed") {
       attentionCount += 1;
+    } else if (evidence === "nexus_overflow") {
+      overflowCount += message.queueMessageCount ?? 1;
     } else if (
       evidence === "native_queued" ||
       (!evidence && state === "queued")
     ) {
-      queuedCount += 1;
+      queuedCount += message.queueMessageCount ?? 1;
     } else {
       inProgressCount += 1;
     }
   }
-  const queueSummary =
-    attentionCount > 0
-      ? queuedCount > 0
-        ? `${queuedCount} queued · ${attentionCount} need attention`
-        : inProgressCount > 0
-          ? `${inProgressCount} in progress · ${attentionCount} need attention`
-          : `${attentionCount} ${attentionCount === 1 ? "message needs" : "messages need"} attention`
-      : queuedCount > 0
-        ? inProgressCount > 0
-          ? `${queuedCount} queued · ${inProgressCount} in progress`
-          : `${queuedCount} queued · sent when this turn ends`
-        : `${inProgressCount} ${inProgressCount === 1 ? "message" : "messages"} in progress`;
+  const effectiveOverflow = nativeQueueSummary
+    ? Math.max(overflowCount, nativeQueueSummary.overflowCount)
+    : overflowCount;
+  const effectiveTrayMessages = nativeQueueSummary
+    ? Math.max(queuedCount, nativeQueueSummary.trayMessageCount)
+    : queuedCount;
+  let queueSummary: string;
+  if (nativeQueueSummary) {
+    const parts: string[] = [];
+    if (nativeSending) {
+      const verb =
+        nativeQueueSummary.lastSendNowTrigger === "auto_threshold"
+          ? "Auto-sending"
+          : "Sending";
+      parts.push(
+        effectiveTrayMessages > 0
+          ? `${verb} ${effectiveTrayMessages} to agent…`
+          : `${verb} queued messages to agent…`,
+      );
+    } else if (effectiveTrayMessages > 0) {
+      parts.push(`${effectiveTrayMessages} queued in agent`);
+    }
+    if (effectiveOverflow > 0) {
+      parts.push(`${effectiveOverflow} waiting in Nexus`);
+    }
+    if (attentionCount > 0) {
+      parts.push(`${attentionCount} need attention`);
+    } else if (!nativeSending && inProgressCount > 0) {
+      parts.push(`${inProgressCount} in progress`);
+    }
+    queueSummary = parts.join(" · ") || `${queuedCount} queued · sent when this turn ends`;
+  } else {
+    queueSummary =
+      attentionCount > 0
+        ? queuedCount > 0
+          ? `${queuedCount} queued · ${attentionCount} need attention`
+          : inProgressCount > 0
+            ? `${inProgressCount} in progress · ${attentionCount} need attention`
+            : `${attentionCount} ${attentionCount === 1 ? "message needs" : "messages need"} attention`
+        : queuedCount > 0
+          ? inProgressCount > 0
+            ? `${queuedCount} queued · ${inProgressCount} in progress`
+            : `${queuedCount} queued · sent when this turn ends`
+          : `${inProgressCount} ${inProgressCount === 1 ? "message" : "messages"} in progress`;
+  }
+  const sendNowActive = sending || nativeSending;
   return (
     <div
       className="lens-composer-auxbar-queue u-stack"
@@ -906,9 +953,9 @@ function DurableQueueRows({ queue }: { queue: RuntimeQueueCapability }) {
         {hasNativeQueued && sendQueuedNow ? (
           <Button
             type="button"
-            disabled={sending || Boolean(sendNowDisabledReason)}
+            disabled={sendNowActive || Boolean(sendNowDisabledReason)}
             onClick={() => {
-              if (sendingRef.current || sendNowDisabledReason) return;
+              if (sendingRef.current || nativeSending || sendNowDisabledReason) return;
               sendingRef.current = true;
               setSending(true);
               void runUserAction(sendQueuedNow, {
@@ -923,10 +970,10 @@ function DurableQueueRows({ queue }: { queue: RuntimeQueueCapability }) {
             variant="ghost"
             size="xs"
             className="lens-composer-auxbar-send-all"
-            aria-label={sending ? "Sending…" : "Send queued now"}
+            aria-label={sendNowActive ? "Sending…" : "Send queued now"}
             title={sendNowDisabledReason ?? "Send all queued messages for this agent"}
           >
-            {sending ? "Sending…" : "Send now"}
+            {sendNowActive ? "Sending…" : "Send now"}
           </Button>
         ) : null}
       </div>
@@ -1058,17 +1105,30 @@ function DurableQueueRow({
   // T-539: the agent holds this input in its own queue. It is still waiting,
   // so it keeps the calm queued look whatever the command ledger says.
   const nativeQueued = message.deliveryEvidence === "native_queued";
+  const nexusOverflow = message.deliveryEvidence === "nexus_overflow";
   const displayState =
     pendingAction === "redirect" || redirected
       ? "steering"
-      : nativeQueued
+      : nativeQueued || nexusOverflow
         ? "queued"
         : state;
   const isQueuedWaiting =
-    nativeQueued || (!message.deliveryEvidence && state === "queued");
-  const waited = useQueuedWait(isQueuedWaiting ? (message.timestamp ?? null) : null);
+    nativeQueued || nexusOverflow || (!message.deliveryEvidence && state === "queued");
+  const waited = useQueuedWait(
+    isQueuedWaiting && message.timestamp > 0 ? message.timestamp : null,
+  );
   const parsedReply = parseReplyMessage(message.content);
   const displayContent = parsedReply.reply ? parsedReply.body : message.content;
+  const originBadge =
+    message.queueOrigin === "bus"
+      ? message.queueFrom
+        ? `${message.queueFrom}${(message.queueMessageCount ?? 1) > 1 ? ` · ${message.queueMessageCount} msgs` : ""}`
+        : (message.queueMessageCount ?? 1) > 1
+          ? `Bus · ${message.queueMessageCount} msgs`
+          : "Bus"
+      : message.queueOrigin === "terminal"
+        ? "TUI"
+        : null;
   const uncertain =
     message.deliveryEvidence === "reconciling" ||
     message.deliveryEvidence === "ack_pending_uncertain" ||
@@ -1079,13 +1139,19 @@ function DurableQueueRow({
       : uncertain
         ? "Unconfirmed"
         : message.deliveryEvidence === "dispatching"
-          ? "Dispatching"
+          ? message.queueLocation === "agent_tray"
+            ? "Sending"
+            : "Dispatching"
           : message.deliveryEvidence === "sent"
             ? "Sent"
-            : message.deliveryEvidence === "native_queued"
-              ? "Queued"
-              : durableQueueStateLabel(displayState);
-  const mutable = state === "queued" && !redirected;
+            : message.deliveryEvidence === "nexus_overflow"
+              ? "Waiting in Nexus"
+              : message.deliveryEvidence === "native_queued"
+                ? message.queueLocation === "agent_tray"
+                  ? "Queued in agent"
+                  : "Queued"
+                : durableQueueStateLabel(displayState);
+  const mutable = state === "queued" && !redirected && !message.readOnly;
   const canEdit = mutable && Boolean(onEdit);
   const effectiveEditing = editing && canEdit;
   useEffect(() => {
@@ -1195,6 +1261,11 @@ function DurableQueueRow({
           className="lens-composer-queue-text u-min-w-0 u-flex-1"
           title={displayContent}
         >
+          {originBadge ? (
+            <span className="lens-composer-queue-reply-badge" title={`Origin: ${originBadge}`}>
+              {`${originBadge} · `}
+            </span>
+          ) : null}
           {parsedReply.reply ? (
             <span className="lens-composer-queue-reply-badge" title={`Replying to ${parsedReply.reply.author}`}>
               {`↩ ${parsedReply.reply.author} · `}

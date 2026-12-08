@@ -5437,3 +5437,149 @@ def test_t1082_ownerless_steer_refusal_does_not_suppress_terminal_turn_active() 
             {"turnActive": False},
         ]
         assert reader.turn_active is False
+
+
+def test_t1120_queue_snapshot_and_live_native_queue_state_and_send_now_frames() -> None:
+    mutations: list[dict] = []
+    reader = _reader(mutations)
+    reader.expected_session_id = "s_agy"
+    reader.live = True
+
+    _feed(
+        reader,
+        {
+            "t": "queue.snapshot",
+            "target": "agy",
+            "sessionId": "s_agy",
+            "turnActive": True,
+            "steerCapability": "none",
+            "seq": 3,
+            "revision": 3,
+            "commands": [],
+            "observation": {
+                "sessionId": "s_agy",
+                "state": "nativeOpen",
+                "owner": "owner-1",
+                "revision": 1,
+                "steerCapability": "none",
+            },
+            "nativeQueue": {
+                "sessionId": "s_agy",
+                "owner": "owner-1",
+                "revision": 1,
+                "trayObservable": True,
+                "trayCount": 3,
+                "trayMessageCount": 3,
+                "trayCapacity": 16,
+                "autoSendNowThreshold": 10,
+                "sendNowAvailable": True,
+                "sending": False,
+                "tray": [
+                    {"index": 0, "preview": "first", "truncated": False, "sendNow": False, "origin": "operator", "messageCount": 1, "commandId": "cmd_1", "clientMessageId": "cm_1"},
+                    {"index": 1, "preview": "bus msg", "truncated": False, "sendNow": False, "origin": "bus", "messageCount": 1, "messageIds": ["m_2"]},
+                    {"index": 2, "preview": "third", "truncated": False, "sendNow": True, "origin": "terminal", "messageCount": 1},
+                ],
+                "overflowCount": 1,
+                "overflow": [
+                    {"index": 0, "origin": "bus", "id": "m_17", "from": "trisha", "preview": "overflow item", "createdAt": 1700},
+                ],
+            },
+        },
+    )
+
+    snaps = [m for m in mutations if m.get("op") == "queue_snapshot"]
+    assert len(snaps) == 1
+    assert snaps[0]["nativeQueue"]["trayCount"] == 3
+    assert snaps[0]["nativeQueue"]["overflowCount"] == 1
+    assert reader.queue_snapshot()["nativeQueue"]["trayCount"] == 3
+
+    # Stale owner queue.state and regressed revision must be ignored.
+    _feed(
+        reader,
+        {
+            "t": "queue.state",
+            "sessionId": "s_agy",
+            "owner": "owner-stale",
+            "revision": 99,
+            "trayObservable": True,
+            "trayCount": 0,
+            "trayMessageCount": 0,
+            "trayCapacity": 16,
+            "autoSendNowThreshold": 10,
+            "sendNowAvailable": False,
+            "sending": False,
+            "tray": [],
+            "overflowCount": 0,
+            "overflow": [],
+        },
+    )
+    _feed(
+        reader,
+        {
+            "t": "queue.state",
+            "sessionId": "s_agy",
+            "owner": "owner-1",
+            "revision": 0,
+            "trayObservable": True,
+            "trayCount": 0,
+            "trayMessageCount": 0,
+            "trayCapacity": 16,
+            "autoSendNowThreshold": 10,
+            "sendNowAvailable": False,
+            "sending": False,
+            "tray": [],
+            "overflowCount": 0,
+            "overflow": [],
+        },
+    )
+    assert [m for m in mutations if m.get("op") == "native_queue_state"] == []
+
+    # Live queue.send_now + advancing queue.state propagate cleanly.
+    _feed(
+        reader,
+        {
+            "t": "queue.send_now",
+            "sessionId": "s_agy",
+            "owner": "owner-1",
+            "event": {
+                "seq": 1,
+                "trigger": "manual",
+                "trayCount": 3,
+                "messageCount": 3,
+                "triggeredAt": 1800,
+            },
+        },
+    )
+    _feed(
+        reader,
+        {
+            "t": "queue.state",
+            "sessionId": "s_agy",
+            "owner": "owner-1",
+            "revision": 2,
+            "trayObservable": True,
+            "trayCount": 0,
+            "trayMessageCount": 0,
+            "trayCapacity": 16,
+            "autoSendNowThreshold": 10,
+            "sendNowAvailable": False,
+            "sending": False,
+            "tray": [],
+            "overflowCount": 0,
+            "overflow": [],
+            "lastSendNow": {
+                "seq": 1,
+                "trigger": "manual",
+                "trayCount": 3,
+                "messageCount": 3,
+                "triggeredAt": 1800,
+            },
+        },
+    )
+    send_now_muts = [m for m in mutations if m.get("op") == "native_queue_send_now"]
+    assert len(send_now_muts) == 1
+    assert send_now_muts[0]["sendNowEvent"]["trigger"] == "manual"
+    state_muts = [m for m in mutations if m.get("op") == "native_queue_state"]
+    assert len(state_muts) == 1
+    assert state_muts[0]["nativeQueue"]["trayCount"] == 0
+    assert reader.queue_snapshot()["nativeQueue"]["revision"] == 2

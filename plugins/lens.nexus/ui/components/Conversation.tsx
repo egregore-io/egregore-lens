@@ -2892,13 +2892,18 @@ function makeLiveConversation(ui: NexusUi) {
     );
     const queueSendNowGateway = sessionAuthority?.gatewayUrl ?? currentVisit.gateway;
     const queueSendNowBlocked = mode === "session"
-      ? sendNowDisabledReason({
+      ? (sendNowDisabledReason({
           connected: status?.connected === true && !snapshot.gatewayOffline,
           bound: Boolean(sessionAuthority && queueSendNowGateway && laneMember),
           harness,
           queueAuthorityAvailable: streamSnapshot.queueAuthority.available,
           daemonAvailable: status?.sendNowAvailable === true && status.gatewayUrl === queueSendNowGateway,
-        })
+        }) ??
+        (queueProjection?.nativeQueueSummary &&
+        !queueProjection.nativeQueueSummary.sending &&
+        !queueProjection.nativeQueueSummary.sendNowAvailable
+          ? "Waiting for the agent to accept Send now"
+          : undefined))
       : undefined;
     const remoteUnreachable =
       ((mode === "session" && !linkedSourceBlocked && !sessionUnretained) ||
@@ -3040,6 +3045,9 @@ function makeLiveConversation(ui: NexusUi) {
                   },
                   ...(queueSendNowBlocked
                     ? { sendNowDisabledReason: queueSendNowBlocked }
+                    : {}),
+                  ...(queueProjection.nativeQueueSummary
+                    ? { nativeQueueSummary: queueProjection.nativeQueueSummary }
                     : {}),
                 },
               }

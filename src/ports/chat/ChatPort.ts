@@ -32,7 +32,8 @@ export type PendingMessage = {
     | "reconciling"
     | "dispatching"
     | "sent"
-    | "native_queued";
+    | "native_queued"
+    | "nexus_overflow";
   id: string;
   content: string;
   attachments?: ChatMediaAttachment[];
@@ -55,6 +56,13 @@ export type PendingMessage = {
   revision?: number;
   sequence?: number;
   error?: string;
+  /** Live TUI tray / Nexus overflow provenance (T-1120). */
+  queueOrigin?: "operator" | "bus" | "terminal";
+  queueLocation?: "agent_tray" | "nexus_overflow";
+  queueFrom?: string;
+  queueMessageCount?: number;
+  /** True for non-editable rows (e.g. bus/terminal items in the agent TUI tray or Nexus overflow). */
+  readOnly?: boolean;
 };
 
 export type ChatSessionStatus = "booting" | "ready" | "running" | "error";

@@ -22,7 +22,15 @@ from urllib.parse import parse_qs, urlencode, urlsplit
 import aiohttp
 import httpx
 from lens_nexus.models.hook_requests import HOOK_FRAMES
-from lens_nexus.models.sessions import QueueTurnObservation, QueueSnapshot, QueueCommand, QueueReceipt, TerminalCommandReceipt
+from lens_nexus.models.sessions import (
+    NativeQueueSendNowEvent,
+    NativeQueueState,
+    QueueCommand,
+    QueueReceipt,
+    QueueSnapshot,
+    QueueTurnObservation,
+    TerminalCommandReceipt,
+)
 from .occurrence import text_occurrence_id, tool_occurrence_id, generated_message_identity
 
 
@@ -3352,10 +3360,14 @@ class ObserveReader:
                 seq_present = _is_valid_nonneg_wire_int(event.get("seq"))
                 emit_full_snapshot = False
                 emit_observation_only = False
+                accepted_native_queue: dict[str, Any] | None = None
                 with self._lock:
                     incoming = snapshot.get("observation")
                     previous = self._queue_snapshot.get("observation")
                     accepted = _current_observation(previous, incoming)
+                    incoming_nq = snapshot.get("nativeQueue")
+                    previous_nq = self._queue_snapshot.get("nativeQueue")
+                    accepted_native_queue = _current_native_queue(previous_nq, incoming_nq)
                     malformed_obs = (
                         "observation" in event
                         and event["observation"] is not None
@@ -3380,19 +3392,27 @@ class ObserveReader:
                         if accepted is None or not has_valid_session or malformed_obs:
                             return
                         self._queue_snapshot = {
-                            **self._queue_snapshot, "observation": accepted
+                            **self._queue_snapshot, "observation": accepted,
+                            **({"nativeQueue": accepted_native_queue} if accepted_native_queue is not None else {}),
                         }
                         emit_observation_only = True
                     elif membership_accepted:
+                        next_nq = accepted_native_queue if accepted_native_queue is not None else (
+                            previous_nq if incoming_nq is None and previous_nq is not None
+                            and previous_nq.get("sessionId") == snapshot.get("sessionId") else None
+                        )
                         self._queue_snapshot = {
                             **snapshot,
                             **({"observation": accepted or previous}
                                if accepted or previous else {}),
+                            **({"nativeQueue": next_nq} if next_nq is not None else {}),
                         }
+                        accepted_native_queue = next_nq
                         emit_full_snapshot = True
                     elif accepted is not None and has_valid_session and not malformed_obs:
                         self._queue_snapshot = {
-                            **self._queue_snapshot, "observation": accepted
+                            **self._queue_snapshot, "observation": accepted,
+                            **({"nativeQueue": accepted_native_queue} if accepted_native_queue is not None else {}),
                         }
                         emit_observation_only = True
                     if membership_accepted:
@@ -3440,6 +3460,7 @@ class ObserveReader:
                             "redirectMode": snapshot["steerCapability"],
                             "runtimeSessionId": snapshot["sessionId"],
                             **({"observation": accepted} if accepted is not None else {}),
+                            **({"nativeQueue": accepted_native_queue} if accepted_native_queue is not None else {}),
                         }
                     )
                 elif emit_observation_only and accepted is not None:
@@ -3448,9 +3469,78 @@ class ObserveReader:
                             "op": "queue_snapshot",
                             "runtimeSessionId": snapshot["sessionId"],
                             "observation": accepted,
+                            **({"nativeQueue": accepted_native_queue} if accepted_native_queue is not None else {}),
                         }
                     )
                 self._emit_stop_verified_idle_diag(snapshot, accepted)
+                return
+            if frame_t == "queue.state":
+                expected_session_id = getattr(self, "expected_session_id", None)
+                raw_session_id = (
+                    event.get("sessionId")
+                    if isinstance(event.get("sessionId"), str) and event.get("sessionId")
+                    else None
+                )
+                if not raw_session_id or (expected_session_id and raw_session_id != expected_session_id):
+                    return
+                try:
+                    parsed_nq = NativeQueueState.model_validate(event).model_dump(by_alias=True)
+                except (ValueError, TypeError):
+                    return
+                emit_nq: dict[str, Any] | None = None
+                with self._lock:
+                    known_owner = getattr(self, "_accepted_native_observation_owner", None)
+                    incoming_owner = parsed_nq.get("owner")
+                    if known_owner and incoming_owner and incoming_owner != known_owner:
+                        return
+                    accepted_nq = _current_native_queue(
+                        self._queue_snapshot.get("nativeQueue"), parsed_nq
+                    )
+                    if accepted_nq is not None:
+                        self._queue_snapshot = {
+                            **self._queue_snapshot,
+                            "nativeQueue": accepted_nq,
+                        }
+                        emit_nq = accepted_nq
+                if emit_nq is not None:
+                    self._emit_mutation(
+                        {
+                            "op": "native_queue_state",
+                            "runtimeSessionId": emit_nq["sessionId"],
+                            "nativeQueue": emit_nq,
+                        }
+                    )
+                return
+            if frame_t == "queue.send_now":
+                expected_session_id = getattr(self, "expected_session_id", None)
+                raw_session_id = (
+                    event.get("sessionId")
+                    if isinstance(event.get("sessionId"), str) and event.get("sessionId")
+                    else None
+                )
+                if not raw_session_id or (expected_session_id and raw_session_id != expected_session_id):
+                    return
+                raw_event = event.get("event")
+                if not isinstance(raw_event, dict):
+                    return
+                try:
+                    parsed_ev = NativeQueueSendNowEvent.model_validate(raw_event).model_dump(by_alias=True)
+                except (ValueError, TypeError):
+                    return
+                raw_owner = event.get("owner")
+                owner = raw_owner.strip() if isinstance(raw_owner, str) and raw_owner.strip() else None
+                with self._lock:
+                    known_owner = getattr(self, "_accepted_native_observation_owner", None)
+                    if known_owner and owner and owner != known_owner:
+                        return
+                self._emit_mutation(
+                    {
+                        "op": "native_queue_send_now",
+                        "runtimeSessionId": raw_session_id,
+                        **({"owner": owner} if owner else {}),
+                        "sendNowEvent": parsed_ev,
+                    }
+                )
                 return
             if frame_t == "command.transition":
                 try:
@@ -6792,8 +6882,17 @@ def _normalize_queue_snapshot(
                 observation = candidate.model_dump(by_alias=True)
     except (ValueError, TypeError):
         pass
+    native_queue = None
+    try:
+        if value.get("nativeQueue") is not None:
+            candidate_nq = NativeQueueState.model_validate(value["nativeQueue"])
+            if candidate_nq.session_id == value.get("sessionId"):
+                native_queue = candidate_nq.model_dump(by_alias=True)
+    except (ValueError, TypeError):
+        pass
     return {
         **({"observation": observation} if observation is not None else {}),
+        **({"nativeQueue": native_queue} if native_queue is not None else {}),
         "target": str(value.get("target") or target),
         "sessionId": (
             value.get("sessionId")
@@ -6806,6 +6905,26 @@ def _normalize_queue_snapshot(
         "revision": _non_negative_int(value.get("revision")),
         "commands": commands,
     }
+
+
+def _current_native_queue(previous: dict | None, incoming: dict | None) -> dict | None:
+    """Native queue revisions are owner-local and monotonic."""
+    if incoming is None:
+        return None
+    if previous is None:
+        return incoming
+    if previous.get("sessionId") != incoming.get("sessionId"):
+        return incoming
+    prev_owner = previous.get("owner")
+    inc_owner = incoming.get("owner")
+    if prev_owner and not inc_owner:
+        return None
+    if prev_owner and inc_owner and prev_owner == inc_owner:
+        old = _non_negative_int(previous.get("revision"))
+        new = _non_negative_int(incoming.get("revision"))
+        if new < old:
+            return None
+    return incoming
 
 
 def _current_observation(previous: dict | None, incoming: dict | None) -> dict | None:

@@ -363,6 +363,11 @@ class SessionStream:
             self._queue_snapshot = frame
             self._binding_ready.set()
             return
+        if frame_type in ("queue.state", "queue.send_now"):
+            self._require_target_session(frame, required=True)
+            if frame_type == "queue.state" and isinstance(self._queue_snapshot, dict):
+                self._queue_snapshot = {**self._queue_snapshot, "nativeQueue": frame}
+            return
         if frame_type in ("input.ack", "input.err"):
             self._require_target_session(
                 frame,

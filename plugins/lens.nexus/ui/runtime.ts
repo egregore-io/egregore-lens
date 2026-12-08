@@ -55,6 +55,7 @@ import {
   isRowMarkdownSettled,
   isSourceNewer,
   mergeToolOccurrenceRows,
+  normalizeNativeQueueState,
   normalizeTurnObservation,
   operatorInput,
   rowIdentity,
@@ -64,6 +65,7 @@ import {
   type NexusCompactionKey,
   type NexusCompactionObservation,
   type NexusLiveSavedCeiling,
+  type NexusNativeQueueState,
   type NexusQueueCommand,
   type NexusQueueDismissal,
   type NexusQueueState,
@@ -967,6 +969,8 @@ export class NexusUi {
       [
         "queue_snapshot",
         "queue_transition",
+        "native_queue_state",
+        "native_queue_send_now",
         "input_ack",
         "input_error",
         "input_uncertain",
@@ -5313,6 +5317,15 @@ export class NexusUi {
     redirectMode: NexusRedirectMode;
     revision: number;
     sequence: number;
+    nativeQueueSummary?: {
+      trayCount: number;
+      trayMessageCount: number;
+      trayCapacity: number;
+      overflowCount: number;
+      sending: boolean;
+      sendNowAvailable: boolean;
+      lastSendNowTrigger?: "manual" | "auto_threshold";
+    };
   } {
     const key = this.sessionLaneKey(target, authority);
     const state = this.sessionStream.getSnapshot(key);
@@ -5326,50 +5339,192 @@ export class NexusUi {
       const submission = state.nativeSubmissions.get(clientId);
       return submission?.commandId !== command.commandId || submission.text !== command.text;
     };
+    const isDismissedOrCompact = (command: NexusQueueCommand): boolean =>
+      Boolean(
+        (command.clientMessageId &&
+          this.isCurrentQueueCorrelation(command, command.clientMessageId) &&
+          compactPrompts?.get(command.clientMessageId)?.text === command.text) ||
+          this.sessionStream.isQueueCommandDismissed(
+            key,
+            command.localProjectionId ?? command.commandId,
+          ),
+      );
+    const mapCommandRow = (
+      command: NexusQueueCommand,
+      overrides?: Partial<PendingMessage>,
+    ): PendingMessage => ({
+      id: command.localProjectionId ?? command.commandId,
+      commandId: command.commandId,
+      ...(command.clientMessageId
+        ? { clientMessageId: command.clientMessageId }
+        : {}),
+      ...(command.sessionId ? { sessionId: command.sessionId } : {}),
+      content: command.text,
+      timestamp: command.createdAt,
+      state: command.state,
+      ...(command.mode === "queue" || command.mode === "redirect"
+        ? { mode: command.mode }
+        : {}),
+      ...(command.revision !== undefined
+        ? { revision: command.revision }
+        : {}),
+      ...(command.sequence !== undefined
+        ? { sequence: command.sequence }
+        : {}),
+      ...(command.error ? { error: command.error } : {}),
+      ...(command.nativeQueued === true
+        ? { deliveryEvidence: "native_queued" as const }
+        : command.deliveryEvidence
+          ? { deliveryEvidence: command.deliveryEvidence }
+          : command.state === "started"
+            ? { deliveryEvidence: "dispatching" as const }
+            : command.state === "completed"
+              ? { deliveryEvidence: "sent" as const }
+              : {}),
+      ...overrides,
+    });
+
+    const nq: NexusNativeQueueState | null =
+      state.nativeQueue &&
+      state.nativeQueue.trayObservable &&
+      (!state.runtimeSessionId || state.nativeQueue.sessionId === state.runtimeSessionId)
+        ? state.nativeQueue
+        : null;
+
+    if (nq) {
+      const byCommandId = new Map<string, NexusQueueCommand>();
+      const byClientId = new Map<string, NexusQueueCommand>();
+      for (const command of commands.values()) {
+        byCommandId.set(command.commandId, command);
+        if (command.clientMessageId) {
+          byClientId.set(command.clientMessageId, command);
+        }
+      }
+      const representedCommandIds = new Set<string>();
+      const messages: PendingMessage[] = [];
+
+      // 1. Live TUI tray items in exact TUI order (operator, bus, or terminal).
+      for (const item of nq.tray) {
+        const matched =
+          (item.commandId ? byCommandId.get(item.commandId) : undefined) ??
+          (item.clientMessageId ? byClientId.get(item.clientMessageId) : undefined);
+        if (matched) {
+          representedCommandIds.add(matched.commandId);
+          if (isDismissedOrCompact(matched)) continue;
+          messages.push(
+            mapCommandRow(matched, {
+              state: nq.sending ? "started" : "completed",
+              deliveryEvidence: nq.sending ? "dispatching" : "native_queued",
+              queueOrigin: item.origin,
+              queueLocation: "agent_tray",
+              queueMessageCount: item.messageCount,
+              readOnly: true,
+            }),
+          );
+          continue;
+        }
+        const stableKey =
+          item.commandId ??
+          item.clientMessageId ??
+          (item.messageIds && item.messageIds.length > 0
+            ? `native-tray:bus:${item.messageIds.join(",")}`
+            : `native-tray:${item.origin}:${item.index}:${item.preview}`);
+        messages.push({
+          id: stableKey,
+          ...(item.commandId ? { commandId: item.commandId } : {}),
+          ...(item.clientMessageId ? { clientMessageId: item.clientMessageId } : {}),
+          sessionId: nq.sessionId,
+          content: item.truncated && !item.preview.endsWith("…") && !item.preview.endsWith("...")
+            ? `${item.preview}…`
+            : item.preview,
+          timestamp: 0,
+          state: nq.sending ? "started" : "completed",
+          deliveryEvidence: nq.sending ? "dispatching" : "native_queued",
+          queueOrigin: item.origin,
+          queueLocation: "agent_tray",
+          queueMessageCount: item.messageCount,
+          readOnly: true,
+        });
+      }
+
+      // 2. Nexus FIFO overflow items (past cap 16) in exact FIFO order.
+      for (const item of nq.overflow) {
+        if (item.origin === "operator") {
+          const matched =
+            byCommandId.get(item.id) ??
+            (item.clientMessageId ? byClientId.get(item.clientMessageId) : undefined);
+          if (matched) {
+            representedCommandIds.add(matched.commandId);
+            if (isDismissedOrCompact(matched)) continue;
+            messages.push(
+              mapCommandRow(matched, {
+                deliveryEvidence: "nexus_overflow",
+                queueOrigin: "operator",
+                queueLocation: "nexus_overflow",
+                queueMessageCount: 1,
+              }),
+            );
+            continue;
+          }
+        }
+        messages.push({
+          id: `native-overflow:${item.origin}:${item.id}`,
+          ...(item.clientMessageId ? { clientMessageId: item.clientMessageId } : {}),
+          sessionId: nq.sessionId,
+          content: item.preview,
+          timestamp: item.createdAt,
+          state: "queued",
+          deliveryEvidence: "nexus_overflow",
+          queueOrigin: item.origin,
+          queueLocation: "nexus_overflow",
+          ...(item.from ? { queueFrom: item.from } : {}),
+          queueMessageCount: 1,
+          readOnly: true,
+        });
+      }
+
+      // 3. Remaining local/in-flight/failed/uncertain operator commands not yet in tray/overflow.
+      // Completed nativeQueued commands that are NO LONGER in the observable TUI tray are cleared
+      // immediately so GUI and TUI stay in lockstep on Send now or natural turn drain.
+      for (const command of commands.values()) {
+        if (representedCommandIds.has(command.commandId)) continue;
+        if (command.state === "cancelled" || isDismissedOrCompact(command)) continue;
+        if (command.state === "completed") continue;
+        messages.push(mapCommandRow(command));
+      }
+
+      const showSummary =
+        nq.trayCount > 0 || nq.overflowCount > 0 || nq.sending;
+      return {
+        messages,
+        redirectMode: state.redirectMode ?? "none",
+        revision: state.queueRevision ?? 0,
+        sequence: state.queueSequence ?? 0,
+        ...(showSummary
+          ? {
+              nativeQueueSummary: {
+                trayCount: nq.trayCount,
+                trayMessageCount: nq.trayMessageCount,
+                trayCapacity: nq.trayCapacity,
+                overflowCount: nq.overflowCount,
+                sending: nq.sending,
+                sendNowAvailable: nq.sendNowAvailable,
+                ...(nq.lastSendNow ? { lastSendNowTrigger: nq.lastSendNow.trigger } : {}),
+              },
+            }
+          : {}),
+      };
+    }
+
     return {
       messages: [...commands.values()]
         .filter(
           (command) =>
             (command.state !== "completed" || awaitingNativeSubmit(command)) &&
             command.state !== "cancelled" &&
-            !(command.clientMessageId &&
-              this.isCurrentQueueCorrelation(command, command.clientMessageId) &&
-              compactPrompts?.get(command.clientMessageId)?.text === command.text) &&
-            !this.sessionStream.isQueueCommandDismissed(
-              key,
-              command.localProjectionId ?? command.commandId,
-            ),
+            !isDismissedOrCompact(command),
         )
-        .map((command) => ({
-          id: command.localProjectionId ?? command.commandId,
-          commandId: command.commandId,
-          ...(command.clientMessageId
-            ? { clientMessageId: command.clientMessageId }
-            : {}),
-          ...(command.sessionId ? { sessionId: command.sessionId } : {}),
-          content: command.text,
-          timestamp: command.createdAt,
-          state: command.state,
-          ...(command.mode === "queue" || command.mode === "redirect"
-            ? { mode: command.mode }
-            : {}),
-          ...(command.revision !== undefined
-            ? { revision: command.revision }
-            : {}),
-          ...(command.sequence !== undefined
-            ? { sequence: command.sequence }
-            : {}),
-          ...(command.error ? { error: command.error } : {}),
-          ...(command.nativeQueued === true
-            ? { deliveryEvidence: "native_queued" as const }
-            : command.deliveryEvidence
-            ? { deliveryEvidence: command.deliveryEvidence }
-            : command.state === "started"
-              ? { deliveryEvidence: "dispatching" as const }
-              : command.state === "completed"
-                ? { deliveryEvidence: "sent" as const }
-                : {}),
-        })),
+        .map((command) => mapCommandRow(command)),
       redirectMode: state.redirectMode ?? "none",
       revision: state.queueRevision ?? 0,
       sequence: state.queueSequence ?? 0,
@@ -5476,14 +5631,25 @@ export class NexusUi {
     authority?: NexusSessionLaneAuthority,
   ): Promise<void> {
     const lane = this.captureQueueLane(target, authority);
-    if (!this.sessionStream.getSnapshot(lane.key).queueAuthority.available) {
+    const streamSnap = this.sessionStream.getSnapshot(lane.key);
+    if (!streamSnap.queueAuthority.available) {
       throw new Error("Queue state unavailable");
     }
-    const waiting = this.queueProjection(target, authority).messages.some(
-      (message) =>
-        message.deliveryEvidence === "native_queued" &&
-        message.sessionId === lane.args.sessionId,
+    const nq = streamSnap.nativeQueue;
+    const observableTrayWaiting = Boolean(
+      nq &&
+        nq.trayObservable &&
+        nq.sessionId === lane.args.sessionId &&
+        nq.trayCount > 0 &&
+        !nq.sending,
     );
+    const waiting =
+      observableTrayWaiting ||
+      this.queueProjection(target, authority).messages.some(
+        (message) =>
+          message.deliveryEvidence === "native_queued" &&
+          message.sessionId === lane.args.sessionId,
+      );
     if (!waiting) {
       throw new Error("No messages are waiting in this agent's queue");
     }
@@ -10437,6 +10603,10 @@ function normalizeQueueSnapshot(
     redirectMode: capability,
     observation: normalizeTurnObservation(
       wire.observation,
+      typeof wire.sessionId === "string" ? wire.sessionId : null,
+    ),
+    nativeQueue: normalizeNativeQueueState(
+      wire.nativeQueue,
       typeof wire.sessionId === "string" ? wire.sessionId : null,
     ),
     // Activity is applied separately through the observation read fence.

@@ -801,6 +801,16 @@ export type ChatQueueAddOnCapability = {
   sendQueuedNow?(): Promise<void> | void;
   /** Why Send queued now is unavailable on this lane. */
   sendNowDisabledReason?: string;
+  /** Live TUI tray + Nexus overflow summary synced from Nexus (T-1120). */
+  nativeQueueSummary?: {
+    trayCount: number;
+    trayMessageCount: number;
+    trayCapacity: number;
+    overflowCount: number;
+    sending: boolean;
+    sendNowAvailable: boolean;
+    lastSendNowTrigger?: "manual" | "auto_threshold";
+  };
 };
 
 export type ChatControlRequestsAddOnCapability = {

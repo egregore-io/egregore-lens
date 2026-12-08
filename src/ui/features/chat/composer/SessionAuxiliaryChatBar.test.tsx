@@ -449,4 +449,143 @@ describe("SessionAuxiliaryChatBar unified control requests and queue rows", () =
       );
     });
   });
+
+  it("T-1120: renders queued-in-agent tray count, Nexus overflow, Send now sending states, and clears when drained", () => {
+    const sendQueuedNow = vi.fn(async () => {});
+    const makeNativeQueueContract = (
+      pendingMessages: PendingMessage[],
+      nativeQueueSummary?: {
+        trayCount: number;
+        trayMessageCount: number;
+        trayCapacity: number;
+        overflowCount: number;
+        sending: boolean;
+        sendNowAvailable: boolean;
+        lastSendNowTrigger?: "manual" | "auto_threshold";
+      },
+    ): ChatContract =>
+      buildChatContract({
+        ...makeSessionContract(),
+        addOns: {
+          ...createUnavailableChatAddOns(),
+          queue: {
+            available: true,
+            authority: "runtime",
+            redirectMode: "none",
+            pendingMessages,
+            sendQueuedNow,
+            ...(nativeQueueSummary ? { nativeQueueSummary } : {}),
+          },
+        },
+      });
+
+    const waitingMessages: PendingMessage[] = [
+      {
+        id: "cmd_1",
+        commandId: "cmd_1",
+        content: "check the build log",
+        timestamp: 1000,
+        state: "completed",
+        deliveryEvidence: "native_queued",
+        queueOrigin: "operator",
+        queueLocation: "agent_tray",
+        queueMessageCount: 1,
+        readOnly: true,
+      },
+      {
+        id: "native-tray:bus:m_2",
+        content: "trisha ping",
+        timestamp: 0,
+        state: "completed",
+        deliveryEvidence: "native_queued",
+        queueOrigin: "bus",
+        queueLocation: "agent_tray",
+        queueMessageCount: 2,
+        readOnly: true,
+      },
+      {
+        id: "native-overflow:bus:m_17",
+        content: "overflow from peeta",
+        timestamp: 1700,
+        state: "queued",
+        deliveryEvidence: "nexus_overflow",
+        queueOrigin: "bus",
+        queueLocation: "nexus_overflow",
+        queueFrom: "peeta",
+        queueMessageCount: 1,
+        readOnly: true,
+      },
+    ];
+
+    const view = render(
+      <ChatContractProvider
+        contract={makeNativeQueueContract(waitingMessages, {
+          trayCount: 2,
+          trayMessageCount: 3,
+          trayCapacity: 16,
+          overflowCount: 1,
+          sending: false,
+          sendNowAvailable: true,
+        })}
+      >
+        <AuxiliaryChatBar />
+      </ChatContractProvider>,
+    );
+
+    expect(
+      screen.getByText("3 queued in agent · 1 waiting in Nexus"),
+    ).toBeTruthy();
+    expect(screen.getAllByText("Queued in agent")).toHaveLength(2);
+    expect(screen.getByText("Waiting in Nexus")).toBeTruthy();
+    expect(screen.getByText("Bus · 2 msgs ·")).toBeTruthy();
+    expect(screen.getByText("peeta ·")).toBeTruthy();
+    // Read-only tray and bus overflow rows must not expose edit/cancel buttons.
+    expect(screen.queryByRole("button", { name: "Edit queued message" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Cancel queued message" })).toBeNull();
+
+    const sendNowBtn = screen.getByRole("button", {
+      name: "Send queued now",
+    }) as HTMLButtonElement;
+    expect(sendNowBtn.disabled).toBe(false);
+    fireEvent.click(sendNowBtn);
+    expect(sendQueuedNow).toHaveBeenCalledTimes(1);
+
+    // Auto-10 Send now transitions summary and rows visibly to sending.
+    view.rerender(
+      <ChatContractProvider
+        contract={makeNativeQueueContract(
+          waitingMessages.slice(0, 2).map((m) => ({
+            ...m,
+            state: "started",
+            deliveryEvidence: "dispatching",
+          })),
+          {
+            trayCount: 2,
+            trayMessageCount: 10,
+            trayCapacity: 16,
+            overflowCount: 0,
+            sending: true,
+            sendNowAvailable: false,
+            lastSendNowTrigger: "auto_threshold",
+          },
+        )}
+      >
+        <AuxiliaryChatBar />
+      </ChatContractProvider>,
+    );
+    expect(screen.getByText("Auto-sending 10 to agent…")).toBeTruthy();
+    expect(screen.getAllByText("Sending")).toHaveLength(2);
+    const sendingBtn = screen.getByRole("button", {
+      name: "Sending…",
+    }) as HTMLButtonElement;
+    expect(sendingBtn.disabled).toBe(true);
+
+    // Once agy drains the tray, the queue bar disappears completely.
+    view.rerender(
+      <ChatContractProvider contract={makeNativeQueueContract([])}>
+        <AuxiliaryChatBar />
+      </ChatContractProvider>,
+    );
+    expect(screen.queryByTestId("durable-command-queue")).toBeNull();
+  });
 });

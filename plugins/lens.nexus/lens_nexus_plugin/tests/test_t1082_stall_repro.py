@@ -206,3 +206,60 @@ def test_t1082_topic_event_reader_does_not_silently_ignore_gateway_subscribe_err
         "T-1082 repro: TopicEventReader._consume() silently ignored Gateway subscribe.err "
         "while WS stayed open with a permanently unsubscribed DM/thread topic"
     )
+
+
+def test_t1082_delayed_observe_stop_cannot_kill_reopened_chat_reader(tmp_path):
+    """On a quick B -> A -> B chat switch (or warm TTL expiry racing reopen), a delayed
+    observe_stop carrying the old observerEpoch must NOT stop the freshly reopened
+    ObserveReader at a newer mount_epoch."""
+    from lens_nexus_plugin.bridge_models import NexusObserveArgs
+
+    backend = backend_module.NexusBackend(
+        SimpleNamespace(
+            storage=SimpleNamespace(get=lambda *_a: None, set=lambda *_a: None),
+            storage_dir=tmp_path,
+        )
+    )
+    backend._session_source_generation = "gen-1"
+
+    class _EpochObserver:
+        def __init__(self, mount_epoch: int):
+            self.name = "beta"
+            self.expected_agent_id = "a_s_beta"
+            self.expected_session_id = "s_beta"
+            self.expected_node = None
+            self.mount_epoch = mount_epoch
+            self.source_generation = "gen-1"
+            self.stopped = False
+            self._base_url = GATEWAY
+            self._lock = threading.Lock()
+            self._events = []
+            self._last_stream_id = None
+            self._stream_id_cleared = False
+
+        def tail(self):
+            return []
+
+        def stop(self):
+            self.stopped = True
+
+    reopened = _EpochObserver(mount_epoch=2)
+    key = backend._observers._reader_key(GATEWAY, "beta", "s_beta", "a_s_beta", None)
+    backend._observers._readers[key] = reopened
+
+    app_handle = SimpleNamespace(emit=lambda *_a, **_kw: None)
+    stale_stop = NexusObserveArgs(
+        name="beta",
+        agentId="a_s_beta",
+        sessionId="s_beta",
+        gateway=GATEWAY,
+        sourceGeneration="gen-1",
+        observerEpoch=1,
+    )
+    asyncio.run(backend.observe_stop(stale_stop, app_handle))
+
+    assert reopened.stopped is False, (
+        "T-1082 repro: delayed observe_stop(observerEpoch=1) killed reopened ObserveReader(mount_epoch=2)"
+    )
+    assert key in backend._observers._readers
+

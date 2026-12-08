@@ -148,6 +148,8 @@ export type NexusStreamRow = {
   sourceSeq?: string | number | null;
   /** Affirmative settlement attested by ObserveReader.tail() for already-ended messages. */
   settled?: boolean;
+  /** Authoritative turn-end marker attested by ObserveReader on RUN_FINISHED. */
+  turnEnded?: boolean;
 };
 
 /** The agent-hook document a saved Gateway record carries, if it is one. */
@@ -1457,7 +1459,15 @@ export class NexusSessionStreamStore {
           (changedDuringBootstrap && !snapshotIsProvablyNewer))
       ) {
         const keptRev = prevRev ?? current.revision;
-        nextRows.set(id, row);
+        const keptRow =
+          snapshot &&
+          snapshot.turnEnded === true &&
+          !row.turnEnded &&
+          !current.openRowIds.has(id) &&
+          sameExactTurnEndVersion(row, snapshot, sameLedger)
+            ? { ...row, turnEnded: true }
+            : row;
+        nextRows.set(id, keptRow);
         rowRevisions.set(id, keptRev);
         if (current.openRowIds.has(id)) {
           openRowIds.add(id);
@@ -1505,6 +1515,13 @@ export class NexusSessionStreamStore {
       ) {
         const snapRev = rowRevisions.get(id);
         if (snapRev !== undefined) settledRowRevisions.set(id, snapRev);
+        if (
+          row.turnEnded === true &&
+          !snapshot.turnEnded &&
+          sameExactTurnEndVersion(row, snapshot, sameLedger)
+        ) {
+          nextRows.set(id, { ...snapshot, turnEnded: true });
+        }
       }
     }
     const sameLedger =
@@ -4096,6 +4113,34 @@ function sameCanonicalContent(
     (row.tool?.args ?? null) === (saved.tool?.args ?? null) &&
     (row.tool?.result ?? null) === (saved.tool?.result ?? null) &&
     Boolean(row.previewIncomplete) === Boolean(saved.previewIncomplete);
+}
+
+/**
+ * Authoritative `turnEnded` proof belongs only to the exact proved row identity
+ * and source version on the same ledger. Visible text equality alone is never
+ * turn proof, and an older/different source version or unstamped legacy row
+ * must never project `turnEnded` onto a newer or distinct row.
+ */
+function sameExactTurnEndVersion(
+  left: NexusStreamRow,
+  right: NexusStreamRow,
+  sameLedger: boolean,
+): boolean {
+  if (!sameLedger) return false;
+  if (left.settled === false || right.settled === false) return false;
+  const leftOcc =
+    typeof left.occurrenceId === "string" ? left.occurrenceId.trim() : "";
+  const rightOcc =
+    typeof right.occurrenceId === "string" ? right.occurrenceId.trim() : "";
+  if (leftOcc !== rightOcc) return false;
+  const leftSeq =
+    left.sourceSeq != null ? String(left.sourceSeq).trim() : "";
+  const rightSeq =
+    right.sourceSeq != null ? String(right.sourceSeq).trim() : "";
+  if (leftSeq !== rightSeq) return false;
+  const hasScopedSeq = /^.+:\d+$/.test(leftSeq);
+  if (!leftOcc && !hasScopedSeq) return false;
+  return sameCanonicalContent(left, right);
 }
 
 function hasCurrentQueueCorrelation(command: NexusQueueCommand): boolean {

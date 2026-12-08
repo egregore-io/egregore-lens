@@ -2964,3 +2964,126 @@ it("T-1082 v7: positive establishment proof anchors shared-occurrence empty open
   expect(distinctLiveRow?.projection).toBe("live-aggregate");
   expect(distinctLiveRow?.recordedTurnEnded).toBeUndefined();
 });
+
+it("T-1114 propagates liveTurnEnded and preserves recordedTurnEnded across saved+live merges and tool-only turns", async () => {
+  const { ui } = setupCustom({ memberAgent: "claude" });
+  await ui.store.refresh();
+  const key = ui.sessionLaneKey("trisha", authority);
+
+  const saved = [
+    savedHookEvent(
+      1,
+      {
+        kind: "tool_call",
+        data: { id: "tool-only-1", tool: "Bash", status: "done", input: "true", content: "" },
+      },
+      10,
+    ),
+    savedHookEvent(2, { kind: "turn_end", data: { reason: "completed" } }, 11),
+    savedHookEvent(
+      3,
+      {
+        kind: "text",
+        data: { itemId: "item-ws", occurrenceId: "occ-ws", text: "No response requested." },
+      },
+      20,
+    ),
+    savedHookEvent(4, { kind: "turn_end", data: { reason: "completed" } }, 21),
+    savedHookEvent(
+      5,
+      {
+        kind: "text",
+        data: { itemId: "item-short", occurrenceId: "occ-short", text: "Short" },
+      },
+      30,
+    ),
+    savedHookEvent(6, { kind: "turn_end", data: { reason: "completed" } }, 31),
+  ];
+
+  // Live rows:
+  // 1) Matching tool row (preferSavedBody is false for tools) -> preserves recordedTurnEnded.
+  // 2) Live row with trailing newline (preferSavedBody is false, normalized matches saved) -> preserves recordedTurnEnded + liveTurnEnded.
+  // 3) Live row with extra real words beyond saved body -> does NOT inherit saved recordedTurnEnded.
+  // 4) Pure live row with turnEnded=true -> projects liveTurnEnded=true.
+  const liveTool = {
+    id: "live-tool-only-1",
+    occurrenceId: "occ-tool-only-1",
+    role: "tool",
+    when: 10,
+    text: "",
+    tool: { id: "tool-only-1", name: "Bash", status: "done", args: "true", result: "" },
+    sourceSeq: 10,
+  };
+  const liveWs = {
+    id: "live-ws",
+    occurrenceId: "occ-ws",
+    messageId: "item-ws",
+    role: "agent",
+    when: 20,
+    text: "No response requested.\n",
+    settled: true,
+    turnEnded: true,
+    sourceSeq: 20,
+  };
+  const liveLonger = {
+    id: "live-short",
+    occurrenceId: "occ-short",
+    messageId: "item-short",
+    role: "agent",
+    when: 30,
+    text: "Short plus extra live continuation",
+    settled: true,
+    sourceSeq: 30,
+  };
+  const liveOnly = {
+    id: "live-only-noop",
+    occurrenceId: "occ-live-only-noop",
+    messageId: "item-live-only",
+    role: "agent",
+    when: 40,
+    text: "No response requested.",
+    settled: true,
+    turnEnded: true,
+    sourceSeq: 40,
+  };
+
+  ui.sessionStream.seed(
+    key,
+    [...saved, liveTool, liveWs, liveLonger, liveOnly] as never,
+    false,
+    0,
+    {
+      canonicalRowIds: saved.map((row) => row.id),
+      canonicalContent: saved as never,
+      liveRowIds: [liveTool.id, liveWs.id, liveLonger.id, liveOnly.id],
+      hasBefore: false,
+      hasAfter: false,
+      beforeCursor: null,
+      headRootId: "file-t1114",
+      headRevision: 6,
+    },
+  );
+
+  const rows = ui.sessionConversationRows("trisha", "Earl", authority);
+  const toolRow = rows.find((row) => row.tool?.id === "tool-only-1");
+  expect(toolRow?.recordedTurnEnded).toBe(true);
+
+  const wsRow = rows.find((row) => row.messageId === "item-ws");
+  expect(wsRow).toMatchObject({
+    body: "No response requested.\n",
+    recordedTurnEnded: true,
+    liveTurnEnded: true,
+    markdownSettled: true,
+  });
+
+  const longerRow = rows.find((row) => row.messageId === "item-short");
+  expect(longerRow?.body).toBe("Short plus extra live continuation");
+  expect(longerRow?.recordedTurnEnded).toBeUndefined();
+
+  const liveOnlyRow = rows.find((row) => row.messageId === "item-live-only");
+  expect(liveOnlyRow).toMatchObject({
+    body: "No response requested.",
+    liveTurnEnded: true,
+    markdownSettled: true,
+  });
+});

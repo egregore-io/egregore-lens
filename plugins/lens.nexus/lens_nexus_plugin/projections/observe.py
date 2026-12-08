@@ -565,6 +565,10 @@ class ObserveReader:
         self._markdown_settled_rows: dict[
             int, tuple[tuple[str, str, str], str, str, str, bytes]
         ] = {}
+        # Active-turn output rows (id(row) -> cursor identity) and rows whose
+        # turn closed cleanly on RUN_FINISHED (T-1114). Evicted with _events.
+        self._current_turn_rows: dict[int, tuple[str, int] | None] = {}
+        self._turn_ended_rows: set[int] = set()
         self._open_tool_arg_chunks: dict[str, list[str]] = {}
         self._open_tool_arg_chars: dict[str, int] = {}
         self._input_queue = _InputDeque()
@@ -987,6 +991,7 @@ class ObserveReader:
             getattr(self, "_open_side_channel_open_cursors", {}).clear()
             getattr(self, "_open_message_open_cursors", {}).clear()
             self._latest_run_started_cursor = None
+            getattr(self, "_current_turn_rows", {}).clear()
             getattr(self, "_recording_carried_tools", {}).clear()
             self._recording_committed_checkpoint = _CHECKPOINT_UNREAD
             self._recording_receipt_dirty = False
@@ -1009,6 +1014,7 @@ class ObserveReader:
             getattr(self, "_open_side_channel_open_cursors", {}).clear()
             getattr(self, "_open_message_open_cursors", {}).clear()
             self._latest_run_started_cursor = None
+            getattr(self, "_current_turn_rows", {}).clear()
             getattr(self, "_recording_carried_tools", {}).clear()
             self._recording_committed_checkpoint = _CHECKPOINT_UNREAD
             self._recording_receipt_dirty = False
@@ -1036,6 +1042,7 @@ class ObserveReader:
                 getattr(self, "_open_message_open_cursors", {}).clear()
                 getattr(self, "_fenced_terminal_closure_keys", {}).clear()
                 self._latest_run_started_cursor = None
+                getattr(self, "_current_turn_rows", {}).clear()
                 self._initial_stream_id_unconfirmed = False
                 self._stream_id_cleared = True
             return
@@ -1056,6 +1063,7 @@ class ObserveReader:
                 getattr(self, "_open_message_open_cursors", {}).clear()
                 getattr(self, "_fenced_terminal_closure_keys", {}).clear()
                 self._latest_run_started_cursor = None
+                getattr(self, "_current_turn_rows", {}).clear()
                 self._initial_stream_id_unconfirmed = False
                 self._stream_id_cleared = True
 
@@ -1310,6 +1318,8 @@ class ObserveReader:
                 "_open_message_chars",
                 "_open_markdown_proof",
                 "_markdown_settled_rows",
+                "_current_turn_rows",
+                "_turn_ended_rows",
                 "_open_tool_arg_chunks",
                 "_open_tool_arg_chars",
                 "_settled_tools",
@@ -1360,35 +1370,43 @@ class ObserveReader:
             self._recording_committed_checkpoint = _CHECKPOINT_UNREAD
             self._recording_receipt_dirty = False
 
+    def _snapshot_with_settlement_locked(
+        self, event: dict[str, Any]
+    ) -> dict[str, Any]:
+        snapshot = _snapshot_row(event)
+        row_id = str(event.get("id") or "")
+        if row_id in self._open_message_chunks:
+            snapshot["text"] = "".join(
+                self._open_message_chunks[row_id]
+            )
+        tool = snapshot.get("tool")
+        if isinstance(tool, dict):
+            arg_key = row_id or str(event.get("occurrenceId") or "")
+            if arg_key and arg_key in self._open_tool_arg_chunks:
+                tool["args"] = "".join(self._open_tool_arg_chunks[arg_key])
+        bound = getattr(self, "_live_source_bound", None)
+        proof = getattr(self, "_markdown_settled_rows", {}).get(id(event))
+        source_seq = snapshot.get("sourceSeq")
+        if (
+            proof is not None
+            and bound is not None
+            and row_id not in getattr(self, "_open_messages", ())
+            and row_id not in self._open_message_chunks
+            and source_seq is not None
+            and proof[0] == bound
+            and proof[2] == snapshot.get("occurrenceId")
+            and proof[3] == str(source_seq)
+            and proof[4] == _markdown_text_digest(snapshot.get("text", ""))
+        ):
+            snapshot["settled"] = True
+        if id(event) in getattr(self, "_turn_ended_rows", ()):
+            snapshot["turnEnded"] = True
+        return snapshot
+
     def _tail_locked(self, limit: int = 200) -> list[dict[str, Any]]:
         rows: list[dict[str, Any]] = []
         for event in self._events:
-            snapshot = _snapshot_row(event)
-            row_id = str(event.get("id") or "")
-            if row_id in self._open_message_chunks:
-                snapshot["text"] = "".join(
-                    self._open_message_chunks[row_id]
-                )
-            tool = snapshot.get("tool")
-            if isinstance(tool, dict):
-                arg_key = row_id or str(event.get("occurrenceId") or "")
-                if arg_key and arg_key in self._open_tool_arg_chunks:
-                    tool["args"] = "".join(self._open_tool_arg_chunks[arg_key])
-            bound = getattr(self, "_live_source_bound", None)
-            proof = getattr(self, "_markdown_settled_rows", {}).get(id(event))
-            source_seq = snapshot.get("sourceSeq")
-            if (
-                proof is not None
-                and bound is not None
-                and row_id not in getattr(self, "_open_messages", ())
-                and row_id not in self._open_message_chunks
-                and source_seq is not None
-                and proof[0] == bound
-                and proof[2] == snapshot.get("occurrenceId")
-                and proof[3] == str(source_seq)
-                and proof[4] == _markdown_text_digest(snapshot.get("text", ""))
-            ):
-                snapshot["settled"] = True
+            snapshot = self._snapshot_with_settlement_locked(event)
             if (
                 snapshot.get("tool")
                 or snapshot.get("text")
@@ -3891,7 +3909,7 @@ class ObserveReader:
                     # replayable facts, not instructions to reapply live state.
                     event_key = _event_dedupe_key({**event, "streamEventId": event["cursor"]})
             if event_key is not None:
-                owed_settled_rows: list[dict[str, Any]] = []
+                owed_settled_snapshots: list[dict[str, Any]] = []
                 owed_emit_idle = False
                 handled_duplicate = False
                 with self._lock:
@@ -3903,14 +3921,6 @@ class ObserveReader:
                             term_id = closure_keys.get(event_key)
                             if term_id is None:
                                 term_id = valid_cursor_identity
-                            owed_settled_rows = self._settle_terminal_rows_locked(
-                                failed=(event.get("type") == "RUN_ERROR"),
-                                event=event,
-                                before_cursor=term_id,
-                            )
-                            if not self._is_unprojectable_fenced_locked():
-                                closure_keys.pop(event_key, None)
-                            native_owned = self._has_accepted_native_observation_locked()
                             latest_run_started = getattr(self, "_latest_run_started_cursor", None)
                             newer_run_started = (
                                 term_id is not None
@@ -3918,6 +3928,22 @@ class ObserveReader:
                                 and latest_run_started[0] == term_id[0]
                                 and latest_run_started[1] > term_id[1]
                             )
+                            owed_settled_rows = self._settle_terminal_rows_locked(
+                                failed=(event.get("type") == "RUN_ERROR"),
+                                event=event,
+                                before_cursor=term_id,
+                                mark_turn_end=(
+                                    event.get("type") == "RUN_FINISHED"
+                                    and not newer_run_started
+                                ),
+                            )
+                            owed_settled_snapshots = [
+                                self._snapshot_with_settlement_locked(settled_row)
+                                for settled_row in owed_settled_rows
+                            ]
+                            if not self._is_unprojectable_fenced_locked():
+                                closure_keys.pop(event_key, None)
+                            native_owned = self._has_accepted_native_observation_locked()
                             if (
                                 not native_owned
                                 and not self._has_open_items_locked()
@@ -3989,8 +4015,7 @@ class ObserveReader:
                 if handled_duplicate:
                     if owed_emit_idle:
                         self._emit_mutation({"op": "turn_active", "turnActive": False})
-                    for settled_row in owed_settled_rows:
-                        snapshot = _snapshot_row(settled_row)
+                    for snapshot in owed_settled_snapshots:
                         self._emit_mutation({"op": "upsert", "row": snapshot})
                         row_id = snapshot.get("id")
                         if isinstance(row_id, str) and row_id:
@@ -4267,6 +4292,7 @@ class ObserveReader:
         # Native owner/revision evidence outranks uncorrelated run brackets,
         # including a delayed START arriving after verified idle. Keep row
         # projection/settlement below independent of the lane's working bit.
+        mark_turn_end = False
         if event_type in ("RUN_STARTED", "RUN_FINISHED", "RUN_ERROR"):
             next_turn_active = event_type == "RUN_STARTED"
             replay_id = event_key
@@ -4278,11 +4304,12 @@ class ObserveReader:
                     replay_id = f"{raw_id}:{event_type}"
             should_emit_turn_active = False
             with self._lock:
+                advanced_run_started = False
                 if event_type == "RUN_STARTED":
                     run_id = _recording_cursor_identity(event.get("cursor"))
-                    if run_id is not None and (
-                        "epoch" not in event or event.get("epoch") == run_id[0]
-                    ):
+                    if run_id is None:
+                        advanced_run_started = True
+                    elif "epoch" not in event or event.get("epoch") == run_id[0]:
                         prev_run = getattr(self, "_latest_run_started_cursor", None)
                         if (
                             prev_run is None
@@ -4290,6 +4317,7 @@ class ObserveReader:
                             or run_id[1] > prev_run[1]
                         ):
                             self._latest_run_started_cursor = run_id
+                            advanced_run_started = True
                 native_owned = self._has_accepted_native_observation_locked()
                 newer_run_started = False
                 if event_type in ("RUN_FINISHED", "RUN_ERROR"):
@@ -4307,6 +4335,10 @@ class ObserveReader:
                 already_seen = replay_id is not None and replay_id in seen_turn_keys
                 if replay_id is not None and not already_seen:
                     _bounded_add(seen_turn_keys, replay_id, _SEEN_EVENT_LIMIT)
+                if event_type == "RUN_STARTED" and not already_seen and advanced_run_started:
+                    getattr(self, "_current_turn_rows", {}).clear()
+                if event_type == "RUN_FINISHED" and not newer_run_started and not already_seen:
+                    mark_turn_end = True
                 if not native_owned and not newer_run_started and not already_seen:
                     self.turn_active = next_turn_active
                     should_emit_turn_active = True
@@ -4315,13 +4347,25 @@ class ObserveReader:
                     "op": "turn_active", "turnActive": next_turn_active
                 })
         if event_type in ("RUN_FINISHED", "RUN_ERROR"):
-            self._settle_terminal_rows(failed=event_type == "RUN_ERROR", event=event)
+            self._settle_terminal_rows(
+                failed=event_type == "RUN_ERROR",
+                event=event,
+                mark_turn_end=mark_turn_end,
+            )
             if event_type == "RUN_FINISHED":
                 return "projected"
         normalized = _normalize(event)
         if normalized is not None:
+            event_cursor_identity = (
+                _recording_cursor_identity(event.get("cursor"))
+                if isinstance(event, dict)
+                else None
+            )
             with self._lock:
-                self._append_event_locked(normalized)
+                self._append_event_locked(
+                    normalized,
+                    cursor_identity=event_cursor_identity,
+                )
             self._emit_mutation(
                 {
                     "op": "upsert",
@@ -4341,6 +4385,7 @@ class ObserveReader:
         failed: bool,
         event=None,
         before_cursor: tuple[str, int] | None = None,
+        mark_turn_end: bool = False,
     ) -> list[dict[str, Any]]:
         """Finalize the live overlay at a terminal turn boundary (caller holds _lock)."""
         def _within_scope(open_id: tuple[str, int] | None) -> bool:
@@ -4474,9 +4519,76 @@ class ObserveReader:
             self._open_message_chars.clear()
             if isinstance(open_markdown_proof, dict):
                 open_markdown_proof.clear()
+        turn_rows = getattr(self, "_current_turn_rows", None)
+        term_id = (
+            before_cursor
+            if before_cursor is not None
+            else (
+                _recording_cursor_identity(event.get("cursor"))
+                if isinstance(event, dict)
+                else None
+            )
+        )
+        valid_term_epoch = (
+            term_id is None
+            or not isinstance(event, dict)
+            or "epoch" not in event
+            or event.get("epoch") == term_id[0]
+        )
+        if failed:
+            if turn_rows is not None and valid_term_epoch:
+                if term_id is None:
+                    turn_rows.clear()
+                else:
+                    for key, rcur in list(turn_rows.items()):
+                        if rcur is None or (
+                            rcur[0] == term_id[0] and rcur[1] <= term_id[1]
+                        ):
+                            turn_rows.pop(key, None)
+        elif mark_turn_end and turn_rows and valid_term_epoch:
+            end_row: dict[str, Any] | None = None
+            for candidate in reversed(self._events):
+                cand_id = id(candidate)
+                if cand_id not in turn_rows:
+                    continue
+                if not (candidate.get("tool") or candidate.get("text")):
+                    continue
+                rcur = turn_rows.get(cand_id)
+                if term_id is not None:
+                    if rcur is not None and (
+                        rcur[0] != term_id[0] or rcur[1] > term_id[1]
+                    ):
+                        continue
+                    if rcur is None:
+                        latest_run = getattr(self, "_latest_run_started_cursor", None)
+                        if latest_run is not None and latest_run[0] != term_id[0]:
+                            continue
+                end_row = candidate
+                break
+            if end_row is not None:
+                ended_rows = getattr(self, "_turn_ended_rows", None)
+                if ended_rows is None:
+                    ended_rows = self._turn_ended_rows = set()
+                ended_rows.add(id(end_row))
+                if not any(existing is end_row for existing in settled):
+                    settled.append(end_row)
+            if term_id is None:
+                turn_rows.clear()
+            else:
+                for key, rcur in list(turn_rows.items()):
+                    if rcur is None or (
+                        rcur[0] == term_id[0] and rcur[1] <= term_id[1]
+                    ):
+                        turn_rows.pop(key, None)
         return settled
 
-    def _settle_terminal_rows(self, *, failed: bool, event=None) -> None:
+    def _settle_terminal_rows(
+        self,
+        *,
+        failed: bool,
+        event=None,
+        mark_turn_end: bool = False,
+    ) -> None:
         """Finalize the live overlay at a terminal turn boundary.
 
         A harness can terminate without TEXT_MESSAGE_END/TOOL_CALL_RESULT.
@@ -4485,21 +4597,34 @@ class ObserveReader:
         repaired by replay after the durable cursor.
         """
         with self._lock:
-            settled = self._settle_terminal_rows_locked(failed=failed, event=event)
-        for row in settled:
-            snapshot = _snapshot_row(row)
+            settled = self._settle_terminal_rows_locked(
+                failed=failed,
+                event=event,
+                mark_turn_end=mark_turn_end,
+            )
+            snapshots = [
+                self._snapshot_with_settlement_locked(row) for row in settled
+            ]
+        for snapshot in snapshots:
             self._emit_mutation({"op": "upsert", "row": snapshot})
             row_id = snapshot.get("id")
             if isinstance(row_id, str) and row_id:
                 self._emit_mutation({"op": "settle", "rowId": row_id})
 
-    def _append_event_locked(self, row: dict[str, Any]) -> None:
+    def _append_event_locked(
+        self,
+        row: dict[str, Any],
+        *,
+        cursor_identity: tuple[str, int] | None = None,
+    ) -> None:
         if (
             self._events.maxlen is not None
             and len(self._events) >= self._events.maxlen
         ):
             evicted = self._events[0]
             getattr(self, "_markdown_settled_rows", {}).pop(id(evicted), None)
+            getattr(self, "_turn_ended_rows", set()).discard(id(evicted))
+            getattr(self, "_current_turn_rows", {}).pop(id(evicted), None)
             if evicted.get("role") == "tool":
                 unfinished = getattr(self, "_unfinished_tool_rows", None)
                 if unfinished:
@@ -4521,6 +4646,15 @@ class ObserveReader:
                         if side_open_cursors is not None:
                             side_open_cursors.pop(key, None)
         self._events.append(row)
+        if (
+            row.get("role") in ("agent", "tool")
+            and not row.get("evidence")
+            and row.get("channel") not in ("reasoning", "compaction", "command")
+        ):
+            turn_rows = getattr(self, "_current_turn_rows", None)
+            if turn_rows is None:
+                turn_rows = self._current_turn_rows = {}
+            turn_rows[id(row)] = cursor_identity
 
     def _consume_line(self, line: str) -> None:
         if not line.startswith("data:"):
@@ -5110,7 +5244,7 @@ class ObserveReader:
                         open_item_cursors[bracket_key] = opened_cursor
                     self._open_message_chunks[message_id] = []
                     self._open_message_chars[message_id] = 0
-                    self._append_event_locked(row)
+                    self._append_event_locked(row, cursor_identity=identity)
                     mutations.append(
                         {
                             "op": "upsert",
@@ -5255,7 +5389,7 @@ class ObserveReader:
         self._open_tool_arg_chunks[arg_key] = [existing_args] if existing_args else []
         self._open_tool_arg_chars[arg_key] = len(existing_args)
         if not any(event is existing for event in self._events):
-            self._append_event_locked(existing)
+            self._append_event_locked(existing, cursor_identity=identity)
 
     def _apply_side_channel_tool_locked(
         self,
@@ -5272,7 +5406,10 @@ class ObserveReader:
         """Update a distinct unfinished/cold-materialized tool row in place without
         disturbing any currently open row in _open_tools[tool_id]."""
         if not any(ev is target_row for ev in self._events):
-            self._append_event_locked(target_row)
+            self._append_event_locked(
+                target_row,
+                cursor_identity=_recording_cursor_identity(event.get("cursor")),
+            )
         side_open = getattr(self, "_open_side_channel_tools", None)
         if side_open is None:
             side_open = self._open_side_channel_tools = {}
@@ -5600,7 +5737,7 @@ class ObserveReader:
                             arg_key = _tool_arg_key(row, tool_id)
                             self._open_tool_arg_chunks[arg_key] = []
                             self._open_tool_arg_chars[arg_key] = 0
-                            self._append_event_locked(row)
+                            self._append_event_locked(row, cursor_identity=identity)
                             cold_materialized = True
             if kind == "TOOL_CALL_START":
                 if row is not None:
@@ -5696,7 +5833,7 @@ class ObserveReader:
                         arg_key = _tool_arg_key(row, tool_id)
                         self._open_tool_arg_chunks[arg_key] = []
                         self._open_tool_arg_chars[arg_key] = 0
-                        self._append_event_locked(row)
+                        self._append_event_locked(row, cursor_identity=identity)
                         mutations.append(
                             {
                                 "op": "upsert",

@@ -303,8 +303,10 @@ type HistoryRow = {
   tool?: NexusObserveToolCall | null;
   /** Affirmative exact-version settlement from sessionStreamStore.settledRowRevisions. */
   markdownSettled?: boolean;
-  /** A saved turn-end follows this exact final text item. */
+  /** A saved turn-end follows this exact final text/tool item. */
   recordedTurnEnded?: boolean;
+  /** An authoritative live RUN_FINISHED closed the turn at this final item. */
+  liveTurnEnded?: boolean;
   /** Saved history this lane has not read lies just before this row. */
   gapBefore?: boolean;
 };
@@ -4303,6 +4305,7 @@ export class NexusUi {
     >();
     let openUnkeyed: { kind: "text" | "thinking"; row: HistoryRow } | null = null;
     let finalText: HistoryRow | undefined;
+    let finalTool: HistoryRow | undefined;
     // An unread stretch of history before a record marks the next drawn row
     // (the record itself may draw nothing, such as a turn end).
     let gapPending = false;
@@ -4345,6 +4348,7 @@ export class NexusUi {
       const eventKey = observeEventKey(event);
       if (breaks.has(rowIdentity(event))) {
         finalText = undefined;
+        finalTool = undefined;
         textItems.clear();
         openUnkeyed = null;
         // Unkeyed legacy compaction markers cannot be safely correlated across an unread gap.
@@ -4694,6 +4698,7 @@ export class NexusUi {
               (savedTextItemCounts.get(rawItemId) ?? 0) + 1,
             );
             finalText = row;
+            finalTool = undefined;
           }
           recordSavedAnchor(
             eventIndex,
@@ -4720,10 +4725,14 @@ export class NexusUi {
           ...(kind === "thinking" ? { channel: "reasoning" as const } : {}),
         };
         openUnkeyed = { kind, row };
-        if (kind === "text") finalText = row;
+        if (kind === "text") {
+          finalText = row;
+          finalTool = undefined;
+        }
         push(row);
       } else if (kind === "user_input" && typeof data.text === "string") {
         finalText = undefined;
+        finalTool = undefined;
         textItems.clear();
         openUnkeyed = null;
         const row: HistoryRow = { ...base, author: me, authorKind: "human", mine: true, presence: null,
@@ -4745,7 +4754,9 @@ export class NexusUi {
         push(row);
       } else if (kind === "turn_end") {
         if (finalText) finalText.recordedTurnEnded = true;
+        else if (finalTool) finalTool.recordedTurnEnded = true;
         finalText = undefined;
+        finalTool = undefined;
         openUnkeyed = null;
       } else if (kind === "tool_call" && typeof data.id === "string" && data.id) {
         const existing = tools.get(data.id);
@@ -4769,6 +4780,7 @@ export class NexusUi {
         openUnkeyed = null;
         const row: HistoryRow = { ...base, ...agentFields, body: "", tool };
         tools.set(data.id, row);
+        finalTool = row;
         const toolAnchorId = data.id.trim();
         recordSavedAnchor(
           eventIndex,
@@ -5138,6 +5150,10 @@ export class NexusUi {
           (savedRow.markdownSettled === true ||
             (liveProjected.markdownSettled === true &&
               savedNormalizedMatchesLive));
+        const preserveRecordedTurnEnded =
+          !liveIncomplete &&
+          savedRow?.recordedTurnEnded === true &&
+          (Boolean(liveRow.tool) || savedNormalizedMatchesLive);
         const merged: HistoryRow = preferSavedBody
           ? {
               ...liveProjected,
@@ -5154,7 +5170,12 @@ export class NexusUi {
                 ? { when: savedRow.when }
                 : {}),
             }
-          : liveProjected;
+          : preserveRecordedTurnEnded
+            ? {
+                ...liveProjected,
+                recordedTurnEnded: true,
+              }
+            : liveProjected;
         const hasAnchorGap =
           carriedGap ||
           breaks.has(rowIdentity(savedEvent)) ||
@@ -5238,6 +5259,7 @@ export class NexusUi {
             ...(isRowMarkdownSettled(state, rowIdentity(event))
               ? { markdownSettled: true }
               : {}),
+            ...(event.turnEnded === true ? { liveTurnEnded: true } : {}),
           }),
       ...(event.occurrenceId ? { occurrenceId: event.occurrenceId } : {}),
       messageId: event.evidence ? null : event.messageId ?? event.id ?? null,

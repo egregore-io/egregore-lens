@@ -1,9 +1,11 @@
 // @vitest-environment jsdom
-// T-1082 chat-switch stale-messages reproductions (Earl's trial Lens f6db13a3):
-// Scenario: open A, let B receive messages while away, switch to B.
-// Proves that pre-switch cached live rows (when > 0) bury newer Gateway saved
-// messages (when === 0) above old messages at the bottom of the chat on switch,
-// and that observe_stop omits observerEpoch fencing on rapid B -> A -> B switches.
+// T-1082 chat-switch recovery and unrecorded-reply preservation controls:
+// - Evicted >100-row lane and warm post-60s-TTL lane switches with exact saved
+//   coverage render newer saved messages at the bottom and resubscribe live tail.
+// - Park a saved head + unrecorded live reply; reopen with an unrelated PACT
+//   append and held, failed, or unchanged observe -> preserve the unrecorded
+//   reply until exact coverage proves retirement (Bob's T-1082 R1 hold control).
+// - observe_stop carries observerEpoch so delayed stops cannot kill reopened lanes.
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { PluginContext } from "./plugin-api";
 import { NexusUi, type NexusSessionLaneAuthority } from "./runtime";
@@ -39,7 +41,7 @@ function savedHook(
   document: Doc,
 ) {
   const id = `nexus-hook:v1:${binding.sessionId}:${revision}`;
-  // Production gateway_recording.py:339 stamps every saved recording row with when=0.
+  // Production gateway_recording.py stamps saved recording rows with when=0.
   return {
     id,
     occurrenceId: id,
@@ -77,11 +79,17 @@ function savedHook(
   };
 }
 
-function liveText(id: string, text: string, when: number, role: "agent" | "operator" = "agent") {
+function liveText(
+  id: string,
+  text: string,
+  when: number,
+  role: "agent" | "operator" = "agent",
+  occurrenceId: string = id,
+) {
   return {
     id,
-    occurrenceId: id,
-    messageId: null,
+    occurrenceId,
+    messageId: id,
     role,
     when,
     text,
@@ -91,29 +99,29 @@ function liveText(id: string, text: string, when: number, role: "agent" | "opera
   };
 }
 
-describe("T-1082: chat-switch stale messages (open A, let B receive messages, switch to B)", () => {
-  it("T-1082 chat-switch (evicted >100-row lane): switching from A to B shows B's newer messages at the bottom, not stale cached live messages, and live tail resubscribes", async () => {
+describe("T-1082: chat-switch recovery, observe_stop epoch fence, and unrecorded-reply preservation", () => {
+  it("T-1082 chat-switch (evicted >100-row lane): covered prior reply anchors at its saved slot so newer messages render at the bottom and live tail resubscribes", async () => {
     vi.useFakeTimers();
     const listeners = new Map<string, Set<(event: unknown) => void>>();
     const emit = (channel: string, payload: unknown) => {
       for (const cb of listeners.get(channel) ?? []) cb(payload);
     };
 
-    // B's pre-switch durable history: 110 saved rows (>100 warm trim budget -> evicted on close).
     const oldSavedB = Array.from({ length: 110 }, (_, idx) => {
       const rev = idx + 1;
       return savedHook(authB, rev, {
         kind: "text",
-        data: { text: `B old saved message ${rev}` },
+        data: {
+          text: `B old saved message ${rev}`,
+          ...(rev === 109 ? { itemId: "msg-b-109", occurrenceId: "occ-b-109" } : {}),
+          ...(rev === 110 ? { itemId: "msg-b-110", occurrenceId: "occ-b-110" } : {}),
+        },
       });
     });
-    // Cached live rows witnessed on B BEFORE switching to A (wall-clock when > 0).
     const oldLiveB = [
-      liveText("live-old-b-1", "B old cached live message 109", 1_700_000_109_000),
-      liveText("live-old-b-2", "B old cached live message 110", 1_700_000_110_000),
+      liveText("msg-b-109", "B old saved message 109", 1_700_000_109_000, "agent", "occ-b-109"),
+      liveText("msg-b-110", "B old saved message 110", 1_700_000_110_000, "agent", "occ-b-110"),
     ];
-    // Messages received by B WHILE Earl is on chat A (committed to Gateway PACT with when=0;
-    // daemon evicted mem.stream_events at turn_end so fresh observe_tail returns []).
     let bReceivedWhileAway = false;
     const newSavedWhileAwayB = [
       savedHook(authB, 111, {
@@ -122,7 +130,7 @@ describe("T-1082: chat-switch stale messages (open A, let B receive messages, sw
       }),
       savedHook(authB, 112, {
         kind: "text",
-        data: { text: "B brand-new reply while Earl was on A" },
+        data: { text: "B brand-new reply while Earl was on A", itemId: "msg-b-112" },
       }),
       savedHook(authB, 113, { kind: "turn_end", data: {} }),
     ];
@@ -160,8 +168,6 @@ describe("T-1082: chat-switch stale messages (open A, let B receive messages, sw
       if (verb === "observe_tail") {
         observeTailEpochs.push({ target: String(args?.name ?? ""), epoch: args?.observerEpoch });
         if (args?.sessionId === authB.sessionId) {
-          // On initial open, B's live reader held oldLiveB; after observe_stop + reopen,
-          // daemon evicted mem.stream_events at turn_end so fresh ObserveReader has [].
           return {
             events: bReceivedWhileAway ? [] : oldLiveB,
             live: true,
@@ -256,7 +262,6 @@ describe("T-1082: chat-switch stale messages (open A, let B receive messages, sw
     instances.push(ui);
     await ui.store.refresh();
 
-    // 1. Open chat B first, then switch to chat A (B > 100 rows -> evicted + observe_stop'd).
     const releaseB1 = ui.retainSessionObserver("beta", authB.sessionId, authB);
     await ui.bootstrapSession("beta", authB.sessionId, true, authB);
     releaseB1();
@@ -265,10 +270,8 @@ describe("T-1082: chat-switch stale messages (open A, let B receive messages, sw
     const releaseA = ui.retainSessionObserver("alpha", authA.sessionId, authA);
     await ui.bootstrapSession("alpha", authA.sessionId, true, authA);
 
-    // 2. While Earl is on chat A, chat B receives new messages.
     bReceivedWhileAway = true;
 
-    // 3. Switch from chat A back to chat B.
     releaseA();
     await Promise.resolve();
     const releaseB2 = ui.retainSessionObserver("beta", authB.sessionId, authB);
@@ -278,13 +281,10 @@ describe("T-1082: chat-switch stale messages (open A, let B receive messages, sw
         .sessionConversationRows("beta", "Earl", authB)
         .map((row) => row.body);
 
-      // The bottom of chat B MUST be the newest message received while away —
-      // NOT stale cached live messages from before the switch!
       expect(renderedBodies.at(-1)).toBe("B brand-new reply while Earl was on A");
       expect(renderedBodies.at(-2)).toBe("New prompt while Earl was on A");
-      expect(renderedBodies).not.toContain("B old cached live message 110");
+      expect(renderedBodies.filter((body) => body === "B old saved message 110")).toHaveLength(1);
 
-      // And the live tail resubscribed with a fresh mountEpoch and delivers new live pushes.
       const betaEpochs = observeTailEpochs.filter((e) => e.target === "beta").map((e) => e.epoch);
       expect(betaEpochs.length).toBeGreaterThanOrEqual(2);
       expect(betaEpochs.at(-1)).not.toBe(betaEpochs[0]);
@@ -308,21 +308,24 @@ describe("T-1082: chat-switch stale messages (open A, let B receive messages, sw
     }
   });
 
-  it("T-1082 chat-switch (warm lane after 60s observe_stop TTL): switching back to B shows newer saved messages at the bottom, not pre-stop live rows", async () => {
+  it("T-1082 chat-switch (warm lane after 60s observe_stop TTL): covered prior reply anchors cleanly so newer messages render at the bottom", async () => {
     vi.useFakeTimers();
 
     const oldSavedB = [
       savedHook(authB, 1, { kind: "user_input", data: { text: "B old prompt", clientMessageId: "cm-1" } }),
-      savedHook(authB, 2, { kind: "text", data: { text: "B old saved reply" } }),
+      savedHook(authB, 2, {
+        kind: "text",
+        data: { text: "B old saved reply", itemId: "msg-warm-old", occurrenceId: "occ-warm-old" },
+      }),
       savedHook(authB, 3, { kind: "turn_end", data: {} }),
     ];
     const oldLiveB = [
-      liveText("live-warm-old", "B old live reply before close", 1_700_000_002_000),
+      liveText("msg-warm-old", "B old saved reply", 1_700_000_002_000, "agent", "occ-warm-old"),
     ];
     let bReceivedWhileAway = false;
     const newSavedWhileAwayB = [
       savedHook(authB, 4, { kind: "user_input", data: { text: "B new prompt after TTL", clientMessageId: "cm-4" } }),
-      savedHook(authB, 5, { kind: "text", data: { text: "B new reply after TTL" } }),
+      savedHook(authB, 5, { kind: "text", data: { text: "B new reply after TTL", itemId: "msg-warm-new" } }),
       savedHook(authB, 6, { kind: "turn_end", data: {} }),
     ];
 
@@ -413,7 +416,6 @@ describe("T-1082: chat-switch stale messages (open A, let B receive messages, sw
     instances.push(ui);
     await ui.store.refresh();
 
-    // 1. Open B (<=100 rows), then switch to A. B stays in warmTranscriptLanes + warmSessionObservers.
     const releaseB1 = ui.retainSessionObserver("beta", authB.sessionId, authB);
     await ui.bootstrapSession("beta", authB.sessionId, true, authB);
     releaseB1();
@@ -422,18 +424,14 @@ describe("T-1082: chat-switch stale messages (open A, let B receive messages, sw
     const releaseA = ui.retainSessionObserver("alpha", authA.sessionId, authA);
     await ui.bootstrapSession("alpha", authA.sessionId, true, authA);
 
-    // 2. Stay on A > 60s so B's warm observer TTL expires and calls observe_stop(beta),
-    // while B's warmTranscriptLanes entry keeps old rows in memory.
     await vi.advanceTimersByTimeAsync(61_000);
     expect(invoke).toHaveBeenCalledWith(
       "observe_stop",
       expect.objectContaining({ name: "beta", sessionId: authB.sessionId }),
     );
 
-    // 3. B receives new messages while its observer is stopped.
     bReceivedWhileAway = true;
 
-    // 4. Switch from A back to B.
     releaseA();
     await Promise.resolve();
     const releaseB2 = ui.retainSessionObserver("beta", authB.sessionId, authB);
@@ -444,104 +442,269 @@ describe("T-1082: chat-switch stale messages (open A, let B receive messages, sw
         .map((row) => row.body);
       expect(renderedBodies.at(-1)).toBe("B new reply after TTL");
       expect(renderedBodies.at(-2)).toBe("B new prompt after TTL");
-      expect(renderedBodies).not.toContain("B old live reply before close");
+      expect(renderedBodies.filter((body) => body === "B old saved reply")).toHaveLength(1);
     } finally {
       releaseB2();
     }
   });
 
-  it("T-1082 chat-switch (anchorOnly cached live restore + fresh replace): retires stale cached live rows instead of placing them below the fresh saved page", async () => {
-    vi.useFakeTimers();
+  for (const observeMode of ["held", "failed", "unchanged"] as const) {
+    it(`T-1082 chat-switch recovery control (${observeMode} observe): preserves parked unrecorded live reply across an unrelated PACT append until exact coverage arrives`, async () => {
+      vi.useFakeTimers();
 
-    const oldLiveB = [
-      liveText("live-anchor-only-old", "Stale live row from anchorOnly cache", 1_700_000_050_000),
-    ];
-    const freshSavedB = [
-      savedHook(authB, 201, { kind: "user_input", data: { text: "Fresh saved prompt 201", clientMessageId: "cm-201" } }),
-      savedHook(authB, 202, { kind: "text", data: { text: "Fresh saved reply 202" } }),
-      savedHook(authB, 203, { kind: "turn_end", data: {} }),
-    ];
+      const savedHead = [
+        savedHook(authB, 1, { kind: "user_input", data: { text: "Prompt 1", clientMessageId: "cm-1" } }),
+        savedHook(authB, 2, {
+          kind: "text",
+          data: { text: "Recorded reply 1", itemId: "msg-recorded-1", occurrenceId: "occ-recorded-1" },
+        }),
+        savedHook(authB, 3, { kind: "turn_end", data: {} }),
+      ];
+      // Unrecorded reply waiting on lagging Gateway PACT commit.
+      const unrecordedReply = liveText(
+        "msg-unrecorded-r",
+        "Unrecorded live reply still lagging PACT",
+        1_700_000_010_000,
+        "agent",
+        "occ-unrecorded-r",
+      );
+      // Unrelated PACT append arriving on reopen — does NOT cover unrecordedReply.
+      const unrelatedAppend = [
+        savedHook(authB, 4, {
+          kind: "text",
+          data: { text: "Unrelated PACT append", itemId: "msg-unrelated-4", occurrenceId: "occ-unrelated-4" },
+        }),
+      ];
+      // Later exact coverage for unrecordedReply + a subsequent newer reply.
+      const exactCoverageAppend = [
+        savedHook(authB, 5, {
+          kind: "text",
+          data: {
+            text: "Unrecorded live reply still lagging PACT",
+            itemId: "msg-unrecorded-r",
+            occurrenceId: "occ-unrecorded-r",
+          },
+        }),
+        savedHook(authB, 6, { kind: "turn_end", data: {} }),
+        savedHook(authB, 7, {
+          kind: "text",
+          data: { text: "Newer reply after exact coverage", itemId: "msg-after-7", occurrenceId: "occ-after-7" },
+        }),
+      ];
 
-    const invoke = vi.fn(async (verb: string, args?: Record<string, unknown>) => {
-      if (verb === "status") {
-        return {
-          configured: true,
-          connected: true,
-          writeAuthenticated: true,
-          gatewayUrl: gateway,
-          recordingMode: "gateway",
-          sourceGeneration: "gen-1",
-          localOperatorName: "Earl",
-          localOperatorProject: "egregore",
-        };
-      }
-      if (verb === "members") {
-        return {
-          members: [
-            { name: "beta", agentId: authB.agentId, sessionId: authB.sessionId, agent: "claude", presence: "online" },
-          ],
-        };
-      }
-      if (verb === "threads" || verb === "runtimes") return { threads: [], runtimes: [] };
-      if (verb === "queue_snapshot") {
-        return { sessionId: args?.sessionId, commands: [], sourceGeneration: "gen-1" };
-      }
-      if (verb === "submission_recovery") {
-        return { sessionId: args?.sessionId, sourceGeneration: "gen-1", entries: [], dismissed: [] };
-      }
-      if (verb === "observe_stop" || verb === "observe_park") return { ok: true };
-      if (verb === "observe_tail") {
-        return { events: [], live: true, activityLive: true, turnActive: false, sourceGeneration: "gen-1" };
-      }
-      if (verb === "session_transcript_cached") {
-        // anchorOnly in SQLite: saved events=[], head=null, but liveEvents still cached!
-        return {
+      let phase: "initial" | "reopen_unrelated" | "exact_coverage" = "initial";
+      const heldObserve: { resolve: ((value: unknown) => void) | null } = {
+        resolve: null,
+      };
+
+      const invoke = vi.fn(async (verb: string, args?: Record<string, unknown>) => {
+        if (verb === "status") {
+          return {
+            configured: true,
+            connected: true,
+            writeAuthenticated: true,
+            gatewayUrl: gateway,
+            recordingMode: "gateway",
+            sourceGeneration: "gen-1",
+            localOperatorName: "Earl",
+            localOperatorProject: "egregore",
+          };
+        }
+        if (verb === "members") {
+          return {
+            members: [
+              { name: "alpha", agentId: authA.agentId, sessionId: authA.sessionId, agent: "claude", presence: "online" },
+              { name: "beta", agentId: authB.agentId, sessionId: authB.sessionId, agent: "claude", presence: "online" },
+            ],
+          };
+        }
+        if (verb === "threads" || verb === "runtimes") return { threads: [], runtimes: [] };
+        if (verb === "queue_snapshot") {
+          return { sessionId: args?.sessionId, commands: [], sourceGeneration: "gen-1" };
+        }
+        if (verb === "submission_recovery") {
+          return { sessionId: args?.sessionId, sourceGeneration: "gen-1", entries: [], dismissed: [] };
+        }
+        if (verb === "observe_stop" || verb === "observe_park") return { ok: true };
+        if (verb === "session_transcript_cached") {
+          if (args?.sessionId === authB.sessionId && phase !== "initial") {
+            return {
+              events: savedHead,
+              liveEvents: [unrecordedReply],
+              head: { root_id: `file-${authB.sessionId}`, revision: 3 },
+              cursors: { before: null, after: { row_id: "c3" } },
+              has_before: false,
+              has_after: false,
+              tailRevision: "tail-rev-1",
+              viewer,
+            };
+          }
+          return null;
+        }
+        if (verb === "observe_tail") {
+          if (args?.sessionId !== authB.sessionId) {
+            return { events: [], live: true, activityLive: true, turnActive: false, sourceGeneration: "gen-1" };
+          }
+          if (phase === "initial") {
+            return {
+              events: [unrecordedReply],
+              live: true,
+              activityLive: true,
+              turnActive: false,
+              tailRevision: "tail-rev-1",
+              sourceGeneration: "gen-1",
+            };
+          }
+          if (phase === "reopen_unrelated") {
+            if (observeMode === "held") {
+              return await new Promise((resolve) => {
+                heldObserve.resolve = resolve;
+              });
+            }
+            if (observeMode === "failed") {
+              throw new Error("observe_tail unavailable during reopen");
+            }
+            return {
+              events: [],
+              live: true,
+              activityLive: true,
+              turnActive: false,
+              tailRevision: "tail-rev-1",
+              tailUnchanged: true,
+              sourceGeneration: "gen-1",
+            };
+          }
+          return {
+            events: [],
+            live: true,
+            activityLive: true,
+            turnActive: false,
+            tailRevision: "tail-rev-2",
+            sourceGeneration: "gen-1",
+          };
+        }
+        if (verb === "session_transcript") {
+          if (args?.sessionId !== authB.sessionId) {
+            return {
+              events: [savedHook(authA, 1, { kind: "text", data: { text: "A hello" } })],
+              head: { root_id: `file-${authA.sessionId}`, revision: 1 },
+              cursors: { before: null, after: { row_id: "ca1" } },
+              has_before: false,
+              has_after: false,
+              mode: "replace",
+            };
+          }
+          if (phase === "initial") {
+            return {
+              events: savedHead,
+              head: { root_id: `file-${authB.sessionId}`, revision: 3 },
+              cursors: { before: null, after: { row_id: "c3" } },
+              has_before: false,
+              has_after: false,
+              mode: "replace",
+            };
+          }
+          if (phase === "reopen_unrelated") {
+            return {
+              events: unrelatedAppend,
+              head: { root_id: `file-${authB.sessionId}`, revision: 4 },
+              cursors: { before: null, after: { row_id: "c4" } },
+              has_before: false,
+              has_after: false,
+              mode: "append",
+            };
+          }
+          return {
+            events: exactCoverageAppend,
+            head: { root_id: `file-${authB.sessionId}`, revision: 7 },
+            cursors: { before: null, after: { row_id: "c7" } },
+            has_before: false,
+            has_after: false,
+            mode: "append",
+          };
+        }
+        return {};
+      });
+
+      const ctx = {
+        backend: { invoke },
+        events: { on: () => () => {} },
+        storage: { get: (_k: string, f: unknown) => f, set: async () => {} },
+        fail: vi.fn(),
+      } as unknown as PluginContext;
+
+      const ui = new NexusUi(ctx);
+      instances.push(ui);
+      await ui.store.refresh();
+
+      // 1. Open B with saved head + unrecorded live reply, then park B by switching to A
+      //    and let the 60s observer TTL expire (observe_stop) while keeping the parked lane.
+      const releaseB1 = ui.retainSessionObserver("beta", authB.sessionId, authB);
+      await ui.bootstrapSession("beta", authB.sessionId, true, authB);
+      releaseB1();
+      await Promise.resolve();
+
+      const releaseA = ui.retainSessionObserver("alpha", authA.sessionId, authA);
+      await ui.bootstrapSession("alpha", authA.sessionId, true, authA);
+      await vi.advanceTimersByTimeAsync(61_000);
+
+      // 2. Reopen B with an unrelated PACT append and held / failed / unchanged observe.
+      phase = "reopen_unrelated";
+      releaseA();
+      await Promise.resolve();
+      const releaseB2 = ui.retainSessionObserver("beta", authB.sessionId, authB);
+      const reopenPromise = ui.bootstrapSession("beta", authB.sessionId, true, authB);
+      try {
+        if (observeMode === "held") {
+          // Allow early PACT paint to settle while observe_tail remains held.
+          for (let i = 0; i < 6; i += 1) await Promise.resolve();
+          const earlyBodies = ui
+            .sessionConversationRows("beta", "Earl", authB)
+            .map((row) => row.body);
+          expect(earlyBodies).toContain("Unrelated PACT append");
+          expect(earlyBodies).toContain("Unrecorded live reply still lagging PACT");
+          // Release held observe as unchanged and confirm reply remains preserved.
+          heldObserve.resolve?.({
+            events: [],
+            live: true,
+            activityLive: true,
+            turnActive: false,
+            tailRevision: "tail-rev-1",
+            tailUnchanged: true,
+            sourceGeneration: "gen-1",
+          });
+          await reopenPromise;
+        } else {
+          await reopenPromise;
+        }
+
+        const reopenedBodies = ui
+          .sessionConversationRows("beta", "Earl", authB)
+          .map((row) => row.body);
+        expect(reopenedBodies).toContain("Unrelated PACT append");
+        expect(reopenedBodies).toContain("Unrecorded live reply still lagging PACT");
+
+        // 3. Exact PACT coverage later arrives for unrecordedReply plus a newer reply.
+        phase = "exact_coverage";
+        await ui.bootstrapSession("beta", authB.sessionId, false, authB);
+        const coveredBodies = ui
+          .sessionConversationRows("beta", "Earl", authB)
+          .map((row) => row.body);
+        expect(
+          coveredBodies.filter((body) => body === "Unrecorded live reply still lagging PACT"),
+        ).toHaveLength(1);
+        expect(coveredBodies.at(-1)).toBe("Newer reply after exact coverage");
+      } finally {
+        heldObserve.resolve?.({
           events: [],
-          liveEvents: oldLiveB,
-          head: null,
-          cursors: { before: null, after: null },
-          has_before: false,
-          has_after: false,
-          tailRevision: "tail-anchor-only",
-          viewer,
-        };
+          live: false,
+          activityLive: false,
+          sourceGeneration: "gen-1",
+        });
+        releaseB2();
       }
-      if (verb === "session_transcript") {
-        return {
-          events: freshSavedB,
-          head: { root_id: `file-${authB.sessionId}`, revision: 203 },
-          cursors: { before: { row_id: "cb201" }, after: { row_id: "ca203" } },
-          has_before: true,
-          has_after: false,
-          mode: "replace",
-        };
-      }
-      return {};
     });
-
-    const ctx = {
-      backend: { invoke },
-      events: { on: () => () => {} },
-      storage: { get: (_k: string, f: unknown) => f, set: async () => {} },
-      fail: vi.fn(),
-    } as unknown as PluginContext;
-
-    const ui = new NexusUi(ctx);
-    instances.push(ui);
-    await ui.store.refresh();
-
-    const releaseB = ui.retainSessionObserver("beta", authB.sessionId, authB);
-    await ui.bootstrapSession("beta", authB.sessionId, true, authB);
-    try {
-      const renderedBodies = ui
-        .sessionConversationRows("beta", "Earl", authB)
-        .map((row) => row.body);
-      expect(renderedBodies.at(-1)).toBe("Fresh saved reply 202");
-      expect(renderedBodies).not.toContain("Stale live row from anchorOnly cache");
-    } finally {
-      releaseB();
-    }
-  });
+  }
 
   it("T-1082 chat-switch: observe_stop carries observerEpoch so a delayed stop from closing B cannot kill a reopened B observer", async () => {
     vi.useFakeTimers();
@@ -589,7 +752,6 @@ describe("T-1082: chat-switch stale messages (open A, let B receive messages, sw
 
     const laneKey = ui.sessionLaneKey("beta", authB);
     const release = ui.retainSessionObserver("beta", authB.sessionId, authB);
-    // Seed >100 rows with no cut so closing immediately invokes observe_stop.
     const bigPage = Array.from({ length: 110 }, (_, idx) =>
       savedHook(authB, idx + 1, { kind: "text", data: { text: `row ${idx + 1}` } }),
     );
@@ -602,7 +764,7 @@ describe("T-1082: chat-switch stale messages (open A, let B receive messages, sw
     expect(stopCalls[0]!.observerEpoch).toBeGreaterThan(0);
   });
 
-  it("T-1082 chat-switch negative control: preserves uncommitted cached live row when saved history did NOT advance, and preserves live WS pushes on parked warm lanes", async () => {
+  it("T-1082 chat-switch negative control: preserves live WS pushes received on parked warm lanes", async () => {
     vi.useFakeTimers();
     const listeners = new Map<string, Set<(event: unknown) => void>>();
     const emit = (channel: string, payload: unknown) => {
@@ -611,9 +773,6 @@ describe("T-1082: chat-switch stale messages (open A, let B receive messages, sw
 
     const savedB = [
       savedHook(authB, 1, { kind: "user_input", data: { text: "B prompt 1", clientMessageId: "cm-1" } }),
-    ];
-    const cachedUncommittedLive = [
-      liveText("live-uncommitted-1", "Uncommitted reply still waiting on PACT", 1_700_000_001_000),
     ];
 
     const invoke = vi.fn(async (verb: string, args?: Record<string, unknown>) => {
@@ -648,37 +807,32 @@ describe("T-1082: chat-switch stale messages (open A, let B receive messages, sw
       if (verb === "observe_tail") {
         return { events: [], live: true, activityLive: true, turnActive: false, sourceGeneration: "gen-1" };
       }
-      if (verb === "session_transcript_cached") {
-        if (args?.sessionId === authB.sessionId) {
-          return {
-            events: savedB,
-            liveEvents: cachedUncommittedLive,
-            head: { root_id: `file-${authB.sessionId}`, revision: 1 },
-            cursors: { before: null, after: { row_id: "c1" } },
-            has_before: false,
-            has_after: false,
-            tailRevision: "tail-uncommitted",
-            viewer,
-          };
-        }
-        return null;
-      }
+      if (verb === "session_transcript_cached") return null;
       if (verb === "session_transcript") {
         if (args?.sessionId === authB.sessionId) {
-          // No new saved rows committed yet (still at revision 1).
+          if (args?.direction === "after") {
+            return {
+              events: [],
+              head: { root_id: `file-${authB.sessionId}`, revision: 1 },
+              cursors: { before: null, after: { row_id: "c1" } },
+              has_before: false,
+              has_after: false,
+              mode: "append",
+            };
+          }
           return {
-            events: [],
+            events: savedB,
             head: { root_id: `file-${authB.sessionId}`, revision: 1 },
             cursors: { before: null, after: { row_id: "c1" } },
             has_before: false,
             has_after: false,
-            mode: "append",
+            mode: "replace",
           };
         }
         return {
-          events: [],
-          head: { root_id: `file-${authA.sessionId}`, revision: 0 },
-          cursors: { before: null, after: null },
+          events: [savedHook(authA, 1, { kind: "text", data: { text: "A hello" } })],
+          head: { root_id: `file-${authA.sessionId}`, revision: 1 },
+          cursors: { before: null, after: { row_id: "ca1" } },
           has_before: false,
           has_after: false,
           mode: "replace",
@@ -705,18 +859,10 @@ describe("T-1082: chat-switch stale messages (open A, let B receive messages, sw
     instances.push(ui);
     await ui.store.refresh();
 
-    // Cold open B: saved history did NOT advance past rev 1, so uncommitted cached live row stays visible.
     const releaseB1 = ui.retainSessionObserver("beta", authB.sessionId, authB);
     await ui.bootstrapSession("beta", authB.sessionId, true, authB);
-    expect(ui.sessionConversationRows("beta", "Earl", authB).map((r) => r.body)).toContain(
-      "Uncommitted reply still waiting on PACT",
-    );
-
-    // Switch to A (< 60s -> B parked warm), B receives a live WS push while parked, switch back to B.
     releaseB1();
     await Promise.resolve();
-    const releaseA = ui.retainSessionObserver("alpha", authA.sessionId, authA);
-    await ui.bootstrapSession("alpha", authA.sessionId, true, authA);
 
     emit("session-stream", {
       session: "beta",
@@ -725,17 +871,17 @@ describe("T-1082: chat-switch stale messages (open A, let B receive messages, sw
       runtimeSessionId: authB.sessionId,
       sourceGeneration: "gen-1",
       op: "upsert",
-      row: liveText("live-while-parked", "Live WS push while B was parked", 1_700_000_009_000),
+      row: liveText("live-parked-push", "Live push while B was parked", 1_700_000_009_000),
     });
     await vi.advanceTimersByTimeAsync(20);
 
-    releaseA();
-    await Promise.resolve();
     const releaseB2 = ui.retainSessionObserver("beta", authB.sessionId, authB);
     await ui.bootstrapSession("beta", authB.sessionId, true, authB);
     try {
-      const bodies = ui.sessionConversationRows("beta", "Earl", authB).map((r) => r.body);
-      expect(bodies.at(-1)).toBe("Live WS push while B was parked");
+      const bodies = ui
+        .sessionConversationRows("beta", "Earl", authB)
+        .map((row) => row.body);
+      expect(bodies).toContain("Live push while B was parked");
     } finally {
       releaseB2();
     }

@@ -235,13 +235,6 @@ export type NexusTranscriptPageMeta = {
    * contiguous page (older pages load on scroll-up via beforeCursor, without
    * inserting a gap divider above the newest page). */
   tailReset?: boolean;
-  /** Non-evidence row IDs that came only from the local display cache
-   * (restoreKeptSession's page.liveEvents), not an active live observer. */
-  cachedLiveRowIds?: readonly string[];
-  /** True when a newer or replacement Gateway saved page should retire
-   * un-witnessed cache-only / pre-stop live rows while keeping any row
-   * witnessed by the current live observer or still open/running (T-1082). */
-  retireCachedLive?: boolean;
   /** Raw observe-tail order, before canonical/live content reconciliation. */
   liveRowIds?: readonly string[];
   /** Local canonical membership, before merging a latest page with live rows. */
@@ -602,13 +595,6 @@ export class NexusSessionStreamStore {
   // windows it holds (record positions, exclusive). Pages that cover a
   // stretch remove it; eviction never needs to touch it (see historyBreaks).
   private historyGaps = new Map<string, HistoryGap[]>();
-  // Non-evidence live row IDs restored only from local display cache or
-  // retained in a warm lane after observe_stop (no active live witness).
-  // Any live WS mutation or observe_tail observation promotes the row out
-  // of this set; a newer/replacement Gateway saved page retires remaining
-  // un-witnessed entries so stale pre-switch rows cannot sit below new saved
-  // rows (T-1082).
-  private cachedLiveRows = new Map<string, Set<string>>();
   /**
    * Per lane, the keys of compaction episodes that already ended here (a
    * verified completion, a keyed refusal, or the stale ceiling), newest last.
@@ -862,7 +848,6 @@ export class NexusSessionStreamStore {
     this.canonicalContent.clear();
     this.pageBoundaries.clear();
     this.historyGaps.clear();
-    this.cachedLiveRows.clear();
     for (const [key, current] of this.sessions) {
       if (!current.rows.size && !current.pactRootId && current.compaction === EMPTY_COMPACTION_STATE && !current.turnEndRevision && !current.nativeTurnEvidence) continue;
       this.bumpArtifactRevision(key);
@@ -943,7 +928,6 @@ export class NexusSessionStreamStore {
     this.canonicalRows.delete(session);
     this.canonicalContent.delete(session);
     this.pageBoundaries.delete(session);
-    this.cachedLiveRows.delete(session);
     this.queueOrdering.delete(session);
     this.dismissedQueueCommands.delete(session);
     const artifactRemoved = this.artifactRevisions.delete(session);
@@ -962,7 +946,6 @@ export class NexusSessionStreamStore {
     const hadCanonicalContent = this.canonicalContent.delete(session);
     const hadPageBoundaries = this.pageBoundaries.delete(session);
     const hadHistoryGaps = this.historyGaps.delete(session);
-    this.cachedLiveRows.delete(session);
     if (!current) {
       return hadCanonicalRows || hadCanonicalContent || hadPageBoundaries || hadHistoryGaps;
     }
@@ -1102,31 +1085,12 @@ export class NexusSessionStreamStore {
     return "trimmed";
   }
 
-  /** Demote closed non-open live rows to cache-only provenance once the
-   * lane's backend observer is stopped (observe_stop) so reopening after
-   * newer saved turns retires them instead of burying new saved messages
-   * above stale pre-stop rows (T-1082). */
-  demoteLiveRowsToCached(session: string): void {
-    const current = this.sessions.get(session);
-    if (!current || current.rows.size === 0) return;
-    let cached = this.cachedLiveRows.get(session);
-    for (const [id, row] of current.rows) {
-      if (row.evidence || current.openRowIds.has(id)) continue;
-      if (!cached) {
-        cached = new Set();
-        this.cachedLiveRows.set(session, cached);
-      }
-      cached.add(id);
-    }
-  }
-
   /** Bind rebuildable projection state to the daemon runtime lane. */
   bindRuntimeSession(session: string, runtimeSessionId: string): void {
     const current = this.currentState(session);
     if (current.runtimeSessionId === runtimeSessionId) return;
     // A replacement runtime session does not inherit the old one's ended episodes.
     if (current.runtimeSessionId) this.endedCompactions.delete(session);
-    this.cachedLiveRows.delete(session);
     this.queueOrdering.delete(session);
     this.dismissedQueueCommands.delete(session);
     this.commit(session, {
@@ -1288,13 +1252,6 @@ export class NexusSessionStreamStore {
     const rowRevisions = new Map<string, number>();
     const settledRowRevisions = new Map<string, number>();
     const openRowIds = new Set<string>();
-    const cachedLive = this.cachedLiveRows.get(session);
-    const cachedLiveInput = page?.cachedLiveRowIds
-      ? new Set<string>(page.cachedLiveRowIds)
-      : null;
-    const incomingLiveIds = new Set<string>(
-      cachedLiveInput ? [] : (page?.liveRowIds ?? []),
-    );
     for (const row of rows) {
       const id = rowIdentity(row);
       const nextRev = current.revision + 1;
@@ -1308,21 +1265,6 @@ export class NexusSessionStreamStore {
           ? mergeToolOccurrenceRows(prior, row)
           : row;
       nextRows.set(id, effective);
-      if (!effective.evidence) {
-        if (cachedLiveInput?.has(id)) {
-          if (!current.rows.has(id) || cachedLive?.has(id)) {
-            let set = this.cachedLiveRows.get(session);
-            if (!set) {
-              set = new Set();
-              this.cachedLiveRows.set(session, set);
-            }
-            set.add(id);
-          }
-        } else if (!cachedLiveInput) {
-          incomingLiveIds.add(id);
-          this.cachedLiveRows.get(session)?.delete(id);
-        }
-      }
       rowRevisions.set(id, nextRev);
       if (effective.tool?.status === "running") {
         openRowIds.add(id);
@@ -1368,17 +1310,6 @@ export class NexusSessionStreamStore {
       // are still open/running.
       if (!sameLedger && row.evidence) continue;
       if (page?.tailReset && !changedDuringBootstrap && !current.openRowIds.has(id)) {
-        this.cachedLiveRows.get(session)?.delete(id);
-        continue;
-      }
-      if (
-        page?.retireCachedLive &&
-        !row.evidence &&
-        this.cachedLiveRows.get(session)?.has(id) &&
-        !incomingLiveIds.has(id) &&
-        !current.openRowIds.has(id)
-      ) {
-        this.cachedLiveRows.get(session)?.delete(id);
         continue;
       }
       // Settled means native generation ended, not that recording committed.
@@ -1520,10 +1451,9 @@ export class NexusSessionStreamStore {
     if (page) this.recordHistoryPage(session, orderedRows, (id) => Boolean(page.joinsPrevious) || (!page.tailReset && current.rows.has(id)),
       page.canonicalRowIds ?? rows.map(rowIdentity), false);
     const nativeSubmissions = this.observeNativeSubmissions(current, orderedRows.values());
-    trimRows(orderedRows, rowRevisions, openRowIds, false, (evicted) => {
-      settledRowRevisions.delete(evicted);
-      this.cachedLiveRows.get(session)?.delete(evicted);
-    });
+    trimRows(orderedRows, rowRevisions, openRowIds, false, (evicted) =>
+      settledRowRevisions.delete(evicted),
+    );
     this.bumpArtifactRevision(session);
     this.commit(session, {
       ...current,
@@ -1755,10 +1685,9 @@ export class NexusSessionStreamStore {
     // A forward page starts where the saved rows it was read after end.
     this.recordHistoryPage(session, orderedRows, () => true, rows.map(rowIdentity), false);
     const nativeSubmissions = this.observeNativeSubmissions(current, orderedRows.values());
-    trimRows(orderedRows, rowRevisions, openRowIds, false, (evicted) => {
-      settledRowRevisions.delete(evicted);
-      this.cachedLiveRows.get(session)?.delete(evicted);
-    });
+    trimRows(orderedRows, rowRevisions, openRowIds, false, (evicted) =>
+      settledRowRevisions.delete(evicted),
+    );
     if (artifactsChanged) this.bumpArtifactRevision(session);
     this.commit(session, {
       ...current,
@@ -3152,9 +3081,6 @@ export class NexusSessionStreamStore {
       // exact-version attestation so a rejected older redraw can never settle
       // a newer version currently on screen.
       let openRowIds: ReadonlySet<string> = current.openRowIds;
-      if (mutation.rowId) {
-        this.cachedLiveRows.get(mutation.session)?.delete(mutation.rowId);
-      }
       if (mutation.rowId && current.openRowIds.has(mutation.rowId)) {
         const nextOpen = this.writableSet(current.openRowIds);
         nextOpen.delete(mutation.rowId);
@@ -3187,11 +3113,9 @@ export class NexusSessionStreamStore {
       rowRevisions.delete(mutation.rowId);
       openRowIds.delete(mutation.rowId);
       clearSettled(mutation.rowId);
-      this.cachedLiveRows.get(mutation.session)?.delete(mutation.rowId);
       this.retireCanonicalRow(mutation.session, mutation.rowId);
     } else if (mutation.op === "upsert" && mutation.row) {
       const id = rowIdentity(mutation.row);
-      this.cachedLiveRows.get(mutation.session)?.delete(id);
       const incomingSourceSeq = mutation.sourceSeq ?? mutation.row.sourceSeq;
       // Upsert is an authoritative row snapshot, not a delta. Reconnect and
       // settled replays redraw incomplete rows by stable message/tool id.
@@ -3227,7 +3151,6 @@ export class NexusSessionStreamStore {
       }
       artifactsChanged = Boolean(mutation.row.tool);
     } else if (mutation.rowId && typeof mutation.delta === "string") {
-      this.cachedLiveRows.get(mutation.session)?.delete(mutation.rowId);
       const existing = rows.get(mutation.rowId) ?? fallbackRow(mutation.rowId);
       if (mutation.op === "append_text") {
         const updated = {
@@ -3258,7 +3181,6 @@ export class NexusSessionStreamStore {
     }
     trimRows(rows, rowRevisions, openRowIds, false, (evicted) => {
       clearSettled(evicted);
-      this.cachedLiveRows.get(mutation.session)?.delete(evicted);
       this.retireCanonicalRow(mutation.session, evicted);
     });
     if (artifactsChanged) this.bumpArtifactRevision(mutation.session);

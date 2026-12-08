@@ -179,10 +179,10 @@ def test_t1082_local_operator_token_rotation_preserves_observers_and_updates_fle
     assert len(backend._observers._readers) == 0
 
 
-def test_t1082_topic_event_reader_does_not_silently_ignore_gateway_subscribe_err():
-    """When Gateway ws.mjs:2167 sends subscribe.err and calls #stopTopic(topic, false) while
-    leaving the WS open, TopicEventReader._consume() must NOT silently drop the frame (which
-    leaves DM/channel updates permanently dead until reload)."""
+def test_t1082_topic_event_reader_transient_vs_permanent_subscribe_err():
+    """Transient subscribe.err (e.g. SQLITE_BUSY) must trigger recovery, while a
+    permanent topic-local refusal (e.g. fleet status unavailable on this gateway)
+    must NOT tear down the multiplexed socket."""
     reader = observe_mod.TopicEventReader.__new__(observe_mod.TopicEventReader)
     reader.topics = (observe_mod.FLEET_STATUS_TOPIC, "sys.dm.trisha")
     reader._after_seq = {t: 0 for t in reader.topics}
@@ -192,20 +192,150 @@ def test_t1082_topic_event_reader_does_not_silently_ignore_gateway_subscribe_err
         emitted.append(ev)
 
     reader._emit = emit
-    payload = json.dumps(
+
+    # Permanent topic-local refusal must NOT raise/close the socket.
+    permanent_payload = json.dumps(
+        {
+            "t": "subscribe.err",
+            "topic": observe_mod.FLEET_STATUS_TOPIC,
+            "error": "fleet status push unavailable on this gateway",
+        }
+    )
+    asyncio.run(reader._consume(permanent_payload))
+    assert emitted == []
+
+    # Transient SQLITE_BUSY without an active socket raises for reconnect recovery.
+    transient_payload = json.dumps(
         {"t": "subscribe.err", "topic": "sys.dm.trisha", "error": "SQLITE_BUSY"}
     )
+    with pytest.raises(RuntimeError, match="SQLITE_BUSY"):
+        asyncio.run(reader._consume(transient_payload))
 
-    raised = False
-    try:
-        asyncio.run(reader._consume(payload))
-    except RuntimeError:
-        raised = True
 
-    assert raised or len(emitted) > 0, (
-        "T-1082 repro: TopicEventReader._consume() silently ignored Gateway subscribe.err "
-        "while WS stayed open with a permanently unsubscribed DM/thread topic"
-    )
+@pytest.mark.loopback
+def test_t1082_real_socket_permanent_topic_refusal_keeps_dm_live_and_recovers_transient_sqlite_busy(
+    monkeypatch,
+):
+    """Real loopback WebSocket control (Bob T-1082 R1 hold):
+    - Permanent topic refusal on sys.fleet.status does NOT close the socket or retry.
+    - Healthy sys.messages.dm event delivers uninterrupted on connection #1.
+    - Transient SQLITE_BUSY on sys.messages.thread recovers via in-place resubscribe
+      on the SAME socket without dropping healthy topics or retrying the permanent refusal.
+    """
+    from aiohttp import web
+
+    monkeypatch.setattr(observe_mod, "_TOPIC_RESUBSCRIBE_BASE_S", 0.05)
+
+    async def check():
+        connections = 0
+        subscribe_counts: dict[str, int] = {}
+        emitted: list[dict] = []
+        both_delivered = asyncio.Event()
+
+        async def websocket(request):
+            nonlocal connections
+            connections += 1
+            ws = web.WebSocketResponse()
+            await ws.prepare(request)
+            async for message in ws:
+                frame = message.json()
+                if frame.get("t") != "subscribe":
+                    continue
+                topic = frame.get("topic")
+                subscribe_counts[topic] = subscribe_counts.get(topic, 0) + 1
+                if topic == observe_mod.FLEET_STATUS_TOPIC:
+                    await ws.send_json(
+                        {
+                            "t": "subscribe.err",
+                            "topic": topic,
+                            "error": "fleet status push unavailable on this gateway",
+                        }
+                    )
+                elif topic == "sys.messages.dm":
+                    await ws.send_json({"t": "subscribe.ack", "topic": topic})
+                    await ws.send_json(
+                        {
+                            "type": "developer.event",
+                            "event": {
+                                "topic": topic,
+                                "kind": "message.dm",
+                                "seq": 1,
+                                "body": "healthy dm while fleet refused",
+                            },
+                        }
+                    )
+                elif topic == "sys.messages.thread":
+                    if subscribe_counts[topic] == 1:
+                        await ws.send_json(
+                            {
+                                "t": "subscribe.err",
+                                "topic": topic,
+                                "error": "SQLITE_BUSY: database is locked",
+                            }
+                        )
+                    else:
+                        await ws.send_json({"t": "subscribe.ack", "topic": topic})
+                        await ws.send_json(
+                            {
+                                "type": "developer.event",
+                                "event": {
+                                    "topic": topic,
+                                    "kind": "message.thread",
+                                    "seq": 1,
+                                    "body": "recovered thread after sqlite busy",
+                                },
+                            }
+                        )
+            return ws
+
+        app = web.Application()
+        app.router.add_get("/api/agui/ws", websocket)
+        runner = web.AppRunner(app)
+        await runner.setup()
+        site = web.TCPSite(runner, "127.0.0.1", 0)
+        await site.start()
+        port = site._server.sockets[0].getsockname()[1]
+
+        async def emit(event: dict):
+            emitted.append(event)
+            kinds = {e.get("kind") for e in emitted}
+            if {"message.dm", "message.thread"}.issubset(kinds):
+                both_delivered.set()
+
+        reader = observe_mod.TopicEventReader.__new__(observe_mod.TopicEventReader)
+        reader.base_url = f"http://127.0.0.1:{port}"
+        reader.topics = (
+            observe_mod.FLEET_STATUS_TOPIC,
+            "sys.messages.dm",
+            "sys.messages.thread",
+        )
+        reader._headers = {}
+        reader._emit = emit
+        reader._after_seq = {t: 0 for t in reader.topics}
+        reader._stop = threading.Event()
+        reader._loop_lock = threading.Lock()
+        reader._loop = None
+        reader._stop_async = None
+        reader.live = False
+
+        task = asyncio.create_task(reader._run_ws_once())
+        try:
+            await asyncio.wait_for(both_delivered.wait(), 3.0)
+            # Wait briefly to confirm permanent refusal is never retried or closing socket.
+            await asyncio.sleep(0.15)
+            assert connections == 1
+            assert subscribe_counts[observe_mod.FLEET_STATUS_TOPIC] == 1
+            assert subscribe_counts["sys.messages.dm"] == 1
+            assert subscribe_counts["sys.messages.thread"] == 2
+            assert reader.live is True
+            assert [e.get("kind") for e in emitted] == ["message.dm", "message.thread"]
+            assert not any(e.get("kind") == "gateway_connection" for e in emitted)
+        finally:
+            reader.stop()
+            await asyncio.wait_for(task, 3.0)
+            await runner.cleanup()
+
+    asyncio.run(check())
 
 
 def test_t1082_delayed_observe_stop_cannot_kill_reopened_chat_reader(tmp_path):

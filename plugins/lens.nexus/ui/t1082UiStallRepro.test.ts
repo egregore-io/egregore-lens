@@ -88,9 +88,12 @@ describe("T-1082: Lens main UI stall-until-reload reproductions", () => {
     const replies: Array<unknown | Error> = [
       page(
         trisha,
-        [saved(trisha, 1, { kind: "text", data: { text: "initial reply" } }, 10)],
-        1,
-        "c1",
+        [
+          saved(trisha, 1, { kind: "text", data: { text: "initial reply" } }, 10),
+          saved(trisha, 2, { kind: "turn_end", data: {} }, 11),
+        ],
+        2,
+        "c2",
       ),
       // Exact error raised by backend.py:3722 / 1932 when a 2s history poll races
       // the 14.5-minute local-operator token rotation (not in STALE_SOURCE_READ_MARKERS).
@@ -99,10 +102,12 @@ describe("T-1082: Lens main UI stall-until-reload reproductions", () => {
         trisha,
         [
           saved(trisha, 1, { kind: "text", data: { text: "initial reply" } }, 10),
-          saved(trisha, 2, { kind: "text", data: { text: "reply after rotation" } }, 20),
+          saved(trisha, 2, { kind: "turn_end", data: {} }, 11),
+          saved(trisha, 3, { kind: "text", data: { text: "reply after rotation" } }, 20),
+          saved(trisha, 4, { kind: "turn_end", data: {} }, 21),
         ],
-        2,
-        "c2",
+        4,
+        "c4",
       ),
     ];
     let transcriptReads = 0;

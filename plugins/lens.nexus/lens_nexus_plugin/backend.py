@@ -1291,6 +1291,35 @@ class NexusBackend:
             self._session_source_generation = uuid.uuid4().hex
         self._observers.invalidate_source(self._session_source_generation)
 
+    def _rotate_local_operator_clients(self, url: str, bearer: str) -> None:
+        """Rotate short-lived local-operator bearer credentials on the same
+        authority without silently tearing down active ObserveReaders or leaving
+        TopicEventReader on the revoked token (T-1082)."""
+        cache = getattr(self, "_operator_lifecycle_auth_cache", None)
+        if isinstance(cache, dict):
+            cache.clear()
+        if hasattr(self, "_hook_watches"):
+            self._hook_watches.invalidate_all()
+        if hasattr(self, "_runtime_watches"):
+            self._runtime_watches.invalidate_all()
+        for client in getattr(self, "_portable_clients", {}).values():
+            client.sessions.invalidate()
+        self._portable_clients = {}
+        self._portable_scope = None
+        self._clear_http_pool()
+        headers = self._fleet_headers_for(bearer, None)
+        self._observers.refresh_headers(url, headers)
+        if (
+            self._fleet is not None
+            and self._fleet.base_url.rstrip("/") == url.rstrip("/")
+        ):
+            updater = getattr(self._fleet, "update_headers", None)
+            if callable(updater):
+                updater(headers)
+            elif hasattr(self._fleet, "_headers"):
+                self._fleet._headers = dict(headers)
+            self._fleet_headers = dict(headers)
+
     async def _nexus(self) -> Nexus:
         """One portable client per resolved Gateway/auth scope."""
         url, _source = await self._resolve_gateway()
@@ -1299,9 +1328,20 @@ class NexusBackend:
         bearer = self._scoped_bearer(url)
         cookie, csrf = self._scoped_pair(url)
         key = (url, bearer, cookie, csrf)
-        if getattr(self, "_portable_scope", None) not in (None, key):
-            # Token rotation replaces clients, not the authority that minted it.
-            self._invalidate_session_sources(retire_control=self._control_scope is None)
+        prev_scope = getattr(self, "_portable_scope", None)
+        if prev_scope not in (None, key):
+            same_control_rotation = (
+                self._control_scope is not None
+                and prev_scope[0] == url
+                and bearer is not None
+                and cookie is None
+                and csrf is None
+            )
+            if same_control_rotation:
+                self._rotate_local_operator_clients(url, bearer)
+            else:
+                # Authority or explicit credential change invalidates all session sources.
+                self._invalidate_session_sources(retire_control=self._control_scope is None)
         self._portable_scope = key
         clients = getattr(self, "_portable_clients", None)
         if clients is None:

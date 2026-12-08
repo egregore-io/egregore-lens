@@ -25,6 +25,8 @@ export type NexusSnapshot = {
   status: NexusStatus | null;
   /** The proved viewer's last in-memory view during a scoped transport outage. */
   gatewayOffline?: boolean;
+  /** True after a thrown non-transport status() invoke failure so runtime retries automatically (T-1082). */
+  statusRetryPending?: boolean;
   threads: readonly NexusThread[];
   members: readonly NexusMember[];
   runtimes: readonly NexusRuntime[];
@@ -753,6 +755,7 @@ export class NexusStore {
       this.ctx.fail("nexus.status", error);
       this.commit({
         loading: false,
+        statusRetryPending: true,
         status: {
           configured: false,
           connected: false,
@@ -771,7 +774,12 @@ export class NexusStore {
         (!status.localOperatorProject || status.localOperatorProject === previous?.localOperatorProject);
       if (unavailable && sameViewer && this.holdOffline(unavailable, status.error ?? "Gateway offline")) return;
       if (this.offlineViewer) this.revokeOfflineView();
-      this.commitChanged({ loading: false, status: sameValue(this.snapshot.status, status), errors: sameValue(this.snapshot.errors, {}) });
+      this.commitChanged({
+        loading: false,
+        ...(this.snapshot.statusRetryPending ? { statusRetryPending: false } : {}),
+        status: sameValue(this.snapshot.status, status),
+        errors: sameValue(this.snapshot.errors, {}),
+      });
       return;
     }
     // A status that names another source or authority retires the old one at
@@ -918,6 +926,7 @@ export class NexusStore {
       {
         loading: false,
         gatewayOffline: false,
+        ...(previous.statusRetryPending ? { statusRetryPending: false } : {}),
         status: sameValue(previous.status, status),
         threads: threads ? sameRows(previous.threads, threads.threads, threadRowKey) : previous.threads,
         members: nextMembers,

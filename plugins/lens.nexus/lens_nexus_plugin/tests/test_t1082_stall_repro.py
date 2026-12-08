@@ -129,8 +129,13 @@ def test_t1082_local_operator_token_rotation_preserves_observers_and_updates_fle
     class _FakeObserver:
         def __init__(self):
             self.stopped = False
+            self._base_url = GATEWAY
+            self._headers = {"Authorization": "Bearer access-token-1"}
             self._source_active = threading.Event()
             self._source_active.set()
+
+        def update_headers(self, headers):
+            self._headers = dict(headers)
 
         def stop(self):
             self.stopped = True
@@ -155,10 +160,6 @@ def test_t1082_local_operator_token_rotation_preserves_observers_and_updates_fle
 
     gen_before, gen_after = asyncio.run(exercise())
 
-    # On unmodified f6db13a3f:
-    # (1) fake_observer was silently stopped & evicted from _readers with 0 emitted events
-    #     and unchanged source_generation -> remote / poll-paused chats freeze until reload.
-    # (2) backend._fleet still carries the revoked access-token-1 header.
     observer_still_active = (
         not fake_observer.stopped and len(backend._observers._readers) == 1
     )
@@ -167,9 +168,15 @@ def test_t1082_local_operator_token_rotation_preserves_observers_and_updates_fle
         "T-1082 repro: 14.5m token rotation silently killed active ObserveReader without "
         "notifying renderer or changing sourceGeneration"
     )
+    assert fake_observer._headers.get("Authorization") == "Bearer access-token-2"
     assert backend._fleet._headers.get("Authorization") == "Bearer access-token-2", (
         "T-1082 repro: TopicEventReader (_fleet) left holding revoked access-token-1 after rotation"
     )
+
+    # Negative control: actual HTTP 401 auth rejection must still fail closed and stop readers.
+    backend._reject_control_auth(401)
+    assert fake_observer.stopped is True
+    assert len(backend._observers._readers) == 0
 
 
 def test_t1082_topic_event_reader_does_not_silently_ignore_gateway_subscribe_err():

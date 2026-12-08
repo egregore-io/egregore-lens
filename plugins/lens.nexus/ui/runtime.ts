@@ -777,7 +777,8 @@ export class NexusUi {
   }
 
   private reconcileOfflineRetry(): void {
-    if (this.disposed || !this.store.getSnapshot().gatewayOffline) {
+    const snapshot = this.store.getSnapshot();
+    if (this.disposed || (!snapshot.gatewayOffline && !snapshot.statusRetryPending)) {
       if (this.offlineRetryTimer !== null) clearTimeout(this.offlineRetryTimer);
       this.offlineRetryTimer = null;
       this.offlineRetryDelay = 2_000;
@@ -10686,9 +10687,17 @@ const STALE_SOURCE_READ_MARKERS = [
   "Gateway source scope changed; discard stale read",
   // backend.py _gateway_session_transcript (the recording history read).
   "Gateway history scope changed; discard stale read",
+  "Gateway history scope changed; discard stale authentication",
+  "Gateway or operator changed; discard stale lane read",
+  "Gateway or operator changed; discard stale earlier page",
   "Session authentication source changed during read",
   "Gateway source generation changed before read",
+  "Gateway source generation changed before dispatch",
   "Gateway control scope changed before dispatch",
+  "Gateway control scope changed before authentication",
+  "Gateway control HTTP scope changed before dispatch",
+  "Gateway control HTTP scope changed during client resolution",
+  "Gateway HTTP source changed during client resolution",
 ] as const;
 
 /** T-1003: a saved-history delta that no longer continues the lane's cursor (a re-read fixes it). */

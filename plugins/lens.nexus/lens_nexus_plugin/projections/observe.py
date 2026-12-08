@@ -1089,6 +1089,12 @@ class ObserveReader:
         except Exception:  # noqa: BLE001 — UI observation must not kill the socket
             logger.exception("nexus stream mutation emit failed for %s", self.name)
 
+    def update_headers(self, headers: dict[str, str]) -> None:
+        """Update WS/HTTP auth headers in place on routine token rotation."""
+        updated = dict(headers)
+        self._headers = updated
+        self._recording_headers = dict(updated)
+
     def stop(self) -> None:
         active = getattr(self, "_source_active", None)
         if active is not None:
@@ -6896,6 +6902,27 @@ class ObserveRegistry:
             if callable(release):
                 release()
 
+    def refresh_headers(self, base_url: str, headers: dict[str, str]) -> None:
+        """Update auth headers in place for active readers on the same Gateway."""
+        target = base_url.rstrip("/")
+        with self._lock:
+            matched = [
+                reader
+                for key, reader in self._readers.items()
+                if (
+                    getattr(reader, "_base_url", None)
+                    or getattr(reader, "base_url", None)
+                    or (key[1] if isinstance(key, tuple) and len(key) > 1 and isinstance(key[1], str) else "")
+                ).rstrip("/") == target
+            ]
+        updated = dict(headers)
+        for reader in matched:
+            updater = getattr(reader, "update_headers", None)
+            if callable(updater):
+                updater(updated)
+            elif hasattr(reader, "_headers"):
+                reader._headers = dict(updated)
+
     @staticmethod
     def _invalidate_reader(reader) -> None:
         active = getattr(reader, "_source_active", None)
@@ -7446,6 +7473,10 @@ class TopicEventReader:
         )
         self._thread.start()
 
+    def update_headers(self, headers: dict[str, str]) -> None:
+        """Update WS auth headers in place so reconnects use the rotated token."""
+        self._headers = dict(headers)
+
     def stop(self) -> None:
         self._stop.set()
         with self._loop_lock:
@@ -7554,6 +7585,12 @@ class TopicEventReader:
             frame = json.loads(payload)
         except json.JSONDecodeError:
             return
+        if isinstance(frame, dict) and frame.get("t") == "subscribe.err":
+            topic = frame.get("topic")
+            if topic is None or topic in self.topics:
+                raise RuntimeError(
+                    f"topic subscription failed for {topic or 'socket'}: {frame.get('error') or 'unknown'}"
+                )
         event = topic_event_from_frame(frame, self.topics)
         if event is None:
             return

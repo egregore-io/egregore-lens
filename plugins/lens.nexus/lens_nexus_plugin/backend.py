@@ -175,6 +175,15 @@ from lens_nexus_plugin.bridge_models import (
     NexusAgentLaunchArgs,
     NexusAgentLaunchResult,
     NexusAgentLifecycleArgs,
+    NexusApproveEnrollmentResult,
+    NexusDeviceApproveEnrollmentArgs,
+    NexusDeviceIssueEnrollmentArgs,
+    NexusDeviceRefuseEnrollmentArgs,
+    NexusDeviceRevokeArgs,
+    NexusDevicesOverviewArgs,
+    NexusDevicesOverviewResult,
+    NexusDeviceUpdateGrantsArgs,
+    NexusIssuedEnrollmentResult,
     NexusLinksListArgs,
     NexusLinksListResult,
     NexusLinkDetailResult,
@@ -195,6 +204,12 @@ from lens_nexus_plugin.bridge_models import (
     NexusSessionPresenceResult,
     NexusSessionHitlStatusArgs,
     NexusSessionHitlStatusResult,
+    NexusRefuseEnrollmentResult,
+    NexusRemoteAccessGetArgs,
+    NexusRemoteAccessSettingsResult,
+    NexusRemoteAccessUpdateArgs,
+    NexusRevokeDeviceResult,
+    NexusUpdateDeviceGrantsResult,
     NexusAgentLifecycleReceiptResult,
     NexusAgentLifecycleStatusArgs,
     NexusAgentLifecycleStatusResult,
@@ -973,6 +988,16 @@ class _IntegrationTransport:
 _LINK_ADMIN_ALLOWED_METHODS = frozenset({"GET", "POST", "PUT", "PATCH", "DELETE"})
 
 
+def _is_link_admin_path(normalized: str) -> bool:
+    return (
+        normalized == "/api/v1/links"
+        or normalized.startswith("/api/v1/links/")
+        or normalized == "/api/v1/devices"
+        or normalized.startswith("/api/v1/devices/")
+        or normalized == "/api/v1/admin/settings/remote-access"
+    )
+
+
 def _validate_link_admin_request(
     method: str, path: str, outgoing_url: httpx.URL | None = None
 ) -> None:
@@ -1002,9 +1027,10 @@ def _validate_link_admin_request(
             "Gateway link transport refused encoded path traversal", kind="user"
         )
     normalized = posixpath.normpath(path)
-    if normalized != "/api/v1/links" and not normalized.startswith("/api/v1/links/"):
+    if not _is_link_admin_path(normalized):
         raise PluginCommandError(
-            "Gateway link transport restricted to /api/v1/links", kind="user"
+            "Gateway link transport restricted to /api/v1/links, /api/v1/devices, and /api/v1/admin/settings/remote-access",
+            kind="user",
         )
     if outgoing_url is not None:
         final_raw_path = outgoing_url.raw_path.decode("ascii", errors="strict")
@@ -1020,9 +1046,10 @@ def _validate_link_admin_request(
                 "Gateway link transport refused path traversal", kind="user"
             )
         final_norm = posixpath.normpath(outgoing_url.path)
-        if final_norm != "/api/v1/links" and not final_norm.startswith("/api/v1/links/"):
+        if not _is_link_admin_path(final_norm):
             raise PluginCommandError(
-                "Gateway link transport restricted to /api/v1/links", kind="user"
+                "Gateway link transport restricted to /api/v1/links, /api/v1/devices, and /api/v1/admin/settings/remote-access",
+                kind="user",
             )
 
 
@@ -1200,6 +1227,9 @@ class _LinkAdminTransport:
 
     async def patch(self, path: str, payload: dict[str, Any]) -> Any:
         return await self._request("PATCH", path, json_body=payload)
+
+    async def put(self, path: str, payload: dict[str, Any]) -> Any:
+        return await self._request("PUT", path, json_body=payload)
 
     async def delete(
         self, path: str, *, params: dict[str, Any] | None = None
@@ -6744,6 +6774,99 @@ class NexusBackend:
             self._raise_link_error(error)
         return NexusSessionHitlStatusResult.model_validate(result.model_dump(by_alias=True))
 
+    # -- owner devices & per-node remote access (T-956 / T-957) ---------------
+
+    async def devices_overview(
+        self, body: NexusDevicesOverviewArgs, app_handle: "AppHandle"
+    ) -> NexusDevicesOverviewResult:
+        client = await self._link_client(body.expected_gateway_url)
+        try:
+            overview = await client.devices.overview()
+        except (NexusError, PluginCommandError) as error:
+            self._raise_link_error(error)
+        return NexusDevicesOverviewResult.model_validate(overview.model_dump(by_alias=True))
+
+    async def device_issue_enrollment(
+        self, body: NexusDeviceIssueEnrollmentArgs, app_handle: "AppHandle"
+    ) -> NexusIssuedEnrollmentResult:
+        client = await self._link_client(body.expected_gateway_url)
+        try:
+            issued = await client.devices.issue_enrollment(ttl_ms=body.ttl_ms)
+        except (NexusError, PluginCommandError) as error:
+            self._raise_link_error(error)
+        return NexusIssuedEnrollmentResult.model_validate(issued.model_dump(by_alias=True))
+
+    async def device_approve_enrollment(
+        self, body: NexusDeviceApproveEnrollmentArgs, app_handle: "AppHandle"
+    ) -> NexusApproveEnrollmentResult:
+        client = await self._link_client(body.expected_gateway_url)
+        try:
+            result = await client.devices.approve_enrollment(
+                body.enrollment_id, body.confirmation_code
+            )
+        except (NexusError, PluginCommandError) as error:
+            self._raise_link_error(error)
+        return NexusApproveEnrollmentResult.model_validate(result.model_dump(by_alias=True))
+
+    async def device_refuse_enrollment(
+        self, body: NexusDeviceRefuseEnrollmentArgs, app_handle: "AppHandle"
+    ) -> NexusRefuseEnrollmentResult:
+        client = await self._link_client(body.expected_gateway_url)
+        try:
+            result = await client.devices.refuse_enrollment(
+                body.enrollment_id, reason=body.reason
+            )
+        except (NexusError, PluginCommandError) as error:
+            self._raise_link_error(error)
+        return NexusRefuseEnrollmentResult.model_validate(result.model_dump(by_alias=True))
+
+    async def device_update_grants(
+        self, body: NexusDeviceUpdateGrantsArgs, app_handle: "AppHandle"
+    ) -> NexusUpdateDeviceGrantsResult:
+        client = await self._link_client(body.expected_gateway_url)
+        try:
+            result = await client.devices.update_grants(body.device_id, body.scopes)
+        except (NexusError, PluginCommandError) as error:
+            self._raise_link_error(error)
+        return NexusUpdateDeviceGrantsResult.model_validate(result.model_dump(by_alias=True))
+
+    async def device_revoke(
+        self, body: NexusDeviceRevokeArgs, app_handle: "AppHandle"
+    ) -> NexusRevokeDeviceResult:
+        client = await self._link_client(body.expected_gateway_url)
+        try:
+            result = await client.devices.revoke_device(body.device_id, reason=body.reason)
+        except (NexusError, PluginCommandError) as error:
+            self._raise_link_error(error)
+        return NexusRevokeDeviceResult.model_validate(result.model_dump(by_alias=True))
+
+    async def remote_access_get(
+        self, body: NexusRemoteAccessGetArgs, app_handle: "AppHandle"
+    ) -> NexusRemoteAccessSettingsResult:
+        client = await self._link_client(body.expected_gateway_url)
+        try:
+            result = await client.devices.get_remote_access()
+        except (NexusError, PluginCommandError) as error:
+            self._raise_link_error(error)
+        return NexusRemoteAccessSettingsResult.model_validate(result.model_dump(by_alias=True))
+
+    async def remote_access_update(
+        self, body: NexusRemoteAccessUpdateArgs, app_handle: "AppHandle"
+    ) -> NexusRemoteAccessSettingsResult:
+        client = await self._link_client(body.expected_gateway_url)
+        kwargs: dict[str, Any] = {}
+        if body.carrier_mode is not None:
+            kwargs["carrier_mode"] = body.carrier_mode
+        if "public_url" in body.model_fields_set:
+            kwargs["public_url"] = body.public_url
+        if "relay_url" in body.model_fields_set:
+            kwargs["relay_url"] = body.relay_url
+        try:
+            result = await client.devices.update_remote_access(body.enabled, **kwargs)
+        except (NexusError, PluginCommandError) as error:
+            self._raise_link_error(error)
+        return NexusRemoteAccessSettingsResult.model_validate(result.model_dump(by_alias=True))
+
     async def terminal_attach(
         self, body: NexusTerminalAttachArgs, app_handle: "AppHandle"
     ) -> NexusTerminalAttachResult:
@@ -7124,6 +7247,14 @@ def register(host: BackendHost) -> None:
     host.command(backend.link_thread_unshare)
     host.command(backend.session_presence)
     host.command(backend.session_hitl_status)
+    host.command(backend.devices_overview)
+    host.command(backend.device_issue_enrollment)
+    host.command(backend.device_approve_enrollment)
+    host.command(backend.device_refuse_enrollment)
+    host.command(backend.device_update_grants)
+    host.command(backend.device_revoke)
+    host.command(backend.remote_access_get)
+    host.command(backend.remote_access_update)
     host.command(backend.terminal_attach)
     host.command(backend.terminal_start)
     host.command(backend.terminal_input)

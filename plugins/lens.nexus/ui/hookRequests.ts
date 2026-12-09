@@ -1,5 +1,6 @@
 import type { ExactAgentIdentity } from "./exactAgentSideChat";
 import { reportLaneAttention } from "./laneAttention";
+import { retiredFromAsk, type AsksLedger } from "./asksLane";
 import { isLivePresence, isLocalityCompatibleRuntime, isWaitingPresence } from "./model";
 import type { PluginContext } from "./plugin-api";
 import type { NexusSnapshot } from "./store";
@@ -70,6 +71,14 @@ type Watch = {
   startPromise?: Promise<void>;
 };
 
+/** The page's event target, when this host has one (tests may stub `window`). */
+function pageEvents(): Pick<EventTarget, "addEventListener" | "removeEventListener"> | undefined {
+  const page = (globalThis as { window?: Partial<EventTarget> }).window;
+  return page && typeof page.addEventListener === "function" && typeof page.removeEventListener === "function"
+    ? (page as EventTarget)
+    : undefined;
+}
+
 export class HookRequestStore {
   private readonly listeners = new Set<() => void>();
   private readonly mounted = new Map<string, { lane: Lane; refs: number }>();
@@ -84,10 +93,19 @@ export class HookRequestStore {
   private readonly unsubscribe?: () => void;
   private readonly registration?: Promise<void>;
 
+  /** The last 64-watch cap report sent to the backend (T-1170 B2). */
+  private reportedCapacity: string | null = null;
+  /** T-1170 B2: a reload or a closed window unwatches its backend watches, so
+   * watches of a document that no longer exists never fill the 64-watch cap. */
+  private readonly onPageHide = () => this.dispose();
+
   constructor(
     private readonly ctx: Pick<PluginContext, "events" | "backend">,
     loadRoster?: () => Promise<void>,
+    /** T-1170 B2: the asks table, so a reloaded lane keeps its settled asks. */
+    private readonly asks?: AsksLedger,
   ) {
+    pageEvents()?.addEventListener("pagehide", this.onPageHide);
     try {
       const off = ctx.events.on("hook-requests", (raw: unknown) => this.receive(raw));
       this.unsubscribe = off;
@@ -189,9 +207,48 @@ export class HookRequestStore {
     for (const [key, watch] of this.watches) {
       if (watch.lane.gatewayUrl !== this.source || !allowed.has(key)) this.stop(watch);
     }
+    this.reportCapacity(allowed);
     if (!this.disposed && this.registration) {
       for (const lane of allowed.values()) this.ensure(lane);
     }
+  }
+
+  /** T-1170 B2: lanes left unwatched at the 64-watch cap are reported to the
+   * backend (a warning line and a lens.nexus/link value), once per change. */
+  private reportCapacity(allowed: ReadonlyMap<string, Lane>) {
+    if (this.disposed || !this.source || !this.registration) return;
+    const source = this.source;
+    const capped: Lane[] = [];
+    const seen = new Set<string>();
+    for (const [key, { lane }] of this.mounted) {
+      if (lane.gatewayUrl !== source || allowed.has(key) || seen.has(key)) continue;
+      seen.add(key);
+      capped.push(lane);
+    }
+    for (const [key, lane] of this.background) {
+      if (lane.gatewayUrl !== source || allowed.has(key) || seen.has(key)) continue;
+      seen.add(key);
+      capped.push(lane);
+    }
+    // The first reading of each window is always sent (null): it replaces a
+    // stale value a previous window left on lens.nexus/link.
+    const signature = `${source}|${[...seen].sort().join(",")}`;
+    if (signature === this.reportedCapacity) return;
+    this.reportedCapacity = signature;
+    const report = {
+      gatewayUrl: source,
+      watched: allowed.size,
+      capped: capped.map((lane) => ({
+        agentId: lane.agentId,
+        sessionId: lane.sessionId,
+        ...(lane.node ? { node: lane.node } : {}),
+      })),
+    };
+    void this.registration
+      .then(() => {
+        if (!this.disposed) return this.ctx.backend.invoke("hook_requests_capacity", report);
+      })
+      .catch(() => {});
   }
 
   private ensure(lane: Lane) {
@@ -393,7 +450,7 @@ export class HookRequestStore {
       }
       watch.incarnation = f.streamIncarnation;
       watch.runtime = f.runtimeId;
-      this.publish(watch, items);
+      this.publish(watch, [...this.restoredSettled(watch, seen), ...items]);
       for (const row of items) this.tryRule(watch, row);
       return;
     }
@@ -436,6 +493,19 @@ export class HookRequestStore {
         this.tryRule(watch, row);
       }
     }
+  }
+
+  /** Settled asks the table still holds for this lane, as scrubbed rows. */
+  private restoredSettled(watch: Watch, open: ReadonlySet<string>): LaneHookRequest[] {
+    if (!this.asks) return [];
+    const kept = new Set(watch.rows.map((row) => row.requestId));
+    const rows: LaneHookRequest[] = [];
+    for (const record of this.asks.settledFor(watch.lane)) {
+      if (open.has(record.requestId) || kept.has(record.requestId)) continue;
+      const row = retiredFromAsk(record, watch.lane);
+      if (row) rows.push(row);
+    }
+    return rows;
   }
 
   private tryRule(watch: Watch, row: LaneHookRequest) {
@@ -623,6 +693,7 @@ export class HookRequestStore {
   }
 
   dispose() {
+    pageEvents()?.removeEventListener("pagehide", this.onPageHide);
     this.disposed = true;
     this.unsubscribe?.();
     this.mounted.clear();

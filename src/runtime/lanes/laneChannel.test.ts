@@ -1,0 +1,118 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+const listen = vi.fn();
+const send = vi.fn();
+
+vi.mock("../transports/nativeEvents", () => ({
+  nativeListen: (...args: unknown[]) => listen(...args),
+}));
+vi.mock("../transports/nativeBackend", () => ({
+  invokeBackend: (...args: unknown[]) => send(...args),
+}));
+
+import { decodeLaneFrame, subscribeLane } from "./laneChannel";
+
+const encoded = (value: unknown) => `data: ${JSON.stringify({ type: "CUSTOM", name: "lane", value })}\n\n`;
+const envelope = (seq: number) => ({
+  id: `ev_${seq}`, lane: "lens.board/items", type: "item.changed", seq,
+  origin: { device: "dev_x", seq, plugin: "lens.board", actor: { kind: "plugin", id: "lens.board" } },
+  hlc: "1", at: "t", payload: { n: seq },
+});
+
+describe("lane channel", () => {
+  beforeEach(() => {
+    listen.mockReset();
+    send.mockReset();
+  });
+
+  it("decodes AG-UI lane frames and ignores anything else", () => {
+    expect(decodeLaneFrame(encoded({ t: "gap", reason: "evicted" }))).toEqual({ t: "gap", reason: "evicted" });
+    expect(decodeLaneFrame(encoded({ t: "event", event: envelope(1) }))?.t).toBe("event");
+    expect(decodeLaneFrame("data: {\"type\":\"CUSTOM\",\"name\":\"other\"}")).toBeNull();
+    expect(decodeLaneFrame("garbage")).toBeNull();
+  });
+
+  it("listens before subscribing, drops repeated seqs, reports gaps, and unsubscribes on close", async () => {
+    let native: ((event: { payload: unknown }) => void) | undefined;
+    const unlisten = vi.fn();
+    listen.mockImplementation(async (_channel: string, handler: typeof native) => {
+      native = handler;
+      return unlisten;
+    });
+    send.mockResolvedValue({ ok: true, kind: "event", headSeq: 0, resync: false });
+    const events: number[] = [];
+    const gaps: string[] = [];
+
+    const sub = await subscribeLane("lens.board/items", (e) => events.push(e.seq), {
+      pluginId: "lens.viewer",
+      onGap: (r) => gaps.push(r),
+      createChannelId: () => "c1",
+    });
+
+    expect(listen).toHaveBeenCalledWith("lanes:c1", expect.any(Function));
+    expect(send).toHaveBeenCalledWith("lanes.subscribe", {
+      channel_id: "c1", lane: "lens.board/items", plugin_id: "lens.viewer", after_seq: null, epoch: null,
+    });
+    native?.({ payload: encoded({ t: "event", event: envelope(1) }) });
+    native?.({ payload: encoded({ t: "event", event: envelope(1) }) });
+    native?.({ payload: encoded({ t: "event", event: envelope(2) }) });
+    native?.({ payload: encoded({ t: "gap", reason: "evicted" }) });
+    expect(events).toEqual([1, 2]);
+    expect(gaps).toEqual(["evicted"]);
+
+    sub.close();
+    expect(unlisten).toHaveBeenCalledTimes(1);
+    await Promise.resolve();
+    expect(send).toHaveBeenCalledWith("lanes.unsubscribe", { channel_id: "c1" });
+  });
+
+  it("closes the listener when the bus refuses the subscription", async () => {
+    const unlisten = vi.fn();
+    listen.mockResolvedValue(unlisten);
+    send.mockResolvedValueOnce({ ok: false, refused: "undeclared_use", detail: "x" });
+    const sub = await subscribeLane("lens.board/items", () => undefined, { pluginId: "lens.stranger", createChannelId: () => "c2" });
+    expect(sub.ack.refused).toBe("undeclared_use");
+    expect(unlisten).toHaveBeenCalledTimes(1);
+  });
+
+  it("releases the backend channel when aborted while subscribing", async () => {
+    const unlisten = vi.fn();
+    listen.mockResolvedValue(unlisten);
+    const controller = new AbortController();
+    send.mockImplementationOnce(async () => {
+      controller.abort();
+      return { ok: true, kind: "event", headSeq: 0, resync: false };
+    });
+    send.mockResolvedValue({ ok: true });
+    await subscribeLane("lens.board/items", () => undefined, {
+      pluginId: "lens.viewer", signal: controller.signal, createChannelId: () => "c3",
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(unlisten).toHaveBeenCalledTimes(1);
+    const unsubscribes = send.mock.calls.filter(([name]) => name === "lanes.unsubscribe");
+    expect(unsubscribes.length).toBeGreaterThanOrEqual(2); // once on abort, once after the late subscribe
+    expect(send.mock.calls.at(-1)).toEqual(["lanes.unsubscribe", { channel_id: "c3" }]);
+  });
+
+  it("releases every open channel when the page goes away (a reload never leaves stale subscribers)", async () => {
+    const page = new EventTarget();
+    vi.stubGlobal("window", page);
+    try {
+      listen.mockResolvedValue(vi.fn());
+      send.mockResolvedValue({ ok: true, kind: "event", headSeq: 0, resync: false });
+      await subscribeLane("lens.board/items", () => undefined, { pluginId: "lens.viewer", createChannelId: () => "c4" });
+      await subscribeLane("lens.board/items", () => undefined, { pluginId: "lens.viewer", createChannelId: () => "c5" });
+      const closed = await subscribeLane("lens.board/items", () => undefined, { pluginId: "lens.viewer", createChannelId: () => "c6" });
+      closed.close();
+      await Promise.resolve();
+      await Promise.resolve();
+      send.mockClear();
+      page.dispatchEvent(new Event("pagehide"));
+      const released = send.mock.calls.filter(([name]) => name === "lanes.unsubscribe").map(([, args]) => args);
+      expect(released).toEqual([{ channel_id: "c4" }, { channel_id: "c5" }]);   // sent at once, not deferred
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+});

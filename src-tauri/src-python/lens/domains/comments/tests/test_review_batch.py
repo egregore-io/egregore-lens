@@ -249,14 +249,71 @@ def test_nonlocal_review_batch_can_send_only_explicit_text(store, peer, monkeypa
     assert db_rows(store["db"], "comment_dispatch_claims") == []
     text = _prepare(args.model_copy(update={"review_snapshot": CommentReviewBatchSnapshot(sha256=None)}))
     assert text.batch is not None
-    assert text.batch.message_body.endswith("Image not delivered. The owner cannot open a file from this machine.")
+    # T-1128 P2: nothing requested, nothing reported (the requested case is
+    # test_nonlocal_review_batch_reports_a_missing_image_only_when_one_was_requested).
+    assert "Image not delivered" not in text.batch.message_body
     assert "\nAttachments:\n" not in text.batch.message_body
 
 
+def test_local_review_batch_sends_text_only_by_default_and_attaches_only_when_asked(store, monkeypatch):
+    """T-1128: a local owner gets no screenshot unless the operator opts in, and no
+    "Image not delivered" line either: nothing was withheld, none was asked for."""
+    path, _, png, args = _local_args(store)
+
+    def no_file_read(sha256):
+        pytest.fail(f"no snapshot read is permitted for a text-only send: {sha256}")
+
+    with monkeypatch.context() as patch:
+        patch.setattr("lens.domains.comments.file_ownership.verified_review_snapshot", no_file_read)
+        plain = _prepare(args.model_copy(update={"review_snapshot": CommentReviewBatchSnapshot(sha256=None)}))
+    assert plain.batch is not None and not plain.replayed
+    body = plain.batch.message_body
+    assert body.startswith(f"PDF review comments on {path}:")
+    assert "\n1. Review the visible section\n" in body
+    assert "Attachments:" not in body and "Review snapshot" not in body
+    assert "Image not delivered" not in body
+    assert body.splitlines()[-1].startswith("History (TH-")
+
+    # Opt-in on a fresh note keeps today's attachment path unchanged.
+    thread, entry = _entry(path, "Shift this block left")
+    (admitted,) = _admit_to_file_owner(entry.id, _standalone_owner(), for_batch=True).recipients
+    opted = _prepare(args.model_copy(update={"members": [_member(thread, entry, admitted)]}))
+    assert opted.batch is not None and not opted.replayed
+    assert opted.batch.message_body.endswith(f"Attachments:\n- Review snapshot: {png}\n  thumbnail: {png}")
+    assert "Image not delivered" not in opted.batch.message_body
+
+
+@pytest.mark.parametrize("peer", [True, False], ids=["peer", "off-machine-gateway"])
+def test_nonlocal_review_batch_reports_a_missing_image_only_when_one_was_requested(store, peer):
+    """T-1128 P2 (nimbus): nothing requested, nothing reported."""
+    path = _pdf(store["tmp"] / "external-quiet.pdf")
+    owner = _standalone_owner("remote-box" if peer else None)
+    if not peer:
+        owner.direct = owner.direct.model_copy(update={"gateway_url": "https://remote.example"})
+    set_owner(path, owner)
+    texts = {}
+    for requested in (False, True):
+        thread, entry = _entry(path, f"Replace the caption ({requested})")
+        (admitted,) = _admit_to_file_owner(entry.id, owner, for_batch=True).recipients
+        sent = _prepare(CommentDeliveryBatchPrepareArgs(
+            path=str(path), recipient=admitted.recipient, recipient_label=admitted.label,
+            members=[_member(thread, entry, admitted)],
+            review_snapshot=CommentReviewBatchSnapshot(sha256=None, requested=requested),
+        ))
+        assert sent.batch is not None
+        texts[requested] = sent.batch.message_body
+    assert "Image not delivered" not in texts[False]
+    assert texts[False].splitlines()[-1].startswith("History (TH-")
+    assert texts[True].endswith("\n\nImage not delivered. The owner cannot open a file from this machine.")
+
+
 @pytest.mark.parametrize(
-    "problem", ["hash", "dimension", "format", "size", "file-symlink", "dir-symlink", "missing", "local-null"],
+    "problem", ["hash", "dimension", "format", "size", "file-symlink", "dir-symlink", "missing"],
 )
 def test_snapshot_validation_fails_before_any_visual_batch_claim(store, problem):
+    # T-1128: a local send without a hash is now a valid text-only send (see
+    # test_local_review_batch_sends_text_only_by_default_and_attaches_only_when_asked);
+    # an opted-in snapshot is still fully validated before any claim.
     _, _, png, args = _local_args(store)
     if problem == "hash":
         png.write_bytes(_png(15, 15))
@@ -274,8 +331,6 @@ def test_snapshot_validation_fails_before_any_visual_batch_claim(store, problem)
         png.parent.symlink_to(escaped, target_is_directory=True)
     elif problem == "missing":
         png.unlink()
-    elif problem == "local-null":
-        args = args.model_copy(update={"review_snapshot": CommentReviewBatchSnapshot(sha256=None)})
     with pytest.raises(ValueError, match="snapshot"):
         _prepare(args)
     assert db_rows(store["db"], "comment_delivery_batches") == []

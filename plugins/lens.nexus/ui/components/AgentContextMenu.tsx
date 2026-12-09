@@ -29,7 +29,13 @@ import {
   resolveJobRole,
   useJobRoles,
 } from "@/stores/workbench/appChrome/jobRolesSettings";
-import { isRemoteMember, type NexusMember } from "../model";
+import { isRemoteMember, remoteNodeOf, type NexusMember } from "../model";
+import {
+  getCachedPeerLink,
+  hasPeerLinksCacheEntry,
+  isOwnerPeerLink,
+  peerLinksLookupScopeKey,
+} from "../linksApi";
 import type {
   AgentLifecycleOperation,
   RuntimeLifecycleAction,
@@ -113,6 +119,7 @@ export type AgentLifecycleState = {
   action: "kill" | "delete";
   source: string;
   name: string;
+  node?: string | null;
   busy: boolean;
   error: string | null;
   sourceKey: string | null;
@@ -122,7 +129,9 @@ export type AgentLifecycleState = {
 export type AgentLifecycleUi = {
   store?: {
     getSnapshot(): NexusSnapshot;
+    cacheAuthority?: string | null;
   };
+  isOwnerRemoteNode?(node: string | null | undefined): boolean;
   renameAgent?(
     source: string,
     currentName: string,
@@ -133,7 +142,7 @@ export type AgentLifecycleUi = {
     jobRole: string | null,
     expectedGatewayUrl?: string,
   ): Promise<void>;
-  killAgent?(source: string): Promise<void>;
+  killAgent?(source: string, authority?: { node?: string | null }): Promise<void>;
   deleteAgent?(
     source: string,
     currentName: string,
@@ -145,7 +154,10 @@ export type AgentLifecycleUi = {
     consent: DestructiveAgentConsent,
   ): Promise<void>;
   runAgentLifecycleAction?(
-    member: Pick<NexusMember, "agentId" | "sessionId" | "kind" | "agent" | "name">,
+    member: Pick<
+      NexusMember,
+      "agentId" | "sessionId" | "kind" | "agent" | "name" | "remote" | "node"
+    >,
     action: RuntimeLifecycleAction,
   ): Promise<AgentLifecycleOperation | null>;
   subscribeAgentLifecycle?(listener: () => void): () => void;
@@ -202,7 +214,32 @@ function captureDestructiveConsent(
     sourceGeneration: snapshot.status?.sourceGeneration?.trim() || null,
     agentId: agentDeleteSource(member) || null,
     sessionId: member.sessionId?.trim() || null,
+    node: remoteNodeOf(member) ?? null,
   };
+}
+
+function isOwnerRemoteAllowed(
+  ui: AgentLifecycleUi,
+  member: NexusMember,
+): boolean {
+  if (!isRemoteMember(member)) return true;
+  const node = remoteNodeOf(member);
+  if (!node) return false;
+  if (typeof ui.isOwnerRemoteNode === "function") {
+    return ui.isOwnerRemoteNode(node);
+  }
+  const snapshot = ui.store?.getSnapshot?.();
+  const gatewayUrl = snapshot?.status?.connected
+    ? snapshot.status.gatewayUrl ?? null
+    : null;
+  if (!snapshot || !gatewayUrl) return false;
+  const scopeKey = peerLinksLookupScopeKey(
+    snapshot.sourceEpoch,
+    snapshot.status?.sourceGeneration,
+    ui.store?.cacheAuthority,
+  );
+  if (!hasPeerLinksCacheEntry(gatewayUrl, scopeKey)) return false;
+  return isOwnerPeerLink(getCachedPeerLink(gatewayUrl, node, scopeKey));
 }
 
 function isDestructiveConsentCurrent(
@@ -311,7 +348,7 @@ export function useAgentMenuActions(
     (member: NexusMember) => {
       if (
         offline ||
-        isRemoteMember(member) ||
+        !isOwnerRemoteAllowed(ui, member) ||
         (canDispatchRef.current && !canDispatchRef.current())
       ) {
         return;
@@ -321,19 +358,20 @@ export function useAgentMenuActions(
         action: "kill",
         source: agentLifecycleSource(member),
         name: member.name,
+        node: remoteNodeOf(member) ?? null,
         busy: false,
         error: null,
         sourceKey: latestSourceKey.current,
       });
     },
-    [offline],
+    [offline, ui],
   );
 
   const startDelete = useCallback(
     (member: NexusMember) => {
       if (
         offline ||
-        isRemoteMember(member) ||
+        !isOwnerRemoteAllowed(ui, member) ||
         (canDispatchRef.current && !canDispatchRef.current())
       ) {
         return;
@@ -347,6 +385,7 @@ export function useAgentMenuActions(
         action: "delete",
         source: agentDeleteSource(member),
         name: member.name,
+        node: remoteNodeOf(member) ?? null,
         busy: false,
         error: null,
         sourceKey: latestSourceKey.current,
@@ -470,7 +509,11 @@ export function useAgentMenuActions(
     setAgentLifecycle(pending);
     try {
       if (pending.action === "kill") {
-        await ui.killAgent!(pending.source);
+        if (pending.node) {
+          await ui.killAgent!(pending.source, { node: pending.node });
+        } else {
+          await ui.killAgent!(pending.source);
+        }
       } else {
         const stableSource = pending.source.trim();
         if (!stableSource) {
@@ -522,6 +565,8 @@ export function useAgentMenuActions(
 /** Shared agent context menu content (exact action labels and order across all Nexus rails). */
 export function AgentContextMenuContent({
   remote = false,
+  allowRemoteLifecycle = false,
+  openMode,
   onOpenInMain,
   onOpenInRail,
   onOpenDetails,
@@ -533,12 +578,17 @@ export function AgentContextMenuContent({
   stopDisabled = false,
   onResume,
   resumeDisabled = false,
+  currentRuntimeMode,
+  onSwitchMode,
+  switchModeDisabled = false,
   onRename,
   onKill,
   onDelete,
   onHideFromRail,
 }: {
   remote?: boolean;
+  allowRemoteLifecycle?: boolean;
+  openMode?: "session" | "dm";
   onOpenInMain?: () => void;
   onOpenInRail?: () => void;
   onOpenDetails?: () => void;
@@ -550,6 +600,9 @@ export function AgentContextMenuContent({
   stopDisabled?: boolean;
   onResume?: () => void;
   resumeDisabled?: boolean;
+  currentRuntimeMode?: "headed" | "headless" | null;
+  onSwitchMode?: (mode: "headed" | "headless") => void;
+  switchModeDisabled?: boolean;
   onRename?: () => void;
   onKill?: () => void;
   onDelete?: () => void;
@@ -559,17 +612,22 @@ export function AgentContextMenuContent({
   const jobRoles = useJobRoles();
   const resolvedCurrent = resolveJobRole(jobRoles, currentJobRole);
 
-  const hasLifecycleActions = Boolean(!remote && (onRestart || onStop || onResume));
+  const opensAsDm = (openMode ?? (remote ? "dm" : "session")) === "dm";
+  const allowLifecycle = !remote || allowRemoteLifecycle;
+  const hasLifecycleActions = Boolean(
+    allowLifecycle &&
+      (onRestart || onStop || onResume || (onSwitchMode && currentRuntimeMode)),
+  );
   return (
     <ContextMenuContent>
       {onOpenInMain ? (
         <ContextMenuItem onSelect={onOpenInMain}>
-          {remote ? "Open DM in main" : "Open agent session in main"}
+          {opensAsDm ? "Open DM in main" : "Open agent session in main"}
         </ContextMenuItem>
       ) : null}
       {onOpenInRail ? (
         <ContextMenuItem onSelect={onOpenInRail}>
-          {remote ? "Open DM in rail" : "Open agent session in rail"}
+          {opensAsDm ? "Open DM in rail" : "Open agent session in rail"}
         </ContextMenuItem>
       ) : null}
       {onOpenDetails ? (
@@ -616,31 +674,43 @@ export function AgentContextMenuContent({
           </ContextMenuSubContent>
         </ContextMenuSub>
       ) : null}
-      {!remote && onRestart ? (
+      {allowLifecycle && onRestart ? (
         <ContextMenuItem onSelect={onRestart} disabled={restartDisabled}>
           Restart agent
         </ContextMenuItem>
       ) : null}
-      {!remote && onStop ? (
+      {allowLifecycle && onStop ? (
         <ContextMenuItem onSelect={onStop} disabled={stopDisabled}>
           Stop agent
         </ContextMenuItem>
       ) : null}
-      {!remote && onResume ? (
+      {allowLifecycle && onResume ? (
         <ContextMenuItem onSelect={onResume} disabled={resumeDisabled}>
           Resume agent
+        </ContextMenuItem>
+      ) : null}
+      {allowLifecycle && onSwitchMode && currentRuntimeMode ? (
+        <ContextMenuItem
+          onSelect={() =>
+            onSwitchMode(currentRuntimeMode === "headed" ? "headless" : "headed")
+          }
+          disabled={switchModeDisabled}
+        >
+          {currentRuntimeMode === "headed"
+            ? "Switch to headless"
+            : "Switch to headed"}
         </ContextMenuItem>
       ) : null}
       {hasLifecycleActions ? <ContextMenuSeparator /> : null}
       {!remote && onRename ? (
         <ContextMenuItem onSelect={onRename}>Rename agent</ContextMenuItem>
       ) : null}
-      {!remote && onKill ? (
+      {allowLifecycle && onKill ? (
         <ContextMenuItem onSelect={onKill}>Kill runtime</ContextMenuItem>
       ) : null}
-      {!remote && onDelete ? (
+      {allowLifecycle && onDelete ? (
         <>
-          {onRename || onKill ? <ContextMenuSeparator /> : null}
+          {(!remote && onRename) || onKill ? <ContextMenuSeparator /> : null}
           <ContextMenuItem variant="destructive" onSelect={onDelete}>
             Delete agent…
           </ContextMenuItem>

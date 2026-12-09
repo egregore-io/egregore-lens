@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { linkifyBareLocalFilePaths, localizeMarkdownFileUrls } from "./localFileLink";
+import {
+  exactLocalFileCandidates,
+  linkifyBareLocalFilePaths,
+  localizeMarkdownFileUrls,
+  parseLocalFileLink,
+  resolveDocumentRelativeHref,
+} from "./localFileLink";
 
 describe("localFileLink opaque HTML self-closing and comment handling", () => {
   it("keeps bare paths linkifiable after self-closing foreign SVG and MathML tags", () => {
@@ -87,5 +93,105 @@ describe("localFileLink opaque HTML self-closing and comment handling", () => {
     expect(linkifyBareLocalFilePaths("<script><!-- </script> --></script> /tmp/after-script.md")).toBe(
       "<script><!-- </script> --></script> [/tmp/after-script.md](/tmp/after-script.md)",
     );
+  });
+});
+
+describe("document relative href resolution and #heading anchor parsing", () => {
+  const DOC_PATH = "/repo/docs/project-workflow/index.md";
+
+  it("strips #heading from local file links and preserves anchor metadata while keeping #L line ranges intact", () => {
+    expect(parseLocalFileLink({ href: "/abs/path.md#heading" })).toEqual({
+      anchor: "heading",
+      column: undefined,
+      line: undefined,
+      path: "/abs/path.md",
+      raw: "/abs/path.md#heading",
+    });
+
+    expect(parseLocalFileLink({ href: "file:///abs/path.md#heading" })).toEqual({
+      anchor: "heading",
+      column: undefined,
+      line: undefined,
+      path: "/abs/path.md",
+      raw: "file:///abs/path.md#heading",
+    });
+
+    expect(
+      parseLocalFileLink({ href: "./rel.md#heading", documentPath: DOC_PATH }),
+    ).toEqual({
+      anchor: "heading",
+      column: undefined,
+      line: undefined,
+      path: "/repo/docs/project-workflow/rel.md",
+      raw: "./rel.md#heading",
+    });
+
+    expect(
+      parseLocalFileLink({ href: "../other.md#status", documentPath: DOC_PATH }),
+    ).toEqual({
+      anchor: "status",
+      column: undefined,
+      line: undefined,
+      path: "/repo/docs/other.md",
+      raw: "../other.md#status",
+    });
+
+    expect(parseLocalFileLink({ href: "/abs/path.md#L10" })).toEqual({
+      column: undefined,
+      line: 10,
+      path: "/abs/path.md",
+      raw: "/abs/path.md#L10",
+    });
+
+    expect(parseLocalFileLink({ href: "file:///abs/path.md#L10-L20" })).toEqual({
+      column: undefined,
+      line: 10,
+      path: "/abs/path.md",
+      raw: "file:///abs/path.md#L10-L20",
+    });
+
+    expect(exactLocalFileCandidates("file:///abs/path.md#heading", "/abs/path.md", ")")).toEqual([]);
+    expect(exactLocalFileCandidates("/abs/path.md#heading", "/abs/path.md", ")")).toEqual([]);
+  });
+
+  it("preserves #heading when localizing file:/// URLs in Markdown", () => {
+    expect(
+      localizeMarkdownFileUrls("[Ticket](file:///repo/docs/project-workflow/tickets.md#status)"),
+    ).toBe("[Ticket](/repo/docs/project-workflow/tickets.md#status)");
+    expect(
+      localizeMarkdownFileUrls("[Line](file:///repo/docs/project-workflow/tickets.md#L10-L20)"),
+    ).toBe("[Line](/repo/docs/project-workflow/tickets.md:10)");
+  });
+
+  it("resolves relative paths against dirname(documentPath) and rejects dangerous schemes", () => {
+    expect(resolveDocumentRelativeHref("./tickets.md", DOC_PATH)).toBe(
+      "/repo/docs/project-workflow/tickets.md",
+    );
+    expect(resolveDocumentRelativeHref("../other.md", DOC_PATH)).toBe("/repo/docs/other.md");
+    expect(resolveDocumentRelativeHref("sub/note.md", DOC_PATH)).toBe(
+      "/repo/docs/project-workflow/sub/note.md",
+    );
+    expect(resolveDocumentRelativeHref("./tickets.md#status", DOC_PATH)).toBe(
+      "/repo/docs/project-workflow/tickets.md#status",
+    );
+    expect(resolveDocumentRelativeHref("./tickets.md#L10-L20", DOC_PATH)).toBe(
+      "/repo/docs/project-workflow/tickets.md#L10-L20",
+    );
+    expect(resolveDocumentRelativeHref("../dir/a%20b.md", DOC_PATH)).toBe("/repo/docs/dir/a%20b.md");
+    expect(resolveDocumentRelativeHref("tickets.md:42", DOC_PATH)).toBe(
+      "/repo/docs/project-workflow/tickets.md:42",
+    );
+
+    expect(resolveDocumentRelativeHref("#contents", DOC_PATH)).toBeNull();
+    expect(resolveDocumentRelativeHref("/repo/abs.md", DOC_PATH)).toBeNull();
+    expect(resolveDocumentRelativeHref("~/notes.md", DOC_PATH)).toBeNull();
+    expect(resolveDocumentRelativeHref("https://example.com", DOC_PATH)).toBeNull();
+    expect(resolveDocumentRelativeHref("javascript:alert(1)", DOC_PATH)).toBeNull();
+    expect(resolveDocumentRelativeHref("javascript:123", DOC_PATH)).toBeNull();
+    expect(resolveDocumentRelativeHref("data:text/html,hi", DOC_PATH)).toBeNull();
+    expect(resolveDocumentRelativeHref("vbscript:msgbox(1)", DOC_PATH)).toBeNull();
+
+    expect(parseLocalFileLink({ href: "javascript:alert(1)", documentPath: DOC_PATH })).toBeNull();
+    expect(parseLocalFileLink({ href: "data:text/html,hi", documentPath: DOC_PATH })).toBeNull();
   });
 });

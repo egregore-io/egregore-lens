@@ -90,6 +90,7 @@ export type DestructiveAgentConsent = Readonly<{
   sourceGeneration?: string | null;
   agentId?: string | null;
   sessionId?: string | null;
+  node?: string | null;
 }>;
 
 /**
@@ -197,6 +198,7 @@ type DeletedAgentTombstone = {
   gatewayUrl: string | null;
   agentId: string | null;
   sessionId: string | null;
+  node: string | null;
   sessionIds: Set<string>;
 };
 
@@ -585,9 +587,11 @@ export class NexusStore {
     gatewayUrl?: string | null;
     agentId?: string | null;
     sessionId?: string | null;
+    node?: string | null;
   }): void {
     const agentId = target.agentId?.trim() || null;
     const sessionId = target.sessionId?.trim() || null;
+    const node = target.node?.trim().toLowerCase() || null;
     if (!agentId && !sessionId) return;
     const gatewayUrl =
       target.gatewayUrl === undefined
@@ -598,6 +602,7 @@ export class NexusStore {
     const existing = this.deletedAgentTombstones.find(
       (entry) =>
         entry.gatewayUrl === gatewayUrl &&
+        entry.node === node &&
         entry.agentId === agentId &&
         (agentId !== null || entry.sessionId === sessionId),
     );
@@ -614,6 +619,7 @@ export class NexusStore {
         gatewayUrl,
         agentId,
         sessionId,
+        node,
         sessionIds: new Set(sessionId ? [sessionId] : []),
       });
     }
@@ -651,9 +657,11 @@ export class NexusStore {
     gatewayUrl?: string | null;
     agentId?: string | null;
     sessionId?: string | null;
+    node?: string | null;
   }): boolean {
     const agentId = target.agentId?.trim() || null;
     const sessionId = target.sessionId?.trim() || null;
+    const node = target.node?.trim().toLowerCase() || null;
     if (!agentId && !sessionId) return false;
     const gatewayUrl =
       target.gatewayUrl === undefined
@@ -667,6 +675,9 @@ export class NexusStore {
         gatewayUrl !== null &&
         tombstone.gatewayUrl !== gatewayUrl
       ) {
+        return false;
+      }
+      if (tombstone.node !== node) {
         return false;
       }
       if (agentId) {
@@ -686,6 +697,11 @@ export class NexusStore {
   }
 
   private pushUnsupportedGateway: string | null = null;
+  private pendingPushCapability: {
+    gatewayUrl: string;
+    supported: boolean;
+    error: string | null;
+  } | null = null;
 
   private commit(
     patch: Partial<NexusSnapshot>,
@@ -693,12 +709,48 @@ export class NexusStore {
   ): void {
     if (this.disposed) return;
     let next = { ...this.snapshot, ...patch };
+    const nextGateway = normalizeGatewayUrl(next.status?.gatewayUrl ?? "");
+    if (!next.gatewayOffline && next.status?.connected === true && nextGateway) {
+      if (patch.status?.gatewayPushUnsupported === true) {
+        this.pushUnsupportedGateway = nextGateway;
+        next = {
+          ...next,
+          gatewayPushUnsupported: true,
+          gatewayPushUnsupportedError:
+            typeof patch.status.gatewayPushUnsupportedError === "string" &&
+            patch.status.gatewayPushUnsupportedError.trim()
+              ? patch.status.gatewayPushUnsupportedError.trim()
+              : null,
+        };
+      }
+      if (this.pendingPushCapability !== null) {
+        const pending = this.pendingPushCapability;
+        this.pendingPushCapability = null;
+        if (pending.gatewayUrl === nextGateway) {
+          if (!pending.supported) {
+            this.pushUnsupportedGateway = nextGateway;
+            next = {
+              ...next,
+              gatewayPushUnsupported: true,
+              gatewayPushUnsupportedError: pending.error,
+            };
+          } else {
+            this.pushUnsupportedGateway = null;
+            next = {
+              ...next,
+              gatewayPushUnsupported: false,
+              gatewayPushUnsupportedError: null,
+            };
+          }
+        }
+      }
+    }
     if (
       next.gatewayPushUnsupported &&
       (next.gatewayOffline ||
         next.status?.connected !== true ||
         (this.pushUnsupportedGateway !== null &&
-          normalizeGatewayUrl(next.status?.gatewayUrl ?? "") !== this.pushUnsupportedGateway))
+          nextGateway !== this.pushUnsupportedGateway))
     ) {
       this.pushUnsupportedGateway = null;
       next = {
@@ -863,6 +915,7 @@ export class NexusStore {
     this.announcedViewerAuthority = undefined;
     if (this.offlineViewer) { this.revokeOfflineView(); return; }
     this.pushUnsupportedGateway = null;
+    this.pendingPushCapability = null;
     const prev = this.snapshot;
     this.snapshot = {
       ...this.snapshot,
@@ -912,16 +965,25 @@ export class NexusStore {
       const activeGateway = normalizeGatewayUrl(this.snapshot.status?.gatewayUrl ?? "");
       const eventGateway =
         typeof event.gatewayUrl === "string" ? normalizeGatewayUrl(event.gatewayUrl) : "";
-      if (
-        !activeGateway ||
-        this.snapshot.status?.connected !== true ||
-        (eventGateway && eventGateway !== activeGateway)
-      ) {
+      const errorText =
+        typeof event.error === "string" && event.error.trim() ? event.error.trim() : null;
+      if (this.snapshot.status?.connected !== true || !activeGateway) {
+        // Cold-boot race: buffer until status.connected commits for the matching Gateway.
+        if (eventGateway && typeof event.supported === "boolean") {
+          this.pendingPushCapability = {
+            gatewayUrl: eventGateway,
+            supported: event.supported,
+            error: event.supported ? null : errorText,
+          };
+        }
         return;
       }
+      if (eventGateway && eventGateway !== activeGateway) {
+        return;
+      }
+      this.pendingPushCapability = null;
       if (event.supported === false) {
         this.pushUnsupportedGateway = activeGateway;
-        const errorText = typeof event.error === "string" && event.error.trim() ? event.error.trim() : null;
         if (
           this.snapshot.gatewayPushUnsupported !== true ||
           this.snapshot.gatewayPushUnsupportedError !== errorText
@@ -984,6 +1046,7 @@ export class NexusStore {
       event.lifecycle === "removed" ||
       event.lifecycle === "started" ||
       event.lifecycle === "resume" ||
+      event.lifecycle === "mode_switched" ||
       event.lifecycle === "stopped" ||
       event.lifecycle === "offline" ||
       event.lifecycle === "rename" ||
@@ -1513,6 +1576,10 @@ function matchesDeletedAgentTombstone(
   member: NexusMember,
 ): boolean {
   if (tombstone.gatewayUrl !== null && tombstone.gatewayUrl !== gatewayUrl) {
+    return false;
+  }
+  const memberNode = member.node?.trim().toLowerCase() || null;
+  if (tombstone.node !== memberNode) {
     return false;
   }
   const memberAgentId = member.agentId?.trim() || null;

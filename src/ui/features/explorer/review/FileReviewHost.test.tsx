@@ -270,7 +270,11 @@ it("routes sends to the project manager and targets the latest local entry using
   );
 });
 
-it.each([false, true])("sends only the visible saved HTML notes in one owner message (peer: %s)", async (peer) => {
+it.each([
+  [false, false], [false, true], [true, true],
+])("sends only the visible saved HTML notes in one owner message (peer: %s, screenshot asked: %s)", async (peer, asked) => {
+  // T-1128: no screenshot unless the camera toggle is on; a peer still cannot receive one.
+  const attached = asked && !peer;
   const first = mark();
   const second = mark();
   second.number = 2;
@@ -291,8 +295,9 @@ it.each([false, true])("sends only the visible saved HTML notes in one owner mes
   }
   const path = "/sample.html";
   const file = { ...doc(path), project_id: peer ? null : "p", marks: [first, second] };
-  const body = peer ? "1. Align here\nImage not delivered." :
-    "1. Align here\n\nAttachments:\n- Review snapshot: /snapshot.png\n  thumbnail: /snapshot.png";
+  const body = peer ? "1. Align here\nImage not delivered." : attached ?
+    "1. Align here\n\nAttachments:\n- Review snapshot: /snapshot.png\n  thumbnail: /snapshot.png" :
+    "1. Align here\nHistory (TH-1): lens-thread history TH-1";
   const send = vi.fn(async () => ({ status: "accepted" as const, providerId: "lens.nexus", messageId: "m1" }));
   const delivery: CommentDelivery = {
     targets: [target], projectManagerLinkId: target.linkId, assigneeLinkId: null,
@@ -325,17 +330,25 @@ it.each([false, true])("sends only the visible saved HTML notes in one owner mes
   setRect(".review-sheet-html", 30, 100, 470, 800);
   setRect('[data-review-pin="thread"]', 60, 115, 20, 20);
   setRect('[data-review-pin="offscreen"]', 60, 650, 20, 20);
+  const toggle = screen.getByRole("button", { name: "Include screenshot" });
+  expect(toggle.getAttribute("aria-pressed")).toBe("false");
+  if (asked) fireEvent.click(toggle);
   fireEvent.click(screen.getByRole("button", { name: `Send visible notes to ${target.label}` }));
   await waitFor(() => expect(send).toHaveBeenCalledExactlyOnceWith(target, { text: body, key: "k1" }));
   expect(fixture.review.sendEntry.mock.calls).toEqual([[path, "thread", 1]]);
   expect(fixture.port.appendComment).not.toHaveBeenCalled();
   expect(fixture.port.prepareDeliveryBatch).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
-    path, recipient: target.recipient, reviewSnapshot: { sha256: peer ? null : "digest" },
+    path, recipient: target.recipient,
+    // T-1128 P2: a screenshot asked for but not attachable is named, so the host reports it.
+    reviewSnapshot: attached ? { sha256: "digest" } : asked ? { sha256: null, requested: true } : { sha256: null },
     members: [{ entryRecipientId: "s1", threadId: "thread", entryId: "entry" }],
   }));
-  if (peer) expect(capture).not.toHaveBeenCalled();
+  if (!attached) expect(capture).not.toHaveBeenCalled();
   else expect(capture).toHaveBeenCalledExactlyOnceWith({ x: 30, y: 100, width: 470, height: 380 });
-  expect(await screen.findByText(peer ? /The image was not delivered/ : "Sent the marked HTML screenshot.")).toBeTruthy();
+  expect(await screen.findByText(
+    peer ? /The image was not delivered/ : attached ? "Sent the marked HTML screenshot." : "Sent the comments.",
+  )).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Include screenshot" }).getAttribute("aria-pressed")).toBe("false");
 });
 
 const source = "http://127.0.0.1:8765";
@@ -448,6 +461,8 @@ it("does not re-register an external HTML mark's stored project recipient remove
   fireEvent.click(screen.getByRole("button", { name: /A note from the linked project/ }));
   const button = await screen.findByRole<HTMLButtonElement>("button", { name: "Send visible notes to Project owner" });
   expect(button.disabled).toBe(false);
+  // T-1128: the capture window exists only when the operator asks for a screenshot.
+  fireEvent.click(screen.getByRole("button", { name: "Include screenshot" }));
   fireEvent.click(button);
   await waitFor(() => expect(capture).toHaveBeenCalledExactlyOnceWith({ x: 30, y: 100, width: 470, height: 380 }));
   expect(fixture.port.listRecipients).toHaveBeenCalledWith("old-project-mark");
@@ -504,7 +519,7 @@ it("keeps an older HTML version visible but refuses the snapshot send", async ()
   expect(fixture.review.sendEntry).not.toHaveBeenCalled();
 });
 
-it("TH-394: HTML @mention reply sends marked screenshot without owner setup; plain reply stays local", async () => {
+it("TH-394: HTML @mention reply sends without owner setup and without a screenshot; plain reply stays local", async () => {
   const path = "/unowned.html";
   const note1 = namedMark("mark-1", "entry-1", null, 1, "Initial local note");
   const coordinator = htmlOwner("a_triage", "triage");
@@ -538,7 +553,7 @@ it("TH-394: HTML @mention reply sends marked screenshot without owner setup; pla
       id: "batch-html-2",
       state: "pending",
       idempotencyKey: "lens-comment-review-batch:html-2",
-      messageBody: "HTML review comments\n\n1. @triage make this blue\n\nAttachments:\n- Review snapshot: /lens/review-snapshots/a.png\n  thumbnail: /lens/review-snapshots/a.png",
+      messageBody: "HTML review comments\n\n1. @triage make this blue\nHistory (TH-1): lens-thread history TH-1",
       members: [{ threadId: "mark-1", entryId: "entry-2", entryRecipientId: "snap-html-2" }],
     },
   });
@@ -571,11 +586,12 @@ it("TH-394: HTML @mention reply sends marked screenshot without owner setup; pla
   expect(fixture.port.prepareDeliveryBatch).not.toHaveBeenCalled();
   expect(send).not.toHaveBeenCalled();
 
-  // 2) Reply with @triage automatically captures & sends the marked HTML screenshot via directRecipient!
+  // 2) Reply with @triage sends the comment via directRecipient; T-1128: no screenshot by default.
   fireEvent.change(replyInput, { target: { value: "@triage make this blue" } });
   fireEvent.submit(replyInput.closest("form")!);
-  expect(await screen.findByText("Sent the marked HTML screenshot.")).toBeTruthy();
-  expect(capture).toHaveBeenCalledTimes(1);
+  expect(await screen.findByText("Sent the comments.")).toBeTruthy();
+  expect(capture).not.toHaveBeenCalled();
+  expect(fixture.port.prepareDeliveryBatch).toHaveBeenCalledWith(expect.objectContaining({ reviewSnapshot: { sha256: null } }));
   expect(fixture.port.admitForDelivery).toHaveBeenCalledWith(
     "entry-3",
     [],
@@ -648,7 +664,7 @@ it("regression HTML @mention reply binds its exact appended entry under a concur
     id: "batch-html-resumed",
     state: "pending",
     idempotencyKey: "lens-comment-review-batch:html-resumed",
-    messageBody: "HTML review comments\n\n1. @triage fix alignment\n\nAttachments:\n- Review snapshot: /lens/review-snapshots/a.png\n  thumbnail: /lens/review-snapshots/a.png",
+    messageBody: "HTML review comments\n\n1. @triage fix alignment\nHistory (TH-1): lens-thread history TH-1",
     members: [{ threadId: "mark-1", entryId: "entry-mentioned", entryRecipientId: "snap-mentioned" }],
   };
   fixture.port.prepareDeliveryBatch
@@ -687,13 +703,14 @@ it("regression HTML @mention reply binds its exact appended entry under a concur
   // 2) Retry button appears and resumes the EXACT entry-mentioned + triage without duplicating appendComment or re-admitting!
   const retryButton = await screen.findByRole("button", { name: /Retry saved send to trisha/i });
   fireEvent.click(retryButton);
-  expect(await screen.findByText(/Sent the marked HTML screenshot\./)).toBeTruthy();
+  expect(await screen.findByText(/Sent the comments\./)).toBeTruthy();
+  expect(capture).not.toHaveBeenCalled();
   expect(fixture.port.appendComment).toHaveBeenCalledTimes(1);
   expect(fixture.port.admitForDelivery).toHaveBeenCalledTimes(1);
   expect(fixture.port.prepareDeliveryBatch).toHaveBeenLastCalledWith(expect.objectContaining({
     path,
     recipient: coordinator.recipient,
-    reviewSnapshot: { sha256: "a".repeat(64) },
+    reviewSnapshot: { sha256: null },
     members: [{ entryRecipientId: "snap-mentioned", threadId: "mark-1", entryId: "entry-mentioned" }],
   }));
   expect(send).toHaveBeenCalledTimes(1);

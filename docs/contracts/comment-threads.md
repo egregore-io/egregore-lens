@@ -863,3 +863,22 @@ Batch delivery of unsent open file comments uses three additive verbs:
   allowing one accepted batch DM to be linked to all of its members. Deleting a
   subject's threads removes associated batch member rows in the same
   transaction.
+
+## Projects CLI prototype (T-1171)
+
+`comments.agent_reply` is the host IPC equivalent of the existing same-user
+local script reply for task discussions. Strict arguments are
+`{ref: "T-n/TH-m", body, who, expected_profile_binding}`. The host checks its
+canonical data-home binding before opening the store, validates the same
+bounded plain text/actor as the script, resolves the combined task/thread alias
+under the existing writer lock and applies the same terminal-subject and
+closed-thread rules. Append and event publication retain the existing
+agent/`local_script` provenance. `who` is attribution only; it is never an
+AdmissionAuthority, a provider identity or a capability. A reply sends nothing.
+
+`projects.cli_context({}) -> {profile_binding}` exposes the existing canonical
+realpath/euid binding read-only, without opening or initializing a store. The
+CLI compares it with its requested home on its retained local CDP connection
+before board operations; an absent or mismatching witness refuses. This adds
+no offline database writer. Command grammar and prototype limits are in
+[the CLI prototype](../lens-cli-prototype.md).

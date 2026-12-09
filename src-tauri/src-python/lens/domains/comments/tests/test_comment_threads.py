@@ -45,7 +45,7 @@ def events(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, d
     monkeypatch.setattr(appspace_mod, "CACHE_ROOT", tmp_path / "cache")
     monkeypatch.setattr(helpers_mod, "LENS_DATA_HOME", tmp_path)
     monkeypatch.setattr("lens.domains.projects.crud.emit_change", lambda *a, **k: None)
-    monkeypatch.setattr("lens.domains.projects.action_tracks.emit_change", lambda *a, **k: None)
+    monkeypatch.setattr("lens.domains.projects.action_tracks.emit_change", lambda *a, **k: None, raising=False)
     recorded: list[tuple[str, dict[str, Any], int]] = []
 
     def record(_handle: Any, name: str, payload: dict[str, Any]) -> None:
@@ -56,7 +56,7 @@ def events(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, d
             conn.close()
         recorded.append((name, payload, count))
 
-    monkeypatch.setattr("lens.domains.projects.action_items.emit_change", record)
+    monkeypatch.setattr("lens.domains.projects.action_items.emit_change", record, raising=False)
     monkeypatch.setattr("lens.domains.comments.threads.emit_change", record)
     sc_mod._connect_ui_cache_db().close()
     return recorded
@@ -64,6 +64,30 @@ def events(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, d
 
 def _thread_events(events: list[tuple[str, dict[str, Any], int]]) -> list[tuple[dict[str, Any], int]]:
     return [(payload, count) for name, payload, count in events if name == "comment_threads_changed"]
+
+
+@pytest.fixture
+def lane(tmp_path: Path, events: list[Any], board_lane_bus: Any) -> list[tuple[str, dict[str, Any], int]]:
+    """T-1170 B3: what the board lane delivers (ticket and decision discussion
+    changes, board changes), as ``(type, payload, committed comment count)``."""
+    from lens.domains.comments.tests.conftest import BOARD_LANE
+
+    delivered: list[tuple[str, dict[str, Any], int]] = []
+
+    def record(event: Any) -> None:
+        conn = sqlite3.connect(tmp_path / "ui-cache.sqlite3")
+        try:
+            count = conn.execute("SELECT COUNT(*) FROM comment_entries").fetchone()[0]
+        finally:
+            conn.close()
+        delivered.append((event.type, event.payload, count))
+
+    board_lane_bus.subscribe("lens.core", BOARD_LANE, record)
+    return delivered
+
+
+def _lane_thread_events(lane: list[tuple[str, dict[str, Any], int]]) -> list[tuple[dict[str, Any], int]]:
+    return [(payload, count) for kind, payload, count in lane if kind == "thread.changed"]
 
 
 def _db(tmp_path: Path) -> sqlite3.Connection:
@@ -310,9 +334,14 @@ def test_comments_domain_registers_only_the_safe_verbs() -> None:
         "comments.recipient_remove",
         # The send side (delivery slice): admission under the host's own
         # authority, and receipts of returned evidence. Still no edit, delete
-        # or relay verb, and no wire verb records an agent reply.
+        # or relay verb.
         "comments.entry_admit",
         "comments.receipt_record",
+        # T-1171 (C39 Projects CLI prototype): the one agent-reply verb. The host
+        # door for the existing same-user local script reply on a ticket's exact
+        # discussion: profile-bound, keeps `local_script` provenance and the
+        # script's lifecycle rules, grants no provider identity and sends nothing.
+        "comments.agent_reply",
         # T-1073/T-979: reset/retarget unaccepted delivery snapshots for retry
         # without editing, deleting, or fabricating agent replies.
         "comments.entry_reset_delivery",
@@ -331,7 +360,7 @@ def test_comments_domain_registers_only_the_safe_verbs() -> None:
         "comments.file_unsent_list",
         "comments.batch_prepare",
         "comments.batch_record_receipt",
-    }, "no edit, delete, relay or agent-reply wire exists"
+    }, "no edit, delete or relay wire exists; the only agent-reply wire is T-1171's local-script door"
 
 
 def test_task_summaries_count_across_threads_and_only_read_latest_preview(events):
@@ -786,8 +815,9 @@ def _one_snapshot() -> Any:
     return thread, _admit(entry.id, [{"thread_recipient_id": _recipients(thread.id)[0].id}])[0]
 
 
-def _receipt_events(events: list[tuple[str, dict[str, Any], int]]) -> int:
-    return sum(1 for payload, _count in _thread_events(events) if payload["change"] == "receipt")
+def _receipt_events(lane: list[tuple[str, dict[str, Any], int]]) -> int:
+    """Receipts on a ticket's discussion, queued on the board lane (T-1170 B3)."""
+    return sum(1 for payload, _count in _lane_thread_events(lane) if payload["change"] == "receipt")
 
 
 @pytest.mark.parametrize(
@@ -800,19 +830,19 @@ def _receipt_events(events: list[tuple[str, dict[str, Any], int]]) -> int:
         {"state": "accepted_by_bus", "provider_id": "lens.nexus", "message_id": "m-3"},
     ],
 )
-def test_an_identical_repeat_returns_the_stored_receipt_without_an_event(tmp_path, events, evidence):
+def test_an_identical_repeat_returns_the_stored_receipt_without_an_event(tmp_path, events, lane, evidence):
     _thread, snapshot = _one_snapshot()
     first = _receipt(snapshot.id, **evidence)
-    emitted = _receipt_events(events)
+    emitted = _receipt_events(lane)
 
     again = _receipt(snapshot.id, **evidence)
 
     assert again == first
     assert len(_tables(tmp_path)["comment_entry_receipts"]) == 1
-    assert _receipt_events(events) == emitted == 1
+    assert _receipt_events(lane) == emitted == 1
 
 
-def test_changed_evidence_appends_a_receipt_and_keeps_both(tmp_path, events):
+def test_changed_evidence_appends_a_receipt_and_keeps_both(tmp_path, events, lane):
     thread, snapshot = _one_snapshot()
     first = _receipt(snapshot.id, "failed", provider_id="lens.nexus", message_id="m-1", detail="first error")
     second = _receipt(snapshot.id, "failed", provider_id="lens.nexus", message_id="m-1", detail="different error")
@@ -823,7 +853,7 @@ def test_changed_evidence_appends_a_receipt_and_keeps_both(tmp_path, events):
     assert sorted(row[6] for row in rows) == ["different error", "first error"]
     # The latest receipt (highest per-recipient number) is the delivery.
     assert _entries(thread.id).entries[0].recipients[0].delivery == second
-    assert _receipt_events(events) == 2
+    assert _receipt_events(lane) == 2
 
 
 @pytest.mark.parametrize(
@@ -956,7 +986,7 @@ def test_deleting_a_task_with_threads_is_refused_without_the_flag(tmp_path, even
     assert len(events) == emitted
 
 
-def test_deleting_a_task_with_the_flag_removes_only_its_threads(tmp_path, events):
+def test_deleting_a_task_with_the_flag_removes_only_its_threads(tmp_path, events, lane):
     (doomed, doomed_ids), (kept, kept_ids) = _linked("Doomed", title="Doomed"), _linked("Kept", title="Kept")
     for task, linked in ((doomed, doomed_ids), (kept, kept_ids)):
         thread = _open_task(task.id, recipients=linked)
@@ -972,8 +1002,10 @@ def test_deleting_a_task_with_the_flag_removes_only_its_threads(tmp_path, events
     assert sorted(row[0] for row in after["comment_threads"]) == sorted(
         [file_thread.id, _list(subject={"kind": "task", "taskId": kept.id}).threads[0].thread.id]
     )
-    assert _delete_task(_task("No threads").id) is True
-    assert events[-1][0] == "action_items_changed"
+    bare = _task("No threads")
+    assert _delete_task(bare.id) is True
+    # T-1170 B3: the delete's change is the board lane's, not a notice.
+    assert lane[-1][:2] == ("board.changed", {"id": bare.id, "deleted": True})
 
 
 def test_moving_a_task_never_changes_its_threads(tmp_path, events):
@@ -1073,7 +1105,10 @@ def test_concurrent_task_delete_and_thread_open_leave_no_orphans(tmp_path, event
 # Events
 # ---------------------------------------------------------------------------
 
-def test_writes_emit_comment_threads_changed_after_commit(tmp_path, events):
+def test_writes_queue_thread_changed_on_the_board_lane_after_commit(tmp_path, events, lane):
+    """T-1170 B3: a ticket's discussion changes are delivered on the board
+    lane only once committed (the count is the committed comments at
+    delivery), and send no ``comment_threads_changed`` notice."""
     task, linked = _linked("prism")
     thread = _open_task(task.id)
     key = {"threadId": thread.id, "subjectKind": "task", "subjectKey": task.id}
@@ -1087,7 +1122,7 @@ def test_writes_emit_comment_threads_changed_after_commit(tmp_path, events):
     _close(thread.id)
     _reopen(thread.id)
 
-    assert _thread_events(events) == [
+    assert _lane_thread_events(lane) == [
         ({**key, "change": "opened"}, 0),
         ({**key, "change": "appended", "entryId": entry.id}, 1),
         ({**key, "change": "recipient_added", "recipientId": recipient.id}, 1),
@@ -1097,22 +1132,24 @@ def test_writes_emit_comment_threads_changed_after_commit(tmp_path, events):
         ({**key, "change": "closed"}, 1),
         ({**key, "change": "reopened"}, 1),
     ]
-    emitted = len(events)
+    assert _thread_events(events) == []
+    emitted = len(lane)
     with pytest.raises(RuntimeError):
         _append(thread.id, "note", " ")
     with pytest.raises(RuntimeError):
         _delete_task(task.id)
-    assert len(events) == emitted
+    assert len(lane) == emitted
 
     _delete_task(task.id, delete_threads=True)
-    assert events[-2:] == [
-        ("action_items_changed", {"id": task.id, "deleted": True, "threadsDeleted": 1}, 0),
+    assert lane[-2:] == [
+        ("board.changed", {"id": task.id, "deleted": True, "threadsDeleted": 1}, 0),
         (
-            "comment_threads_changed",
+            "thread.changed",
             {"threadId": None, "subjectKind": "task", "subjectKey": task.id, "change": "subject_deleted", "threadCount": 1},
             0,
         ),
     ]
+    assert _thread_events(events) == []
 
 
 def test_storing_and_listing_reads_no_files(tmp_path, events, monkeypatch):

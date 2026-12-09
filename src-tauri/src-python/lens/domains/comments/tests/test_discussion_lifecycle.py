@@ -14,6 +14,8 @@ from typing import Any
 
 import pytest
 
+from lens.domains.comments.tests.conftest import thread_changes
+
 from lens.domains.comments.tests.test_comment_admission import (
     _FakeHandle,
     append,
@@ -29,8 +31,8 @@ from lens.domains.comments.tests.test_decision_threads import decision, list_thr
 
 @pytest.fixture(autouse=True)
 def _quiet(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr("lens.domains.projects.action_decisions.emit_change", lambda *a, **k: None)
-    monkeypatch.setattr("lens.domains.projects.action_columns.emit_change", lambda *a, **k: None)
+    monkeypatch.setattr("lens.domains.projects.action_decisions.emit_change", lambda *a, **k: None, raising=False)
+    monkeypatch.setattr("lens.domains.projects.action_columns.emit_change", lambda *a, **k: None, raising=False)
 
 
 def move(task_id: str, status: str) -> Any:
@@ -59,7 +61,12 @@ def closures(db: Any) -> dict[str, tuple[Any, ...]]:
 
 
 def thread_events(store: dict[str, Any]) -> list[tuple[str | None, str]]:
-    return [(p.get("threadId"), p["change"]) for name, p in store["events"] if name == "comment_threads_changed"]
+    """Ticket and decision discussion changes, queued on the board lane (T-1170 B3)."""
+    return [(p.get("threadId"), p["change"]) for _key, p in thread_changes(store["lane"])]
+
+
+def thread_notices(store: dict[str, Any]) -> list[dict[str, Any]]:
+    return [p for name, p in store["events"] if name == "comment_threads_changed"]
 
 
 # ---------------------------------------------------------------------------
@@ -71,6 +78,7 @@ def test_a_task_moved_to_done_closes_both_open_discussions_with_a_reason(store) 
     first, second = open_thread(work.id), open_thread(work.id)
     append(first.id, "Status?")
     store["events"].clear()
+    store["lane"].clear()
     move(work.id, "done")
     shown = threads_of(task_subject(work.id))
     assert {shown[t.id].state for t in (first, second)} == {"closed"}
@@ -79,10 +87,12 @@ def test_a_task_moved_to_done_closes_both_open_discussions_with_a_reason(store) 
     assert closures(store["db"]) == {
         first.id: ("ticket done", "subject", work.ref), second.id: ("ticket done", "subject", work.ref),
     }
-    # Each closed discussion and the subject itself are announced after commit.
+    # Each closed discussion and the subject itself are queued on the board
+    # lane in the same write (delivered after commit), with no notice.
     changes = thread_events(store)
     assert (first.id, "closed") in changes and (second.id, "closed") in changes
     assert (None, "subject_state") in changes
+    assert thread_notices(store) == []
 
 
 def test_cancelled_and_custom_dropped_or_done_columns_close_discussions_too(store) -> None:

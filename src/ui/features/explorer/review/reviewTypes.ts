@@ -64,6 +64,10 @@ export interface ReviewCanvasRenderProps {
   cardMinimized?: boolean;
 }
 
+export interface ReviewSendOptions {
+  includeScreenshot: boolean;
+}
+
 export interface ReviewLayerProps {
   fileName: string;
   kind: "pdf" | "image" | "html";
@@ -94,6 +98,8 @@ export interface ReviewLayerProps {
   onResolve: (id: string, resolved: boolean) => Promise<void>;
   onDelete: (id: string) => Promise<void>;
   onKeep: (id: string) => Promise<void>;
-  onSend: (ids: string[]) => Promise<void>;
+  /** T-1128: offer an opt-in "Include screenshot" toggle beside Send; off by default. */
+  screenshotOption?: boolean;
+  onSend: (ids: string[], options?: ReviewSendOptions) => Promise<void>;
   onSaveEdits: (edits: ReviewTextEdit[]) => Promise<void>;
 }

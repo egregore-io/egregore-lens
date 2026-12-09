@@ -22,6 +22,8 @@ from typing import Any
 
 import pytest
 
+from lens.domains.projects.tests import board_lane_support as lane_support
+
 
 class _FakeHandle:
     pass
@@ -47,14 +49,13 @@ def events(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, d
     monkeypatch.setattr(appspace_mod, "CACHE_ROOT", tmp_path / "cache")
     monkeypatch.setattr(helpers_mod, "LENS_DATA_HOME", tmp_path)
     monkeypatch.setattr("lens.domains.projects.crud.emit_change", lambda *a, **k: None)
+    # T-1170 B3: item and column writes go on lens.action-board/items (the
+    # action_items_changed notice is gone); record (key, payload) per event.
     recorded: list[tuple[str, dict[str, Any]]] = []
-
-    def record(_handle: Any, name: str, payload: dict[str, Any]) -> None:
-        recorded.append((name, payload))
-
-    monkeypatch.setattr("lens.domains.projects.action_items.emit_change", record)
-    monkeypatch.setattr("lens.domains.projects.action_columns.emit_change", record)
-    return recorded
+    lane_support.attach(db_path)
+    lane_support.subscribe(lambda event: recorded.append((event.key, event.payload)))
+    yield recorded
+    lane_support.detach()
 
 
 def _project(name: str) -> str:
@@ -197,7 +198,7 @@ def test_a_column_is_project_data_keyed_by_scope(events: Any) -> None:
     assert column.id in _ids(alpha)
     assert column.id not in _ids(beta)
     assert column.id not in _ids("")
-    assert events[-1] == ("action_items_changed", {"kind": "column", "change": "created", "projectScope": alpha, "columnId": column.id})
+    assert events[-1] == (f"column:{alpha}|{column.id}", {"kind": "column", "change": "created", "projectScope": alpha, "columnId": column.id})
     # Unprojected tickets have their own set.
     loose = _add("", "Someday", "not_started").columns[-1]
     assert loose.id in _ids("") and loose.id not in _ids(alpha)
@@ -322,7 +323,7 @@ def test_delete_moves_cards_atomically_to_a_validated_same_scope_destination(tmp
         assert listed[card.id].completedAt is None  # left done
         assert _raw(tmp_path, card.id)[:2] == ("in_progress", "in_progress")
     assert events == [(
-        "action_items_changed",
+        f"column:{alpha}|{shipped}",
         {"kind": "column", "change": "deleted", "projectScope": alpha, "columnId": shipped, "destinationId": "in_progress", "movedTaskCount": 3},
     )]
 
@@ -390,3 +391,122 @@ def test_failed_column_writes_emit_nothing(events: Any) -> None:
         with pytest.raises(Exception):
             attempt()
     assert events == []
+
+
+# ---------------------------------------------------------------------------
+# T-1170 B3: lens.action-board/items
+# ---------------------------------------------------------------------------
+
+@pytest.fixture
+def lane(tmp_path: Path, events: Any) -> dict[str, Any]:
+    raw: list[Any] = []
+    lane_support.subscribe(raw.append)
+    return {"events": raw, "db": tmp_path / "ui-cache.sqlite3"}
+
+
+def _column_seq(lane: dict[str, Any], scope: str, column_id: str) -> Any:
+    return lane_support.last_seq(lane["db"], "action_columns", column_id, project_scope=scope)
+
+
+def test_the_old_column_notice_is_gone() -> None:
+    import lens.domains.projects.action_columns as columns_mod
+
+    assert "emit_change" not in vars(columns_mod)
+
+
+def test_create_update_and_fallback_queue_one_board_event_each_and_set_last_seq(lane: dict[str, Any]) -> None:
+    project = _project("Lane")
+    column = _add(project, "QA", "review").columns[-1].id
+    assert lane_support.board_events(lane["events"]) == [
+        ("board.changed", f"column:{project}|{column}",
+         {"kind": "column", "change": "created", "projectScope": project, "columnId": column}),
+    ]
+    assert _column_seq(lane, project, column) == lane["events"][-1].seq
+
+    _edit(project, column, name="Checking")
+    assert len(lane["events"]) == 2
+    updated = lane["events"][-1]
+    assert (updated.key, updated.payload) == (
+        f"column:{project}|{column}", {"kind": "column", "change": "updated", "projectScope": project, "columnId": column})
+    assert _column_seq(lane, project, column) == updated.seq
+
+    _fallback(project, "backlog")
+    assert len(lane["events"]) == 3
+    fallback = lane["events"][-1]
+    assert (fallback.key, fallback.payload) == (
+        f"column:{project}|backlog", {"kind": "column", "change": "fallback", "projectScope": project, "columnId": "backlog"})
+    assert _column_seq(lane, project, "backlog") == fallback.seq
+
+
+def test_a_kind_change_stamps_every_rewritten_ticket(lane: dict[str, Any]) -> None:
+    project = _project("Kinds")
+    rewritten = [_create(f"R{n}", egregoreProjectId=project, status="in_review") for n in range(2)]
+    untouched = _create("U", egregoreProjectId=project, status="todo")
+    untouched_seq = lane_support.last_seq(lane["db"], "action_items", untouched.id)
+    before = len(lane["events"])
+    _edit(project, "in_review", kind="done")
+    assert len(lane["events"]) == before + 1
+    event = lane["events"][-1]
+    assert (event.key, event.payload) == (f"column:{project}|in_review", {
+        "kind": "column", "change": "updated", "projectScope": project, "columnId": "in_review",
+        "rewrittenTaskCount": 2})
+    assert _column_seq(lane, project, "in_review") == event.seq
+    for item in rewritten:
+        assert lane_support.last_seq(lane["db"], "action_items", item.id) == event.seq
+    assert lane_support.last_seq(lane["db"], "action_items", untouched.id) == untouched_seq
+
+
+def test_reorder_queues_one_event_and_stamps_the_scopes_columns(lane: dict[str, Any]) -> None:
+    project = _project("Order")
+    order = list(reversed(_ids(project)))
+    _reorder(project, order)
+    assert len(lane["events"]) == 1
+    event = lane["events"][-1]
+    assert (event.type, event.key) == ("board.changed", f"column:order:{project}")
+    assert event.payload == {"kind": "column", "change": "reordered", "projectScope": project, "columnIds": order}
+    for column_id in order:
+        assert _column_seq(lane, project, column_id) == event.seq
+
+
+def test_delete_leaves_a_tombstone_and_stamps_the_moved_tickets(lane: dict[str, Any]) -> None:
+    from lens.bus import default_bus
+
+    project = _project("Delete")
+    shipped = _add(project, "Shipped", "done").columns[-1].id
+    cards = [_create(f"C{n}", egregoreProjectId=project, status=shipped) for n in range(2)]
+    cursor = lane["events"][-1].seq
+    before = len(lane["events"])
+    _remove(project, shipped, "in_progress")
+    assert len(lane["events"]) == before + 1
+    event = lane["events"][-1]
+    assert (event.type, event.key) == ("board.changed", f"column:{project}|{shipped}")
+    assert event.payload == {"kind": "column", "change": "deleted", "projectScope": project, "columnId": shipped,
+                             "destinationId": "in_progress", "movedTaskCount": 2}
+    assert lane_support.tombstone_keys(default_bus(), cursor) == [f"column:{project}|{shipped}"]
+    for card in cards:
+        assert lane_support.last_seq(lane["db"], "action_items", card.id) == event.seq
+
+
+def test_a_rolled_back_column_write_queues_nothing(lane: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
+    project = _project("Rollback")
+    column = _add(project, "QA", "review").columns[-1].id
+    card = _create("Card", egregoreProjectId=project, status=column)
+    seq, head = _column_seq(lane, project, column), lane_support.head_seq(lane["db"])
+    card_seq = lane_support.last_seq(lane["db"], "action_items", card.id)
+    staged = lane_support.fail_after_stage(monkeypatch)
+    before = len(lane["events"])
+    for write in (
+        lambda: _add(project, "Never", "active"),
+        lambda: _edit(project, column, kind="done"),
+        lambda: _reorder(project, list(reversed(_ids(project)))),
+        lambda: _remove(project, column, "todo"),
+        lambda: _fallback(project, "backlog"),
+    ):
+        with pytest.raises(lane_support.StagedThenFailed):
+            write()
+    assert len(staged) == 5 and all(isinstance(s, int) for s in staged)
+    assert len(lane["events"]) == before
+    assert lane_support.head_seq(lane["db"]) == head
+    assert _column_seq(lane, project, column) == seq
+    assert lane_support.last_seq(lane["db"], "action_items", card.id) == card_seq
+    assert column in _ids(project) and _columns(project).fallback_id == "todo"

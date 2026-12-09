@@ -645,9 +645,8 @@ async def comment_entry_admit_impl(body: CommentEntryAdmitArgs, app_handle: "App
             )
             for snapshot in snapshots
         ]
-    if not replayed:
-        event = threads._event(thread, "admitted", entryId=args.entry_id)
-        threads.emit_change(app_handle, threads._CHANGE_CHANNEL, event)
+        notice = None if replayed else threads._stage_change(conn, thread, "admitted", entryId=args.entry_id)
+    threads._notify(app_handle, notice)
     return CommentEntryAdmitResult(
         entry_id=args.entry_id, entry_ref=f"{thread.ref}#{number}", replayed=replayed, recipients=recipients,
     )
@@ -854,7 +853,7 @@ async def comment_entry_reset_delivery_impl(
     entry_id = entity_id(body.entry_id, "comment id")
     revoked: list[str] = []
     cleared = False
-    thread: CommentThread | None = None
+    notice = None
     with _comment_write() as conn:
         row = conn.execute(
             "SELECT thread_id FROM comment_entries WHERE id = ?", (entry_id,)
@@ -887,14 +886,10 @@ async def comment_entry_reset_delivery_impl(
             revoked.extend(_retire_snapshot(conn, entry_id, snap, mode, single_batch_ids, tables, now))
         conn.execute("DELETE FROM comment_entry_admissions WHERE entry_id = ?", (entry_id,))
         cleared = True
+        notice = threads._stage_change(conn, thread, "delivery_reset", entryId=entry_id)
     if revoked:
         threads.capabilities().tidy_credentials(revoked)
-    if cleared and thread is not None:
-        threads.emit_change(
-            app_handle,
-            threads._CHANGE_CHANNEL,
-            threads._event(thread, "delivery_reset", entryId=entry_id),
-        )
+    threads._notify(app_handle, notice)
     return CommentEntryResetDeliveryResult(entry_id=entry_id, cleared=cleared)
 
 
@@ -1082,13 +1077,12 @@ async def comment_entry_retarget_recipient_impl(
             message=message,
         )
         entry_ref = f"{thread.ref}#{number}"
+        notice = threads._stage_change(
+            conn, thread, "delivery_retargeted", entryId=entry_id, recipientId=new_snapshot_id,
+        )
     if revoked:
         threads.capabilities().tidy_credentials(revoked)
-    threads.emit_change(
-        app_handle,
-        threads._CHANGE_CHANNEL,
-        threads._event(thread, "delivery_retargeted", entryId=entry_id, recipientId=new_snapshot_id),
-    )
+    threads._notify(app_handle, notice)
     return CommentEntryRetargetRecipientResult(
         entry_id=entry_id,
         entry_ref=entry_ref,
@@ -1198,7 +1192,8 @@ async def file_thread_reply(
             return False  # closed with its ticket or decision: takes no new entry
         entry_id = append_agent_reply(conn, thread.id, sender_id, target[0] or sender_id, content,
                                       provider_id=provider_id, message_id=message_id)
+        notice = threads._stage_change(conn, thread, "reply", entryId=entry_id) if entry_id else None
     if entry_id:
         threads._export_review_thread(thread)
-        threads.emit_change(app_handle, threads._CHANGE_CHANNEL, threads._event(thread, "reply", entryId=entry_id))
+    threads._notify(app_handle, notice)
     return bool(entry_id)

@@ -1,5 +1,5 @@
-import { useEffect, useState } from "react";
-import { openChatFileInRail } from "@/ui/workbench/routing/openChatFile";
+import { useContext, useEffect, useState } from "react";
+import { ChatFileSourceAgentContext, openChatFileInRail } from "@/ui/workbench/routing/openChatFile";
 
 export type NexusAttachmentRef = {
   label: string;
@@ -75,6 +75,7 @@ function NexusAttachmentCard({
 }: {
   attachment: NexusAttachmentRef;
 }) {
+  const sourceAgent = useContext(ChatFileSourceAgentContext);
   const [src, setSrc] = useState<string | null>(null);
   useEffect(() => {
     let cancelled = false;
@@ -100,7 +101,7 @@ function NexusAttachmentCard({
       href={attachment.path}
       onClick={(event) => {
         event.preventDefault();
-        openChatFileInRail(attachment.path);
+        openChatFileInRail(attachment.path, { sourceAgent });
       }}
       title={attachment.label}
     >

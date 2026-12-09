@@ -70,6 +70,35 @@ def _feed(reader: ObserveReader, event: dict) -> None:
     reader._consume_message(json.dumps(event))
 
 
+@pytest.mark.parametrize("frame_kind", ["command.transition", "queue.snapshot"])
+def test_live_projection_preserves_interruption_reason(frame_kind: str) -> None:
+    mutations: list[dict] = []
+    reader = _reader(mutations)
+    command = {
+        "commandId": "cmd-interrupted",
+        "clientMessageId": "client-interrupted",
+        "sessionId": "s_osprey",
+        "state": "cancelled",
+        "text": "stopped early",
+        "mode": "queue",
+        "seq": 10,
+        "revision": 2,
+        "errorCode": -32004,
+        "errorReason": "interrupted",
+        "correlationOwned": True,
+    }
+    if frame_kind == "command.transition":
+        _feed(reader, {"t": frame_kind, **command})
+        projected = next(m["command"] for m in mutations if m["op"] == "queue_transition")
+    else:
+        _feed(reader, {"t": frame_kind, "target": "osprey", "sessionId": "s_osprey", "seq": 10,
+                       "revision": 2, "commands": [command]})
+        projected = next(m["commands"][0] for m in mutations if m["op"] == "queue_snapshot")
+    assert projected.get("correlationOwned") is True
+    assert projected.get("errorCode") == -32004
+    assert projected.get("errorReason") == "interrupted"
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("failure", ["error", "cancel", "success"])
 async def test_attempted_steer_is_inspected_not_replayed(failure):
@@ -315,6 +344,167 @@ def test_structured_done_requires_original_correlation_and_rejects_explicit_fore
         assert reader.command_result("original") is None
     _feed(reader, {"t": "command.done", "clientCommandId": "original", "ok": True})
     assert reader.command_result("original")["ok"] is True
+
+
+def test_provisional_command_ack_with_benign_metadata_waits_for_command_done(monkeypatch):
+    monkeypatch.setattr(ObserveReader, "_run", lambda self: None)
+    reader = ObserveReader("http://localhost:19999", {}, "osprey", expected_agent_id="a_osprey", expected_session_id="s_osprey")
+    reader.send_command("compact", client_command_id="cid-ack-meta")
+    reader.send_command("compact", client_command_id="cid-ack-msg-only")
+    reader.send_command("compact", client_command_id="cid-ack-refused")
+    reader.send_command("compact", client_command_id="cid-ack-err-no-ok")
+
+    # Benign metadata on ok: True or untyped ack MUST stay provisional.
+    _feed(reader, {
+        "t": "command.ack",
+        "clientCommandId": "cid-ack-meta",
+        "ok": True,
+        "message": "accepted",
+        "detail": "queued",
+    })
+    assert reader.command_acked("cid-ack-meta") is True
+    assert reader.command_result("cid-ack-meta") is None
+    assert "cid-ack-meta" in reader._pending_command_ids
+    assert reader.has_pending_work() is True
+
+    _feed(reader, {
+        "t": "command.ack",
+        "clientCommandId": "cid-ack-msg-only",
+        "message": "accepted",
+        "detail": "queued",
+    })
+    assert reader.command_acked("cid-ack-msg-only") is True
+    assert reader.command_result("cid-ack-msg-only") is None
+
+    # Terminal command.done settles the provisional ack cleanly.
+    _feed(reader, {"t": "command.done", "clientCommandId": "cid-ack-meta", "ok": True})
+    assert reader.command_result("cid-ack-meta")["ok"] is True
+    assert reader.command_acked("cid-ack-meta") is False
+    assert "cid-ack-meta" not in reader._pending_command_ids
+
+    # Explicit refusals settle immediately.
+    _feed(reader, {
+        "t": "command.ack",
+        "clientCommandId": "cid-ack-refused",
+        "ok": False,
+        "error": "headed_pre_entry_deferred: waiting for prompt",
+    })
+    assert reader.command_result("cid-ack-refused")["error"] == "headed_pre_entry_deferred: waiting for prompt"
+
+    _feed(reader, {
+        "t": "command.ack",
+        "clientCommandId": "cid-ack-err-no-ok",
+        "error": "explicit refusal without ok flag",
+    })
+    assert reader.command_result("cid-ack-err-no-ok")["error"] == "explicit refusal without ok flag"
+
+
+def test_send_inputs_records_command_dispatched_at_only_after_ws_send(monkeypatch):
+    monkeypatch.setattr(ObserveReader, "_run", lambda self: None)
+    reader = ObserveReader("http://localhost:19999", {}, "osprey", expected_agent_id="a_osprey", expected_session_id="s_osprey")
+    reader.send_command("compact", client_command_id="cid-ws-send")
+    assert reader.command_dispatched_at("cid-ws-send") is None
+
+    sent: list[dict[str, Any]] = []
+
+    class _FakeWs:
+        async def send_json(self, payload):
+            sent.append(payload)
+            reader.stop()
+
+    asyncio.run(reader._send_inputs(_FakeWs(), require_binding=False))
+    assert len(sent) == 1
+    assert sent[0]["t"] == "command"
+    assert sent[0]["clientCommandId"] == "cid-ws-send"
+    assert isinstance(reader.command_dispatched_at("cid-ws-send"), float)
+    assert reader.command_write_attempted("cid-ws-send") is True
+
+
+def test_pre_dispatch_cancel_retires_queued_command_with_zero_late_writes_on_reconnect(monkeypatch):
+    monkeypatch.setattr(ObserveReader, "_run", lambda self: None)
+    reader = ObserveReader(
+        "http://localhost:19999",
+        {},
+        "osprey",
+        expected_agent_id="a_osprey",
+        expected_session_id="s_osprey",
+    )
+
+    async def exercise():
+        sent: list[dict[str, Any]] = []
+
+        class _Ws:
+            async def send_json(self, payload):
+                sent.append(payload)
+
+        # Hold sender before transport write (waiting for session.bound).
+        reader._ws_binding_ready = asyncio.Event()
+        sender1 = asyncio.create_task(reader._send_inputs(_Ws(), require_binding=True))
+        reader.send_command("compact", client_command_id="cid-pre-cancel")
+        await asyncio.sleep(0.02)
+        assert sent == []
+        assert reader.command_write_attempted("cid-pre-cancel") is False
+
+        # Cancel pre-dispatch before transport write; stops sender1 like disconnect.
+        assert reader.cancel_pending_command("cid-pre-cancel") is False
+        assert "cid-pre-cancel" not in reader._pending_command_ids
+        assert "cid-pre-cancel" in reader._cancelled_command_ids
+        sender1.cancel()
+        await asyncio.gather(sender1, return_exceptions=True)
+
+        # Simulate reconnect + Retry offering a new clientCommandId.
+        reader._requeue_pending_inputs()
+        _feed(reader, {"t": "session.bound", "agentId": "a_osprey", "sessionId": "s_osprey"})
+        reader._ws_binding_ready.set()
+        reader.send_command("compact", client_command_id="cid-retry-2")
+        reader._input_queue.put(None)
+
+        await reader._send_inputs(_Ws(), require_binding=True)
+        assert [p["clientCommandId"] for p in sent] == ["cid-retry-2"]
+
+    asyncio.run(exercise())
+
+
+def test_send_inputs_marks_write_attempted_before_ws_send_and_never_requeues_after_attempt(monkeypatch):
+    monkeypatch.setattr(ObserveReader, "_run", lambda self: None)
+    reader = ObserveReader(
+        "http://localhost:19999",
+        {},
+        "osprey",
+        expected_agent_id="a_osprey",
+        expected_session_id="s_osprey",
+    )
+
+    async def exercise():
+        attempted_during_send: list[bool] = []
+
+        class _DropOnSendWs:
+            async def send_json(self, payload):
+                attempted_during_send.append(reader.command_write_attempted(payload["clientCommandId"]))
+                raise RuntimeError("socket dropped mid-write")
+
+        reader.send_command("compact", client_command_id="cid-attempted-drop")
+        with pytest.raises(RuntimeError, match="socket dropped mid-write"):
+            await reader._send_inputs(_DropOnSendWs(), require_binding=False)
+
+        assert attempted_during_send == [True]
+        assert reader.command_write_attempted("cid-attempted-drop") is True
+        assert reader.command_dispatched_at("cid-attempted-drop") is None
+        assert reader.cancel_pending_command("cid-attempted-drop") is True
+
+        # Reconnect after an attempted write does NOT re-send cid-attempted-drop.
+        reconnected_sent: list[dict[str, Any]] = []
+
+        class _HealthyWs:
+            async def send_json(self, payload):
+                reconnected_sent.append(payload)
+
+        reader._requeue_pending_inputs()
+        reader._input_queue.put(None)
+        await reader._send_inputs(_HealthyWs(), require_binding=False)
+        assert reconnected_sent == []
+
+    asyncio.run(exercise())
 
 
 def test_session_bound_is_checked_transport_metadata_not_adopted_authority(monkeypatch):
@@ -6147,3 +6337,60 @@ def test_actual_gateway_send_now_ordering_arms_sending_and_never_rearms_after_dr
     )
     assert fresh_reader.queue_snapshot()["nativeQueue"]["sending"] is False
     assert [m for m in fresh_mutations if m.get("op") == "native_queue_send_now"] == []
+
+
+def test_command_attempt_callback_fires_before_send_and_external_state_survives_release_buffers(
+    monkeypatch,
+) -> None:
+    monkeypatch.setattr(ObserveReader, "_run", lambda self: None)
+    reader = ObserveReader(
+        "http://localhost:19999",
+        {},
+        "osprey",
+        expected_agent_id="a_osprey",
+        expected_session_id="s_osprey",
+    )
+    external_attempted: list[str] = []
+
+    reader.register_command_attempt_callback("cid-pre-cancel", external_attempted.append)
+    reader.send_command("compact", client_command_id="cid-pre-cancel")
+    assert reader.cancel_pending_command("cid-pre-cancel") is False
+    assert "cid-pre-cancel" not in reader._command_attempt_callbacks
+    assert external_attempted == []
+
+    sent_before_cb: list[bool] = []
+
+    class _RecordingWs:
+        async def send_json(self, payload):
+            if payload.get("clientCommandId") == "cid-live-attempt":
+                sent_before_cb.append("cid-live-attempt" in external_attempted)
+
+    reader.register_command_attempt_callback("cid-live-attempt", external_attempted.append)
+    reader.send_command("compact", client_command_id="cid-live-attempt")
+    reader._input_queue.put(None)
+    asyncio.run(reader._send_inputs(_RecordingWs()))
+
+    assert sent_before_cb == [True]
+    assert external_attempted == ["cid-live-attempt"]
+    assert reader.command_write_attempted("cid-live-attempt") is True
+
+    # Eviction / release_buffers clears reader-internal buffers, never external state.
+    reader.release_buffers()
+    assert reader._buffers_released is True
+    assert reader.command_write_attempted("cid-live-attempt") is False
+    assert external_attempted == ["cid-live-attempt"]
+
+    # Registering after write-attempt already occurred fires immediately when buffers remain.
+    reader2 = ObserveReader(
+        "http://localhost:19999",
+        {},
+        "osprey",
+        expected_agent_id="a_osprey",
+        expected_session_id="s_osprey",
+    )
+    reader2.send_command("compact", client_command_id="cid-already")
+    reader2._input_queue.put(None)
+    asyncio.run(reader2._send_inputs(_RecordingWs()))
+    late_attempted: list[str] = []
+    reader2.register_command_attempt_callback("cid-already", late_attempted.append)
+    assert late_attempted == ["cid-already"]

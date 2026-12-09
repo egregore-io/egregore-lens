@@ -14,6 +14,7 @@ function host(production = false, showOpenDialog = async () => {
 }, showSaveDialog = async () => { throw new Error("must not open a save chooser"); }) {
   const handlers = new Map();
   const windows = [];
+  const openedExternal = [];
   let readyCallback = null;
   let resolveLoad;
   let rejectLoad;
@@ -67,11 +68,20 @@ function host(production = false, showOpenDialog = async () => {
     ipcMain: { handle: (id, handler) => handlers.set(id, handler) },
     dialog: { showOpenDialog, showSaveDialog },
     session: {},
+    shell: {
+      openExternal: async (url) => {
+        openedExternal.push(url);
+        return true;
+      },
+    },
   };
   const inert = {
     "./artifactServer.cjs": { createArtifactServerRegistry: () => ({}) },
     "./browserGuestHost.cjs": { createBrowserGuestHost: () => ({}) },
     "./browserGuestSecurity.cjs": { installBrowserGuestSecurity() {} },
+    "./mockupHost.cjs": {
+      installMockupHost: () => ({ isPartition: () => false, guardGuest() {} }),
+    },
     "./terminalPtyHost.cjs": {
       createTerminalPtyHost() {
         throw new Error("must not create terminal");
@@ -117,6 +127,7 @@ function host(production = false, showOpenDialog = async () => {
   return {
     handlers,
     windows,
+    openedExternal,
     triggerReady: () => readyCallback?.(),
     resolveLoad,
     rejectLoad,
@@ -268,3 +279,53 @@ test("New file ignores a subframe and a native dialog that returns after a reloa
   assert.equal((await pending).status, "cancelled");
   assert.ok(!fs.existsSync(selected));
 });
+
+for (const production of [false, true]) {
+  test(`main Lens window prevents reload on local file navigation in ${production ? "packaged" : "dev"} mode`, async () => {
+    const h = host(production);
+    h.triggerReady();
+    h.resolveLoad();
+    await Promise.resolve();
+    const win = h.windows[0];
+    const contents = win.webContents;
+
+    const emitNav = (eventName, url, isMainFrame = true) => {
+      const event = {
+        url,
+        isMainFrame,
+        defaultPrevented: false,
+        preventDefault() {
+          this.defaultPrevented = true;
+        },
+      };
+      if (eventName === "will-navigate") {
+        contents.emit("will-navigate", event, url, false, isMainFrame);
+      } else {
+        contents.emit("will-frame-navigate", event);
+      }
+      return event;
+    };
+
+    if (!production) {
+      const devLocal = emitNav("will-navigate", "http://localhost:1421/home/developer/repo/tickets.md");
+      assert.equal(devLocal.defaultPrevented, true);
+
+      const frameLocal = emitNav("will-frame-navigate", "http://localhost:1421/home/developer/repo/tickets.md", true);
+      assert.equal(frameLocal.defaultPrevented, true);
+    }
+
+    const fileLocal = emitNav("will-navigate", "file:///home/developer/repo/tickets.md");
+    assert.equal(fileLocal.defaultPrevented, true);
+
+    const fileFrameLocal = emitNav("will-frame-navigate", "file:///home/developer/repo/tickets.md", true);
+    assert.equal(fileFrameLocal.defaultPrevented, true);
+
+    const extNav = emitNav("will-navigate", "https://example.com/docs");
+    assert.equal(extNav.defaultPrevented, true);
+    await new Promise((r) => setImmediate(r));
+    assert.deepEqual(h.openedExternal, ["https://example.com/docs"]);
+
+    const entryUrl = contents.mainFrame.url;
+    assert.equal(emitNav("will-navigate", `${entryUrl}#contents`).defaultPrevented, false);
+  });
+}

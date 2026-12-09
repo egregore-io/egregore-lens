@@ -74,7 +74,11 @@ import { useRuntimeSnapshot } from "../useRuntimeSnapshot";
 import { normalizeGatewayUrl } from "../runtimeSnapshotState";
 import { buildComposerTelemetry } from "../telemetryBrief";
 import { usePermissionControls, type LateAnswerOffer } from "../permissionControls";
-import { usePeerLinkLookup } from "../linksApi";
+import {
+  isOwnerPeerLink,
+  peerLinksLookupScopeKey,
+  usePeerLinkLookup,
+} from "../linksApi";
 import { buildComposerWorkingDirectory } from "../composerWorkingDirectory";
 import { isLocalOperatorSession, localOperatorSessionFolder } from "../operatorSessionFolder";
 import { rosterFromCapturedSource } from "../conversationHeader";
@@ -1238,12 +1242,29 @@ function makeLiveConversation(ui: NexusUi) {
     const isRemoteSession =
       mode === "session" &&
       Boolean(sessionAuthority?.node || isRemoteMember(laneMember));
+    const remoteSessionNode =
+      mode === "session"
+        ? (remoteNodeOf(laneMember) ?? sessionAuthority?.node ?? null)
+        : null;
+    const peerLookupScopeKey = peerLinksLookupScopeKey(
+      snapshot.sourceEpoch,
+      snapshot.status?.sourceGeneration,
+      ui.store.cacheAuthority,
+    );
+    const remoteSessionLink = usePeerLinkLookup(
+      ui.ctx.backend,
+      status?.connected ? status.gatewayUrl ?? null : null,
+      remoteSessionNode,
+      peerLookupScopeKey,
+    );
+    const allowRemoteSessionRuntime =
+      !isRemoteSession || isOwnerPeerLink(remoteSessionLink);
     const displayTarget = laneMember?.name ?? target;
     const capturedRuntimeGateway = linkedGatewayUrl ?? status?.gatewayUrl ?? "";
     const expectedRuntimeGateway = normalizeGatewayUrl(capturedRuntimeGateway);
     const runtimeAuthorityValid = Boolean(
       expectedRuntimeGateway &&
-        !isRemoteSession &&
+        allowRemoteSessionRuntime &&
         !linkedSourceBlocked &&
         !snapshot.gatewayOffline &&
         !ui.store.replacingPublishedAuthority &&
@@ -1253,7 +1274,7 @@ function makeLiveConversation(ui: NexusUi) {
     const runtimeSnapshot = useRuntimeSnapshot(
       ui.ctx,
       mode === "session" &&
-        !isRemoteSession &&
+        allowRemoteSessionRuntime &&
         !sessionUnretained &&
         sessionAuthority &&
         status?.connected &&
@@ -1266,6 +1287,11 @@ function makeLiveConversation(ui: NexusUi) {
         : undefined,
       snapshot.sourceEpoch,
     );
+    const effectiveRuntimeSnapshot =
+      isRemoteSession &&
+      !(runtimeSnapshot?.phase === "ready" && runtimeSnapshot.runtime)
+        ? undefined
+        : runtimeSnapshot;
     const sessionLifecycleOps = useSyncExternalStore(
       ui.subscribeAgentLifecycle ?? NOOP_SESSION_LIFECYCLE_SUB,
       ui.getAgentLifecycleSnapshot ?? (() => EMPTY_SESSION_LIFECYCLE_OPS),
@@ -1282,6 +1308,7 @@ function makeLiveConversation(ui: NexusUi) {
               expectedRuntimeGateway,
               sessionAuthority.agentId,
               sessionAuthority.sessionId,
+              sessionAuthority.node,
             ),
           ) ?? null)
         : null;
@@ -1309,8 +1336,10 @@ function makeLiveConversation(ui: NexusUi) {
         member: lifecycleMember,
         runtime: exactSessionLifecycleRuntime,
         operation: sessionLifecycleOp,
+        remoteAllowed: allowRemoteSessionRuntime,
       });
     }, [
+      allowRemoteSessionRuntime,
       exactSessionLifecycleRuntime,
       laneMember,
       linkedSourceBlocked,
@@ -1327,6 +1356,7 @@ function makeLiveConversation(ui: NexusUi) {
             expectedRuntimeGateway,
             sessionAuthority.agentId,
             sessionAuthority.sessionId,
+            sessionAuthority.node,
           ) ?? null)
         : null;
     const sessionLifecycleDisplay = formatAgentLifecycleStatus(
@@ -1395,19 +1425,21 @@ function makeLiveConversation(ui: NexusUi) {
                 gatewayUrl: expectedRuntimeGateway,
                 agentId: sessionAuthority.agentId,
                 sessionId: sessionAuthority.sessionId,
+                ...(remoteSessionNode ? { node: remoteSessionNode } : {}),
               },
-              runtimeSnapshot,
+              runtimeSnapshot: effectiveRuntimeSnapshot,
               authorityValid: runtimeAuthorityValid,
               fleetRuntimes: snapshot.runtimes,
               fleetProvenanceValid: runtimeAuthorityValid,
             })
           : undefined,
       [
+        effectiveRuntimeSnapshot,
         expectedRuntimeGateway,
         linkedSourceBlocked,
         mode,
+        remoteSessionNode,
         runtimeAuthorityValid,
-        runtimeSnapshot,
         sessionAuthority,
         snapshot.runtimes,
         status?.connected,
@@ -1430,21 +1462,6 @@ function makeLiveConversation(ui: NexusUi) {
         : `${mode}\0${capturedRuntimeGateway}\0${target}\0${viewAs ?? ""}`;
     const approvalAgentId = sessionAuthority?.agentId;
     const approvalSessionId = sessionAuthority?.sessionId;
-    const remoteSessionNode =
-      mode === "session"
-        ? (remoteNodeOf(laneMember) ?? sessionAuthority?.node ?? null)
-        : null;
-    const peerLookupScopeKey = [
-      snapshot.sourceEpoch ?? 0,
-      snapshot.status?.sourceGeneration?.trim() ?? "",
-      ui.store.cacheAuthority ?? "",
-    ].join("\0");
-    const remoteSessionLink = usePeerLinkLookup(
-      ui.ctx.backend,
-      status?.connected ? status.gatewayUrl ?? null : null,
-      remoteSessionNode,
-      peerLookupScopeKey,
-    );
     // Owner-only pin: treat remote sessions as owned by the operator unless
     // a link explicitly reports mode === "talk" (fail-closed); never poll
     // Talk-only /api/v1/sessions/:id/hitl-status (404 on e3ccd9ca).
@@ -1868,7 +1885,7 @@ function makeLiveConversation(ui: NexusUi) {
     }, [rawActiveCompaction, sessionLaneKey, shouldInvalidateCachedCompaction, ui.sessionStream]);
     const harness = laneRuntime?.harness ?? laneMember?.agent;
     const runtimeCwd = laneRuntime?.cwd ?? null;
-    const support = isRemoteSession
+    const support = !allowRemoteSessionRuntime
       ? "unsupported"
       : compactSupport(normalizeHarnessName(harness), laneRuntime?.transport);
     const skills = useSyncExternalStore(
@@ -1891,7 +1908,7 @@ function makeLiveConversation(ui: NexusUi) {
       () => EMPTY_RECENTS,
     );
     const commands = useMemo(() => {
-      if (mode !== "session" || isRemoteSession) return undefined;
+      if (mode !== "session" || !allowRemoteSessionRuntime) return undefined;
       return buildComposerCommands({
         harness,
         transport: laneRuntime?.transport,
@@ -1902,9 +1919,9 @@ function makeLiveConversation(ui: NexusUi) {
           if (recentKey) ui.recordRecentCommand(recentKey, command.name);
         },
       });
-    }, [commandCatalog, harness, laneRuntime?.transport, mode, recentKey, recentNames, skills, ui]);
+    }, [allowRemoteSessionRuntime, commandCatalog, harness, laneRuntime?.transport, mode, recentKey, recentNames, skills, ui]);
     const [compactRefusal, setCompactRefusal] = useState<{
-      draftKey: number; laneKey: string; text: string; reason: string;
+      draftKey: number; laneKey: string; text: string; reason: string; completedKey: string | null;
     } | null>(null);
     const request = useSyncExternalStore(
       ui.subscribeComposerCompact,
@@ -1912,13 +1929,33 @@ function makeLiveConversation(ui: NexusUi) {
       () => null,
     );
     const phase = compactPhase({ request, compaction: streamSnapshot.compaction, now: Date.now() });
+    const latestCompletedKey = streamSnapshot.compaction.lastCompleted
+      ? `${streamSnapshot.compaction.lastCompleted.source}:${streamSnapshot.compaction.lastCompleted.operationId}`
+      : null;
     const refusal = compactRefusal?.draftKey === draft.key && compactRefusal.laneKey === sessionLaneKey
       ? compactRefusal : null;
-    const compactFailure = refusal ?? (request?.outcome.kind === "failed"
-      ? { text: request.text, reason: request.outcome.reason } : null);
+    const compactUncertain = request?.outcome.kind === "uncertain" ? request.outcome : null;
+    const compactFailure = compactUncertain ? null : (refusal ?? (request?.outcome.kind === "failed"
+      ? { text: request.text, reason: request.outcome.reason } : null));
     const refuseCompact = useCallback((text: string, reason: string) => {
-      setCompactRefusal({ draftKey: draft.key, laneKey: sessionLaneKey, text, reason });
-    }, [draft.key, sessionLaneKey]);
+      setCompactRefusal({
+        draftKey: draft.key,
+        laneKey: sessionLaneKey,
+        text,
+        reason,
+        completedKey: latestCompletedKey,
+      });
+    }, [draft.key, latestCompletedKey, sessionLaneKey]);
+    useEffect(() => {
+      if (
+        compactRefusal &&
+        compactRefusal.laneKey === sessionLaneKey &&
+        latestCompletedKey &&
+        latestCompletedKey !== compactRefusal.completedKey
+      ) {
+        setCompactRefusal(null);
+      }
+    }, [compactRefusal, latestCompletedKey, sessionLaneKey]);
     const restoreCompactDraft = useCallback((text: string, revision: number) => {
       const editor = draft.store.getSnapshot();
       if (!editor.text && editor.textRevision === revision) {
@@ -1931,6 +1968,9 @@ function makeLiveConversation(ui: NexusUi) {
       }
     }, [draft.key, request, restoreCompactDraft]);
     const submitCompact = useCallback((text: string, parsed: CompactCommand) => {
+      if (compactUncertain) {
+        throw new Error(compactUncertain.reason);
+      }
       const command = harness === "codex" ? {} : parsed;
       const draftRevision = draft.store.getSnapshot().textRevision;
       let delivery: ReturnType<NexusUi["runComposerCompact"]>;
@@ -1947,12 +1987,12 @@ function makeLiveConversation(ui: NexusUi) {
       void delivery.then((outcome) => {
         if (outcome.kind === "failed") restoreCompactDraft(text, draftRevision);
       });
-    }, [displayTarget, draft, harness, refuseCompact, restoreCompactDraft, sessionAuthority, support, ui]);
+    }, [compactUncertain, displayTarget, draft, harness, refuseCompact, restoreCompactDraft, sessionAuthority, support, ui]);
     const compactPrompt = request && [...streamSnapshot.queueCommands.values()].find(
       (command) => command.clientMessageId === request.id,
     );
     const retryCompact = () => {
-      if (!compactFailure) return;
+      if (!compactFailure || compactUncertain || request?.outcome.kind === "uncertain") return;
       const { text } = compactFailure;
       const command = parseCompactCommand(text);
       if (!command) return;
@@ -2005,7 +2045,7 @@ function makeLiveConversation(ui: NexusUi) {
     useEffect(() => {
       setRetryModelError(null);
     }, [sessionModelSnapshot.retryDraft?.clientMessageId, target]);
-    const latestRuntimeSnapshot = status?.connected ? runtimeSnapshot ?? null : null;
+    const latestRuntimeSnapshot = status?.connected ? effectiveRuntimeSnapshot ?? null : null;
     const runtimeSnapshotRef = useRef(latestRuntimeSnapshot);
     runtimeSnapshotRef.current = latestRuntimeSnapshot;
     const sessionModelProfile = useMemo(
@@ -2635,9 +2675,11 @@ function makeLiveConversation(ui: NexusUi) {
             command.localProjectionId ?? command.commandId,
           );
           const interrupted =
-            command.errorCode === -32004 ||
-            (typeof command.error === "string" &&
-              command.error.toLowerCase().includes("interrupt"));
+            command.errorReason === "interrupted" ||
+            (command.errorReason === undefined &&
+              (command.errorCode === -32004 ||
+                (typeof command.error === "string" &&
+                  command.error.toLowerCase().includes("interrupt"))));
           // Only withhold explicitly dismissed non-interrupted cancelled rows;
           // an accepted prompt later rewound/cancelled must never vanish.
           if (!dismissed || interrupted) {
@@ -3161,7 +3203,7 @@ function makeLiveConversation(ui: NexusUi) {
             : {}),
           ...(composerWorkingDirectory ? { workingDirectory: composerWorkingDirectory } : {}),
           ...(composerRuntimeMode ? { runtimeMode: composerRuntimeMode } : {}),
-          ...(mode === "session" && !isRemoteSession && laneTerminalDoor?.headed
+          ...(mode === "session" && allowRemoteSessionRuntime && laneTerminalDoor?.headed
             ? {
                 terminalDoor: {
                   label: laneTerminalDoor.label,
@@ -3170,20 +3212,26 @@ function makeLiveConversation(ui: NexusUi) {
                 },
               }
             : {}),
-          ...(mode === "session" && !isRemoteSession
+          ...(mode === "session" && allowRemoteSessionRuntime
             ? {
                 compactAction: {
                   label: "Compact",
                   disabledReason:
                     phase === "compacting" || phase === "requested"
                       ? "Compaction already in progress"
-                      : support === "unsupported"
-                        ? "This agent cannot compact from Lens"
-                        : null,
+                      : phase === "uncertain"
+                        ? "Compact status is unconfirmed; wait before trying again"
+                        : support === "unsupported"
+                          ? "This agent cannot compact from Lens"
+                          : null,
                   run: () => {
                     submitCompact("/compact", {});
                   },
                 },
+              }
+            : {}),
+          ...(mode === "session" && allowRemoteSessionRuntime
+            ? {
                 inspectBrief: () => {
                   if (surfaceRole !== "side" && typeof ui.openAgentBrief === "function") {
                     ui.openAgentBrief(displayTarget, sessionAuthority);
@@ -3202,7 +3250,7 @@ function makeLiveConversation(ui: NexusUi) {
                 },
               }
             : {}),
-          ...(mode === "session" && !isRemoteSession
+          ...(mode === "session" && allowRemoteSessionRuntime
             ? { commands, onCompact: submitCompact, onCompactRefused: refuseCompact }
             : {}),
           controlRequests,
@@ -3215,7 +3263,7 @@ function makeLiveConversation(ui: NexusUi) {
                 }),
               }
             : {}),
-          ...(mode === "session" && queueProjection?.redirectMode !== "none"
+          ...(mode === "session" && allowRemoteSessionRuntime && queueProjection?.redirectMode !== "none"
             ? {
                 onSteer: async (text: string) => {
                   requireSendReady();
@@ -3614,7 +3662,7 @@ function makeLiveConversation(ui: NexusUi) {
     );
 
     const showLifecycleBanner = Boolean(
-      mode === "session" && !isRemoteSession &&
+      mode === "session" && allowRemoteSessionRuntime &&
         !linkedSourceBlocked &&
         !sessionUnretained &&
         (sessionLifecycleDisplay || sessionLifecycleAvail?.isOperatorStopped),
@@ -4355,11 +4403,28 @@ function makeLiveConversation(ui: NexusUi) {
                         title={compactFailure.reason}
                         icon={<TriangleAlert className="nx-compact-held-cue-icon" aria-hidden="true" />}
                         label="Could not compact"
+                        detail={
+                          /^Could not compact\.?$/i.test(compactFailure.reason.trim())
+                            ? undefined
+                            : compactFailure.reason
+                        }
                         action={
                           <button type="button" onClick={retryCompact} aria-label="Send it again" title="Send it again">
                             <RotateCcw aria-hidden="true" />
                           </button>
                         }
+                      />
+                    ) : compactUncertain ? (
+                      <AuxNoticeStrip
+                        tone="warn"
+                        className="nx-compact-held-cue nx-compact-request-cue"
+                        data-uncertain=""
+                        data-client-command-id={compactUncertain.clientCommandId}
+                        role="status"
+                        title={compactUncertain.reason}
+                        icon={<TriangleAlert className="nx-compact-held-cue-icon" aria-hidden="true" />}
+                        label="Compact status unconfirmed"
+                        detail={compactUncertain.reason}
                       />
                     ) : request && phase === "requested" ? (
                       <AuxNoticeStrip

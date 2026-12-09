@@ -4,12 +4,17 @@ import asyncio
 import uuid
 import weakref
 import unicodedata
-from typing import Any
+from typing import Any, Literal
 from urllib.parse import quote
 
 from pydantic import ValidationError
 
-from ..errors import NexusModelConfigureRefused, NexusProtocolError, NexusUpstreamError
+from ..errors import (
+    NexusError,
+    NexusModelConfigureRefused,
+    NexusProtocolError,
+    NexusUpstreamError,
+)
 from ..models import (
     CommandCatalog,
     FrozenSessionModelSelection,
@@ -22,6 +27,7 @@ from ..models import (
     SessionModelCatalog,
     NativeConfigSessionModelCatalog,
     SteerResult,
+    SwitchSessionModeResult,
 )
 from ..models.sessions import ConfigureSessionModelResult, NativeConfiguredModel, NativeModelRequest
 from ..transport.websocket import SessionStream, SessionTarget
@@ -482,10 +488,12 @@ class BoundSession:
                 or self._client.configured_gateway != self.target.gateway):
             raise NexusModelConfigureRefused("native model configuration source is no longer current")
         request_id = uuid.uuid4().hex
+        acp_query = f"agentId={quote(self.target.agent_id, safe='')}"
+        if self.target.node:
+            acp_query += f"&node={quote(self.target.node, safe='')}"
         try:
             response = await transport.post(
-                f"/api/v1/sessions/{quote(self.target.session_id, safe='')}/acp"
-                f"?agentId={quote(self.target.agent_id, safe='')}",
+                f"/api/v1/sessions/{quote(self.target.session_id, safe='')}/acp?{acp_query}",
                 {"jsonrpc": "2.0", "id": request_id, "method": method, "params": params},
             )
         except Exception:
@@ -589,10 +597,12 @@ class BoundSession:
                 or self._client.configured_gateway != self.target.gateway):
             raise NexusModelConfigureRefused("native option source is no longer current")
         request_id = uuid.uuid4().hex
+        acp_query = f"agentId={quote(self.target.agent_id, safe='')}"
+        if self.target.node:
+            acp_query += f"&node={quote(self.target.node, safe='')}"
         try:
             response = await transport.post(
-                f"/api/v1/sessions/{quote(self.target.session_id, safe='')}/acp"
-                f"?agentId={quote(self.target.agent_id, safe='')}",
+                f"/api/v1/sessions/{quote(self.target.session_id, safe='')}/acp?{acp_query}",
                 {"jsonrpc": "2.0", "id": request_id, "method": method, "params": params},
             )
         except Exception:
@@ -622,6 +632,36 @@ class BoundSession:
         return ConfigureSessionModelResult(
             status=status, method=method, catalog=refreshed, errorCode=error_code,
         )
+
+    async def switch_mode(
+        self, mode: Literal["headed", "headless"]
+    ) -> SwitchSessionModeResult:
+        if mode not in ("headed", "headless"):
+            raise NexusError(f"Unsupported session mode: {mode}", kind="user")
+        transport = await self._client._transport()
+        body: dict[str, Any] = {"mode": mode, "agentId": self.target.agent_id}
+        if self.target.node:
+            body["node"] = self.target.node
+        payload = await transport.post(
+            f"/api/v1/sessions/{quote(self.target.session_id, safe='')}/switch-mode",
+            body,
+        )
+        try:
+            parsed = SwitchSessionModeResult.model_validate(payload)
+        except ValidationError as error:
+            raise NexusProtocolError(
+                "Nexus Gateway returned an invalid switch-mode response"
+            ) from error
+        if (
+            parsed.ok is not True
+            or parsed.session_id != self.target.session_id
+            or parsed.agent_id != self.target.agent_id
+            or parsed.mode != mode
+        ):
+            raise NexusProtocolError(
+                "Nexus Gateway switch-mode target or mode mismatch"
+            )
+        return parsed
 
     async def steer(
         self,

@@ -783,3 +783,15 @@
   background: var(--lens-warning-faint);
   color: var(--lens-warning);
 }
+
+/* T-1172: the owner chip, when the pane has no frame header to hold it. */
+.mockups-owner-row {
+  display: flex;
+  justify-content: flex-end;
+  padding: var(--lens-space-1) var(--lens-space-2);
+}
+
+/* A send's screenshot shows the mock-up and its numbered pins, not the pane's floating controls. */
+[data-review-snapshot-capturing="true"] :is(.mockups-island, .review-floating-notes) {
+  visibility: hidden;
+}

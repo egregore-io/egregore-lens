@@ -134,8 +134,13 @@
   font: 600 11px/1 var(--lens-font-code);
   box-shadow: 0 1px 4px color-mix(in srgb, black 35%, transparent);
 }
+/* T-1128: the mock-up canvas draws these HTML marks too, so a sent screenshot shows them. */
+.mockups-marks {
+  --mark: gray;
+}
 .review-sheet-html .review-page-pin,
-.review-sheet-image .review-page-pin {
+.review-sheet-image .review-page-pin,
+.mockups-marks .review-page-pin {
   background: white;
   color: black;
 }

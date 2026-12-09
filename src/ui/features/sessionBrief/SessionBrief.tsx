@@ -84,6 +84,10 @@ export function SessionBrief({
   ];
   const compactFn =
     contract.context.kind !== "traffic" ? contract.context.compact : undefined;
+  const compactStateProp =
+    contract.context.kind !== "traffic" ? contract.context.compactState : undefined;
+  const compactTitleProp =
+    contract.context.kind !== "traffic" ? contract.context.compactTitle : undefined;
 
   if (scaffold) {
     return (
@@ -113,6 +117,8 @@ export function SessionBrief({
           <TelemetrySummary
             telemetry={contract.telemetry}
             onCompact={compactFn}
+            compactState={compactStateProp}
+            compactTitle={compactTitleProp}
           />
         ) : (
           <ContextStrip context={contract.context} />
@@ -355,9 +361,28 @@ function SessionBriefHero({ contract }: { contract: SessionBriefContract }) {
 // --- context strip (wire .ctxbar — ONE row) ---------------------------------
 
 function ContextStrip({ context, actionsOnly = false }: { context: SessionBriefContract["context"]; actionsOnly?: boolean }) {
-  const [compactState, setCompactState] = useState<"idle" | "busy" | "done">(
+  const [compactState, setCompactState] = useState<"idle" | "busy" | "done" | "uncertain">(
     "idle",
   );
+  const compactStateProp = context.kind !== "traffic" ? context.compactState : undefined;
+  const compactTitleProp = context.kind !== "traffic" ? context.compactTitle : undefined;
+  useEffect(() => {
+    if (compactStateProp === "uncertain") {
+      setCompactState("uncertain");
+    } else if (compactStateProp === "busy") {
+      setCompactState("busy");
+    } else {
+      setCompactState((prev) =>
+        prev === "uncertain" || prev === "busy" ? "idle" : prev,
+      );
+    }
+  }, [compactStateProp]);
+  const effectiveCompactState =
+    compactStateProp === "uncertain"
+      ? "uncertain"
+      : compactStateProp === "busy"
+        ? "busy"
+        : compactState;
   if (context.kind === "traffic") {
     const maxBar = Math.max(1, ...context.bars);
     return (
@@ -410,14 +435,18 @@ function ContextStrip({ context, actionsOnly = false }: { context: SessionBriefC
   const meterValue = reported ? context.used : hasRemainingPercent ? context.remainingPercent : context.used;
   const meterMax = reported ? context.max : hasRemainingPercent ? 100 : context.max;
   const compact = async () => {
-    if (!context.compact) return;
+    if (!context.compact || effectiveCompactState === "uncertain" || effectiveCompactState === "busy") return;
     setCompactState("busy");
     try {
       await context.compact();
       setCompactState("done");
-    } catch {
-      // The supplying adapter reports the failure through its action channel.
-      setCompactState("idle");
+    } catch (error) {
+      // Unconfirmed compaction must stay fenced; only affirmative non-write errors return to idle.
+      if (error instanceof Error && error.name === "CompactUncertainError") {
+        setCompactState("uncertain");
+      } else {
+        setCompactState("idle");
+      }
     }
   };
 
@@ -462,14 +491,22 @@ function ContextStrip({ context, actionsOnly = false }: { context: SessionBriefC
           variant="outline"
           size="xs"
           className="lens-brief-ctxbar-btn"
-          disabled={compactState === "busy"}
+          data-compact-state={effectiveCompactState}
+          title={
+            effectiveCompactState === "uncertain"
+              ? compactTitleProp ?? "Compaction status unconfirmed; wait before trying again."
+              : undefined
+          }
+          disabled={effectiveCompactState === "busy" || effectiveCompactState === "uncertain"}
           onClick={() => void compact()}
         >
-          {compactState === "busy"
+          {effectiveCompactState === "busy"
             ? "Compacting"
-            : compactState === "done"
-              ? "Compact sent"
-              : "Compact"}
+            : effectiveCompactState === "uncertain"
+              ? "Compact unconfirmed"
+              : effectiveCompactState === "done"
+                ? "Compact sent"
+                : "Compact"}
         </Button>
       ) : null}
     </div>

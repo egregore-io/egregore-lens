@@ -1,8 +1,11 @@
 import {
   Children,
+  createContext,
   isValidElement,
+  useContext,
   useState,
   type ComponentPropsWithoutRef,
+  type MouseEvent,
   type ReactNode,
 } from "react";
 import { Check, Copy, ExternalLink, Globe, PanelRight } from "lucide-react";
@@ -36,15 +39,29 @@ export {
   linkifyBareLocalFilePaths,
   localizeMarkdownFileUrls,
   parseLocalFileLink,
+  resolveDocumentRelativeHref,
   sanitizeTrailingPathPunctuation,
   splitTrailingPathPunctuation,
   type LocalFileLinkTarget,
 } from "./localFileLink";
 
+export type MarkdownWebLinkTarget = "in-app" | "external";
+
+export type MarkdownLinkOptions = {
+  documentPath?: string | null;
+  webLinkTarget?: MarkdownWebLinkTarget;
+};
+
+export const MarkdownLinkOptionsContext = createContext<MarkdownLinkOptions>({
+  documentPath: null,
+  webLinkTarget: "in-app",
+});
+
 type MarkdownAnchorProps = ComponentPropsWithoutRef<"a"> & {
   node?: unknown;
   "data-trailing-punct"?: string;
   rawTrailing?: string;
+  webLinkTarget?: MarkdownWebLinkTarget;
 };
 
 export function MarkdownPathLink({
@@ -52,29 +69,76 @@ export function MarkdownPathLink({
   className,
   href,
   node,
+  onAuxClick,
   onClick,
+  onMouseDown,
   "data-trailing-punct": rawTrailingPunct,
   rawTrailing,
+  webLinkTarget: propWebLinkTarget,
   ...props
 }: MarkdownAnchorProps) {
   void node;
+  const linkOptions = useContext(MarkdownLinkOptionsContext);
+  const effectiveWebLinkTarget = propWebLinkTarget ?? linkOptions.webLinkTarget ?? "in-app";
   const layout = useLayoutPortOptional();
   const runtime = useLensRuntimeOptional();
   const [copiedLink, setCopiedLink] = useState(false);
   const trailingPunct = sanitizeTrailingPathPunctuation(rawTrailingPunct);
   const safeRawTrailing = sanitizeTrailingPathPunctuation(rawTrailing);
-  const target = parseLocalFileLink({ href, text: textFromChildren(children) });
+  const target = parseLocalFileLink({
+    documentPath: linkOptions.documentPath,
+    href,
+    text: textFromChildren(children),
+  });
 
   if (!target) {
     const webUrl = parseWebLink(href);
     if (!webUrl) {
+      const trimmedHref = href?.trim() ?? "";
+      const isFragment = trimmedHref.startsWith("#");
+      const isUnhandledLocal = isFragment || isUnhandledLocalHref(trimmedHref);
+      const { target: rawTarget, rel: rawRel, ...restAnchorProps } = props;
+      const safeAnchorProps = isUnhandledLocal
+        ? restAnchorProps
+        : {
+            ...restAnchorProps,
+            ...(rawTarget !== undefined ? { target: rawTarget } : {}),
+            ...(rawRel !== undefined ? { rel: rawRel } : {}),
+          };
+      const handleFallbackActivate = (event: MouseEvent<HTMLAnchorElement>) => {
+        onClick?.(event);
+        if (isFragment) {
+          event.preventDefault();
+          const heading = findDocumentAnchorTarget(event.currentTarget, trimmedHref);
+          heading?.scrollIntoView?.({ behavior: "smooth", block: "start" });
+          return;
+        }
+        if (isUnhandledLocal) {
+          event.preventDefault();
+        }
+      };
       return (
         <>
           <a
             className={cn("lens-markdown-link", className)}
             href={href}
-            onClick={onClick}
-            {...props}
+            onClick={handleFallbackActivate}
+            onAuxClick={(event) => {
+              onAuxClick?.(event);
+              if (event.button === 1) {
+                event.preventDefault();
+                event.stopPropagation();
+                if (isFragment) {
+                  const heading = findDocumentAnchorTarget(event.currentTarget, trimmedHref);
+                  heading?.scrollIntoView?.({ behavior: "smooth", block: "start" });
+                }
+              }
+            }}
+            onMouseDown={(event) => {
+              onMouseDown?.(event);
+              if (event.button === 1) event.preventDefault();
+            }}
+            {...safeAnchorProps}
           >
             {children}
           </a>
@@ -137,6 +201,13 @@ export function MarkdownPathLink({
         toast({ kind: "error", message });
       });
     };
+    const openWebLinkDefault = () => {
+      if (effectiveWebLinkTarget === "external") {
+        openExternal();
+      } else {
+        openInBrowserDefault();
+      }
+    };
     const host = hostnameOf(webUrl);
     const local = isLocalHost(host);
     const labelText = textFromChildren(children).trim();
@@ -152,7 +223,19 @@ export function MarkdownPathLink({
                 onClick?.(event);
                 if (event.defaultPrevented) return;
                 event.preventDefault();
-                openInBrowserDefault();
+                openWebLinkDefault();
+              }}
+              onAuxClick={(event) => {
+                onAuxClick?.(event);
+                if (event.button === 1) {
+                  event.preventDefault();
+                  event.stopPropagation();
+                  openWebLinkDefault();
+                }
+              }}
+              onMouseDown={(event) => {
+                onMouseDown?.(event);
+                if (event.button === 1) event.preventDefault();
               }}
               {...props}
             >
@@ -304,6 +387,65 @@ function hostnameOf(url: string): string {
   } catch {
     return "web target";
   }
+}
+
+function isUnhandledLocalHref(href: string): boolean {
+  if (!href) return true;
+  if (
+    href.startsWith("#") ||
+    href.startsWith("/") ||
+    href.startsWith("./") ||
+    href.startsWith("../") ||
+    /^file:/i.test(href)
+  ) {
+    return true;
+  }
+  return !/^[a-zA-Z][a-zA-Z\d+.-]*:/.test(href);
+}
+
+function slugifyHeading(text: string): string {
+  return text
+    .trim()
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}_\s-]/gu, "")
+    .replace(/\s/g, "-");
+}
+
+function findDocumentAnchorTarget(
+  anchorEl: HTMLElement,
+  rawHref: string,
+): HTMLElement | null {
+  const rawFragment = rawHref.trim().slice(1);
+  if (!rawFragment) return null;
+  let decoded = rawFragment;
+  try {
+    decoded = decodeURIComponent(rawFragment);
+  } catch {
+    // keep rawFragment
+  }
+  const container =
+    anchorEl.closest(".markdown-file-preview") ??
+    anchorEl.ownerDocument?.body ??
+    null;
+  if (!container) return null;
+
+  for (const el of container.querySelectorAll<HTMLElement>("[id]")) {
+    if (el.id === rawFragment || el.id === decoded) return el;
+  }
+
+  const targetSlug = decoded.toLowerCase();
+  const seen = new Map<string, number>();
+  for (const heading of container.querySelectorAll<HTMLElement>(
+    "h1, h2, h3, h4, h5, h6",
+  )) {
+    const base = slugifyHeading(heading.textContent ?? "");
+    if (!base) continue;
+    const count = seen.get(base) ?? 0;
+    seen.set(base, count + 1);
+    const slug = count === 0 ? base : `${base}-${count}`;
+    if (slug === targetSlug) return heading;
+  }
+  return null;
 }
 
 function isLocalHost(host: string): boolean {

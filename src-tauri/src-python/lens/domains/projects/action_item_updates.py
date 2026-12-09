@@ -1,6 +1,8 @@
 """Action Board ticket updates: append-only progress log apart from Discussion (T-278).
 
 Portable — only SQLite + schemas. No runtime/session_manager coupling.
+A new entry stages ``update:<id>`` on ``lens.action-board/items`` inside its
+own write transaction (T-1170 B3); the entry and its ticket carry the seq.
 """
 from __future__ import annotations
 
@@ -12,7 +14,7 @@ import time
 import uuid
 from typing import TYPE_CHECKING, Any
 
-from lens.bridge_events import emit_change
+from lens.domains.projects import board_lane
 from lens.domains.projects.action_board_rules import has_control_character
 from lens.schemas import (
     ActionItemLatestUpdate,
@@ -325,6 +327,15 @@ def batch_update_summaries(
     return {item_id: (latest_by_id.get(item_id), counts.get(item_id, 0)) for item_id in keys}
 
 
+def _stage_update_added(conn: sqlite3.Connection, item_id: str, created: ActionItemUpdate) -> None:
+    """Queue the new entry's change in the caller's write transaction; the
+    entry and its ticket (whose latest update changed) carry the seq."""
+    seq = board_lane.stage(conn, "update", created.id,
+                           {"id": item_id, "updated": True, "updateAdded": True, "updateId": created.id})
+    if seq is not None:
+        conn.execute("UPDATE action_items SET last_seq = ? WHERE id = ?", (seq, item_id))
+
+
 def list_updates_for_item(
     conn: sqlite3.Connection,
     item_id: str,
@@ -395,22 +406,22 @@ async def action_item_update_add_impl(
                 findings=body.findings,
                 bus_message_id=body.bus_message_id,
             )
+            if created is not None:
+                _stage_update_added(conn, item_id, created)
             conn.commit()
         except ValueError as exc:
             conn.rollback()
+            board_lane.discard()
             raise RuntimeError(str(exc)) from exc
         except BaseException:
             conn.rollback()
+            board_lane.discard()
             raise
     finally:
         conn.close()
+    board_lane.committed()
     if created is None:
         raise RuntimeError("duplicate bus_message_id")
-    emit_change(
-        app_handle,
-        "action_items_changed",
-        {"id": item_id, "updated": True, "updateAdded": True, "updateId": created.id},
-    )
     return created
 
 
@@ -563,23 +574,27 @@ async def file_ticket_update(
                 findings=envelope["findings"] or None,
                 bus_message_id=bus_msg_id,
             )
+            if created is not None:
+                _stage_update_added(conn, item_id, created)
             conn.commit()
         except ValueError as exc:
             conn.rollback()
+            board_lane.discard()
             logger.warning("Ignoring ticket-update for %s: %s", envelope["ticket"], exc)
             return False
         except Exception:
             conn.rollback()
+            board_lane.discard()
             logger.exception("Failed to ingest ticket-update for %s", envelope["ticket"])
             return False
+        except BaseException:
+            conn.rollback()
+            board_lane.discard()
+            raise
     finally:
         conn.close()
+    board_lane.committed()
 
     if created is None or item_id is None:
         return False
-    emit_change(
-        app_handle,
-        "action_items_changed",
-        {"id": item_id, "updated": True, "updateAdded": True, "updateId": created.id},
-    )
     return True

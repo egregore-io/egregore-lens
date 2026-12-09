@@ -5,6 +5,7 @@
 import { markdownCodeRanges } from "@/ui/features/references/markdownCodeRanges";
 
 export interface LocalFileLinkTarget {
+  anchor?: string;
   column?: number;
   line?: number;
   path: string;
@@ -22,18 +23,93 @@ const GENERATED_PATH_NONCE =
 const BARE_PATH_TITLE_PREFIX = `lens-bare-path:${GENERATED_PATH_NONCE}:`;
 const GENERATED_PUNCT_PREFIX = `${GENERATED_PATH_NONCE}:`;
 
+function posixDirname(filePath: string): string {
+  const idx = filePath.lastIndexOf("/");
+  if (idx <= 0) return "/";
+  return filePath.slice(0, idx);
+}
+
+function normalizePosixPath(rawPath: string): string {
+  const parts = rawPath.split("/");
+  const stack: string[] = [];
+  for (const part of parts) {
+    const lower = part.toLowerCase();
+    if (!part || part === "." || lower === "%2e") continue;
+    if (
+      part === ".." ||
+      lower === "%2e%2e" ||
+      lower === ".%2e" ||
+      lower === "%2e."
+    ) {
+      if (stack.length > 0) stack.pop();
+      continue;
+    }
+    stack.push(part);
+  }
+  return `/${stack.join("/")}`;
+}
+
+/**
+ * Resolve a relative local file href (`./tickets.md`, `../other.md`, `sub/note.md`,
+ * `./tickets.md#status`, `../dir/a%20b.md`) against `dirname(documentPath)`.
+ * Leaves absolute paths, `#fragment` links, `~/` paths, and URL schemes untouched
+ * so security sanitizers (`rehype-harden`) continue to block dangerous schemes.
+ */
+export function resolveDocumentRelativeHref(
+  href: string,
+  documentPath: string,
+): string | null {
+  if (!documentPath || !documentPath.startsWith("/")) return null;
+  const trimmed = href.trim();
+  if (
+    !trimmed ||
+    trimmed.startsWith("#") ||
+    trimmed.startsWith("/") ||
+    trimmed.startsWith("?") ||
+    trimmed === "~" ||
+    trimmed.startsWith("~/")
+  ) {
+    return null;
+  }
+
+  const hashIdx = trimmed.indexOf("#");
+  const rawPath = hashIdx >= 0 ? trimmed.slice(0, hashIdx) : trimmed;
+  const fragment = hashIdx >= 0 ? trimmed.slice(hashIdx) : "";
+  if (!rawPath) return null;
+
+  const colonIdx = rawPath.indexOf(":");
+  if (colonIdx >= 0 && SCHEME_RE.test(rawPath)) {
+    const beforeColon = rawPath.slice(0, colonIdx);
+    const afterColon = rawPath.slice(colonIdx + 1);
+    const looksLikeRelativeFileLine =
+      (beforeColon.includes("/") || beforeColon.includes(".")) &&
+      /^\d+(?::\d+)?:?$/.test(afterColon);
+    if (!looksLikeRelativeFileLine) return null;
+  }
+
+  const baseDir = posixDirname(documentPath);
+  const resolved = normalizePosixPath(
+    baseDir === "/" ? `/${rawPath}` : `${baseDir}/${rawPath}`,
+  );
+  return `${resolved}${fragment}`;
+}
+
 export function parseLocalFileLink({
+  documentPath,
   href,
   text,
 }: {
+  documentPath?: string | null;
   href?: string;
   text?: string;
 }): LocalFileLinkTarget | null {
-  for (const raw of [href, text]) {
-    const target = parseRawLocalFileLink(raw);
-    if (target) return target;
+  const hrefTarget = parseRawLocalFileLink(href, documentPath);
+  if (hrefTarget) return hrefTarget;
+  const trimmedHref = href?.trim();
+  if (trimmedHref && (trimmedHref.startsWith("#") || SCHEME_RE.test(trimmedHref))) {
+    return null;
   }
-  return null;
+  return parseRawLocalFileLink(text);
 }
 
 const HTML_COMMENT_SPAN = "<!--[\\s\\S]*?-->";
@@ -324,7 +400,13 @@ function localizeMarkdownLink(span: string): string {
   if (!/^file:\/\//i.test(destination)) return span;
   const target = parseLocalFileUrl(destination);
   if (!target) return span;
-  const located = `${target.path}${target.line ? `:${target.line}${target.column ? `:${target.column}` : ""}` : ""}`;
+  const located = `${target.path}${
+    target.line
+      ? `:${target.line}${target.column ? `:${target.column}` : ""}`
+      : target.anchor
+        ? `#${target.anchor}`
+        : ""
+  }`;
   // Spaces and brackets survive only in the angle form of a destination.
   const written = /[\s()<>]/.test(located) ? `<${located}>` : located;
   return `${open}${written}${close}`;
@@ -436,7 +518,8 @@ export function exactLocalFileCandidates(
       !parsed ||
       parsed.path !== parsedPath ||
       parsed.line !== undefined ||
-      parsed.column !== undefined
+      parsed.column !== undefined ||
+      parsed.anchor !== undefined
     ) {
       return [];
     }
@@ -501,27 +584,42 @@ function escapeMarkdownLinkDestination(value: string): string {
 
 function parseRawLocalFileLink(
   raw: string | undefined,
+  documentPath?: string | null,
 ): LocalFileLinkTarget | null {
-  const source = raw?.trim();
-  if (!source) return null;
+  const trimmed = raw?.trim();
+  if (!trimmed) return null;
 
-  if (source.startsWith("file://")) {
-    return parseFileUrl(source);
+  if (trimmed.startsWith("file://")) {
+    return parseFileUrl(trimmed);
   }
+
+  const resolved =
+    documentPath && !trimmed.startsWith("/") && !trimmed.startsWith("#")
+      ? resolveDocumentRelativeHref(trimmed, documentPath)
+      : null;
+  const source = resolved ?? trimmed;
 
   if (SCHEME_RE.test(source)) return null;
 
   const normalized = safeDecode(source);
-  // `/abs/file.ts#L42` (or `#L42C5`, `#L42-L50`): the line is in the fragment.
+  // `/abs/file.ts#L42` (or `#L42C5`, `#L42-L50`), or `/abs/file.md#heading`.
   const hash = normalized.indexOf("#");
   if (hash > 0) {
-    const location = FILE_HASH_LOCATION_RE.exec(normalized.slice(hash));
-    const target = location ? parseAbsolutePath(normalized.slice(0, hash), source) : null;
-    if (target && location) {
-      return { ...target, line: Number(location[1]) || undefined, column: Number(location[2]) || undefined };
+    const fragment = normalized.slice(hash);
+    const location = FILE_HASH_LOCATION_RE.exec(fragment);
+    const target = parseAbsolutePath(normalized.slice(0, hash), trimmed);
+    if (!target) return null;
+    if (location) {
+      return {
+        ...target,
+        line: Number(location[1]) || undefined,
+        column: Number(location[2]) || undefined,
+      };
     }
+    const anchor = fragment.slice(1);
+    return anchor ? { ...target, anchor } : target;
   }
-  return parseAbsolutePath(normalized, source);
+  return parseAbsolutePath(normalized, trimmed);
 }
 
 function parseFileUrl(source: string): LocalFileLinkTarget | null {
@@ -533,13 +631,17 @@ function parseFileUrl(source: string): LocalFileLinkTarget | null {
     if (!spelled || (url.host && url.host !== "localhost")) return null;
     const fromPath = parseAbsolutePath(decodeURIComponent(spelled), source);
     if (!fromPath) return null;
+    if (!url.hash) return fromPath;
     const location = FILE_HASH_LOCATION_RE.exec(url.hash);
-    if (!location) return fromPath;
-    return {
-      ...fromPath,
-      column: Number(location[2]) || undefined,
-      line: Number(location[1]) || undefined,
-    };
+    if (location) {
+      return {
+        ...fromPath,
+        column: Number(location[2]) || undefined,
+        line: Number(location[1]) || undefined,
+      };
+    }
+    const anchor = safeDecode(url.hash.slice(1));
+    return anchor ? { ...fromPath, anchor } : fromPath;
   } catch {
     return null;
   }

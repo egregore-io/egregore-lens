@@ -16,7 +16,7 @@ import { resolveJobRole, useJobRoles } from "@/stores/workbench/appChrome/jobRol
 import { openTicketAnywhere } from "@/plugin/ticketOpenDoor";
 import { openTaskTab } from "@/plugin/taskDiscussionSideOpen";
 import { toast } from "@/stores/toasts";
-import { ChatFileOpenContext, openChatFileInRail } from "@/ui/workbench/routing/openChatFile";
+import { ChatFileOpenContext, ChatFileSourceAgentContext, openChatFileInRail } from "@/ui/workbench/routing/openChatFile";
 import { ticketStage, ticketStatusLabel } from "./ticketStatus";
 import {
   openReference,
@@ -351,6 +351,7 @@ export function FileChip({
 }) {
   const projectId = useReferenceScope()?.projectId ?? null;
   const fromChat = useContext(ChatFileOpenContext);
+  const sourceAgent = useContext(ChatFileSourceAgentContext);
   const runtime = useLensRuntimeOptional();
   const visit = lensRuntimeVisitFor(runtime);
   const activation = useChipActivation();
@@ -417,8 +418,22 @@ export function FileChip({
       activation.engage();
       return;
     }
-    if (fromChat) openChatFileInRail(effectivePath);
+    if (fromChat) openChatFileInRail(effectivePath, { sourceAgent });
     else openFileInApp(effectivePath);
+  };
+  const handleFileActivation = (event: MouseEvent<HTMLElement>) => {
+    const stale = isCandidateResolutionStale();
+    activation.engage();
+    if (missing || unresolvedCandidates || stale) {
+      event.preventDefault();
+      event.stopPropagation();
+      return;
+    }
+    onClick?.(event as MouseEvent<HTMLAnchorElement>);
+    if (event.defaultPrevented) return;
+    event.preventDefault();
+    event.stopPropagation();
+    open();
   };
   return (
     <>
@@ -440,7 +455,7 @@ export function FileChip({
           source={
             missing || unresolvedCandidates
               ? null
-              : { kind: "file", path: effectivePath, ...(line ? { line } : {}), fromChat }
+              : { kind: "file", path: effectivePath, ...(line ? { line } : {}), fromChat, sourceAgent }
           }
           beforeGoToSource={() => {
             if (isCandidateResolutionStale()) {
@@ -475,19 +490,12 @@ export function FileChip({
             : unresolvedCandidates
               ? { tabIndex: 0 }
               : { href: effectiveHref })}
-          onClick={(event: MouseEvent<HTMLElement>) => {
-            const stale = isCandidateResolutionStale();
-            activation.engage();
-            if (missing || unresolvedCandidates || stale) {
-              event.preventDefault();
-              event.stopPropagation();
-              return;
-            }
-            onClick?.(event as MouseEvent<HTMLAnchorElement>);
-            if (event.defaultPrevented) return;
-            event.preventDefault();
-            event.stopPropagation();
-            open();
+          onClick={handleFileActivation}
+          onAuxClick={(event: MouseEvent<HTMLElement>) => {
+            if (event.button === 1) handleFileActivation(event);
+          }}
+          onMouseDown={(event: MouseEvent<HTMLElement>) => {
+            if (event.button === 1) event.preventDefault();
           }}
         />
         </ReferenceMenu>
@@ -770,6 +778,7 @@ export function PeekFor({
   const context = useOpenContext();
   const ambientScope = useReferenceScope();
   const fromChat = useContext(ChatFileOpenContext);
+  const sourceAgent = useContext(ChatFileSourceAgentContext);
   if (ticket) {
     return (
       <ReferencePeek anchor={anchor} target={{ kind: "ticket", alias: ticket }}
@@ -791,7 +800,7 @@ export function PeekFor({
   if (file) {
     const projectId = (scope ?? ambientScope)?.projectId ?? null;
     const open = () => {
-      if (fromChat) openChatFileInRail(file.path);
+      if (fromChat) openChatFileInRail(file.path, { sourceAgent });
       else openFileInApp(file.path);
     };
     return (

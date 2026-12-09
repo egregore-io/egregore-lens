@@ -17,6 +17,8 @@ from typing import Any
 
 import pytest
 
+from lens.domains.projects.tests import board_lane_support as lane_support
+
 
 class _FakeHandle:
     pass
@@ -63,6 +65,7 @@ def env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     monkeypatch.setattr(
         "lens.domains.projects.action_item_associations.emit_change",
         lambda _handle, name, payload: recorded.append((name, payload)),
+        raising=False,
     )
     return {"home": tmp_path, "db": db_path, "events": recorded}
 
@@ -705,3 +708,136 @@ def test_lens_links_cli_verbs(env: dict[str, Any], tmp_path: Path) -> None:
     r_empty = run_cli("list", t1.ref)
     assert r_empty.returncode == 0
     assert "No associations" in r_empty.stdout
+
+
+# ---------------------------------------------------------------------------
+# T-1170 B3: lens.action-board/items
+# ---------------------------------------------------------------------------
+
+@pytest.fixture
+def lane(env: dict[str, Any]) -> Any:
+    _bus, raw = lane_support.attach(env["db"])
+    yield {"events": raw, "db": env["db"]}
+    lane_support.detach()
+
+
+def _doc_add(item_id: str, target: str) -> Any:
+    from lens.domains.projects.action_item_associations import action_item_document_add_impl
+    from lens.schemas import ActionItemDocumentAddArgs
+
+    return _run(action_item_document_add_impl(ActionItemDocumentAddArgs(item_id=item_id, kind="url", target=target),
+                                              _FakeHandle()))
+
+
+def _doc_remove(doc_id: str) -> Any:
+    from lens.domains.projects.action_item_associations import action_item_document_remove_impl
+    from lens.schemas import ActionItemDocumentRemoveArgs
+
+    return _run(action_item_document_remove_impl(ActionItemDocumentRemoveArgs(id=doc_id), _FakeHandle()))
+
+
+def _link_add(source: str, target: str, kind: str = "relates_to") -> Any:
+    from lens.domains.projects.action_item_associations import action_item_link_add_impl
+    from lens.schemas import ActionItemLinkAddArgs
+
+    return _run(action_item_link_add_impl(ActionItemLinkAddArgs(source_item_id=source, target_item_id=target, kind=kind),
+                                          _FakeHandle()))
+
+
+def _link_update(link_id: str, kind: str, item_id: str) -> Any:
+    from lens.domains.projects.action_item_associations import action_item_link_update_impl
+    from lens.schemas import ActionItemLinkUpdateArgs
+
+    return _run(action_item_link_update_impl(ActionItemLinkUpdateArgs(id=link_id, kind=kind, item_id=item_id),
+                                             _FakeHandle()))
+
+
+def _link_remove(link_id: str) -> Any:
+    from lens.domains.projects.action_item_associations import action_item_link_remove_impl
+    from lens.schemas import ActionItemLinkRemoveArgs
+
+    return _run(action_item_link_remove_impl(ActionItemLinkRemoveArgs(id=link_id), _FakeHandle()))
+
+
+def test_the_old_association_notice_is_gone() -> None:
+    import lens.domains.projects.action_item_associations as associations_mod
+
+    assert "emit_change" not in vars(associations_mod)
+
+
+def test_document_add_and_remove_queue_one_event_each_last_seq_and_tombstone(lane: dict[str, Any]) -> None:
+    from lens.bus import default_bus
+
+    ticket = _create("Docs")
+    before = len(lane["events"])
+    doc = _doc_add(ticket.id, "https://example.com/spec")
+    assert lane_support.board_events(lane["events"][before:]) == [
+        ("board.changed", f"document:{doc.id}",
+         {"kind": "association", "change": "document_added", "itemId": ticket.id, "documentId": doc.id}),
+    ]
+    added = lane["events"][-1]
+    assert lane_support.last_seq(lane["db"], "action_item_documents", doc.id) == added.seq
+
+    assert _doc_remove(doc.id) is True
+    assert lane_support.board_events(lane["events"][before + 1:]) == [
+        ("board.changed", f"document:{doc.id}",
+         {"kind": "association", "change": "document_removed", "itemId": ticket.id, "documentId": doc.id}),
+    ]
+    assert lane_support.tombstone_keys(default_bus(), added.seq) == [f"document:{doc.id}"]
+
+
+def test_link_add_update_and_remove_queue_one_event_each_last_seq_and_tombstone(lane: dict[str, Any]) -> None:
+    from lens.bus import default_bus
+
+    a, b = _create("A"), _create("B")
+    before = len(lane["events"])
+    link = _link_add(a.id, b.id, "relates_to")
+    assert lane_support.board_events(lane["events"][before:]) == [
+        ("board.changed", f"link:{link.id}",
+         {"kind": "association", "change": "link_added", "itemId": a.id, "targetItemId": b.id, "linkId": link.id}),
+    ]
+    assert lane_support.last_seq(lane["db"], "action_item_links", link.id) == lane["events"][-1].seq
+
+    _link_update(link.id, "blocks", a.id)
+    assert len(lane["events"]) == before + 2
+    updated = lane["events"][-1]
+    assert (updated.key, updated.payload) == (f"link:{link.id}", {
+        "kind": "association", "change": "link_updated", "itemId": a.id, "targetItemId": b.id, "linkId": link.id})
+    assert lane_support.last_seq(lane["db"], "action_item_links", link.id) == updated.seq
+
+    assert _link_remove(link.id) is True
+    assert len(lane["events"]) == before + 3
+    removed = lane["events"][-1]
+    assert removed.key == f"link:{link.id}" and removed.payload["change"] == "link_removed"
+    assert lane_support.tombstone_keys(default_bus(), updated.seq) == [f"link:{link.id}"]
+
+
+def test_a_rolled_back_association_write_queues_nothing(lane: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
+    a, b, c = _create("A"), _create("B"), _create("C")
+    doc = _doc_add(a.id, "https://example.com/kept")
+    link = _link_add(a.id, b.id)
+    doc_seq = lane_support.last_seq(lane["db"], "action_item_documents", doc.id)
+    link_seq = lane_support.last_seq(lane["db"], "action_item_links", link.id)
+    head, before = lane_support.head_seq(lane["db"]), len(lane["events"])
+    staged = lane_support.fail_after_stage(monkeypatch)
+    for write in (
+        lambda: _doc_add(a.id, "https://example.com/never"),
+        lambda: _doc_remove(doc.id),
+        lambda: _link_add(b.id, c.id),
+        lambda: _link_update(link.id, "blocks", a.id),
+        lambda: _link_remove(link.id),
+    ):
+        with pytest.raises(lane_support.StagedThenFailed):
+            write()
+    assert len(staged) == 5 and all(isinstance(s, int) for s in staged)
+    assert len(lane["events"]) == before
+    assert lane_support.head_seq(lane["db"]) == head
+    assert lane_support.last_seq(lane["db"], "action_item_documents", doc.id) == doc_seq
+    assert lane_support.last_seq(lane["db"], "action_item_links", link.id) == link_seq
+    conn = sqlite3.connect(lane["db"])
+    try:
+        assert conn.execute("SELECT COUNT(*) FROM action_item_documents").fetchone() == (1,)
+        assert conn.execute("SELECT id, kind FROM action_item_links").fetchall() == [(link.id, "relates_to")]
+    finally:
+        conn.close()
+

@@ -19,6 +19,8 @@ from typing import Any
 import pydantic
 import pytest
 
+from lens.domains.comments.tests.conftest import thread_changes
+
 from lens.domains.comments.tests.test_comment_admission import (  # noqa: F401 - fixture
     GATEWAY,
     _FakeHandle,
@@ -37,7 +39,7 @@ from lens.domains.comments.tests.test_lens_thread import cli
 
 @pytest.fixture(autouse=True)
 def _quiet_decisions(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr("lens.domains.projects.action_decisions.emit_change", lambda *a, **k: None)
+    monkeypatch.setattr("lens.domains.projects.action_decisions.emit_change", lambda *a, **k: None, raising=False)
 
 
 def decision(project_id: str | None = None, title: str = "Pick a database") -> Any:
@@ -137,8 +139,10 @@ def test_a_decision_thread_takes_the_decisions_project_and_shows_its_alias(store
     assert thread.subject == subject(asked.id)
     loose = open_decision_thread(decision(None).id)
     assert loose.project_id is None and loose.subject_ref.startswith("D-")
-    opened = [payload for name, payload in store["events"] if name == "comment_threads_changed"]
+    # T-1170 B3: a decision discussion's change is queued on the board lane, not a notice.
+    opened = [payload for _key, payload in thread_changes(store["lane"])]
     assert opened[0] == {"threadId": thread.id, "subjectKind": "decision", "subjectKey": asked.id, "change": "opened"}
+    assert [payload for name, payload in store["events"] if name == "comment_threads_changed"] == []
 
 
 def test_a_missing_decision_or_another_projects_decision_refuses_before_any_write(store) -> None:
@@ -154,6 +158,7 @@ def test_a_missing_decision_or_another_projects_decision_refuses_before_any_writ
         open_decision_thread(loose.id, expect_project_id=proj.id)
     assert {table: db_rows(store["db"], table) for table in before} == before
     assert not [p for name, p in store["events"] if name == "comment_threads_changed"]
+    assert not thread_changes(store["lane"]), "a refused open queues nothing on the board lane"
     assert open_decision_thread(asked.id, expect_project_id=proj.id).project_id == proj.id
 
 

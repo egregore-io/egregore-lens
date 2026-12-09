@@ -214,6 +214,8 @@ class ScopedAuth:
         return result
 
     async def _acquire(self, scope, epoch, is_current):
+        from lens_nexus_plugin import daemon_ipc
+
         previous = self._cache.pop(scope, None)
         local_identity = previous.local_identity if previous else None
         if previous and previous.refresh_expires_at > self._now_ms():
@@ -230,29 +232,52 @@ class ScopedAuth:
             elif scope.bearer:
                 headers = {"authorization": "Bearer " + scope.bearer}
             if headers:
-                path = "/api/v1/auth/tokens"
+                value = await self._request(scope, epoch, is_current, "POST", "/api/v1/auth/tokens",
+                                            payload=payload, headers=headers, mint=True)
             else:
-                login = await self._request(scope, epoch, is_current, "GET", "/api/login")
-                if login.get("mode") not in ("local", "local-operator"):
-                    raise LocalOperatorUnavailable("Gateway recording unavailable: explicit local-operator proof required")
-                if not _identity_text(login.get("name")) or not _identity_text(login.get("project")):
-                    raise RecordingAuthError("Gateway recording unavailable: invalid local-operator identity")
-                whoami = await self._request(scope, epoch, is_current, "GET", "/api/v1/whoami")
-                if any(whoami.get(key) != value for key, value in {
-                    "name": login["name"], "project": login["project"], "sessionId": "local-operator",
-                    "kind": "human", "locality": "local", "tier": "admin",
-                }.items()):
-                    raise RecordingAuthError("Gateway recording unavailable: local-operator identity proof mismatch")
-                path = "/api/v1/auth/operator-token"
-                payload = {"name": login["name"], "project": login["project"], **payload}
-                local_identity = (login["name"], login["project"])
-            value = await self._request(scope, epoch, is_current, "POST", path,
-                                        payload=payload, headers=headers, mint=True)
+                value, local_identity = await self._acquire_via_daemon_ipc(
+                    scope, epoch, is_current, payload, daemon_ipc
+                )
             result = self._credential(value, None)
         await self._current(epoch, is_current)
         result = replace(result, local_identity=local_identity)
         self._cache[scope] = result
         return result
+
+    async def _acquire_via_daemon_ipc(self, scope, epoch, is_current, payload, daemon_ipc):
+        async def _fetch_op(*, force_refresh: bool):
+            await self._current(epoch, is_current)
+            try:
+                op = await daemon_ipc.fetch_operator_token(force_refresh=force_refresh)
+            except daemon_ipc.DaemonIpcUnavailable:
+                raise LocalOperatorUnavailable(
+                    "Gateway recording unavailable: local daemon IPC operator proof unavailable"
+                ) from None
+            await self._current(epoch, is_current)
+            if (not _identity_text(getattr(op, "name", None))
+                    or not _identity_text(getattr(op, "project", None))
+                    or not _text(getattr(op, "token", None))):
+                raise RecordingAuthError("Gateway recording unavailable: invalid local-operator identity")
+            return op
+
+        op = await _fetch_op(force_refresh=False)
+        local_identity = (op.name, op.project)
+        try:
+            value = await self._request(
+                scope, epoch, is_current, "POST", "/api/v1/auth/tokens",
+                payload=payload, headers={"x-nexus-operator-token": op.token}, mint=True,
+            )
+            return value, local_identity
+        except AuthHTTPError as error:
+            if error.status != 401:
+                raise
+            op = await _fetch_op(force_refresh=True)
+            local_identity = (op.name, op.project)
+            value = await self._request(
+                scope, epoch, is_current, "POST", "/api/v1/auth/tokens",
+                payload=payload, headers={"x-nexus-operator-token": op.token}, mint=True,
+            )
+            return value, local_identity
 
 
 class RecordingAuth(ScopedAuth):

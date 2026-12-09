@@ -194,14 +194,26 @@ function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => globalThis.setTimeout(resolve, ms));
 }
 
-function attachArgs(endpointId: string): { name: string } | { expectedGatewayUrl: string; agentId: string; sessionId: string } {
+function attachArgs(endpointId: string): { name: string } | { expectedGatewayUrl: string; agentId: string; sessionId: string; node?: string } {
   if (endpointId.startsWith("session:")) {
     const tuple: unknown = JSON.parse(endpointId.slice("session:".length));
-    if (!Array.isArray(tuple) || tuple.length !== 3 || !tuple.every(value => typeof value === "string" && value.trim())) {
+    if (
+      !Array.isArray(tuple) ||
+      (tuple.length !== 3 && tuple.length !== 4) ||
+      !tuple.every((value) => typeof value === "string" && value.trim())
+    ) {
       throw new Error("Nexus terminal requires a Gateway, agent ID and session ID");
     }
-    const [expectedGatewayUrl, agentId, sessionId] = tuple;
-    return { expectedGatewayUrl, agentId, sessionId };
+    const [expectedGatewayUrl, agentId, sessionId, node] = tuple as [
+      string,
+      string,
+      string,
+      string?,
+    ];
+    const cleanNode = node?.trim().toLowerCase() || undefined;
+    return cleanNode
+      ? { expectedGatewayUrl, agentId, sessionId, node: cleanNode }
+      : { expectedGatewayUrl, agentId, sessionId };
   }
   // Persisted legacy endpoints contain a name (with or without the agent: prefix).
   const name = endpointId.startsWith("agent:")

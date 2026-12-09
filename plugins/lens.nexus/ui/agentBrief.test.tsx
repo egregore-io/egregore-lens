@@ -433,6 +433,7 @@ describe("AgentBrief", () => {
         agentId: "a_harbor",
         sessionId: "s_harbor",
         expectedGatewayUrl: "http://nexus",
+        clientCommandId: expect.stringMatching(/^compact_/),
       }),
     );
 
@@ -1192,6 +1193,97 @@ describe("AgentBrief", () => {
       expect(screen.queryByText("no activity yet")).toBeNull();
     } finally {
       spy.mockRestore();
+      rendered.unmount();
+      ui.dispose();
+    }
+  });
+
+  it("fences Brief Compact when Composer hits uncertain, keeps Brief button fenced on uncertain and across reconnect, until correlated terminal", async () => {
+    const { ui, invoke } = await fakeUi({ hookStream: true });
+    let compactCalls = 0;
+    let allocatedCid = "";
+    const baseInvoke = invoke.getMockImplementation()!;
+    invoke.mockImplementation(async (verb: string, args?: unknown) => {
+      if (verb === "compact") {
+        compactCalls += 1;
+        allocatedCid = String((args as { clientCommandId?: string })?.clientCommandId ?? "");
+        return { ok: true, status: "pending", clientCommandId: allocatedCid, timeoutMs: 125000 };
+      }
+      if (verb === "compact_status") {
+        return {
+          ok: false,
+          status: "uncertain",
+          clientCommandId: String((args as { clientCommandId?: string })?.clientCommandId ?? ""),
+          error: "command intent timed out after 120000ms",
+        };
+      }
+      return baseInvoke(verb as never);
+    });
+
+    const rendered = render(<AgentBrief ui={ui} name="harbor" />);
+    try {
+      const compactBtn = await screen.findByRole("button", { name: "Compact" });
+      expect((compactBtn as HTMLButtonElement).disabled).toBe(false);
+
+      // 1. Composer goes uncertain -> Brief button immediately fences (never allows fresh ID!).
+      const authority = { agentId: "a_harbor", sessionId: "s_harbor", gatewayUrl: "http://nexus" };
+      const outcome = await ui.runComposerCompact("harbor", authority, {}, "full", {
+        text: "/compact",
+        draftKey: 1,
+        draftRevision: 1,
+      });
+      expect(outcome?.kind).toBe("uncertain");
+      const unconfirmedBtn = await screen.findByRole("button", { name: "Compact unconfirmed" });
+      expect((unconfirmedBtn as HTMLButtonElement).disabled).toBe(true);
+      expect(unconfirmedBtn.getAttribute("data-compact-state")).toBe("uncertain");
+      fireEvent.click(unconfirmedBtn);
+      expect(compactCalls).toBe(1);
+
+      // 2. Correlated terminal releases the fence on Brief; Brief's own uncertain compact also stays fenced!
+      const laneKey = ui.sessionLaneKey("harbor", authority);
+      act(() => {
+        ui.sessionStream.apply({
+          session: laneKey,
+          runtimeSessionId: "s_harbor",
+          op: "queue_snapshot",
+          seq: 0,
+          revision: 0,
+          commands: [],
+        });
+        ui.sessionStream.apply({
+          session: laneKey,
+          runtimeSessionId: "s_harbor",
+          op: "command_receipt",
+          sessionId: "s_harbor",
+          commandId: "cmd_brief_release",
+          clientId: allocatedCid,
+          commandKind: "harness.compact",
+          callerId: "s_human",
+          callerKind: "human",
+          callerName: "Operator",
+          callerSessionId: "s_human",
+          state: "completed",
+          revision: 2,
+          seq: 2,
+        });
+      });
+      const restoredBtn = await screen.findByRole("button", { name: "Compact" });
+      expect((restoredBtn as HTMLButtonElement).disabled).toBe(false);
+
+      // 3. Click Brief's own Compact button -> hits uncertain -> stays disabled (never returns to idle!)
+      //    and fences Composer too!
+      fireEvent.click(restoredBtn);
+      const briefUnconfirmed = await screen.findByRole("button", { name: "Compact unconfirmed" });
+      expect((briefUnconfirmed as HTMLButtonElement).disabled).toBe(true);
+      expect(compactCalls).toBe(2);
+      expect(
+        ui.runComposerCompact("harbor", authority, {}, "full", {
+          text: "/compact",
+          draftKey: 1,
+          draftRevision: 2,
+        }),
+      ).toBeNull();
+    } finally {
       rendered.unmount();
       ui.dispose();
     }

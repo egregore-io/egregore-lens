@@ -658,7 +658,8 @@ export interface CommentsPort {
     members: readonly CommentDeliveryBatchMemberInputView[];
     replayOnly?: boolean;
     /** Review marks in one durable message and one generated document image. */
-    reviewSnapshot?: { sha256: string | null };
+    /** `requested`: a screenshot was asked for, yet none is attached (T-1128). */
+    reviewSnapshot?: { sha256: string | null; requested?: boolean };
   }): Promise<CommentDeliveryBatchPrepareResultView>;
   /** File batch delivery: atomically link one delivery outcome to every member of a durable batch. */
   recordBatchReceipt?(

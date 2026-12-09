@@ -1162,7 +1162,7 @@ export function PeerLinksView({
                     className="nx-btn nx-btn-ghost"
                     onClick={() =>
                       ui.openConversation(
-                        "dm",
+                        selectedLink.mode === "owner" ? "session" : "dm",
                         agent.name,
                         agent.agentId && agent.sessionId
                           ? {
@@ -1246,7 +1246,7 @@ export function PeerLinksView({
                 data-testid="nexus-links-open-devices"
                 onClick={onOpenDevices}
               >
-                <span>Devices &amp; Remote access</span>
+                <span>Devices &amp; remote access</span>
               </button>
             ) : null}
             <button

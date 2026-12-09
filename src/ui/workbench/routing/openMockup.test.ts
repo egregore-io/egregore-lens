@@ -15,7 +15,7 @@ vi.mock("@/stores/workbench/explorer", () => ({
 }));
 
 import { consumeMockupOpenRequest, useMockupOpenRequest } from "@/stores/workbench/mockups";
-import { openChatFileInRail } from "./openChatFile";
+import { chatRowSourceAgent, openChatFileInRail } from "./openChatFile";
 import { openMockupInPane } from "./openMockup";
 
 function pendingMockup() {
@@ -45,6 +45,23 @@ describe("opening mock-ups (C47 P2–P3)", () => {
     openChatFileInRail("/w/proj/mockups/a.html");
     expect(explorerOpens).toEqual([]);
     expect(pendingMockup()?.path).toBe("/w/proj/mockups/a.html");
+  });
+
+  it("carries the agent whose chat message held the link, for the mock-up's default owner", () => {
+    openChatFileInRail("/home/me/Downloads/temp/x-mockups/a.html", { sourceAgent: "coordinator" });
+    expect(pendingMockup()).toMatchObject({ path: "/home/me/Downloads/temp/x-mockups/a.html", sourceAgent: "coordinator" });
+    const first = pendingMockup()!;
+    consumeMockupOpenRequest(first.nonce);
+    expect(openMockupInPane("/w/topic-mockups/b.html", { sourceAgent: "bravo" })).toBe(true);
+    expect(pendingMockup()).toMatchObject({ path: "/w/topic-mockups/b.html", sourceAgent: "bravo" });
+  });
+
+  it("names the agent of an agent's chat row, never the operator's own row", () => {
+    expect(chatRowSourceAgent("assistant", { author: { id: "s_1", name: "coordinator", kind: "agent" } })).toBe("coordinator");
+    expect(chatRowSourceAgent("assistant", { laneOwner: "bravo" })).toBe("bravo");
+    expect(chatRowSourceAgent("assistant", { author: { id: "op", name: "Operator", kind: "human" } })).toBeNull();
+    expect(chatRowSourceAgent("user", { laneOwner: "bravo" })).toBeNull();
+    expect(chatRowSourceAgent("assistant", undefined)).toBeNull();
   });
 
   it("leaves other files to Files", () => {

@@ -18,6 +18,8 @@ from typing import Any
 
 import pytest
 
+from lens.domains.comments.tests.conftest import thread_changes
+
 from lens.domains.comments.tests.test_comment_admission import (  # noqa: F401 - fixture
     GATEWAY,
     _FakeHandle,
@@ -89,7 +91,8 @@ def _project_events(store: dict[str, Any]) -> list[dict[str, Any]]:
 
 
 def _comment_events(store: dict[str, Any]) -> list[dict[str, Any]]:
-    return [payload for name, payload in store["events"] if name == "comment_threads_changed"]
+    """A ticket discussion's changes, queued on the board lane (T-1170 B3)."""
+    return [payload for _key, payload in thread_changes(store["lane"])]
 
 
 def _credential_files(store: dict[str, Any]) -> list[str]:

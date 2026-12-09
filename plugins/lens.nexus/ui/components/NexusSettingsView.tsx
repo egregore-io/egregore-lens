@@ -6,6 +6,8 @@ import {
   agentActivityLine,
   harnessKind,
   isLivePresence,
+  isRemoteMember,
+  remoteNodeOf,
   visibleMembers,
   type NexusMember,
 } from "../model";
@@ -44,7 +46,7 @@ const SECTIONS: readonly {
   Icon: typeof Cpu;
 }[] = [
   { id: "memory", label: "Memory & restarts", Icon: Cpu },
-  { id: "devices", label: "Devices & Remote access", Icon: Smartphone },
+  { id: "devices", label: "Devices & remote access", Icon: Smartphone },
   { id: "gateway", label: "Gateway", Icon: Server },
 ];
 
@@ -614,6 +616,10 @@ export function NexusSettingsView({
                       member,
                       snapshot.runtimes,
                     );
+                    const memberNode = remoteNodeOf(member);
+                    const allowRemoteOwner =
+                      !isRemoteMember(member) ||
+                      Boolean(ui.isOwnerRemoteNode?.(memberNode));
                     const activeOp =
                       gatewayUrl && member.agentId && member.sessionId
                         ? (lifecycleOps.get(
@@ -621,6 +627,7 @@ export function NexusSettingsView({
                               gatewayUrl,
                               member.agentId,
                               member.sessionId,
+                              memberNode,
                             ),
                           ) ?? null)
                         : null;
@@ -630,6 +637,7 @@ export function NexusSettingsView({
                       member,
                       runtime,
                       operation: activeOp,
+                      remoteAllowed: allowRemoteOwner,
                     });
                     const lifecycleSettled =
                       gatewayUrl && member.agentId && member.sessionId
@@ -637,6 +645,7 @@ export function NexusSettingsView({
                             gatewayUrl,
                             member.agentId,
                             member.sessionId,
+                            memberNode,
                           ) ?? null)
                         : null;
                     const lifecycleDisplay = formatAgentLifecycleStatus(

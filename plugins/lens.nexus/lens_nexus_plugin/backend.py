@@ -25,12 +25,14 @@ import os
 import posixpath
 import re
 import sqlite3
+import threading
 import time
 import uuid
 from pathlib import Path
 import tomllib
 from typing import TYPE_CHECKING, Any, NoReturn
-from urllib.parse import quote, unquote
+from urllib.parse import quote, unquote, urlencode
+import weakref
 
 import httpx
 
@@ -91,6 +93,9 @@ def _lease_reader(reader: Any, observers: Any = None):
 from lens.plugin import BackendHost, PluginCommandError
 from lens_nexus import Nexus, NexusAuth
 from lens_nexus.models.hook_requests import (
+    AsksListArgs,
+    AsksListResult,
+    HookCapacity,
     HookReceipt,
     HookReply,
     HookReplyReceipt,
@@ -103,6 +108,7 @@ from lens_nexus.models.hook_requests import (
 from lens_nexus.transport.hook_requests import read_hook_response, send_hook_reply
 from lens_nexus_plugin.hook_rule_commands import RuleGateway, RuleId, RuleList, RuleResult, RuleToggle, apply_offer, management_scope
 from lens_nexus_plugin.hook_watches import HookWatchRegistry
+from lens_nexus_plugin.asks import LANE_ASKS, AsksLedger
 from lens_nexus.errors import (
     NexusAuthError,
     NexusError,
@@ -141,12 +147,18 @@ from lens_nexus_plugin.runtime_watches import RuntimeWatchArgs, RuntimeUnwatchAr
 from lens_nexus_plugin.projections.observe import (
     AGENT_LIFECYCLE_TOPIC,
     FLEET_STATUS_TOPIC,
+    ObserveReader,
     ObserveRegistry,
     TopicEventReader,
     is_completed_steer_receipt,
     is_steer_acceptance_timeout,
 )
 from lens_nexus_plugin import harnesses as harness_policies
+from lens_nexus_plugin.agent_config import (
+    AgentConfigStore,
+    LAUNCH_CONFIG_VERSION,
+    SHIPPED_HARNESS_DEFAULTS,
+)
 from lens_nexus_plugin.agent_skills import (
     discover_agent_skills,
     is_local_gateway_url,
@@ -154,6 +166,8 @@ from lens_nexus_plugin.agent_skills import (
 )
 from lens_nexus_plugin.terminal.local_agent import read_local_terminal_agent
 from lens_nexus_plugin.terminal import (
+    RemoteTerminalAttach,
+    RemoteTerminalHandshakeError,
     SubprocessTerminalAttach,
     TerminalAttach,
     read_terminal_endpoint_manifest,
@@ -170,6 +184,11 @@ from lens_nexus_plugin.bridge_models import (
     NexusTerminalResizeArgs,
     NexusLoginResult,
     NexusAgent,
+    NexusAgentConfigMutationResult,
+    NexusAgentConfigReadArgs,
+    NexusAgentConfigReadResult,
+    NexusAgentConfigSetGroupsArgs,
+    NexusAgentConfigSetScopeArgs,
     NexusAgentArgs,
     NexusAgentRuntimesArgs,
     NexusAgentShowResult,
@@ -185,6 +204,13 @@ from lens_nexus_plugin.bridge_models import (
     NexusDevicesOverviewResult,
     NexusDeviceUpdateGrantsArgs,
     NexusIssuedEnrollmentResult,
+    NexusOwnerAuthStateArgs,
+    NexusOwnerAuthStateResult,
+    NexusOwnerPasskeyRevokeArgs,
+    NexusOwnerSignupChallengeArgs,
+    NexusOwnerSignupChallengeResult,
+    NexusOwnerSignupRegisterArgs,
+    NexusOwnerSignupRegisterResult,
     NexusLinksListArgs,
     NexusLinksListResult,
     NexusLinkDetailResult,
@@ -245,6 +271,10 @@ from lens_nexus_plugin.bridge_models import (
     NexusAgentSkill,
     NexusSessionSkillsResult,
     NexusCompactArgs,
+    NexusCompactResult,
+    NexusCompactStatusArgs,
+    NexusSwitchSessionModeArgs,
+    NexusSwitchSessionModeResult,
     NexusSendNowArgs,
     NexusPromptArgs,
     NexusQueueMutationArgs,
@@ -327,6 +357,73 @@ _TIMEOUT_S = 5.0
 _LAUNCH_TIMEOUT_S = 15.0
 _COMMAND_POLL_INTERVAL_S = 0.05
 _STEER_TIMEOUT_S = 35.0
+_SESSION_COMMAND_TIMEOUT_S = 15.0
+_COMPACT_COMMAND_TIMEOUT_S = 125.0
+_COMPACT_DISPOSITION_TTL_S = 300.0
+_COMPACT_PENDING_LIMIT = 128
+_COMPACT_DISPOSITION_LIMIT = 256
+_COMPACT_UNCERTAIN_CODES = frozenset({
+    "timeout",
+    "gateway_timeout",
+    "timed_out",
+    "uncertain",
+    "504",
+    "-32011",
+})
+_COMPACT_UNCERTAIN_MARKERS = (
+    "timed out",
+    "timeout",
+    "gateway_timeout",
+    "504",
+    "uncertain",
+    "unconfirmed",
+    "-32011",
+    "delivery outcome is unknown",
+    "command intent disappeared",
+    "broken pipe",
+    "epipe",
+    "disconnected",
+    "connection closed",
+    "socket hang up",
+    "econnreset",
+)
+_COMPACT_AFFIRMATIVE_REFUSAL_CODES = frozenset({
+    "unknown_command",
+    "invalid_args",
+    "unauthorized",
+    "forbidden",
+    "unsupported",
+    "not_supported",
+    "session_not_found",
+    "bad_request",
+    "headed_pre_entry_deferred",
+    "refused",
+    "rejected",
+})
+_COMPACT_AFFIRMATIVE_REFUSAL_MARKERS = (
+    "headed_pre_entry_deferred",
+    "unknown_command",
+    "unknown command",
+    "invalid_args",
+    "invalid args",
+    "unauthorized",
+    "forbidden",
+    "unsupported",
+    "not_supported",
+    "not supported",
+    "does not support",
+    "session_not_found",
+    "session not found",
+    "no active runtime",
+    "no active session",
+    "bad_request",
+    "bad request",
+    "not enough messages",
+    "nothing to compact",
+    "cannot compact",
+    "can't compact",
+    "command rejected before execution",
+)
 _LOCAL_OPERATOR_SESSION_ID = "local-operator"
 _ADMIN_RENAME_KIND = "admin.rename"
 _COMMAND_SEQUENCE = 0
@@ -462,18 +559,20 @@ async def resolve_gateway_url(
 ) -> tuple[str, str]:
     """Pure resolution per the contract: returns (url, source);
     probe/pid_alive injectable for tests."""
-    if env_url:
-        return env_url, "env"
     tried: list[tuple[str, str, str]] = []
     # Manual override (operator affordance): a user-stored URL is an EXPLICIT
-    # choice and outranks auto-discovery — that is what makes the toggle a
-    # toggle. It only persists after a successful health probe at save time,
-    # and Auto-detect clears it; an unhealthy stored URL still falls through
-    # to discovery so a dead manual target cannot brick the plugin.
+    # choice and ALWAYS outranks launch env, auto-discovery, and legacy config.
+    # Launch env (LENS_NEXUS_GATEWAY_URL) is a first-run default only and is
+    # never re-applied over a stored choice. It only persists after a
+    # successful health probe at save time, and Auto-detect clears it; an
+    # unhealthy stored URL still falls through to discovery so a dead manual
+    # target cannot brick the plugin.
     if stored_url:
         if await probe(stored_url):
             return stored_url, "storage"
         tried.append((stored_url, "storage", "failed health"))
+    elif env_url:
+        return env_url, "env"
     discovery_url = discovery.get("url") if isinstance(discovery, dict) else None
     if discovery_url:
         pid = discovery.get("pid")
@@ -827,6 +926,8 @@ TERMINAL_EVENT = "nexus:terminal"
 #: `sys.*` developer event verbatim (the generic bus lane — Owner 2026-07-10:
 #: "a proper bus, Lens just consumes"). Consumers route by `kind`; today the
 #: subscription list is `_BUS_TOPICS`, and adding a topic is a one-line append.
+from lens_nexus_plugin.lanes import route_fleet_event, route_session_mutation
+
 FLEET_EVENT = "nexus:fleet"
 
 #: Bounded, target-scoped live conversation mutations. Durable recording
@@ -997,6 +1098,8 @@ def _is_link_admin_path(normalized: str) -> bool:
         or normalized == "/api/v1/devices"
         or normalized.startswith("/api/v1/devices/")
         or normalized == "/api/v1/admin/settings/remote-access"
+        or normalized == "/api/v1/device-auth/info"
+        or normalized == "/api/login"
     )
 
 
@@ -1250,6 +1353,12 @@ class NexusBackend:
         # One in-flight send_now per exact lane, tagged with the session source generation it was
         # admitted under: a caller under a newer source never joins (or inherits) an older task.
         self._send_now_inflight: dict[tuple[str, str, str], tuple[str, asyncio.Task[NexusOkResult]]] = {}
+        self._compact_pending: dict[str, dict[str, Any]] = {}
+        self._compact_dispositions: OrderedDict[str, dict[str, Any]] = OrderedDict()
+        self._compact_disposition_lock = threading.Lock()
+        self._compact_pending_expiry_s: float = (
+            _SESSION_COMMAND_TIMEOUT_S + _COMPACT_COMMAND_TIMEOUT_S + 5.0
+        )
         # Live terminal attaches, keyed by generated attachId.
         self._terminals: dict[str, TerminalAttach] = {}
         # Process-wide reserved-topic subscriber (the generic bus lane);
@@ -1351,6 +1460,17 @@ class NexusBackend:
             elif hasattr(self._fleet, "_headers"):
                 self._fleet._headers = dict(headers)
             self._fleet_headers = dict(headers)
+
+    def close(self) -> None:
+        """Cancel all pending compact timers/bookkeeping and stop observers."""
+        for cid in list(getattr(self, "_compact_pending", ())):
+            self._pop_compact_pending(cid)
+        observers = getattr(self, "_observers", None)
+        if observers is not None and hasattr(observers, "stop_all"):
+            observers.stop_all()
+
+    async def shutdown(self) -> None:
+        self.close()
 
     async def _nexus(self) -> Nexus:
         """One portable client per resolved Gateway/auth scope."""
@@ -1503,6 +1623,18 @@ class NexusBackend:
             and self._fleet_headers == headers
             and getattr(self, "_fleet_reader_source_generation", None) == self._session_source_generation
         ):
+            if getattr(self._fleet, "push_unsupported", False):
+                self._route_fleet(
+                    url,
+                    {
+                        "kind": "gateway_push_capability",
+                        "gatewayUrl": url,
+                        "topic": AGENT_LIFECYCLE_TOPIC,
+                        "supported": False,
+                        "error": getattr(self._fleet, "push_unsupported_error", None)
+                        or "sys.agent.lifecycle unsupported",
+                    },
+                )
             return
         if self._fleet is not None:
             self._fleet.stop()
@@ -1520,9 +1652,8 @@ class NexusBackend:
             if _is_ticket_updates_event(event):
                 await self._handle_ticket_updates_event(url, event, app_handle)
                 return
-            if event.get("topic") == AGENT_LIFECYCLE_TOPIC and not event.get("gatewayUrl"):
-                event = {**event, "gatewayUrl": url}
-            app_handle.emit(FLEET_EVENT, event)
+            # T-1170 B1: into the plugin's own lanes on the Lens bus.
+            self._route_fleet(url, event)
 
         self._fleet = TopicEventReader(url, dict(headers), desired_topics, emit)
         self._fleet_headers = dict(headers)
@@ -1682,8 +1813,17 @@ class NexusBackend:
                 logger.error(
                     "nexus.json unreadable at %s: %s", legacy_path, err
                 )
-        env_url = os.environ.get("LENS_NEXUS_GATEWAY_URL")
         stored_url = storage.get("gatewayUrl")
+        gateway_choice = storage.get("gatewayChoice")
+        raw_env_url = os.environ.get("LENS_NEXUS_GATEWAY_URL")
+        # Launch env is a first-run default only: once the user has saved a
+        # Gateway URL or explicitly switched to Auto-detect, env never wins
+        # or re-applies over their choice.
+        env_url = (
+            None
+            if (stored_url or gateway_choice in ("manual", "auto"))
+            else raw_env_url
+        )
         legacy_url = legacy.get("gatewayUrl")
         config = (env_url, stored_url, discovered.get("url"), discovered.get("pid"),
                   discovered.get("instanceId"), legacy_url)
@@ -1709,11 +1849,13 @@ class NexusBackend:
         env_bearer = os.environ.get("LENS_NEXUS_BEARER")
         if env_bearer:
             env_url = os.environ.get("LENS_NEXUS_GATEWAY_URL")
-            return env_bearer if env_url == url else None
+            if env_url == url:
+                return env_bearer
         stored = self._host.storage.get("bearer")
         if stored:
             bound = self._host.storage.get("bearerGatewayUrl")
-            return stored if bound == url else None
+            if bound == url:
+                return stored
         legacy_path = _legacy_config_path()
         if legacy_path.is_file():
             try:
@@ -2312,6 +2454,7 @@ class NexusBackend:
                 ("cwd", spawn_request.get("cwd")),
                 ("headless", spawn_request.get("headless")),
                 ("initialPrompt", spawn_request.get("initialPrompt")),
+                ("node", spawn_request.get("node")),
             )
             if value is not None
         }
@@ -2492,6 +2635,18 @@ class NexusBackend:
         control_scope = getattr(self, "_control_scope", None)
         identity = (self._control_auth.identity(control_scope)
                     if portable.connected and control_scope and self._scoped_bearer(url) else None)
+        fleet = getattr(self, "_fleet", None)
+        push_unsupported = bool(
+            portable.connected
+            and fleet is not None
+            and getattr(fleet, "base_url", None) == url
+            and getattr(fleet, "push_unsupported", False)
+        )
+        push_unsupported_error = (
+            getattr(fleet, "push_unsupported_error", None)
+            if push_unsupported
+            else None
+        )
         return NexusStatusResult.model_validate(
             {**portable.model_dump(by_alias=True), "recordingMode": "gateway",
              "error": portable.error or getattr(self, "_control_auth_error", None),
@@ -2503,7 +2658,9 @@ class NexusBackend:
                  getattr(self, "_session_source_generation", None)
                  if portable.connected
                  else None
-             )}
+             ),
+             "gatewayPushUnsupported": push_unsupported,
+             "gatewayPushUnsupportedError": push_unsupported_error}
         )
 
     async def set_gateway_url(
@@ -2518,17 +2675,23 @@ class NexusBackend:
         url = body.url.strip() if isinstance(body.url, str) else None
         if not url:
             self._host.storage.set("gatewayUrl", None)
+            self._host.storage.set("gatewayChoice", "auto")
+            self._last_gateway_selection = None
             return {"ok": True, "url": None, "source": "auto"}
+        url = url.rstrip("/")
         if not url.startswith(("http://", "https://")):
             raise PluginCommandError(
                 "gateway URL must start with http:// or https://", kind="user"
             )
+        _invalidate_gateway_health(url)
         if not await _probe_gateway_health(url):
             raise PluginCommandError(
                 f"gateway at {url} failed the health probe — URL not saved",
                 kind="user",
             )
         self._host.storage.set("gatewayUrl", url)
+        self._host.storage.set("gatewayChoice", "manual")
+        self._last_gateway_selection = None
         return {"ok": True, "url": url, "source": "storage"}
 
     @asynccontextmanager
@@ -3135,8 +3298,51 @@ class NexusBackend:
             raise PluginCommandError("Sign in to see this lane's requests", kind="user")
         return gateway, auth
 
+    def _asks_ledger(self) -> AsksLedger | None:
+        """T-1170 B2: the asks table (and lens.nexus/asks), opened on first use."""
+        ledger = getattr(self, "_asks", None)
+        if ledger is not None:
+            return ledger
+        try:
+            ledger = AsksLedger(self._host.storage_dir / "asks.sqlite3", getattr(self._host, "lanes", None))
+            ledger.prune()
+        except Exception:
+            logger.exception("asks ledger unavailable; hook requests still work without it")
+            return None
+        self._asks = ledger
+        self._hook_watches.asks = ledger
+        return ledger
+
+    async def asks_list(self, body: AsksListArgs, app_handle: "AppHandle") -> AsksListResult:
+        """First load or resume of the asks table (plan section 7)."""
+        self._host.require_capability("events:hook-requests")
+        ledger = self._asks_ledger()
+        if ledger is None:
+            return AsksListResult(head_seq=0, records=[], tombstones=[], full_reload=False)
+        return AsksListResult.model_validate(ledger.list(body.after_seq))
+
+    async def hook_requests_capacity(self, body: HookCapacity, app_handle: "AppHandle") -> NexusOkResult:
+        """The renderer left lanes unwatched at the 64-watch cap: say so, never silently."""
+        self._host.require_capability("events:hook-requests")
+        capped = [lane.model_dump(by_alias=True, exclude_none=True) for lane in body.capped]
+        if capped:
+            logger.warning("hook requests: %d lane(s) not watched at the 64-watch cap on %s (watching %d)",
+                           len(capped), body.gateway_url, body.watched)
+        else:
+            logger.info("hook requests: back under the 64-watch cap on %s (watching %d)", body.gateway_url, body.watched)
+        lanes = getattr(self._host, "lanes", None)
+        if lanes is not None:
+            try:
+                lanes.set_now("lens.nexus/link", "hook-watch.capacity", f"hook-watch|{body.gateway_url}",
+                              {"gatewayUrl": body.gateway_url, "watched": body.watched,
+                               "cappedCount": len(capped), "capped": capped})
+            except Exception:
+                logger.exception("could not set the hook-watch capacity on lens.nexus/link")
+        return NexusOkResult()
+
     async def hook_requests_watch(self, body: HookWatch, app_handle: "AppHandle") -> NexusOkResult:
         gateway, auth = await self._hook_source(body)
+        self._asks_ledger()
         self._hook_watches.start(body, gateway, auth, lambda event: app_handle.emit("nexus:hook-requests", event))
         return NexusOkResult()
 
@@ -3260,6 +3466,7 @@ class NexusBackend:
             "resume": None,
             "harnessArgs": [],
             "headless": body.headless,
+            **({"node": body.node} if body.node else {}),
             # Always the raw pty arm — NO per-harness backend shims. Headed
             # hermes currently errors here ("requires the tmux gateway
             # bridge"): that is a DAEMON bug (hermes was supposed to be
@@ -3267,6 +3474,21 @@ class NexusBackend:
             # surfaces it loudly rather than papering over it.
             "backend": "pty",
         }
+        validated_group_ids: list[str] | None = None
+        try:
+            if body.group_ids:
+                validated_group_ids = self._require_agent_config_store().validate_group_ids(
+                    body.group_ids
+                )
+            launch_config = self.resolve_agent_launch_config(
+                harness=body.kind,
+                project=body.project or self._host.storage.get("project"),
+                group_ids=validated_group_ids,
+            )
+        except ValueError as error:
+            raise PluginCommandError(str(error), kind="user") from error
+        if launch_config is not None:
+            spawn_request["launchConfig"] = launch_config
         payload = await self._launch_via_cli_parity_ingress(spawn_request)
         session_id = payload.get("sessionId")
         if not session_id:
@@ -3278,6 +3500,17 @@ class NexusBackend:
         # addressable handle — the gateway prompt route and daemon AgentRef
         # both resolve a_* — never the bare session id.
         name = payload.get("name") or body.name or f"a_{session_id}"
+        if validated_group_ids:
+            store = self._agent_config_store()
+            minted_agent_id = payload.get("agentId") or f"a_{session_id}"
+            if store is not None and isinstance(minted_agent_id, str) and minted_agent_id:
+                try:
+                    store.assign_agent_groups(minted_agent_id, validated_group_ids)
+                except ValueError:
+                    logger.exception(
+                        "agent config group assignment failed for %s (launch OK)",
+                        minted_agent_id,
+                    )
         lens_tags = {
             key: value
             for key, value in (("project", body.project), ("role", body.role))
@@ -4054,10 +4287,19 @@ class NexusBackend:
             raise PluginCommandError("Gateway history scope changed; discard stale read", kind="config")
         return result
 
+    def _lanes(self) -> Any:
+        return getattr(self._host, "lanes", None)
+
+    def _route_fleet(self, gateway: str, event: dict[str, Any]) -> None:
+        route_fleet_event(self._lanes(), gateway, event)
+
     def _bind_session_stream_emitter(self, app_handle: "AppHandle") -> None:
         """Bind live ObserveReader mutations to the latest desktop handle."""
 
         def notify(payload: dict[str, Any]) -> None:
+            # T-1170 B1: transcript heads ride lens.nexus/transcripts.
+            if route_session_mutation(self._lanes(), payload):
+                return
             app_handle.emit(SESSION_STREAM_EVENT, payload)
 
         self._observers.set_on_mutation(notify)
@@ -4267,18 +4509,55 @@ class NexusBackend:
             session_id,
         )
 
-    async def _session_reader(
-        self,
-        name: str,
-        expected_session_id: str | None = None,
-        expected_agent_id: str | None = None,
-        *,
-        expected_gateway_url: str | None = None,
-        expected_node: str | None = None,
-    ):
-        """The authed observe reader for a session — the shared socket every
-        inbound frame (input, command, commands.list) rides. Requires the
-        human cookie: the gateway rejects cookie-less writes."""
+    async def switch_mode(
+        self, body: NexusSwitchSessionModeArgs, app_handle: "AppHandle"
+    ) -> NexusSwitchSessionModeResult:
+        """Switch a live session between headed and headless transport modes."""
+        generation = self._session_source_generation
+        client = await self._source_client(body.expected_gateway_url)
+        gateway = client.configured_gateway
+        if not isinstance(gateway, str) or not gateway:
+            raise PluginCommandError(
+                "Nexus gateway is not configured for this session", kind="upstream"
+            )
+        self._require_portable_session_write_auth(gateway)
+        bound = client.sessions.bind(
+            agent_id=body.agent_id,
+            session_id=body.session_id,
+            name=body.name,
+            **({"node": body.node} if body.node else {}),
+        )
+        try:
+            result = await bound.switch_mode(body.mode)
+        except (PluginCommandError, NexusUpstreamError) as error:
+            status = getattr(error, "status_code", None)
+            if status is None and isinstance(error, PluginCommandError):
+                raise
+            kind = (
+                "busy"
+                if status == 409
+                else "unsupported"
+                if status == 400
+                else "forbidden"
+                if status == 403
+                else "not_found"
+                if status == 404
+                else "upstream"
+            )
+            raise PluginCommandError(str(error), kind=kind) from error
+        except NexusError as error:
+            raise PluginCommandError(str(error), kind=error.kind) from error
+        if generation != self._session_source_generation:
+            raise PluginCommandError(
+                "Gateway source generation changed during mode switch", kind="stale"
+            )
+        return NexusSwitchSessionModeResult.model_validate(
+            result.model_dump(by_alias=True, exclude_none=True)
+        )
+
+    async def _gateway_ws_auth(
+        self, expected_gateway_url: str | None
+    ) -> tuple[str, dict[str, str], tuple[str, ...], str | None, str | None, str | None]:
         portable = await self._nexus()
         url = portable.configured_gateway
         if (
@@ -4288,19 +4567,10 @@ class NexusBackend:
             raise PluginCommandError(
                 "session gateway no longer matches the captured gateway", kind="user"
             )
-        generation = self._session_source_generation
-        headers = {}
+        headers: dict[str, str] = {}
         bearer = self._scoped_bearer(url)
         if bearer:
             headers["Authorization"] = f"Bearer {bearer}"
-        # Writable WS: inbound frames (input, command) are authed mutations.
-        # Two lanes, in order: (1) the full nexus_human + nexus_csrf pair
-        # MINTED BY this gateway (gateway-scoped — a foreign pair never rides
-        # the handshake; zero ensure on mismatch, Prism dm m_3d674045) —
-        # browsers can't set custom WS headers, so the CSRF twin rides as the
-        # "nexus-csrf.<token>" subprotocol; (2) bearer-only local operator,
-        # cookie-free — a stale nexus_human without its CSRF twin must NOT
-        # select the browser-cookie lane (Prism, dm m_6284e5cc).
         cookie, csrf = self._scoped_pair(url)
         protocols: tuple[str, ...] = ()
         if cookie and csrf:
@@ -4321,6 +4591,32 @@ class NexusBackend:
                 "Complete the Nexus sign-in, then try again.",
                 kind="user",
             )
+        return url, headers, protocols, bearer, cookie, csrf
+
+    async def _session_reader(
+        self,
+        name: str,
+        expected_session_id: str | None = None,
+        expected_agent_id: str | None = None,
+        *,
+        expected_gateway_url: str | None = None,
+        expected_node: str | None = None,
+    ):
+        """The authed observe reader for a session — the shared socket every
+        inbound frame (input, command, commands.list) rides. Requires the
+        human cookie: the gateway rejects cookie-less writes."""
+        # Writable WS: inbound frames (input, command) are authed mutations.
+        # Two lanes, in order: (1) the full nexus_human + nexus_csrf pair
+        # MINTED BY this gateway (gateway-scoped — a foreign pair never rides
+        # the handshake; zero ensure on mismatch, Prism dm m_3d674045) —
+        # browsers can't set custom WS headers, so the CSRF twin rides as the
+        # "nexus-csrf.<token>" subprotocol; (2) bearer-only local operator,
+        # cookie-free — a stale nexus_human without its CSRF twin must NOT
+        # select the browser-cookie lane (Prism, dm m_6284e5cc).
+        url, headers, protocols, bearer, cookie, csrf = await self._gateway_ws_auth(
+            expected_gateway_url
+        )
+        generation = self._session_source_generation
         if expected_session_id or expected_agent_id:
             captured_auth = NexusAuth(
                 gateway=url, bearer=bearer, human_cookie=cookie, csrf_token=csrf
@@ -5368,14 +5664,17 @@ class NexusBackend:
 
     def _configured_gateway(self) -> str | None:
         """Best-known configured or active Gateway URL without probing network."""
-        env_url = os.environ.get("LENS_NEXUS_GATEWAY_URL")
-        if isinstance(env_url, str) and env_url.strip():
-            return env_url.strip()
         storage = getattr(self._host, "storage", None)
+        gateway_choice = None
         if storage is not None and hasattr(storage, "get"):
             stored_url = storage.get("gatewayUrl")
             if isinstance(stored_url, str) and stored_url.strip():
                 return stored_url.strip()
+            gateway_choice = storage.get("gatewayChoice")
+        if gateway_choice not in ("manual", "auto"):
+            env_url = os.environ.get("LENS_NEXUS_GATEWAY_URL")
+            if isinstance(env_url, str) and env_url.strip():
+                return env_url.strip()
         scope = getattr(self, "_portable_scope", None)
         if isinstance(scope, tuple) and scope and isinstance(scope[0], str) and scope[0].strip():
             return scope[0].strip()
@@ -5520,6 +5819,499 @@ class NexusBackend:
             **({"expected_node": body_node} if body_node is not None else {}),
         )
 
+    @staticmethod
+    def _extract_command_error(result: dict[str, Any]) -> str:
+        return next(
+            (
+                str(value).strip()
+                for value in (
+                    result.get("error"),
+                    result.get("message"),
+                    result.get("detail"),
+                )
+                if value is not None and str(value).strip()
+            ),
+            "command failed",
+        )
+
+    def _raise_if_command_failed(
+        self,
+        result: dict[str, Any],
+        command: str,
+        session_id: str | None,
+        client_command_id: str,
+    ) -> None:
+        self._validate_session_reply(
+            result, session_id, client_command_id, "clientCommandId", required=False
+        )
+        if result.get("t") == "command.done" and result.get("ok") is True:
+            return
+        error = self._extract_command_error(result)
+        code = str(result.get("code") or "upstream_error")
+        kind = (
+            "user"
+            if code in ("unknown_command", "invalid_args", "unauthorized")
+            else "upstream"
+        )
+        raise PluginCommandError(f"nexus command /{command}: {error}", kind=kind)
+
+    @staticmethod
+    def _raise_command_timeout(
+        reader: Any,
+        command: str,
+        target: str,
+        client_command_id: str,
+        timeout_s: float,
+    ) -> None:
+        acked = callable(getattr(reader, "command_acked", None)) and reader.command_acked(
+            client_command_id
+        )
+        has_catalog = callable(getattr(reader, "catalog", None)) and reader.catalog() is not None
+        timeout_label = int(timeout_s) if float(timeout_s).is_integer() else timeout_s
+        if acked or has_catalog or command == "compact":
+            detail = (
+                f"nexus command /{command} timed out after {timeout_label}s "
+                f"waiting for reply from {target}"
+            )
+        else:
+            detail = (
+                f"nexus command /{command} got no reply within {timeout_label}s — "
+                "the gateway may predate the websocket command surface"
+            )
+        raise PluginCommandError(detail, kind="upstream")
+
+    def _classify_compact_failure(self, result: dict[str, Any]) -> tuple[bool, str, str]:
+        error = self._extract_command_error(result)
+        code = str(result.get("code") or "upstream_error").strip().lower()
+        lowered = error.lower()
+        frame_type = str(result.get("t") or "")
+        kind = "user" if code in ("unknown_command", "invalid_args", "unauthorized") else "upstream"
+        if code in _COMPACT_UNCERTAIN_CODES or any(
+            marker in lowered for marker in _COMPACT_UNCERTAIN_MARKERS
+        ):
+            return True, error, "upstream"
+        if frame_type == "command.err" or (frame_type == "command.ack" and result.get("ok") is False):
+            return False, error, kind
+        if code in _COMPACT_AFFIRMATIVE_REFUSAL_CODES or any(
+            marker in lowered for marker in _COMPACT_AFFIRMATIVE_REFUSAL_MARKERS
+        ):
+            return False, error, kind
+        return True, error, "upstream"
+
+    @staticmethod
+    def _normalize_compact_node(node: str | None) -> str | None:
+        if not isinstance(node, str):
+            return None
+        trimmed = node.strip()
+        return trimmed or None
+
+    @classmethod
+    def _compact_scope_matches(
+        cls,
+        entry: dict[str, Any],
+        *,
+        generation: str,
+        agent_id: str | None,
+        session_id: str | None,
+        expected_gateway_url: str | None,
+        expected_node: str | None,
+    ) -> bool:
+        if (
+            entry.get("generation") != generation
+            or entry.get("agent_id") != agent_id
+            or entry.get("session_id") != session_id
+        ):
+            return False
+        if (
+            expected_gateway_url is not None
+            and entry.get("expected_gateway_url") is not None
+            and entry["expected_gateway_url"].rstrip("/")
+            != expected_gateway_url.rstrip("/")
+        ):
+            return False
+        if cls._normalize_compact_node(entry.get("node")) != cls._normalize_compact_node(
+            expected_node
+        ):
+            return False
+        return True
+
+    def _record_compact_disposition(
+        self,
+        client_command_id: str,
+        *,
+        state: str,
+        generation: str,
+        agent_id: str | None,
+        session_id: str | None,
+        expected_gateway_url: str | None = None,
+        expected_node: str | None = None,
+        error: str | None = None,
+        only_if_absent: bool = False,
+        reader: Any | None = None,
+    ) -> None:
+        lock = getattr(self, "_compact_disposition_lock", None)
+        dispositions = getattr(self, "_compact_dispositions", None)
+        if dispositions is None:
+            dispositions = self._compact_dispositions = OrderedDict()
+        norm_node = self._normalize_compact_node(expected_node)
+        reader_ref = None
+        if reader is not None:
+            try:
+                reader_ref = weakref.ref(reader)
+            except TypeError:
+                reader_ref = None
+        def _apply() -> None:
+            now = time.monotonic()
+            expired = [
+                cid
+                for cid, row in list(dispositions.items())
+                if "updated_at" in row and (now - float(row["updated_at"])) > _COMPACT_DISPOSITION_TTL_S
+            ]
+            for cid in expired:
+                dispositions.pop(cid, None)
+            if only_if_absent and client_command_id in dispositions:
+                return
+            existing = dispositions.get(client_command_id)
+            if client_command_id not in dispositions:
+                while len(dispositions) >= _COMPACT_DISPOSITION_LIMIT:
+                    dispositions.popitem(last=False)
+            dispositions[client_command_id] = {
+                "state": state,
+                "generation": generation,
+                "agent_id": agent_id,
+                "session_id": session_id,
+                "expected_gateway_url": expected_gateway_url,
+                "node": norm_node,
+                "error": error,
+                "updated_at": now,
+                "reader_ref": reader_ref if reader_ref is not None else (existing.get("reader_ref") if existing else None),
+            }
+            dispositions.move_to_end(client_command_id)
+        if lock is None:
+            _apply()
+        else:
+            with lock:
+                _apply()
+
+    def _update_compact_disposition_state(
+        self,
+        client_command_id: str,
+        state: str,
+        *,
+        error: str | None = None,
+    ) -> None:
+        lock = getattr(self, "_compact_disposition_lock", None)
+        dispositions = getattr(self, "_compact_dispositions", None)
+        if dispositions is None:
+            return
+        def _apply() -> None:
+            entry = dispositions.get(client_command_id)
+            if entry is None:
+                return
+            if entry.get("state") in ("done", "refused"):
+                return
+            if state == "unsubmitted" and entry.get("state") in ("attempted", "uncertain"):
+                return
+            entry["state"] = state
+            entry["updated_at"] = time.monotonic()
+            if error is not None:
+                entry["error"] = error
+            dispositions.move_to_end(client_command_id)
+        if lock is None:
+            _apply()
+        else:
+            with lock:
+                _apply()
+
+    def _mark_compact_attempted(self, client_command_id: str) -> None:
+        lock = getattr(self, "_compact_disposition_lock", None)
+        dispositions = getattr(self, "_compact_dispositions", None)
+        if dispositions is None:
+            return
+        def _apply() -> None:
+            entry = dispositions.get(client_command_id)
+            if entry is None:
+                return
+            if entry.get("state") in ("queued", "unsubmitted"):
+                entry["state"] = "attempted"
+            entry["updated_at"] = time.monotonic()
+            dispositions.move_to_end(client_command_id)
+        if lock is None:
+            _apply()
+        else:
+            with lock:
+                _apply()
+
+    def _get_compact_disposition(self, client_command_id: str) -> dict[str, Any] | None:
+        lock = getattr(self, "_compact_disposition_lock", None)
+        dispositions = getattr(self, "_compact_dispositions", None)
+        if dispositions is None:
+            return None
+        def _lookup() -> dict[str, Any] | None:
+            entry = dispositions.get(client_command_id)
+            if entry is None:
+                return None
+            if "updated_at" in entry and (time.monotonic() - float(entry["updated_at"])) > _COMPACT_DISPOSITION_TTL_S:
+                dispositions.pop(client_command_id, None)
+                return None
+            return dict(entry)
+        if lock is None:
+            return _lookup()
+        with lock:
+            return _lookup()
+
+    def _is_compact_attempted_or_uncertain(self, client_command_id: str) -> bool:
+        entry = self._get_compact_disposition(client_command_id)
+        return bool(entry is not None and entry.get("state") in ("attempted", "uncertain"))
+
+    def _record_compact_terminal_result(
+        self,
+        client_command_id: str,
+        result: dict[str, Any],
+        *,
+        generation: str,
+        agent_id: str | None,
+        session_id: str | None,
+        expected_gateway_url: str | None,
+        expected_node: str | None,
+    ) -> None:
+        try:
+            self._validate_session_reply(
+                result, session_id, client_command_id, "clientCommandId", required=False
+            )
+        except Exception as err:
+            self._record_compact_disposition(
+                client_command_id,
+                state="uncertain",
+                generation=generation,
+                agent_id=agent_id,
+                session_id=session_id,
+                expected_gateway_url=expected_gateway_url,
+                expected_node=expected_node,
+                error=str(err),
+            )
+            return
+        if result.get("t") == "command.done" and result.get("ok") is True:
+            self._record_compact_disposition(
+                client_command_id,
+                state="done",
+                generation=generation,
+                agent_id=agent_id,
+                session_id=session_id,
+                expected_gateway_url=expected_gateway_url,
+                expected_node=expected_node,
+            )
+            return
+        is_uncertain, error, _kind = self._classify_compact_failure(result)
+        detail = f"nexus command /compact: {error}"
+        self._record_compact_disposition(
+            client_command_id,
+            state="uncertain" if is_uncertain else "refused",
+            generation=generation,
+            agent_id=agent_id,
+            session_id=session_id,
+            expected_gateway_url=expected_gateway_url,
+            expected_node=expected_node,
+            error=detail,
+        )
+
+    def _settle_compact_result(
+        self,
+        result: dict[str, Any],
+        session_id: str | None,
+        client_command_id: str,
+        timeout_ms: int,
+        *,
+        generation: str,
+        agent_id: str | None,
+        expected_gateway_url: str | None,
+        expected_node: str | None = None,
+        raise_on_refusal: bool,
+    ) -> NexusCompactResult:
+        self._validate_session_reply(
+            result, session_id, client_command_id, "clientCommandId", required=False
+        )
+        if result.get("t") == "command.done" and result.get("ok") is True:
+            self._record_compact_disposition(
+                client_command_id,
+                state="done",
+                generation=generation,
+                agent_id=agent_id,
+                session_id=session_id,
+                expected_gateway_url=expected_gateway_url,
+                expected_node=expected_node,
+            )
+            return NexusCompactResult(
+                ok=True,
+                status="done",
+                clientCommandId=client_command_id,
+                timeoutMs=timeout_ms,
+            )
+        is_uncertain, error, kind = self._classify_compact_failure(result)
+        detail = f"nexus command /compact: {error}"
+        if is_uncertain:
+            self._record_compact_disposition(
+                client_command_id,
+                state="uncertain",
+                generation=generation,
+                agent_id=agent_id,
+                session_id=session_id,
+                expected_gateway_url=expected_gateway_url,
+                expected_node=expected_node,
+                error=detail,
+            )
+            return NexusCompactResult(
+                ok=False,
+                status="uncertain",
+                clientCommandId=client_command_id,
+                timeoutMs=timeout_ms,
+                error=detail,
+            )
+        self._record_compact_disposition(
+            client_command_id,
+            state="refused",
+            generation=generation,
+            agent_id=agent_id,
+            session_id=session_id,
+            expected_gateway_url=expected_gateway_url,
+            expected_node=expected_node,
+            error=detail,
+        )
+        if raise_on_refusal:
+            raise PluginCommandError(detail, kind=kind)
+        return NexusCompactResult(
+            ok=False,
+            status="refused",
+            clientCommandId=client_command_id,
+            timeoutMs=timeout_ms,
+            error=detail,
+        )
+
+    def _pop_compact_pending(self, client_command_id: str) -> dict[str, Any] | None:
+        pending = getattr(self, "_compact_pending", None)
+        if pending is None:
+            return None
+        entry = pending.pop(client_command_id, None)
+        if entry is not None:
+            timer = entry.get("timer")
+            if timer is not None:
+                timer.cancel()
+        return entry
+
+    def _expire_compact_pending(self, client_command_id: str) -> None:
+        entry = self._pop_compact_pending(client_command_id)
+        if entry is None:
+            return
+        reader_ref = entry.get("reader_ref")
+        reader = reader_ref() if callable(reader_ref) else entry.get("reader")
+        was_attempted = self._is_compact_attempted_or_uncertain(client_command_id)
+        buffers_released = bool(reader is not None and getattr(reader, "_buffers_released", False))
+        if reader is not None:
+            cancel_pending = getattr(reader, "cancel_pending_command", None)
+            if callable(cancel_pending):
+                was_attempted = bool(cancel_pending(client_command_id)) or was_attempted
+            else:
+                check_attempted = getattr(reader, "command_write_attempted", None)
+                if callable(check_attempted) and check_attempted(client_command_id):
+                    was_attempted = True
+                clear_pending = getattr(reader, "clear_pending_command", None)
+                if callable(clear_pending):
+                    clear_pending(client_command_id)
+        if was_attempted or reader is None or buffers_released:
+            self._update_compact_disposition_state(client_command_id, "uncertain")
+        else:
+            self._update_compact_disposition_state(client_command_id, "unsubmitted")
+
+    def _sweep_expired_compact_pending(self, now: float | None = None) -> None:
+        pending = getattr(self, "_compact_pending", None)
+        if not pending:
+            return
+        current = time.monotonic() if now is None else now
+        expired_ids = [
+            cid
+            for cid, entry in list(pending.items())
+            if current >= entry.get("expires_at", float("inf"))
+        ]
+        for cid in expired_ids:
+            self._expire_compact_pending(cid)
+
+    @staticmethod
+    def _cancel_or_check_attempted(
+        reader: Any,
+        client_command_id: str,
+        *,
+        dispatched_at: float | None = None,
+    ) -> bool:
+        cancel_pending = getattr(reader, "cancel_pending_command", None)
+        if callable(cancel_pending):
+            attempted = bool(cancel_pending(client_command_id))
+            return attempted or dispatched_at is not None
+        check_attempted = getattr(reader, "command_write_attempted", None)
+        attempted = bool(callable(check_attempted) and check_attempted(client_command_id))
+        if not attempted:
+            get_dispatched = getattr(reader, "command_dispatched_at", None)
+            if callable(get_dispatched):
+                attempted = get_dispatched(client_command_id) is not None
+            else:
+                # Synchronous fake readers write immediately on send_command.
+                attempted = True
+        clear_pending = getattr(reader, "clear_pending_command", None)
+        if callable(clear_pending):
+            clear_pending(client_command_id)
+        return attempted or dispatched_at is not None
+
+    def _record_compact_pending(
+        self,
+        client_command_id: str,
+        *,
+        reader: Any,
+        submitted_at: float,
+        agent_id: str,
+        session_id: str,
+        generation: str,
+        expected_gateway_url: str | None = None,
+        expected_node: str | None = None,
+    ) -> None:
+        self._sweep_expired_compact_pending(submitted_at)
+        self._pop_compact_pending(client_command_id)
+        while len(self._compact_pending) >= _COMPACT_PENDING_LIMIT:
+            oldest = next(iter(self._compact_pending), None)
+            if oldest is None:
+                break
+            self._expire_compact_pending(oldest)
+        expiry_s = float(
+            getattr(
+                self,
+                "_compact_pending_expiry_s",
+                _SESSION_COMMAND_TIMEOUT_S + _COMPACT_COMMAND_TIMEOUT_S + 5.0,
+            )
+        )
+        timer = None
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            loop = None
+        if loop is not None:
+            timer = loop.call_later(
+                expiry_s, self._expire_compact_pending, client_command_id
+            )
+        try:
+            reader_ref = weakref.ref(reader)
+        except TypeError:
+            reader_ref = None
+        self._compact_pending[client_command_id] = {
+            "reader_ref": reader_ref,
+            "reader": None if reader_ref is not None else reader,
+            "submitted_at": submitted_at,
+            "expires_at": submitted_at + expiry_s,
+            "agent_id": agent_id,
+            "session_id": session_id,
+            "expected_gateway_url": expected_gateway_url,
+            "node": self._normalize_compact_node(expected_node),
+            "generation": generation,
+            "timer": timer,
+        }
+
     async def _run_session_command(
         self, body: NexusCommandArgs, reader=None, generation: str | None = None
     ) -> NexusOkResult:
@@ -5545,48 +6337,547 @@ class NexusBackend:
                     kind="upstream",
                 ) from err
             # Outlast the gateway's 10s command-intent timeout so a dead session
-            # surfaces as its real error, not a silent maybe (same window compact
-            # used on REST).
-            deadline = time.monotonic() + 15.0
+            # surfaces as its real error, not a silent maybe.
+            deadline = time.monotonic() + _SESSION_COMMAND_TIMEOUT_S
             while time.monotonic() < deadline:
                 result = reader.command_result(client_command_id)
                 if result is not None:
-                    self._validate_session_reply(result, body.session_id, client_command_id, "clientCommandId", required=False)
-                    if result.get("t") == "command.done" and result.get("ok") is True:
-                        return NexusOkResult()
-                    error = str(result.get("error") or "command failed")
-                    code = str(result.get("code") or "upstream_error")
-                    kind = (
-                        "user"
-                        if code in ("unknown_command", "invalid_args", "unauthorized")
-                        else "upstream"
+                    self._raise_if_command_failed(
+                        result, body.command, body.session_id, client_command_id
                     )
-                    raise PluginCommandError(
-                        f"nexus command /{body.command}: {error}", kind=kind
-                    )
+                    return NexusOkResult()
                 await asyncio.sleep(0.05)
-            raise PluginCommandError(
-                f"nexus command /{body.command} got no reply within 15s — the "
-                "gateway may predate the websocket command surface",
-                kind="upstream",
+            self._raise_command_timeout(
+                reader,
+                body.command,
+                body.name or body.agent_id,
+                client_command_id,
+                _SESSION_COMMAND_TIMEOUT_S,
             )
 
     async def compact(
         self, body: NexusCompactArgs, app_handle: "AppHandle"
-    ) -> NexusOkResult:
-        """Trigger NATIVE context compaction on an agent session.  wire:
-        nexus.compact → `command` envelope {name:"compact"} on the session's
-        AG-UI websocket (SPEC-ws-full-command-access v1; the direct REST call
-        this replaces hit the same harness.compact intent).
+    ) -> NexusCompactResult:
+        """Trigger NATIVE context compaction on an agent session without
+        blocking a Python bridge worker across Gateway's 120s budget.
 
-        The gateway runs the real per-harness operation (codex app-server
-        `thread/compact/start`; headed PTY sessions get the typed `/compact`)
-        and transports without a compaction verb error loudly."""
+        wire: nexus.compact -> `command` envelope {name:"compact"} on the
+        session's AG-UI websocket; returns immediately with status="done" or
+        status="pending" + clientCommandId for UI-driven polling via
+        nexus.compact_status."""
+        self._bind_session_stream_emitter(app_handle)
         body_node = getattr(body, "node", None)
-        return await self.command(
-            NexusCommandArgs(name=body.name, agentId=body.agent_id, sessionId=body.session_id, command="compact",
-                **({"expectedGatewayUrl": body.expected_gateway_url} if body.expected_gateway_url is not None else {}),
-                **({"node": body_node} if body_node is not None else {})), app_handle
+        norm_node = self._normalize_compact_node(body_node)
+        captured_generation = self._session_source_generation
+        client_command_id = body.client_command_id or uuid.uuid4().hex
+        try:
+            reader = await self._session_reader(
+                body.name or body.agent_id,
+                body.session_id,
+                body.agent_id,
+                **({"expected_gateway_url": body.expected_gateway_url} if body.expected_gateway_url is not None else {}),
+                **({"expected_node": body_node} if body_node is not None else {}),
+            )
+        except Exception as err:
+            if body.client_command_id:
+                self._record_compact_disposition(
+                    client_command_id,
+                    state="unsubmitted",
+                    generation=captured_generation,
+                    agent_id=body.agent_id,
+                    session_id=body.session_id,
+                    expected_gateway_url=body.expected_gateway_url,
+                    expected_node=norm_node,
+                    error=str(err),
+                    only_if_absent=True,
+                )
+            raise
+        with _lease_reader(reader, self._observers):
+            if self._session_source_generation != captured_generation:
+                detail = "Lens switched operator before compact was sent; nothing was sent"
+                self._record_compact_disposition(
+                    client_command_id,
+                    state="unsubmitted",
+                    generation=captured_generation,
+                    agent_id=body.agent_id,
+                    session_id=body.session_id,
+                    expected_gateway_url=body.expected_gateway_url,
+                    expected_node=norm_node,
+                    error=detail,
+                    only_if_absent=True,
+                )
+                raise PluginCommandError(detail, kind="stale")
+            if getattr(reader, "_stop", None) and reader._stop.is_set():
+                detail = f"Nexus observe websocket is not writable for {body.name}: observe websocket is stopped"
+                self._record_compact_disposition(
+                    client_command_id,
+                    state="unsubmitted",
+                    generation=captured_generation,
+                    agent_id=body.agent_id,
+                    session_id=body.session_id,
+                    expected_gateway_url=body.expected_gateway_url,
+                    expected_node=norm_node,
+                    error=detail,
+                    only_if_absent=True,
+                )
+                raise PluginCommandError(detail, kind="upstream")
+            if hasattr(reader, "live") and not reader.live:
+                thread = getattr(reader, "_thread", None)
+                if thread is not None and thread.is_alive():
+                    wait_deadline = time.monotonic() + 0.5
+                    while not reader.live and not (getattr(reader, "_stop", None) and reader._stop.is_set()) and time.monotonic() < wait_deadline:
+                        await asyncio.sleep(0.01)
+                if not reader.live or (getattr(reader, "_stop", None) and reader._stop.is_set()):
+                    detail = f"Nexus observe websocket is not writable for {body.name}: observe websocket is not live"
+                    self._record_compact_disposition(
+                        client_command_id,
+                        state="unsubmitted",
+                        generation=captured_generation,
+                        agent_id=body.agent_id,
+                        session_id=body.session_id,
+                        expected_gateway_url=body.expected_gateway_url,
+                        expected_node=norm_node,
+                        error=detail,
+                        only_if_absent=True,
+                    )
+                    raise PluginCommandError(detail, kind="upstream")
+            generation = captured_generation
+            self._record_compact_disposition(
+                client_command_id,
+                state="queued",
+                generation=generation,
+                agent_id=body.agent_id,
+                session_id=body.session_id,
+                expected_gateway_url=body.expected_gateway_url,
+                expected_node=norm_node,
+                reader=reader,
+            )
+            register_attempt = getattr(reader, "register_command_attempt_callback", None)
+            if callable(register_attempt):
+                register_attempt(client_command_id, self._mark_compact_attempted)
+            register_result = getattr(reader, "register_command_result_callback", None)
+            if callable(register_result):
+                _gen = generation
+                _aid = body.agent_id
+                _sid = body.session_id
+                _gw = body.expected_gateway_url
+                _nd = norm_node
+                register_result(
+                    client_command_id,
+                    lambda cid, ev, _g=_gen, _a=_aid, _s=_sid, _w=_gw, _n=_nd: self._record_compact_terminal_result(
+                        cid,
+                        ev,
+                        generation=_g,
+                        agent_id=_a,
+                        session_id=_s,
+                        expected_gateway_url=_w,
+                        expected_node=_n,
+                    ),
+                )
+            try:
+                reader.send_command(
+                    "compact",
+                    args=None,
+                    client_command_id=client_command_id,
+                )
+            except RuntimeError as err:
+                detail = f"Nexus observe websocket is not writable for {body.name}: {err}"
+                self._update_compact_disposition_state(
+                    client_command_id, "unsubmitted", error=detail
+                )
+                raise PluginCommandError(detail, kind="upstream") from err
+            if not callable(register_attempt):
+                check_attempted = getattr(reader, "command_write_attempted", None)
+                get_dispatched = getattr(reader, "command_dispatched_at", None)
+                if callable(check_attempted):
+                    if check_attempted(client_command_id):
+                        self._mark_compact_attempted(client_command_id)
+                elif callable(get_dispatched) and type(reader).command_dispatched_at is not ObserveReader.command_dispatched_at:
+                    if get_dispatched(client_command_id) is not None:
+                        self._mark_compact_attempted(client_command_id)
+                else:
+                    # Synchronous fake readers write immediately on send_command.
+                    self._mark_compact_attempted(client_command_id)
+            submitted_at = time.monotonic()
+            result = reader.command_result(client_command_id)
+            timeout_ms = int(_COMPACT_COMMAND_TIMEOUT_S * 1000)
+            if result is not None:
+                return self._settle_compact_result(
+                    result,
+                    body.session_id,
+                    client_command_id,
+                    timeout_ms,
+                    generation=generation,
+                    agent_id=body.agent_id,
+                    expected_gateway_url=body.expected_gateway_url,
+                    expected_node=norm_node,
+                    raise_on_refusal=True,
+                )
+            self._record_compact_pending(
+                client_command_id,
+                reader=reader,
+                submitted_at=submitted_at,
+                agent_id=body.agent_id,
+                session_id=body.session_id,
+                generation=generation,
+                expected_gateway_url=body.expected_gateway_url,
+                expected_node=norm_node,
+            )
+            return NexusCompactResult(
+                ok=True,
+                status="pending",
+                clientCommandId=client_command_id,
+                timeoutMs=timeout_ms,
+            )
+
+    async def compact_status(
+        self, body: NexusCompactStatusArgs, app_handle: "AppHandle"
+    ) -> NexusCompactResult:
+        """Non-blocking O(1) poll for an in-flight nexus.compact command.
+
+        Anchors the 125s Gateway timeout to actual observe-WS dispatch time
+        (never IPC queue time) and surfaces terminal daemon errors verbatim."""
+        self._bind_session_stream_emitter(app_handle)
+        target = body.name or body.agent_id
+        self._sweep_expired_compact_pending()
+        captured_generation = self._session_source_generation
+        body_node = getattr(body, "node", None)
+        norm_node = self._normalize_compact_node(body_node)
+        pending = self._compact_pending.get(body.client_command_id)
+        if pending is not None and not self._compact_scope_matches(
+            pending,
+            generation=captured_generation,
+            agent_id=body.agent_id,
+            session_id=body.session_id,
+            expected_gateway_url=body.expected_gateway_url,
+            expected_node=norm_node,
+        ):
+            if pending.get("generation") != captured_generation:
+                self._pop_compact_pending(body.client_command_id)
+            raise PluginCommandError(
+                "Lens switched operator before compact completed", kind="stale"
+            )
+        disp_pre = self._get_compact_disposition(body.client_command_id)
+        if disp_pre is not None and not self._compact_scope_matches(
+            disp_pre,
+            generation=captured_generation,
+            agent_id=body.agent_id,
+            session_id=body.session_id,
+            expected_gateway_url=body.expected_gateway_url,
+            expected_node=norm_node,
+        ):
+            raise PluginCommandError(
+                "Lens switched operator before compact completed", kind="stale"
+            )
+        reader = await self._session_reader(
+            target,
+            body.session_id,
+            body.agent_id,
+            **({"expected_gateway_url": body.expected_gateway_url} if body.expected_gateway_url is not None else {}),
+            **({"expected_node": body_node} if body_node is not None else {}),
+        )
+        # Re-check exact session/generation/node AFTER awaiting _session_reader,
+        # BEFORE reading any prior command_result or returning status.
+        current_generation = self._session_source_generation
+        reader_agent = getattr(reader, "expected_agent_id", None)
+        reader_session = getattr(reader, "expected_session_id", None)
+        reader_gateway = getattr(reader, "gateway", None) or getattr(reader, "_base_url", None)
+        reader_node = getattr(reader, "expected_node", None)
+        if (
+            current_generation != captured_generation
+            or (reader_agent is not None and reader_agent != body.agent_id)
+            or (reader_session is not None and reader_session != body.session_id)
+            or (
+                body.expected_gateway_url is not None
+                and isinstance(reader_gateway, str)
+                and reader_gateway.rstrip("/") != body.expected_gateway_url.rstrip("/")
+            )
+            or (
+                norm_node is not None
+                and reader_node is not None
+                and self._normalize_compact_node(reader_node) != norm_node
+            )
+        ):
+            if current_generation != captured_generation:
+                self._pop_compact_pending(body.client_command_id)
+            raise PluginCommandError(
+                "Lens switched operator before compact completed", kind="stale"
+            )
+        pending = self._compact_pending.get(body.client_command_id)
+        if pending is not None and not self._compact_scope_matches(
+            pending,
+            generation=current_generation,
+            agent_id=body.agent_id,
+            session_id=body.session_id,
+            expected_gateway_url=body.expected_gateway_url,
+            expected_node=norm_node,
+        ):
+            if pending.get("generation") != current_generation:
+                self._pop_compact_pending(body.client_command_id)
+            raise PluginCommandError(
+                "Lens switched operator before compact completed", kind="stale"
+            )
+        timeout_ms = int(_COMPACT_COMMAND_TIMEOUT_S * 1000)
+
+        def _saved_disposition_result() -> NexusCompactResult | None:
+            disp = self._get_compact_disposition(body.client_command_id)
+            if disp is None:
+                return None
+            if not self._compact_scope_matches(
+                disp,
+                generation=current_generation,
+                agent_id=body.agent_id,
+                session_id=body.session_id,
+                expected_gateway_url=body.expected_gateway_url,
+                expected_node=norm_node,
+            ):
+                raise PluginCommandError(
+                    "Lens switched operator before compact completed", kind="stale"
+                )
+            state = disp.get("state")
+            if state == "done":
+                return NexusCompactResult(
+                    ok=True,
+                    status="done",
+                    clientCommandId=body.client_command_id,
+                    timeoutMs=timeout_ms,
+                )
+            if state in ("unsubmitted", "refused"):
+                return NexusCompactResult(
+                    ok=False,
+                    status="refused",
+                    clientCommandId=body.client_command_id,
+                    timeoutMs=timeout_ms,
+                    error=disp.get("error")
+                    or f"nexus command /compact was not dispatched for {target}",
+                )
+            return None
+
+        if pending is None:
+            saved_terminal = _saved_disposition_result()
+            if saved_terminal is not None:
+                return saved_terminal
+            result = reader.command_result(body.client_command_id)
+            if result is None:
+                disp_for_reader = self._get_compact_disposition(body.client_command_id)
+                disp_reader_ref = disp_for_reader.get("reader_ref") if disp_for_reader else None
+                disp_reader = disp_reader_ref() if callable(disp_reader_ref) else None
+                if disp_reader is not None and disp_reader is not reader:
+                    result = disp_reader.command_result(body.client_command_id)
+            if result is not None:
+                return self._settle_compact_result(
+                    result,
+                    body.session_id,
+                    body.client_command_id,
+                    timeout_ms,
+                    generation=current_generation,
+                    agent_id=body.agent_id,
+                    expected_gateway_url=body.expected_gateway_url,
+                    expected_node=norm_node,
+                    raise_on_refusal=False,
+                )
+            saved_terminal = _saved_disposition_result()
+            if saved_terminal is not None:
+                return saved_terminal
+            disp = self._get_compact_disposition(body.client_command_id)
+            if disp is not None:
+                return NexusCompactResult(
+                    ok=False,
+                    status="uncertain",
+                    clientCommandId=body.client_command_id,
+                    timeoutMs=timeout_ms,
+                    error=disp.get("error")
+                    or (
+                        f"nexus command /compact status is unconfirmed for {target}; "
+                        "observe reply was lost"
+                    ),
+                )
+            return NexusCompactResult(
+                ok=False,
+                status="uncertain",
+                clientCommandId=body.client_command_id,
+                timeoutMs=timeout_ms,
+                error=(
+                    f"nexus command /compact status is unconfirmed for {target}; "
+                    "observe state is unavailable"
+                ),
+            )
+        reader_ref = pending.get("reader_ref")
+        orig_reader = reader_ref() if callable(reader_ref) else pending.get("reader")
+        saved_terminal = _saved_disposition_result()
+        if saved_terminal is not None:
+            self._pop_compact_pending(body.client_command_id)
+            return saved_terminal
+        if orig_reader is None:
+            self._pop_compact_pending(body.client_command_id)
+            detail = f"nexus command /compact: observe websocket disconnected for {target}"
+            self._update_compact_disposition_state(
+                body.client_command_id, "uncertain", error=detail
+            )
+            return NexusCompactResult(
+                ok=False,
+                status="uncertain",
+                clientCommandId=body.client_command_id,
+                timeoutMs=timeout_ms,
+                error=detail,
+            )
+        result = orig_reader.command_result(body.client_command_id)
+        if result is not None:
+            self._pop_compact_pending(body.client_command_id)
+            return self._settle_compact_result(
+                result,
+                body.session_id,
+                body.client_command_id,
+                timeout_ms,
+                generation=current_generation,
+                agent_id=body.agent_id,
+                expected_gateway_url=body.expected_gateway_url,
+                expected_node=norm_node,
+                raise_on_refusal=False,
+            )
+        saved_terminal = _saved_disposition_result()
+        if saved_terminal is not None:
+            self._pop_compact_pending(body.client_command_id)
+            return saved_terminal
+        stopped = bool(getattr(orig_reader, "_stop", None) and orig_reader._stop.is_set())
+        dropped = hasattr(orig_reader, "live") and not orig_reader.live
+        if orig_reader is not reader or stopped or dropped:
+            self._pop_compact_pending(body.client_command_id)
+            saved_terminal = _saved_disposition_result()
+            if saved_terminal is not None:
+                return saved_terminal
+            was_attempted = (
+                self._cancel_or_check_attempted(orig_reader, body.client_command_id)
+                or self._is_compact_attempted_or_uncertain(body.client_command_id)
+                or bool(getattr(orig_reader, "_buffers_released", False))
+            )
+            detail = f"nexus command /compact: observe websocket disconnected for {target}"
+            if was_attempted:
+                self._update_compact_disposition_state(
+                    body.client_command_id, "uncertain", error=detail
+                )
+                return NexusCompactResult(
+                    ok=False,
+                    status="uncertain",
+                    clientCommandId=body.client_command_id,
+                    timeoutMs=timeout_ms,
+                    error=detail,
+                )
+            self._update_compact_disposition_state(
+                body.client_command_id, "unsubmitted", error=detail
+            )
+            return NexusCompactResult(
+                ok=False,
+                status="refused",
+                clientCommandId=body.client_command_id,
+                timeoutMs=timeout_ms,
+                error=detail,
+            )
+        get_dispatched = getattr(orig_reader, "command_dispatched_at", None)
+        dispatched_at = get_dispatched(body.client_command_id) if callable(get_dispatched) else None
+        if dispatched_at is not None:
+            self._mark_compact_attempted(body.client_command_id)
+        has_async_dispatch = isinstance(orig_reader, ObserveReader) or (
+            callable(get_dispatched)
+            and (
+                bool(getattr(orig_reader, "_thread", None) and orig_reader._thread.is_alive())
+                or type(orig_reader).command_dispatched_at is not ObserveReader.command_dispatched_at
+            )
+        )
+        now = time.monotonic()
+        if dispatched_at is None:
+            if has_async_dispatch:
+                if now >= pending["submitted_at"] + _SESSION_COMMAND_TIMEOUT_S:
+                    self._pop_compact_pending(body.client_command_id)
+                    saved_terminal = _saved_disposition_result()
+                    if saved_terminal is not None:
+                        return saved_terminal
+                    was_attempted = (
+                        self._cancel_or_check_attempted(orig_reader, body.client_command_id)
+                        or self._is_compact_attempted_or_uncertain(body.client_command_id)
+                        or bool(getattr(orig_reader, "_buffers_released", False))
+                    )
+                    detail = (
+                        f"nexus command /compact could not be dispatched on observe websocket for {target} "
+                        f"within {int(_SESSION_COMMAND_TIMEOUT_S)}s"
+                    )
+                    if was_attempted:
+                        self._update_compact_disposition_state(
+                            body.client_command_id, "uncertain", error=detail
+                        )
+                        return NexusCompactResult(
+                            ok=False,
+                            status="uncertain",
+                            clientCommandId=body.client_command_id,
+                            timeoutMs=timeout_ms,
+                            error=detail,
+                        )
+                    self._update_compact_disposition_state(
+                        body.client_command_id, "unsubmitted", error=detail
+                    )
+                    return NexusCompactResult(
+                        ok=False,
+                        status="refused",
+                        clientCommandId=body.client_command_id,
+                        timeoutMs=timeout_ms,
+                        error=detail,
+                    )
+                return NexusCompactResult(
+                    ok=True,
+                    status="pending",
+                    clientCommandId=body.client_command_id,
+                    timeoutMs=timeout_ms,
+                )
+            dispatched_at = pending["submitted_at"]
+        if now >= dispatched_at + _COMPACT_COMMAND_TIMEOUT_S:
+            self._pop_compact_pending(body.client_command_id)
+            saved_terminal = _saved_disposition_result()
+            if saved_terminal is not None:
+                return saved_terminal
+            was_attempted = (
+                self._cancel_or_check_attempted(
+                    orig_reader,
+                    body.client_command_id,
+                    dispatched_at=dispatched_at,
+                )
+                or self._is_compact_attempted_or_uncertain(body.client_command_id)
+                or bool(getattr(orig_reader, "_buffers_released", False))
+            )
+            timeout_label = (
+                int(_COMPACT_COMMAND_TIMEOUT_S)
+                if float(_COMPACT_COMMAND_TIMEOUT_S).is_integer()
+                else _COMPACT_COMMAND_TIMEOUT_S
+            )
+            detail = (
+                f"nexus command /compact timed out after {timeout_label}s "
+                f"waiting for reply from {target}"
+            )
+            if was_attempted:
+                self._update_compact_disposition_state(
+                    body.client_command_id, "uncertain", error=detail
+                )
+                return NexusCompactResult(
+                    ok=False,
+                    status="uncertain",
+                    clientCommandId=body.client_command_id,
+                    timeoutMs=timeout_ms,
+                    error=detail,
+                )
+            self._update_compact_disposition_state(
+                body.client_command_id, "unsubmitted", error=detail
+            )
+            return NexusCompactResult(
+                ok=False,
+                status="refused",
+                clientCommandId=body.client_command_id,
+                timeoutMs=timeout_ms,
+                error=detail,
+            )
+        return NexusCompactResult(
+            ok=True,
+            status="pending",
+            clientCommandId=body.client_command_id,
+            timeoutMs=timeout_ms,
         )
 
     async def send_now(
@@ -5668,6 +6959,7 @@ class NexusBackend:
         return await self._agent_lifecycle(
             body.name,
             "kill",
+            node=body.node,
             expected_gateway_url=body.expected_gateway_url,
             expected_operator=body.expected_operator,
             expected_source_generation=body.expected_source_generation,
@@ -5682,6 +6974,7 @@ class NexusBackend:
         return await self._agent_lifecycle(
             body.name,
             "evict",
+            node=body.node,
             expected_gateway_url=body.expected_gateway_url,
             expected_operator=body.expected_operator,
             expected_source_generation=body.expected_source_generation,
@@ -5696,6 +6989,7 @@ class NexusBackend:
         return await self._agent_lifecycle(
             body.name,
             "delete",
+            node=body.node,
             expected_gateway_url=body.expected_gateway_url,
             expected_operator=body.expected_operator,
             expected_source_generation=body.expected_source_generation,
@@ -5869,12 +7163,44 @@ class NexusBackend:
             expected_source_generation=body.expected_source_generation,
         )
         dispatch_guard()
+        resolved_launch_config: dict[str, Any] | None = None
+        if body.action in ("resume", "restart"):
+            harness = body.harness
+            if harness is None:
+                try:
+                    envelope = await client.agents.show(body.agent_id)
+                except NexusError:
+                    envelope = None
+                if envelope is not None and envelope.runtimes:
+                    matched = next(
+                        (rt for rt in envelope.runtimes if rt.runtime_id == body.session_id),
+                        None,
+                    )
+                    if matched is not None:
+                        harness = matched.harness
+            if harness:
+                storage = getattr(getattr(self, "_host", None), "storage", None)
+                project = body.project or (storage.get("project") if storage is not None else None)
+                try:
+                    resolved_launch_config = self.resolve_agent_launch_config(
+                        harness=harness,
+                        project=project,
+                        agent_id=body.agent_id,
+                    )
+                except ValueError as error:
+                    raise PluginCommandError(str(error), kind="user") from error
+            dispatch_guard()
         try:
+            submit_kwargs: dict[str, Any] = {"idempotency_key": body.idempotency_key}
+            if body.node is not None:
+                submit_kwargs["node"] = body.node
+            if resolved_launch_config is not None:
+                submit_kwargs["launch_config"] = resolved_launch_config
             receipt = await client.agents.submit_lifecycle(
                 body.agent_id,
                 body.session_id,
                 body.action,
-                idempotency_key=body.idempotency_key,
+                **submit_kwargs,
             )
         except NexusError as error:
             raise PluginCommandError(str(error), kind=error.kind) from error
@@ -5899,12 +7225,138 @@ class NexusBackend:
                 body.command_id,
                 body.session_id,
                 expected_action=body.action,
+                node=body.node,
             )
         except NexusError as error:
             raise PluginCommandError(str(error), kind=error.kind) from error
         dispatch_guard()
         return NexusAgentLifecycleStatusResult.model_validate(
             status.model_dump(by_alias=True)
+        )
+
+    def _agent_config_store(self) -> AgentConfigStore | None:
+        storage = getattr(getattr(self, "_host", None), "storage", None)
+        if storage is None:
+            return None
+        return AgentConfigStore(storage)
+
+    def _require_agent_config_store(self) -> AgentConfigStore:
+        store = self._agent_config_store()
+        if store is None:
+            raise PluginCommandError(
+                "plugin storage is unavailable for agent config",
+                kind="upstream",
+            )
+        return store
+
+    def resolve_agent_launch_config(
+        self,
+        *,
+        harness: str,
+        project: str | None = None,
+        group_ids: list[str] | None = None,
+        agent_id: str | None = None,
+    ) -> dict[str, Any] | None:
+        """Resolve bounded per-agent `launchConfig` v1 from plugin storage (T-1103)."""
+        store = self._agent_config_store()
+        if store is not None:
+            return store.resolve_launch_config(
+                harness=harness,
+                project=project,
+                group_ids=group_ids,
+                agent_id=agent_id,
+            )
+        shipped = SHIPPED_HARNESS_DEFAULTS.get(harness)
+        if shipped:
+            return {
+                "version": LAUNCH_CONFIG_VERSION,
+                "settings": deepcopy(shipped),
+            }
+        return None
+
+    async def agent_config_read(
+        self, body: NexusAgentConfigReadArgs, app_handle: "AppHandle"
+    ) -> NexusAgentConfigReadResult:
+        """Read plugin-owned hierarchical agent config store and resolved effective view (T-1103)."""
+        store = self._require_agent_config_store()
+        try:
+            snap = store.snapshot()
+            effective = store.resolve_effective_view(
+                harness=body.harness,
+                project=body.project,
+                group_ids=body.group_ids,
+                agent_id=body.agent_id,
+            )
+        except ValueError as error:
+            raise PluginCommandError(str(error), kind="user") from error
+        return NexusAgentConfigReadResult.model_validate(
+            {
+                "version": snap["version"],
+                "multiGroupMode": snap["multiGroupMode"],
+                "groups": snap["groups"],
+                "agentGroups": snap["agentGroups"],
+                "scopes": snap["scopes"],
+                "effective": effective,
+            }
+        )
+
+    async def agent_config_set_scope(
+        self, body: NexusAgentConfigSetScopeArgs, app_handle: "AppHandle"
+    ) -> NexusAgentConfigMutationResult:
+        """Update or reset one scope layer (`defaults|project:*|group:*|agent:*`) (T-1103)."""
+        store = self._require_agent_config_store()
+        try:
+            store.set_scope(
+                body.scope,
+                settings=body.settings,
+                mcp_servers=body.mcp_servers,
+                hub_grants=body.hub_grants,
+                skills=body.skills,
+                reset=body.reset,
+            )
+            snap = store.snapshot()
+        except ValueError as error:
+            raise PluginCommandError(str(error), kind="user") from error
+        return NexusAgentConfigMutationResult.model_validate(
+            {
+                "ok": True,
+                "multiGroupMode": snap["multiGroupMode"],
+                "groups": snap["groups"],
+                "agentGroups": snap["agentGroups"],
+                "scopes": snap["scopes"],
+            }
+        )
+
+    async def agent_config_set_groups(
+        self, body: NexusAgentConfigSetGroupsArgs, app_handle: "AppHandle"
+    ) -> NexusAgentConfigMutationResult:
+        """Manage config groups, `multiGroupMode`, and per-agent group assignments (T-1103)."""
+        store = self._require_agent_config_store()
+        try:
+            if body.multi_group_mode is not None:
+                store.set_multi_group_mode(body.multi_group_mode)
+            if body.upsert_group is not None:
+                gid = body.upsert_group.get("id", "")
+                label = body.upsert_group.get("label")
+                store.upsert_group(gid, label=label)
+            if body.delete_group is not None:
+                store.delete_group(body.delete_group)
+            if body.assign_agent_id is not None:
+                store.assign_agent_groups(
+                    body.assign_agent_id,
+                    list(body.group_ids or []),
+                )
+            snap = store.snapshot()
+        except ValueError as error:
+            raise PluginCommandError(str(error), kind="user") from error
+        return NexusAgentConfigMutationResult.model_validate(
+            {
+                "ok": True,
+                "multiGroupMode": snap["multiGroupMode"],
+                "groups": snap["groups"],
+                "agentGroups": snap["agentGroups"],
+                "scopes": snap["scopes"],
+            }
         )
 
     def _check_lifecycle_source_fence(
@@ -5974,6 +7426,7 @@ class NexusBackend:
         name: str,
         action: str,
         *,
+        node: str | None = None,
         expected_gateway_url: str | None = None,
         expected_operator: NexusExpectedViewer | None = None,
         expected_source_generation: str | None = None,
@@ -5992,10 +7445,11 @@ class NexusBackend:
             expected_operator=expected_operator,
         )
         dispatch_guard()
+        params = {action: "1", **({"node": node} if node else {})}
         try:
             payload = await self._delete_json(
                 f"/api/v1/agents/{quote(name, safe='')}",
-                {action: "1"},
+                params,
                 captured_scope=captured_scope,
                 not_found_message=AGENT_NOT_FOUND_MESSAGE,
                 dispatch_guard=dispatch_guard,
@@ -6806,7 +8260,10 @@ class NexusBackend:
         client = await self._link_client(body.expected_gateway_url)
         try:
             result = await client.devices.approve_enrollment(
-                body.enrollment_id, body.confirmation_code
+                body.enrollment_id,
+                body.confirmation_code,
+                role=body.role,
+                owner_name=body.owner_name,
             )
         except (NexusError, PluginCommandError) as error:
             self._raise_link_error(error)
@@ -6865,25 +8322,128 @@ class NexusBackend:
             kwargs["public_url"] = body.public_url
         if "relay_url" in body.model_fields_set:
             kwargs["relay_url"] = body.relay_url
+        if "relay_consent_accepted" in body.model_fields_set and body.relay_consent_accepted is not None:
+            kwargs["relay_consent_accepted"] = body.relay_consent_accepted
         try:
             result = await client.devices.update_remote_access(body.enabled, **kwargs)
         except (NexusError, PluginCommandError) as error:
             self._raise_link_error(error)
         return NexusRemoteAccessSettingsResult.model_validate(result.model_dump(by_alias=True))
 
+    async def _run_device_command(self, gateway_url: str | None, fn, result_cls):
+        client = await self._link_client(gateway_url)
+        try:
+            result = await fn(client.devices)
+        except (NexusError, PluginCommandError) as error:
+            self._raise_link_error(error)
+        return result_cls.model_validate(result.model_dump(by_alias=True))
+
+    async def owner_auth_state(
+        self, body: NexusOwnerAuthStateArgs, app_handle: "AppHandle"
+    ) -> NexusOwnerAuthStateResult:
+        return await self._run_device_command(
+            body.expected_gateway_url,
+            lambda devices: devices.owner_auth_state(),
+            NexusOwnerAuthStateResult,
+        )
+
+    async def owner_signup_challenge(
+        self, body: NexusOwnerSignupChallengeArgs, app_handle: "AppHandle"
+    ) -> NexusOwnerSignupChallengeResult:
+        return await self._run_device_command(
+            body.expected_gateway_url,
+            lambda devices: devices.owner_signup_challenge(owner_name=body.owner_name),
+            NexusOwnerSignupChallengeResult,
+        )
+
+    async def owner_signup_register(
+        self, body: NexusOwnerSignupRegisterArgs, app_handle: "AppHandle"
+    ) -> NexusOwnerSignupRegisterResult:
+        return await self._run_device_command(
+            body.expected_gateway_url,
+            lambda devices: devices.owner_signup_register(
+                challenge_id=body.challenge_id,
+                owner_name=body.owner_name,
+                label=body.label,
+                device_kind=body.device_kind,
+                auth_kind=body.auth_kind,
+                public_key_spki_b64=body.public_key_spki_b64,
+                credential_id=body.credential_id,
+                proof_assertion=body.proof_assertion.model_dump(
+                    by_alias=True, exclude_none=True
+                ),
+            ),
+            NexusOwnerSignupRegisterResult,
+        )
+
+    async def owner_passkey_revoke(
+        self, body: NexusOwnerPasskeyRevokeArgs, app_handle: "AppHandle"
+    ) -> NexusRevokeDeviceResult:
+        return await self._run_device_command(
+            body.expected_gateway_url,
+            lambda devices: devices.revoke_owner_passkey(
+                body.device_id,
+                scope=body.scope,
+                reason=body.reason,
+            ),
+            NexusRevokeDeviceResult,
+        )
+
     async def terminal_attach(
         self, body: NexusTerminalAttachArgs, app_handle: "AppHandle"
     ) -> NexusTerminalAttachResult:
-        """Resolve the exact local daemon runtime, then attach independently of Gateway."""
+        """Resolve a local daemon runtime or remote Gateway WS terminal bridge."""
+        attach_id = uuid.uuid4().hex
+
+        def emit(payload: dict) -> None:
+            app_handle.emit(TERMINAL_EVENT, payload)
+
+        if body.node:
+            gateway, headers, protocols, _b, _c, _csrf = await self._gateway_ws_auth(
+                body.expected_gateway_url
+            )
+            base = httpx.URL(gateway.rstrip("/"))
+            scheme = "wss" if base.scheme == "https" else "ws"
+            query = urlencode({"node": body.node, "agentId": body.agent_id})
+            ws_url = str(
+                base.copy_with(
+                    scheme=scheme,
+                    path=f"/api/v1/agent-sessions/{quote(body.session_id, safe='')}/terminal",
+                    query=query.encode("ascii"),
+                )
+            )
+            try:
+                attach = await RemoteTerminalAttach.open(
+                    ws_url,
+                    headers=headers,
+                    protocols=protocols,
+                    session_id=body.session_id,
+                    emit=emit,
+                    attach_id=attach_id,
+                )
+            except RemoteTerminalHandshakeError as error:
+                kind = (
+                    "forbidden"
+                    if error.status == 403
+                    else "not_found"
+                    if error.status == 404
+                    else "unsupported"
+                    if error.status == 400
+                    else "upstream"
+                )
+                raise PluginCommandError(str(error), kind=kind) from error
+            except Exception as error:
+                raise PluginCommandError(
+                    f"Remote terminal attach failed: {error}", kind="upstream"
+                ) from error
+            self._terminals[attach_id] = attach
+            return NexusTerminalAttachResult(attach_id=attach_id)
+
         home = str(_nexus_home().resolve())
         self._check_terminal_origin(body, home)
         member = await self._local_terminal_member(body)
         # The awaited daemon read cannot authorize a replacement home/source.
         self._check_terminal_origin(body, home)
-        attach_id = uuid.uuid4().hex
-
-        def emit(payload: dict) -> None:
-            app_handle.emit(TERMINAL_EVENT, payload)
 
         # Keep the per-harness local CLI adapter, pinned to the daemon's
         # selected session. Never use name-based attach/revive as a fallback.
@@ -6912,7 +8472,9 @@ class NexusBackend:
         self._terminals[attach_id] = attach
         return NexusTerminalAttachResult(attach_id=attach_id)
 
-    def _require_attach(self, attach_id: str) -> TerminalAttach:
+    def _require_attach(
+        self, attach_id: str
+    ) -> TerminalAttach | SubprocessTerminalAttach | RemoteTerminalAttach:
         attach = self._terminals.get(attach_id)
         if attach is None:
             raise PluginCommandError(
@@ -7152,7 +8714,20 @@ def _gateway_error_words(text: str) -> str:
 
 def register(host: BackendHost) -> None:
     backend = NexusBackend(host)
-    loops = LoopCommands(lambda: _gateway_discovery().get("url"))
+    # T-1170 B2: bind lens.nexus/asks to its table's file now, before a window
+    # can subscribe (a subscriber would otherwise bind it to the bus default).
+    lanes = getattr(host, "lanes", None)
+    storage_dir = getattr(host, "storage_dir", None)
+    if lanes is not None and storage_dir is not None:
+        try:
+            lanes.bind_store(LANE_ASKS, Path(storage_dir) / "asks.sqlite3")
+        except Exception:
+            logger.exception("could not bind lens.nexus/asks to its store")
+    loops = LoopCommands(
+        lambda: _gateway_discovery().get("url"),
+        on_changed=lambda loop_id: route_fleet_event(
+            getattr(host, "lanes", None), "", {"kind": "loops_changed", "loopId": loop_id}),
+    )
     host.command(loops.loops_list)
     host.command(loops.loops_save)
     host.command(loops.loops_run)
@@ -7170,6 +8745,8 @@ def register(host: BackendHost) -> None:
     host.command(backend.agent_runtimes)
     host.command(backend.hook_requests_watch)
     host.command(backend.hook_requests_unwatch)
+    host.command(backend.hook_requests_capacity)
+    host.command(backend.asks_list)
     host.command(backend.hook_requests_snapshot)
     host.command(backend.hook_request_reply)
     host.command(backend.hook_request_try_rule)
@@ -7194,6 +8771,7 @@ def register(host: BackendHost) -> None:
     host.command(backend.models)
     host.command(backend.configure_model)
     host.command(backend.configure_option)
+    host.command(backend.switch_mode)
     host.command(backend.prompt)
     host.command(backend.submission_recovery)
     host.command(backend.queue_dismiss)
@@ -7212,6 +8790,7 @@ def register(host: BackendHost) -> None:
     host.command(backend.session_skills)
     host.command(backend.command)
     host.command(backend.compact)
+    host.command(backend.compact_status)
     host.command(backend.send_now)
     host.command(backend.agent_launch)
     host.command(backend.rename_agent)
@@ -7223,6 +8802,9 @@ def register(host: BackendHost) -> None:
     host.command(backend.agent_lifecycle_status)
     host.command(backend.agent_memory_settings_get)
     host.command(backend.agent_memory_settings_set)
+    host.command(backend.agent_config_read)
+    host.command(backend.agent_config_set_scope)
+    host.command(backend.agent_config_set_groups)
     host.command(backend.observe_tail)
     host.command(backend.session_artifacts)
     host.command(backend.session_transcript)
@@ -7259,6 +8841,10 @@ def register(host: BackendHost) -> None:
     host.command(backend.device_revoke)
     host.command(backend.remote_access_get)
     host.command(backend.remote_access_update)
+    host.command(backend.owner_auth_state)
+    host.command(backend.owner_signup_challenge)
+    host.command(backend.owner_signup_register)
+    host.command(backend.owner_passkey_revoke)
     host.command(backend.terminal_attach)
     host.command(backend.terminal_start)
     host.command(backend.terminal_input)

@@ -82,6 +82,13 @@ def construct_services() -> None:
     # (Contract: internal/design/plugin-contracts-v1.md; a plugin that fails
     # its gate fails ALONE and LOUDLY without touching the kernel boot.)
     load_bundled_plugins()
+    # T-1170: the Lens event bus. Lanes register as plugins load; the app
+    # process delivers (nudges from CLI/MCP writers + a 30 s maintenance pass).
+    from lens.bus import default_bus
+    from lens.bus.commands import LanesService
+
+    LanesService()
+    default_bus().start()
     ThemesService()
     DisplayShapeService()
     ContextExplorerService()

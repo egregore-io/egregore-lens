@@ -13,7 +13,26 @@ DeviceKind = Literal["phone", "browser", "desktop"]
 DeviceAuthKind = Literal["ed25519", "webauthn_es256"]
 DeviceScope = Literal["read", "message", "operate"]
 OwnerDeviceStatus = Literal["active", "revoked"]
+OwnerDeviceRole = Literal["owner", "device"]
+RevokeScope = Literal["everywhere", "local"]
 DeviceEnrollmentStatus = Literal["issued", "claimed", "approved", "refused", "expired"]
+TunnelConnectionState = Literal["disabled", "connecting", "connected", "error"]
+
+
+class TunnelStatus(WireModel):
+    state: TunnelConnectionState
+    public_url: str | None = Field(default=None, alias="publicUrl")
+    relay_url: str | None = Field(default=None, alias="relayUrl")
+    last_error: str | None = Field(default=None, alias="lastError")
+    connected_at: str | None = Field(default=None, alias="connectedAt")
+
+
+class RemoteAccessPairing(WireModel):
+    """Phone pairing capability (batch6). Absent on older Gateways."""
+
+    shared_passkey_domain: str | None = Field(default=None, alias="sharedPasskeyDomain")
+    relay_blind: bool = Field(default=False, alias="relayBlind")
+    ready: bool = False
 
 
 class RemoteAccessPolicy(WireModel):
@@ -23,6 +42,13 @@ class RemoteAccessPolicy(WireModel):
     relay_url: str | None = Field(default=None, alias="relayUrl")
     policy_revision: int = Field(alias="policyRevision")
     updated_at: int = Field(alias="updatedAt")
+    # Reachability, filled by Gateways that run the relay tunnel; absent on older ones.
+    default_relay_url: str | None = Field(default=None, alias="defaultRelayUrl")
+    effective_public_url: str | None = Field(default=None, alias="effectivePublicUrl")
+    tunnel_status: TunnelStatus | None = Field(default=None, alias="tunnelStatus")
+    pairing: RemoteAccessPairing | None = None
+    relay_consent_at: int | None = Field(default=None, alias="relayConsentAt")
+    relay_consent_host: str | None = Field(default=None, alias="relayConsentHost")
 
 
 class OwnerDevice(WireModel):
@@ -34,6 +60,8 @@ class OwnerDevice(WireModel):
     public_key_fingerprint: str = Field(alias="publicKeyFingerprint")
     credential_id: str | None = Field(default=None, alias="credentialId")
     key_epoch: int = Field(alias="keyEpoch")
+    role: OwnerDeviceRole | None = None
+    owner_name: str | None = Field(default=None, alias="ownerName")
     status: OwnerDeviceStatus
     scopes: list[DeviceScope] = Field(default_factory=list)
     created_at: int = Field(alias="createdAt")
@@ -122,3 +150,30 @@ class RemoteAccessSettingsResult(RemoteAccessPolicy):
     node_id: str = Field(alias="nodeId")
     key_epoch: int = Field(alias="keyEpoch")
     signing_fingerprint: str = Field(alias="signingFingerprint")
+
+
+class OwnerAuthState(WireModel):
+    owner_enrolled: bool = Field(default=False, alias="ownerEnrolled")
+    owner_name: str | None = Field(default=None, alias="ownerName")
+    webauthn_rp_id: str | None = Field(default=None, alias="webAuthnRpId")
+    remote_access_enabled: bool = Field(default=False, alias="remoteAccessEnabled")
+    direct_loopback: bool = Field(default=False, alias="directLoopback")
+    principal_type: str | None = Field(default=None, alias="principalType")
+    node_id: str = Field(alias="nodeId")
+    key_epoch: int = Field(alias="keyEpoch")
+    local_operator_name: str | None = Field(default=None, alias="localOperatorName")
+
+
+class OwnerSignupChallengeResult(WireModel):
+    challenge_id: str = Field(alias="challengeId")
+    challenge_b64: str = Field(alias="challengeB64")
+    rp_id: str = Field(alias="rpId")
+    node_id: str = Field(alias="nodeId")
+    key_epoch: int = Field(alias="keyEpoch")
+
+
+class OwnerSignupRegisterResult(WireModel):
+    ok: bool = True
+    owner_enrolled: bool = Field(default=True, alias="ownerEnrolled")
+    owner_name: str | None = Field(default=None, alias="ownerName")
+    device: OwnerDevice

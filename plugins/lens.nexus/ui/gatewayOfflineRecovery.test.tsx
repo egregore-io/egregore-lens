@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { fleetLanesFrom } from "./nexusLanes.testShim";
 import { act, cleanup, fireEvent, render, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createTestRuntime, LensRuntimeProvider } from "@/runtime";
@@ -98,11 +99,12 @@ async function workbench(options: { post?: Promise<unknown>; images?: boolean } 
     return {};
   });
   const eventHandlers = new Map<string, (event: unknown) => void>();
+  const events = { on: (kind: string, handler: (event: unknown) => void) => {
+    eventHandlers.set(kind, handler);
+    return () => eventHandlers.delete(kind);
+  } };
   const ui = new NexusUi({
-    backend: { invoke }, events: { on: (kind: string, handler: (event: unknown) => void) => {
-      eventHandlers.set(kind, handler);
-      return () => eventHandlers.delete(kind);
-    } },
+    backend: { invoke }, events, lanes: fleetLanesFrom(events),
     storage: { get: (_: string, fallback: unknown) => fallback, set: async () => {} },
     fail: vi.fn(), chatPlane: createChatPlaneContract(),
   } as unknown as PluginContext);

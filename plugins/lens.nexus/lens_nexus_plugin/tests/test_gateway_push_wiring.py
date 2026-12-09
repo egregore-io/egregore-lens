@@ -271,6 +271,94 @@ def test_topic_reader_emits_gateway_push_capability_on_sys_agent_lifecycle_subsc
         assert len(cap_events) == 2
         assert cap_events[1]["supported"] is True
         assert cap_events[1]["gatewayUrl"] == "http://gateway.local:4100"
+        assert reader.push_unsupported is False
+        assert reader.push_unsupported_error is None
 
     asyncio.run(_run())
+
+
+def test_backend_status_and_fleet_reuse_preserve_latched_push_unsupported():
+    """T-1159 Part 2 r3 (H1): reloading the UI or opening a second window while the
+    Python backend stays alive must still observe latched gatewayPushUnsupported via
+    both status() and _ensure_fleet_reader reuse."""
+    import asyncio
+    from types import SimpleNamespace
+    from lens_nexus_plugin import backend as backend_module
+    from lens_nexus_plugin.projections.observe import AGENT_LIFECYCLE_TOPIC
+
+    emitted: list[tuple[str, dict]] = []
+
+    class _FakeApp:
+        def emit(self, name: str, payload: dict) -> None:
+            emitted.append((name, payload))
+
+    async def _run() -> None:
+        be = object.__new__(backend_module.NexusBackend)
+        be._session_source_generation = "gen-1"
+        be._fleet_reader_source_generation = "gen-1"
+        be._fleet_headers = {"Authorization": "Bearer tok"}
+        be._fleet = SimpleNamespace(
+            base_url="http://gateway.local:4100",
+            topics=backend_module._BUS_TOPICS,
+            push_unsupported=True,
+            push_unsupported_error="sys.agent.lifecycle is not a Gateway message topic",
+        )
+        be._topics_for = lambda _url: backend_module._BUS_TOPICS
+        be._scoped_pair = lambda _url: (None, None)
+        be._scoped_bearer = lambda _url: "tok"
+        be._fleet_headers_for = lambda _b, _c: {"Authorization": "Bearer tok"}
+
+        # T-1170 B1 (replaces the nexus:fleet emit assertion): the latched state is
+        # re-announced on lens.nexus/link; app.emit carries no fleet event.
+        published: list[tuple[str, str, dict]] = []
+        be._host = SimpleNamespace(lanes=SimpleNamespace(
+            set_now=lambda lane, event_type, key, payload, **_kw: published.append((lane, event_type, payload)),
+            publish=lambda *_a, **_kw: None))
+
+        # 1. Early reuse return in _ensure_fleet_reader re-announces latched state.
+        be._ensure_fleet_reader("http://gateway.local:4100", _FakeApp())
+        assert any(
+            lane == "lens.nexus/link"
+            and event_type == "gateway.push-capability"
+            and payload.get("kind") == "gateway_push_capability"
+            and payload.get("supported") is False
+            and payload.get("topic") == AGENT_LIFECYCLE_TOPIC
+            and payload.get("gatewayUrl") == "http://gateway.local:4100"
+            for lane, event_type, payload in published
+        )
+        assert not any(name == backend_module.FLEET_EVENT for name, _payload in emitted)
+
+        # 2. status() exposes gatewayPushUnsupported when connected to that same URL.
+        async def _resolve_gateway():
+            return ("http://gateway.local:4100", "discovery")
+
+        class _FakePortable:
+            connected = True
+            error = None
+
+            def model_dump(self, *, by_alias: bool = False):
+                return {
+                    "configured": True,
+                    "connected": True,
+                    "gatewayUrl": "http://gateway.local:4100",
+                }
+
+        class _FakeNexus:
+            async def status(self):
+                return _FakePortable()
+
+        async def _nexus():
+            return _FakeNexus()
+
+        be._resolve_gateway = _resolve_gateway
+        be._nexus = _nexus
+        be._write_authenticated = lambda _url: False
+        be._control_scope = None
+        result = await be.status(backend_module.NexusEmptyArgs(), _FakeApp())
+        dumped = result.model_dump(by_alias=True)
+        assert dumped.get("gatewayPushUnsupported") is True
+        assert "not a Gateway message topic" in (dumped.get("gatewayPushUnsupportedError") or "")
+
+    asyncio.run(_run())
+
 

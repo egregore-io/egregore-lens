@@ -1,8 +1,8 @@
-import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { FileTreeNode } from "@/lib/types";
 import type { ProjectActionItemsSource } from "@/ports/extensions/ProjectIntegrationPort";
 import { useLensRuntimeOptional } from "@/runtime";
-import type { PersistedActionItem, ProjectMeta, ProjectResource } from "@/runtime/types/projects";
+import type { ActionItemDocument, PersistedActionItem, ProjectMeta, ProjectResource } from "@/runtime/types/projects";
 import {
   deriveMockupState,
   normalizeMockupPath,
@@ -245,6 +245,45 @@ export function filterMockupCatalog(
     if (entry.ticket?.title && entry.ticket.title.toLowerCase().includes(needle)) return true;
     return false;
   });
+}
+
+const EMPTY_DOCUMENTS: readonly ActionItemDocument[] = Object.freeze([]);
+
+/**
+ * T-1185: the files attached to these tickets on the board, read through the board's own
+ * associations door (as the ticket's Documents section reads them), only for tickets the board
+ * counts documents on. Read again when a count changes or the runtime visit moves; empty while
+ * disabled or reading.
+ */
+export function useTicketDocuments(
+  tickets: readonly PersistedActionItem[],
+  visit: number | null,
+  enabled: boolean,
+): readonly ActionItemDocument[] {
+  const listAssociations = useLensRuntimeOptional()?.actionItems?.listAssociations;
+  const withDocuments = useMemo(() => tickets.filter((ticket) => (ticket.documentCount ?? 0) > 0), [tickets]);
+  const key =
+    enabled && visit !== null && typeof listAssociations === "function" && withDocuments.length > 0
+      ? JSON.stringify([visit, withDocuments.map((ticket) => [ticket.id, ticket.documentCount])])
+      : null;
+  const latest = useRef(withDocuments);
+  latest.current = withDocuments;
+  const [read, setRead] = useState<{ key: string; documents: readonly ActionItemDocument[] } | null>(null);
+  useEffect(() => {
+    if (!key || typeof listAssociations !== "function") return;
+    let cancelled = false;
+    void Promise.allSettled(latest.current.map((ticket) => listAssociations(ticket.id))).then((results) => {
+      if (cancelled) return;
+      setRead({
+        key,
+        documents: results.flatMap((result) => (result.status === "fulfilled" ? result.value.documents : [])),
+      });
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [key, listAssociations]);
+  return read && read.key === key ? read.documents : EMPTY_DOCUMENTS;
 }
 
 const EMPTY_TICKETS: readonly PersistedActionItem[] = Object.freeze([]);

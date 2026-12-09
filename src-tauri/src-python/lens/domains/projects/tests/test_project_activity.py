@@ -58,6 +58,7 @@ def env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     monkeypatch.setattr(
         "lens.domains.projects.action_decisions.emit_change",
         lambda _handle, _name, _payload: None,
+        raising=False,
     )
     monkeypatch.setattr(
         "lens.domains.projects.crud.emit_change",

@@ -550,6 +550,24 @@ export function publishPeerLinksCache(
   notifyPeerLinksCache();
 }
 
+export function isOwnerPeerLink(
+  link: Pick<PeerLink, "mode"> | null | undefined,
+): boolean {
+  return link?.mode === "owner";
+}
+
+export function peerLinksLookupScopeKey(
+  sourceEpoch?: number | null,
+  sourceGeneration?: string | null,
+  cacheAuthority?: string | null,
+): string {
+  return [
+    sourceEpoch ?? 0,
+    sourceGeneration?.trim() ?? "",
+    cacheAuthority ?? "",
+  ].join("\0");
+}
+
 export function getCachedPeerLink(
   gatewayUrl: string | null | undefined,
   node: string | null | undefined,
@@ -561,6 +579,23 @@ export function getCachedPeerLink(
   return peerLinksCache.get(key)?.linksByNode.get(slug) ?? null;
 }
 
+export function hasPeerLinksCacheEntry(
+  gatewayUrl: string | null | undefined,
+  scopeKey?: string | null,
+): boolean {
+  const key = peerLinksCacheKey(gatewayUrl, scopeKey);
+  return Boolean(key && peerLinksCache.has(key));
+}
+
+export function getCachedPeerLinksMap(
+  gatewayUrl: string | null | undefined,
+  scopeKey?: string | null,
+): ReadonlyMap<string, PeerLink> | null {
+  const key = peerLinksCacheKey(gatewayUrl, scopeKey);
+  if (!key) return null;
+  return peerLinksCache.get(key)?.linksByNode ?? null;
+}
+
 export function clearPeerLinksCache(): void {
   peerLinksCacheEpoch += 1;
   peerLinksCache.clear();
@@ -568,33 +603,71 @@ export function clearPeerLinksCache(): void {
   notifyPeerLinksCache();
 }
 
-type PeerLinkLookupState = {
+export function ensurePeerLinksCached(
+  backend: PeerLinksBackend | null | undefined,
+  gatewayUrl: string | null | undefined,
+  scopeKey?: string | null,
+): void {
+  const cleanGateway = gatewayUrl?.trim() || null;
+  const cleanScope = normalizeScopeKey(scopeKey);
+  const cacheKey = peerLinksCacheKey(cleanGateway, cleanScope);
+  if (!backend || typeof backend.invoke !== "function" || !cleanGateway || !cacheKey) {
+    return;
+  }
+  const cached = peerLinksCache.get(cacheKey);
+  const stale = !cached || Date.now() - cached.updatedAt > 15_000;
+  if (!stale || peerLinksInFlight.has(cacheKey)) return;
+  const requestEpoch = peerLinksCacheEpoch;
+  const inFlight = createPeerLinksApi(backend, cleanGateway)
+    .listLinks()
+    .then((res) => {
+      if (requestEpoch !== peerLinksCacheEpoch) return;
+      publishPeerLinksCache(
+        cleanGateway,
+        Array.isArray(res?.links) ? res.links : [],
+        cleanScope,
+      );
+    })
+    .catch(() => {
+      if (requestEpoch !== peerLinksCacheEpoch) return;
+      peerLinksCache.set(cacheKey, {
+        linksByNode: new Map(),
+        updatedAt: Date.now(),
+      });
+      notifyPeerLinksCache();
+    })
+    .finally(() => {
+      if (peerLinksInFlight.get(cacheKey) === inFlight) {
+        peerLinksInFlight.delete(cacheKey);
+      }
+    });
+  peerLinksInFlight.set(cacheKey, inFlight);
+}
+
+type PeerLinksMapState = {
   scopeId: string;
-  node: string | null;
-  link: PeerLink | null;
+  links: ReadonlyMap<string, PeerLink> | null;
 };
 
-export function usePeerLinkLookup(
-  backend: PeerLinksBackend,
+export function usePeerLinksMap(
+  backend: PeerLinksBackend | null | undefined,
   gatewayUrl: string | null | undefined,
-  node: string | null | undefined,
   scopeKey?: string | null,
-): PeerLink | null {
-  const cleanGateway = gatewayUrl?.trim() || null;
-  const cleanNode = node?.trim().toLowerCase() || null;
+  enabled = true,
+): ReadonlyMap<string, PeerLink> | null {
+  const cleanGateway = enabled ? (gatewayUrl?.trim() || null) : null;
   const cleanScope = normalizeScopeKey(scopeKey);
   const cacheKey = peerLinksCacheKey(cleanGateway, cleanScope);
   const currentScopeId = currentPeerLinksScopeId(cleanGateway, cleanScope);
-  const [clearGeneration, setClearGeneration] = useState(() => peerLinksCacheEpoch);
-  const [lookupState, setLookupState] = useState<PeerLinkLookupState>(() => ({
+  const [, setClearGeneration] = useState(() => peerLinksCacheEpoch);
+  const [lookupState, setLookupState] = useState<PeerLinksMapState>(() => ({
     scopeId: currentScopeId,
-    node: cleanNode,
-    link: getCachedPeerLink(cleanGateway, cleanNode, cleanScope),
+    links: getCachedPeerLinksMap(cleanGateway, cleanScope),
   }));
-  const visibleLink =
-    lookupState.scopeId === currentScopeId && lookupState.node === cleanNode
-      ? lookupState.link
-      : getCachedPeerLink(cleanGateway, cleanNode, cleanScope);
+  const visibleLinks =
+    lookupState.scopeId === currentScopeId
+      ? lookupState.links
+      : getCachedPeerLinksMap(cleanGateway, cleanScope);
 
   useEffect(() => {
     setClearGeneration((prev) =>
@@ -603,60 +676,41 @@ export function usePeerLinkLookup(
     const liveScopeId = currentPeerLinksScopeId(cleanGateway, cleanScope);
     setLookupState({
       scopeId: liveScopeId,
-      node: cleanNode,
-      link: getCachedPeerLink(cleanGateway, cleanNode, cleanScope),
+      links: getCachedPeerLinksMap(cleanGateway, cleanScope),
     });
-    if (!cleanGateway || !cleanNode || !cacheKey) return;
+    if (!cleanGateway || !cacheKey) return;
     let active = true;
     const onCache = () => {
       if (!active) return;
       const nextScopeId = currentPeerLinksScopeId(cleanGateway, cleanScope);
       setLookupState({
         scopeId: nextScopeId,
-        node: cleanNode,
-        link: getCachedPeerLink(cleanGateway, cleanNode, cleanScope),
+        links: getCachedPeerLinksMap(cleanGateway, cleanScope),
       });
       setClearGeneration((prev) =>
         prev !== peerLinksCacheEpoch ? peerLinksCacheEpoch : prev,
       );
     };
     peerLinksCacheListeners.add(onCache);
-    const cached = peerLinksCache.get(cacheKey);
-    const stale = !cached || Date.now() - cached.updatedAt > 15_000;
-    if (stale && !peerLinksInFlight.has(cacheKey)) {
-      const requestEpoch = peerLinksCacheEpoch;
-      const inFlight = createPeerLinksApi(backend, cleanGateway)
-        .listLinks()
-        .then((res) => {
-          if (requestEpoch !== peerLinksCacheEpoch) return;
-          publishPeerLinksCache(
-            cleanGateway,
-            Array.isArray(res.links) ? res.links : [],
-            cleanScope,
-          );
-        })
-        .catch(() => {
-          if (requestEpoch !== peerLinksCacheEpoch) return;
-          peerLinksCache.set(cacheKey, {
-            linksByNode: new Map(),
-            updatedAt: Date.now(),
-          });
-          notifyPeerLinksCache();
-        })
-        .finally(() => {
-          if (peerLinksInFlight.get(cacheKey) === inFlight) {
-            peerLinksInFlight.delete(cacheKey);
-          }
-        });
-      peerLinksInFlight.set(cacheKey, inFlight);
-    }
+    ensurePeerLinksCached(backend, cleanGateway, cleanScope);
     return () => {
       active = false;
       peerLinksCacheListeners.delete(onCache);
     };
-  }, [backend, cacheKey, cleanGateway, cleanNode, cleanScope, clearGeneration, currentScopeId]);
+  }, [backend, cacheKey, cleanGateway, cleanScope, currentScopeId]);
 
-  return visibleLink;
+  return visibleLinks;
+}
+
+export function usePeerLinkLookup(
+  backend: PeerLinksBackend | null | undefined,
+  gatewayUrl: string | null | undefined,
+  node: string | null | undefined,
+  scopeKey?: string | null,
+): PeerLink | null {
+  const cleanNode = node?.trim().toLowerCase() || null;
+  const links = usePeerLinksMap(backend, gatewayUrl, scopeKey, Boolean(cleanNode));
+  return cleanNode ? (links?.get(cleanNode) ?? null) : null;
 }
 
 export type PeerLinksState = {

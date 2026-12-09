@@ -425,17 +425,21 @@ def test_operator_lifecycle_authority_requires_human_admin_and_scope(
 def test_local_operator_control_credential_authorizes_lifecycle_and_fences_generation(
     monkeypatch, tmp_path
 ):
+    from lens_nexus_plugin import daemon_ipc
+
     monkeypatch.setattr(backend_module, "_legacy_config_path", lambda: tmp_path / "absent.json")
+    async def _fake_ipc(**_kwargs):
+        return daemon_ipc.DaemonOperatorToken(
+            token="nx_op_test", daemon_boot_id="boot-test", name="Owner", project="egregore"
+        )
+    monkeypatch.setattr(daemon_ipc, "fetch_operator_token", _fake_ipc)
     seen: list[httpx.Request] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
         seen.append(request)
         path = request.url.path
-        if path == "/api/login":
-            return httpx.Response(200, json=LOGIN)
-        if path == "/api/v1/whoami":
-            return httpx.Response(200, json=WHOAMI_HUMAN_ADMIN)
-        if path == "/api/v1/auth/operator-token":
+        if path == "/api/v1/auth/tokens":
+            assert request.headers.get("x-nexus-operator-token") == "nx_op_test"
             return httpx.Response(201, json=_control_token())
         if path == "/api/v1/health":
             return httpx.Response(200, json={"ok": True})

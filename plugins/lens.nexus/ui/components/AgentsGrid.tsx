@@ -29,6 +29,7 @@ import {
 import { SubagentListPopover } from "@/ui/features/subagents";
 import { HarnessBadge, NodeBadge, Presence, RemoteMachineMark } from "../shared";
 import { Identicon } from "../identicon";
+import { isOwnerPeerLink, peerLinksLookupScopeKey, usePeerLinksMap } from "../linksApi";
 import { avatarForMember } from "../store";
 import { countWaitingMessagesDuringCompaction } from "../sessionStreamStore";
 import {
@@ -66,6 +67,17 @@ export function AgentsGrid({ ui }: { ui: NexusUi }) {
     () => 0,
   );
   const members = visibleMembers(snapshot.members);
+  const hasRemoteMembers = members.some(isRemoteMember);
+  const peerLinks = usePeerLinksMap(
+    ui.ctx?.backend,
+    snapshot.status?.connected ? (snapshot.status.gatewayUrl ?? null) : null,
+    peerLinksLookupScopeKey(
+      snapshot.sourceEpoch,
+      snapshot.status?.sourceGeneration,
+      ui.store.cacheAuthority,
+    ),
+    hasRemoteMembers,
+  );
   return (
     <div className="nx-agents-grid">
       {members.map((member) => {
@@ -223,7 +235,10 @@ export function AgentsGrid({ ui }: { ui: NexusUi }) {
                   })
                 }
               >
-                {isRemoteMember(member) ? "Open DM" : "Open session"}
+                {!isRemoteMember(member) ||
+                isOwnerPeerLink(remoteNode ? peerLinks?.get(remoteNode) : null)
+                  ? "Open session"
+                  : "Open DM"}
               </button>
               {!offline && <span className="nx-caps">
                 {runtime

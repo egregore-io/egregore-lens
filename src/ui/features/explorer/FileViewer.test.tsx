@@ -840,3 +840,105 @@ function fileResult(path: string): WorkspaceFileReadResult {
     ...({ [["trunca", "ted"].join("")]: false } as object),
   } as WorkspaceFileReadResult;
 }
+
+describe("FileViewer markdown preview links", () => {
+  afterEach(() => {
+    cleanup();
+    vi.restoreAllMocks();
+  });
+
+  it("resolves relative/anchored local links, routes mockup links via mockupEntryPath, scrolls #heading links, and opens web links externally in Markdown preview", async () => {
+    const explorer = await import("@/stores/workbench/explorer");
+    const openMockup = await import("@/ui/workbench/routing/openMockup");
+    const { LensRuntimeProvider } = await import("@/runtime");
+    const openSpy = vi.spyOn(explorer, "requestExplorerFileOpen");
+    const mockupSpy = vi.spyOn(openMockup, "openMockupInPane").mockReturnValue(true);
+    const openDefaultApplication = vi.fn(async () => ({
+      ok: true,
+      target: "https://example.com/docs",
+      command: ["shell.openExternal", "https://example.com/docs"],
+    }));
+    const runtime = {
+      workspace: { openDefaultApplication },
+    } as unknown as Parameters<typeof LensRuntimeProvider>[0]["runtime"];
+
+    const markdownFile: WorkspaceFileReadResult = {
+      ...fileResult("/repo/docs/project-workflow/index.md"),
+      contents: [
+        "## Contents",
+        "",
+        "- [Rel](./tickets.md)",
+        "- [ParentAnchor](../other.md#status)",
+        "- [AbsAnchor](/repo/docs/project-workflow/tickets.md#fields)",
+        "- [Mockup](/home/developer/Downloads/temp/t1164-devices-mockups/devices-v1.html)",
+        "- [SameDoc](#contents)",
+        "- [Web](https://example.com/docs)",
+      ].join("\n"),
+    };
+
+    render(
+      <LensRuntimeProvider runtime={runtime}>
+        <FileViewer
+          {...baseProps}
+          file={markdownFile}
+          activePath={markdownFile.path}
+          openPaths={[markdownFile.path]}
+        />
+      </LensRuntimeProvider>,
+    );
+
+    const relLink = await screen.findByRole("link", { name: "Rel" });
+    const relClick = new MouseEvent("click", { bubbles: true, cancelable: true });
+    relLink.dispatchEvent(relClick);
+    expect(relClick.defaultPrevented).toBe(true);
+    expect(openSpy).toHaveBeenCalledWith("/repo/docs/project-workflow/tickets.md");
+
+    openSpy.mockClear();
+    const parentLink = screen.getByRole("link", { name: "ParentAnchor" });
+    const parentClick = new MouseEvent("click", { bubbles: true, cancelable: true });
+    parentLink.dispatchEvent(parentClick);
+    expect(parentClick.defaultPrevented).toBe(true);
+    expect(openSpy).toHaveBeenCalledWith("/repo/docs/other.md");
+
+    openSpy.mockClear();
+    const absAnchorLink = screen.getByRole("link", { name: "AbsAnchor" });
+    const absAnchorClick = new MouseEvent("click", { bubbles: true, cancelable: true });
+    absAnchorLink.dispatchEvent(absAnchorClick);
+    expect(absAnchorClick.defaultPrevented).toBe(true);
+    expect(openSpy).toHaveBeenCalledWith("/repo/docs/project-workflow/tickets.md");
+
+    // Middle-click on local file chip must also preventDefault and open in Lens (never reload)
+    openSpy.mockClear();
+    const midClick = new MouseEvent("auxclick", { bubbles: true, cancelable: true, button: 1 });
+    absAnchorLink.dispatchEvent(midClick);
+    expect(midClick.defaultPrevented).toBe(true);
+    expect(openSpy).toHaveBeenCalledWith("/repo/docs/project-workflow/tickets.md");
+
+    // Mock-up .html link reuses openFileInApp -> mockupEntryPath -> openMockupInPane
+    openSpy.mockClear();
+    const mockupLink = screen.getByRole("link", { name: "Mockup" });
+    const mockupClick = new MouseEvent("click", { bubbles: true, cancelable: true });
+    mockupLink.dispatchEvent(mockupClick);
+    expect(mockupClick.defaultPrevented).toBe(true);
+    expect(mockupSpy).toHaveBeenCalledWith(
+      "/home/developer/Downloads/temp/t1164-devices-mockups/devices-v1.html",
+    );
+    expect(openSpy).not.toHaveBeenCalled();
+
+    const sameDocLink = screen.getByRole("link", { name: "SameDoc" });
+    expect(sameDocLink.getAttribute("target")).toBeNull();
+    const heading = screen.getByRole("heading", { name: "Contents" });
+    const scrollIntoView = vi.fn();
+    heading.scrollIntoView = scrollIntoView;
+    const sameDocClick = new MouseEvent("click", { bubbles: true, cancelable: true });
+    sameDocLink.dispatchEvent(sameDocClick);
+    expect(sameDocClick.defaultPrevented).toBe(true);
+    expect(scrollIntoView).toHaveBeenCalledTimes(1);
+
+    const webLink = screen.getByRole("link", { name: "Web" });
+    const webClick = new MouseEvent("click", { bubbles: true, cancelable: true });
+    webLink.dispatchEvent(webClick);
+    expect(webClick.defaultPrevented).toBe(true);
+    expect(openDefaultApplication).toHaveBeenCalledExactlyOnceWith("https://example.com/docs");
+  });
+});

@@ -5,8 +5,9 @@ Non-rebuildable product data in the Lens store (see
 project. Membership is validated in code inside each write transaction; the
 store does not enforce foreign keys.
 
-Writes emit ``action_items_changed`` after commit with a payload
-discriminated by ``kind: "track"`` so action-item listeners can refresh.
+Each write stages its change on ``lens.action-board/items`` inside its own
+write transaction (T-1170 B3), with the C37 payload discriminated by
+``kind: "track"``; the event is delivered after commit, never on rollback.
 """
 from __future__ import annotations
 
@@ -14,7 +15,7 @@ import time
 import uuid
 from typing import TYPE_CHECKING, Any
 
-from lens.bridge_events import emit_change
+from lens.domains.projects import board_lane
 from lens.domains.projects._helpers import _project_ms, _validate_project_id
 from lens.domains.projects.action_board_rules import (
     entity_id,
@@ -48,7 +49,6 @@ _TRACK_STATES = ("active", "archived")
 _TRACK_COLUMNS = (
     "id, project_id, name, summary, position, state, created_at, updated_at, ref_number"
 )
-_CHANGE_CHANNEL = "action_items_changed"
 
 
 def track_ref(ref_number: Any) -> str:
@@ -175,7 +175,7 @@ async def action_track_create_impl(
             ),
         )
         track = _require_track(conn, track_id)
-    emit_change(app_handle, _CHANGE_CHANNEL, _track_event("created", track))
+        board_lane.stage(conn, "track", track.id, _track_event("created", track))
     return track
 
 
@@ -204,7 +204,7 @@ async def action_track_update_impl(
             (*changes.values(), time.time(), track_id),
         )
         track = _require_track(conn, track_id)
-    emit_change(app_handle, _CHANGE_CHANNEL, _track_event("updated", track))
+        board_lane.stage(conn, "track", track.id, _track_event("updated", track))
     return track
 
 
@@ -238,17 +238,16 @@ async def action_tracks_reorder_impl(
                 (position, now, track_id),
             )
         tracks = _project_tracks(conn, project_id)
-    if changed:
-        emit_change(
-            app_handle,
-            _CHANGE_CHANNEL,
-            {
+        if changed:
+            # One event for the project's order; every track of it carries its seq.
+            seq = board_lane.stage(conn, "track", f"order:{project_id}", {
                 "kind": "track",
                 "change": "reordered",
                 "projectId": project_id,
                 "trackIds": [track.id for track in tracks],
-            },
-        )
+            })
+            if seq is not None:
+                conn.execute("UPDATE action_tracks SET last_seq = ? WHERE project_id = ?", (seq, project_id))
     return ActionTracksListResult(tracks=tracks)
 
 
@@ -280,11 +279,14 @@ async def action_track_delete_impl(
     with _write_transaction() as conn:
         track = _require_track(conn, track_id)
         _refuse_if_decisions_name(conn, track)
+        cleared_ids = [str(row[0]) for row in conn.execute(
+            "SELECT id FROM action_items WHERE track_id = ?", (track_id,)).fetchall()]
         cleared = _clear_track_from_items(conn, track_id, int(time.time() * 1000))
         conn.execute("DELETE FROM action_tracks WHERE id = ?", (track_id,))
-    emit_change(
-        app_handle,
-        _CHANGE_CHANNEL,
-        _track_event("deleted", track, clearedTaskCount=cleared),
-    )
+        seq = board_lane.stage(conn, "track", track.id, _track_event("deleted", track, clearedTaskCount=cleared),
+                               deleted=True)
+        if seq is not None and cleared_ids:
+            # The cleared tasks changed in this write: a resume by last_seq sees them.
+            conn.executemany("UPDATE action_items SET last_seq = ? WHERE id = ?",
+                             [(seq, item_id) for item_id in cleared_ids])
     return ActionTrackDeleteResult(id=track.id, project_id=track.project_id, cleared_task_count=cleared)

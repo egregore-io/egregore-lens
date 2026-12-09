@@ -165,6 +165,10 @@ async def test_fleet_message_notification_does_not_fetch_or_file_comment_replies
         return httpx.Response(200, json={"members": []})
 
     _mock_async_client(monkeypatch, gateway)
+    published = []
+    monkeypatch.setattr(backend._host, "lanes", SimpleNamespace(
+        publish=lambda lane, event_type, payload, **kw: published.append((lane, payload)),
+        set_now=lambda *a, **kw: None), raising=False)
     app = SimpleNamespace(emit=Mock())
     await backend.members(backend_module.NexusEmptyArgs(), app)
     _, _, topics, emit = listener.call_args.args
@@ -173,7 +177,8 @@ async def test_fleet_message_notification_does_not_fetch_or_file_comment_replies
     await emit(event)
     assert reads == ["/api/v1/members"]
     receive.assert_not_awaited()
-    app.emit.assert_called_with(backend_module.FLEET_EVENT, event)
+    # T-1170 B1: the notice goes to lens.nexus/messages (was app.emit(FLEET_EVENT)).
+    assert published == [("lens.nexus/messages", {"kind": "message", "messageId": "msg", "gatewayUrl": "http://localhost:19999"})]
 
 
 def test_gateway_move_after_resolving_the_link_never_dispatches_the_dm(monkeypatch, tmp_path):

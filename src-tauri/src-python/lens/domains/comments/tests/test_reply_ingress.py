@@ -18,6 +18,8 @@ from typing import Any
 
 import pytest
 
+from lens.domains.comments.tests.conftest import thread_changes
+
 from lens.domains.comments.tests.test_comment_admission import (  # noqa: F401 - fixture
     _FakeHandle,
     append,
@@ -159,7 +161,8 @@ def test_the_helper_records_one_reply_with_door_provenance(store):
     assert (reply.author.id, reply.author.label) == ("a_triage", "triage")
     assert reply.reply_to_entry_id == s["entry"].id
     assert reply.body == "Checked: it drops it."
-    assert any(e[1].get("change") == "reply" for e in store["events"])
+    # T-1170 B3: a ticket discussion's reply is queued on the board lane.
+    assert any(p.get("change") == "reply" for _, p in thread_changes(store["lane"]))
     # The capability is consumed and its credential file tidied.
     assert not Path(_credential(admitted.request_id)).exists()
 

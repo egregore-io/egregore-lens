@@ -8,8 +8,10 @@ recolour, delete or re-kind columns.
 - A scope with no stored rows reads the seven built-ins; the first write
   stores them and the scope's fallback in the same transaction.
 - Every check runs inside the write transaction; any refusal writes nothing
-  and emits nothing. Writes emit ``action_items_changed`` after commit with
-  ``{kind: "column", change, projectScope, columnId?, ...}`` (C38).
+  and emits nothing. Each write stages its change on
+  ``lens.action-board/items`` inside its own transaction (T-1170 B3) with
+  ``{kind: "column", change, projectScope, columnId?, ...}`` (C38); tickets
+  the write rewrote carry the event's seq as their ``last_seq``.
 - Deleting a column moves its tickets, atomically, to a validated column of
   the same scope; the fallback cannot be deleted. Re-kinding a column, or
   moving tickets into a column of another kind, applies the completion rule
@@ -22,8 +24,8 @@ import time
 import uuid
 from typing import TYPE_CHECKING, Any
 
-from lens.bridge_events import emit_change
 from lens.domains.comments import lifecycle
+from lens.domains.projects import board_lane
 from lens.stores.comment_lifecycle import TASK_TERMINAL_KINDS
 from lens.domains.projects.action_board_rules import single_line_text
 from lens.domains.projects.action_column_rules import (
@@ -59,7 +61,6 @@ from lens.schemas import (
 if TYPE_CHECKING:
     from pytauri import AppHandle
 
-_CHANGE_CHANNEL = "action_items_changed"
 
 
 def _result(scope: ScopeColumns) -> ActionColumnsResult:
@@ -136,14 +137,14 @@ def _scope_items(conn: Any, scope: str) -> list[Any]:
 
 
 def _rewrite_items(conn: Any, before: ScopeColumns, after: ScopeColumns, moves: dict[str, str], now_ms: int,
-                   closed: lifecycle.Closed) -> int:
+                   closed: lifecycle.Closed) -> list[str]:
     """Move tickets reading as a key of ``moves`` to its value, and apply the
     completion rule to every ticket whose kind changed. Only the owned fields
     (status, completedAt, updatedAt) and their SQL mirrors are written; every
     other stored byte of the item is kept. A ticket that becomes done or
     dropped has its open discussions closed in the same write (``closed``).
-    Returns tickets written."""
-    written = 0
+    Returns the ids of the tickets written."""
+    written: list[str] = []
     for row in _scope_items(conn, before.scope):
         payload = _stored_payload(row)
         stored = payload.get("status")
@@ -166,7 +167,7 @@ def _rewrite_items(conn: Any, before: ScopeColumns, after: ScopeColumns, moves: 
         if old_kind != new_kind:
             was_terminal = old_kind in TASK_TERMINAL_KINDS
             lifecycle.close_for_subject(conn, "task", str(row[1]), was_terminal, closed)
-        written += 1
+        written.append(str(row[1]))
     return written
 
 
@@ -188,6 +189,12 @@ def _compact_positions(conn: Any, scope: str, now_s: float) -> None:
 
 def _event(change: str, scope: str, **extra: Any) -> dict[str, Any]:
     return {"kind": "column", "change": change, "projectScope": scope, **extra}
+
+
+def _stamp_items(conn: Any, seq: int | None, item_ids: list[str]) -> None:
+    """Tickets rewritten by a column write carry that write's event seq."""
+    if seq is not None and item_ids:
+        conn.executemany("UPDATE action_items SET last_seq = ? WHERE id = ?", [(seq, item_id) for item_id in item_ids])
 
 
 # ---------------------------------------------------------------------------
@@ -226,7 +233,7 @@ async def action_column_create_impl(body: ActionColumnCreateArgs, app_handle: "A
             ),
         )
         result = _result(read_scope_columns(conn, scope_id))
-    emit_change(app_handle, _CHANGE_CHANNEL, _event("created", scope_id, columnId=column_id))
+        board_lane.stage(conn, "column", f"{scope_id}|{column_id}", _event("created", scope_id, columnId=column_id))
     return result
 
 
@@ -262,15 +269,15 @@ async def action_column_update_impl(body: ActionColumnUpdateArgs, app_handle: "A
         )
         after = read_scope_columns(conn, scope_id)
         closed = lifecycle.Closed()
-        rewritten = _rewrite_items(conn, before, after, {}, int(now_s * 1000), closed) if kind not in (None, current.kind) else 0
+        rewritten = _rewrite_items(conn, before, after, {}, int(now_s * 1000), closed) if kind not in (None, current.kind) else []
         result = _result(after)
+        extra: dict[str, Any] = {"columnId": column_id}
+        if body.counts_in_metrics is not None and body.counts_in_metrics != current.counts:
+            extra["countsInMetrics"] = body.counts_in_metrics
+        if rewritten:
+            extra["rewrittenTaskCount"] = len(rewritten)
+        _stamp_items(conn, board_lane.stage(conn, "column", f"{scope_id}|{column_id}", _event("updated", scope_id, **extra)), rewritten)
     lifecycle.announce(app_handle, closed)
-    extra: dict[str, Any] = {"columnId": column_id}
-    if body.counts_in_metrics is not None and body.counts_in_metrics != current.counts:
-        extra["countsInMetrics"] = body.counts_in_metrics
-    if rewritten:
-        extra["rewrittenTaskCount"] = rewritten
-    emit_change(app_handle, _CHANGE_CHANNEL, _event("updated", scope_id, **extra))
     return result
 
 
@@ -289,7 +296,11 @@ async def action_columns_reorder_impl(body: ActionColumnsReorderArgs, app_handle
                 (index, now_s, scope_id, column_id),
             )
         result = _result(read_scope_columns(conn, scope_id))
-    emit_change(app_handle, _CHANGE_CHANNEL, _event("reordered", scope_id, columnIds=list(body.column_ids)))
+        # One event for the scope's order; every column of the scope carries its seq.
+        seq = board_lane.stage(conn, "column", f"order:{scope_id}",
+                               _event("reordered", scope_id, columnIds=list(body.column_ids)))
+        if seq is not None:
+            conn.execute("UPDATE action_columns SET last_seq = ? WHERE project_scope = ?", (seq, scope_id))
     return result
 
 
@@ -312,12 +323,13 @@ async def action_column_delete_impl(body: ActionColumnDeleteArgs, app_handle: "A
         closed = lifecycle.Closed()
         moved = _rewrite_items(conn, before, after, {column_id: destination}, int(now_s * 1000), closed)
         result = _result(after)
+        seq = board_lane.stage(
+            conn, "column", f"{scope_id}|{column_id}",
+            _event("deleted", scope_id, columnId=column_id, destinationId=destination, movedTaskCount=len(moved)),
+            deleted=True,
+        )
+        _stamp_items(conn, seq, moved)
     lifecycle.announce(app_handle, closed)
-    emit_change(
-        app_handle,
-        _CHANGE_CHANNEL,
-        _event("deleted", scope_id, columnId=column_id, destinationId=destination, movedTaskCount=moved),
-    )
     return result
 
 
@@ -336,7 +348,7 @@ async def action_column_set_fallback_impl(body: ActionColumnFallbackArgs, app_ha
             (column_id, now_s, scope_id),
         )
         result = _result(read_scope_columns(conn, scope_id))
-    emit_change(app_handle, _CHANGE_CHANNEL, _event("fallback", scope_id, columnId=column_id))
+        board_lane.stage(conn, "column", f"{scope_id}|{column_id}", _event("fallback", scope_id, columnId=column_id))
     return result
 
 

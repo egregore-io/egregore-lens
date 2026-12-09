@@ -61,6 +61,30 @@ class HookUnwatch(HookArgs):
     watch_id: Source
 
 
+class HookCappedLane(HookArgs):
+    agent_id: Identity
+    session_id: Segment
+    node: Identity | None = None
+
+
+class HookCapacity(HookArgs):
+    """T-1170 B2: the renderer reports lanes it left unwatched at the 64-watch cap."""
+    gateway_url: str
+    watched: int
+    capped: list[HookCappedLane] = []
+
+
+class AsksListArgs(HookArgs):
+    after_seq: int = 0
+
+
+class AsksListResult(HookWire):
+    head_seq: int
+    records: list[dict]
+    tombstones: list[dict]
+    full_reload: bool
+
+
 class _Selected(HookArgs):
     outcome: Literal["selected"]
     option_id: Identity

@@ -485,9 +485,12 @@ export function ReviewLayer(props: ReviewLayerProps & { sendVisibleSnapshot?: bo
       recipientLabel={props.recipientLabel}
       disabledReason={blockSend}
       visibleOnly={props.sendVisibleSnapshot}
+      screenshotOption={props.screenshotOption}
       onClose={floatingNotes ? () => props.onNotesOpenChange?.(false) : undefined}
-      onSend={() =>
-        void perform(() => props.onSend(sendable.map((n) => n.id)))
+      onSend={(options) =>
+        void perform(() => props.screenshotOption
+          ? props.onSend(sendable.map((n) => n.id), options)
+          : props.onSend(sendable.map((n) => n.id)))
       }
     />
   );

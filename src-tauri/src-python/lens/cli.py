@@ -1,0 +1,389 @@
+"""Prototype ``lens projects ticket|thread`` commands (T-1171).
+
+The running Lens owns all data access. This command never opens its database.
+"""
+from __future__ import annotations
+
+import argparse
+import asyncio
+import json
+import os
+import re
+import sys
+import time
+import uuid
+from pathlib import Path
+from urllib.parse import urlsplit
+
+STATES = ("backlog", "todo", "in_progress", "in_review", "blocked", "done", "cancelled")
+KINDS = ("note", "started", "sent_to_review", "held", "passed", "shipped", "blocked")
+
+
+class CliError(RuntimeError):
+    def __init__(self, message: str, code: int = 2):
+        super().__init__(message)
+        self.code = code
+
+
+def ticket_ref(value: str) -> str:
+    value = value.upper()
+    if not re.fullmatch(r"T-[1-9][0-9]*", value):
+        raise CliError(f"bad ticket ref {value!r} (want T-123)")
+    return value
+
+
+def is_idea(item: dict) -> bool:
+    return bool(item.get("idea")) or "idea" in (item.get("labels") or []) or str(item.get("title", "")).lower().startswith("idea")
+
+
+def assignee(item: dict) -> str:
+    value = item.get("assignee") or {}
+    return str(value.get("id", "")) if isinstance(value, dict) else str(value)
+
+
+def row(item: dict) -> str:
+    return f"{item.get('ref', '?'):>7}  {item.get('status', ''):<11} {item.get('priority') or '':<7} {assignee(item) or '-':<9} {str(item.get('title') or '')[:90]}"
+
+
+def search(items: list[dict], words: str, include_ideas: bool = False) -> list[tuple[int, dict]]:
+    tokens = words.lower().split()
+    hits = []
+    for item in items:
+        hay = f"{item.get('title') or ''} {item.get('description') or ''}".lower()
+        score = sum(token in hay for token in tokens)
+        if score and (include_ideas or not is_idea(item)):
+            hits.append((score, item))
+    return sorted(hits, key=lambda hit: (-hit[0], -int(ticket_ref(hit[1]['ref'])[2:])))
+
+
+def print_hits(hits: list[tuple[int, dict]], words: str, limit: int) -> None:
+    for score, item in hits[:limit]:
+        print(f"[{score}/{len(words.split())}] {row(item)}")
+    if not hits:
+        print("no matches")
+
+
+class LensClient:
+    """One local CDP connection; no fallback target and no mutation retries.
+
+    CDP access is the interim command's trusted local-user transport, not agent
+    authentication. --who is attribution only until T-1108 supplies identity.
+    """
+    def __init__(self, home: Path, endpoint: str):
+        from lens.domains.comments.authority import profile_binding_for_home
+        self.binding = profile_binding_for_home(home)
+        parsed = urlsplit(endpoint)
+        if (parsed.scheme != "http" or parsed.hostname not in ("127.0.0.1", "localhost", "::1")
+                or parsed.username or parsed.password or parsed.query or parsed.fragment
+                or parsed.path not in ("", "/")):
+            raise CliError("LENS_CDP_URL must be a loopback http origin")
+        self.endpoint = endpoint.rstrip("/")
+        self.sequence = 0
+        self.session = self.ws = None
+
+    async def __aenter__(self):
+        import aiohttp
+        self.session = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=30), trust_env=False)
+        try:
+            async with self.session.get(self.endpoint + "/json", allow_redirects=False) as response:
+                response.raise_for_status()
+                targets = await response.json()
+            # A missing or ambiguous app bridge is a refusal, never an arbitrary
+            # browser-tab fallback. Only a read-only identity probe is sent here.
+            matches = []
+            for target in targets:
+                if target.get("type") != "page":
+                    continue
+                url = target.get("webSocketDebuggerUrl", "")
+                parsed = urlsplit(url)
+                if parsed.scheme != "ws" or parsed.hostname not in ("127.0.0.1", "localhost", "::1"):
+                    continue
+                candidate = await self.session.ws_connect(url, max_msg_size=4 * 1024 * 1024)
+                self.ws = candidate
+                try:
+                    context = await self.invoke("projects.cli_context", {})
+                    if context.get("profile_binding") == self.binding:
+                        matches.append(candidate)
+                    else:
+                        await candidate.close()
+                except (CliError, aiohttp.ClientError, TimeoutError, ValueError):
+                    await candidate.close()
+            if len(matches) != 1:
+                for candidate in matches:
+                    await candidate.close()
+                raise CliError("expected one compatible Lens for --home; missing, incompatible or ambiguous app (no write sent)")
+            self.ws = matches[0]
+            return self
+        except BaseException:
+            await self.session.close()
+            raise
+
+    async def __aexit__(self, *exc):
+        await self.session.close()
+
+    async def invoke(self, method: str, args: dict):
+        self.sequence += 1
+        request_id = self.sequence
+        expression = "window.lensElectron.invoke(" + json.dumps(method) + "," + json.dumps(args, ensure_ascii=True) + ")"
+        async with asyncio.timeout(30):
+            await self.ws.send_json({"id": request_id, "method": "Runtime.evaluate", "params": {
+                "expression": expression, "awaitPromise": True, "returnByValue": True,
+            }})
+            async for message in self.ws:
+                if message.type.name != "TEXT":
+                    raise CliError("Lens IPC disconnected; outcome may be unknown, not retried")
+                result = json.loads(message.data)
+                if result.get("id") != request_id:
+                    continue
+                evaluation = result.get("result", {})
+                if result.get("error") or evaluation.get("exceptionDetails"):
+                    detail = result.get("error") or evaluation["exceptionDetails"]
+                    raise CliError("Lens IPC failed (not retried): " + json.dumps(detail, ensure_ascii=False))
+                value = evaluation.get("result", {})
+                if "value" not in value:
+                    raise CliError("Lens IPC returned no result (not retried)")
+                return value["value"]
+        raise CliError("Lens IPC closed; outcome may be unknown, not retried")
+
+
+async def load(client, ref: str) -> dict:
+    result = await client.invoke("projects.ref_lookup", {"ref": ticket_ref(ref)})
+    item = result.get("task")
+    if not item:
+        raise CliError(f"{ref} not found")
+    return item
+
+
+async def threads(client, item: dict) -> list[dict]:
+    result, before = [], None
+    while True:
+        args = {"subject": {"kind": "task", "taskId": item["id"]}, "entry_limit": 1, "thread_limit": 50}
+        if before is not None:
+            args["threads_before"] = before
+        page = await client.invoke("comments.threads_list", args)
+        result.extend(page["threads"])
+        next_before = page.get("threads_before")
+        if next_before is None:
+            return result
+        if before is not None and next_before >= before:
+            raise CliError("Lens returned a non-advancing thread cursor")
+        before = next_before
+
+
+async def execute(args, client, stdin) -> None:
+    verb = args.verb
+    if args.noun == "thread":
+        match = re.fullmatch(r"(T-[1-9][0-9]*)/(TH-[1-9][0-9]*)", args.ref.upper())
+        if not match:
+            raise CliError("name a discussion like T-123/TH-4")
+        if verb == "reply":
+            body = stdin.read()
+            if not body.strip() or len(body) > 8000:
+                raise CliError("reply stdin must contain 1–8000 characters")
+            result = await client.invoke("comments.agent_reply", {
+                "ref": args.ref.upper(), "body": body, "who": args.who,
+                "expected_profile_binding": client.binding,
+            })
+            print(json.dumps(result, ensure_ascii=False))
+            return
+        item = await load(client, match[1])
+        page = next((p for p in await threads(client, item) if p["thread"]["ref"] == match[2]), None)
+        if page is None:
+            raise CliError(f"{args.ref} not found")
+        print(json.dumps(page["thread"], ensure_ascii=False))
+        entries, before = [], None
+        while True:
+            request = {"thread_id": page["thread"]["id"], "limit": 100}
+            if before is not None:
+                request["before"] = before
+            result = await client.invoke("comments.entries_list", request)
+            entries = result["entries"] + entries
+            next_before = result.get("before")
+            if next_before is None:
+                break
+            if before is not None and next_before >= before:
+                raise CliError("Lens returned a non-advancing entry cursor")
+            before = next_before
+        for entry in entries:
+            print(json.dumps(entry, ensure_ascii=False))
+        return
+
+    if verb in ("list", "search", "create"):
+        items = (await client.invoke("projects.action_items_list", {}))["items"]
+    if verb == "list":
+        items = [i for i in items if (args.all or (i.get("status") not in ("done", "cancelled") and not is_idea(i)))
+                 and (not args.status or i.get("status") == args.status)
+                 and (not args.assignee or assignee(i).lower() == args.assignee.lower())]
+        items.sort(key=lambda i: int(ticket_ref(i["ref"])[2:]), reverse=True)
+        for item in items[:args.limit]:
+            print(row(item))
+        print(f"({len(items)} matching; showing {min(len(items), args.limit)})", file=sys.stderr)
+        return
+    if verb == "search":
+        print_hits(search(items, args.words, args.all), args.words, args.limit)
+        return
+    if verb == "create":
+        description = stdin.read().strip()
+        if not description:
+            raise CliError("give the description on stdin (current truth only)")
+        hits = search(items, args.title)
+        print("Similar tickets (check before filing):")
+        print_hits(hits, args.title, 8)
+        if any(score >= max(2, len(args.title.split()) // 2) for score, _ in hits) and not args.force:
+            raise CliError("likely duplicates above; extend one or use --force for a new ticket", 3)
+        # Preserve the quick prototype's board default; do not guess a project.
+        template = await load(client, "T-1170")
+        now = int(time.time() * 1000)
+        item = {"id": "board-" + uuid.uuid4().hex, "title": args.title, "description": description,
+                "createdAt": now, "updatedAt": now, "status": args.status, "priority": args.priority,
+                "labels": args.label or [], "parent_id": None,
+                "egregoreProjectId": template.get("egregoreProjectId"), "project": template.get("project") or "",
+                "origin": {"type": "agent", "id": args.who}}
+        if args.assignee:
+            item["assignee"] = {"type": "user", "id": args.assignee}
+        result = await client.invoke("projects.action_item_create", {"item": item})
+        print(result["ref"])
+        return
+
+    item = await load(client, args.a if verb == "link" else args.ref)
+    if verb == "show":
+        print(row(item))
+        print(f"labels: {', '.join(item.get('labels') or [])}   idea: {is_idea(item)}")
+        print("\n" + (item.get("description") or "(no description)").strip() + "\n")
+        updates = await client.invoke("projects.action_item_updates_list", {"item_id": item["id"]})
+        if updates["updates"] and args.updates:
+            print("Recent updates:")
+            for update in updates["updates"][:args.updates]:
+                print(f"  {update['author'] or '-'}: {' '.join(update['body'].split())[:220]}")
+        pages = await threads(client, item)
+        if pages:
+            print("Comment threads: " + ", ".join(f"{p['thread']['ref']} ({p['thread']['state']}) {p['thread'].get('title') or ''}" for p in pages))
+        return
+    if verb == "update":
+        body = " ".join(args.text.split())
+        if not body or len(body) > 500:
+            raise CliError("update must contain 1–500 characters after whitespace normalization")
+        result = await client.invoke("projects.action_item_update_add", {
+            "item_id": item["id"], "body": body, "kind": args.kind, "author": args.who, "source": "cli",
+            "expected_project_id": item.get("egregoreProjectId") or "",
+        })
+    elif verb == "link":
+        target = await load(client, args.b)
+        result = await client.invoke("projects.action_item_link_add", {
+            "source_item_id": item["id"], "target_item_id": target["id"], "kind": args.kind, "created_by": args.who,
+            "expected_source_project_id": item.get("egregoreProjectId") or "",
+            "expected_target_project_id": target.get("egregoreProjectId") or "",
+        })
+    else:
+        if verb == "status":
+            patch, note = {"status": args.state}, f"Status {item.get('status')} -> {args.state}"
+        elif verb == "describe":
+            text = stdin.read().strip()
+            if not text:
+                raise CliError("give the new description on stdin")
+            patch, note = {"description": text}, "Description rewritten (current scope)"
+        elif verb == "title":
+            patch, note = {"title": args.title}, "Title changed"
+        else:
+            patch, note = {"assignee": {"type": "user", "id": args.agent}}, f"Assigned {assignee(item) or '-'} -> {args.agent}"
+        result = await client.invoke("projects.action_item_update", {
+            "id": item["id"], "patch": patch, "expected_updated_at": item["updatedAt"],
+            "expected_project_id": item.get("egregoreProjectId") or "",
+            "update_author": args.who, "update_note": note, "update_source": "cli",
+        })
+    print(json.dumps(result, ensure_ascii=False))
+
+
+def nonempty(value: str) -> str:
+    if not value.strip():
+        raise argparse.ArgumentTypeError("must not be empty")
+    return value.strip()
+
+
+def positive(value: str) -> int:
+    number = int(value)
+    if number < 0:
+        raise argparse.ArgumentTypeError("must be nonnegative")
+    return number
+
+
+def parser() -> argparse.ArgumentParser:
+    root = argparse.ArgumentParser(prog="lens", description=__doc__)
+    root.add_argument("--home", type=Path, help="Lens data home (must match the running Lens)")
+    plugins = root.add_subparsers(dest="plugin", required=True)
+    nouns = plugins.add_parser("projects").add_subparsers(dest="noun", required=True)
+    tickets = nouns.add_parser("ticket").add_subparsers(dest="verb", required=True)
+    for verb in ("list", "show", "search", "update", "status", "describe", "title", "assign", "link", "create"):
+        command = tickets.add_parser(verb)
+        if verb not in ("list", "search", "create", "link"):
+            command.add_argument("ref")
+        if verb == "list":
+            command.add_argument("--status")
+            command.add_argument("--assignee")
+        if verb in ("list", "search"):
+            command.add_argument("--all", action="store_true")
+            command.add_argument("--limit", type=positive, default=50 if verb == "list" else 20)
+        if verb == "show":
+            command.add_argument("--updates", type=positive, default=8)
+        if verb == "search":
+            command.add_argument("words", type=nonempty)
+        if verb == "update":
+            command.add_argument("text")
+            command.add_argument("--kind", choices=KINDS, default="note")
+        if verb == "status":
+            command.add_argument("state", choices=STATES)
+        if verb in ("title", "create"):
+            if verb == "create":
+                command.add_argument("--title", required=True, type=nonempty)
+            else:
+                command.add_argument("title", type=nonempty)
+        if verb == "assign":
+            command.add_argument("agent", type=nonempty)
+        if verb == "link":
+            command.add_argument("a")
+            command.add_argument("kind")
+            command.add_argument("b")
+        if verb == "create":
+            command.add_argument("--assignee", type=nonempty)
+            command.add_argument("--priority", default="medium")
+            command.add_argument("--status", choices=STATES, default="todo")
+            command.add_argument("--label", action="append")
+            command.add_argument("--force", action="store_true")
+        if verb not in ("list", "show", "search"):
+            command.add_argument("--who", default=os.environ.get("LENS_WHO"))
+    discussion = nouns.add_parser("thread").add_subparsers(dest="verb", required=True)
+    for verb in ("history", "reply"):
+        command = discussion.add_parser(verb)
+        command.add_argument("ref")
+        if verb == "reply":
+            command.add_argument("--who", default=os.environ.get("LENS_WHO"))
+    return root
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = parser().parse_args(argv)
+    try:
+        if hasattr(args, "who"):
+            args.who = (args.who or "").strip()
+            if not args.who or len(args.who) > 120 or any(ord(c) < 32 or 127 <= ord(c) < 160 for c in args.who):
+                raise CliError("--who NAME or LENS_WHO is required for writes (1–120 characters, no controls)")
+        from lens.appspace import resolve_lens_data_home
+        home = args.home or resolve_lens_data_home()
+
+        async def run():
+            import aiohttp
+            try:
+                async with asyncio.timeout(60):
+                    async with LensClient(home.expanduser(), os.environ.get("LENS_CDP_URL", "http://127.0.0.1:9463")) as client:
+                        await execute(args, client, sys.stdin)
+            except (aiohttp.ClientError, TimeoutError) as exc:
+                raise CliError("Lens connection failed or timed out; outcome may be unknown, not retried") from exc
+        asyncio.run(run())
+        return 0
+    except (CliError, OSError, RuntimeError, ValueError, TimeoutError) as exc:
+        print(f"lens: {exc}", file=sys.stderr)
+        return exc.code if isinstance(exc, CliError) else 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

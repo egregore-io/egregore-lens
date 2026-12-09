@@ -213,7 +213,7 @@ def test_digest_sample_rows_carry_their_column_kind(tmp_path: Path, monkeypatch:
     # reader never has to guess what "col_..." means.
     handle = _FakeHandle()
     _wire(tmp_path, monkeypatch)
-    monkeypatch.setattr("lens.domains.projects.action_columns.emit_change", lambda *a, **k: None)
+    monkeypatch.setattr("lens.domains.projects.action_columns.emit_change", lambda *a, **k: None, raising=False)
 
     from lens.domains.projects.crud import create_project_impl
     from lens.domains.projects.action_columns import action_column_create_impl

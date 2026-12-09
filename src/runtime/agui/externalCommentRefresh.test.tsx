@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { OUT_OF_PROCESS_SAFETY_POLL_MS } from "@/runtime/lanes/boardLane";
 import { act, cleanup, render, renderHook, screen } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { createRuntimeCommentsPort } from "@/ports/comments/runtimeCommentsPort";
@@ -35,7 +36,8 @@ it("refreshes the open thread and card after an external append, sharing one vis
   expect(screen.getByText("Please review")).toBeTruthy();
   const pollCount = () => backend.state.calls.filter((call) => call.command === "comments.latest_entry_id").length;
   const reads = () => backend.state.calls.filter((call) => call.command === "comments.threads_list").length;
-  const tick = () => act(async () => { await vi.advanceTimersByTimeAsync(3000); });
+  // T-1170 B3: the probe is the named slow safety poll for out-of-process writers.
+  const tick = () => act(async () => { await vi.advanceTimersByTimeAsync(OUT_OF_PROCESS_SAFETY_POLL_MS); });
 
   const reply = (body: string) => backend.comments.storeEntry(thread.id, {
     kind: "reply", author: { type: "agent", id: "Alpha", label: "Alpha" }, body, source: "local_script",
@@ -43,6 +45,8 @@ it("refreshes the open thread and card after an external append, sharing one vis
   // The script writes SQLite without delivering an AG-UI event. It can
   // finish between the initial page read and our first poll.
   reply("Ready for review");
+  await act(async () => { await vi.advanceTimersByTimeAsync(3000); });
+  expect(pollCount()).toBe(0);                         // the 3 s poll is retired
   await tick();
   expect(screen.getByText("Ready for review")).toBeTruthy();
   expect(screen.getByRole("img", { name: /2 messages.*Last from Ada/ })).toBeTruthy();
@@ -77,7 +81,7 @@ it("keeps one probe in flight and ignores a late response after the last subscri
   const port = createRuntimeCommentsPort(runtime);
   const oldListener = vi.fn();
   const stop = port.subscribe(oldListener);
-  await vi.advanceTimersByTimeAsync(9000);
+  await vi.advanceTimersByTimeAsync(3 * OUT_OF_PROCESS_SAFETY_POLL_MS);   // three ticks, one probe in flight
   expect(runtime.latestEntryId).toHaveBeenCalledTimes(1);
   stop();
   const newListener = vi.fn();
@@ -86,7 +90,7 @@ it("keeps one probe in flight and ignores a late response after the last subscri
   await Promise.resolve();
   expect(oldListener).not.toHaveBeenCalled();
   expect(newListener).not.toHaveBeenCalled();
-  await vi.advanceTimersByTimeAsync(3000);
+  await vi.advanceTimersByTimeAsync(OUT_OF_PROCESS_SAFETY_POLL_MS);
   expect(newListener).toHaveBeenCalledOnce();
   stopNew();
 });
@@ -107,7 +111,7 @@ it("refreshes a thread already on screen beyond the store's 50-thread read limit
   backend.comments.storeEntry(oldest.id, {
     kind: "reply", source: "local_script", author: { type: "agent", id: "Alpha", label: "Alpha" }, body: "Reviewed",
   });
-  await act(async () => { await vi.advanceTimersByTimeAsync(3000); });
+  await act(async () => { await vi.advanceTimersByTimeAsync(OUT_OF_PROCESS_SAFETY_POLL_MS); });
   expect(result.current.state.threads.at(-1)?.entries.at(-1)?.body).toBe("Reviewed");
   expect(result.current.state.threads).toHaveLength(55);
 });

@@ -3,6 +3,9 @@ state, and safe document_id-scoped image thumbnail reading.
 
 Tables live in the Action Board SQLite store (``action_item_documents`` and
 ``action_item_links``). ``project_resource_relations`` is untouched.
+Each write stages its change on ``lens.action-board/items`` inside its own
+transaction (T-1170 B3): key ``document:<id>`` or ``link:<id>``, a removal
+leaves a tombstone.
 """
 from __future__ import annotations
 
@@ -17,7 +20,7 @@ from pathlib import Path
 from typing import Any, TYPE_CHECKING
 from urllib.parse import urlparse
 
-from lens.bridge_events import emit_change
+from lens.domains.projects import board_lane
 from lens.domains.projects.action_board_rules import has_control_character
 from lens.domains.projects.action_column_rules import ColumnsCache, item_scope
 from lens.domains.projects.action_items import (
@@ -487,11 +490,8 @@ async def action_item_document_add_impl(
             (doc_id, item_id, kind, target, label, now, created_by),
         )
         doc = _document_model((doc_id, item_id, kind, target, label, now, created_by))
-    emit_change(
-        app_handle,
-        "action_items_changed",
-        {"kind": "association", "change": "document_added", "itemId": item_id, "documentId": doc_id},
-    )
+        board_lane.stage(conn, "document", doc_id,
+                         {"kind": "association", "change": "document_added", "itemId": item_id, "documentId": doc_id})
     return doc
 
 
@@ -511,11 +511,9 @@ async def action_item_document_remove_impl(
             raise RuntimeError(f"linked document not found: {doc_id}")
         item_id = str(row[0])
         conn.execute("DELETE FROM action_item_documents WHERE id = ?", (doc_id,))
-    emit_change(
-        app_handle,
-        "action_items_changed",
-        {"kind": "association", "change": "document_removed", "itemId": item_id, "documentId": doc_id},
-    )
+        board_lane.stage(conn, "document", doc_id,
+                         {"kind": "association", "change": "document_removed", "itemId": item_id, "documentId": doc_id},
+                         deleted=True)
     return True
 
 
@@ -740,17 +738,13 @@ async def action_item_link_add_impl(
             (link_id, stored_src, stored_tgt, stored_kind, now, created_by),
             perspective_id,
         )
-    emit_change(
-        app_handle,
-        "action_items_changed",
-        {
+        board_lane.stage(conn, "link", link_id, {
             "kind": "association",
             "change": "link_added",
             "itemId": perspective_id,
             "targetItemId": projected.target_item_id,
             "linkId": link_id,
-        },
-    )
+        })
     return projected
 
 
@@ -800,17 +794,13 @@ async def action_item_link_update_impl(
             (link_id, new_src, new_tgt, new_kind, created_at, created_by),
             perspective_id,
         )
-    emit_change(
-        app_handle,
-        "action_items_changed",
-        {
+        board_lane.stage(conn, "link", link_id, {
             "kind": "association",
             "change": "link_updated",
             "itemId": perspective_id,
             "targetItemId": other_id,
             "linkId": link_id,
-        },
-    )
+        })
     return projected
 
 
@@ -830,15 +820,11 @@ async def action_item_link_remove_impl(
             raise RuntimeError(f"ticket link not found: {link_id}")
         src_id, tgt_id = str(row[0]), str(row[1])
         conn.execute("DELETE FROM action_item_links WHERE id = ?", (link_id,))
-    emit_change(
-        app_handle,
-        "action_items_changed",
-        {
+        board_lane.stage(conn, "link", link_id, {
             "kind": "association",
             "change": "link_removed",
             "itemId": src_id,
             "targetItemId": tgt_id,
             "linkId": link_id,
-        },
-    )
+        }, deleted=True)
     return True

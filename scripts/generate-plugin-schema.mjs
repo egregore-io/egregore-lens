@@ -408,6 +408,8 @@ export interface RawPluginManifest {
   activation?: string[];
   dataSpaces?: Array<{ slug: string; content?: string }>;
   uses?: string[];
+  lanes?: PluginLaneDeclaration[];
+  laneUses?: PluginLaneUse[];
 }
 
 export interface PluginManifest {
@@ -426,6 +428,26 @@ export interface PluginManifest {
   readonly activation?: readonly ActivationEvent[];
   readonly dataSpaces?: ReadonlyArray<{ readonly slug: string; readonly content?: string }>;
   readonly uses?: readonly string[];
+  readonly lanes?: readonly PluginLaneDeclaration[];
+  readonly laneUses?: readonly PluginLaneUse[];
+}
+
+/** A lane the plugin owns on the Lens event bus (T-1170). Validated by the
+ * Python host when the manifest loads (lens.bus.declarations). */
+export interface PluginLaneDeclaration {
+  readonly name: string;
+  readonly kind: "event" | "now";
+  readonly types: Readonly<Record<string, "host" | Record<string, unknown>>>;
+  readonly publish?: readonly string[];
+  readonly key?: string;
+  readonly sync?: "local" | "owned";
+  readonly maxPayload?: number;
+}
+
+/** A lane the plugin subscribes to: a dependency on its owner (T-1170). */
+export interface PluginLaneUse {
+  readonly lane: string;
+  readonly delivery?: "live" | "required";
 }
 
 export type PluginGateViolation = {
@@ -1607,6 +1629,9 @@ class PluginManifest(_Model):
     activation: list[str] = Field(default_factory=list)
     data_spaces: list["DataSpaceDecl"] = Field(default_factory=list, alias="dataSpaces")
     uses: list[str] = Field(default_factory=list)
+    # T-1170 lanes: validated with the gate error contract by lens.bus.declarations.
+    lanes: list[dict] = Field(default_factory=list)
+    lane_uses: list[dict] = Field(default_factory=list, alias="laneUses")
 
     @property
     def namespace(self) -> str:

@@ -21,6 +21,8 @@ from typing import Any
 
 import pytest
 
+from lens.domains.projects.tests import board_lane_support as lane_support
+
 
 class _FakeHandle:
     pass
@@ -55,6 +57,18 @@ def env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     return {"home": tmp_path, "db": db_path, "events": recorded}
 
 
+@pytest.fixture
+def update_events(env: dict[str, Any]) -> Any:
+    """T-1170 B3: (key, payload) of every ``update:`` event on lens.action-board/items
+    (what the replaced ``action_items_changed`` recorder of this module saw)."""
+    recorded: list[tuple[str, dict[str, Any]]] = []
+    _bus, raw = lane_support.attach(env["db"])
+    lane_support.subscribe(lambda event: recorded.append((event.key, event.payload))
+                           if event.key.startswith("update:") else None)
+    yield recorded
+    lane_support.detach()
+
+
 def _create_item(title: str = "Fix sends", **fields: Any) -> Any:
     from lens.domains.projects.action_items import action_item_create_impl
     from lens.schemas import ActionItem, ActionItemCreateArgs
@@ -78,7 +92,9 @@ def _update_item(item_id: str, patch: dict[str, Any]) -> Any:
     return _run(action_item_update_impl(ActionItemUpdateArgs(id=item_id, patch=patch), _FakeHandle()))
 
 
-def test_updates_crud_newest_first_and_wire_registration(env: dict[str, Any], monkeypatch: pytest.MonkeyPatch):
+def test_updates_crud_newest_first_and_wire_registration(
+    env: dict[str, Any], monkeypatch: pytest.MonkeyPatch, update_events: list[tuple[str, dict[str, Any]]]
+):
     from lens.domains.projects.action_item_updates import (
         action_item_update_add_impl,
         action_item_updates_list_impl,
@@ -91,11 +107,7 @@ def test_updates_crud_newest_first_and_wire_registration(env: dict[str, Any], mo
     assert "projects.action_item_updates_list" in _REGISTRY
     assert "projects.action_item_update_add" in _REGISTRY
 
-    recorded: list[tuple[str, dict[str, Any]]] = []
-    monkeypatch.setattr(
-        "lens.domains.projects.action_item_updates.emit_change",
-        lambda _handle, name, payload: recorded.append((name, payload)),
-    )
+    recorded = update_events  # T-1170 B3: update writes go on lens.action-board/items
 
     item = _create_item("Slow sends")
     u1 = _run(
@@ -116,7 +128,7 @@ def test_updates_crud_newest_first_and_wire_registration(env: dict[str, Any], mo
     assert u1.source == "ui"
     assert u1.auto is False
     assert len(recorded) == 2
-    assert recorded[-1][0] == "action_items_changed"
+    assert recorded[-1][0] == f"update:{u2.id}"
     assert recorded[-1][1]["id"] == item.id
 
     listed = _run(action_item_updates_list_impl(ActionItemUpdatesListArgs(item_id=item.id), _FakeHandle()))
@@ -323,18 +335,16 @@ def _link_project_agent(
         conn.close()
 
 
-def test_bus_envelope_ingest_proved_sender_and_idempotency(env: dict[str, Any], monkeypatch: pytest.MonkeyPatch):
+def test_bus_envelope_ingest_proved_sender_and_idempotency(
+    env: dict[str, Any], monkeypatch: pytest.MonkeyPatch, update_events: list[tuple[str, dict[str, Any]]]
+):
     from lens.domains.projects.action_item_updates import (
         action_item_updates_list_impl,
         file_ticket_update,
     )
     from lens.schemas import ActionItemUpdatesListArgs
 
-    recorded: list[tuple[str, dict[str, Any]]] = []
-    monkeypatch.setattr(
-        "lens.domains.projects.action_item_updates.emit_change",
-        lambda _handle, name, payload: recorded.append((name, payload)),
-    )
+    recorded = update_events  # T-1170 B3: update writes go on lens.action-board/items
 
     item = _create_item("Bus ticket", egregoreProjectId="proj-a")
     _link_project_agent(env["db"], project_id="proj-a", target_id="nimbus")
@@ -445,7 +455,7 @@ def test_bus_envelope_ingest_proved_sender_and_idempotency(env: dict[str, Any], 
 
 
 def test_bus_ticket_update_requires_matching_project_runtime_link(
-    env: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+    env: dict[str, Any], monkeypatch: pytest.MonkeyPatch, update_events: list[tuple[str, dict[str, Any]]]
 ):
     from lens.domains.projects.action_item_updates import (
         action_item_updates_list_impl,
@@ -453,11 +463,7 @@ def test_bus_ticket_update_requires_matching_project_runtime_link(
     )
     from lens.schemas import ActionItemUpdatesListArgs
 
-    recorded: list[tuple[str, dict[str, Any]]] = []
-    monkeypatch.setattr(
-        "lens.domains.projects.action_item_updates.emit_change",
-        lambda _handle, name, payload: recorded.append((name, payload)),
-    )
+    recorded = update_events  # T-1170 B3: update writes go on lens.action-board/items
 
     loose_item = _create_item("Loose ticket without project")
     proj_a_item = _create_item("Project A ticket", egregoreProjectId="proj-a")
@@ -659,3 +665,96 @@ def test_updates_per_ticket_cap_and_list_limit(
     )
     assert len(listed.updates) == 3
     assert [u.id for u in listed.updates] == list(reversed(ids[-3:]))
+
+
+# ---------------------------------------------------------------------------
+# T-1170 B3: lens.action-board/items
+# ---------------------------------------------------------------------------
+
+@pytest.fixture
+def lane(env: dict[str, Any]) -> Any:
+    _bus, raw = lane_support.attach(env["db"])
+    yield {"events": raw, "db": env["db"]}
+    lane_support.detach()
+
+
+def _add_update(item_id: str, body: str = "Started", **fields: Any) -> Any:
+    from lens.domains.projects.action_item_updates import action_item_update_add_impl
+    from lens.schemas import ActionItemUpdateAddArgs
+
+    args = ActionItemUpdateAddArgs(item_id=item_id, body=body, kind=fields.pop("kind", "note"), author="nimbus", **fields)
+    return _run(action_item_update_add_impl(args, _FakeHandle()))
+
+
+def _bus_update(ref: str, message_id: str, body: str = "Via bus") -> bool:
+    from lens.domains.projects.action_item_updates import file_ticket_update
+
+    envelope = json.dumps({"type": "ticket-update", "source": "action-board", "v": 1, "ticket": ref,
+                           "kind": "note", "body": body})
+    return _run(file_ticket_update(
+        provider_id="lens.nexus", integration_id="nexus", kind="nexus-agent", source="http://127.0.0.1:4100",
+        sender_id="nimbus", message_id=message_id, body=envelope, app_handle=_FakeHandle(), channel="ticket-updates",
+    ))
+
+
+def test_the_old_update_notice_is_gone() -> None:
+    import lens.domains.projects.action_item_updates as updates_mod
+
+    assert "emit_change" not in vars(updates_mod)
+
+
+def test_a_manual_update_queues_one_event_and_stamps_the_entry_and_its_ticket(lane: dict[str, Any]) -> None:
+    item = _create_item("Lane ticket")
+    before = len(lane["events"])
+    update = _add_update(item.id)
+    assert lane_support.board_events(lane["events"][before:]) == [
+        ("board.changed", f"update:{update.id}",
+         {"id": item.id, "updated": True, "updateAdded": True, "updateId": update.id}),
+    ]
+    seq = lane["events"][-1].seq
+    assert lane_support.last_seq(lane["db"], "action_item_updates", update.id) == seq
+    assert lane_support.last_seq(lane["db"], "action_items", item.id) == seq
+
+
+def test_a_bus_update_queues_one_event_and_a_duplicate_queues_nothing(lane: dict[str, Any]) -> None:
+    item = _create_item("Bus lane ticket", egregoreProjectId="proj-a")
+    _link_project_agent(lane["db"], project_id="proj-a", target_id="nimbus")
+    before = len(lane["events"])
+    assert _bus_update(item.ref, "msg_lane_1") is True
+    assert len(lane["events"]) == before + 1
+    event = lane["events"][-1]
+    update_id = event.payload["updateId"]
+    assert (event.type, event.key, event.payload) == ("board.changed", f"update:{update_id}",
+                                                     {"id": item.id, "updated": True, "updateAdded": True,
+                                                      "updateId": update_id})
+    assert lane_support.last_seq(lane["db"], "action_item_updates", update_id) == event.seq
+    assert lane_support.last_seq(lane["db"], "action_items", item.id) == event.seq
+    assert _bus_update(item.ref, "msg_lane_1") is False
+    assert len(lane["events"]) == before + 1
+
+
+def test_a_rolled_back_update_write_queues_nothing(lane: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
+    from lens.domains.projects.action_item_updates import action_item_updates_list_impl
+    from lens.schemas import ActionItemUpdatesListArgs
+
+    item = _create_item("Rollback ticket", egregoreProjectId="proj-a")
+    _link_project_agent(lane["db"], project_id="proj-a", target_id="nimbus")
+    item_seq, head = lane_support.last_seq(lane["db"], "action_items", item.id), lane_support.head_seq(lane["db"])
+    before = len(lane["events"])
+    from lens.domains.projects import board_lane
+
+    real_stage = board_lane.stage
+    staged = lane_support.fail_after_stage(monkeypatch)
+    with pytest.raises(lane_support.StagedThenFailed):
+        _add_update(item.id)
+    assert _bus_update(item.ref, "msg_lane_rollback") is False     # the bus path fails closed
+    assert len(staged) == 2 and all(isinstance(s, int) for s in staged)
+    assert len(lane["events"]) == before
+    assert lane_support.head_seq(lane["db"]) == head
+    assert lane_support.last_seq(lane["db"], "action_items", item.id) == item_seq
+    assert _run(action_item_updates_list_impl(ActionItemUpdatesListArgs(item_id=item.id), _FakeHandle())).updates == []
+
+    # Nothing staged leaks into the next committed write.
+    monkeypatch.setattr(board_lane, "stage", real_stage)
+    update = _add_update(item.id)
+    assert [e.key for e in lane["events"][before:]] == [f"update:{update.id}"]

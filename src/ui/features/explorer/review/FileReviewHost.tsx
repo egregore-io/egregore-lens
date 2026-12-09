@@ -44,6 +44,7 @@ import { reviewEntryAuthor } from "./reviewAuthor";
 import {
   buildReviewMentionControl,
   resolveReviewMentionTarget,
+  unsentReviewMentionsNotice,
   REVIEW_MENTION_HINT,
 } from "./reviewMentions";
 import { ReviewLayer } from "./ReviewLayer";
@@ -70,7 +71,8 @@ function snapshotResultMessage(result: SnapshotResult, hasFreshNotes = false) {
   return [
     result.attached
       ? result.replayed ? "Retried the saved HTML screenshot." : "Sent the marked HTML screenshot."
-      : `${result.replayed ? "Retried the saved notes." : "Sent the comments."} The image was not delivered because the owner cannot open a file from this machine.`,
+      : result.replayed ? "Retried the saved notes." : "Sent the comments.",
+    result.screenshotWithheld ? "The image was not delivered because the owner cannot open a file from this machine." : null,
     result.freshNotesUnsent || hasFreshNotes ? "New notes are still unsent." : null,
     result.warning,
   ].filter(Boolean).join(" ");
@@ -500,6 +502,7 @@ function FileReviewVisit({
     mentionTarget: CommentDeliveryTarget,
     mentionDelivery: CommentDelivery,
     directWithoutOwner: boolean,
+    notice: string | null = null,
   ) => {
     if (!canDeliver(port)) {
       throw new Error("Agent delivery is unavailable");
@@ -626,7 +629,7 @@ function FileReviewVisit({
         },
       });
       if (root.isConnected) {
-        setSnapshotStatus({ message: snapshotResultMessage(result) });
+        setSnapshotStatus({ message: [snapshotResultMessage(result), notice].filter(Boolean).join(" ") });
       }
     } catch (error) {
       if (root.isConnected) {
@@ -753,6 +756,7 @@ function FileReviewVisit({
         onActiveNoteChange={setActiveNoteId}
         notes={noteViews}
         sendVisibleSnapshot={kind === "html"}
+        screenshotOption={kind === "html"}
         mentions={htmlMentions}
         mentionHint={htmlMentionHint}
         recipientLabel={sendTarget?.label}
@@ -869,6 +873,7 @@ function FileReviewVisit({
                   mentioned,
                   delivery,
                   Boolean(fileOwnerMode && mentioned.direct),
+                  unsentReviewMentionsNotice(body, mentionTargets),
                 );
               } catch (error) {
                 if (host.current?.isConnected) {
@@ -914,6 +919,7 @@ function FileReviewVisit({
                     mentioned,
                     mentionDelivery,
                     Boolean(fileOwnerMode && !isStoredProject && mentioned.direct),
+                    unsentReviewMentionsNotice(body, mentionTargets),
                   );
                 } catch (error) {
                   if (host.current?.isConnected) {
@@ -939,7 +945,7 @@ function FileReviewVisit({
           saved(await api.edit({ path, version: shown.number, edits }));
           setChosenVersion(null);
         }}
-        onSend={async (ids) => {
+        onSend={async (ids, sendOptions) => {
           if (historicalSnapshot) throw new Error(latestVersionHint);
           if (!sendDelivery || !canDeliver(port))
             throw new Error("Agent delivery is unavailable");
@@ -1023,7 +1029,7 @@ function FileReviewVisit({
               }
               const result = await sendReviewSnapshot({
                 path: renditionPath, items, port, delivery: sendDelivery, target: sendTarget,
-                requireCurrent, audienceProof,
+                requireCurrent, audienceProof, includeScreenshot: Boolean(sendOptions?.includeScreenshot),
                 prepare: async (attach) => {
                   const image = attach ? await withReviewSnapshotOverlay(root, async () => {
                     const { bounds } = verifyMarkedViewport();

@@ -656,7 +656,7 @@ export function ComposerInput({
   };
 
   const stop = async () => {
-    if (disabled || submitInFlightRef.current) {
+    if (disabled) {
       return;
     }
     await stopCoordinator.requestStop({ disabled });
@@ -970,8 +970,8 @@ export function ComposerInput({
   ) : null;
   // Stop stays reachable for the whole active turn: alone in the send slot
   // while the box is empty, beside Send once the user has typed or pasted
-  // the next input. Both go through the one shared stop coordinator.
-  const showStop = !onSubmit && inFlight && !submitting;
+  // the next input, and even while a newly sent follow-up submit is in flight (T-963).
+  const showStop = !onSubmit && inFlight;
   const stopButton = showStop ? (
     <IconButton
       type="button"

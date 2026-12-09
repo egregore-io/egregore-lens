@@ -13,7 +13,7 @@ import type {
   NexusStatus,
   NexusSupervisionReport,
 } from "./model";
-import { isLivePresence } from "./model";
+import { isLivePresence, isRemoteMember } from "./model";
 import { normalizeGatewayUrl } from "./runtimeSnapshotState";
 
 export type RuntimeLifecycleAction = "restart" | "stop" | "resume";
@@ -105,12 +105,14 @@ export type AgentLifecycleTarget = Readonly<{
   gatewayUrl: string;
   agentId: string;
   sessionId: string;
+  node?: string;
 }>;
 
 export type AgentLifecycleOperation = Readonly<{
   gatewayUrl: string;
   agentId: string;
   sessionId: string;
+  node?: string;
   action: RuntimeLifecycleAction;
   idempotencyKey: string;
   commandId: string | null;
@@ -252,8 +254,12 @@ export function agentLifecycleTargetKey(
   gatewayUrl: string,
   agentId: string,
   sessionId: string,
+  node?: string | null,
 ): string {
-  return `${normalizeGatewayUrl(gatewayUrl)}\0${agentId}\0${sessionId}`;
+  const cleanNode = node?.trim().toLowerCase() || "";
+  return cleanNode
+    ? `${normalizeGatewayUrl(gatewayUrl)}\0${agentId}\0${sessionId}\0${cleanNode}`
+    : `${normalizeGatewayUrl(gatewayUrl)}\0${agentId}\0${sessionId}`;
 }
 
 export function isValidLifecycleToken(value: unknown): value is string {
@@ -335,17 +341,22 @@ export function isRuntimeStoppedOrOffline(
 
 export function resolveAgentLifecycleTarget(
   gatewayUrl: string | null | undefined,
-  member: Pick<NexusMember, "agentId" | "sessionId" | "kind" | "agent"> | null | undefined,
+  member:
+    | Pick<NexusMember, "agentId" | "sessionId" | "kind" | "agent" | "node">
+    | null
+    | undefined,
 ): AgentLifecycleTarget | null {
   if (!member) return null;
   if (member.kind === "human" || member.agent === "human") return null;
   const normalizedGateway = normalizeGatewayUrl(gatewayUrl ?? "");
   const agentId = member.agentId?.trim() ?? "";
   const sessionId = member.sessionId?.trim() ?? "";
+  const node = member.node?.trim().toLowerCase() || undefined;
   if (
     !normalizedGateway ||
     !isValidLifecycleToken(agentId) ||
-    !isValidLifecycleToken(sessionId)
+    !isValidLifecycleToken(sessionId) ||
+    (node !== undefined && !isValidLifecycleToken(node))
   ) {
     return null;
   }
@@ -353,21 +364,27 @@ export function resolveAgentLifecycleTarget(
     gatewayUrl: normalizedGateway,
     agentId,
     sessionId,
+    ...(node ? { node } : {}),
   };
 }
 
 export function resolveAgentLifecycleAvailability(options: {
   status: NexusStatus | null | undefined;
   offline: boolean;
-  member: Pick<NexusMember, "agentId" | "sessionId" | "kind" | "agent" | "presence"> | null | undefined;
+  member:
+    | Pick<NexusMember, "agentId" | "sessionId" | "kind" | "agent" | "presence" | "remote" | "node">
+    | null
+    | undefined;
   runtime:
     | (Pick<NexusRuntime, "active" | "presence" | "stoppedAt" | "supervisionReport">)
     | null
     | undefined;
   operation?: AgentLifecycleOperation | null;
+  remoteAllowed?: boolean;
 }): AgentLifecycleAvailability {
-  const { status, offline, member, runtime, operation } = options;
-  const authorized = !offline && canUseAgentLifecycleControls(status);
+  const { status, offline, member, runtime, operation, remoteAllowed } = options;
+  const remoteBlocked = Boolean(member && isRemoteMember(member) && remoteAllowed !== true);
+  const authorized = !offline && !remoteBlocked && canUseAgentLifecycleControls(status);
   const target = authorized
     ? resolveAgentLifecycleTarget(status?.gatewayUrl, member)
     : null;
@@ -843,6 +860,7 @@ export type LifecycleTransport = {
     action: RuntimeLifecycleAction;
     idempotencyKey: string;
     expectedGatewayUrl: string;
+    node?: string;
     expectedOperator?: {
       localOperatorName: string;
       localOperatorProject: string;
@@ -855,6 +873,7 @@ export type LifecycleTransport = {
     sessionId: string;
     action: RuntimeLifecycleAction;
     expectedGatewayUrl: string;
+    node?: string;
     expectedOperator?: {
       localOperatorName: string;
       localOperatorProject: string;
@@ -999,10 +1018,11 @@ export class AgentLifecycleTracker {
     gatewayUrl: string | null | undefined,
     agentId: string | null | undefined,
     sessionId: string | null | undefined,
+    node?: string | null,
   ): AgentLifecycleOperation | null {
     if (!gatewayUrl || !agentId || !sessionId) return null;
     return (
-      this.operations.get(agentLifecycleTargetKey(gatewayUrl, agentId, sessionId)) ??
+      this.operations.get(agentLifecycleTargetKey(gatewayUrl, agentId, sessionId, node)) ??
       null
     );
   }
@@ -1011,10 +1031,11 @@ export class AgentLifecycleTracker {
     gatewayUrl: string | null | undefined,
     agentId: string | null | undefined,
     sessionId: string | null | undefined,
+    node?: string | null,
   ): AgentLifecycleSettledResult | null {
     if (!gatewayUrl || !agentId || !sessionId) return null;
     return (
-      this.settledResults.get(agentLifecycleTargetKey(gatewayUrl, agentId, sessionId)) ??
+      this.settledResults.get(agentLifecycleTargetKey(gatewayUrl, agentId, sessionId, node)) ??
       null
     );
   }
@@ -1023,8 +1044,9 @@ export class AgentLifecycleTracker {
     gatewayUrl: string,
     agentId: string,
     sessionId: string,
+    node?: string | null,
   ): void {
-    const key = agentLifecycleTargetKey(gatewayUrl, agentId, sessionId);
+    const key = agentLifecycleTargetKey(gatewayUrl, agentId, sessionId, node);
     if (this.settledResults.delete(key)) {
       this.publish();
     }
@@ -1274,6 +1296,7 @@ export class AgentLifecycleTracker {
         normalizedGateway,
         row.agentId,
         row.runtimeId,
+        row.node,
       );
       touchedKeys.add(rowKey);
       const beforeEffective = this.effectiveEvidence(rowKey);
@@ -1422,9 +1445,18 @@ export class AgentLifecycleTracker {
         ? frame.revision
         : null;
 
+    const frameNode =
+      typeof frame.node === "string" && frame.node.trim()
+        ? frame.node.trim().toLowerCase()
+        : null;
     const matchedKeys: string[] = [];
     if (sessionId) {
-      const exactKey = agentLifecycleTargetKey(normalizedGateway, agentId, sessionId);
+      const exactKey = agentLifecycleTargetKey(
+        normalizedGateway,
+        agentId,
+        sessionId,
+        frameNode,
+      );
       if (this.operations.has(exactKey)) {
         matchedKeys.push(exactKey);
       }
@@ -1432,7 +1464,8 @@ export class AgentLifecycleTracker {
       for (const [key, op] of this.operations.entries()) {
         if (
           normalizeGatewayUrl(op.gatewayUrl) === normalizedGateway &&
-          op.agentId === agentId
+          op.agentId === agentId &&
+          (op.node ?? null) === frameNode
         ) {
           matchedKeys.push(key);
         }
@@ -1466,8 +1499,9 @@ export class AgentLifecycleTracker {
     gatewayUrl: string,
     agentId: string,
     sessionId: string,
+    node?: string | null,
   ): void {
-    const key = agentLifecycleTargetKey(gatewayUrl, agentId, sessionId);
+    const key = agentLifecycleTargetKey(gatewayUrl, agentId, sessionId, node);
     this.cancelPoll(key);
     const removedOp = this.operations.delete(key);
     const removedSettled = this.settledResults.delete(key);
@@ -1501,6 +1535,7 @@ export class AgentLifecycleTracker {
       target.gatewayUrl,
       target.agentId,
       target.sessionId,
+      target.node,
     );
     const existing = this.operations.get(key);
     let reusedIdempotencyKey: string | null = null;
@@ -1545,6 +1580,7 @@ export class AgentLifecycleTracker {
       gatewayUrl: target.gatewayUrl,
       agentId: target.agentId,
       sessionId: target.sessionId,
+      ...(target.node ? { node: target.node } : {}),
       action,
       idempotencyKey,
       commandId: null,
@@ -1569,6 +1605,7 @@ export class AgentLifecycleTracker {
         action,
         idempotencyKey,
         expectedGatewayUrl: target.gatewayUrl,
+        ...(target.node ? { node: target.node } : {}),
         ...(context.expectedOperator
           ? { expectedOperator: context.expectedOperator }
           : {}),
@@ -1714,6 +1751,7 @@ export class AgentLifecycleTracker {
         sessionId: current.sessionId,
         action: current.action,
         expectedGatewayUrl: current.gatewayUrl,
+        ...(current.node ? { node: current.node } : {}),
         ...(handle.context.expectedOperator
           ? { expectedOperator: handle.context.expectedOperator }
           : {}),

@@ -22,6 +22,7 @@ import type { NexusSubagent } from "@/runtime/nexus/contract/types";
 import type { PersistedActionItem } from "@/runtime/types/projects";
 import type { AgentHealthSource, WaitingAgentSource } from "@/ports/attention";
 import type { PaletteItemSource } from "@/ports/palette";
+import type { PluginLanes } from "@/plugin/runtime/pluginLanes";
 
 export type {
   ChatControlRequestsAddOnCapability,
@@ -395,6 +396,8 @@ export interface PluginContext {
   events: {
     on<E>(stream: EventStream, handler: (event: E) => void): Unsubscribe;
   };
+  /** The Lens event bus (T-1170): this plugin's lanes. */
+  lanes?: PluginLanes;
   waitingAgentRequests?: { bind(source: WaitingAgentSource): void; bindHealth?(source: AgentHealthSource): void };
   paletteItems?: { bind(source: PaletteItemSource): void };
   fail: (action: string, error: unknown) => void;

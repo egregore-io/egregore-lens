@@ -75,3 +75,93 @@ test("by default install uses openExternalWebUrl (the lens:open-external path)",
 test("a window without setWindowOpenHandler is left alone", () => {
   assert.doesNotThrow(() => installExternalLinkHandler({ webContents: {} }, {}, () => {}));
 });
+
+test("will-navigate and main-frame will-frame-navigate block local file / non-entry reloads and route external web URLs", async () => {
+  const { EventEmitter } = require("node:events");
+  const webContents = new EventEmitter();
+  webContents.setWindowOpenHandler = () => {};
+  const win = { webContents };
+  const opened = [];
+  const logs = [];
+  const appEntry = { devUrl: "http://localhost:1421" };
+
+  installExternalLinkHandler(
+    win,
+    {},
+    (line) => logs.push(line),
+    async (href) => opened.push(href),
+    { appEntry },
+  );
+
+  const emitNav = (eventName, url, isMainFrame = true) => {
+    const event = {
+      url,
+      isMainFrame,
+      defaultPrevented: false,
+      preventDefault() {
+        this.defaultPrevented = true;
+      },
+    };
+    if (eventName === "will-navigate") {
+      webContents.emit("will-navigate", event, url, false, isMainFrame);
+    } else {
+      webContents.emit("will-frame-navigate", event);
+    }
+    return event;
+  };
+
+  // Same-origin /home/... path (T-1101 reload repro) must be prevented and NOT opened externally
+  const localSameOrigin = emitNav("will-navigate", "http://localhost:1421/home/developer/repo/tickets.md");
+  assert.equal(localSameOrigin.defaultPrevented, true);
+
+  // file:/// URL must be prevented and NOT opened externally
+  const fileNav = emitNav("will-navigate", "file:///home/developer/repo/tickets.md");
+  assert.equal(fileNav.defaultPrevented, true);
+
+  // Main-frame will-frame-navigate must also prevent local file / non-entry reloads
+  const frameLocalNav = emitNav("will-frame-navigate", "http://localhost:1421/home/developer/repo/tickets.md", true);
+  assert.equal(frameLocalNav.defaultPrevented, true);
+
+  // Subframe will-frame-navigate should NOT be blocked by the main-window navigation guard
+  const subframeNav = emitNav("will-frame-navigate", "https://example.com/embed", false);
+  assert.equal(subframeNav.defaultPrevented, false);
+
+  // External https:// main-frame navigation must be prevented and routed to system browser
+  const extNav = emitNav("will-navigate", "https://example.com/docs");
+  assert.equal(extNav.defaultPrevented, true);
+  await flush();
+  assert.deepEqual(opened, ["https://example.com/docs"]);
+
+  // Pinned dev entry URL (including query and hash) must be allowed
+  assert.equal(emitNav("will-navigate", "http://localhost:1421/").defaultPrevented, false);
+  assert.equal(emitNav("will-navigate", "http://localhost:1421/?legacyChat=1#contents").defaultPrevented, false);
+});
+
+test("packaged entry navigation guard allows dist/index.html and blocks file:///home/.../tickets.md", () => {
+  const { EventEmitter } = require("node:events");
+  const path = require("node:path");
+  const { pathToFileURL } = require("node:url");
+  const webContents = new EventEmitter();
+  webContents.setWindowOpenHandler = () => {};
+  const packagedEntry = path.resolve("/app/dist/index.html");
+  const appEntry = { packagedEntry };
+
+  installExternalLinkHandler({ webContents }, {}, () => {}, async () => {}, { appEntry });
+
+  const emitNav = (url) => {
+    const event = {
+      url,
+      isMainFrame: true,
+      defaultPrevented: false,
+      preventDefault() {
+        this.defaultPrevented = true;
+      },
+    };
+    webContents.emit("will-navigate", event, url, false, true);
+    return event;
+  };
+
+  assert.equal(emitNav(pathToFileURL(packagedEntry).href).defaultPrevented, false);
+  assert.equal(emitNav(`${pathToFileURL(packagedEntry).href}?legacyChat=1#section`).defaultPrevented, false);
+  assert.equal(emitNav("file:///home/developer/repo/tickets.md").defaultPrevented, true);
+});

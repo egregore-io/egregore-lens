@@ -27,10 +27,16 @@ from pydantic import (
 from lens_nexus.models import (
     AppliedSessionModel,
     ApproveEnrollmentResult,
+    DeviceAuthKind,
+    DeviceKind,
     DeviceScope,
     DevicesOverview,
     FrozenSessionModelSelection,
     IssuedEnrollment,
+    OwnerAuthState,
+    OwnerDeviceRole,
+    OwnerSignupChallengeResult,
+    OwnerSignupRegisterResult,
     PeerGrant,
     PeerGrantCapability,
     PeerGrantsPage,
@@ -56,6 +62,7 @@ from lens_nexus.models import (
     RemoteAccessCarrierMode,
     RemoteAccessSettingsResult,
     RevokeDeviceResult,
+    RevokeScope,
     RuntimeIncarnation,
     RuntimeLifecycleAction,
     RuntimeLifecycleJournalStatus,
@@ -123,6 +130,16 @@ class NexusStatusResult(_Camel):
     local_operator_project: str | None = Field(default=None, alias="localOperatorProject")
     source_generation: str | None = Field(
         default=None, alias="sourceGeneration", exclude_if=lambda value: value is None
+    )
+    gateway_push_unsupported: bool = Field(
+        default=False,
+        alias="gatewayPushUnsupported",
+        exclude_if=lambda value: not value,
+    )
+    gateway_push_unsupported_error: str | None = Field(
+        default=None,
+        alias="gatewayPushUnsupportedError",
+        exclude_if=lambda value: value is None,
     )
 
 
@@ -474,6 +491,15 @@ class NexusFrozenSessionModelSelection(FrozenSessionModelSelection):
     """Exact target authority frozen with one configured prompt."""
 
 
+def _normalize_node_hint(value: str | None) -> str | None:
+    if value is None:
+        return None
+    clean = value.strip().lower()
+    if not clean or len(clean) > 64:
+        raise ValueError("node hint must be 1..64 characters")
+    return clean
+
+
 class _ExactSessionArgs(_Camel):
     agent_id: StrictStr = Field(alias="agentId")
     session_id: StrictStr = Field(alias="sessionId")
@@ -499,12 +525,7 @@ class _ExactSessionArgs(_Camel):
     @field_validator("node")
     @classmethod
     def _valid_node_hint(cls, value: str | None) -> str | None:
-        if value is None:
-            return None
-        clean = value.strip().lower()
-        if not clean or len(clean) > 64:
-            raise ValueError("node hint must be 1..64 characters")
-        return clean
+        return _normalize_node_hint(value)
 
 
 class _GatewaySelectorArgs(_Camel):
@@ -921,7 +942,19 @@ class NexusQueueCommand(_Camel):
     created_at: int = Field(default=0, alias="createdAt")
     error: str | None = None
     error_code: StrictInt | None = Field(default=None, alias="errorCode", ge=-2147483648, le=2147483647)
+    # T-1021: the Gateway's structured terminal reason ("interrupted" after Stop).
+    # Malformed values are dropped, never a reason to refuse the queue read.
+    error_reason: str | None = Field(
+        default=None, alias="errorReason", exclude_if=lambda value: value is None
+    )
     correlation_owned: StrictBool | None = Field(default=None, alias="correlationOwned")
+
+    @field_validator("error_reason", mode="wrap")
+    @classmethod
+    def _bounded_error_reason(cls, value: Any, handler: Any) -> str | None:
+        if isinstance(value, str) and 0 < len(value) <= 64 and value.isascii() and value.isprintable():
+            return value
+        return None
 
 
 class NexusQueueSnapshotResult(_Camel):
@@ -1059,7 +1092,34 @@ class NexusQueueMutationResult(_Camel):
 
 
 class NexusCompactArgs(_ExactSessionMutationArgs):
-    pass
+    client_command_id: str | None = Field(default=None, alias="clientCommandId")
+
+
+class NexusCompactStatusArgs(_ExactSessionMutationArgs):
+    client_command_id: StrictStr = Field(alias="clientCommandId", min_length=1)
+
+
+class NexusCompactResult(_Camel):
+    ok: bool = True
+    status: Literal["done", "pending", "uncertain", "refused"] = "done"
+    client_command_id: str | None = Field(default=None, alias="clientCommandId")
+    timeout_ms: int | None = Field(default=None, alias="timeoutMs")
+    error: str | None = Field(default=None, exclude_if=lambda value: value is None)
+
+
+class NexusSwitchSessionModeArgs(_ExactSessionMutationArgs):
+    mode: Literal["headed", "headless"]
+
+
+class NexusSwitchSessionModeResult(_Camel):
+    ok: StrictBool
+    session_id: StrictStr = Field(alias="sessionId")
+    agent_id: StrictStr = Field(alias="agentId")
+    mode: Literal["headed", "headless"]
+    transport_mode: StrictStr = Field(alias="transportMode")
+    runtime_id: StrictStr | None = Field(
+        default=None, alias="runtimeId", exclude_if=lambda value: value is None
+    )
 
 
 class NexusSendNowArgs(_ExactSessionMutationArgs):
@@ -1124,12 +1184,18 @@ class NexusSessionSkillsResult(_Camel):
 
 class NexusAgentLifecycleArgs(_GatewaySelectorArgs):
     name: str
+    node: StrictStr | None = None
     expected_operator: NexusExpectedViewer | None = Field(
         default=None, alias="expectedOperator"
     )
     expected_source_generation: StrictStr | None = Field(
         default=None, alias="expectedSourceGeneration"
     )
+
+    @field_validator("node")
+    @classmethod
+    def _valid_node_hint(cls, value: str | None) -> str | None:
+        return _normalize_node_hint(value)
 
     @field_validator("expected_source_generation")
     @classmethod
@@ -1167,6 +1233,77 @@ class NexusAgentLaunchArgs(_Camel):
     project: str | None = None
     #: Headless = ACP + MCP, no TUI (wire: Mode toggle; default headed PTY).
     headless: bool = False
+    node: StrictStr | None = None
+    #: Optional ordered Nexus plugin config group ids (`T-1103`) applied at launch.
+    group_ids: list[str] | None = Field(default=None, alias="groupIds")
+
+    @field_validator("node")
+    @classmethod
+    def _valid_node_hint(cls, value: str | None) -> str | None:
+        return _normalize_node_hint(value)
+
+
+class NexusAgentConfigReadArgs(_Camel):
+    model_config = ConfigDict(
+        populate_by_name=True, serialize_by_alias=True, extra="forbid"
+    )
+
+    harness: Literal["claude", "agy", "codex", "opencode"] = "claude"
+    project: str | None = None
+    group_ids: list[str] | None = Field(default=None, alias="groupIds")
+    agent_id: str | None = Field(default=None, alias="agentId")
+
+
+class NexusAgentConfigReadResult(_Camel):
+    model_config = ConfigDict(
+        populate_by_name=True, serialize_by_alias=True, extra="forbid"
+    )
+
+    version: int
+    multi_group_mode: bool = Field(alias="multiGroupMode")
+    groups: dict[str, dict[str, Any]]
+    agent_groups: dict[str, list[str]] = Field(alias="agentGroups")
+    scopes: dict[str, dict[str, Any]]
+    effective: dict[str, Any]
+
+
+class NexusAgentConfigSetScopeArgs(_Camel):
+    model_config = ConfigDict(
+        populate_by_name=True, serialize_by_alias=True, extra="forbid"
+    )
+
+    scope: str
+    settings: dict[str, dict[str, Any]] | None = None
+    mcp_servers: dict[str, dict[str, Any] | None] | None = Field(
+        default=None, alias="mcpServers"
+    )
+    hub_grants: dict[str, str | None] | None = Field(default=None, alias="hubGrants")
+    skills: dict[str, dict[str, Any] | None] | None = None
+    reset: bool = False
+
+
+class NexusAgentConfigSetGroupsArgs(_Camel):
+    model_config = ConfigDict(
+        populate_by_name=True, serialize_by_alias=True, extra="forbid"
+    )
+
+    multi_group_mode: bool | None = Field(default=None, alias="multiGroupMode")
+    upsert_group: dict[str, str] | None = Field(default=None, alias="upsertGroup")
+    delete_group: str | None = Field(default=None, alias="deleteGroup")
+    assign_agent_id: str | None = Field(default=None, alias="assignAgentId")
+    group_ids: list[str] | None = Field(default=None, alias="groupIds")
+
+
+class NexusAgentConfigMutationResult(_Camel):
+    model_config = ConfigDict(
+        populate_by_name=True, serialize_by_alias=True, extra="forbid"
+    )
+
+    ok: bool = True
+    multi_group_mode: bool = Field(alias="multiGroupMode")
+    groups: dict[str, dict[str, Any]]
+    agent_groups: dict[str, list[str]] = Field(alias="agentGroups")
+    scopes: dict[str, dict[str, Any]]
 
 
 class NexusAgentLaunchResult(_Camel):
@@ -1184,12 +1321,18 @@ class NexusTerminalAttachArgs(_GatewaySelectorArgs):
     name: StrictStr | None = Field(default=None, min_length=1)
     agent_id: StrictStr | None = Field(default=None, alias="agentId", min_length=1)
     session_id: StrictStr | None = Field(default=None, alias="sessionId", min_length=1)
+    node: StrictStr | None = None
     cols: int | None = Field(default=None, gt=0, le=65535)
     rows: int | None = Field(default=None, gt=0, le=65535)
 
+    @field_validator("node")
+    @classmethod
+    def _valid_node_hint(cls, value: str | None) -> str | None:
+        return _normalize_node_hint(value)
+
     @model_validator(mode="after")
     def _complete_binding(self):
-        if self.model_fields_set.intersection({"agent_id", "session_id", "expected_gateway_url"}):
+        if self.model_fields_set.intersection({"agent_id", "session_id", "expected_gateway_url", "node"}):
             if not all(value and value.strip() for value in (self.agent_id, self.session_id, self.expected_gateway_url)):
                 raise ValueError("terminal binding requires Gateway, agentId and sessionId")
         elif not self.name or not self.name.strip():
@@ -1587,6 +1730,9 @@ class NexusAgentLifecycleSubmitArgs(_Camel):
     agent_id: StrictStr = Field(alias="agentId", min_length=1, max_length=256)
     session_id: StrictStr = Field(alias="sessionId", min_length=1, max_length=256)
     action: RuntimeLifecycleAction
+    node: StrictStr | None = None
+    harness: StrictStr | None = Field(default=None, min_length=1, max_length=64)
+    project: StrictStr | None = Field(default=None, min_length=1, max_length=256)
     idempotency_key: StrictStr | None = Field(
         default=None, alias="idempotencyKey", min_length=1, max_length=256
     )
@@ -1599,6 +1745,11 @@ class NexusAgentLifecycleSubmitArgs(_Camel):
     expected_source_generation: StrictStr | None = Field(
         default=None, alias="expectedSourceGeneration", min_length=1, max_length=256
     )
+
+    @field_validator("node")
+    @classmethod
+    def _valid_node_hint(cls, value: str | None) -> str | None:
+        return _normalize_node_hint(value)
 
     @field_validator("agent_id", "session_id")
     @classmethod
@@ -1639,6 +1790,7 @@ class NexusAgentLifecycleStatusArgs(_Camel):
     command_id: StrictStr = Field(alias="commandId", min_length=1, max_length=256)
     session_id: StrictStr = Field(alias="sessionId", min_length=1, max_length=256)
     action: RuntimeLifecycleAction | None = None
+    node: StrictStr | None = None
     expected_gateway_url: StrictStr | None = Field(
         default=None, alias="expectedGatewayUrl", min_length=1, max_length=512
     )
@@ -1648,6 +1800,11 @@ class NexusAgentLifecycleStatusArgs(_Camel):
     expected_source_generation: StrictStr | None = Field(
         default=None, alias="expectedSourceGeneration", min_length=1, max_length=256
     )
+
+    @field_validator("node")
+    @classmethod
+    def _valid_node_hint(cls, value: str | None) -> str | None:
+        return _normalize_node_hint(value)
 
     @field_validator("agent_id", "command_id", "session_id")
     @classmethod
@@ -1809,6 +1966,8 @@ class NexusDeviceIssueEnrollmentArgs(_GatewaySelectorArgs):
 class NexusDeviceApproveEnrollmentArgs(_GatewaySelectorArgs):
     enrollment_id: StrictStr = Field(alias="enrollmentId", min_length=1, max_length=256)
     confirmation_code: StrictStr = Field(alias="confirmationCode", min_length=1, max_length=64)
+    role: OwnerDeviceRole | None = None
+    owner_name: StrictStr | None = Field(default=None, alias="ownerName", max_length=256)
 
 
 class NexusDeviceRefuseEnrollmentArgs(_GatewaySelectorArgs):
@@ -1841,6 +2000,41 @@ class NexusRemoteAccessUpdateArgs(_GatewaySelectorArgs):
     relay_url: StrictStr | None = Field(
         default=None, alias="relayUrl", max_length=2048
     )
+    relay_consent_accepted: StrictBool | None = Field(
+        default=None, alias="relayConsentAccepted"
+    )
+
+
+class NexusOwnerAuthStateArgs(_GatewaySelectorArgs):
+    pass
+
+
+class NexusOwnerSignupChallengeArgs(_GatewaySelectorArgs):
+    owner_name: StrictStr | None = Field(default=None, alias="ownerName", max_length=256)
+
+
+class NexusOwnerPasskeyAssertion(_Camel):
+    authenticator_data_b64: StrictStr = Field(alias="authenticatorDataB64", min_length=1)
+    client_data_json_b64: StrictStr = Field(alias="clientDataJSONB64", min_length=1)
+    signature_b64: StrictStr = Field(alias="signatureB64", min_length=1)
+    type: Literal["webauthn.create", "webauthn.get"] | None = None
+
+
+class NexusOwnerSignupRegisterArgs(_GatewaySelectorArgs):
+    challenge_id: StrictStr = Field(alias="challengeId", min_length=1, max_length=256)
+    owner_name: StrictStr = Field(alias="ownerName", min_length=1, max_length=256)
+    label: StrictStr = Field(min_length=1, max_length=80)
+    device_kind: DeviceKind = Field(alias="deviceKind")
+    auth_kind: DeviceAuthKind = Field(alias="authKind")
+    public_key_spki_b64: StrictStr = Field(alias="publicKeySpkiB64", min_length=1)
+    credential_id: StrictStr = Field(alias="credentialId", min_length=1, max_length=512)
+    proof_assertion: NexusOwnerPasskeyAssertion = Field(alias="proofAssertion")
+
+
+class NexusOwnerPasskeyRevokeArgs(_GatewaySelectorArgs):
+    device_id: StrictStr | None = Field(default=None, alias="deviceId", min_length=1, max_length=256)
+    scope: RevokeScope = "everywhere"
+    reason: StrictStr | None = Field(default=None, max_length=240)
 
 
 NexusDevicesOverviewResult = DevicesOverview
@@ -1850,3 +2044,6 @@ NexusRefuseEnrollmentResult = RefuseEnrollmentResult
 NexusUpdateDeviceGrantsResult = UpdateDeviceGrantsResult
 NexusRevokeDeviceResult = RevokeDeviceResult
 NexusRemoteAccessSettingsResult = RemoteAccessSettingsResult
+NexusOwnerAuthStateResult = OwnerAuthState
+NexusOwnerSignupChallengeResult = OwnerSignupChallengeResult
+NexusOwnerSignupRegisterResult = OwnerSignupRegisterResult

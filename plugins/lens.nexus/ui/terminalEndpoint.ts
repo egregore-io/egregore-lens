@@ -5,10 +5,15 @@
 import type { ExactAgentIdentity } from "./exactAgentSideChat";
 
 export function agentTerminalEndpoint(name: string, identity?: ExactAgentIdentity) {
+  const node = identity?.node?.trim().toLowerCase() || undefined;
   return {
     providerId: "lens.plugins.nexus.terminal",
     endpointId: identity
-      ? `session:${JSON.stringify([identity.gatewayUrl, identity.agentId, identity.sessionId])}`
+      ? `session:${JSON.stringify(
+          node
+            ? [identity.gatewayUrl, identity.agentId, identity.sessionId, node]
+            : [identity.gatewayUrl, identity.agentId, identity.sessionId],
+        )}`
       : name,
     title: name,
     writable: true,

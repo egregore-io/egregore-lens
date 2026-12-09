@@ -112,6 +112,7 @@ import {
   type PluginFailureReporter,
 } from "./runtime/backendInvoke";
 import { createPluginEvents } from "./runtime/pluginEvents";
+import { createPluginLanes } from "./runtime/pluginLanes";
 import { createChatPlaneContract } from "./chat-plane";
 import {
   createEditorPlaneContract,
@@ -1131,6 +1132,7 @@ function buildCtx(
       ? createPluginStorage(manifest.id)
       : undefined,
     events: createPluginEvents(manifest.capabilities ?? []),
+    lanes: createPluginLanes(manifest),
     waitingAgentRequests: manifest.capabilities?.includes("events:hook-requests")
       ? {
           bind(source) {

@@ -87,6 +87,7 @@ from lens.schemas import (
     ProjectGitChangesArgs,
     ProjectGitChangesResult,
     ProjectListResult,
+    ProjectsCliContext,
     ProjectManagerChangeArgs,
     ProjectManagerGetArgs,
     ProjectManagerSelectArgs,
@@ -128,6 +129,12 @@ logger = logging.getLogger(__name__)
 
 class ProjectsService(CommandService):
     name = "projects"
+
+    @register_command
+    async def cli_context(self, app_handle: "AppHandle") -> ProjectsCliContext:
+        """wire: projects.cli_context"""
+        from lens.domains.comments.authority import profile_binding
+        return ProjectsCliContext(profile_binding=profile_binding())
 
     @register_command
     async def project_docs_list(self, body: ProjectDocsListArgs, app_handle: "AppHandle") -> ProjectDocsListResult:

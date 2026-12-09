@@ -9,18 +9,17 @@ consistency and stamping calling-agent attribution on every mutation.
 
 from __future__ import annotations
 
+import logging
+
 import json
 import re
 import time
 import uuid
 from typing import Any
 
-from lens.bridge_events import emit_change
 from lens.domains.comments.availability import require_available as require_comments_available
-from lens.domains.comments.threads import (
-    _CHANGE_CHANNEL as COMMENTS_CHANGE_CHANNEL,
-    comment_threads_list_impl,
-)
+from lens.domains.comments.threads import comment_threads_list_impl
+from lens.domains.projects import board_lane
 from lens.domains.projects.action_board_rules import multiline_text, single_line_text
 from lens.domains.projects.action_column_rules import ColumnsCache, item_scope, read_scope_columns
 from lens.domains.projects.action_item_associations import (
@@ -678,19 +677,17 @@ async def _comment_item(
             if not entry_id:
                 raise RuntimeError("failed to append opening agent comment")
             action = "opened"
-
-    thread_ref_label = f"T-{ref_number}/TH-{t_ref_num}" if ref_number is not None else f"TH-{t_ref_num}"
-    emit_change(
-        app_handle,
-        COMMENTS_CHANGE_CHANNEL,
-        {
+        # T-1170 B3: a ticket discussion's change rides the board lane,
+        # queued in this transaction so it commits with the comment.
+        board_lane.stage_thread(conn, {
             "threadId": thread_id,
             "subjectKind": "task",
             "subjectKey": item_id,
             "change": "thread_opened" if action == "opened" else "entry_appended",
             "entryId": entry_id,
-        },
-    )
+        })
+
+    thread_ref_label = f"T-{ref_number}/TH-{t_ref_num}" if ref_number is not None else f"TH-{t_ref_num}"
     return {
         "itemId": item_id,
         "threadId": thread_id,
@@ -840,6 +837,17 @@ async def _delete_item(
 
 def register(host: BackendHost) -> None:
     """Bind all Action Board MCP agent tools on the plugin host."""
+    # T-1170 B3: lens.action-board/items lives in the board's own store file,
+    # bound now, before any window can subscribe (or the bus would bind it to
+    # its default store and refuse the first board write).
+    lanes = getattr(host, "lanes", None)
+    if lanes is not None:
+        from lens.stores.scaffold_cache import UI_CACHE_DB_PATH
+
+        try:
+            lanes.bind_store("lens.action-board/items", UI_CACHE_DB_PATH)
+        except Exception:
+            logging.getLogger(__name__).exception("could not bind lens.action-board/items to the board store")
     host.tool("list_items", _list_items)
     host.tool("get_item", _get_item)
     host.tool("create_item", _create_item, scope_resolver=_create_scope_resolver)

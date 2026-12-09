@@ -8,7 +8,9 @@ import {
   normalizeMockupPath,
   readMockupApproval,
   sameMockupFamily,
+  ticketsAttachingMockup,
 } from "./mockupApproval";
+import type { ActionItemDocument } from "@/runtime/types/projects";
 
 function ticket(overrides: Partial<PersistedActionItem> = {}): PersistedActionItem {
   return {
@@ -197,5 +199,51 @@ describe("findTicketByIdOrRef", () => {
     expect(findTicketByIdOrRef("t-1040", items)?.id).toBe("uuid-1");
     expect(findTicketByIdOrRef("T-9999", items)).toBeNull();
     expect(findTicketByIdOrRef(undefined, items)).toBeNull();
+  });
+});
+
+describe("ticketsAttachingMockup", () => {
+  const folder = "/home/e/p/egregore-nexus/.git/internal-docs/mockups/gateway-signup-mockups";
+  function attached(itemId: string, target: string, kind: ActionItemDocument["kind"] = "file"): ActionItemDocument {
+    return {
+      id: `doc-${itemId}-${target}`, item_id: itemId, kind, target, label: "", file_name: target.split("/").pop() ?? "",
+      location: "", exists: true, is_image: false, created_at: 1, created_by: "operator",
+    };
+  }
+  const primaryTicket = ticket({ id: "uuid-1108", ref: "T-1108", title: "Gateway signup" });
+  const secondaryTicket = ticket({ id: "uuid-1200", ref: "T-1200", title: "Other" });
+
+  it("finds the ticket a newer version inherits from a file attached in the same <topic>-mockups folder", () => {
+    const matches = ticketsAttachingMockup(`${folder}/signup-v2.html`, [attached("uuid-1108", `${folder}/signup-v1.html`)], [primaryTicket, secondaryTicket]);
+    expect(matches.map((item) => item.ref)).toEqual(["T-1108"]);
+  });
+
+  it("prefers the ticket with the exact file attached over a folder match", () => {
+    const matches = ticketsAttachingMockup(
+      `${folder}/signup-v2.html`,
+      [attached("uuid-1108", `${folder}/signup-v1.html`), attached("uuid-1200", `${folder}//signup-v2.html`)],
+      [primaryTicket, secondaryTicket],
+    );
+    expect(matches.map((item) => item.ref)).toEqual(["T-1200"]);
+  });
+
+  it("returns every ticket that matches so the caller can ask, once per ticket", () => {
+    const matches = ticketsAttachingMockup(
+      `${folder}/signup-v2.html`,
+      [
+        attached("uuid-1108", `${folder}/signup-v1.html`),
+        attached("uuid-1108", `${folder}/index.html`),
+        attached("uuid-1200", `${folder}/signup-v1.html`),
+      ],
+      [primaryTicket, secondaryTicket],
+    );
+    expect(matches.map((item) => item.ref)).toEqual(["T-1108", "T-1200"]);
+  });
+
+  it("ignores links, other folders, a plain mockups/ folder and tickets it cannot see", () => {
+    expect(ticketsAttachingMockup(`${folder}/signup-v2.html`, [attached("uuid-1108", `https://x.test${folder}/a.html`, "url")], [primaryTicket])).toEqual([]);
+    expect(ticketsAttachingMockup(`${folder}/signup-v2.html`, [attached("uuid-1108", "/work/other-mockups/a.html")], [primaryTicket])).toEqual([]);
+    expect(ticketsAttachingMockup("/work/mockups/b.html", [attached("uuid-1108", "/work/mockups/a.html")], [primaryTicket])).toEqual([]);
+    expect(ticketsAttachingMockup(`${folder}/signup-v2.html`, [attached("uuid-9", `${folder}/signup-v1.html`)], [primaryTicket])).toEqual([]);
   });
 });

@@ -9,6 +9,7 @@
 // xdg-open with the account's real HOME and XDG settings.
 
 const { openExternalWebUrl } = require("./openExternal.cjs");
+const { isLensAppDocumentUrl } = require("./terminalIpc.cjs");
 
 function externalUrl(raw) {
   let parsed;
@@ -18,6 +19,15 @@ function externalUrl(raw) {
     return null;
   }
   return parsed.protocol === "https:" || parsed.protocol === "http:" ? parsed.href : null;
+}
+
+function isSameDevOrigin(raw, appEntry) {
+  if (!appEntry || typeof appEntry.devUrl !== "string") return false;
+  try {
+    return new URL(String(raw)).origin === new URL(appEntry.devUrl).origin;
+  } catch {
+    return false;
+  }
 }
 
 function externalLinkWindowOpenHandler(openExternal, log = () => {}) {
@@ -34,10 +44,56 @@ function externalLinkWindowOpenHandler(openExternal, log = () => {}) {
   };
 }
 
-function installExternalLinkHandler(win, shell, log, openExternal = openExternalWebUrl) {
-  win.webContents.setWindowOpenHandler?.(
-    externalLinkWindowOpenHandler((href) => openExternal(href, shell), log),
-  );
+function mainFrameNavigationHandler(appEntry, openExternal, log = () => {}) {
+  return (event, url, _isInPlace, isMainFrame) => {
+    const mainFrame =
+      typeof isMainFrame === "boolean"
+        ? isMainFrame
+        : typeof event?.isMainFrame === "boolean"
+          ? event.isMainFrame
+          : true;
+    if (!mainFrame) return;
+
+    const targetUrl = typeof url === "string" ? url : event?.url;
+    if (isLensAppDocumentUrl(targetUrl, appEntry)) return;
+
+    event?.preventDefault?.();
+    const href = externalUrl(targetUrl);
+    if (href && !isSameDevOrigin(href, appEntry)) {
+      Promise.resolve()
+        .then(() => openExternal(href))
+        .catch((error) => log(`[lens:open-external] ${error?.message ?? error}`));
+    } else {
+      log(`[lens:navigation] refused main-frame navigation: ${String(targetUrl).slice(0, 80)}`);
+    }
+  };
 }
 
-module.exports = { externalUrl, externalLinkWindowOpenHandler, installExternalLinkHandler };
+function installExternalLinkHandler(
+  win,
+  shell,
+  log = () => {},
+  openExternal = openExternalWebUrl,
+  options = {},
+) {
+  const openInSystemBrowser = (href) => openExternal(href, shell);
+  win?.webContents?.setWindowOpenHandler?.(
+    externalLinkWindowOpenHandler(openInSystemBrowser, log),
+  );
+  if (typeof win?.webContents?.on === "function") {
+    const guardNavigation = mainFrameNavigationHandler(
+      options.appEntry,
+      openInSystemBrowser,
+      log,
+    );
+    win.webContents.on("will-navigate", guardNavigation);
+    win.webContents.on("will-frame-navigate", guardNavigation);
+  }
+}
+
+module.exports = {
+  externalUrl,
+  externalLinkWindowOpenHandler,
+  mainFrameNavigationHandler,
+  installExternalLinkHandler,
+};

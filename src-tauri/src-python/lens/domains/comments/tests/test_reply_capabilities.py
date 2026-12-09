@@ -10,6 +10,8 @@ from typing import Any
 
 import pytest
 
+from lens.domains.comments.tests.conftest import thread_changes
+
 from lens.domains.comments.tests.test_comment_admission import (  # noqa: F401 - fixture
     _FakeHandle,
     admit,
@@ -80,7 +82,8 @@ def test_a_reply_is_appended_with_honest_provenance_and_consumes_the_capability(
     assert _capability(store["db"], by["prism"].request_id)[0] == "consumed"
     assert len(db_rows(store["db"], "comment_reply_capabilities")) == 3, "nothing minted for mentions"
     assert not Path(by["prism"].credential_path).exists()
-    assert store["events"][-1][1]["change"] == "reply"
+    # T-1170 B3: a ticket discussion's reply is queued on the board lane.
+    assert thread_changes(store["lane"])[-1][1]["change"] == "reply"
 
 
 def test_an_identical_resubmission_recovers_the_receipt_even_after_expiry_or_close(store, monkeypatch):
@@ -95,12 +98,14 @@ def test_an_identical_resubmission_recovers_the_receipt_even_after_expiry_or_clo
     later = caps._now_ms() + 2 * 86_400_000
     monkeypatch.setattr(caps, "_now_ms", lambda: later)
     entries_before, emitted = _entries(s["thread"].id), len(store["events"])
+    queued = len(store["lane"])
 
     again = reply(store["db"], by["prism"].request_id, token, "Done.", metadata={"v": 1, "mentions": []})
 
     assert again == first
     assert _entries(s["thread"].id) == entries_before
     assert len(store["events"]) == emitted
+    assert len(store["lane"]) == queued, "a recovered receipt queues nothing on the board lane"
     _refused("conflict", lambda: reply(store["db"], by["prism"].request_id, token, "Done!"))
 
 
@@ -126,8 +131,10 @@ def test_concurrent_identical_replies_consume_once_and_all_get_the_same_receipt(
     assert errors == []
     assert len(results) == 6 and all(r == results[0] for r in results)
     assert [e.source for e in _entries(s["thread"].id)].count("local_reply_door") == 1
-    assert [name for name, payload in store["events"] if payload.get("change") == "reply"] == [
-        "comment_threads_changed"]
+    # T-1170 B3: one reply, so one thread.changed on the board lane.
+    assert [key for key, payload in thread_changes(store["lane"]) if payload.get("change") == "reply"] == [
+        f"thread:{s['thread'].id}"]
+    assert [name for name, payload in store["events"] if payload.get("change") == "reply"] == []
 
 
 def test_invalid_capabilities_reveal_nothing_and_consume_nothing(store):
@@ -206,9 +213,10 @@ def test_explicit_cancel_and_authority_revocation(store):
 
     _s, by = _admitted(store)
     token = read_token(by["carol"].credential_path)
-    emitted = len(store["events"])
+    emitted, queued = len(store["events"]), len(store["lane"])
     assert run(cancel_reply_capability(by["carol"].request_id, _FakeHandle())) == "revoked"
     assert len(store["events"]) == emitted, "cancel emits no change event"
+    assert len(store["lane"]) == queued, "cancel queues no change event"
     assert not Path(by["carol"].credential_path).exists()
     assert run(cancel_reply_capability(by["carol"].request_id, _FakeHandle())) == "revoked"
     assert _capability(store["db"], by["carol"].request_id)[:2] == ("revoked", "cancelled")

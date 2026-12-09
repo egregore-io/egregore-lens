@@ -3,26 +3,40 @@ import { MessageSquarePlus, MousePointer2 } from "lucide-react";
 import { useLensRuntimeOptional } from "@/runtime";
 import type { ReviewFile, ReviewMark, ReviewVersion as StoredVersion } from "@/runtime/types/reviews";
 import { useRuntimeCommentsPort } from "@/ports/comments/runtimeCommentsPort";
+import type { CommentDelivery, CommentDeliveryTarget } from "@/ports/comments/CommentDeliveryPort";
+import type { CommentEntry } from "@/runtime/types/comments";
 import { useOperatorIdentity } from "@/stores/extensions/operatorIdentity";
-import { useProjectCommentDelivery } from "@/stores/extensions/commentDelivery";
 import { formatRelativeTime } from "@/ui/design/utils/relativeTime";
-import type { CommentMentionControl, MentionCandidate } from "@/ui/features/comments/CommentMentions";
-import { targetsInPickerOrder } from "@/ui/features/comments/CommentThreadParts";
-import { fileCommentProjectId, useActiveProjectId } from "@/ui/features/explorer/useFileReaderComments";
+import { canDeliver } from "@/ui/features/comments/useCommentThreads";
+import { captureReviewSnapshot } from "@/ui/features/explorer/review/captureReviewSnapshot";
 import { reviewEntryAuthor } from "@/ui/features/explorer/review/reviewAuthor";
 import { ReviewLayer } from "@/ui/features/explorer/review/ReviewLayer";
+import {
+  buildReviewMentionControl,
+  resolveReviewMentionTarget,
+  unsentReviewMentionsNotice,
+  REVIEW_MENTION_HINT,
+} from "@/ui/features/explorer/review/reviewMentions";
+import { reviewSnapshotViewport, withReviewSnapshotOverlay } from "@/ui/features/explorer/review/reviewSnapshotViewport";
 import type { ReviewNote } from "@/ui/features/explorer/review/reviewTypes";
+import {
+  reviewSnapshotItems,
+  sendReviewSnapshot,
+  type ReviewSnapshotItem,
+} from "@/ui/features/explorer/review/sendReviewSnapshot";
 import { MockupCanvas } from "./MockupCanvas";
 import { MockupCompareView, type ComparePane } from "./MockupCompareView";
 import type { MockupHeaderState, MockupHeaderVersionOption } from "./mockupHeader";
 import { countChangedTextRuns, useSiblingMockupVersions } from "./mockupVersions";
+import { useMockupOwner } from "./useMockupOwner";
 
 // T-332 (C47 N1): review a mock-up with the file review's own store and layer. Notes, replies,
 // resolve, keep, delete and text edits go through comments.review exactly as Files does; only the
-// canvas differs (the live mock-up, served by Lens). Sending waits for the shared batch path
-// (T-1035, C47 N2), so the rail says notes are saved but not sent.
+// canvas differs (the live mock-up, served by Lens). T-1172 (C47 N2): Send all and @mentions go to
+// the mock-up's owner through Files' marked-page batch (sendReviewSnapshot), with the visible
+// canvas as the screenshot.
 
-export const MOCKUP_SEND_PENDING = "Sending isn't available here yet. Notes are saved.";
+const LATEST_VERSION_HINT = "Switch to the latest version to send.";
 
 const MIN_ZOOM = 0.6;
 const MAX_ZOOM = 1.6;
@@ -34,6 +48,8 @@ export type MockupReviewHostProps = Readonly<{
   inSurfaceFrame?: boolean;
   onHeaderChange?: (state: MockupHeaderState | null) => void;
   onSelectPath?: (path: string) => void;
+  /** The agent whose chat message opened the mock-up: its default owner (T-1172). */
+  sourceAgent?: string | null;
 }>;
 
 type Served =
@@ -161,7 +177,28 @@ export function MockupReviewHost(props: MockupReviewHostProps) {
   return <MockupReviewVisit key={props.path} {...props} />;
 }
 
-function MockupReviewVisit({ path, name, inSurfaceFrame, onHeaderChange, onSelectPath }: MockupReviewHostProps) {
+function sentMessage(
+  count: number, label: string, attached: boolean, withheld: boolean, warning?: string, notice?: string | null,
+): string {
+  const notes = `${count} ${count === 1 ? "note" : "notes"}`;
+  return [
+    attached ? `Sent ${notes} to ${label} with a screenshot of the mock-up.` : `Sent ${notes} to ${label}.`,
+    withheld ? "The image was not delivered because the owner cannot open a file from this machine." : null,
+    notice,
+    warning,
+  ]
+    .filter(Boolean)
+    .join(" ");
+}
+
+function MockupReviewVisit({
+  path,
+  name,
+  inSurfaceFrame,
+  onHeaderChange,
+  onSelectPath,
+  sourceAgent = null,
+}: MockupReviewHostProps) {
   const api = useLensRuntimeOptional()?.comments.review;
   const port = useRuntimeCommentsPort();
   const siblings = useSiblingMockupVersions(path);
@@ -177,6 +214,10 @@ function MockupReviewVisit({ path, name, inSurfaceFrame, onHeaderChange, onSelec
   const [compareRightId, setCompareRightId] = useState<string | null>(null);
   const [zoom, setZoom] = useState(1);
   const [fitZoom, setFitZoom] = useState(true);
+  const [sendStatus, setSendStatus] = useState<{ message: string; error?: boolean } | null>(null);
+  const [sending, setSending] = useState(false);
+  const sendOperation = useRef<object | null>(null);
+  const host = useRef<HTMLDivElement>(null);
   const onHeaderChangeRef = useRef(onHeaderChange);
   onHeaderChangeRef.current = onHeaderChange;
   const onSelectPathRef = useRef(onSelectPath);
@@ -284,37 +325,16 @@ function MockupReviewVisit({ path, name, inSurfaceFrame, onHeaderChange, onSelec
   const generation = useRef(0);
   const reading = useRef(0);
   const canonical = useRef(path);
-  const activeProject = useActiveProjectId();
-  const project = fileCommentProjectId({
-    fileProjectId: file?.project_id ?? null,
-    activeProjectId: activeProject,
-    settled: !!file,
-  });
   const operator = useOperatorIdentity({ projectId: file?.project_id ?? null });
-  const delivery = useProjectCommentDelivery({ projectId: project });
-  const mentionCandidates = useMemo<MentionCandidate[]>(() => {
-    if (!delivery?.targets.length) return [];
-    const pmId = delivery.projectManagerLinkId ?? null;
-    return targetsInPickerOrder(delivery.targets, pmId).map((target) => ({
-      key: target.linkId,
-      label: target.label,
-      seed: target.recipient.targetId,
-      pm: target.linkId === pmId,
-      projectId: target.recipient.projectId,
-    }));
-  }, [delivery]);
-  const mentionControl = useMemo<CommentMentionControl | null>(() => {
-    if (!mentionCandidates.length) return null;
-    return {
-      candidates: mentionCandidates,
-      reachOf: () => ({
-        notified: false,
-        reason: "Not sent yet — mockup delivery lands next.",
-      }),
-      onPick: () => undefined,
-      onRemove: () => undefined,
-    };
-  }, [mentionCandidates]);
+  const snapshotItems = useMemo(() => (file ? reviewSnapshotItems(file.marks) : []), [file]);
+  const owner = useMockupOwner({ path, file, sourceAgent, hasDrafts: snapshotItems.length > 0 });
+  const { project, standalone, delivery } = owner;
+  // @mentions offer the same recipients Files offers for this file (its project, or the roster).
+  const mentionControl = useMemo(
+    () => buildReviewMentionControl(delivery?.targets ?? [], delivery?.projectManagerLinkId ?? null),
+    [delivery],
+  );
+  const ownerControl = owner.chip;
 
   const publish = useCallback((next: ReviewFile) => {
     canonical.current = next.path;
@@ -516,6 +536,7 @@ function MockupReviewVisit({ path, name, inSurfaceFrame, onHeaderChange, onSelec
       comparing,
       zoom,
       fitZoom,
+      ...(ownerControl ? { ownerControl } : {}),
       onVersionChange: selectVersion,
       onSelectLook: enterLook,
       onSelectNote: enterNote,
@@ -541,6 +562,7 @@ function MockupReviewVisit({ path, name, inSurfaceFrame, onHeaderChange, onSelec
     comparing,
     zoom,
     fitZoom,
+    ownerControl,
     selectVersion,
     enterLook,
     enterNote,
@@ -586,8 +608,16 @@ function MockupReviewVisit({ path, name, inSurfaceFrame, onHeaderChange, onSelec
     ++generation.current;
     publish(next);
   };
-  const notes = file.marks.map((mark) =>
-    mockupNoteView(
+  const historical = shown.number !== latest;
+  // As in Files' standalone mode, a mock-up in no project sends only its own notes, never ones
+  // saved under some project's link.
+  const sendableIds = new Set(
+    snapshotItems
+      .filter(({ mark }) => mark.thread.project_id === (standalone ? null : project))
+      .map(({ mark }) => mark.thread.id),
+  );
+  const notes = file.marks.map((mark) => ({
+    ...mockupNoteView(
       mark,
       file.versions.find(
         (v) =>
@@ -596,11 +626,150 @@ function MockupReviewVisit({ path, name, inSurfaceFrame, onHeaderChange, onSelec
       shown,
       operator?.name,
     ),
-  );
+    sendable: sendableIds.has(mark.thread.id),
+  }));
   const ready = served?.status === "ready" && served.hash === `${shown.number}:${shown.source_hash}` ? served : null;
+  const target = owner.target;
+  let sendUnavailable: string | undefined;
+  if (!canDeliver(port)) sendUnavailable = "Agent delivery is unavailable";
+  else if (!project && !standalone) sendUnavailable = "Choose a project to send notes";
+  else if (!delivery) sendUnavailable = "Agent delivery is unavailable";
+  else if (owner.ownership.saving) sendUnavailable = "Saving file owner…";
+  else if (delivery.loading || owner.ownership.loading) sendUnavailable = "Loading recipients…";
+  else if (!target) {
+    sendUnavailable =
+      delivery.unavailableReason ||
+      (delivery.targets.length ? "Choose a file owner to send." : "No agents available for this mock-up.");
+  }
+  if (historical) sendUnavailable = LATEST_VERSION_HINT;
+  else if (sending) sendUnavailable = "Sending notes…";
+
+  /** Files' marked-page batch: admit each note for the recipient, capture the visible canvas, send once. */
+  const deliver = async (
+    items: readonly ReviewSnapshotItem[],
+    recipient: CommentDeliveryTarget,
+    route: CommentDelivery,
+    { exactEntry = false, notice = null, ...options }: {
+      directWithoutOwner?: boolean; mentionTriggered?: boolean; exactEntry?: boolean; includeScreenshot?: boolean;
+      /** Said after a successful send, e.g. which other mentioned agents were not sent. */
+      notice?: string | null;
+    } = {},
+  ) => {
+    const root = host.current;
+    if (!root || !canDeliver(port)) throw new Error("Agent delivery is unavailable");
+    if (sendOperation.current) throw new Error("A send is already running.");
+    const operation = {};
+    const renditionPath = canonical.current;
+    const version = shown.number;
+    const hash = shown.hash;
+    sendOperation.current = operation;
+    setSending(true);
+    setSendStatus(null);
+    const requireCurrent = () => {
+      if (sendOperation.current !== operation || canonical.current !== renditionPath || !root.isConnected) {
+        throw new Error("The mock-up or its recipient changed before sending. Try again.");
+      }
+    };
+    try {
+      const result = await sendReviewSnapshot({
+        path: renditionPath,
+        items,
+        port,
+        delivery: route,
+        target: recipient,
+        requireCurrent,
+        ...options,
+        prepare: async (attach) => {
+          let sha256: string | null = null;
+          if (attach) {
+            const stage = root.querySelector<HTMLElement>(".mockups-canvas");
+            if (!stage) throw new Error("Show the mock-up on the canvas before sending.");
+            // T-1128: the screenshot is the visible canvas, so it must show the box and number of
+            // every note it carries; otherwise the agent cannot tell what a note is about.
+            const markedViewport = () => {
+              const viewport = reviewSnapshotViewport(stage, ".mockups-artboard");
+              if (!viewport) throw new Error("Show the mock-up on the canvas before sending.");
+              const pins = Array.from(stage.querySelectorAll<HTMLElement>("[data-review-pin]"));
+              const unmarked = items.find(({ mark }) => !pins.some((pin) =>
+                pin.isConnected && pin.dataset.reviewPin === mark.thread.id && viewport.hasVisiblePin(pin)));
+              if (unmarked) {
+                throw new Error(`Scroll so note ${unmarked.mark.number} is on the canvas to send it with a screenshot.`);
+              }
+              return viewport;
+            };
+            markedViewport();
+            // Hide the pane's floating controls too, not only the review chrome.
+            const overlay = root.closest<HTMLElement>(".mockups-surface") ?? root;
+            sha256 = (
+              await withReviewSnapshotOverlay(overlay, async () => captureReviewSnapshot(markedViewport().bounds))
+            ).sha256;
+          }
+          requireCurrent();
+          const current = await api.open(path);
+          requireCurrent();
+          const newest = current.versions.at(-1);
+          if (current.path !== renditionPath || newest?.number !== version || newest.hash !== hash) {
+            saved(current);
+            throw new Error(LATEST_VERSION_HINT);
+          }
+          return { sha256, version };
+        },
+        prepareEntry: async ({ mark, entry: chosen }, sendVersion) => {
+          requireCurrent();
+          // A mention sends the exact entry it was written in, already marked for this version.
+          if (exactEntry) return chosen;
+          const entry = await api.sendEntry(path, mark.thread.id, sendVersion);
+          requireCurrent();
+          return entry;
+        },
+      });
+      if (root.isConnected) {
+        setSendStatus({
+          message: sentMessage(
+            result.count, recipient.label, result.attached, result.screenshotWithheld, result.warning, notice,
+          ),
+        });
+      }
+    } finally {
+      if (sendOperation.current === operation) sendOperation.current = null;
+      if (root.isConnected) {
+        setSending(false);
+        await refresh();
+      }
+    }
+  };
+  /** A note or reply naming an agent goes to that agent at once, as in Files. */
+  const deliverMention = async (mark: ReviewMark, entryId: string, body: string) => {
+    if (historical || !delivery || !canDeliver(port)) return;
+    const mentioned = resolveReviewMentionTarget(body, delivery.targets);
+    if (!mentioned) return;
+    try {
+      const entry: CommentEntry = await api.sendEntry(path, mark.thread.id, shown.number, entryId);
+      if (entry.id !== entryId) throw new Error("A concurrent comment changed this thread before sending.");
+      await deliver([{ mark, entry }], mentioned, delivery, {
+        directWithoutOwner: Boolean(standalone && mentioned.direct),
+        mentionTriggered: true,
+        exactEntry: true,
+        notice: unsentReviewMentionsNotice(body, delivery.targets),
+      });
+    } catch (error) {
+      if (host.current?.isConnected) {
+        setSendStatus({
+          message: error instanceof Error ? error.message : "Could not send the note.",
+          error: true,
+        });
+      }
+    }
+  };
 
   return (
-    <div className="review-host mockups-review" onKeyDownCapture={handleKeyDown}>
+    <div className="review-host mockups-review" onKeyDownCapture={handleKeyDown} ref={host}>
+      {!inSurfaceFrame && ownerControl ? <div className="mockups-owner-row">{ownerControl}</div> : null}
+      {sendStatus ? (
+        <p className="review-host-status" role={sendStatus.error ? "alert" : "status"}>
+          {sendStatus.message}
+        </p>
+      ) : null}
       {readError && (
         <div className="review-error" role="alert">
           {readError} {retry}
@@ -631,7 +800,8 @@ function MockupReviewVisit({ path, name, inSurfaceFrame, onHeaderChange, onSelec
         tool={reviewTool}
         onToolChange={handleToolChange}
         toolInactive={canvasMode === "look"}
-        deliveryDisabledReason={MOCKUP_SEND_PENDING}
+        recipientLabel={target?.label}
+        deliveryDisabledReason={sendUnavailable}
         hideToolbar={Boolean(inSurfaceFrame)}
         zoom={zoom}
         onZoomChange={handleZoomChange}
@@ -640,7 +810,8 @@ function MockupReviewVisit({ path, name, inSurfaceFrame, onHeaderChange, onSelec
         onNotesOpenChange={setNotesOpen}
         hideFloatingCardWhenNotesOpen={true}
         mentions={mentionControl}
-        mentionHint="To send to an agent, type @"
+        mentionHint={REVIEW_MENTION_HINT}
+        screenshotOption
         renderCanvas={(controls) =>
           ready ? (
             <MockupCanvas
@@ -697,12 +868,22 @@ function MockupReviewVisit({ path, name, inSurfaceFrame, onHeaderChange, onSelec
           });
           saved(next);
           if (!next.created_thread_id) throw new Error("Saved note has no discussion ID.");
+          const created = next.marks.find((m) => m.thread.id === next.created_thread_id);
+          const entryId = created?.entries.find((e) => e.number === 1)?.id ?? created?.entries[0]?.id;
+          if (created && entryId) await deliverMention(created, entryId, body);
           return next.created_thread_id;
         }}
         onReply={async (id, body) => {
           if (markFor(id).thread.state === "closed") await port.reopenThread(id);
           try {
-            await port.appendComment(id, body);
+            const appended = await port.appendComment(id, body);
+            const entryId = appended?.id;
+            if (entryId && resolveReviewMentionTarget(body, delivery?.targets ?? [])) {
+              const latestFile = await api.open(path);
+              saved(latestFile);
+              const fresh = latestFile.marks.find((m) => m.thread.id === id) ?? markFor(id);
+              await deliverMention(fresh, entryId, body);
+            }
           } finally {
             await refresh();
           }
@@ -717,8 +898,14 @@ function MockupReviewVisit({ path, name, inSurfaceFrame, onHeaderChange, onSelec
           saved(await api.edit({ path, version: shown.number, edits }));
           setChosenVersion(null);
         }}
-        onSend={async () => {
-          throw new Error(MOCKUP_SEND_PENDING);
+        onSend={async (ids, sendOptions) => {
+          if (sendUnavailable || !target || !delivery) throw new Error(sendUnavailable ?? "Choose a file owner to send.");
+          const chosen = new Set(ids);
+          const items = snapshotItems.filter(
+            ({ mark }) => chosen.has(mark.thread.id) && sendableIds.has(mark.thread.id),
+          );
+          if (!items.length) throw new Error("Nothing new to send.");
+          await deliver(items, target, delivery, { includeScreenshot: Boolean(sendOptions?.includeScreenshot) });
         }}
         />
       )}

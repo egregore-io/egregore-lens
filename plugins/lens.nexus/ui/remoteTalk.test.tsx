@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { fleetLanesFrom } from "./nexusLanes.testShim";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { createChatPlaneContract } from "@/plugin/chat-plane";
@@ -1105,14 +1106,16 @@ describe("qualification fixes: live DM updates, remote open routing, and human o
       if (verb === "links_list") return { node: "desktop", links: [] };
       return {};
     });
+    const events = {
+      on: (name: string, cb: (event: unknown) => void) => {
+        if (name === "fleet") fleetListeners.add(cb);
+        return () => fleetListeners.delete(cb);
+      },
+    };
     const ctx = {
       backend: { invoke },
-      events: {
-        on: (name: string, cb: (event: unknown) => void) => {
-          if (name === "fleet") fleetListeners.add(cb);
-          return () => fleetListeners.delete(cb);
-        },
-      },
+      events,
+      lanes: fleetLanesFrom(events),
       nav: { openSurface },
       storage: { get: (_key: string, fallback: unknown) => fallback, set: async () => {} },
       fail: vi.fn(),
@@ -2013,8 +2016,21 @@ describe("qualification fixes: live DM updates, remote open routing, and human o
     h.ui.dispose();
   });
 
-  it("Bug 2 UI labels & entry points: RailSection context menu, AgentsGrid, PeerLinksView, and paletteItems", async () => {
+  it("Bug 2 UI labels & entry points: RailSection context menu, AgentsGrid, PeerLinksView, and paletteItems (owner -> session, talk -> dm)", async () => {
+    clearPeerLinksCache();
     const gatewayUrl = "http://127.0.0.1:8795";
+    const TALK_REMOTE_MILAN: NexusMember = {
+      agentId: "a_milan",
+      name: "alice@milan",
+      sessionId: "s_milan",
+      agent: "codex",
+      role: null,
+      presence: "online",
+      currentWork: "Reviewing",
+      remote: true,
+      node: "milan",
+      remoteName: "alice",
+    };
     const snapshot: NexusSnapshot = {
       status: {
         configured: true,
@@ -2022,7 +2038,7 @@ describe("qualification fixes: live DM updates, remote open routing, and human o
         gatewayUrl,
         writeAuthenticated: true,
       },
-      members: [LOCAL_SAME_IDS, REMOTE_ONLINE],
+      members: [LOCAL_SAME_IDS, REMOTE_ONLINE, TALK_REMOTE_MILAN],
       threads: [],
       runtimes: [],
       avatars: new Map(),
@@ -2045,7 +2061,7 @@ describe("qualification fixes: live DM updates, remote open routing, and human o
         storage: { get: (_k: string, fallback: unknown) => fallback, set: vi.fn() },
         fail: vi.fn(),
         backend: {
-          invoke: vi.fn(async (verb: string) => {
+          invoke: vi.fn(async (verb: string, args?: Record<string, unknown>) => {
             if (verb === "links_list") {
               return {
                 node: "desktop",
@@ -2062,11 +2078,23 @@ describe("qualification fixes: live DM updates, remote open routing, and human o
                     createdAt: 1000,
                     updatedAt: 2000,
                   },
+                  {
+                    node: "milan",
+                    direction: "outbound",
+                    mode: "talk",
+                    generation: 1,
+                    status: "connected",
+                    rosterSynced: true,
+                    rosterRevision: 1,
+                    remoteAgentCount: 1,
+                    createdAt: 1000,
+                    updatedAt: 2000,
+                  },
                 ],
               };
             }
             if (verb === "link_invites_list") return { node: "desktop", invites: [] };
-            if (verb === "link_threads_list") return { node: "laptop", threads: [] };
+            if (verb === "link_threads_list") return { node: String(args?.node ?? "laptop"), threads: [] };
             return {};
           }),
         },
@@ -2080,7 +2108,7 @@ describe("qualification fixes: live DM updates, remote open routing, and human o
       openAgentSessionInRail,
     } as unknown as NexusUi;
 
-    // 1. RailSection: row click & remote context menu labels ("Open DM in main" / "Open DM in rail")
+    // 1. RailSection: row click & remote context menu labels (owner -> session, talk -> dm)
     const Rail = makeRailSection(railUi);
     render(<Rail />);
     // T-960: remote agents sit in a node group that starts collapsed.
@@ -2095,8 +2123,8 @@ describe("qualification fixes: live DM updates, remote open routing, and human o
     });
 
     fireEvent.contextMenu(remoteBtn, { clientX: 40, clientY: 80 });
-    const mainItem = await screen.findByRole("menuitem", { name: "Open DM in main" });
-    const railItem = screen.getByRole("menuitem", { name: "Open DM in rail" });
+    const mainItem = await screen.findByRole("menuitem", { name: "Open agent session in main" });
+    const railItem = screen.getByRole("menuitem", { name: "Open agent session in rail" });
     fireEvent.click(railItem);
     expect(openAgentSessionInRail).toHaveBeenCalledWith("bravo@laptop", {
       agentId: "a_shared",
@@ -2105,6 +2133,20 @@ describe("qualification fixes: live DM updates, remote open routing, and human o
       node: "laptop",
     });
     expect(mainItem).toBeTruthy();
+
+    // Talk-linked remote agent keeps "Open DM in main" / "Open DM in rail"
+    fireEvent.click(screen.getByRole("button", { name: "Remote · milan" }));
+    const talkBtn = screen.getByRole("button", { name: /alice@milan/i });
+    fireEvent.contextMenu(talkBtn, { clientX: 40, clientY: 120 });
+    expect(await screen.findByRole("menuitem", { name: "Open DM in main" })).toBeTruthy();
+    const talkRailItem = screen.getByRole("menuitem", { name: "Open DM in rail" });
+    fireEvent.click(talkRailItem);
+    expect(openAgentSessionInRail).toHaveBeenCalledWith("alice@milan", {
+      agentId: "a_milan",
+      sessionId: "s_milan",
+      gatewayUrl,
+      node: "milan",
+    });
 
     // Local context menu keeps "Open agent session in main" / "Open agent session in rail"
     const localBtn = screen.getAllByRole("button", { name: /^bob/i }).find(
@@ -2115,30 +2157,41 @@ describe("qualification fixes: live DM updates, remote open routing, and human o
     expect(screen.getByRole("menuitem", { name: "Open agent session in rail" })).toBeTruthy();
     cleanup();
 
-    // 2. AgentsGrid: remote card renders "Open DM", local card renders "Open session"
+    // 2. AgentsGrid: owner remote & local render "Open session", talk remote renders "Open DM"
     render(<AgentsGrid ui={railUi} />);
+    await waitFor(() => expect(screen.getAllByRole("button", { name: "Open session" })).toHaveLength(2));
     expect(screen.getByRole("button", { name: "Open DM" })).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Open session" })).toBeTruthy();
     openAgentSession.mockClear();
     fireEvent.click(screen.getByRole("button", { name: "Open DM" }));
-    expect(openAgentSession).toHaveBeenCalledWith("bravo@laptop", {
-      agentId: "a_shared",
-      sessionId: "s_shared",
-      node: "laptop",
+    expect(openAgentSession).toHaveBeenCalledWith("alice@milan", {
+      agentId: "a_milan",
+      sessionId: "s_milan",
+      node: "milan",
     });
     cleanup();
 
-    // 3. PeerLinksView: shared remote agent "Open" opens "dm"
+    // 3. PeerLinksView: owner remote agent "Open" opens "session", talk opens "dm"
     render(<PeerLinksView ui={railUi} onBack={vi.fn()} />);
     await waitFor(() => expect(screen.getByTestId("nexus-link-card-laptop")).toBeTruthy());
     fireEvent.click(screen.getByTestId("nexus-link-card-laptop"));
     await waitFor(() => expect(screen.getByTestId("nexus-machine-detail-laptop")).toBeTruthy());
     fireEvent.click(screen.getByRole("button", { name: "Open" }));
-    expect(openConversation).toHaveBeenCalledWith("dm", "bravo@laptop", {
+    expect(openConversation).toHaveBeenCalledWith("session", "bravo@laptop", {
       agentId: "a_shared",
       sessionId: "s_shared",
       gatewayUrl,
       node: "laptop",
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Nexus / Machines" }));
+    await waitFor(() => expect(screen.getByTestId("nexus-link-card-milan")).toBeTruthy());
+    fireEvent.click(screen.getByTestId("nexus-link-card-milan"));
+    await waitFor(() => expect(screen.getByTestId("nexus-machine-detail-milan")).toBeTruthy());
+    fireEvent.click(screen.getByRole("button", { name: "Open" }));
+    expect(openConversation).toHaveBeenCalledWith("dm", "alice@milan", {
+      agentId: "a_milan",
+      sessionId: "s_milan",
+      gatewayUrl,
+      node: "milan",
     });
     cleanup();
 

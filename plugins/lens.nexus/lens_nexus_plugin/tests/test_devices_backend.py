@@ -441,3 +441,154 @@ async def test_devices_backend_propagates_http_errors_via_raise_link_error():
         )
     assert exc_missing.value.kind == "not_found"
     assert "device_not_found" in str(exc_missing.value)
+
+
+@pytest.mark.asyncio
+async def test_remote_access_reachability_fields_pass_through_overview_and_settings():
+    """defaultRelayUrl, effectivePublicUrl and tunnelStatus survive the typed bridge."""
+    gateway = "http://127.0.0.1:8795"
+    reach = {
+        "defaultRelayUrl": "https://node.egregorelabs.io",
+        "effectivePublicUrl": "https://node.egregorelabs.io",
+        "tunnelStatus": {
+            "state": "error",
+            "publicUrl": None,
+            "relayUrl": "https://node.egregorelabs.io",
+            "lastError": "getaddrinfo ENOTFOUND node.egregorelabs.io",
+            "connectedAt": None,
+        },
+    }
+    policy = {
+        "enabled": True,
+        "carrierMode": "relay",
+        "publicUrl": None,
+        "relayUrl": "https://node.egregorelabs.io",
+        "policyRevision": 3,
+        "updatedAt": 1700000000000,
+        **reach,
+    }
+    identity = {
+        "nodeId": "7c45f2b5-aafc-52cd-a731-83d661ea3806",
+        "keyEpoch": 1,
+        "signingFingerprint": "d4b8",
+    }
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "GET" and request.url.path == "/api/v1/devices":
+            return httpx.Response(
+                200,
+                json={
+                    **identity,
+                    "publicKeySpkiB64": "MCow",
+                    "remoteAccess": policy,
+                    "devices": [],
+                    "enrollments": [],
+                },
+            )
+        if request.url.path == "/api/v1/admin/settings/remote-access":
+            return httpx.Response(200, json={**policy, **identity})
+        return httpx.Response(404, json={"error": {"code": "not_found", "message": "x"}})
+
+    client = Nexus(
+        gateway=gateway,
+        auth=NexusAuth(bearer="admin_token", gateway=gateway),
+        client_transport=httpx.MockTransport(handler),
+    )
+    backend = NexusBackend.__new__(NexusBackend)
+    backend._source_client = AsyncMock(return_value=client)
+    handle = SimpleNamespace(emit=Mock())
+
+    overview = await backend.devices_overview(
+        NexusDevicesOverviewArgs(expectedGatewayUrl=gateway), handle
+    )
+    wire = overview.model_dump(by_alias=True)["remoteAccess"]
+    assert wire["defaultRelayUrl"] == "https://node.egregorelabs.io"
+    assert wire["effectivePublicUrl"] == "https://node.egregorelabs.io"
+    assert wire["tunnelStatus"] == reach["tunnelStatus"]
+
+    for result in (
+        await backend.remote_access_get(
+            NexusRemoteAccessGetArgs(expectedGatewayUrl=gateway), handle
+        ),
+        await backend.remote_access_update(
+            NexusRemoteAccessUpdateArgs(expectedGatewayUrl=gateway, enabled=True),
+            handle,
+        ),
+    ):
+        dumped = result.model_dump(by_alias=True)
+        assert dumped["defaultRelayUrl"] == "https://node.egregorelabs.io"
+        assert dumped["effectivePublicUrl"] == "https://node.egregorelabs.io"
+        assert dumped["tunnelStatus"]["state"] == "error"
+        assert dumped["tunnelStatus"]["lastError"] == "getaddrinfo ENOTFOUND node.egregorelabs.io"
+
+    # Older Gateways without the fields still parse, with the fields absent (None).
+    from lens_nexus.models.devices import RemoteAccessPolicy
+
+    legacy = RemoteAccessPolicy.model_validate(
+        {
+            "enabled": False,
+            "carrierMode": "none",
+            "publicUrl": None,
+            "relayUrl": None,
+            "policyRevision": 0,
+            "updatedAt": 0,
+        }
+    )
+    assert legacy.default_relay_url is None
+    assert legacy.effective_public_url is None
+    assert legacy.tunnel_status is None
+
+
+@pytest.mark.asyncio
+async def test_pairing_capability_passes_through_the_typed_bridge():
+    """remoteAccess.pairing (batch6 capability) must survive WireModel(extra=ignore)."""
+    gateway = "http://127.0.0.1:8795"
+    pairing = {"sharedPasskeyDomain": "node.egregorelabs.io", "relayBlind": True, "ready": False}
+    policy = {
+        "enabled": True,
+        "carrierMode": "relay",
+        "publicUrl": None,
+        "relayUrl": "https://node.egregorelabs.io",
+        "policyRevision": 3,
+        "updatedAt": 1700000000000,
+        "pairing": pairing,
+    }
+    identity = {"nodeId": "n1", "keyEpoch": 1, "signingFingerprint": "d4b8"}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/v1/devices":
+            return httpx.Response(
+                200,
+                json={**identity, "publicKeySpkiB64": "MCow", "remoteAccess": policy, "devices": [], "enrollments": []},
+            )
+        if request.url.path == "/api/v1/admin/settings/remote-access":
+            return httpx.Response(200, json={**policy, **identity})
+        return httpx.Response(404, json={"error": {"code": "not_found", "message": "x"}})
+
+    client = Nexus(
+        gateway=gateway,
+        auth=NexusAuth(bearer="admin_token", gateway=gateway),
+        client_transport=httpx.MockTransport(handler),
+    )
+    backend = NexusBackend.__new__(NexusBackend)
+    backend._source_client = AsyncMock(return_value=client)
+    handle = SimpleNamespace(emit=Mock())
+
+    overview = await backend.devices_overview(NexusDevicesOverviewArgs(expectedGatewayUrl=gateway), handle)
+    assert overview.model_dump(by_alias=True)["remoteAccess"]["pairing"] == pairing
+    settings = await backend.remote_access_get(NexusRemoteAccessGetArgs(expectedGatewayUrl=gateway), handle)
+    assert settings.model_dump(by_alias=True)["pairing"] == pairing
+
+    from lens_nexus.models.devices import RemoteAccessPolicy
+
+    legacy = RemoteAccessPolicy.model_validate(
+        {"enabled": True, "carrierMode": "relay", "policyRevision": 0, "updatedAt": 0}
+    )
+    assert legacy.pairing is None
+
+    from lens_nexus.models.devices import RemoteAccessPairing
+
+    parsed = RemoteAccessPairing.model_validate(pairing)
+    assert parsed.shared_passkey_domain == "node.egregorelabs.io"
+    assert parsed.relay_blind is True
+    assert parsed.ready is False

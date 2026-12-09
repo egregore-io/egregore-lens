@@ -445,4 +445,8 @@ def ensure_action_board_schema(conn: Any) -> None:
         ("column", "action_decision_outcomes.asking_identity_json", "ALTER TABLE action_decision_outcomes ADD COLUMN asking_identity_json TEXT"),
         ("column", "action_decisions.asker_json", "ALTER TABLE action_decisions ADD COLUMN asker_json TEXT"),
         ("column", "action_decisions.linked_ticket_id", "ALTER TABLE action_decisions ADD COLUMN linked_ticket_id TEXT"),
+        # T-1170 B3: the seq of the last lens.action-board/items event that changed the row.
+        *(("column", f"{table}.last_seq", f"ALTER TABLE {table} ADD COLUMN last_seq INTEGER")
+          for table in ("action_items", "action_tracks", "action_columns", "action_decisions",
+                        "action_item_documents", "action_item_links", "action_item_updates")),
     ))

@@ -1119,10 +1119,12 @@ async def comment_batch_prepare_impl(
             allows_attachment = local_agent and is_loopback_gateway(rec.source)
             if review.sha256 is not None and not allows_attachment:
                 raise ValueError("This file owner cannot receive a local review snapshot.")
-            if review.sha256 is None and allows_attachment:
-                raise ValueError("This file owner needs a verified local review snapshot.")
+            # T-1128: a screenshot is opt-in. No hash means a text-only send, never an error.
             attachment = verified_review_snapshot(review.sha256) if review.sha256 is not None else None
-            message_body = build_review_batch_message(path, notes, attachment)
+            message_body = build_review_batch_message(
+                path, notes, attachment,
+                image_withheld=review.requested and attachment is None and not allows_attachment,
+            )
             if len(message_body) > _BATCH_MESSAGE_MAX:
                 raise ValueError(f"Review batch exceeds the {_BATCH_MESSAGE_MAX:,}-character send limit.")
         elif direct:
@@ -1201,8 +1203,8 @@ async def comment_batch_record_receipt_impl(
         _RECEIPT_STATES,
         _TOKEN,
         _comment_write,
-        _event,
         _require_thread,
+        _stage_change,
     )
 
     batch_id = entity_id(body.batch_id, "comment delivery batch id")
@@ -1222,7 +1224,7 @@ async def comment_batch_record_receipt_impl(
         raise RuntimeError("not_sent cannot carry a message_id")
     detail = multiline_text(body.detail or "", "receipt detail", max_len=_DETAIL_MAX)
     now = time.time()
-    events: list[tuple[Any, str, str]] = []
+    notices: list[dict[str, Any] | None] = []
 
     with _comment_write() as conn:
         batch = _load_batch(conn, batch_id)
@@ -1301,15 +1303,16 @@ async def comment_batch_record_receipt_impl(
             )
             if appended:
                 thread = _require_thread(conn, member.thread_id)
-                events.append((thread, member.entry_id, member.entry_recipient_id))
+                # A ticket or decision discussion's receipt rides the board
+                # lane (T-1170 B3); a file's keeps its notice after commit.
+                notices.append(_stage_change(
+                    conn, thread, "receipt", entryId=member.entry_id, recipientId=member.entry_recipient_id,
+                ))
 
         updated = _load_batch(conn, batch_id)
         assert updated is not None
 
-    for thread, entry_id, snapshot_id in events:
-        emit_change(
-            app_handle,
-            _CHANGE_CHANNEL,
-            _event(thread, "receipt", entryId=entry_id, recipientId=snapshot_id),
-        )
+    for notice in notices:
+        if notice is not None:
+            emit_change(app_handle, _CHANGE_CHANNEL, notice)
     return updated

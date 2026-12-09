@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { fleetLanesFrom } from "./nexusLanes.testShim";
 import {
   act,
   cleanup,
@@ -166,6 +167,8 @@ function fakeCtx(
         ? undefined
         : (overrides.chatPlane ?? createChatPlaneContract()),
   } as unknown as PluginContext;
+  // T-1170 B1: fleet events arrive through ctx.lanes; the shim feeds the agents lane from "fleet".
+  (ctx as { lanes?: unknown }).lanes = fleetLanesFrom(ctx.events as never);
   return {
     ctx,
     bound,
@@ -312,13 +315,15 @@ function exactIntegratorStreamMutation<T extends Record<string, unknown>>(
 }
 
 describe("activate", () => {
-  it("disposes fleet, session and request subscriptions on deactivate", () => {
+  it("disposes fleet, session and request subscriptions on deactivate", async () => {
     const { ctx, eventUnsubscribers, eventStreams } = fakeCtx();
     plugin.activate(ctx);
+    await Promise.resolve();
 
     expect(eventStreams().sort()).toEqual(["fleet", "hook-requests", "session-stream"]);
     expect(eventUnsubscribers).toHaveLength(3);
     plugin.deactivate?.();
+    await Promise.resolve();
     expect(
       eventUnsubscribers.every(
         (unsubscribe) => unsubscribe.mock.calls.length === 1,

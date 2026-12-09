@@ -55,7 +55,10 @@ export type NexusLaneCompactionState = Readonly<{
   lastCompleted: NexusCompactionEpisode | null;
 }>;
 
-export type NexusCompactionKey = Pick<NexusCompactionEpisode, "operationId" | "source">;
+export type NexusCompactionKey = Pick<
+  NexusCompactionEpisode,
+  "operationId" | "source"
+>;
 
 export type NexusCompactionObservation =
   | { kind: "started"; episode: NexusCompactionEpisode; revision: number; receiveSequence?: number }
@@ -293,6 +296,8 @@ export type NexusQueueCommand = {
   sequence?: number;
   error?: string | null;
   errorCode?: number;
+  /** T-1021: structured terminal reason from Gateway error_json.reason (e.g. "interrupted"). */
+  errorReason?: string;
   correlationOwned?: boolean;
   /** Local inspection key only; never a durable command or wire correlation. */
   localProjectionId?: string;
@@ -738,6 +743,8 @@ export type NexusSessionStreamMutation = {
   terminalReceiptOnly?: boolean;
   /** Internal provenance: receipt is a `harness.prompt` with `result.delivered === true`. */
   terminalReceiptProvesDelivered?: boolean;
+  /** Store-internal raw received commands admitted by the terminalSnapshotCurrent fence (T-1021). */
+  interruptionEvidence?: readonly NexusQueueCommand[];
 };
 
 /** Gateway queue wire contract phases (Prism,
@@ -796,6 +803,8 @@ export type NexusSessionStreamState = {
   compaction: NexusLaneCompactionState;
   redirectMode: NexusRedirectMode;
   queueCommands: ReadonlyMap<string, NexusQueueCommand>;
+  /** T-1021: clientMessageIds proved interrupted by Stop via owned, current, accepted queue cancellations. */
+  interruptedPrompts: ReadonlySet<string>;
   /** Live TUI tray + Nexus FIFO overflow state from T-1095/T-1120. */
   nativeQueue: NexusNativeQueueState | null;
   /** Exact native input observed for retained queue commands, keyed by client message ID. */
@@ -837,6 +846,7 @@ const EMPTY: NexusSessionStreamState = {
   compaction: EMPTY_COMPACTION_STATE,
   redirectMode: "none",
   queueCommands: new Map(),
+  interruptedPrompts: new Set(),
   nativeQueue: null,
   nativeSubmissions: new Map(),
   queueRevision: 0,
@@ -1128,6 +1138,7 @@ export class NexusSessionStreamStore {
       this.commit(session, {
         ...current,
         queueCommands,
+        interruptedPrompts: EMPTY.interruptedPrompts,
         nativeQueue: null,
         inputResults: new Map(
           [...current.inputResults].map(([id, value]) => [
@@ -1173,13 +1184,14 @@ export class NexusSessionStreamStore {
     this.historyGaps.clear();
     this.parkedLiveHeads.clear();
     for (const [key, current] of this.sessions) {
-      if (!current.rows.size && !current.pactRootId && current.compaction === EMPTY_COMPACTION_STATE && !current.turnEndRevision && !current.nativeTurnEvidence && !current.liveSavedCeilings.size) continue;
+      if (!current.rows.size && !current.pactRootId && current.compaction === EMPTY_COMPACTION_STATE && !current.turnEndRevision && !current.nativeTurnEvidence && !current.liveSavedCeilings.size && !current.interruptedPrompts.size) continue;
       this.bumpArtifactRevision(key);
       this.commit(key, {
         ...current, rows: EMPTY.rows, rowRevisions: EMPTY.rowRevisions,
         settledRowRevisions: EMPTY.settledRowRevisions,
         liveSavedCeilings: EMPTY.liveSavedCeilings,
         openRowIds: EMPTY.openRowIds,
+        interruptedPrompts: EMPTY.interruptedPrompts,
         seenSourceEvents: EMPTY.seenSourceEvents, beforeCursor: null, afterCursor: null,
         pactRootId: null, pactRevision: null, hasBefore: false, hasAfter: false,
         followingHistory: false, loadingBefore: false,
@@ -2249,6 +2261,11 @@ export class NexusSessionStreamStore {
         (mutation.command.sequence ?? 0) > (mutation.queueSequence ?? 0))
     )
       return;
+    // Strip any caller-supplied store-internal interruptionEvidence before gating (T-1021).
+    if ("interruptionEvidence" in mutation) {
+      const { interruptionEvidence: _ignored, ...rest } = mutation;
+      mutation = rest;
+    }
     if (
       mutation.op === "queue_snapshot" ||
       mutation.op === "queue_transition" ||
@@ -2304,6 +2321,7 @@ export class NexusSessionStreamStore {
         batch.set(clientId, command.commandId);
         reverseBatch.set(command.commandId, clientId);
       }
+      const interruptionEvidence: NexusQueueCommand[] = [];
       const normalized = commands.map((command) => {
         const known = current.queueCommands.get(command.commandId);
         const terminalSnapshot =
@@ -2320,6 +2338,7 @@ export class NexusSessionStreamStore {
             (command.sequence ?? 0) > 0 &&
             Number.isSafeInteger(command.revision) &&
             (command.revision ?? 0) > 0);
+        if (terminalSnapshotCurrent) interruptionEvidence.push(command);
         const owned =
           (known?.correlationOwned === true &&
             (!command.clientMessageId ||
@@ -2358,8 +2377,8 @@ export class NexusSessionStreamStore {
       });
       mutation =
         mutation.op === "queue_snapshot"
-          ? { ...mutation, commands: normalized }
-          : { ...mutation, command: normalized[0] };
+          ? { ...mutation, commands: normalized, interruptionEvidence }
+          : { ...mutation, command: normalized[0], interruptionEvidence };
       const dismissed = this.dismissedQueueCommands.get(mutation.session);
       if (dismissed) {
         for (const command of normalized) {
@@ -2933,6 +2952,10 @@ export class NexusSessionStreamStore {
       };
       let queueCommands: ReadonlyMap<string, NexusQueueCommand> = current.queueCommands;
       let mutatedQueueCommands: Map<string, NexusQueueCommand> | null = null;
+      const nextRuntimeSessionId = replaceMembership
+        ? (mutation.runtimeSessionId ?? current.runtimeSessionId)
+        : current.runtimeSessionId;
+      let nextInterruptedPrompts = current.interruptedPrompts;
       const canSkipReplaceMap = (): boolean => {
         if (!replaceMembership) return false;
         if (current.queueCommands.size > SESSION_QUEUE_COMMAND_LIMIT) return false;
@@ -3075,6 +3098,13 @@ export class NexusSessionStreamStore {
             ordering.receiptOnlyCompletions.delete(command.commandId);
           }
         }
+        nextInterruptedPrompts = acceptedInterruptionMarks(
+          current.interruptedPrompts,
+          mutation.interruptionEvidence ?? [],
+          queueCommands,
+          nextRuntimeSessionId,
+          mutation.correlationCurrent === true,
+        );
       } else {
         const ensureMutable = (): Map<string, NexusQueueCommand> => {
           if (!mutatedQueueCommands) {
@@ -3256,10 +3286,17 @@ export class NexusSessionStreamStore {
               }
             }
           }
-          const postRetainMutable = currentMutable();
-          if (postRetainMutable && postRetainMutable.size > SESSION_QUEUE_COMMAND_LIMIT) {
-            trimQueueCommands(postRetainMutable, current.nativeSubmissions);
-          }
+        }
+        nextInterruptedPrompts = acceptedInterruptionMarks(
+          current.interruptedPrompts,
+          mutation.interruptionEvidence ?? [],
+          currentMutable() ?? queueCommands,
+          nextRuntimeSessionId,
+          mutation.correlationCurrent === true,
+        );
+        const postRetainMutable = currentMutable();
+        if (postRetainMutable && postRetainMutable.size > SESSION_QUEUE_COMMAND_LIMIT) {
+          trimQueueCommands(postRetainMutable, current.nativeSubmissions);
         }
         const finalMutable = currentMutable();
         if (
@@ -3312,9 +3349,6 @@ export class NexusSessionStreamStore {
             ordering.activityRevision === 0 &&
             replaceMembership &&
             mutation.turnActive !== undefined));
-      const nextRuntimeSessionId = replaceMembership
-        ? (mutation.runtimeSessionId ?? current.runtimeSessionId)
-        : current.runtimeSessionId;
       const seenSourceEvents = commitSeen();
       const nextRedirectMode = observation
         ? observation.steerCapability
@@ -3364,6 +3398,7 @@ export class NexusSessionStreamStore {
         nextRuntimeSessionId === current.runtimeSessionId &&
         seenSourceEvents === current.seenSourceEvents &&
         queueCommands === current.queueCommands &&
+        nextInterruptedPrompts === current.interruptedPrompts &&
         nextNativeQueue === current.nativeQueue &&
         queueRevision === current.queueRevision &&
         queueSequence === current.queueSequence &&
@@ -3387,6 +3422,7 @@ export class NexusSessionStreamStore {
         runtimeSessionId: nextRuntimeSessionId,
         seenSourceEvents,
         queueCommands,
+        interruptedPrompts: nextInterruptedPrompts,
         nativeQueue: nextNativeQueue,
         queueRevision,
         queueSequence,
@@ -3518,6 +3554,13 @@ export class NexusSessionStreamStore {
             ...current,
             seenSourceEvents: commitSeen(),
             queueCommands,
+            interruptedPrompts: acceptedInterruptionMarks(
+              current.interruptedPrompts,
+              mutation.interruptionEvidence ?? [],
+              queueCommands,
+              current.runtimeSessionId,
+              mutation.correlationCurrent === true,
+            ),
             queueRevision: Math.max(
               current.queueRevision,
               mutation.queueRevision ?? 0,
@@ -3533,6 +3576,7 @@ export class NexusSessionStreamStore {
           }
           const enrichClientId =
             knownClientMessageId ?? mutation.command.clientMessageId;
+          let enrichedQueueCommands: Map<string, NexusQueueCommand> | null = null;
           if (
             sequence > 0 &&
             needsEnrichVisibleQueueIdentity(
@@ -3542,17 +3586,30 @@ export class NexusSessionStreamStore {
               mutation.command.correlationOwned === true,
             )
           ) {
-            const queueCommands = new Map(current.queueCommands);
+            enrichedQueueCommands = new Map(current.queueCommands);
             enrichVisibleQueueIdentity(
-              queueCommands,
+              enrichedQueueCommands,
               existing,
               enrichClientId,
               mutation.command.correlationOwned === true,
             );
+          }
+          const nextInterruptedPrompts = acceptedInterruptionMarks(
+            current.interruptedPrompts,
+            mutation.interruptionEvidence ?? [],
+            enrichedQueueCommands ?? current.queueCommands,
+            current.runtimeSessionId,
+            mutation.correlationCurrent === true,
+          );
+          if (
+            enrichedQueueCommands ||
+            nextInterruptedPrompts !== current.interruptedPrompts
+          ) {
             this.commit(mutation.session, {
               ...current,
               seenSourceEvents: commitSeen(),
-              queueCommands,
+              ...(enrichedQueueCommands ? { queueCommands: enrichedQueueCommands } : {}),
+              interruptedPrompts: nextInterruptedPrompts,
             });
           }
           return;
@@ -3628,7 +3685,14 @@ export class NexusSessionStreamStore {
         nextQueueSequence === current.queueSequence &&
         nextRedirectMode === current.redirectMode &&
         seenSourceEvents === current.seenSourceEvents &&
-        current.queueCommands.size <= SESSION_QUEUE_COMMAND_LIMIT
+        current.queueCommands.size <= SESSION_QUEUE_COMMAND_LIMIT &&
+        acceptedInterruptionMarks(
+          current.interruptedPrompts,
+          mutation.interruptionEvidence ?? [],
+          current.queueCommands,
+          current.runtimeSessionId,
+          mutation.correlationCurrent === true,
+        ) === current.interruptedPrompts
       ) {
         return;
       }
@@ -3647,11 +3711,19 @@ export class NexusSessionStreamStore {
         }
       }
       queueCommands.set(mutation.command.commandId, updated);
+      const interruptedPrompts = acceptedInterruptionMarks(
+        current.interruptedPrompts,
+        mutation.interruptionEvidence ?? [],
+        queueCommands,
+        current.runtimeSessionId,
+        mutation.correlationCurrent === true,
+      );
       trimQueueCommands(queueCommands, current.nativeSubmissions);
       this.commit(mutation.session, {
         ...current,
         seenSourceEvents,
         queueCommands,
+        interruptedPrompts,
         queueRevision,
         queueSequence: nextQueueSequence,
         redirectMode: nextRedirectMode,
@@ -4350,6 +4422,70 @@ export class NexusSessionStreamStore {
 
 export const SESSION_STREAM_ROW_LIMIT = 5_000;
 export const SESSION_QUEUE_COMMAND_LIMIT = 128;
+export const SESSION_INTERRUPTED_PROMPT_LIMIT = 256;
+
+/** T-1021: a lane's own prompt that Stop cut off before any reply. Judged on
+ * the incoming evidence itself, never on a merged record: only the Gateway's
+ * structured reason counts (error codes and messages are not specific
+ * enough), and ownership must be explicit on that same evidence. */
+export function isInterruptedPrompt(
+  command: NexusQueueCommand,
+  runtimeSessionId: string | null,
+): boolean {
+  return (
+    command.state === "cancelled" &&
+    command.errorReason === "interrupted" &&
+    command.correlationOwned === true &&
+    typeof command.clientMessageId === "string" &&
+    command.clientMessageId.length > 0 &&
+    runtimeSessionId !== null &&
+    command.sessionId === runtimeSessionId
+  );
+}
+
+/** T-1021: marks are part of the accepted queue outcome. A received,
+ * explicitly owned, current, sequenced interrupted cancellation counts only if
+ * the queue's accepted record for that command is the same cancellation (same
+ * session, client message, sequence and revision, and no other reason); a
+ * completion, failure, older or unsequenced record never yields a mark. Called
+ * before the queue is trimmed. */
+function acceptedInterruptionMarks(
+  previous: ReadonlySet<string>,
+  evidence: Iterable<NexusQueueCommand>,
+  accepted: ReadonlyMap<string, NexusQueueCommand>,
+  runtimeSessionId: string | null,
+  correlationCurrent: boolean,
+): ReadonlySet<string> {
+  if (!correlationCurrent) return previous;
+  let next: Set<string> | null = null;
+  for (const command of evidence) {
+    if (!isInterruptedPrompt(command, runtimeSessionId)) continue;
+    const sequence = command.sequence ?? 0;
+    const revision = command.revision ?? 0;
+    if (!(sequence > 0 && revision > 0)) continue;
+    const record = accepted.get(command.commandId);
+    if (
+      !record ||
+      record.state !== "cancelled" ||
+      record.sessionId !== command.sessionId ||
+      record.clientMessageId !== command.clientMessageId ||
+      (record.sequence ?? 0) !== sequence ||
+      (record.revision ?? 0) !== revision ||
+      (record.errorReason !== undefined && record.errorReason !== "interrupted")
+    ) {
+      continue;
+    }
+    const id = command.clientMessageId!;
+    if ((next ?? previous).has(id)) continue;
+    next ??= new Set(previous);
+    next.add(id);
+  }
+  if (!next) return previous;
+  while (next.size > SESSION_INTERRUPTED_PROMPT_LIMIT) {
+    next.delete(next.values().next().value as string);
+  }
+  return next;
+}
 
 /** Only neutral native entries have this order authority. Live aggregates
  * retain their independent sequence and are never aliased to these records. */
@@ -4890,6 +5026,7 @@ function sameQueueCommandState(
     a.sequence === b.sequence &&
     a.error === b.error &&
     a.errorCode === b.errorCode &&
+    a.errorReason === b.errorReason &&
     a.correlationOwned === b.correlationOwned &&
     a.nativeQueued === b.nativeQueued &&
     a.deliveryEvidence === b.deliveryEvidence &&

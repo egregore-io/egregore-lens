@@ -44,7 +44,7 @@ def store(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setattr(appspace_mod, "CACHE_ROOT", tmp_path / "cache")
     monkeypatch.setattr(helpers_mod, "LENS_DATA_HOME", tmp_path)
     for module in ("crud", "action_items", "action_tracks"):
-        monkeypatch.setattr(f"lens.domains.projects.{module}.emit_change", lambda *a, **k: None)
+        monkeypatch.setattr(f"lens.domains.projects.{module}.emit_change", lambda *a, **k: None, raising=False)
     return db_path
 
 
@@ -111,7 +111,7 @@ def _delete_track(track_id: str) -> Any:
 
 @pytest.fixture
 def decisions(store: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    monkeypatch.setattr("lens.domains.projects.action_decisions.emit_change", lambda *a, **k: None)
+    monkeypatch.setattr("lens.domains.projects.action_decisions.emit_change", lambda *a, **k: None, raising=False)
     return store
 
 

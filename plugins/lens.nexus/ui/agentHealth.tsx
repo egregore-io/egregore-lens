@@ -134,7 +134,11 @@ export function createAgentHealthSource(ui: NexusUi) {
             const currentSessionId = current.sessionId?.trim();
             if (!current.agentId || !currentSessionId) return;
             const currentNode = remoteNodeOf(current);
-            ui.openConversation(isRemoteMember(current) ? "dm" : "session", current.name, {
+            const openMode =
+              !isRemoteMember(current) || ui.isOwnerRemoteNode?.(currentNode)
+                ? "session"
+                : "dm";
+            ui.openConversation(openMode, current.name, {
               agentId: current.agentId,
               sessionId: currentSessionId,
               ...(currentNode ? { node: currentNode } : {}),

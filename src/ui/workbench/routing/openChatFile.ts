@@ -3,19 +3,38 @@ import { toast } from "@/stores/toasts";
 import { requestExplorerFileOpen } from "@/stores/workbench/explorer";
 import { FILES_SURFACE_ID } from "@/ui/features/files/filesSurface";
 import { requestPaneActivation } from "@/ui/workbench/routing";
-import { isMockupPath } from "@/ui/features/mockups/mockupPaths";
+import { mockupEntryPath } from "@/ui/features/mockups/mockupPaths";
 import { openMockupInPane } from "./openMockup";
 
 /** Shared Markdown/chips also render outside chat. Only the transcript sets this. */
 export const ChatFileOpenContext = createContext(false);
 
+/**
+ * The agent whose chat message holds a link (T-1172), set per agent row by the
+ * transcript. A mock-up opened from it defaults its owner to this agent.
+ */
+export const ChatFileSourceAgentContext = createContext<string | null>(null);
+
+/** The agent who wrote a chat row: its byline, else the agent of its session lane. Never the operator. */
+export function chatRowSourceAgent(role: string, metadata: Record<string, unknown> | undefined): string | null {
+  if (role !== "assistant" || !metadata) return null;
+  const author = metadata.author;
+  if (author && typeof author === "object") {
+    const { name, kind } = author as { name?: unknown; kind?: unknown };
+    return kind === "agent" && typeof name === "string" && name.trim() ? name.trim() : null;
+  }
+  const lane = metadata.laneOwner;
+  return typeof lane === "string" && lane.trim() ? lane.trim() : null;
+}
+
 /** Open the existing Editor on the right without ever promoting it into chat's seat. */
 export function openChatFileInRail(
   path: string,
-  options?: { commentThreadRef?: string },
+  options?: { commentThreadRef?: string; sourceAgent?: string | null },
 ): boolean {
-  // A mock-up opens in the Mock-ups pane (C47).
-  if (isMockupPath(path)) return openMockupInPane(path);
+  // A mock-up, or a link to a mock-up folder, opens in the Mock-ups pane (C47, T-1172).
+  const mockup = mockupEntryPath(path);
+  if (mockup) return openMockupInPane(mockup, options?.sourceAgent ? { sourceAgent: options.sourceAgent } : undefined);
   const targetSurfaceId = requestPaneActivation(FILES_SURFACE_ID, { slot: "right", reveal: true, filesMode: "edit" });
   if (!targetSurfaceId) {
     toast({ kind: "error", message: "Could not open the file in the right rail." });

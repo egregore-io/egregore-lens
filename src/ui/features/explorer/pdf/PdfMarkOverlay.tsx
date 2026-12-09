@@ -446,7 +446,7 @@ function PdfBesideMarkCardBody({
             {mentionsUi.chips}
             {effectiveSendTarget ? (
               <div className="pdf-beside-send-row">
-                <span>Will send to @{effectiveSendTarget.label} with screenshot</span>
+                <span>Will send to @{effectiveSendTarget.label}</span>
                 {dirty ? (
                   <span className="pdf-saves-first-pill">Saves first</span>
                 ) : null}
@@ -487,7 +487,7 @@ function PdfBesideMarkCardBody({
                 type="submit"
                 className="pdf-beside-send-btn"
                 aria-label={effectiveSendTarget ? "Send reply to agent" : "Add reply"}
-                title={effectiveSendTarget ? `Send to @${effectiveSendTarget.label} with screenshot` : REVIEW_MENTION_HINT}
+                title={effectiveSendTarget ? `Send to @${effectiveSendTarget.label}` : REVIEW_MENTION_HINT}
                 disabled={!body.trim() || isBusy}
               >
                 {effectiveSendTarget ? (
@@ -554,7 +554,7 @@ function PdfBesideMarkCardBody({
           )}
           {effectiveSendTarget ? (
             <div className="pdf-beside-send-row">
-              <span>Will send to @{effectiveSendTarget.label} with screenshot</span>
+              <span>Will send to @{effectiveSendTarget.label}</span>
               {dirty ? (
                 <span className="pdf-saves-first-pill">Saves first</span>
               ) : null}
@@ -567,7 +567,7 @@ function PdfBesideMarkCardBody({
             <button
               type="submit"
               className="pdf-inline-send"
-              title={effectiveSendTarget ? `Send to @${effectiveSendTarget.label} with screenshot` : REVIEW_MENTION_HINT}
+              title={effectiveSendTarget ? `Send to @${effectiveSendTarget.label}` : REVIEW_MENTION_HINT}
               disabled={!body.trim() || isBusy}
             >
               {effectiveSendTarget ? "Save & Send" : "Save note"}

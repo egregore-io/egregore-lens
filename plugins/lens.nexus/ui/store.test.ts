@@ -1426,4 +1426,71 @@ describe("NexusStore live status coalescing", () => {
     expect(store.getStructureVersion()).toBeGreaterThan(s0);
     expect(store.getAgentVersion(organizerSelector)).toBe(o0);
   });
+
+  it("agent_lifecycle mode_switched refreshes roster and runtimes so a switched headless agent stays visible", async () => {
+    let membersCalls = 0;
+    const offlineHeadedNel = {
+      agentId: "a_s_nel",
+      sessionId: "s_nel",
+      name: "nel",
+      agent: "agy",
+      role: null,
+      presence: "offline",
+      currentWork: null,
+    };
+    const onlineHeadlessNel = {
+      ...offlineHeadedNel,
+      presence: "online",
+    };
+    const headedRuntime = {
+      runtimeId: "s_nel",
+      agentId: "a_s_nel",
+      harness: "agy",
+      transport: "pty",
+      presence: "offline",
+      active: false,
+    };
+    const headlessRuntime = {
+      runtimeId: "s_nel",
+      agentId: "a_s_nel",
+      harness: "agy",
+      transport: "acp",
+      presence: "online",
+      active: true,
+    };
+    const ctx = {
+      manifest: { id: "lens.nexus", name: "Nexus", version: "0.0.1" },
+      backend: {
+        invoke: vi.fn(async (verb: string) => {
+          if (verb === "status") return CONNECTED;
+          if (verb === "threads") return { threads: [] };
+          if (verb === "members") {
+            membersCalls += 1;
+            return { members: [membersCalls === 1 ? offlineHeadedNel : onlineHeadlessNel] };
+          }
+          if (verb === "runtimes") {
+            return { runtimes: [membersCalls <= 1 ? headedRuntime : headlessRuntime] };
+          }
+          throw new Error(`unexpected ${verb}`);
+        }),
+      },
+      fail: vi.fn(),
+    } as unknown as PluginContext;
+
+    const store = new NexusStore(ctx, { statusCoalesceMs: 0 });
+    await store.refresh();
+    expect(store.getSnapshot().members[0]?.presence).toBe("offline");
+    expect(store.getSnapshot().runtimes[0]?.transport).toBe("pty");
+
+    store.applyBusEvent({
+      kind: "agent_lifecycle",
+      lifecycle: "mode_switched",
+      sessionId: "s_nel",
+    });
+
+    await vi.waitFor(() => {
+      expect(store.getSnapshot().members[0]?.presence).toBe("online");
+      expect(store.getSnapshot().runtimes[0]?.transport).toBe("acp");
+    });
+  });
 });

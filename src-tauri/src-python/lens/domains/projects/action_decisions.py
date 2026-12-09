@@ -27,9 +27,10 @@ Rules:
   current-answer pointer commit together. ``approve`` selects the stored
   recommended option, never one the caller names. A stale revision is a
   ``conflict`` carrying the current row, with no write and no event.
-- Every committed write emits ``action_items_changed`` with ``kind:
-  "decision"`` after commit; refusals and conflicts emit nothing. Answering
-  sends nothing to anyone and writes no comment or system entry.
+- Every write stages one ``lens.action-board/items`` event with ``kind:
+  "decision"`` inside its own transaction (T-1170 B3), delivered after
+  commit; refusals and conflicts queue nothing. Answering sends nothing to
+  anyone and writes no comment or system entry.
 - Reads are bounded pages in a stable order with cursors; counts are true
   totals computed in SQL in the same snapshot as the page.
 """
@@ -43,8 +44,8 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
-from lens.bridge_events import emit_change
 from lens.domains.comments import lifecycle
+from lens.domains.projects import board_lane
 from lens.domains.projects._helpers import _project_ms, _validate_project_id
 from lens.domains.projects.action_board_rules import (
     entity_id,
@@ -114,7 +115,6 @@ _OPTION_KEYS = "abcdefgh"
 _OPTION_KEY_INPUT_MAX = 8
 _CURSOR = re.compile(r"[1-9][0-9]{0,15}")
 _STATES = ("open", "decided", "withdrawn")
-_CHANGE_CHANNEL = "action_items_changed"
 _COUNTER = "decision"
 
 #: The only asker and answerer any code here records.
@@ -379,7 +379,7 @@ def _transition(
     expected: int,
     decide: Callable[[ActionDecision], _Change],
 ) -> ActionDecisionWriteResult:
-    """Check and write in one ``BEGIN IMMEDIATE`` transaction; emit after commit.
+    """Check and write in one ``BEGIN IMMEDIATE`` transaction with its board event.
 
     Order: missing record (refusal), stale revision (conflict, rolled back),
     then ``decide`` checks the legal state and the option against the stored
@@ -434,10 +434,10 @@ def _transition(
             # Decided or withdrawn closes the decision's open discussions in this write.
             closed = lifecycle.Closed()
             lifecycle.close_for_subject(conn, "decision", decision_id, was_terminal, closed)
+            board_lane.stage(conn, "decision", decision_id, _change_event(change.change, updated))
     except _Conflict as conflict:
         return ActionDecisionWriteResult(status="conflict", decision=conflict.decision)
     lifecycle.announce(app_handle, closed)
-    emit_change(app_handle, _CHANGE_CHANNEL, _change_event(change.change, updated))
     return ActionDecisionWriteResult(status="ok", decision=updated)
 
 
@@ -538,7 +538,7 @@ async def action_decision_metadata_update_impl(
                      ", revision = revision + 1, updated_at = ? WHERE id = ?",
                      (*patches.values(), time.time(), decision_id))
         updated = _decision_from_row(_read_row(conn, decision_id))
-    emit_change(app_handle, _CHANGE_CHANNEL, _change_event("metadata", updated))
+        board_lane.stage(conn, "decision", decision_id, _change_event("metadata", updated))
     return ActionDecisionWriteResult(status="ok", decision=updated)
 
 
@@ -580,7 +580,7 @@ async def action_decision_create_impl(
             ),
         )
         decision = _decision_from_row(_read_row(conn, decision_id))
-    emit_change(app_handle, _CHANGE_CHANNEL, _change_event("created", decision))
+        board_lane.stage(conn, "decision", decision_id, _change_event("created", decision))
     return decision
 
 

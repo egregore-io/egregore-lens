@@ -47,6 +47,44 @@ describe("SessionBrief", () => {
     ).toBeTruthy();
   });
 
+  it("keeps Compact fenced when compact throws CompactUncertainError or contract marks uncertain (strip and telemetry)", async () => {
+    const err = new Error("command intent timed out after 120000ms");
+    err.name = "CompactUncertainError";
+    const compact = vi.fn().mockRejectedValueOnce(err);
+    const base = contract({ compact });
+    const { rerender } = render(<SessionBrief contract={base} />);
+    fireEvent.click(screen.getByRole("button", { name: "Compact" }));
+    const fenced = await screen.findByRole("button", { name: "Compact unconfirmed" });
+    expect((fenced as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.click(fenced);
+    expect(compact).toHaveBeenCalledTimes(1);
+
+    rerender(
+      <SessionBrief
+        contract={{
+          ...base,
+          context: { compact, compactState: "uncertain", compactTitle: "Unconfirmed" },
+          telemetry: {
+            rows: [
+              {
+                id: "context",
+                label: "Context",
+                status: "observed",
+                capability: "supported",
+                summary: "75% remaining · native",
+                freshness: "snapshot",
+                details: [],
+              },
+            ],
+          },
+        }}
+      />,
+    );
+    const fencedTelemetry = screen.getByRole("button", { name: "Compact unconfirmed" });
+    expect((fencedTelemetry as HTMLButtonElement).disabled).toBe(true);
+    expect(fencedTelemetry.getAttribute("title")).toBe("Unconfirmed");
+  });
+
   it("renders the wire-locked hero, context strip, and four tabs", () => {
     render(<SessionBrief contract={contract()} />);
 

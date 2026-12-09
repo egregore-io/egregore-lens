@@ -152,3 +152,22 @@ def test_native_queued_is_preserved_at_both_python_boundaries() -> None:
     for invalid in ("true", 1):
         with pytest.raises(ValidationError):
             NexusQueueCommand.model_validate({**wire_command, "nativeQueued": invalid})
+
+
+def test_queue_command_error_reason_passes_through_and_malformed_is_dropped():
+    from lens_nexus.models.sessions import QueueCommand
+    from lens_nexus_plugin.bridge_models import NexusQueueCommand
+
+    wire = {
+        "commandId": "cmd-a", "clientMessageId": "lens:nexus:triage:a", "sessionId": "s_triage",
+        "state": "cancelled", "error": "prompt interrupted before reply", "errorCode": -32004,
+        "errorReason": "interrupted", "correlationOwned": True,
+    }
+    for model in (QueueCommand, NexusQueueCommand):
+        assert model.model_validate(wire).model_dump(by_alias=True)["errorReason"] == "interrupted"
+        bare = {key: value for key, value in wire.items() if key != "errorReason"}
+        assert "errorReason" not in model.model_validate(bare).model_dump(by_alias=True)
+        for invalid in ("", "x" * 65, "inter\nrupted", "ïnterrupted", 1, True, {"code": 1}):
+            dumped = model.model_validate({**wire, "errorReason": invalid}).model_dump(by_alias=True)
+            assert "errorReason" not in dumped
+            assert dumped["state"] == "cancelled"

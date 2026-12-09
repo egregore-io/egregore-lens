@@ -86,7 +86,10 @@ function buildSettledNotice(rows: readonly LaneHookRequest[]): ControlRequestSet
     const row = rows[i];
     if (
       row.state === "pending" ||
-      row.settledAtMs === undefined
+      row.settledAtMs === undefined ||
+      // T-1170 B2: a settlement restored from the asks table after a reload
+      // is history, not news: it never brings the brief notice back.
+      row.restored
     ) {
       continue;
     }

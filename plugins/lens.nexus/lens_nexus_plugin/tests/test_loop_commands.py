@@ -27,7 +27,7 @@ def test_bridge_preserves_scheduler_ownership_and_gateway_scope(tmp_path, monkey
     schedulers = PlatformLoops(tmp_path / "loops", SystemdAdapter(units, run), platform="linux")
     schedulers.fallback.runner = run
     gateway = "http://localhost:9876"
-    monkeypatch.setattr(backend, "LoopCommands", lambda _: LoopCommands(lambda: gateway, schedulers))
+    monkeypatch.setattr(backend, "LoopCommands", lambda _, **kw: LoopCommands(lambda: gateway, schedulers, **kw))
     commands = {}
 
     class Host:
@@ -80,11 +80,12 @@ def test_native_stubs_route_new_loops_to_the_daemon_companion(tmp_path, platform
     }
 
 
-def test_loop_mutations_emit_loops_changed_on_nexus_fleet_stream(tmp_path):
-    """T-1159: Loop mutations must emit on 'nexus:fleet' (matching runtime.ts)."""
-    from lens_nexus_plugin.backend import FLEET_EVENT
+def test_loop_mutations_announce_loops_changed_through_the_bus(tmp_path):
+    """T-1170 B1 (replaces the T-1159 nexus:fleet emit test): loop mutations
+    announce loops_changed through the plugin's lane publisher, never app_handle."""
     from lens_nexus_plugin.loop_commands import LoopId, SaveLoop, ToggleLoop
 
+    changed: list[str | None] = []
     emitted: list[tuple[str, dict]] = []
 
     class _Handle:
@@ -101,16 +102,12 @@ def test_loop_mutations_emit_loops_changed_on_nexus_fleet_stream(tmp_path):
     units = tmp_path / "units"
     units.mkdir()
     service = PlatformLoops(tmp_path / "loops", SystemdAdapter(units, run), platform="linux")
-    commands = LoopCommands(lambda: "http://127.0.0.1:4100", service=service)
+    commands = LoopCommands(lambda: "http://127.0.0.1:4100", service=service, on_changed=changed.append)
     handle = _Handle()
 
     saved = asyncio.run(commands.loops_save(SaveLoop(draft=reminder()), handle))
     asyncio.run(commands.loops_set_enabled(ToggleLoop(loopId=saved.id, enabled=False), handle))
     asyncio.run(commands.loops_delete(LoopId(loopId=saved.id), handle))
 
-    assert emitted == [
-        (FLEET_EVENT, {"kind": "loops_changed", "loopId": saved.id}),
-        (FLEET_EVENT, {"kind": "loops_changed", "loopId": saved.id}),
-        (FLEET_EVENT, {"kind": "loops_changed", "loopId": saved.id}),
-    ]
-    assert FLEET_EVENT == "nexus:fleet"
+    assert changed == [saved.id, saved.id, saved.id]
+    assert emitted == []

@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { OUT_OF_PROCESS_SAFETY_POLL_MS } from "@/runtime/lanes/boardLane";
 import { act, render } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { LENS_ACTION_ITEMS_REFRESH_EVENT } from "@/lib/protocol";
@@ -83,9 +84,9 @@ describe("useActionItemUpdates", () => {
     expect(latestState!.updates[0].body).toBe("Started work");
     const rendersAfterInitial = renders;
 
-    // 3s poll with identical data -> listUpdates called, ZERO extra React renders
+    // Safety poll (T-1170 B3: was 3 s) with identical data -> listUpdates called, ZERO extra React renders
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(3000);
+      await vi.advanceTimersByTimeAsync(OUT_OF_PROCESS_SAFETY_POLL_MS);
       await Promise.resolve();
       await Promise.resolve();
     });

@@ -142,6 +142,24 @@ it("routes replies, resolution, reopening and deletion to the selected thread", 
   fireEvent.click(button("Delete"));
   await waitFor(() => expect(props.onDelete).toHaveBeenCalledWith("a"));
 });
+it("sends without a screenshot unless the camera toggle is on, then turns it off again", async () => {
+  const { props } = setup({ screenshotOption: true } as Partial<ReviewLayerProps>);
+  const toggle = () => button("Include screenshot");
+  expect(toggle().getAttribute("aria-pressed")).toBe("false");
+  expect(toggle().getAttribute("title")).toMatch(/screenshot/i);
+  fireEvent.click(button("Send 1 to Triage"));
+  await waitFor(() => expect(props.onSend).toHaveBeenLastCalledWith(["a"], { includeScreenshot: false }));
+  fireEvent.click(toggle());
+  expect(toggle().getAttribute("aria-pressed")).toBe("true");
+  fireEvent.click(button("Send 1 to Triage"));
+  await waitFor(() => expect(props.onSend).toHaveBeenLastCalledWith(["a"], { includeScreenshot: true }));
+  expect(props.onSend).toHaveBeenCalledTimes(2);
+  await waitFor(() => expect(toggle().getAttribute("aria-pressed")).toBe("false"));
+});
+it("offers no screenshot toggle where a send cannot carry one", () => {
+  setup();
+  expect(screen.queryByRole("button", { name: "Include screenshot" })).toBeNull();
+});
 it("sends only eligible notes and reflects working and returned versions from the controller", async () => {
   const { props, view } = setup();
   fireEvent.click(button("Send 1 to Triage"));

@@ -298,6 +298,9 @@ export type NexusStatus = {
   agentLifecycleAuthorized?: boolean;
   /** Opaque backend source generation witness for the current Gateway/auth scope. */
   sourceGeneration?: string | null;
+  /** True when the backend latched an unsupported sys.agent.lifecycle refusal (pre-T-1161). */
+  gatewayPushUnsupported?: boolean;
+  gatewayPushUnsupportedError?: string | null;
 };
 
 /** Presence values that still represent a connected, event-receiving lane.

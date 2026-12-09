@@ -57,10 +57,12 @@ import {
 } from "./model";
 import { NodeBadge } from "./shared";
 import {
+  isOwnerPeerLink,
   usePeerLinkLookup,
   type PeerActiveSessionPresence,
   type PeerLinkMode,
 } from "./linksApi";
+import { findExactRuntimeForMember } from "./components/CompactingStrip";
 import { memberPresenceMark, rosterFromCapturedSource } from "./conversationHeader";
 import { agentModel, selectRuntime } from "./agentBrief";
 import { useNexusAgentSnapshot } from "./hooks";
@@ -198,7 +200,8 @@ export function buildLaneHeader({
   const state: LaneState = gatewayOffline ? {id:"unknown", label:"Gateway offline", tone:"neutral"} : laneState(member, turnActive, attention);
   const harness = memberHarnessLabel(member);
   const remoteNode = remoteNodeOf(member);
-  const headed = !isRemoteMember(member) && runtime ? runtimeCapabilities(runtime).includes("attach") : false;
+  const allowRemoteHeaded = !isRemoteMember(member) || remoteLink?.mode === "owner";
+  const headed = allowRemoteHeaded && runtime ? runtimeCapabilities(runtime).includes("attach") : false;
   const mark = member && !gatewayOffline ? memberPresenceMark(member) : null;
   const items: SurfaceHeaderItem[] = [];
   if (remoteNode) {
@@ -506,6 +509,18 @@ function useAgentLaneHeader(ui: NexusUi, params: LaneParams, binding: SurfaceRen
     liveAuthority && ui.isSessionUnretained?.(target, liveAuthority),
   );
   const isRemoteLane = Boolean(memberNode || isRemoteMember(liveMember));
+  const peerLookupScopeKey = [
+    snapshot.sourceEpoch ?? 0,
+    snapshot.status?.sourceGeneration?.trim() ?? "",
+    ui.store.cacheAuthority ?? "",
+  ].join("\0");
+  const remoteLink = usePeerLinkLookup(
+    ui.ctx.backend,
+    snapshot.status?.connected ? liveAuthority?.gatewayUrl ?? snapshot.status?.gatewayUrl ?? null : null,
+    memberNode ?? remoteNodeOf(liveMember) ?? null,
+    peerLookupScopeKey,
+  );
+  const allowRemoteTerminal = !isRemoteLane || isOwnerPeerLink(remoteLink);
   const headerViewerKey = snapshot.status ? viewerCacheKey(snapshot.status) : undefined;
   const runtimeSnapshot = useRuntimeSnapshot(
     ui.ctx,
@@ -544,13 +559,25 @@ function useAgentLaneHeader(ui: NexusUi, params: LaneParams, binding: SurfaceRen
           headerViewerKey,
         )?.runtime ?? null)
       : null;
+  const remoteFleetRuntime =
+    liveAuthority && isRemoteLane && allowRemoteTerminal && !sessionUnretained
+      ? findExactRuntimeForMember(snapshot.runtimes, {
+          agentId: liveAuthority.agentId,
+          sessionId: liveAuthority.sessionId,
+          name: liveMember?.name ?? target,
+          remote: true,
+          node: memberNode ?? remoteNodeOf(liveMember) ?? null,
+        })
+      : null;
   const liveRuntime = runtimeSnapshot
     ? runtimeSnapshot.phase === "ready"
       ? (runtimeSnapshot.runtime ?? null)
       : runtimeSnapshot.phase === "awaitingSnapshot"
         ? cachedHeaderRuntime
         : null
-    : restRead && restRead.owner === liveAuthority ? restRead.runtime : null;
+    : restRead && restRead.owner === liveAuthority
+      ? restRead.runtime
+      : remoteFleetRuntime;
   // Only a last-proved exact lane supplies terminal presentation. Its daemon
   // connection is independent of Gateway status (including C6 stale-PID loss).
   // Every new attach still revalidates the local agent/session at the daemon.
@@ -597,18 +624,20 @@ function useAgentLaneHeader(ui: NexusUi, params: LaneParams, binding: SurfaceRen
   const attachmentScope = JSON.stringify([
     bound.kind === "exact" ? bound.identity : legacy,
     hasSelectors ? [gatewayUrl, agentId, sessionId] : target,
-    authority?.agentId, authority?.sessionId,
+    authority?.agentId, authority?.sessionId, authority?.node,
     params.mode, params.me, snapshot.status?.offlineGatewayUrl ?? snapshot.status?.gatewayUrl ?? authority?.gatewayUrl,
     ui.store.cacheAuthority ?? (disconnected ? retained.current?.viewer : undefined),
   ]);
   const selectionScope = useRef({key:attachmentScope, owner:{}});
   if (selectionScope.current.key !== attachmentScope) selectionScope.current = {key:attachmentScope,owner:{}};
   const selectionOwner = selectionScope.current.owner;
-  // A peer lane never shows the local daemon terminal, whatever IDs collide.
-  const terminalOpen = attached?.owner === selectionOwner && !!authority && !authority.node && !isRemoteMember(member) &&
+  const remoteNode = remoteNodeOf(member) ?? authority?.node ?? null;
+  const allowRemoteLaneTerminal = !(remoteNode || isRemoteMember(member)) || isOwnerPeerLink(remoteLink);
+  // A peer lane without an Owner link never shows a terminal, whatever IDs collide.
+  const terminalOpen = attached?.owner === selectionOwner && !!authority && allowRemoteLaneTerminal &&
     attached.identity.gatewayUrl === authority.gatewayUrl &&
     attached.identity.agentId === authority.agentId && attached.identity.sessionId === authority.sessionId &&
-    (attached.identity.node ?? null) === null && !!runtime && runtime.presence !== "offline" &&
+    (attached.identity.node ?? null) === (authority.node ?? null) && !!runtime && runtime.presence !== "offline" &&
     member?.presence !== "offline" && runtimeCapabilities(runtime).includes("attach");
   const setFace = (next: LaneFace) => setAttached(next === "terminal" && authority ? {identity:authority,owner:selectionOwner} : undefined);
   const turnActive = useSyncExternalStore(
@@ -616,12 +645,12 @@ function useAgentLaneHeader(ui: NexusUi, params: LaneParams, binding: SurfaceRen
     () => (laneKey ? ui.sessionStream.getSnapshot(laneKey).turnActive : false),
     () => false,
   );
-  const endpoint = useMemo(() => member && authority ? agentTerminalEndpoint(member.name, authority) : null, [member?.name, authority?.gatewayUrl, authority?.agentId, authority?.sessionId]);
+  const endpoint = useMemo(() => member && authority ? agentTerminalEndpoint(member.name, authority) : null, [member?.name, authority?.gatewayUrl, authority?.agentId, authority?.sessionId, authority?.node]);
   const attention = useLaneAttention(endpoint?.endpointId);
   const state: LaneState = disconnected ? {id:"unknown",label:"Gateway offline",tone:"neutral"} : laneState(member, turnActive, attention);
   const model = agentModel(ui, member, runtime);
   const avatarSeed = member ? avatarForMember(member, snapshot.avatars).seed : target;
-  const headed = !authority?.node && !isRemoteMember(member) && runtime
+  const headed = allowRemoteLaneTerminal && runtime
     ? runtimeCapabilities(runtime).includes("attach")
     : false;
 
@@ -657,18 +686,6 @@ function useAgentLaneHeader(ui: NexusUi, params: LaneParams, binding: SurfaceRen
       session={member.sessionId || null}
     />
   ) : undefined;
-  const remoteNode = remoteNodeOf(member) ?? authority?.node ?? null;
-  const peerLookupScopeKey = [
-    snapshot.sourceEpoch ?? 0,
-    snapshot.status?.sourceGeneration?.trim() ?? "",
-    ui.store.cacheAuthority ?? "",
-  ].join("\0");
-  const remoteLink = usePeerLinkLookup(
-    ui.ctx.backend,
-    !disconnected ? authority?.gatewayUrl ?? snapshot.status?.gatewayUrl ?? null : null,
-    remoteNode,
-    peerLookupScopeKey,
-  );
   const onOpenMachines = useCallback(
     (node?: string) => {
       ui.ctx.nav.openSurface("nexus", {
@@ -717,8 +734,8 @@ function useAgentLaneHeader(ui: NexusUi, params: LaneParams, binding: SurfaceRen
     confirmOwnerRef.current = null;
     setConfirmOpen(false);
     confirmOpenerRef.current = null;
-    // Act only on the exact local, headed lane the dialog was opened for.
-    if (!opened || !authority || !headed || terminalDisabledReason || authority.node ||
+    // Act only on the exact lane (local or Owner remote) the dialog was opened for.
+    if (!opened || !authority || !headed || terminalDisabledReason || !allowRemoteLaneTerminal ||
         opened.owner !== selectionOwner || !sameOwner(opened.identity, authority)) return;
     if (dontAskAgain) writeSkipTerminalConfirm(true);
     setAttached({ identity: authority, owner: selectionOwner });

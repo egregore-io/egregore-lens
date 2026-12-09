@@ -35,20 +35,23 @@ async def test_create_thread_403_surfaces_gateway_reason(monkeypatch, tmp_path):
     thread_posts: list[dict] = []
     mode = {"body": {"error": {"code": "forbidden", "message": PEER_REASON}}}
 
+    from lens_nexus_plugin import daemon_ipc
+
+    async def _fake_ipc(**_kwargs):
+        return daemon_ipc.DaemonOperatorToken(
+            token="nx_op_test", daemon_boot_id="boot-test", name="Owner", project="default"
+        )
+
+    monkeypatch.setattr(daemon_ipc, "fetch_operator_token", _fake_ipc)
+
     def handler(request: httpx.Request) -> httpx.Response:
         body = json.loads(request.content.decode("utf-8")) if request.content else None
         path = request.url.path
         now = int(time.time() * 1000)
         if path == "/api/v1/health":
             return httpx.Response(200, json={"ok": True})
-        if path == "/api/login":
-            return httpx.Response(200, json={"name": "Owner", "project": "default", "mode": "local-operator"})
-        if path == "/api/v1/whoami":
-            return httpx.Response(200, json={
-                "name": "Owner", "project": "default", "sessionId": "local-operator",
-                "kind": "human", "locality": "local", "tier": "admin",
-            })
-        if path == "/api/v1/auth/operator-token":
+        if path == "/api/v1/auth/tokens":
+            assert request.headers.get("x-nexus-operator-token") == "nx_op_test"
             return httpx.Response(201, json={
                 "tokenId": "id-control", "familyId": "fam-control", "accessToken": "control-access",
                 "refreshToken": "ref-control", "expiresAt": now + 900_000,

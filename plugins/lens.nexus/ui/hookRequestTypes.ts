@@ -87,6 +87,8 @@ export type LaneHookRequest = ExactAgentIdentity &
     error?: HookDeliveryError;
     nativeEvidence?: NativeEvidence;
     approvalRuleId?: string;
+    /** T-1170 B2: rebuilt from the asks table after a reload, not seen settling now. */
+    restored?: boolean;
     submitting: boolean;
   };
 export type FormElicitation = Extract<LaneHookRequest, { method: "elicitation/create" }> & { mode: "form" };

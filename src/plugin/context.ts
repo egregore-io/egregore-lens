@@ -20,6 +20,7 @@ import type {
 import type { PluginManifest } from "./manifest";
 import type { PluginStorage } from "./storage";
 import type { PluginEvents } from "./events";
+import type { PluginLanes } from "./runtime/pluginLanes";
 import type { PluginBackendInvoke } from "./backend";
 import type {
   ChatPaneBinding,
@@ -175,6 +176,9 @@ export interface PluginContext {
 
   /** Typed event streams (present iff a matching `events:<stream>` declared). */
   events?: PluginEvents;
+
+  /** The Lens event bus (T-1170): present iff the manifest declares `lanes` or `laneUses`. */
+  lanes?: PluginLanes;
 
   /** Publish pending hook offers (capability `events:hook-requests`). */
   waitingAgentRequests?: {

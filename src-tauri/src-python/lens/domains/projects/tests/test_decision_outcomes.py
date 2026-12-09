@@ -8,7 +8,7 @@ def test_decide_then_notify_uses_a_durable_direct_message_without_an_open_thread
     from lens.domains.projects.action_decisions import action_decision_create_impl, action_decision_answer_impl
     from lens.domains.projects.action_decision_outcomes import prepare_impl, receipt_impl
     from lens.schemas import ActionDecisionCreateArgs, ActionDecisionAnswerArgs, DecisionOutcomePrepareArgs, DecisionOutcomeReceiptArgs
-    monkeypatch.setattr("lens.domains.projects.action_decisions.emit_change", lambda *a: None)
+    monkeypatch.setattr("lens.domains.projects.action_decisions.emit_change", lambda *a: None, raising=False)
     p = project(); link(p.id, "triage")
     d = run(action_decision_create_impl(ActionDecisionCreateArgs(project_id=p.id, title="Pick", asker={"kind":"agent", "id":"triage"}), _FakeHandle()))
     thread = open_decision_thread(d.id)
@@ -34,7 +34,7 @@ def test_answer_owns_its_original_asker_even_after_metadata_and_a_later_answer(s
     from lens.domains.projects.action_decisions import action_decision_create_impl, action_decision_answer_impl, action_decision_metadata_update_impl, action_decision_reopen_impl
     from lens.domains.projects.action_decision_outcomes import prepare_impl
     from lens.schemas import ActionDecisionCreateArgs, ActionDecisionAnswerArgs, ActionDecisionMetadataUpdateArgs, ActionDecisionReopenArgs, DecisionOutcomePrepareArgs
-    monkeypatch.setattr("lens.domains.projects.action_decisions.emit_change", lambda *a: None)
+    monkeypatch.setattr("lens.domains.projects.action_decisions.emit_change", lambda *a: None, raising=False)
     p = project(); link(p.id, "alpha"); link(p.id, "beta")
     d = run(action_decision_create_impl(ActionDecisionCreateArgs(project_id=p.id, title="Pick", asker={"kind":"agent","id":"alpha"}), _FakeHandle()))
     answered = run(action_decision_answer_impl(ActionDecisionAnswerArgs(id=d.id, expected_revision=1, via="change", text="Original"), _FakeHandle())).decision
@@ -55,7 +55,7 @@ def test_later_metadata_cannot_assign_an_asker_to_an_answer_with_no_target(store
     from lens.domains.projects.action_decisions import action_decision_create_impl, action_decision_answer_impl, action_decision_metadata_update_impl
     from lens.domains.projects.action_decision_outcomes import prepare_impl
     from lens.schemas import ActionDecisionCreateArgs, ActionDecisionAnswerArgs, ActionDecisionMetadataUpdateArgs, DecisionOutcomePrepareArgs
-    monkeypatch.setattr("lens.domains.projects.action_decisions.emit_change", lambda *a: None)
+    monkeypatch.setattr("lens.domains.projects.action_decisions.emit_change", lambda *a: None, raising=False)
     p=project(); link(p.id,"alpha")
     d=run(action_decision_create_impl(ActionDecisionCreateArgs(project_id=p.id,title="Pick"),_FakeHandle()))
     run(action_decision_answer_impl(ActionDecisionAnswerArgs(id=d.id,expected_revision=1,via="change",text="Yes"),_FakeHandle()))
@@ -69,7 +69,7 @@ def test_parent_format_notification_without_a_captured_link_never_becomes_sendab
     from lens.domains.projects.action_decisions import action_decision_create_impl, action_decision_answer_impl
     from lens.domains.projects.action_decision_outcomes import prepare_impl
     from lens.schemas import ActionDecisionCreateArgs, ActionDecisionAnswerArgs, DecisionOutcomePrepareArgs
-    monkeypatch.setattr("lens.domains.projects.action_decisions.emit_change",lambda *a:None)
+    monkeypatch.setattr("lens.domains.projects.action_decisions.emit_change",lambda *a:None, raising=False)
     p=project();link(p.id,"alpha")
     d=run(action_decision_create_impl(ActionDecisionCreateArgs(project_id=p.id,title="Pick",asker={"kind":"agent","id":"alpha"}),_FakeHandle()))
     run(action_decision_answer_impl(ActionDecisionAnswerArgs(id=d.id,expected_revision=1,via="change",text="Yes"),_FakeHandle()))

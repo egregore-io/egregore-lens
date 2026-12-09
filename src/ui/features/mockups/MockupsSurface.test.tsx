@@ -31,11 +31,13 @@ vi.mock("./MockupReviewHost", () => ({
     name,
     inSurfaceFrame,
     onHeaderChange,
+    sourceAgent,
   }: {
     path: string;
     name: string;
     inSurfaceFrame?: boolean;
     onHeaderChange?: (state: MockupHeaderState | null) => void;
+    sourceAgent?: string | null;
   }) => {
     useEffect(() => {
       if (fixture.headerState) onHeaderChange?.(fixture.headerState);
@@ -44,11 +46,21 @@ vi.mock("./MockupReviewHost", () => ({
       };
     }, [onHeaderChange]);
     return (
-      <div data-in-frame={inSurfaceFrame ? "true" : "false"} data-testid="mockup-review">
+      <div
+        data-in-frame={inSurfaceFrame ? "true" : "false"}
+        data-source-agent={sourceAgent ?? ""}
+        data-testid="mockup-review"
+      >
         {`${name} ${path}`}
       </div>
     );
   },
+}));
+
+// The shared ticket chip (with its peek, which needs the full runtime) is tested with the
+// references; here only which ticket the header names matters.
+vi.mock("@/ui/features/references/chips/kindChips", () => ({
+  TicketChip: ({ alias }: { alias: string }) => <span data-testid="ticket-chip">{alias}</span>,
 }));
 
 const contract = { identity: { surfaceId: "surface-mockups" } } as unknown as PaneContributionRenderProps["contract"];
@@ -64,8 +76,8 @@ afterEach(async () => {
   while (registered.length) await registered.pop()?.dispose();
 });
 
-function registerReviewBoard(ticket: PersistedActionItem, id = "lens.action-board") {
-  let items = [ticket];
+function registerReviewBoard(ticket: PersistedActionItem | PersistedActionItem[], id = "lens.action-board") {
+  let items = Array.isArray(ticket) ? ticket : [ticket];
   const listeners = new Set<() => void>();
   let readStatus: ProjectActionItemsReadStatus = { state: "current" };
   let witness: ProjectActionItemsReadWitness = { visit: fixture.visit, items };
@@ -145,6 +157,35 @@ describe("MockupsSurface (C47)", () => {
       "notify-settings /work/topic-mockups/notify-settings.html",
     );
     expect(screen.getByText("Sandboxed")).toBeTruthy();
+  });
+
+  it("hands the review the agent whose chat message opened the mock-up", async () => {
+    render(<MockupsSurface active contract={contract} />);
+    await act(async () => {
+      requestMockupOpen("/work/topic-mockups/notify-settings.html", {
+        sourceAgent: "coordinator",
+        targetSurfaceId: "surface-mockups",
+      });
+    });
+    expect((await screen.findByTestId("mockup-review")).getAttribute("data-source-agent")).toBe("coordinator");
+  });
+
+  it("shows the owner chip in the SurfaceFrame header", async () => {
+    fixture.headerState = sampleHeaderState({ ownerControl: <button type="button">File owner: @coordinator</button> });
+    render(
+      <SurfaceFrame
+        frameKey="surface-mockups"
+        placement="main"
+        title="Mock-ups"
+        policy={() => ({ placement: "main", title: "Mock-ups", handlers: {} })}
+      >
+        <MockupsSurface active contract={contract} />
+      </SurfaceFrame>,
+    );
+    await openMockup("/work/topic-mockups/notify-settings.html");
+    await screen.findByTestId("mockup-review");
+    const row = document.querySelector<HTMLElement>('[data-surface-frame-row="main"]')!;
+    expect(within(row).getByRole("button", { name: "File owner: @coordinator" })).toBeTruthy();
   });
 
   it("never shows an address, host or port as text", async () => {
@@ -519,6 +560,113 @@ describe("MockupsSurface (C47)", () => {
       "notify-settings /work/repo/topic-mockups/notify-settings.html",
     );
     expect(container.textContent ?? "").not.toMatch(/https?:|lens-mockups\.invalid|localhost|127\.0\.0\.1/);
+  });
+});
+
+describe("Approve finds the mock-up's ticket from the board's attached documents", () => {
+  const folder = "/home/e/p/egregore-nexus/.git/internal-docs/mockups/gateway-signup-mockups";
+  const legacyDlpmcg = `${folder}/signup-v1.html`;
+  const legacyPlaenm = `${folder}/signup-v2.html`;
+
+  function boardTicket(n: number, documentCount = 1): PersistedActionItem {
+    return {
+      id: `uuid-${n}`, ref: `T-${n}`, title: `Ticket ${n}`, egregoreProjectId: "p1", updatedAt: 50, documentCount, metadata: {},
+    } as unknown as PersistedActionItem;
+  }
+
+  function associations(documents: Record<string, string[]>) {
+    return vi.fn(async (itemId: string) => ({
+      item_id: itemId,
+      documents: (documents[itemId] ?? []).map((target, index) => ({
+        id: `doc-${itemId}-${index}`, item_id: itemId, kind: "file" as const, target, label: "",
+        file_name: target.split("/").pop() ?? "", location: "", exists: true, is_image: false, created_at: 1, created_by: "operator",
+      })),
+      links: [],
+      blocked: false,
+      blocked_by_refs: [],
+    }));
+  }
+
+  function renderFramed() {
+    render(
+      <SurfaceFrame frameKey="surface-mockups" placement="main" title="Mock-ups"
+        policy={() => ({ placement: "main", title: "Mock-ups", handlers: {} })}>
+        <MockupsSurface active contract={contract} />
+      </SurfaceFrame>,
+    );
+    return () => document.querySelector<HTMLElement>('[data-surface-frame-row="main"]')!;
+  }
+
+  async function openFromChat(path: string) {
+    await act(async () => {
+      requestMockupOpen(path, { sourceAgent: "coordinator", targetSurfaceId: "surface-mockups" });
+    });
+    await screen.findByTestId("mockup-review");
+  }
+
+  it("links the one ticket with an earlier version attached, shows its ref in the header and approves to it", async () => {
+    const { save } = registerReviewBoard([boardTicket(1108), boardTicket(1200, 0)]);
+    const listAssociations = associations({ "uuid-1108": [legacyDlpmcg] });
+    fixture.runtime = { actionItems: { listAssociations } };
+    fixture.headerState = sampleHeaderState({ versionLabel: "v2", sourceHash: "hash-2" });
+    const row = renderFramed();
+    await openFromChat(legacyPlaenm);
+
+    await waitFor(() => expect(row().textContent).toContain("T-1108"));
+    // Only tickets the board counts documents on are read.
+    expect(listAssociations.mock.calls.map(([itemId]) => itemId)).toEqual(["uuid-1108"]);
+
+    fireEvent.click(within(row()).getByRole("button", { name: /^Approve$/ }));
+    expect(screen.getByText("T-1108 · Ticket 1108")).toBeTruthy();
+    expect(screen.queryByRole("combobox", { name: "Ticket" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Approve v2" }));
+    await waitFor(() => expect(save).toHaveBeenCalledTimes(1));
+    const [id, patch] = save.mock.calls[0]!;
+    expect(id).toBe("uuid-1108");
+    expect(patch.metadata).toMatchObject({ mockup_approved_path: legacyPlaenm, mockup_approved_version: "v2" });
+  });
+
+  it("links the ticket with the exact file attached over one with another file in the folder", async () => {
+    registerReviewBoard([boardTicket(1108), boardTicket(1200)]);
+    fixture.runtime = { actionItems: { listAssociations: associations({ "uuid-1108": [legacyDlpmcg], "uuid-1200": [legacyPlaenm] }) } };
+    fixture.headerState = sampleHeaderState({ versionLabel: "v2", sourceHash: "hash-2" });
+    const row = renderFramed();
+    await openFromChat(legacyPlaenm);
+
+    await waitFor(() => expect(row().textContent).toContain("T-1200"));
+    expect(row().textContent).not.toContain("T-1108");
+    fireEvent.click(within(row()).getByRole("button", { name: /^Approve$/ }));
+    expect(screen.getByText("T-1200 · Ticket 1200")).toBeTruthy();
+  });
+
+  it("asks which ticket when several tickets have files in the same folder", async () => {
+    registerReviewBoard([boardTicket(1108), boardTicket(1200)]);
+    const listAssociations = associations({ "uuid-1108": [legacyDlpmcg], "uuid-1200": [`${folder}/index.html`] });
+    fixture.runtime = { actionItems: { listAssociations } };
+    fixture.headerState = sampleHeaderState({ versionLabel: "v2", sourceHash: "hash-2" });
+    const row = renderFramed();
+    await openFromChat(legacyPlaenm);
+
+    await waitFor(() => expect(listAssociations).toHaveBeenCalledTimes(2));
+    await act(async () => undefined);
+    expect(row().textContent).not.toMatch(/T-1108|T-1200/);
+    fireEvent.click(within(row()).getByRole("button", { name: /^Approve$/ }));
+    expect(screen.getByRole("combobox", { name: "Ticket" })).toBeTruthy();
+  });
+
+  it("keeps the ticket the pane was opened from over attached documents", async () => {
+    registerReviewBoard([boardTicket(1040, 0), boardTicket(1108)]);
+    const listAssociations = associations({ "uuid-1108": [legacyPlaenm] });
+    fixture.runtime = { actionItems: { listAssociations } };
+    fixture.headerState = sampleHeaderState({ versionLabel: "v2", sourceHash: "hash-2" });
+    const row = renderFramed();
+    await openMockup(legacyPlaenm);
+    await screen.findByTestId("mockup-review");
+
+    await waitFor(() => expect(row().textContent).toContain("T-1040"));
+    fireEvent.click(within(row()).getByRole("button", { name: /^Approve$/ }));
+    expect(screen.getByText("T-1040 · Ticket 1040")).toBeTruthy();
+    expect(listAssociations).not.toHaveBeenCalled();
   });
 });
 

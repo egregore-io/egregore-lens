@@ -544,7 +544,7 @@ async function createUnifiedHarness(options: {
       const sha = args.reviewSnapshot?.sha256;
       const trailer = sha
         ? `\n\nAttachments:\n- Review snapshot: /lens/review-snapshots/${sha}.png\n  thumbnail: /lens/review-snapshots/${sha}.png`
-        : "\n\nImage not delivered. The owner cannot open a file from this machine.";
+        : ""; // T-1128: a local owner's text-only batch has no image line.
       return {
         replayed: false,
         batch: {
@@ -734,6 +734,28 @@ describe("Unified PDF Editor mounted suite", () => {
       return { root, stage };
     }
 
+    it("Send marked pages sends the comments without a screenshot unless the camera toggle is on", async () => {
+      const h = await createUnifiedHarness({ projectId: null });
+      await h.reviewApi.note({ page: 1, rect: [0.2, 0.2, 0.3, 0.08], body: "Mark the text" });
+      const delivery = routeFor(original);
+      const { container } = h.renderViewer(ownerState(h.path, delivery, original));
+      await screen.findByRole("button", { name: "Comment thread 1" });
+      await bindGeometry(container);
+      const plain = { ...batchFor(h.path), messageBody: "Frozen note body\nHistory (TH-1): lens-thread history TH-1" };
+      mocks.port.admitForDelivery.mockResolvedValue({ recipients: [{ snapshotId: "snapshot-a", recipient: original.recipient }] });
+      mocks.port.prepareDeliveryBatch.mockResolvedValue({ batch: plain, replayed: false });
+      mocks.port.recordBatchReceipt.mockResolvedValue(plain);
+      const { capture } = awaitingCapture();
+      expect(screen.getByRole("button", { name: "Include screenshot" }).getAttribute("aria-pressed")).toBe("false");
+      fireEvent.click(screen.getByRole("button", { name: "Send marked pages" }));
+      expect(await screen.findByText("Sent the comments.")).toBeTruthy();
+      expect(capture).not.toHaveBeenCalled();
+      expect(mocks.port.prepareDeliveryBatch).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        recipient: original.recipient, reviewSnapshot: { sha256: null },
+      }));
+      expect(delivery.send).toHaveBeenCalledExactlyOnceWith(original, { text: plain.messageBody, key: plain.idempotencyKey });
+    });
+
     it.each(["scroll and return", "zoom", "open History"])("discards a native screenshot if the user changes %s while capture is pending", async (change) => {
       const h = await createUnifiedHarness({ projectId: null, initialPages: 2 });
       await h.reviewApi.note({ page: 1, rect: [0.2, 0.2, 0.3, 0.08], body: "First marked page" });
@@ -743,6 +765,7 @@ describe("Unified PDF Editor mounted suite", () => {
       await screen.findByRole("button", { name: "Comment thread 2" });
       const { root, stage } = await bindGeometry(container);
       const { capture, finish } = awaitingCapture();
+      fireEvent.click(screen.getByRole("button", { name: "Include screenshot" }));
       fireEvent.click(screen.getByRole("button", { name: "Send marked pages" }));
       await waitFor(() => expect(capture).toHaveBeenCalledExactlyOnceWith({ x: 30, y: 60, width: 500, height: 460 }));
       expect(root.hasAttribute("data-review-snapshot-capturing")).toBe(true);
@@ -804,6 +827,7 @@ describe("Unified PDF Editor mounted suite", () => {
       mocks.port.prepareDeliveryBatch.mockResolvedValue({ batch, replayed: false });
       mocks.port.recordBatchReceipt.mockResolvedValue(batch);
       const { capture, finish } = awaitingCapture();
+      fireEvent.click(screen.getByRole("button", { name: "Include screenshot" }));
       fireEvent.click(screen.getByRole("button", { name: "Send marked pages" }));
       await waitFor(() => expect(capture).toHaveBeenCalledOnce());
       expect(chrome.map((element) => getComputedStyle(element).visibility)).toEqual(["hidden", "hidden", "hidden"]);
@@ -812,6 +836,54 @@ describe("Unified PDF Editor mounted suite", () => {
       expect(await screen.findByText("Sent the marked PDF screenshot.")).toBeTruthy();
       expect(getComputedStyle(drawer).visibility).toBe("visible");
       expect(delivery.send).toHaveBeenCalledExactlyOnceWith(original, { text: batch.messageBody, key: batch.idempotencyKey });
+    });
+
+    it("regression the screenshot shows each sent comment's box on its rect and its numbered pin", async () => {
+      const h = await createUnifiedHarness({ projectId: null });
+      const rects: [number, number, number, number][] = [[0.2, 0.2, 0.3, 0.08], [0.5, 0.6, 0.2, 0.1]];
+      for (const [index, rect] of rects.entries()) await h.reviewApi.note({ page: 1, rect, body: `Comment ${index + 1}` });
+      const delivery = routeFor(original);
+      const { container } = h.renderViewer(ownerState(h.path, delivery, original));
+      await screen.findByRole("button", { name: "Comment thread 2" });
+      const { root, stage } = await bindGeometry(container);
+      const captureRule = pdfStyles.match(/\.pdf-editor-root\[data-review-snapshot-capturing\] :is\([\s\S]*?\)\s*\{[^}]+\}/)?.[0];
+      expect(captureRule).toBeTruthy();
+      const style = document.createElement("style");
+      style.textContent = captureRule!;
+      root.append(style);
+      const batch = batchFor(h.path);
+      mocks.port.admitForDelivery.mockResolvedValue({ recipients: [{ snapshotId: "snapshot-a", recipient: original.recipient }] });
+      mocks.port.prepareDeliveryBatch.mockResolvedValue({ batch, replayed: false });
+      mocks.port.recordBatchReceipt.mockResolvedValue(batch);
+      const { capture, finish } = awaitingCapture();
+      fireEvent.click(screen.getByRole("button", { name: "Include screenshot" }));
+      fireEvent.click(screen.getByRole("button", { name: "Send marked pages" }));
+      await waitFor(() => expect(capture).toHaveBeenCalledOnce());
+      const bounds = (capture.mock.calls[0] as unknown as [{ x: number; y: number; width: number; height: number }])[0];
+      const seen = Array.from(stage.querySelectorAll<HTMLElement>("[data-pdf-mark-pin]")).map((pin) => {
+        const box = pin.parentElement!.querySelector<HTMLElement>(".pdf-mark-rect")!;
+        const r = pin.getBoundingClientRect();
+        const cx = r.x + r.width / 2;
+        const cy = r.y + r.height / 2;
+        return {
+          number: pin.textContent,
+          box: [box.style.left, box.style.top, box.style.width, box.style.height],
+          visible: [getComputedStyle(pin).visibility, getComputedStyle(box).visibility],
+          inside: cx >= bounds.x && cx < bounds.x + bounds.width && cy >= bounds.y && cy < bounds.y + bounds.height,
+        };
+      });
+      expect(seen).toEqual(rects.map((rect, index) => ({
+        number: String(index + 1),
+        box: rect.map((n) => `${n * 100}%`),
+        visible: ["visible", "visible"],
+        inside: true,
+      })));
+      await act(async () => finish());
+      expect(await screen.findByText("Sent the marked PDF screenshot.")).toBeTruthy();
+      expect(mocks.port.prepareDeliveryBatch).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        reviewSnapshot: { sha256 },
+        members: [expect.objectContaining({ threadId: expect.any(String) }), expect.objectContaining({ threadId: expect.any(String) })],
+      }));
     });
 
     it.each([replacement, null])("retries frozen Owner A without recapture after the current owner becomes $label", async (current) => {
@@ -850,7 +922,7 @@ describe("Unified PDF Editor mounted suite", () => {
       expect(mocks.port.admitForDelivery).not.toHaveBeenCalled();
     });
 
-    it("TH-394: single @mention comment on standalone PDF (no owner setup) sends marked screenshot; plain note stays local", async () => {
+    it("TH-394: single @mention comment on standalone PDF (no owner setup) sends without a screenshot; plain note stays local", async () => {
       const h = await createUnifiedHarness({ projectId: null });
       const coordinator = target("triage");
       const coordinatorSend = vi.fn<CommentDelivery["send"]>(async () => ({
@@ -859,11 +931,11 @@ describe("Unified PDF Editor mounted suite", () => {
         messageId: "m-t1035",
       }));
       const delivery: CommentDelivery = { ...routeFor(coordinator), send: coordinatorSend };
-      const { capture, finish } = awaitingCapture();
+      const { capture } = awaitingCapture();
 
       // Standalone PDF with NO owner assigned (target: null)!
       const { container } = h.renderViewer(ownerState(h.path, delivery, null));
-      const { root } = await bindGeometry(container);
+      await bindGeometry(container);
 
       // Click on page 1 in Comment tool (or create a draft mark by pointer drag on page 1)
       fireEvent.click(screen.getByRole("button", { name: "Comment" }));
@@ -890,8 +962,8 @@ describe("Unified PDF Editor mounted suite", () => {
       expect(mocks.port.prepareDeliveryBatch).not.toHaveBeenCalled();
       expect(coordinatorSend).not.toHaveBeenCalled();
 
-      // 2) Replying with @triage on Comment thread 1 automatically captures & sends the marked PDF screenshot
-      //    using directRecipient (no stored file owner needed)!
+      // 2) Replying with @triage on Comment thread 1 sends the comment using directRecipient
+      //    (no stored file owner needed). T-1128: no screenshot by default.
       const threadCard = await screen.findByRole("dialog", { name: "Comment thread 1" });
       expect(within(threadCard).queryByRole("checkbox", { name: /Send to/i })).toBeNull();
       expect(within(threadCard).getByText("To send to an agent, type @")).toBeTruthy();
@@ -904,14 +976,11 @@ describe("Unified PDF Editor mounted suite", () => {
 
       const replyInput = within(threadCard).getByRole("textbox", { name: "Reply to comment thread" });
       fireEvent.change(replyInput, { target: { value: "@triage make this blue" } });
-      expect(within(threadCard).getByText(/Will send to @trisha with screenshot/i)).toBeTruthy();
+      expect(within(threadCard).getByText(/Will send to @triage/i).textContent).toBe("Will send to @triage");
       fireEvent.click(within(threadCard).getByRole("button", { name: "Send reply to agent" }));
 
-      await waitFor(() => expect(capture).toHaveBeenCalledTimes(1));
-      expect(root.getAttribute("data-review-snapshot-capturing")).toBe("true");
-      await act(async () => finish());
-
-      expect(await screen.findByText("Sent the marked PDF screenshot.")).toBeTruthy();
+      expect(await screen.findByText("Sent the comments.")).toBeTruthy();
+      expect(capture).not.toHaveBeenCalled();
       expect(mocks.port.admitForDelivery).toHaveBeenCalledWith(
         "ent-th-1-2",
         [],
@@ -921,11 +990,11 @@ describe("Unified PDF Editor mounted suite", () => {
         path: h.path,
         recipient: coordinator.recipient,
         recipientLabel: "triage",
-        reviewSnapshot: { sha256 },
+        reviewSnapshot: { sha256: null },
       }));
       expect(coordinatorSend).toHaveBeenCalledTimes(1);
       expect(coordinatorSend.mock.calls[0]![0]).toEqual(coordinator);
-      expect(coordinatorSend.mock.calls[0]![1].text).toContain(`/lens/review-snapshots/${sha256}.png`);
+      expect(coordinatorSend.mock.calls[0]![1].text).not.toContain("Review snapshot");
     });
 
     it("regression PDF @mention binds exact appended entry under a concurrent local note and retries after prepare failure without duplicating", async () => {
@@ -1027,13 +1096,14 @@ describe("Unified PDF Editor mounted suite", () => {
       // 2) Retry button resumes exact ent-th-1-2 + triage without duplicating appendComment or re-admitting!
       const retryBtn = await screen.findByRole("button", { name: /Retry saved send to trisha/i });
       fireEvent.click(retryBtn);
-      expect(await screen.findByText("Sent the marked PDF screenshot.")).toBeTruthy();
+      expect(await screen.findByText("Sent the comments.")).toBeTruthy();
+      expect(capture).not.toHaveBeenCalled();
       expect(mocks.port.appendComment).toHaveBeenCalledTimes(1);
       expect(mocks.port.admitForDelivery).toHaveBeenCalledTimes(1);
       expect(mocks.port.prepareDeliveryBatch).toHaveBeenLastCalledWith(expect.objectContaining({
         path: h.path,
         recipient: coordinator.recipient,
-        reviewSnapshot: { sha256 },
+        reviewSnapshot: { sha256: null },
         members: [{ entryRecipientId: "snap-ent-th-1-2", threadId: "th-1", entryId: "ent-th-1-2" }],
       }));
       expect(coordinatorSend).toHaveBeenCalledTimes(1);

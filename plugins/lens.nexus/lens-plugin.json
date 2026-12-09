@@ -222,5 +222,12 @@
   ],
   "activation": [
     "onSurface:nexus"
+  ],
+  "lanes": [
+    { "name": "link", "kind": "now", "types": { "gateway.connection": { "type": "object" }, "gateway.push-capability": { "type": "object" }, "hook-watch.capacity": { "type": "object" } } },
+    { "name": "agents", "kind": "now", "maxPayload": 1048576, "types": { "fleet.event": { "type": "object" }, "loops.changed": { "type": "object" } } },
+    { "name": "messages", "kind": "event", "key": "messageId", "types": { "message.notice": { "type": "object" } } },
+    { "name": "transcripts", "kind": "now", "types": { "transcript.updated": { "type": "object" } } },
+    { "name": "asks", "kind": "event", "key": "askKey", "types": { "ask.opened": { "type": "object" }, "ask.settled": { "type": "object" }, "ask.gone": { "type": "object" }, "ask.pruned": { "type": "object" } } }
   ]
 }

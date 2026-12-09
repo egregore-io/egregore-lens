@@ -1,6 +1,7 @@
 // NexusUi — the plugin's shared runtime: store + navigation + identity +
 // conversation data. Everything reaches the kernel exclusively through the
 // frozen ctx.
+import { routeNexusLaneGap, subscribeNexusLanes } from "./nexusLanes";
 import type { ChatPaneBinding, PluginContext } from "./plugin-api";
 import {
   NexusStore,
@@ -19,6 +20,7 @@ import { RailUnreadTracker } from "./railUnread";
 import { notifyLoopsChanged } from "./loopsApi";
 import { LaneInboxReads } from "./laneInboxReads";
 import { HookRequestStore } from "./hookRequests";
+import { AsksLedger } from "./asksLane";
 import {
   AgentLifecycleTracker,
   canUseAgentLifecycleControls,
@@ -84,7 +86,14 @@ import {
   type NexusMember,
   type NexusRuntime,
 } from "./model";
-import { clearPeerLinksCache } from "./linksApi";
+import {
+  clearPeerLinksCache,
+  ensurePeerLinksCached,
+  getCachedPeerLink,
+  hasPeerLinksCacheEntry,
+  isOwnerPeerLink,
+  peerLinksLookupScopeKey,
+} from "./linksApi";
 import {
   findExactRuntimeForMember,
   isRuntimeCompactionLive,
@@ -253,6 +262,7 @@ type NexusActiveLane = Readonly<{
   agentId?: string;
   sessionId?: string;
   gatewayUrl?: string;
+  node?: string;
 }>;
 
 /** Who a command catalog, or its in-flight read, belongs to: the source epoch
@@ -295,6 +305,8 @@ type HistoryRow = {
   clientMessageId?: string | null;
   deliveryStatus?: "not_delivered";
   deliveryReason?: string | null;
+  /** T-1021: operator prompt proved interrupted by Stop via owned, current, accepted errorReason="interrupted". */
+  interrupted?: boolean;
   author: string;
   authorKind: string;
   sessionId: string | null;
@@ -407,7 +419,31 @@ type ComposerCompactEntry = {
   pendingBareReply?: { episode?: NexusCompactionKey; terminal?: CompactRequestOutcome };
   dispatchSequence?: number;
   wake?: () => void;
+  abortController?: AbortController;
 };
+
+export type UnresolvedCompactReservation = {
+  laneKey: string;
+  gatewayUrl: string;
+  agentId: string;
+  sessionId: string;
+  clientCommandId: string;
+  status: "pending" | "uncertain";
+  preDispatch?: boolean;
+  viaPrompt?: boolean;
+  episode?: NexusCompactionKey;
+  dispatchRevision?: number;
+  dispatchSequence?: number;
+  promptAdmitted?: boolean;
+  reason: string;
+  text?: string;
+  draftKey?: number;
+  draftRevision?: number;
+};
+
+function isUncertainCompactionClearDetail(detail: string): boolean {
+  return /disconnect|resync|reset|timed?\s*out|timeout|uncertain|unconfirmed|-32011/i.test(detail);
+}
 
 export type ComposerRoute =
   | { kind: "input" }
@@ -555,6 +591,8 @@ export class NexusUi {
   /** Read state of the lane inbox in agents' session lanes (T-248). */
   readonly inbox: LaneInboxReads;
   readonly hookRequests: HookRequestStore;
+  /** T-1170 B2: lens.nexus/asks, so settled asks survive a reload. */
+  readonly asks: AsksLedger | undefined;
   readonly agentLifecycle: AgentLifecycleTracker;
   readonly sessionStream: NexusSessionStreamStore;
   readonly sessionModels = new NexusSessionModelState();
@@ -565,6 +603,9 @@ export class NexusUi {
   private messageFailed = new Set<string>();
   private eventUnsubscribers: (() => void)[] = [];
   private composerCompactRequests = new Map<string, ComposerCompactEntry>();
+  private unresolvedCompactReservations = new Map<string, UnresolvedCompactReservation>();
+  private reservationCompactSnapshots = new Map<string, ComposerCompactRequest>();
+  private compactReservationViewer: string | null = null;
   private composerCompactListeners = new Set<() => void>();
   private sessionBootstraps = new Map<
     string,
@@ -999,7 +1040,9 @@ export class NexusUi {
 
   constructor(readonly ctx: PluginContext) {
     this.store = new NexusStore(ctx);
-    this.hookRequests = new HookRequestStore(ctx, () => this.store.refresh());
+    this.asks = ctx.lanes ? new AsksLedger(ctx) : undefined;
+    void this.asks?.start().catch(() => {});
+    this.hookRequests = new HookRequestStore(ctx, () => this.store.refresh(), this.asks);
     this.agentLifecycle = new AgentLifecycleTracker(
       {
         submit: (args) =>
@@ -1024,7 +1067,10 @@ export class NexusUi {
       store: this.store,
     });
     this.sessionStream = new NexusSessionStreamStore(
-      (receipt) => this.acceptSessionModelReceipt(receipt),
+      (receipt) => {
+        this.acceptSessionModelReceipt(receipt);
+        this.acceptCompactCommandReceipt(receipt);
+      },
       (laneKey, command) => {
         const binding = this.sessionModelBindings.get(laneKey);
         if (
@@ -1033,12 +1079,38 @@ export class NexusUi {
           binding.sessionId === command.sessionId
         )
           this.sessionModels.retireTerminal(binding, command.clientMessageId);
+        this.acceptCompactQueueTerminal(laneKey, command);
       },
       (laneKey, compaction) => this.observeComposerCompact(laneKey, compaction),
       (laneKey, clientMessageId, reason) => {
         const entry = this.composerCompactRequests.get(laneKey);
         if (entry?.viaPrompt && entry.request.dispatchRevision !== null) {
           this.failUnobservedComposerCompact(laneKey, clientMessageId, reason || "Could not compact.");
+        }
+        const matched = [...this.sessionStream.getSnapshot(laneKey).queueCommands.values()].find(
+          (command) =>
+            command.correlationOwned === true &&
+            command.clientMessageId === clientMessageId,
+        );
+        const reservation = this.unresolvedCompactReservations.get(laneKey);
+        if (
+          reservation?.clientCommandId === clientMessageId &&
+          reservation.episode
+        ) {
+          return;
+        }
+        const detail = reason?.trim() || matched?.error?.trim() || "";
+        const isUncertain =
+          matched?.deliveryEvidence === "terminal_uncertain" ||
+          matched?.errorCode === -32011 ||
+          matched?.errorCode === 504 ||
+          isUncertainCompactionClearDetail(detail);
+        if (!isUncertain) {
+          this.releaseUnresolvedCompactReservation(
+            laneKey,
+            clientMessageId,
+            detail || "Could not compact.",
+          );
         }
       },
     );
@@ -1097,6 +1169,26 @@ export class NexusUi {
       const nextIdentity = provenViewerKey(viewer);
       const sameProvenViewer = !gatewayOffline && nextIdentity !== null &&
         nextIdentity === this.retainedViewerIdentity;
+      const connectedViewer =
+        !gatewayOffline && status?.connected === true
+          ? (nextIdentity ??
+            (typeof viewer === "string" && viewer ? viewer : null) ??
+            (status.gatewayUrl?.trim() || null))
+          : null;
+      const compactViewerSwitched =
+        (typeof viewer === "string" &&
+          viewer.length > 0 &&
+          this.keptViewer !== null &&
+          this.keptViewer !== viewer) ||
+        (connectedViewer !== null &&
+          this.compactReservationViewer !== null &&
+          connectedViewer !== this.compactReservationViewer);
+      if (connectedViewer !== null) {
+        this.compactReservationViewer = connectedViewer;
+      }
+      if (compactViewerSwitched) {
+        this.clearComposerCompactRequests({ preserveUnresolvedReservations: false });
+      }
       if (previewRetired || epochChanged) {
         if (
           previewRetired ||
@@ -1108,7 +1200,9 @@ export class NexusUi {
         clearPeerLinksCache();
         this.historySourceEpoch = {};
         this.pendingSessionMutations = [];
-        this.clearComposerCompactRequests();
+        this.clearComposerCompactRequests({
+          preserveUnresolvedReservations: !compactViewerSwitched,
+        });
         this.sessionStream.clearAllCompactions();
         if (outageTransition && !this.sessionLoginPending) {
           this.sessionSourceEpoch = {};
@@ -1227,6 +1321,9 @@ export class NexusUi {
         } else {
           this.clearKeptSessions();
           this.channelLanes.clear();
+          this.clearComposerCompactRequests({
+            preserveUnresolvedReservations: !compactViewerSwitched,
+          });
         }
         clearPeerLinksCache();
         this.historySourceEpoch = {};
@@ -1248,6 +1345,23 @@ export class NexusUi {
         historySource = nextHistorySource;
         this.historySourceEpoch = {};
       }
+      if (
+        !gatewayOffline &&
+        !this.store.replacingPublishedAuthority &&
+        status?.connected === true &&
+        status.gatewayUrl &&
+        snapshot.members.some(isRemoteMember)
+      ) {
+        ensurePeerLinksCached(
+          this.ctx?.backend,
+          status.gatewayUrl,
+          peerLinksLookupScopeKey(
+            sourceEpoch,
+            status.sourceGeneration,
+            this.store.cacheAuthority,
+          ),
+        );
+      }
       this.pruneExpiredUnretainedSessions();
       this.pruneSessionModelBindings();
       this.pruneCommandCatalogs();
@@ -1258,10 +1372,10 @@ export class NexusUi {
       recoveryConnected = connected;
     });
     this.eventUnsubscribers.push(unsubscribeStore);
-    // The generic bus lane: the backend bridges every subscribed reserved
-    // sys.* developer event onto the "fleet" stream once the first members
-    // read runs; the store routes by kind (agent_lifecycle = rail presence).
-    const unsubscribeFleet = ctx.events.on("fleet", (event) => {
+    // Fleet events (status, lifecycle, messages, connection, loops) now arrive
+    // on this plugin's lanes (T-1170 B1, below); the store routes by kind
+    // (agent_lifecycle = rail presence).
+    const handleFleetEvent = (event: unknown) => {
       const payload = event as {
         kind?: string;
         topic?: string;
@@ -1308,28 +1422,48 @@ export class NexusUi {
         return;
       }
       this.store.applyBusEvent(payload);
-    });
-    if (typeof unsubscribeFleet === "function") {
-      this.eventUnsubscribers.push(unsubscribeFleet);
-    }
+    };
+    const handleSessionMutation = (mutation: NexusSessionStreamMutation) => {
+      if (this.store.replacingPublishedAuthority || this.store.getSnapshot().gatewayOffline) return;
+      const fenced = this.fenceSessionMutation(mutation);
+      if (!fenced) return;
+      this.pendingSessionMutations.push(fenced.op === "compaction_state"
+        ? { ...fenced, compactionReceiveSequence: ++this.compactionReceiveSequence }
+        : fenced);
+      if (this.sessionMutationFlush !== null) return;
+      this.sessionMutationFlush = globalThis.setTimeout(
+        () => this.flushSessionMutations(),
+        16,
+      );
+    };
     const unsubscribeSessionStream = ctx.events.on<NexusSessionStreamMutation>(
       "session-stream",
-      (mutation) => {
-        if (this.store.replacingPublishedAuthority || this.store.getSnapshot().gatewayOffline) return;
-        const fenced = this.fenceSessionMutation(mutation);
-        if (!fenced) return;
-        this.pendingSessionMutations.push(fenced.op === "compaction_state"
-          ? { ...fenced, compactionReceiveSequence: ++this.compactionReceiveSequence }
-          : fenced);
-        if (this.sessionMutationFlush !== null) return;
-        this.sessionMutationFlush = globalThis.setTimeout(
-          () => this.flushSessionMutations(),
-          16,
-        );
-      },
+      handleSessionMutation,
     );
     if (typeof unsubscribeSessionStream === "function") {
       this.eventUnsubscribers.push(unsubscribeSessionStream);
+    }
+    // T-1170 B1: fleet, messages, link and transcript heads ride this plugin's
+    // lanes on the Lens bus. A gap means the bus no longer holds what this view
+    // missed: re-read the fleet from Nexus.
+    if (ctx.lanes) {
+      this.eventUnsubscribers.push(
+        subscribeNexusLanes(ctx.lanes, {
+          onFleet: handleFleetEvent,
+          onTranscript: (mutation) => handleSessionMutation(mutation as NexusSessionStreamMutation),
+          onGap: (lane) =>
+            routeNexusLaneGap(lane, {
+              refreshFleet: () => void this.store.refresh(),
+              // A missed transcript head: re-read every observed session (seq unknown).
+              resyncTranscripts: () => {
+                for (const laneKey of [...this.sessionObserverRefs.keys()]) {
+                  this.handleTranscriptUpdatedPush(laneKey, 0);
+                }
+              },
+            }),
+          onError: (lane, error) => ctx.fail(`Subscribe to ${lane}`, error),
+        }),
+      );
     }
     this.eventUnsubscribers.push(
       this.sessionStream.subscribe(() => this.checkPendingStopDiagnostics()),
@@ -1338,6 +1472,7 @@ export class NexusUi {
 
   dispose(): void {
     this.disposed = true;
+    this.compactReservationViewer = null;
     this.capturedDmRetryKeys.clear();
     this.clearCompactPrompts();
     this.clearComposerCompactRequests();
@@ -1345,6 +1480,7 @@ export class NexusUi {
     this.reconcileOfflineRetry();
     this.store.dispose();
     this.hookRequests.dispose();
+    this.asks?.dispose();
     this.agentLifecycle.disposeAll();
     this.unread.dispose();
     this.sessionStream.dispose();
@@ -1938,6 +2074,7 @@ export class NexusUi {
     ) {
       laneKeys.add(target);
     }
+    let clearedCompactReservation = false;
     for (const laneKey of laneKeys) {
       this.submissionRecoveryWatches.get(laneKey)?.unsubscribe();
       this.submissionRecoveryWatches.delete(laneKey);
@@ -1947,6 +2084,15 @@ export class NexusUi {
       this.sessionPageLoads.delete(laneKey);
       this.sessionDeltaLoads.delete(laneKey);
       this.publishSessionHistory(laneKey, null);
+      if (this.unresolvedCompactReservations.delete(laneKey)) {
+        clearedCompactReservation = true;
+      }
+      if (this.composerCompactRequests.delete(laneKey)) {
+        clearedCompactReservation = true;
+      }
+    }
+    if (clearedCompactReservation) {
+      this.notifyComposerCompact();
     }
     const matchesIdentity = (entry: {
       target: string;
@@ -2051,6 +2197,7 @@ export class NexusUi {
       target,
       ...(exact ? { agentId: exact.agentId, sessionId: exact.sessionId } : {}),
       ...(exact?.gatewayUrl ? { gatewayUrl: exact.gatewayUrl } : {}),
+      ...(exact?.node ? { node: exact.node } : {}),
     };
     for (const listener of this.laneListeners) listener();
   }
@@ -5100,6 +5247,7 @@ export class NexusUi {
         state.queueCommands,
         (commandId) => this.sessionStream.isQueueCommandDismissed(key, commandId),
         interruptedByPact,
+        state.interruptedPrompts,
       );
     }
     const saved = events.filter(event => event.evidence);
@@ -5113,6 +5261,8 @@ export class NexusUi {
         ),
         state.queueCommands,
         (commandId) => this.sessionStream.isQueueCommandDismissed(key, commandId),
+        undefined,
+        state.interruptedPrompts,
       );
     }
     // Anchor live and saved rows strictly by producer-stamped stable ID across
@@ -5455,6 +5605,7 @@ export class NexusUi {
       state.queueCommands,
       (commandId) => this.sessionStream.isQueueCommandDismissed(key, commandId),
       interruptedByPact,
+      state.interruptedPrompts,
     );
   }
 
@@ -6910,6 +7061,9 @@ export class NexusUi {
     authority?: NexusSessionLaneAuthority,
   ): Promise<void> {
     const lane = this.captureSessionMutation(target, authority);
+    if (lane.args.node && !this.isOwnerRemoteNode(lane.args.node)) {
+      throw new Error("Cannot steer a non-owner remote peer session.");
+    }
     const sourceEpoch = this.sessionSourceEpoch;
     this.markQueueSaving(target, text, clientMessageId, authority);
     let result: Record<string, unknown>;
@@ -7245,6 +7399,10 @@ export class NexusUi {
     });
   }
 
+  isOwnerRemoteNode(node: string | null | undefined): boolean {
+    return lookupOwnerRemoteNode(this.store, node);
+  }
+
   /** Open an agent SESSION: the transcript in the main lane AND the brief
    * in the right rail (the i chip). Clicking an agent must never hide the
    * messages/history — the brief rides alongside, not instead. Moves an
@@ -7256,15 +7414,17 @@ export class NexusUi {
     if (!target) return;
     const { target: openTarget, exact, isRemote } =
       resolveIntentionalAgentOpenTarget(this, target, authority);
-    if (!isRemote && exact) {
+    const openNode =
+      exact?.node ?? remoteNodeOf(this.memberForAgent(openTarget, exact)) ?? null;
+    const openMode =
+      !isRemote || resolveUiOwnerRemoteNode(this, openNode) ? "session" : "dm";
+    if (openMode === "session" && exact) {
       this.markDraftTransferForSession(exact);
     }
-    this.openConversation(isRemote ? "dm" : "session", openTarget, exact, {
+    this.openConversation(openMode, openTarget, exact, {
       moveToRegion: true,
     });
-    // Remote peer sessions have no paired remote Session Brief runtime/telemetry
-    // surface yet; never auto-open a local-ID Brief alongside a remote pane.
-    if (!isRemote && !this.store.getSnapshot().gatewayOffline && !exact?.node) {
+    if (openMode === "session" && !this.store.getSnapshot().gatewayOffline) {
       this.openAgentBrief(openTarget, exact);
     }
   }
@@ -7278,10 +7438,14 @@ export class NexusUi {
     if (!target) return;
     const { target: openTarget, exact, isRemote } =
       resolveIntentionalAgentOpenTarget(this, target, authority);
-    if (!isRemote && exact) {
+    const openNode =
+      exact?.node ?? remoteNodeOf(this.memberForAgent(openTarget, exact)) ?? null;
+    const openMode =
+      !isRemote || resolveUiOwnerRemoteNode(this, openNode) ? "session" : "dm";
+    if (openMode === "session" && exact) {
       this.markDraftTransferForSession(exact);
     }
-    this.openSideChat(isRemote ? "dm" : "session", openTarget, undefined, undefined, {
+    this.openSideChat(openMode, openTarget, undefined, undefined, {
       authority: exact,
       moveToRegion: true,
     });
@@ -7381,13 +7545,14 @@ export class NexusUi {
             }
           : undefined),
     );
-    if (exact?.node) return;
+    if (exact?.node && !resolveUiOwnerRemoteNode(this, exact.node)) return;
     // The brief of a captured lane (the ⓘ gesture passes the active lane's
     // ids) stays on that lane's captured Gateway.
     const lane = this.lane;
     const laneGateway =
       lane?.gatewayUrl && lane.target === target && exact &&
-      lane.agentId === exact.agentId && lane.sessionId === exact.sessionId
+      lane.agentId === exact.agentId && lane.sessionId === exact.sessionId &&
+      (lane.node ?? null) === (exact.node ?? null)
         ? lane.gatewayUrl : undefined;
     const params = {
       target,
@@ -7518,8 +7683,12 @@ export class NexusUi {
     authority?: { node?: string | null },
   ): string | null {
     const verb = action === "kill" ? "stopped" : `${action}d`;
-    if (authority?.node?.trim()) {
-      return `Remote agents cannot be ${verb} from this machine.`;
+    const explicitNode = authority?.node?.trim().toLowerCase() || null;
+    if (explicitNode) {
+      if (action === "rename" || !resolveUiOwnerRemoteNode(this, explicitNode)) {
+        return `Remote agents cannot be ${verb} from this machine.`;
+      }
+      return null;
     }
     const stableSource = source.trim();
     const cleanName = currentName?.trim() ?? "";
@@ -7540,7 +7709,16 @@ export class NexusUi {
           ? members.filter((member) => member.name === cleanName)
           : bySource;
     if (candidates.length > 0 && candidates.every((member) => isRemoteMember(member))) {
-      return `Remote agents cannot be ${verb} from this machine.`;
+      const candidateNodes = new Set(
+        candidates.map((member) => remoteNodeOf(member)).filter((n): n is string => Boolean(n)),
+      );
+      const uniqueOwnerNode =
+        action !== "rename" &&
+        candidateNodes.size === 1 &&
+        resolveUiOwnerRemoteNode(this, [...candidateNodes][0]!);
+      if (!uniqueOwnerNode) {
+        return `Remote agents cannot be ${verb} from this machine.`;
+      }
     }
     return null;
   }
@@ -7629,11 +7807,58 @@ export class NexusUi {
     gatewayUrl: string,
     agentId: string,
     sessionId: string,
-  ) => this.agentLifecycle.getSettledResult(gatewayUrl, agentId, sessionId);
+    node?: string | null,
+  ) => this.agentLifecycle.getSettledResult(gatewayUrl, agentId, sessionId, node);
+
+  /** Switch a live session between headed and headless transport modes. */
+  async switchSessionMode(
+    target: string,
+    mode: "headed" | "headless",
+    authority?: NexusSessionLaneAuthority,
+  ): Promise<{
+    ok: boolean;
+    sessionId: string;
+    agentId: string;
+    mode: "headed" | "headless";
+    transportMode: string;
+    runtimeId?: string;
+  }> {
+    const lane = this.captureSessionMutation(target, authority);
+    if (lane.args.node && !resolveUiOwnerRemoteNode(this, lane.args.node)) {
+      const err = new Error(
+        "Mode switching on remote agents requires an Owner peer link.",
+      );
+      this.ctx.fail(`nexus.switch_mode(${target})`, err);
+      throw err;
+    }
+    try {
+      const result = await this.ctx.backend.invoke<{
+        ok: boolean;
+        sessionId: string;
+        agentId: string;
+        mode: "headed" | "headless";
+        transportMode: string;
+        runtimeId?: string;
+      }>("switch_mode", {
+        ...lane.args,
+        mode,
+      });
+      if (!this.disposed) {
+        void this.store.refresh();
+      }
+      return result;
+    } catch (error) {
+      this.ctx.fail(`nexus.switch_mode(${target})`, error);
+      throw error;
+    }
+  }
 
   /** Submit an exact-target T-795 operator lifecycle action (restart|stop|resume). */
   async runAgentLifecycleAction(
-    member: Pick<NexusMember, "agentId" | "sessionId" | "kind" | "agent" | "name">,
+    member: Pick<
+      NexusMember,
+      "agentId" | "sessionId" | "kind" | "agent" | "name" | "remote" | "node"
+    >,
     action: RuntimeLifecycleAction,
   ): Promise<AgentLifecycleOperation | null> {
     if (this.disposed) {
@@ -7646,6 +7871,14 @@ export class NexusUi {
     const snapshot = this.store.getSnapshot();
     if (!isRosterCurrentForAuthority(snapshot)) {
       throw new Error("Roster is refreshing after an authority change; try again.");
+    }
+    const remoteNode = remoteNodeOf(member);
+    if (isRemoteMember(member) && !resolveUiOwnerRemoteNode(this, remoteNode)) {
+      const err = new Error(
+        "Remote agent lifecycle actions require an Owner peer link.",
+      );
+      this.ctx.fail(`nexus.agent_lifecycle(${action})`, err);
+      throw err;
     }
     if (!canUseAgentLifecycleControls(snapshot.status)) {
       const err = new Error(
@@ -7708,7 +7941,25 @@ export class NexusUi {
       if (remoteError) {
         throw new Error(remoteError);
       }
-      await this.ctx.backend.invoke("kill_agent", { name: stableSource });
+      const explicitNode = authority?.node?.trim().toLowerCase() || null;
+      const resolvedRemoteNode =
+        explicitNode ??
+        (() => {
+          const matches = this.store.getSnapshot().members.filter(
+            (m) =>
+              m.agentId?.trim() === stableSource ||
+              m.sessionId?.trim() === stableSource ||
+              m.name === stableSource,
+          );
+          if (matches.length > 0 && matches.every((m) => isRemoteMember(m))) {
+            return remoteNodeOf(matches[0]) ?? null;
+          }
+          return null;
+        })();
+      await this.ctx.backend.invoke("kill_agent", {
+        name: stableSource,
+        ...(resolvedRemoteNode ? { node: resolvedRemoteNode } : {}),
+      });
       await this.refreshAgentUntil(
         stableSource,
         (member) => member == null || !isLivePresence(member.presence),
@@ -7832,12 +8083,26 @@ export class NexusUi {
             localOperatorProject: before.status.localOperatorProject.trim(),
           }
         : null;
-    const matchedMembers = before.members.filter(
+    const explicitNode = consent?.node?.trim().toLowerCase() || null;
+    const rawMatchedMembers = before.members.filter(
       (candidate) =>
         (candidate.agentId?.trim() &&
           candidate.agentId.trim() === stableSource) ||
         (candidate.sessionId?.trim() &&
           candidate.sessionId.trim() === stableSource),
+    );
+    const inferredRemoteNode =
+      !explicitNode &&
+      rawMatchedMembers.length > 0 &&
+      rawMatchedMembers.every((candidate) => isRemoteMember(candidate))
+        ? (remoteNodeOf(
+            rawMatchedMembers.find((candidate) => candidate.name === name) ??
+              rawMatchedMembers[0],
+          ) ?? null)
+        : null;
+    const targetNode = explicitNode ?? inferredRemoteNode;
+    const matchedMembers = rawMatchedMembers.filter(
+      (candidate) => (remoteNodeOf(candidate) ?? null) === targetNode,
     );
     const matchedAgentId =
       matchedMembers
@@ -7845,7 +8110,9 @@ export class NexusUi {
         .find((agentId): agentId is string => Boolean(agentId)) ?? null;
     const hasIdlessNameMatch = before.members.some(
       (candidate) =>
-        candidate.name === stableSource && !candidate.agentId?.trim(),
+        candidate.name === stableSource &&
+        !candidate.agentId?.trim() &&
+        (remoteNodeOf(candidate) ?? null) === targetNode,
     );
     const durableAgentId =
       matchedAgentId ??
@@ -7872,6 +8139,7 @@ export class NexusUi {
         .find((sessionId): sessionId is string => Boolean(sessionId)) ??
       (this.lane?.mode === "session" &&
       this.lane.agentId === durableAgentId &&
+      (this.lane.node ?? null) === targetNode &&
       this.lane.sessionId?.trim()
         ? this.lane.sessionId.trim()
         : null);
@@ -7880,6 +8148,7 @@ export class NexusUi {
         gatewayUrl: capturedGateway,
         agentId: durableAgentId,
         sessionId: consent?.sessionId ?? capturedSessionId,
+        node: targetNode,
       })
     ) {
       failGuard(
@@ -7916,6 +8185,7 @@ export class NexusUi {
     return {
       durableAgentId,
       name,
+      targetNode,
       capturedGateway,
       capturedSourceGeneration,
       capturedOperator,
@@ -7943,6 +8213,7 @@ export class NexusUi {
     const {
       durableAgentId,
       name,
+      targetNode,
       capturedGateway,
       capturedSourceGeneration,
       capturedOperator,
@@ -7954,6 +8225,7 @@ export class NexusUi {
       try {
         await this.ctx.backend.invoke("delete_agent", {
           name: durableAgentId,
+          ...(targetNode ? { node: targetNode } : {}),
           ...(capturedGateway ? { expectedGatewayUrl: capturedGateway } : {}),
           ...(capturedOperator ? { expectedOperator: capturedOperator } : {}),
           ...(capturedGateway && capturedSourceGeneration
@@ -7978,7 +8250,10 @@ export class NexusUi {
       }
       if (authorityUnchanged()) {
         for (const member of this.store.getSnapshot().members) {
-          if (member.agentId?.trim() === durableAgentId) {
+          if (
+            member.agentId?.trim() === durableAgentId &&
+            (remoteNodeOf(member) ?? null) === targetNode
+          ) {
             const sid = member.sessionId?.trim();
             if (sid) provedSessionIds.add(sid);
           }
@@ -7986,6 +8261,7 @@ export class NexusUi {
         if (
           this.lane?.mode === "session" &&
           this.lane.agentId?.trim() === durableAgentId &&
+          (this.lane.node ?? null) === targetNode &&
           (!capturedGateway ||
             !this.lane.gatewayUrl ||
             this.lane.gatewayUrl.trim() === capturedGateway)
@@ -7996,6 +8272,7 @@ export class NexusUi {
         for (const warm of this.warmSessionObservers.values()) {
           if (
             warm.authority.agentId === durableAgentId &&
+            (warm.authority.node ?? null) === targetNode &&
             (!capturedGateway || !warm.gateway || warm.gateway === capturedGateway)
           ) {
             const warmSid = warm.sessionId?.trim();
@@ -8007,6 +8284,7 @@ export class NexusUi {
         for (const binding of this.sessionModelBindings.values()) {
           if (
             binding.agentId === durableAgentId &&
+            (binding.node ?? null) === targetNode &&
             (!capturedGateway || binding.gateway === capturedGateway)
           ) {
             const sid = binding.sessionId?.trim();
@@ -8017,6 +8295,9 @@ export class NexusUi {
           const refGateway =
             (entry.authority?.gatewayUrl ?? entry.gateway)?.trim() || null;
           if (capturedGateway && refGateway && refGateway !== capturedGateway) {
+            continue;
+          }
+          if ((entry.authority?.node ?? null) !== targetNode) {
             continue;
           }
           const refAgentId = entry.authority?.agentId?.trim() || null;
@@ -8040,6 +8321,7 @@ export class NexusUi {
             gatewayUrl: capturedGateway,
             agentId: member.agentId,
             sessionId: member.sessionId,
+            node: remoteNodeOf(member) ?? targetNode,
           });
         }
       }
@@ -8048,6 +8330,7 @@ export class NexusUi {
           gatewayUrl: capturedGateway,
           agentId: durableAgentId,
           sessionId,
+          node: targetNode,
         });
       }
       if (matchedMembers.length === 0 && provedSessionIds.size === 0) {
@@ -8055,6 +8338,7 @@ export class NexusUi {
           gatewayUrl: capturedGateway,
           agentId: durableAgentId,
           sessionId: null,
+          node: targetNode,
         });
       }
       if (!authorityUnchanged()) {
@@ -8063,6 +8347,7 @@ export class NexusUi {
       this.flushWarmSessionObservers(
         (warm) =>
           warm.authority.agentId === durableAgentId &&
+          (warm.authority.node ?? null) === targetNode &&
           (!capturedGateway ||
             !warm.gateway ||
             warm.gateway === capturedGateway),
@@ -8077,6 +8362,7 @@ export class NexusUi {
           await this.ctx.backend.invoke("observe_stop", {
             name,
             agentId: durableAgentId,
+            ...(targetNode ? { node: targetNode } : {}),
             ...(sessionId ? { sessionId } : {}),
             ...(capturedGateway ? { gateway: capturedGateway } : {}),
           });
@@ -8164,6 +8450,7 @@ export class NexusUi {
               agentId: durableAgentId,
               sessionId,
               gatewayUrl: capturedGateway,
+              ...(targetNode ? { node: targetNode } : {}),
             }),
           );
         }
@@ -8551,7 +8838,7 @@ export class NexusUi {
     return {
       key: JSON.stringify(
         agentId && sessionId
-          ? [gateway, agentId, sessionId]
+          ? [gateway, agentId, sessionId, ...(args.node ? [args.node] : [])]
           : [gateway, agentId, sessionId, target],
       ),
       args,
@@ -8759,8 +9046,382 @@ export class NexusUi {
     return cached && this.commandCatalogLive(cached.owner) ? cached.catalog : null;
   }
 
-  composerCompactRequest = (laneKey: string): ComposerCompactRequest | null =>
-    this.composerCompactRequests.get(laneKey)?.request ?? null;
+  private exactCompactReservationKey(authority?: NexusSessionLaneAuthority | null): string | null {
+    const exact = normalizeSessionLaneAuthority(authority ?? undefined);
+    if (!exact) return null;
+    const gateway = (exact.gatewayUrl ?? this.store.getSnapshot().status?.gatewayUrl)?.trim() ?? "";
+    if (!gateway) return null;
+    return sessionModelBindingKey({
+      gateway,
+      agentId: exact.agentId,
+      sessionId: exact.sessionId,
+      ...(exact.node ? { node: exact.node } : {}),
+    });
+  }
+
+  unresolvedCompactReservation = (
+    authority?: NexusSessionLaneAuthority | null,
+  ): UnresolvedCompactReservation | null => {
+    const key = this.exactCompactReservationKey(authority);
+    return key ? (this.unresolvedCompactReservations.get(key) ?? null) : null;
+  };
+
+  reserveCompactAttempt = (
+    authority: { gatewayUrl: string; agentId: string; sessionId: string; node?: string },
+    details: {
+      clientCommandId: string;
+      reason: string;
+      preDispatch?: boolean;
+      viaPrompt?: boolean;
+      replacePreDispatchId?: string;
+      text?: string;
+      draftKey?: number;
+      draftRevision?: number;
+    },
+  ): UnresolvedCompactReservation | null => {
+    const laneKey = this.exactCompactReservationKey(authority);
+    if (!laneKey) return null;
+    const existing = this.unresolvedCompactReservations.get(laneKey);
+    if (existing) {
+      const canAdopt =
+        Boolean(details.replacePreDispatchId) &&
+        existing.status === "pending" &&
+        existing.preDispatch === true &&
+        existing.clientCommandId === details.replacePreDispatchId;
+      if (!canAdopt) return existing;
+    }
+    const gatewayUrl = authority.gatewayUrl.trim();
+    const agentId = authority.agentId.trim();
+    const sessionId = authority.sessionId.trim();
+    const clientCommandId = details.clientCommandId.trim();
+    if (!gatewayUrl || !agentId || !sessionId || !clientCommandId) return null;
+    this.unresolvedCompactReservations.set(laneKey, {
+      laneKey,
+      gatewayUrl,
+      agentId,
+      sessionId,
+      clientCommandId,
+      status: "pending",
+      ...(details.preDispatch ? { preDispatch: true } : {}),
+      ...(details.viaPrompt ? { viaPrompt: true } : {}),
+      reason: details.reason,
+      ...(details.text !== undefined ? { text: details.text } : {}),
+      ...(details.draftKey !== undefined ? { draftKey: details.draftKey } : {}),
+      ...(details.draftRevision !== undefined ? { draftRevision: details.draftRevision } : {}),
+    });
+    this.reservationCompactSnapshots.delete(laneKey);
+    this.notifyComposerCompact();
+    return null;
+  };
+
+  markCompactReservationDispatched = (
+    authority: { gatewayUrl?: string; agentId: string; sessionId: string; node?: string },
+    clientCommandId: string,
+    meta?: { dispatchRevision?: number; dispatchSequence?: number },
+  ): boolean => {
+    const laneKey = this.exactCompactReservationKey(authority);
+    if (!laneKey) return false;
+    const existing = this.unresolvedCompactReservations.get(laneKey);
+    if (!existing || existing.clientCommandId !== clientCommandId) return false;
+    if (
+      !existing.preDispatch &&
+      meta?.dispatchRevision === undefined &&
+      meta?.dispatchSequence === undefined
+    ) {
+      return true;
+    }
+    const next: UnresolvedCompactReservation = {
+      ...existing,
+      ...(meta?.dispatchRevision !== undefined ? { dispatchRevision: meta.dispatchRevision } : {}),
+      ...(meta?.dispatchSequence !== undefined ? { dispatchSequence: meta.dispatchSequence } : {}),
+    };
+    delete next.preDispatch;
+    this.unresolvedCompactReservations.set(laneKey, next);
+    this.reservationCompactSnapshots.delete(laneKey);
+    this.notifyComposerCompact();
+    return true;
+  };
+
+  promoteCompactReservationToUncertain = (
+    authority: { gatewayUrl: string; agentId: string; sessionId: string; node?: string },
+    clientCommandId: string,
+    reason: string,
+    extra?: {
+      text?: string;
+      draftKey?: number;
+      draftRevision?: number;
+    },
+  ): boolean => {
+    const laneKey = this.exactCompactReservationKey(authority);
+    if (!laneKey) return false;
+    const existing = this.unresolvedCompactReservations.get(laneKey);
+    if (!existing || existing.clientCommandId !== clientCommandId) return false;
+    this.unresolvedCompactReservations.set(laneKey, {
+      ...existing,
+      status: "uncertain",
+      reason: reason || existing.reason,
+      ...(extra?.text !== undefined ? { text: extra.text } : {}),
+      ...(extra?.draftKey !== undefined ? { draftKey: extra.draftKey } : {}),
+      ...(extra?.draftRevision !== undefined ? { draftRevision: extra.draftRevision } : {}),
+    });
+    this.reservationCompactSnapshots.delete(laneKey);
+    this.notifyComposerCompact();
+    return true;
+  };
+
+  reserveUncertainCompact = (
+    authority: { gatewayUrl: string; agentId: string; sessionId: string; node?: string },
+    details: {
+      clientCommandId: string;
+      reason: string;
+      text?: string;
+      draftKey?: number;
+      draftRevision?: number;
+    },
+  ): void => {
+    const laneKey = this.exactCompactReservationKey(authority);
+    if (!laneKey) return;
+    const gatewayUrl = authority.gatewayUrl.trim();
+    const agentId = authority.agentId.trim();
+    const sessionId = authority.sessionId.trim();
+    const clientCommandId = details.clientCommandId.trim();
+    if (!gatewayUrl || !agentId || !sessionId || !clientCommandId) return;
+    const existing = this.unresolvedCompactReservations.get(laneKey);
+    this.unresolvedCompactReservations.set(laneKey, {
+      laneKey,
+      gatewayUrl,
+      agentId,
+      sessionId,
+      clientCommandId,
+      status: "uncertain",
+      reason: details.reason,
+      ...(details.text !== undefined
+        ? { text: details.text }
+        : existing?.text !== undefined
+          ? { text: existing.text }
+          : {}),
+      ...(details.draftKey !== undefined
+        ? { draftKey: details.draftKey }
+        : existing?.draftKey !== undefined
+          ? { draftKey: existing.draftKey }
+          : {}),
+      ...(details.draftRevision !== undefined
+        ? { draftRevision: details.draftRevision }
+        : existing?.draftRevision !== undefined
+          ? { draftRevision: existing.draftRevision }
+          : {}),
+    });
+    this.reservationCompactSnapshots.delete(laneKey);
+    this.notifyComposerCompact();
+  };
+
+  releaseCompactReservation = (
+    authority: { gatewayUrl: string; agentId: string; sessionId: string; node?: string },
+    clientCommandId: string,
+    failureReason?: string,
+  ): boolean => {
+    const laneKey = this.exactCompactReservationKey(authority);
+    if (!laneKey) return false;
+    return this.releaseUnresolvedCompactReservation(laneKey, clientCommandId, failureReason);
+  };
+
+  releaseUnresolvedCompactReservation = (
+    laneKey: string,
+    clientCommandId: string,
+    failureReason?: string,
+  ): boolean => {
+    const existing = this.unresolvedCompactReservations.get(laneKey);
+    if (!existing || existing.clientCommandId !== clientCommandId) return false;
+    this.unresolvedCompactReservations.delete(laneKey);
+    this.reservationCompactSnapshots.delete(laneKey);
+    const entry = this.composerCompactRequests.get(laneKey);
+    if (
+      entry &&
+      entry.request.outcome.kind === "uncertain" &&
+      entry.request.outcome.clientCommandId === clientCommandId
+    ) {
+      if (failureReason) {
+        entry.request = {
+          ...entry.request,
+          settled: true,
+          outcome: { kind: "failed", reason: failureReason },
+        };
+      } else {
+        this.composerCompactRequests.delete(laneKey);
+      }
+    }
+    this.notifyComposerCompact();
+    return true;
+  };
+
+  private acceptCompactCommandReceipt(
+    receipt: NexusTerminalCommandReceipt &
+      Readonly<{ session: string; laneKey?: string }>,
+  ): void {
+    if (
+      receipt.commandKind !== "harness.compact" &&
+      receipt.commandKind !== "harness.prompt"
+    ) {
+      return;
+    }
+    const gateway = this.store.getSnapshot().status?.gatewayUrl?.trim() ?? "";
+    if (!gateway) return;
+    for (const [laneKey, reservation] of this.unresolvedCompactReservations) {
+      if (
+        reservation.gatewayUrl !== gateway ||
+        reservation.sessionId !== receipt.sessionId ||
+        reservation.clientCommandId !== receipt.clientId
+      ) {
+        continue;
+      }
+      if (receipt.state === "completed") {
+        // A completed `harness.prompt` receipt only proves prompt delivery,
+        // NOT that native compaction has finished; only `harness.compact`
+        // completion releases the shared exact-lane reservation.
+        if (receipt.commandKind === "harness.compact") {
+          this.releaseUnresolvedCompactReservation(laneKey, receipt.clientId);
+        } else if (reservation.viaPrompt && !reservation.promptAdmitted) {
+          this.unresolvedCompactReservations.set(laneKey, {
+            ...reservation,
+            promptAdmitted: true,
+          });
+        }
+        continue;
+      }
+      if (receipt.state === "failed") {
+        if (receipt.commandKind === "harness.prompt" && reservation.episode) {
+          continue;
+        }
+        const errCode = receipt.error?.code;
+        const errMsg = receipt.error?.message?.trim() ?? "";
+        const isUncertainFailure =
+          errCode === -32011 ||
+          errCode === 504 ||
+          isUncertainCompactionClearDetail(errMsg);
+        if (!isUncertainFailure) {
+          this.releaseUnresolvedCompactReservation(
+            laneKey,
+            receipt.clientId,
+            errMsg || "Could not compact.",
+          );
+        }
+      }
+    }
+    if (receipt.commandKind === "harness.compact" && receipt.state === "completed") {
+      let cleared = false;
+      for (const [laneKey, entry] of this.composerCompactRequests) {
+        if (
+          !this.unresolvedCompactReservations.has(laneKey) &&
+          entry.sessionId === receipt.sessionId &&
+          entry.request.id === receipt.clientId &&
+          entry.request.outcome.kind === "failed"
+        ) {
+          this.composerCompactRequests.delete(laneKey);
+          cleared = true;
+        }
+      }
+      if (cleared) this.notifyComposerCompact();
+    }
+  }
+
+  private acceptCompactQueueTerminal(
+    laneKey: string,
+    command: NexusQueueCommand,
+  ): void {
+    if (command.correlationOwned !== true || !command.clientMessageId) return;
+    const reservation = this.unresolvedCompactReservations.get(laneKey);
+    if (
+      !reservation ||
+      reservation.sessionId !== command.sessionId ||
+      reservation.clientCommandId !== command.clientMessageId
+    ) {
+      return;
+    }
+    if (command.state === "completed") {
+      if (reservation.viaPrompt && (command.sequence ?? 0) > 0 && !reservation.promptAdmitted) {
+        this.unresolvedCompactReservations.set(laneKey, {
+          ...reservation,
+          promptAdmitted: true,
+        });
+      }
+      return;
+    }
+    if (command.state === "failed" || command.state === "cancelled") {
+      if (reservation.episode) return;
+      const errMsg = command.error?.trim() ?? "";
+      const isUncertainFailure =
+        command.deliveryEvidence === "terminal_uncertain" ||
+        command.errorCode === -32011 ||
+        command.errorCode === 504 ||
+        isUncertainCompactionClearDetail(errMsg);
+      if (!isUncertainFailure) {
+        this.releaseUnresolvedCompactReservation(
+          laneKey,
+          command.clientMessageId,
+          errMsg || "Could not compact.",
+        );
+      }
+    }
+  }
+
+  private hasCallerOwnedPromptAdmission(
+    laneKey: string,
+    clientMessageId: string,
+    sessionId: string,
+    reservation?: Pick<UnresolvedCompactReservation, "clientCommandId" | "promptAdmitted"> | null,
+  ): boolean {
+    if (
+      reservation &&
+      reservation.clientCommandId === clientMessageId &&
+      reservation.promptAdmitted === true
+    ) {
+      return true;
+    }
+    return [...this.sessionStream.getSnapshot(laneKey).queueCommands.values()].some(
+      (command) =>
+        command.clientMessageId === clientMessageId &&
+        command.sessionId === sessionId &&
+        command.correlationOwned === true &&
+        (command.sequence ?? 0) > 0 &&
+        ["queued", "claimed", "started", "completed"].includes(command.state),
+    );
+  }
+
+  composerCompactRequest = (laneKey: string): ComposerCompactRequest | null => {
+    const existing = this.composerCompactRequests.get(laneKey)?.request;
+    if (existing) return existing;
+    const reservation = this.unresolvedCompactReservations.get(laneKey);
+    if (!reservation) return null;
+    let cached = this.reservationCompactSnapshots.get(laneKey);
+    if (!cached) {
+      cached =
+        reservation.status === "pending"
+          ? {
+              id: reservation.clientCommandId,
+              text: reservation.text ?? "/compact",
+              draftKey: reservation.draftKey ?? 0,
+              draftRevision: reservation.draftRevision ?? 0,
+              dispatchRevision: null,
+              settled: false,
+              outcome: { kind: "requested" },
+            }
+          : {
+              id: reservation.clientCommandId,
+              text: reservation.text ?? "/compact",
+              draftKey: reservation.draftKey ?? 0,
+              draftRevision: reservation.draftRevision ?? 0,
+              dispatchRevision: null,
+              settled: true,
+              outcome: {
+                kind: "uncertain",
+                clientCommandId: reservation.clientCommandId,
+                reason: reservation.reason,
+              },
+            };
+      this.reservationCompactSnapshots.set(laneKey, cached);
+    }
+    return cached;
+  };
 
   subscribeComposerCompact = (listener: () => void): (() => void) => {
     this.composerCompactListeners.add(listener);
@@ -8771,28 +9432,118 @@ export class NexusUi {
     for (const listener of this.composerCompactListeners) listener();
   }
 
-  private clearComposerCompactRequests(): void {
-    if (!this.composerCompactRequests.size) return;
+  private clearComposerCompactRequests(options?: { preserveUnresolvedReservations?: boolean }): void {
+    let reservationChanged = false;
+    if (!options?.preserveUnresolvedReservations) {
+      if (this.unresolvedCompactReservations.size > 0) {
+        this.unresolvedCompactReservations.clear();
+        this.reservationCompactSnapshots.clear();
+        reservationChanged = true;
+      }
+    } else {
+      for (const [laneKey, reservation] of [...this.unresolvedCompactReservations.entries()]) {
+        if (reservation.preDispatch) {
+          this.unresolvedCompactReservations.delete(laneKey);
+          this.reservationCompactSnapshots.delete(laneKey);
+          reservationChanged = true;
+        } else if (reservation.status !== "uncertain") {
+          const entry = this.composerCompactRequests.get(laneKey);
+          const inheritedEpisode =
+            !reservation.episode &&
+            entry?.request.id === reservation.clientCommandId &&
+            entry.viaPrompt
+              ? entry.request.episode
+              : undefined;
+          const next: UnresolvedCompactReservation = {
+            ...reservation,
+            ...(inheritedEpisode ? { episode: inheritedEpisode } : {}),
+            status: "uncertain",
+            reason:
+              "Connection dropped while compaction was in progress; wait before trying again.",
+          };
+          delete next.preDispatch;
+          this.unresolvedCompactReservations.set(laneKey, next);
+          this.reservationCompactSnapshots.delete(laneKey);
+          reservationChanged = true;
+        }
+      }
+    }
+    if (!this.composerCompactRequests.size) {
+      if (reservationChanged) this.notifyComposerCompact();
+      return;
+    }
     const entries = [...this.composerCompactRequests.values()];
     this.composerCompactRequests.clear();
-    for (const entry of entries) entry.wake?.();
+    for (const entry of entries) {
+      entry.abortController?.abort();
+      entry.wake?.();
+    }
     this.notifyComposerCompact();
   }
 
   private failUnobservedComposerCompact(laneKey: string, id: string, reason: string): void {
     const entry = this.composerCompactRequests.get(laneKey);
     if (entry?.request.id !== id || entry.request.outcome.kind === "failed" ||
+        entry.request.outcome.kind === "uncertain" ||
         entry.request.episode || entry.request.settled) return;
     entry.request = { ...entry.request, outcome: { kind: "failed", reason } };
     this.notifyComposerCompact();
   }
 
   private observeComposerCompact(laneKey: string, observation: NexusCompactionObservation): void {
+    const reservation = this.unresolvedCompactReservations.get(laneKey);
     const entry = this.composerCompactRequests.get(laneKey);
+    if (
+      reservation?.status === "uncertain" ||
+      (reservation && !entry) ||
+      entry?.request.outcome.kind === "uncertain"
+    ) {
+      // Bare `/compact` (`viaPrompt !== true`) uncertain reservations recover
+      // ONLY via correlated `harness.compact` `command_receipt` — never via
+      // unrelated compaction episodes. Noted `/compact <note>` (`viaPrompt === true`)
+      // also NEVER guesses or adopts an unbound manual compaction episode after
+      // reconnect (delivery is not command-to-episode ownership): only an episode
+      // already bound prior to disconnect can release on matching `{ operationId, source }`.
+      if (!reservation || !reservation.viaPrompt) {
+        return;
+      }
+      const { episode } = observation;
+      if (reservation.episode) {
+        if (
+          observation.kind === "started" ||
+          !sameCompactionKey(reservation.episode, episode)
+        ) {
+          return;
+        }
+        if (observation.kind === "ended") {
+          this.releaseUnresolvedCompactReservation(
+            laneKey,
+            reservation.clientCommandId,
+          );
+        } else if (observation.kind === "cleared") {
+          const detail = observation.detail.trim();
+          if (!isUncertainCompactionClearDetail(detail)) {
+            this.releaseUnresolvedCompactReservation(
+              laneKey,
+              reservation.clientCommandId,
+              detail || "Could not compact.",
+            );
+          }
+        }
+      }
+      return;
+    }
     if (!entry) return;
     const { request, pendingBareReply } = entry;
-    if (request.outcome.kind === "failed" || request.settled || request.dispatchRevision === null ||
-        pendingBareReply?.terminal) return;
+    if (request.outcome.kind === "failed") {
+      // A late compaction completion on the lane supersedes a stale "Could not compact" failure cue.
+      if (!reservation && observation.kind === "ended") {
+        this.composerCompactRequests.delete(laneKey);
+        this.notifyComposerCompact();
+      }
+      return;
+    }
+    if (request.settled || request.dispatchRevision === null || pendingBareReply?.terminal) return;
     const { episode } = observation;
     const knownEpisode = pendingBareReply?.episode ?? request.episode;
     if (knownEpisode) {
@@ -8804,6 +9555,11 @@ export class NexusUi {
         return;
       }
       entry.request = { ...request, settled: true, outcome };
+      this.releaseUnresolvedCompactReservation(
+        laneKey,
+        request.id,
+        outcome.kind === "failed" ? outcome.reason : undefined,
+      );
     } else {
       if (observation.kind !== "started" || observation.episode.trigger !== "manual" ||
           observation.revision <= request.dispatchRevision ||
@@ -8811,17 +9567,29 @@ export class NexusUi {
             observation.receiveSequence <= entry.dispatchSequence)) return;
       // The bare RPC has already crossed its exact-lane dispatch guard. The
       // prompt path also needs caller-owned queue admission before a native start.
-      if (entry.viaPrompt &&
-          ![...this.sessionStream.getSnapshot(laneKey).queueCommands.values()].some((command) =>
-            command.clientMessageId === request.id && command.sessionId === entry.sessionId &&
-            command.correlationOwned === true && (command.sequence ?? 0) > 0 &&
-            ["queued", "claimed", "started", "completed"].includes(command.state))) return;
+      if (
+        entry.viaPrompt &&
+        !this.hasCallerOwnedPromptAdmission(
+          laneKey,
+          request.id,
+          entry.sessionId,
+          reservation,
+        )
+      ) {
+        return;
+      }
       const key = { operationId: episode.operationId, source: episode.source };
       if (pendingBareReply) {
         pendingBareReply.episode = key;
         return;
       }
       entry.request = { ...request, episode: key };
+      if (reservation && reservation.clientCommandId === request.id && reservation.viaPrompt) {
+        this.unresolvedCompactReservations.set(laneKey, {
+          ...reservation,
+          episode: key,
+        });
+      }
     }
     this.notifyComposerCompact();
   }
@@ -8836,30 +9604,53 @@ export class NexusUi {
     if (!this.store.getSnapshot().status?.writeAuthenticated) {
       throw new Error("Sign in to compact this agent.");
     }
-    if (authority?.node?.trim()) {
-      throw new Error("Compaction is not available on remote peer sessions.");
+    const requestedNode = authority?.node?.trim().toLowerCase() || undefined;
+    if (requestedNode && !resolveUiOwnerRemoteNode(this, requestedNode)) {
+      throw new Error("Compaction is not available on non-Owner remote peer sessions.");
     }
     const lane = this.captureSessionMutation(target, authority);
-    if (lane.args.node) {
-      throw new Error("Compaction is not available on remote peer sessions.");
+    if (lane.args.node && !resolveUiOwnerRemoteNode(this, lane.args.node)) {
+      throw new Error("Compaction is not available on non-Owner remote peer sessions.");
     }
     const bound = {
       agentId: lane.args.agentId,
       sessionId: lane.args.sessionId,
       gatewayUrl: lane.args.expectedGatewayUrl,
+      ...(lane.args.node ? { node: lane.args.node } : {}),
     };
     const key = this.sessionLaneKey(target, bound);
     const initial = this.sessionStream.getSnapshot(key);
     const request = this.composerCompactRequest(key);
-    if (request?.outcome.kind === "requested" && !request.settled) return null;
+    if (
+      this.unresolvedCompactReservations.has(key) ||
+      (request?.outcome.kind === "requested" && !request.settled) ||
+      request?.outcome.kind === "uncertain"
+    ) {
+      return null;
+    }
     const id = this.createSessionMessageId(target);
+    const abortController = new AbortController();
     const entry: ComposerCompactEntry = {
       request: { ...draft, id, dispatchRevision: null, outcome: { kind: "requested" } },
       sessionId: bound.sessionId,
       viaPrompt: Boolean(command.note),
       pendingBareReply: command.note ? undefined : {},
+      abortController,
     };
-    // Reserve the exact lane synchronously, including across pane remounts.
+    // Reserve the exact lane synchronously across BOTH Composer and Brief (including
+    // noted `/compact <note>` prompts and while waiting on a busy turn).
+    const preReserved = this.reserveCompactAttempt(bound, {
+      clientCommandId: id,
+      reason: "Compaction is in progress; wait before trying again.",
+      preDispatch: true,
+      viaPrompt: Boolean(command.note),
+      text: entry.request.text,
+      draftKey: entry.request.draftKey,
+      draftRevision: entry.request.draftRevision,
+    });
+    if (preReserved) {
+      return null;
+    }
     this.composerCompactRequests.set(key, entry);
     this.notifyComposerCompact();
 
@@ -8910,20 +9701,67 @@ export class NexusUi {
       });
     };
     return requestCompact(command, support, {
-      compact: () => deliver((bound, dispatched) => compactLane(this, target, bound, bound.gatewayUrl, dispatched)),
-      sendPrompt: (text) => deliver((bound, dispatched) => this.send("session", target, text, {
-        sessionAuthority: bound,
-        clientMessageId: id,
-        compactNote: true,
-        onCompactDispatch: dispatched,
-      })),
+      compact: () =>
+        deliver((bound, dispatched) =>
+          compactLane(this, target, bound, bound.gatewayUrl, dispatched, {
+            signal: abortController.signal,
+            isActive: () => !this.disposed && this.composerCompactRequests.get(key) === entry,
+            replacePreDispatchId: id,
+            reservationMeta: {
+              text: entry.request.text,
+              draftKey: entry.request.draftKey,
+              draftRevision: entry.request.draftRevision,
+            },
+          }),
+        ),
+      sendPrompt: (text) =>
+        deliver((bound, dispatched) =>
+          this.send("session", target, text, {
+            sessionAuthority: bound,
+            clientMessageId: id,
+            compactNote: true,
+            onCompactDispatch: () => {
+              dispatched();
+              this.markCompactReservationDispatched(bound, id, {
+                dispatchRevision: entry.request.dispatchRevision ?? undefined,
+                dispatchSequence: entry.dispatchSequence,
+              });
+            },
+          }),
+        ),
     }).then((outcome) => {
       const pendingBareReply = entry.pendingBareReply;
       if (pendingBareReply) {
-        if (this.composerCompactRequests.get(key) !== entry) return outcome;
+        if (this.composerCompactRequests.get(key) !== entry) {
+          // If cancelled before compactLane adopted the pre-dispatch reservation, release it.
+          const currentRes = this.unresolvedCompactReservations.get(key);
+          if (currentRes?.clientCommandId === id && currentRes.preDispatch) {
+            this.releaseCompactReservation(bound, id);
+          }
+          return outcome;
+        }
         entry.pendingBareReply = undefined;
+        const currentRes = this.unresolvedCompactReservations.get(key);
+        if (currentRes?.clientCommandId === id && currentRes.preDispatch) {
+          this.releaseCompactReservation(bound, id, outcome.kind === "failed" ? outcome.reason : undefined);
+        }
         if (outcome.kind === "failed") {
           entry.request = { ...entry.request, outcome };
+        } else if (outcome.kind === "uncertain") {
+          this.reserveUncertainCompact(bound, {
+            clientCommandId: outcome.clientCommandId,
+            reason: outcome.reason,
+            text: entry.request.text,
+            draftKey: entry.request.draftKey,
+            draftRevision: entry.request.draftRevision,
+          });
+          // Uncorrelated provisional episodes must never override uncertainty.
+          entry.request = {
+            ...entry.request,
+            episode: undefined,
+            settled: true,
+            outcome,
+          };
         } else {
           const { episode, terminal } = pendingBareReply;
           // Codex's triggerless native episodes drive the lane display. Its
@@ -8938,7 +9776,24 @@ export class NexusUi {
         this.notifyComposerCompact();
         return entry.request.outcome;
       }
-      if (outcome.kind === "failed") {
+      // Noted `/compact <note>` path: release cleanly once settled or on proven pre-write refusal;
+      // keep the exact-lane reservation active while queued/running or after reconnect until terminal.
+      const stillCurrent = this.composerCompactRequests.get(key) === entry;
+      if (outcome.kind === "requested") {
+        if (stillCurrent && entry.request.settled === true) {
+          this.releaseCompactReservation(bound, id);
+        }
+      } else if (outcome.kind === "failed") {
+        const currentRes = this.unresolvedCompactReservations.get(key);
+        const shouldRelease =
+          currentRes?.clientCommandId === id &&
+          (currentRes.preDispatch === true ||
+            (currentRes.status !== "uncertain" &&
+              !currentRes.episode &&
+              !isUncertainCompactionClearDetail(outcome.reason)));
+        if (shouldRelease) {
+          this.releaseCompactReservation(bound, id, outcome.reason);
+        }
         this.failUnobservedComposerCompact(key, id, outcome.reason);
         if (entry.request.episode) return entry.request.outcome;
       }
@@ -8984,7 +9839,7 @@ export class NexusUi {
       );
     }
     const sourceEpoch = this.provenSourceEpoch();
-    const warmKey = `${binding.gateway}\0${binding.agentId}\0${binding.sessionId}`;
+    const warmKey = sessionModelBindingKey(binding);
     if (options?.reuseWarm) {
       const warm = this.warmModelCatalogFetches.get(warmKey);
       if (warm && warm.epoch === sourceEpoch) {
@@ -9101,6 +9956,7 @@ export class NexusUi {
       value = await this.ctx.backend.invoke("configure_model", {
         name: target, agentId: binding.agentId, sessionId: binding.sessionId,
         expectedGatewayUrl: binding.gateway, runtimeId: request.runtimeId, revision: request.revision,
+        ...(binding.node ? { node: binding.node } : {}),
         modelId: choice.id, ...(request.offerBindingId ? { nativeBindingId: request.offerBindingId } : {}), ...(choice.configId ? { configId: choice.configId } : {}), ...(effort ? { effort } : {}),
       });
     } catch {
@@ -9170,7 +10026,7 @@ export class NexusUi {
       && this.admit(this.nativeSwitchEpochs.get(snapshot.nativeSwitch.id), sourceEpoch)) {
       throw new Error("Wait for the model change to finish");
     }
-    const key = `${binding.gateway}\u0000${binding.agentId}\u0000${binding.sessionId}`;
+    const key = sessionModelBindingKey(binding);
     if (this.nativeOptionWrites.has(key)) throw new Error("Another option change is still being sent");
     this.nativeOptionWrites.add(key);
     let result: Record<string, unknown> | null = null;
@@ -9178,6 +10034,7 @@ export class NexusUi {
       const raw = await this.ctx.backend.invoke("configure_option", {
         name: target, agentId: binding.agentId, sessionId: binding.sessionId,
         expectedGatewayUrl: binding.gateway, runtimeId: catalog.runtimeId, revision: catalog.revision,
+        ...(binding.node ? { node: binding.node } : {}),
         configId, value,
       });
       result = raw && typeof raw === "object" && !Array.isArray(raw) ? raw as Record<string, unknown> : null;
@@ -10389,7 +11246,8 @@ export class NexusUi {
         requestGeneration &&
       current?.gateway === binding.gateway &&
       current.agentId === binding.agentId &&
-      current.sessionId === binding.sessionId
+      current.sessionId === binding.sessionId &&
+      (current.node ?? null) === (binding.node ?? null)
     );
   }
 
@@ -10523,6 +11381,40 @@ function sessionModelBindingKey(binding: SessionModelBinding): string {
     : JSON.stringify([binding.gateway, binding.agentId, binding.sessionId]);
 }
 
+function lookupOwnerRemoteNode(
+  store: Pick<NexusUi["store"], "getSnapshot" | "cacheAuthority"> | undefined,
+  node: string | null | undefined,
+): boolean {
+  const cleanNode = remoteNodeOf({ node });
+  if (!cleanNode || !store) return false;
+  const snapshot = store.getSnapshot();
+  const gatewayUrl = snapshot?.status?.connected
+    ? (snapshot.status.gatewayUrl ?? null)
+    : null;
+  if (!gatewayUrl) return false;
+  const scopeKey = peerLinksLookupScopeKey(
+    snapshot.sourceEpoch,
+    snapshot.status?.sourceGeneration,
+    store.cacheAuthority,
+  );
+  if (hasPeerLinksCacheEntry(gatewayUrl, scopeKey)) {
+    return isOwnerPeerLink(getCachedPeerLink(gatewayUrl, cleanNode, scopeKey));
+  }
+  return isOwnerPeerLink(getCachedPeerLink(gatewayUrl, cleanNode));
+}
+
+function resolveUiOwnerRemoteNode(
+  ui: Partial<NexusUi>,
+  node: string | null | undefined,
+): boolean {
+  const cleanNode = remoteNodeOf({ node });
+  if (!cleanNode) return false;
+  if (typeof ui.isOwnerRemoteNode === "function") {
+    return ui.isOwnerRemoteNode(cleanNode);
+  }
+  return lookupOwnerRemoteNode(ui.store, cleanNode);
+}
+
 function resolveIntentionalAgentOpenTarget(
   ui: NexusUi,
   target: string,
@@ -10633,7 +11525,8 @@ function sameActiveLane(
     current?.mode === mode &&
     current.target === target &&
     (current.agentId ?? null) === (authority?.agentId ?? null) &&
-    (current.sessionId ?? null) === (authority?.sessionId ?? null)
+    (current.sessionId ?? null) === (authority?.sessionId ?? null) &&
+    (current.node ?? null) === (authority?.node ?? null)
   );
 }
 
@@ -11020,6 +11913,11 @@ function normalizeQueueSnapshot(
       command.errorCode >= -2147483648 &&
       command.errorCode <= 2147483647
         ? { errorCode: command.errorCode }
+        : {}),
+      ...(typeof command.errorReason === "string" &&
+      command.errorReason.length > 0 &&
+      command.errorReason.length <= 64
+        ? { errorReason: command.errorReason }
         : {}),
       ...(typeof command.correlationOwned === "boolean"
         ? { correlationOwned: command.correlationOwned }
@@ -11476,7 +12374,7 @@ function cancelledQueueDeliveryReason(command: NexusQueueCommand): string {
     }
     return rawError;
   }
-  if (command.errorCode === -32004) {
+  if (command.errorReason === "interrupted" || command.errorCode === -32004) {
     return "Interrupted before reply";
   }
   return "Cancelled before reply";
@@ -11487,14 +12385,22 @@ function annotateInterruptedUserRows(
   queueCommands: ReadonlyMap<string, NexusQueueCommand>,
   isDismissed: (commandId: string) => boolean,
   interruptedByPact?: ReadonlyMap<string, string>,
+  interruptedPrompts?: ReadonlySet<string>,
 ): HistoryRow[] {
   const cancelledById = new Map<string, string>();
+  if (interruptedPrompts) {
+    for (const cid of interruptedPrompts) {
+      cancelledById.set(cid, "Interrupted before reply");
+    }
+  }
   for (const command of queueCommands.values()) {
     if (command.state !== "cancelled") continue;
     const interrupted =
-      command.errorCode === -32004 ||
-      (typeof command.error === "string" &&
-        command.error.toLowerCase().includes("interrupt"));
+      command.errorReason === "interrupted" ||
+      (command.errorReason === undefined &&
+        (command.errorCode === -32004 ||
+          (typeof command.error === "string" &&
+            command.error.toLowerCase().includes("interrupt"))));
     if (
       !interrupted &&
       isDismissed(command.localProjectionId ?? command.commandId)
@@ -11507,7 +12413,7 @@ function annotateInterruptedUserRows(
       cancelledById.set(command.clientMessageId, reason);
     }
   }
-  if (!cancelledById.size && !interruptedByPact?.size) {
+  if (!cancelledById.size && !interruptedByPact?.size && !interruptedPrompts?.size) {
     return rows as HistoryRow[];
   }
   let changed = false;
@@ -11518,20 +12424,29 @@ function annotateInterruptedUserRows(
       typeof row.messageId === "string" && row.messageId.trim()
         ? row.messageId.trim()
         : null;
+    const strictlyInterrupted = Boolean(
+      (cid && interruptedPrompts?.has(cid)) || (mid && interruptedPrompts?.has(mid)),
+    );
     const reason =
       (cid ? interruptedByPact?.get(cid) : undefined) ??
       (mid ? interruptedByPact?.get(mid) : undefined) ??
       (cid ? cancelledById.get(cid) : undefined) ??
       (mid ? cancelledById.get(mid) : undefined);
-    if (!reason) return row;
-    if (row.deliveryStatus === "not_delivered" && row.deliveryReason === reason) {
+    if (!reason && !strictlyInterrupted) return row;
+    const nextReason = reason ?? "Interrupted before reply";
+    if (
+      row.deliveryStatus === "not_delivered" &&
+      row.deliveryReason === nextReason &&
+      Boolean(row.interrupted) === strictlyInterrupted
+    ) {
       return row;
     }
     changed = true;
     return {
       ...row,
       deliveryStatus: "not_delivered" as const,
-      deliveryReason: reason,
+      deliveryReason: nextReason,
+      ...(strictlyInterrupted ? { interrupted: true } : {}),
     };
   });
   return changed ? next : (rows as HistoryRow[]);

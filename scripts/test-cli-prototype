@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+# Focused, portable T-1171 qualification. Submit through bq, never run on a live app.
+set -euo pipefail
+root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
+work=$(mktemp -d "${TMPDIR:-/tmp}/lens-cli-tests.XXXXXXXX")
+trap 'rm -rf -- "$work"' EXIT
+uv venv --python python3 "$work/venv"
+uv pip install --python "$work/venv/bin/python" pytest pytest-asyncio 'pydantic>=2,<3' 'aiohttp>=3.11,<4' python-dotenv anyio ag-ui-protocol
+# No runtime/model calls are exercised: an explicitly supplied inert catalog
+# keeps the mandatory launcher offline even without the Egregore sibling repo.
+printf '%s\n' '{"cli-test":{"models":{"inert":{"id":"inert","name":"Inert test fixture"}}}}' > "$work/catalog.json"
+cd "$root"
+LENS_TEST_PYTHON="$work/venv/bin/python" LENS_TEST_MODELS_PATH="$work/catalog.json" LENS_TEST_NETWORK=loopback \
+  scripts/test-python -q \
+    src-tauri/src-python/lens/tests/test_lens_cli.py \
+    src-tauri/src-python/lens/domains/comments/tests/test_cli_reply.py \
+    src-tauri/src-python/lens/domains/projects/tests/test_cli_e2e.py \
+    src-tauri/src-python/lens/domains/projects/tests/test_action_item_updates.py \
+    src-tauri/src-python/lens/domains/comments/tests/test_lens_thread.py

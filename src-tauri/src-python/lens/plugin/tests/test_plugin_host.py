@@ -178,11 +178,22 @@ def test_storage_scoped_per_plugin(tmp_path, monkeypatch):
     assert host_a.storage_dir != host_b.storage_dir
 
 
-def test_subscribe_requires_event_capability(tmp_path):
-    manifest = _manifest_for(tmp_path, "lens.noevents", {"capabilities": []})
-    host = BackendHost(manifest)
-    with pytest.raises(PluginGateError):
-        host.subscribe("session", lambda e: None)
+def test_lane_subscribe_requires_lane_uses(tmp_path):
+    # T-1170 replaced the never-delivering subscribe/emit streams with lanes:
+    # subscribing is gated by the manifest's laneUses (same property: gated).
+    from lens.bus import LaneBus
+    from lens.bus.registry import BusRefused
+
+    bus = LaneBus(tmp_path / "data")
+    owner = _manifest_for(tmp_path, "lens.owner", {"lanes": [{"name": "items", "kind": "event", "types": {"item.changed": {"type": "object"}}}]})
+    bus.registry.register("lens.owner", *__import__("lens.bus.declarations", fromlist=["x"]).parse_manifest_lanes(owner.id, owner.lanes, owner.lane_uses))
+    stranger = _manifest_for(tmp_path, "lens.noevents", {"capabilities": []})
+    bus.registry.register("lens.noevents", [], [])
+    host = BackendHost(stranger, lane_bus=bus)
+    with pytest.raises(BusRefused) as err:
+        host.lanes.subscribe("lens.owner/items", lambda e: None)
+    assert err.value.reason == "undeclared_use"
+    bus.close()
 
 
 # -- loader: failure isolation + end-to-end -----------------------------------
@@ -265,12 +276,43 @@ def test_loader_rejects_namespace_segment_collision(tmp_path):
     assert 'already owned by plugin "lens.alpha"' in by_id["other.alpha"].error
 
 
-def test_emit_is_capability_gated_like_subscribe(tmp_path):
+def test_lane_publish_is_gated_to_declared_lanes(tmp_path):
+    # T-1170: publishing replaces emit; a plugin publishes only on lanes it may.
+    from lens.bus import LaneBus
+    from lens.bus.registry import BusRefused
+
+    bus = LaneBus(tmp_path / "data")
     manifest = _manifest_for(tmp_path, "lens.noemit", {"capabilities": []})
-    host = BackendHost(manifest)
+    bus.registry.register("lens.noemit", [], [])
+    host = BackendHost(manifest, lane_bus=bus)
+    with pytest.raises(BusRefused) as err:
+        host.lanes.publish("lens.core/plugins", "plugin.loaded", {"pluginId": "x"})
+    assert err.value.reason == "publisher_not_allowed"
+    bus.close()
+
+
+def test_manifest_gate_refuses_a_bad_lane_with_the_fix(tmp_path):
+    plugin_dir = tmp_path / "lens.badlane"
+    _write_manifest(plugin_dir, {"lanes": [{"name": "Items", "kind": "event", "types": {"t": {"type": "object"}}}]})
     with pytest.raises(PluginGateError) as err:
-        host.emit("fleet", {"x": 1})
-    assert 'Add "events:fleet"' in str(err.value)
+        load_manifest(plugin_dir)
+    assert "lens-plugin.json#lanes[0].name" in str(err.value)
+    assert "Use lowercase letters" in str(err.value)
+
+
+def test_loader_registers_lanes_and_announces_plugins(tmp_path):
+    from lens.bus import LaneBus
+
+    bus = LaneBus(tmp_path / "data")
+    seen = []
+    bus.registry.register("lens.watch", [], __import__("lens.bus.declarations", fromlist=["x"]).parse_lane_uses("lens.watch", [{"lane": "lens.core/plugins"}]))
+    bus.subscribe("lens.watch", "lens.core/plugins", seen.append)
+    root = tmp_path / "plugins"
+    _write_manifest(root / "lens.laned", {"lanes": [{"name": "items", "kind": "event", "types": {"item.changed": {"type": "object"}}}]})
+    load_bundled_plugins(root, lane_bus=bus)
+    assert bus.registry.lane("lens.laned/items") is not None
+    assert [(e.type, e.payload["pluginId"]) for e in seen] == [("plugin.loaded", "lens.laned")]
+    bus.close()
 
 
 def test_gate_process_backend_requires_command(tmp_path):

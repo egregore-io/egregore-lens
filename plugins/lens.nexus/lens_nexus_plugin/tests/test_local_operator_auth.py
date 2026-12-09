@@ -31,12 +31,18 @@ def token(now=None, **changes):
 
 @pytest.fixture
 def setup(monkeypatch, tmp_path):
+    from lens_nexus_plugin import daemon_ipc
     monkeypatch.delenv("LENS_NEXUS_BEARER", raising=False)
     monkeypatch.delenv("LENS_NEXUS_GATEWAY_URL", raising=False)
     monkeypatch.setattr(backend_module, "_legacy_config_path", lambda: tmp_path / "absent.json")
     monkeypatch.setattr(recording_auth, "_MINT_ATTEMPTS", deque())
     monkeypatch.setattr(local_operator_auth, "_CONTROL_MINT_ATTEMPTS", deque())
     monkeypatch.setattr(local_operator_auth, "_LINK_ADMIN_MINT_ATTEMPTS", deque())
+    async def _default_ipc_token(*, force_refresh: bool = False, **_kwargs):
+        return daemon_ipc.DaemonOperatorToken(
+            token="nx_op_test", daemon_boot_id="boot-test", name=LOGIN["name"], project=LOGIN["project"]
+        )
+    monkeypatch.setattr(daemon_ipc, "fetch_operator_token", _default_ipc_token)
     values, requests = {}, []
     selected = [GATEWAY, "storage"]
     backend = backend_module.NexusBackend(SimpleNamespace(
@@ -50,13 +56,9 @@ def setup(monkeypatch, tmp_path):
     def handler(request):
         requests.append(request)
         path = request.url.path
-        if path == "/api/login":
-            return httpx.Response(200, json=LOGIN)
-        if path == "/api/v1/whoami":
-            return httpx.Response(200, json=WHOAMI)
-        if path == "/api/v1/auth/operator-token":
-            assert json.loads(request.content) == {"name": LOGIN["name"], "project": LOGIN["project"],
-                "scopes": SCOPES, "ttlMs": 900_000, "refreshTtlMs": 3_600_000}
+        if path == "/api/v1/auth/tokens":
+            assert request.headers.get("x-nexus-operator-token") == "nx_op_test"
+            assert json.loads(request.content) == {"scopes": SCOPES, "ttlMs": 900_000, "refreshTtlMs": 3_600_000}
             return httpx.Response(201, json=token())
         return httpx.Response(200, json={"ok": True})
     def install(override=handler):
@@ -77,7 +79,7 @@ def test_fresh_local_status_and_actual_post_use_separate_control_token(setup):
         assert setup.backend._scoped_bearer(GATEWAY) == "control-access"
         assert setup.backend._recording_auth._cache == {}
     asyncio.run(exercise())
-    assert [r.url.path for r in setup.requests].count("/api/v1/auth/operator-token") == 1
+    assert [r.url.path for r in setup.requests].count("/api/v1/auth/tokens") == 1
     mutation = next(r for r in setup.requests if r.url.path == "/api/v1/messages")
     assert mutation.headers["authorization"] == "Bearer control-access"
     assert not setup.values
@@ -89,7 +91,7 @@ def test_agent_launch_uses_minted_and_rotated_control_bearers(setup):
 
     def handler(request):
         response = setup.handler(request)
-        if request.url.path == "/api/v1/auth/operator-token":
+        if request.url.path == "/api/v1/auth/tokens":
             return httpx.Response(201, json=token(clock[0]))
         if request.url.path == "/api/v1/auth/tokens/refresh":
             assert json.loads(request.content) == {"refreshToken": "control-refresh"}
@@ -127,11 +129,17 @@ def test_parallel_backend_acquisition_has_one_mint(setup):
         clients = await asyncio.gather(*(setup.backend._nexus() for _ in range(12)))
         assert all(client.auth.bearer == "control-access" for client in clients)
     asyncio.run(exercise())
-    assert [r.url.path for r in setup.requests].count("/api/v1/auth/operator-token") == 1
+    assert [r.url.path for r in setup.requests].count("/api/v1/auth/tokens") == 1
 
 
-@pytest.mark.parametrize("phase", ["/api/login", "/api/v1/whoami", "/api/v1/auth/operator-token"])
-def test_changed_source_during_proof_or_mint_cannot_publish(setup, phase):
+@pytest.mark.parametrize("phase", ["daemon_ipc", "/api/v1/auth/tokens"])
+def test_changed_source_during_proof_or_mint_cannot_publish(monkeypatch, setup, phase):
+    from lens_nexus_plugin import daemon_ipc
+    if phase == "daemon_ipc":
+        async def _ipc(**_kwargs):
+            setup.selected[0] = "http://localhost:19998"
+            return daemon_ipc.DaemonOperatorToken(token="nx_op_test", daemon_boot_id="b1", name=LOGIN["name"], project=LOGIN["project"])
+        monkeypatch.setattr(daemon_ipc, "fetch_operator_token", _ipc)
     def handler(request):
         response = setup.handler(request)
         if request.url.path == phase:
@@ -143,26 +151,27 @@ def test_changed_source_during_proof_or_mint_cannot_publish(setup, phase):
     assert setup.backend._scoped_bearer(GATEWAY) is None
 
 
-@pytest.mark.parametrize("reply", [httpx.Response(401), httpx.Response(404),
-    httpx.Response(200, json={"mode": "remote"}), httpx.Response(200, json={})])
-def test_unsupported_or_remote_operator_stays_connected_signed_out(setup, reply):
-    def handler(request):
-        if request.url.path == "/api/login":
-            setup.requests.append(request)
-            return reply
-        return setup.handler(request)
-    setup.install(handler)
+@pytest.mark.parametrize("bad_token", [None, ("", "Test Operator", "test-project")])
+def test_unsupported_or_remote_operator_stays_connected_signed_out(monkeypatch, setup, bad_token):
+    from lens_nexus_plugin import daemon_ipc
+    async def _bad_ipc(**_kwargs):
+        if bad_token is None:
+            raise daemon_ipc.DaemonIpcUnavailable("unavailable")
+        tok, name, project = bad_token
+        return daemon_ipc.DaemonOperatorToken(token=tok, daemon_boot_id="b1", name=name, project=project)
+    monkeypatch.setattr(daemon_ipc, "fetch_operator_token", _bad_ipc)
     async def exercise():
         status = await setup.backend.status(NexusEmptyArgs(), None)
         assert status.connected and not status.write_authenticated
-        assert status.error is None
+        if bad_token is None:
+            assert status.error is None
     asyncio.run(exercise())
     assert not any(r.method == "POST" for r in setup.requests)
 
 
 def test_mint_denial_is_visible_sanitized_and_never_automatically_remints(setup):
     def handler(request):
-        if request.url.path == "/api/v1/auth/operator-token":
+        if request.url.path == "/api/v1/auth/tokens":
             setup.requests.append(request)
             return httpx.Response(403, json={"error": "secret-payload"})
         return setup.handler(request)
@@ -173,7 +182,7 @@ def test_mint_denial_is_visible_sanitized_and_never_automatically_remints(setup)
             assert status.connected and not status.write_authenticated
             assert "403" in status.error and "secret-payload" not in status.error
     asyncio.run(exercise())
-    assert [r.url.path for r in setup.requests].count("/api/v1/auth/operator-token") == 1
+    assert [r.url.path for r in setup.requests].count("/api/v1/auth/tokens") == 1
 
 
 @pytest.mark.parametrize("material", [
@@ -186,11 +195,18 @@ def test_any_explicit_material_blocks_unsigned_bootstrap(setup, material):
     assert setup.requests == []
 
 
-@pytest.mark.parametrize("phase", ["/api/login", "/api/v1/whoami", "/api/v1/auth/operator-token"])
+@pytest.mark.parametrize("phase", ["daemon_ipc", "/api/v1/auth/tokens"])
 @pytest.mark.parametrize("change", ["credentials", "invalidate"])
-def test_auth_replacement_or_invalidation_during_held_request_retires_owner(setup, phase, change):
+def test_auth_replacement_or_invalidation_during_held_request_retires_owner(monkeypatch, setup, phase, change):
+    from lens_nexus_plugin import daemon_ipc
     async def exercise():
         held, release = asyncio.Event(), asyncio.Event()
+        if phase == "daemon_ipc":
+            async def _ipc(**_kwargs):
+                held.set()
+                await release.wait()
+                return daemon_ipc.DaemonOperatorToken(token="nx_op_test", daemon_boot_id="b1", name=LOGIN["name"], project=LOGIN["project"])
+            monkeypatch.setattr(daemon_ipc, "fetch_operator_token", _ipc)
         async def handler(request):
             response = setup.handler(request)
             if request.url.path == phase:
@@ -215,7 +231,7 @@ def test_refresh_singleflight_preserves_scopes_identity_and_does_not_remint(setu
     clock = [1_000_000]
     setup.backend._control_auth._now_ms = lambda: clock[0]
     async def handler(request):
-        if request.url.path.endswith("operator-token"):
+        if request.url.path == "/api/v1/auth/tokens":
             setup.requests.append(request)
             return httpx.Response(201, json=token(1_000_000))
         if request.url.path.endswith("/refresh"):
@@ -238,7 +254,7 @@ def test_refresh_singleflight_preserves_scopes_identity_and_does_not_remint(setu
         clock[0] += 900_001
         assert not setup.backend._write_authenticated(GATEWAY)
     asyncio.run(exercise())
-    assert [r.url.path for r in setup.requests].count("/api/v1/auth/operator-token") == 1
+    assert [r.url.path for r in setup.requests].count("/api/v1/auth/tokens") == 1
     assert [r.url.path for r in setup.requests].count("/api/v1/auth/tokens/refresh") == 1
 
 
@@ -259,7 +275,7 @@ def test_rejected_control_write_retires_token_without_retry_or_remint(setup, sta
         assert not setup.backend._write_authenticated(GATEWAY)
     asyncio.run(exercise())
     assert [r.url.path for r in setup.requests].count("/api/v1/messages") == 1
-    assert [r.url.path for r in setup.requests].count("/api/v1/auth/operator-token") == 1
+    assert [r.url.path for r in setup.requests].count("/api/v1/auth/tokens") == 1
 
 
 def test_control_http_client_revalidates_source_before_dispatch(setup):
@@ -290,7 +306,7 @@ def test_failed_refresh_is_consumed_without_replay_or_new_family(setup):
     clock = [1_000_000]
     setup.backend._control_auth._now_ms = lambda: clock[0]
     def handler(request):
-        if request.url.path.endswith("operator-token"):
+        if request.url.path == "/api/v1/auth/tokens":
             setup.requests.append(request)
             return httpx.Response(201, json=token(1_000_000))
         if request.url.path.endswith("/refresh"):
@@ -308,7 +324,7 @@ def test_failed_refresh_is_consumed_without_replay_or_new_family(setup):
             assert "secret-transport" not in status.error
     asyncio.run(exercise())
     assert [r.url.path for r in setup.requests].count("/api/v1/auth/tokens/refresh") == 1
-    assert [r.url.path for r in setup.requests].count("/api/v1/auth/operator-token") == 1
+    assert [r.url.path for r in setup.requests].count("/api/v1/auth/tokens") == 1
 
 
 @pytest.mark.loopback
@@ -320,13 +336,12 @@ def test_disposable_http_peer_proves_mints_and_receives_one_attributed_write(set
         def log_message(self, *_args):
             pass
         def do_GET(self):
-            self.respond(200, LOGIN if self.path == "/api/login" else
-                         WHOAMI if self.path == "/api/v1/whoami" else {"ok": True})
+            self.respond(200, {"ok": True})
         def do_POST(self):
             body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-            received.append((self.path, dict(self.headers), body))
-            self.respond(201 if self.path.endswith("operator-token") else 200,
-                         token() if self.path.endswith("operator-token") else {"ok": True})
+            received.append((self.path, {k.lower(): v for k, v in self.headers.items()}, body))
+            self.respond(201 if self.path == "/api/v1/auth/tokens" else 200,
+                         token() if self.path == "/api/v1/auth/tokens" else {"ok": True})
         def respond(self, status, value):
             payload = json.dumps(value).encode()
             self.send_response(status)
@@ -351,8 +366,8 @@ def test_disposable_http_peer_proves_mints_and_receives_one_attributed_write(set
         server.server_close()
         thread.join(2)
     assert len(received) == 2
-    assert received[0][2]["name"] == LOGIN["name"]
-    assert received[0][2]["project"] == LOGIN["project"]
+    assert received[0][0] == "/api/v1/auth/tokens"
+    assert received[0][1].get("x-nexus-operator-token") == "nx_op_test"
     assert received[0][2]["scopes"] == SCOPES
     assert {k.lower(): v for k, v in received[1][1].items()}["authorization"] == "Bearer control-access"
 
@@ -374,7 +389,7 @@ def test_control_transition_preserves_independent_recording_family(setup, transi
     setup.backend._recording_auth._now_ms = lambda: 1_000_000
     minted_scopes = []
     def handler(request):
-        if request.url.path.endswith("operator-token"):
+        if request.url.path == "/api/v1/auth/tokens":
             scopes = json.loads(request.content)["scopes"]
             minted_scopes.append(scopes)
             return httpx.Response(201, json=token(1_000_000, scopes=scopes,
@@ -422,14 +437,14 @@ def test_forbidden_action_does_not_retire_valid_control_credentials(setup):
         assert status.write_authenticated and status.local_operator_name == LOGIN["name"]
     asyncio.run(exercise())
     assert [r.url.path for r in setup.requests].count("/api/v1/messages") == 1
-    assert [r.url.path for r in setup.requests].count("/api/v1/auth/operator-token") == 1
+    assert [r.url.path for r in setup.requests].count("/api/v1/auth/tokens") == 1
 
 
 def test_captured_control_get_cannot_dispatch_with_rotated_token(setup):
     clock = [1_000_000]
     setup.backend._control_auth._now_ms = lambda: clock[0]
     def handler(request):
-        if request.url.path.endswith("operator-token"):
+        if request.url.path == "/api/v1/auth/tokens":
             return httpx.Response(201, json=token(1_000_000))
         if request.url.path.endswith("/refresh"):
             return httpx.Response(201, json=token(clock[0], tokenId="rotated-id", accessToken="rotated-access",
@@ -471,7 +486,7 @@ def test_cancelled_refresh_cannot_remint_or_stop_replacement_owner(setup, replac
     clock = [1_000_000]
     setup.backend._control_auth._now_ms = lambda: clock[0]
     def handler(request):
-        if request.url.path.endswith("operator-token"):
+        if request.url.path == "/api/v1/auth/tokens":
             setup.requests.append(request)
             return httpx.Response(201, json=token(clock[0]))
         if request.url.path.endswith("/refresh"):
@@ -493,7 +508,7 @@ def test_cancelled_refresh_cannot_remint_or_stop_replacement_owner(setup, replac
             assert status.connected and not status.write_authenticated
             assert status.error and status.local_operator_name is None
     asyncio.run(exercise())
-    assert [r.url.path for r in setup.requests].count("/api/v1/auth/operator-token") == 1
+    assert [r.url.path for r in setup.requests].count("/api/v1/auth/tokens") == 1
     assert [r.url.path for r in setup.requests].count("/api/v1/auth/tokens/refresh") == 1
 
 
@@ -575,7 +590,7 @@ def test_link_admin_auth_mints_admin_scope_on_loopback_and_stays_isolated_from_c
     minted_scopes = []
 
     def handler(request):
-        if request.url.path == "/api/v1/auth/operator-token":
+        if request.url.path == "/api/v1/auth/tokens":
             setup.requests.append(request)
             payload = json.loads(request.content)
             minted_scopes.append(payload["scopes"])
@@ -641,7 +656,7 @@ def test_link_admin_refuses_mint_and_dispatch_while_sign_in_in_progress_and_afte
                 ],
                 json=LOGIN,
             )
-        if request.url.path == "/api/v1/auth/operator-token":
+        if request.url.path == "/api/v1/auth/tokens":
             payload = json.loads(request.content)
             minted_scopes.append(payload["scopes"])
             if payload["scopes"] == ["admin:*"]:
@@ -716,7 +731,7 @@ def test_link_admin_transport_restricts_route_traversal_and_method_before_attach
     from lens.plugin import PluginCommandError
 
     def handler(request):
-        if request.url.path == "/api/v1/auth/operator-token":
+        if request.url.path == "/api/v1/auth/tokens":
             payload = json.loads(request.content)
             if payload["scopes"] == ["admin:*"]:
                 return httpx.Response(201, json=token(

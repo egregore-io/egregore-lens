@@ -303,8 +303,17 @@ associate a native episode with the request, Lens requires an explicitly manual
 live start received on that lane after dispatch. Bare requests use the guarded
 compact IPC dispatch as their baseline. Early observations are provisional and
 the lane remains reserved until the request's own reply. A successful reply can
-settle a request using an early completion or refusal. An IPC rejection takes
-precedence, restores the draft, and offers resend with the rejection reason.
+settle a request using an early completion or refusal. A pre-dispatch failure
+or explicit IPC rejection takes precedence, cancels any queued pre-write
+command cleanly so reconnect cannot emit a late write, restores the draft, and
+offers resend while surfacing the cleaned rejection reason visibly alongside
+`"Could not compact"` (retaining hover `title` for the full text). Once a
+command write is attempted or sent on the observe socket, a lost reply (observer
+disconnect or command timeout) is never treated as a clean rejection: Lens
+retains the original `clientCommandId` correlation, surfaces an explicit
+unconfirmed notice alongside `"Compact status unconfirmed"` (retaining hover
+`title` for the full reason), does not restore the draft, and never permits a
+fresh-ID resend.
 Note requests also require caller-bound prompt admission. The observer processes
 prompt failures and compaction starts in source order within a batch. A failed
 or cancelled prompt before an owned start marks the request failed, including a
@@ -320,8 +329,9 @@ Keyed `nexus.compaction` events use `started`, `ended` and `cleared`. Lens also
 accepts `unknown`, `cancelled`, `expired` and `retired` as clear phases. A keyed
 clear removes the matching active strip and transcript row. A clear for the
 request's own episode marks it failed when it carries a non-empty `detail`
-string. Lens trims the detail and caps it at 500 characters, uses it as the
-failure reason on hover, and restores the command with a resend control. A clear
+string. Lens trims the detail and caps it at 500 characters, surfaces the
+cleaned failure reason visibly alongside `"Could not compact"` (retaining hover
+`title` for the full text), and restores the command with a resend control. A clear
 without detail returns the request to idle. Automatic episodes and recovered
 snapshots drive the compaction strip. Nexus suppresses a prompt echo only when
 its text and client message ID match the request dispatched on that lane.

@@ -46,7 +46,15 @@ export function canAttachReviewSnapshot(target: CommentDeliveryTarget): boolean 
   }
 }
 
-type BatchResult = { count: number; attached: boolean; replayed: boolean; freshNotesUnsent: number; warning?: string };
+type BatchResult = {
+  count: number;
+  attached: boolean;
+  /** T-1128: a screenshot was asked for but this owner cannot open one from this machine. */
+  screenshotWithheld: boolean;
+  replayed: boolean;
+  freshNotesUnsent: number;
+  warning?: string;
+};
 
 function frozenRecipient(row: CommentEntry["recipients"][number]) {
   return {
@@ -76,12 +84,14 @@ export function resolveReviewSnapshotRetryTarget(
   return candidates.length === 1 ? candidates[0] : null;
 }
 
-function finished(batch: CommentDeliveryBatchView, replayed: boolean, items: readonly ReviewSnapshotItem[], warning?: string): BatchResult {
+function finished(
+  batch: CommentDeliveryBatchView, replayed: boolean, items: readonly ReviewSnapshotItem[], asked: boolean, warning?: string,
+): BatchResult {
   // The server generates the final attachment block, not the comment author.
   const attached = /\nAttachments:\n- Review snapshot: (\/[^\n]+\.png)\n  thumbnail: \1$/.test(batch.messageBody);
   const frozen = new Set(batch.members.map((member) => member.entryId));
   const freshNotesUnsent = replayed ? items.filter(({ entry }) => !entry.recipients.length && !frozen.has(entry.id)).length : 0;
-  return { count: batch.members.length, attached, replayed, freshNotesUnsent, warning };
+  return { count: batch.members.length, attached, screenshotWithheld: asked && !replayed && !attached, replayed, freshNotesUnsent, warning };
 }
 
 type DeliveryAttempt = {
@@ -91,6 +101,8 @@ type DeliveryAttempt = {
   delivery: CommentDelivery;
   /** The caller's visit and operation guard. It must throw if retired. */
   requireCurrent?: () => void;
+  /** T-1128: capture and attach the visible page only when the operator asks. Off by default. */
+  includeScreenshot?: boolean;
 };
 
 async function dispatchReviewSnapshot(
@@ -99,7 +111,8 @@ async function dispatchReviewSnapshot(
   const { port, delivery, items, requireCurrent } = attempt;
   if (!port.recordBatchReceipt) throw new Error("Marked-page delivery is unavailable.");
   requireCurrent?.();
-  if (batch.state === "accepted_by_bus") return finished(batch, replayed, items);
+  const asked = Boolean(attempt.includeScreenshot);
+  if (batch.state === "accepted_by_bus") return finished(batch, replayed, items, asked);
   const outcome = await sendThrough(delivery, destination, { text: batch.messageBody, key: batch.idempotencyKey });
   let warning: string | undefined;
   // Even if the view retired while the provider was responding, the receipt
@@ -110,7 +123,7 @@ async function dispatchReviewSnapshot(
     warning = "Lens could not store the receipt. Retry uses the original message.";
   }
   if (outcome.status !== "accepted") throw new Error(outcome.reason);
-  return finished(batch, replayed, items, warning);
+  return finished(batch, replayed, items, asked, warning);
 }
 
 async function findSavedReviewSnapshot(attempt: DeliveryAttempt, frozen: readonly ReviewSnapshotItem[]) {
@@ -152,7 +165,7 @@ export async function retryReviewSnapshot(attempt: DeliveryAttempt & {
   if (!resumable || !attempt.resumePrepare) {
     throw new Error("There is no saved marked send for this note. Use the note’s own send controls.");
   }
-  const attach = canAttachReviewSnapshot(destination);
+  const attach = Boolean(attempt.includeScreenshot) && canAttachReviewSnapshot(destination);
   const prepared = await attempt.resumePrepare(attach);
   attempt.requireCurrent?.();
   if (attach && !prepared.sha256) throw new Error("Could not capture the marked document.");
@@ -222,7 +235,7 @@ export async function sendReviewSnapshot(attempt: DeliveryAttempt & {
   if (items.length > 16 || items.reduce((n, { entry }) => n + entry.body.length + 950, 0) + path.length > 19_000) {
     throw new Error("Too many comments to send at once. Show fewer marked pages and try again.");
   }
-  const attach = canAttachReviewSnapshot(target);
+  const attach = Boolean(attempt.includeScreenshot) && canAttachReviewSnapshot(target);
   // Seal project membership before the first compositor await. Never sample a
   // post-capture tombstone as permission to register a removed audience again.
   const proofs = new Map<string, ReviewMarkAudienceProof>();
@@ -285,7 +298,8 @@ export async function sendReviewSnapshot(attempt: DeliveryAttempt & {
   }
   const response = await prepareBatch.call(port, {
     path, recipient: target.recipient, recipientLabel: target.label, members, messageBody: "",
-    reviewSnapshot: { sha256: prepared.sha256 },
+    // Asked for but not attached (an owner off this machine): the host says so.
+    reviewSnapshot: { sha256: prepared.sha256, ...(attempt.includeScreenshot && !prepared.sha256 ? { requested: true } : {}) },
   });
   requireCurrent?.();
   if (!response.batch) throw new Error("Lens could not prepare this marked-page message.");

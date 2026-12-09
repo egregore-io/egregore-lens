@@ -14,7 +14,7 @@ import time
 import uuid
 from copy import deepcopy
 from collections import OrderedDict, deque
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from contextlib import contextmanager
 from typing import Any
 from urllib.parse import parse_qs, urlencode, urlsplit
@@ -461,6 +461,34 @@ class _InputDeque:
                 )
             )
 
+    def remove_command(self, client_command_id: str) -> bool:
+        with self._condition:
+            before = len(self._items)
+            self._items = deque(
+                item
+                for item in self._items
+                if not (
+                    isinstance(item, dict)
+                    and item.get("t") == "command"
+                    and item.get("clientCommandId") == client_command_id
+                )
+            )
+            return len(self._items) != before
+
+    def remove_commands(self, client_command_ids: set[str]) -> None:
+        if not client_command_ids:
+            return
+        with self._condition:
+            self._items = deque(
+                item
+                for item in self._items
+                if not (
+                    isinstance(item, dict)
+                    and item.get("t") == "command"
+                    and item.get("clientCommandId") in client_command_ids
+                )
+            )
+
     def retarget(self, previous: str, current: str) -> None:
         """Rewrite unsent name-addressed frames after stable identity rename."""
         with self._condition:
@@ -589,8 +617,14 @@ class ObserveReader:
         # last commands.catalog frame, and terminal command replies keyed by
         # clientCommandId (command.done / command.err) for backend waiters.
         self._catalog: dict[str, Any] | None = None
+        self._command_acks: dict[str, dict[str, Any]] = {}
         self._command_results: dict[str, dict[str, Any]] = {}
+        self._command_dispatched_at: dict[str, float] = {}
+        self._command_write_attempted: OrderedDict[str, None] = OrderedDict()
+        self._command_attempt_callbacks: OrderedDict[str, Callable[[str], None]] = OrderedDict()
+        self._cancelled_command_ids: OrderedDict[str, None] = OrderedDict()
         self._pending_command_ids: set[str] = set()
+        self._buffers_released: bool = False
         # Terminal steer replies keyed by clientMessageId. Codex steer rides
         # this session socket, but remains a distinct operation from normal
         # input so Queue and Steer never collapse in the Lens adapter.
@@ -1259,6 +1293,7 @@ class ObserveReader:
                 or getattr(self, "_pending_inputs", None)
                 or getattr(self, "_pending_mutations", None)
                 or getattr(self, "_pending_command_ids", None)
+                or getattr(self, "_publishing_command_ids", None)
                 or getattr(self, "_pending_record_rows", None)
                 or getattr(self, "_pending_record_turns", None)
             )
@@ -1318,6 +1353,18 @@ class ObserveReader:
         if lock is None:
             return
         with lock:
+            self._buffers_released = True
+            # Preserve any terminal command result whose external publish callback
+            # is still actively running; _finish_command_result_publish drops it
+            # in finally once publication finishes (zero retained leak).
+            publishing = getattr(self, "_publishing_command_ids", None)
+            preserved_results: dict[str, dict[str, Any]] = {}
+            if publishing:
+                results = getattr(self, "_command_results", None)
+                if isinstance(results, dict):
+                    for cid in publishing:
+                        if cid in results:
+                            preserved_results[cid] = results[cid]
             for attr in (
                 "_events",
                 "_open_tools",
@@ -1338,7 +1385,13 @@ class ObserveReader:
                 "_seen_turn_active_keys",
                 "_pending_record_rows",
                 "_pending_record_turns",
+                "_command_acks",
                 "_command_results",
+                "_command_dispatched_at",
+                "_command_write_attempted",
+                "_command_attempt_callbacks",
+                "_command_result_callbacks",
+                "_cancelled_command_ids",
                 "_steer_results",
                 "_interrupt_results",
                 "_command_receipts",
@@ -1378,6 +1431,10 @@ class ObserveReader:
             self._accepted_native_observation_owner = None
             self._recording_committed_checkpoint = _CHECKPOINT_UNREAD
             self._recording_receipt_dirty = False
+            if preserved_results:
+                results = getattr(self, "_command_results", None)
+                if isinstance(results, dict):
+                    results.update(preserved_results)
 
     def _snapshot_with_settlement_locked(
         self, event: dict[str, Any]
@@ -1875,6 +1932,229 @@ class ObserveReader:
     def catalog(self) -> dict[str, Any] | None:
         with self._lock:
             return self._catalog
+
+    def _record_command_result_locked(self, cid: str, event: dict[str, Any]) -> bool:
+        """Record a terminal command reply for a pending clientCommandId under self._lock."""
+        if cid not in self._pending_command_ids:
+            return False
+        self._pending_command_ids.remove(cid)
+        acks = getattr(self, "_command_acks", None)
+        if acks is not None:
+            acks.pop(cid, None)
+        dispatched = getattr(self, "_command_dispatched_at", None)
+        if dispatched is not None:
+            dispatched.pop(cid, None)
+        attempt_cbs = getattr(self, "_command_attempt_callbacks", None)
+        if attempt_cbs is not None:
+            attempt_cbs.pop(cid, None)
+        if len(self._command_results) >= 128:
+            oldest = next(iter(self._command_results), None)
+            if oldest is not None:
+                self._command_results.pop(oldest, None)
+        self._command_results[cid] = event
+        return True
+
+    def _pop_command_result_callback_locked(
+        self, cid: str
+    ) -> Callable[[str, dict[str, Any]], None] | None:
+        callbacks = getattr(self, "_command_result_callbacks", None)
+        if callbacks is None:
+            return None
+        cb = callbacks.pop(cid, None)
+        if cb is not None:
+            publishing = getattr(self, "_publishing_command_ids", None)
+            if publishing is None:
+                publishing = self._publishing_command_ids = set()
+            publishing.add(cid)
+        return cb
+
+    def _finish_command_result_publish(self, cid: str) -> None:
+        lock = getattr(self, "_lock", None)
+        if lock is None:
+            publishing = getattr(self, "_publishing_command_ids", None)
+            if publishing is not None:
+                publishing.discard(cid)
+            if getattr(self, "_buffers_released", False):
+                results = getattr(self, "_command_results", None)
+                if isinstance(results, dict):
+                    results.pop(cid, None)
+            return
+        with lock:
+            publishing = getattr(self, "_publishing_command_ids", None)
+            if publishing is not None:
+                publishing.discard(cid)
+            if getattr(self, "_buffers_released", False):
+                results = getattr(self, "_command_results", None)
+                if isinstance(results, dict):
+                    results.pop(cid, None)
+
+    def _notify_command_result(
+        self,
+        callback: Callable[[str, dict[str, Any]], None] | None,
+        cid: str,
+        event: dict[str, Any],
+    ) -> None:
+        if callback is None:
+            return
+        try:
+            callback(cid, dict(event))
+        except Exception:
+            logger.exception(
+                "nexus command result callback failed on %s for %s",
+                getattr(self, "name", "?"),
+                cid,
+            )
+        finally:
+            self._finish_command_result_publish(cid)
+
+    def register_command_result_callback(
+        self,
+        client_command_id: str,
+        callback: Callable[[str, dict[str, Any]], None],
+    ) -> None:
+        """Notify an external disposition store the instant a correlated terminal reply arrives."""
+        existing_event: dict[str, Any] | None = None
+        lock = getattr(self, "_lock", None)
+        if lock is None:
+            results = getattr(self, "_command_results", None)
+            if results is not None and client_command_id in results:
+                existing_event = dict(results[client_command_id])
+            else:
+                callbacks = getattr(self, "_command_result_callbacks", None)
+                if callbacks is None:
+                    callbacks = self._command_result_callbacks = OrderedDict()
+                if len(callbacks) >= 256:
+                    oldest = next(iter(callbacks), None)
+                    if oldest is not None:
+                        callbacks.pop(oldest, None)
+                callbacks[client_command_id] = callback
+        else:
+            with lock:
+                results = getattr(self, "_command_results", None)
+                if results is not None and client_command_id in results:
+                    existing_event = dict(results[client_command_id])
+                else:
+                    callbacks = getattr(self, "_command_result_callbacks", None)
+                    if callbacks is None:
+                        callbacks = self._command_result_callbacks = OrderedDict()
+                    if len(callbacks) >= 256:
+                        oldest = next(iter(callbacks), None)
+                        if oldest is not None:
+                            callbacks.pop(oldest, None)
+                    callbacks[client_command_id] = callback
+        if existing_event is not None:
+            self._notify_command_result(callback, client_command_id, existing_event)
+
+    def command_dispatched_at(self, client_command_id: str) -> float | None:
+        with self._lock:
+            dispatched = getattr(self, "_command_dispatched_at", None)
+            return dispatched.get(client_command_id) if dispatched else None
+
+    def register_command_attempt_callback(
+        self, client_command_id: str, callback: Callable[[str], None]
+    ) -> None:
+        """Notify an external disposition store the instant _send_inputs attempts to write."""
+        already_attempted = False
+        lock = getattr(self, "_lock", None)
+        if lock is None:
+            attempted = getattr(self, "_command_write_attempted", None)
+            dispatched = getattr(self, "_command_dispatched_at", None)
+            already_attempted = bool(
+                (attempted is not None and client_command_id in attempted)
+                or (dispatched is not None and client_command_id in dispatched)
+            )
+            if not already_attempted:
+                callbacks = getattr(self, "_command_attempt_callbacks", None)
+                if callbacks is None:
+                    callbacks = self._command_attempt_callbacks = OrderedDict()
+                if len(callbacks) >= 256:
+                    oldest = next(iter(callbacks), None)
+                    if oldest is not None:
+                        callbacks.pop(oldest, None)
+                callbacks[client_command_id] = callback
+        else:
+            with lock:
+                attempted = getattr(self, "_command_write_attempted", None)
+                dispatched = getattr(self, "_command_dispatched_at", None)
+                already_attempted = bool(
+                    (attempted is not None and client_command_id in attempted)
+                    or (dispatched is not None and client_command_id in dispatched)
+                )
+                if not already_attempted:
+                    callbacks = getattr(self, "_command_attempt_callbacks", None)
+                    if callbacks is None:
+                        callbacks = self._command_attempt_callbacks = OrderedDict()
+                    if len(callbacks) >= 256:
+                        oldest = next(iter(callbacks), None)
+                        if oldest is not None:
+                            callbacks.pop(oldest, None)
+                    callbacks[client_command_id] = callback
+        if already_attempted:
+            callback(client_command_id)
+
+    def command_write_attempted(self, client_command_id: str) -> bool:
+        lock = getattr(self, "_lock", None)
+        if lock is None:
+            attempted = getattr(self, "_command_write_attempted", None)
+            dispatched = getattr(self, "_command_dispatched_at", None)
+            return bool(
+                (attempted is not None and client_command_id in attempted)
+                or (dispatched is not None and client_command_id in dispatched)
+            )
+        with lock:
+            attempted = getattr(self, "_command_write_attempted", None)
+            dispatched = getattr(self, "_command_dispatched_at", None)
+            return bool(
+                (attempted is not None and client_command_id in attempted)
+                or (dispatched is not None and client_command_id in dispatched)
+            )
+
+    def cancel_pending_command(self, client_command_id: str) -> bool:
+        lock = getattr(self, "_lock", None)
+        if lock is None:
+            return False
+        with lock:
+            attempted_map = getattr(self, "_command_write_attempted", None)
+            dispatched = getattr(self, "_command_dispatched_at", None)
+            attempted = bool(
+                (attempted_map is not None and client_command_id in attempted_map)
+                or (dispatched is not None and client_command_id in dispatched)
+            )
+            if not attempted:
+                cancelled = getattr(self, "_cancelled_command_ids", None)
+                if cancelled is None:
+                    cancelled = self._cancelled_command_ids = OrderedDict()
+                if len(cancelled) >= 256:
+                    oldest = next(iter(cancelled), None)
+                    if oldest is not None:
+                        cancelled.pop(oldest, None)
+                cancelled[client_command_id] = None
+                callbacks = getattr(self, "_command_attempt_callbacks", None)
+                if callbacks is not None:
+                    callbacks.pop(client_command_id, None)
+                result_cbs = getattr(self, "_command_result_callbacks", None)
+                if result_cbs is not None:
+                    result_cbs.pop(client_command_id, None)
+                input_queue = getattr(self, "_input_queue", None)
+                if input_queue is not None and hasattr(input_queue, "remove_command"):
+                    input_queue.remove_command(client_command_id)
+            pending = getattr(self, "_pending_command_ids", None)
+            if pending is not None:
+                pending.discard(client_command_id)
+            acks = getattr(self, "_command_acks", None)
+            if acks is not None:
+                acks.pop(client_command_id, None)
+            if dispatched is not None:
+                dispatched.pop(client_command_id, None)
+            return attempted
+
+    def clear_pending_command(self, client_command_id: str) -> None:
+        self.cancel_pending_command(client_command_id)
+
+    def command_acked(self, client_command_id: str) -> bool:
+        with self._lock:
+            acks = getattr(self, "_command_acks", None)
+            return bool(acks and client_command_id in acks)
 
     def command_result(self, client_command_id: str) -> dict[str, Any] | None:
         with self._lock:
@@ -2629,6 +2909,36 @@ class ObserveReader:
                         getattr(self, "_queued_mutation_ids", set()).discard(
                             mutation_id
                         )
+                if payload.get("t") == "command":
+                    cmd_cid = payload.get("clientCommandId")
+                    attempt_cb: Callable[[str], None] | None = None
+                    with self._lock:
+                        cancelled = getattr(self, "_cancelled_command_ids", None)
+                        pending_cmds = getattr(self, "_pending_command_ids", None)
+                        if (
+                            not isinstance(cmd_cid, str)
+                            or not cmd_cid
+                            or self._stop.is_set()
+                            or (cancelled is not None and cmd_cid in cancelled)
+                            or (pending_cmds is not None and cmd_cid not in pending_cmds)
+                        ):
+                            continue
+                        attempted = getattr(self, "_command_write_attempted", None)
+                        if attempted is None:
+                            attempted = self._command_write_attempted = OrderedDict()
+                        if len(attempted) >= 256:
+                            oldest = next(iter(attempted), None)
+                            if oldest is not None:
+                                attempted.pop(oldest, None)
+                        attempted[cmd_cid] = None
+                        callbacks = getattr(self, "_command_attempt_callbacks", None)
+                        if callbacks is not None:
+                            attempt_cb = callbacks.pop(cmd_cid, None)
+                    if callable(attempt_cb):
+                        try:
+                            attempt_cb(cmd_cid)
+                        except Exception:
+                            pass
                 try:
                     await ws.send_json(payload)
                 except BaseException:
@@ -2639,6 +2949,19 @@ class ObserveReader:
                     raise
                 if payload.get("t") == "interrupt" and isinstance(cid, str):
                     self._emit_stop_ws_send_diag(cid)
+                if payload.get("t") == "command":
+                    cmd_cid = payload.get("clientCommandId")
+                    if isinstance(cmd_cid, str) and cmd_cid:
+                        with self._lock:
+                            if cmd_cid in getattr(self, "_pending_command_ids", set()):
+                                dispatched = getattr(self, "_command_dispatched_at", None)
+                                if dispatched is None:
+                                    dispatched = self._command_dispatched_at = {}
+                                if len(dispatched) >= 128:
+                                    oldest = next(iter(dispatched), None)
+                                    if oldest is not None:
+                                        dispatched.pop(oldest, None)
+                                dispatched[cmd_cid] = time.monotonic()
                 if payload.get("t") in ("input", "steer", "interrupt", "command"):
                     # Evidence-only send-boundary record (Prism m_647f2264 /
                     # m_8d4c1813): the exact outbound envelope with its
@@ -2676,6 +2999,11 @@ class ObserveReader:
 
     def _requeue_pending_inputs(self) -> None:
         with self._lock:
+            cancelled_commands = getattr(self, "_cancelled_command_ids", None)
+            if cancelled_commands:
+                input_queue = getattr(self, "_input_queue", None)
+                if input_queue is not None and hasattr(input_queue, "remove_commands"):
+                    input_queue.remove_commands(set(cancelled_commands))
             pending = list(getattr(self, "_pending_inputs", {}).items())
             queued_ids = getattr(self, "_queued_input_ids", None)
             if queued_ids is None:
@@ -3986,15 +4314,12 @@ class ObserveReader:
             if frame_t in ("command.done", "command.err", "commands.err"):
                 cid = event.get("clientCommandId")
                 if isinstance(cid, str) and cid:
+                    result_cb = None
                     with self._lock:
-                        if cid not in self._pending_command_ids:
+                        if not self._record_command_result_locked(cid, event):
                             return
-                        self._pending_command_ids.remove(cid)
-                        if len(self._command_results) >= 128:
-                            oldest = next(iter(self._command_results), None)
-                            if oldest is not None:
-                                self._command_results.pop(oldest, None)
-                        self._command_results[cid] = event
+                        result_cb = self._pop_command_result_callback_locked(cid)
+                    self._notify_command_result(result_cb, cid, event)
                 else:
                     logger.warning(
                         "nexus command frame without clientCommandId on %s: %s",
@@ -4325,6 +4650,32 @@ class ObserveReader:
                     self._drain_record_turns()
                 return
             if frame_t == "command.ack":
+                cid = event.get("clientCommandId")
+                if isinstance(cid, str) and cid:
+                    result_cb = None
+                    with self._lock:
+                        if cid not in self._pending_command_ids:
+                            return
+                        err_text = event.get("error")
+                        explicit_refusal = event.get("ok") is False or (
+                            "ok" not in event
+                            and isinstance(err_text, str)
+                            and bool(err_text.strip())
+                        )
+                        if explicit_refusal:
+                            if self._record_command_result_locked(cid, event):
+                                result_cb = self._pop_command_result_callback_locked(cid)
+                        else:
+                            acks = getattr(self, "_command_acks", None)
+                            if acks is None:
+                                acks = {}
+                                self._command_acks = acks
+                            if len(acks) >= 128:
+                                oldest = next(iter(acks), None)
+                                if oldest is not None:
+                                    acks.pop(oldest, None)
+                            acks[cid] = event
+                    self._notify_command_result(result_cb, cid, event)
                 return
         if isinstance(event, dict) and not getattr(self, "_separate_recording", False):
             self._consume_recording_event(event)
@@ -7100,6 +7451,15 @@ def _non_negative_int(value: Any, default: int = 0) -> int:
     return parsed if parsed >= 0 else default
 
 
+def _bounded_error_reason(value: Any) -> bool:
+    return (
+        isinstance(value, str)
+        and 0 < len(value) <= 64
+        and value.isascii()
+        and value.isprintable()
+    )
+
+
 def _normalize_queue_command(
     value: dict[str, Any], fallback: dict[str, Any] | None
 ) -> dict[str, Any] | None:
@@ -7160,6 +7520,13 @@ def _normalize_queue_command(
         "sequence": sequence,
         **({"errorCode": value["errorCode"]} if type(value.get("errorCode")) is int and -2147483648 <= value["errorCode"] <= 2147483647 else {}),
         **({"correlationOwned": value["correlationOwned"]} if type(value.get("correlationOwned")) is bool else {}),
+        # T-1021: the structured terminal reason comes only from this frame,
+        # never from a remembered command, and is dropped when malformed.
+        **(
+            {"errorReason": value["errorReason"]}
+            if _bounded_error_reason(value.get("errorReason"))
+            else {}
+        ),
         **(
             {"error": bounded_text(error, TOOL_FIELD_PREVIEW_CHARS)}
             if isinstance(error, str) and error
@@ -8150,6 +8517,8 @@ class TopicEventReader:
         self._after_seq: dict[str, int] = {topic: 0 for topic in topics}
         self._stream_epoch: str | None = None
         self._push_unsupported_emitted = False
+        self.push_unsupported = False
+        self.push_unsupported_error: str | None = None
         self._stop = threading.Event()
         self._loop_lock = threading.Lock()
         self._loop: asyncio.AbstractEventLoop | None = None
@@ -8377,6 +8746,8 @@ class TopicEventReader:
                         and getattr(self, "_push_unsupported_emitted", False)
                     ):
                         self._push_unsupported_emitted = False
+                        self.push_unsupported = False
+                        self.push_unsupported_error = None
                         try:
                             await self._emit({
                                 "kind": "gateway_push_capability",
@@ -8457,6 +8828,8 @@ class TopicEventReader:
                         and not getattr(self, "_push_unsupported_emitted", False)
                     ):
                         self._push_unsupported_emitted = True
+                        self.push_unsupported = True
+                        self.push_unsupported_error = error
                         try:
                             await self._emit({
                                 "kind": "gateway_push_capability",
@@ -8481,6 +8854,8 @@ class TopicEventReader:
                 and getattr(self, "_push_unsupported_emitted", False)
             ):
                 self._push_unsupported_emitted = False
+                self.push_unsupported = False
+                self.push_unsupported_error = None
                 try:
                     await self._emit({
                         "kind": "gateway_push_capability",

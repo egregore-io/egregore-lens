@@ -1341,6 +1341,7 @@ export function FileViewer({
           <MarkdownFilePreview
             contents={displayedFile.contents}
             contentHash={displayedFile.content_hash}
+            documentPath={displayedFile.path}
             comments={
               !versionPreview && fileComments?.path === displayedFile.path ? fileComments : null
             }
@@ -2208,10 +2209,12 @@ function FileVersionCompare({
 function MarkdownFilePreview({
   contents,
   contentHash,
+  documentPath,
   comments,
 }: {
   contents: string;
   contentHash?: string | null;
+  documentPath: string;
   comments?: FileReaderComments | null;
 }) {
   if (comments) {
@@ -2226,13 +2229,22 @@ function MarkdownFilePreview({
         readOnly={comments.readOnly}
         scrollClassName="markdown-file-preview markdown-body"
       >
-        <SourceMappedMarkdown markdown={contents} />
+        <SourceMappedMarkdown
+          markdown={contents}
+          documentPath={documentPath}
+          webLinkTarget="external"
+        />
       </FileCommentMarks>
     );
   }
   return (
     <div className="markdown-file-preview markdown-body">
-      <StreamdownMarkdown content={contents} plugins={{ math: katexMathPlugin }} />
+      <StreamdownMarkdown
+        content={contents}
+        documentPath={documentPath}
+        webLinkTarget="external"
+        plugins={{ math: katexMathPlugin }}
+      />
     </div>
   );
 }

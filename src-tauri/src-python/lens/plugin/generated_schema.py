@@ -33,7 +33,7 @@ SURFACE_HEADERS = ("descriptor",)
 REGION_CLAIMS = ("shared", "exclusive")
 SIDECAR_RESTART_POLICIES = ("backoff", "never")
 
-TOP_LEVEL_FIELDS = frozenset(("id", "name", "version", "description", "logo", "kernel", "interop", "contributes", "capabilities", "frontend", "backend", "sidecars", "activation", "dataSpaces", "uses"))
+TOP_LEVEL_FIELDS = frozenset(("id", "name", "version", "description", "logo", "kernel", "interop", "contributes", "capabilities", "frontend", "backend", "sidecars", "activation", "dataSpaces", "uses", "lanes", "laneUses"))
 CONTRIBUTES_FIELDS = frozenset(("surfaces", "rail", "commands", "projectIntegrations", "agentTools", "settings", "panePicker", "referenceKinds", "fileEditors"))
 SURFACE_FIELDS = frozenset(("id", "label", "slot", "chrome", "headerInset", "headerRightControls", "header", "presentation", "restorableParams", "listed", "regionClaim", "companionOf", "cardinality", "initialState"))
 RAIL_FIELDS = frozenset(("id", "placement", "label", "defaultCollapsed"))
@@ -770,6 +770,9 @@ class PluginManifest(_Model):
     activation: list[str] = Field(default_factory=list)
     data_spaces: list["DataSpaceDecl"] = Field(default_factory=list, alias="dataSpaces")
     uses: list[str] = Field(default_factory=list)
+    # T-1170 lanes: validated with the gate error contract by lens.bus.declarations.
+    lanes: list[dict] = Field(default_factory=list)
+    lane_uses: list[dict] = Field(default_factory=list, alias="laneUses")
 
     @property
     def namespace(self) -> str:

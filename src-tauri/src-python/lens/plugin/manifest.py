@@ -82,7 +82,7 @@ def load_manifest(plugin_dir: Path) -> PluginManifest:
         _raise_gate(violation)
 
     try:
-        return PluginManifest.model_validate(raw)
+        manifest = PluginManifest.model_validate(raw)
     except ValidationError as err:
         first = err.errors()[0]
         raise PluginGateError(
@@ -91,3 +91,8 @@ def load_manifest(plugin_dir: Path) -> PluginManifest:
             first["msg"],
             "Match the manifest schema in src/plugin/schema",
         ) from err
+    # T-1170: lane declarations and uses are gated here, with the exact fix.
+    from lens.bus.declarations import parse_manifest_lanes
+
+    parse_manifest_lanes(manifest.id, manifest.lanes, manifest.lane_uses)
+    return manifest

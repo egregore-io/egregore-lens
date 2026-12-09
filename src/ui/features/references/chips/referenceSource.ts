@@ -19,7 +19,7 @@ import type { DiscussionReference } from "./discussionReference";
 import { openDiscussionReference } from "../openDiscussionReference";
 import { readReferenceData } from "./referenceData";
 import { aliasKey, aliasLoader, type AliasTarget } from "./referenceLoaders";
-import { isMockupPath } from "@/ui/features/mockups/mockupPaths";
+import { mockupEntryPath } from "@/ui/features/mockups/mockupPaths";
 import { openMockupInPane } from "@/ui/workbench/routing/openMockup";
 
 export type SourceTarget =
@@ -27,7 +27,7 @@ export type SourceTarget =
   | { kind: "ticket"; alias: string }
   | { kind: "decision"; alias: string }
   | { kind: "scoped"; reference: Reference; entry: ScopedReferenceEntry; scope: ReferenceScope | null }
-  | { kind: "file"; path: string; line?: number; fromChat?: boolean };
+  | { kind: "file"; path: string; line?: number; fromChat?: boolean; sourceAgent?: string | null };
 
 type Navigator = { to(ref: ReturnType<typeof projectsDashboardViewRef>): void };
 export type SourceContext = Readonly<{
@@ -81,8 +81,9 @@ function findExistingFilesSurfaceId(state: LayoutPort["state"]): string | undefi
 /** Files, revealed through canonical pane activation, at that file. */
 export function openFileInApp(path: string, layout?: Pick<LayoutPort, "state"> | null): void {
   // A mock-up opens in the Mock-ups pane, never as a page in a browser (C47).
-  if (isMockupPath(path)) {
-    openMockupInPane(path);
+  const mockup = mockupEntryPath(path);
+  if (mockup) {
+    openMockupInPane(mockup);
     return;
   }
   const activatedSurfaceId = requestPaneActivation(FILES_SURFACE_ID, { reveal: true, filesMode: "edit" });
@@ -124,7 +125,7 @@ export async function goToSource(target: SourceTarget, context: SourceContext): 
       : false;
   }
   if (target.kind === "file") {
-    if (target.fromChat) return openChatFileInRail(target.path);
+    if (target.fromChat) return openChatFileInRail(target.path, { sourceAgent: target.sourceAgent });
     openFileInApp(target.path, context.layout);
     return true;
   }

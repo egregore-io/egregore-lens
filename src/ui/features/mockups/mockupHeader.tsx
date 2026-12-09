@@ -3,7 +3,7 @@ import { Columns2, LayoutGrid, MessageSquare, ShieldCheck, Type } from "lucide-r
 import type { ReviewVersion } from "@/ui/features/explorer/review/reviewTypes";
 import type { SurfaceHeaderDeclaration, SurfaceHeaderItem } from "@/ui/workbench/frame/surfaceHeader";
 
-export type MockupDocument = Readonly<{ path: string; ticketId?: string }>;
+export type MockupDocument = Readonly<{ path: string; ticketId?: string; sourceAgent?: string }>;
 
 export function mockupName(path: string): string {
   const file = path.split(/[\\/]/).pop() ?? path;
@@ -36,6 +36,8 @@ export type MockupHeaderState = Readonly<{
   comparing?: boolean;
   zoom: number;
   fitZoom: boolean;
+  /** The file owner chip (T-1172): who the notes go to, changeable in place. */
+  ownerControl?: ReactNode;
   onVersionChange: (version: number) => void;
   onSelectLook?: () => void;
   onSelectNote?: () => void;
@@ -53,6 +55,8 @@ export type MockupHeaderOptions = Readonly<{
   onToggleList?: () => void;
   switcher?: ReactNode;
   approval?: ReactNode;
+  /** The linked ticket's chip (T-1185): the ticket Approve records on. */
+  ticket?: ReactNode;
   ticketLabel?: string;
   approvalSummary?: string;
 }>;
@@ -228,6 +232,22 @@ export function mockupHeaderDeclaration(
       ...(state.openNotes > 0 ? { state: String(state.openNotes) } : {}),
       pressed: state.comparing ? false : state.notesOpen,
       onSelect: state.onToggleNotes,
+    });
+  }
+  if (state?.ownerControl) {
+    items.push({
+      id: "owner",
+      kind: "item",
+      label: "Owner",
+      content: state.ownerControl,
+    });
+  }
+  if (options?.ticket !== undefined) {
+    items.push({
+      id: "ticket",
+      kind: "item",
+      label: "Ticket",
+      content: options.ticket,
     });
   }
   if (options?.approval !== undefined) {

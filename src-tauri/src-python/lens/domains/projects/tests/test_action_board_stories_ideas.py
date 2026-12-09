@@ -19,6 +19,8 @@ from typing import Any
 
 import pytest
 
+from lens.domains.projects.tests import board_lane_support as lane_support
+
 
 class _FakeHandle:
     pass
@@ -44,14 +46,13 @@ def events(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, d
     monkeypatch.setattr(appspace_mod, "CACHE_ROOT", tmp_path / "cache")
     monkeypatch.setattr(helpers_mod, "LENS_DATA_HOME", tmp_path)
     monkeypatch.setattr("lens.domains.projects.crud.emit_change", lambda *a, **k: None)
+    # T-1170 B3: item and column writes go on lens.action-board/items (the
+    # action_items_changed notice is gone); record (key, payload) per event.
     recorded: list[tuple[str, dict[str, Any]]] = []
-
-    def record(_handle: Any, name: str, payload: dict[str, Any]) -> None:
-        recorded.append((name, payload))
-
-    monkeypatch.setattr("lens.domains.projects.action_items.emit_change", record)
-    monkeypatch.setattr("lens.domains.projects.action_columns.emit_change", record)
-    return recorded
+    lane_support.attach(db_path)
+    lane_support.subscribe(lambda event: recorded.append((event.key, event.payload)))
+    yield recorded
+    lane_support.detach()
 
 
 def _project(name: str) -> str:

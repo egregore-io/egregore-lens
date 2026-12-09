@@ -23,8 +23,11 @@ import { OperatorShellFence, remarkOperatorShellFences, type OperatorChatRunScop
 import {
   decodeGeneratedTrailingPunct,
   linkifyBareLocalFilePaths,
+  MarkdownLinkOptionsContext,
   MarkdownPathLink,
+  resolveDocumentRelativeHref,
   sanitizeTrailingPathPunctuation,
+  type MarkdownWebLinkTarget,
 } from "./MarkdownPathLink";
 
 type AnchorProps = ComponentProps<typeof MarkdownPathLink> & {
@@ -153,14 +156,14 @@ export type StreamdownMarkdownProps = {
   htmlAsText?: boolean | "allow-br";
   /** Relative destinations have no document base on this surface. */
   relativeLinksAsText?: boolean;
+  /** Absolute path of the Markdown file being previewed, for resolving relative file links. */
+  documentPath?: string | null;
+  /** Where http(s) links open on click ("in-app" for chat, "external" for Markdown file preview). */
+  webLinkTarget?: MarkdownWebLinkTarget;
 };
 
 type RemarkPlugins = NonNullable<ComponentProps<typeof Streamdown>["remarkPlugins"]>;
 type RehypePlugins = NonNullable<ComponentProps<typeof Streamdown>["rehypePlugins"]>;
-
-// Without the raw-HTML pass, an HTML node in the source is drawn as its text;
-// links and images are still hardened.
-const HTML_AS_TEXT_REHYPE = [defaultRehypePlugins.harden] as RehypePlugins;
 
 // Before hardening can normalize "./images/1.png" to "/images/1.png", retain
 // the author's label as text. Resolved reference-style links arrive here too.
@@ -173,6 +176,36 @@ function plainRelativeLinks() {
     node.properties = {};
   });
 }
+
+function rehypeResolveDocumentLinks(options?: { documentPath?: string | null }) {
+  const documentPath = options?.documentPath;
+  return (tree: Root) => {
+    if (!documentPath || !documentPath.startsWith("/")) return;
+    visit(tree, "element", (node) => {
+      if (node.tagName !== "a") return;
+      const href = node.properties?.href;
+      if (typeof href !== "string") return;
+      const resolved = resolveDocumentRelativeHref(href, documentPath);
+      if (resolved) {
+        node.properties.href = resolved;
+      }
+    });
+  };
+}
+
+function preserveSameDocumentHashLinks() {
+  return (tree: Root) => {
+    visit(tree, "element", (node) => {
+      if (node.tagName !== "a") return;
+      const href = node.properties?.href;
+      if (typeof href === "string" && href.trim().startsWith("#")) {
+        delete node.properties.target;
+        delete node.properties.rel;
+      }
+    });
+  };
+}
+
 function sanitizeWithTrailingPunct(): RehypePlugins[number] {
   const sanitize = defaultRehypePlugins.sanitize;
   if (!Array.isArray(sanitize)) return sanitize;
@@ -190,10 +223,15 @@ function sanitizeWithTrailingPunct(): RehypePlugins[number] {
   ] as RehypePlugins[number];
 }
 
+const SANITIZE_PLUGIN = sanitizeWithTrailingPunct();
+// Without the raw-HTML pass, an HTML node in the source is drawn as its text;
+// links and images are still hardened.
+const HTML_AS_TEXT_REHYPE = [defaultRehypePlugins.harden, preserveSameDocumentHashLinks] as RehypePlugins;
 const DEFAULT_REHYPE_PLUGINS = [
   defaultRehypePlugins.raw,
-  sanitizeWithTrailingPunct(),
+  SANITIZE_PLUGIN,
   defaultRehypePlugins.harden,
+  preserveSameDocumentHashLinks,
 ] as RehypePlugins;
 const PLAIN_LINKS_REHYPE = [plainRelativeLinks, ...DEFAULT_REHYPE_PLUGINS] as RehypePlugins;
 const PLAIN_LINKS_HTML_AS_TEXT_REHYPE = [plainRelativeLinks, ...HTML_AS_TEXT_REHYPE] as RehypePlugins;
@@ -262,10 +300,34 @@ export default function StreamdownMarkdown({
   BlockComponent,
   htmlAsText,
   relativeLinksAsText,
+  documentPath,
+  webLinkTarget,
 }: StreamdownMarkdownProps) {
-  const rehypePlugins = relativeLinksAsText
-    ? (htmlAsText ? PLAIN_LINKS_HTML_AS_TEXT_REHYPE : PLAIN_LINKS_REHYPE)
-    : (htmlAsText ? HTML_AS_TEXT_REHYPE : DEFAULT_REHYPE_PLUGINS);
+  const rehypePlugins = useMemo<RehypePlugins>(() => {
+    if (relativeLinksAsText) {
+      return htmlAsText ? PLAIN_LINKS_HTML_AS_TEXT_REHYPE : PLAIN_LINKS_REHYPE;
+    }
+    if (documentPath && documentPath.startsWith("/")) {
+      const resolvePlugin: RehypePlugins[number] = [rehypeResolveDocumentLinks, { documentPath }];
+      return htmlAsText
+        ? [resolvePlugin, ...HTML_AS_TEXT_REHYPE]
+        : [
+            defaultRehypePlugins.raw,
+            resolvePlugin,
+            SANITIZE_PLUGIN,
+            defaultRehypePlugins.harden,
+            preserveSameDocumentHashLinks,
+          ];
+    }
+    return htmlAsText ? HTML_AS_TEXT_REHYPE : DEFAULT_REHYPE_PLUGINS;
+  }, [documentPath, htmlAsText, relativeLinksAsText]);
+  const linkOptions = useMemo(
+    () => ({
+      documentPath: documentPath ?? null,
+      webLinkTarget: webLinkTarget ?? ("in-app" as const),
+    }),
+    [documentPath, webLinkTarget],
+  );
   const deferredContent = useDeferredValue(content);
   const effectiveContent = mode === "static" ? content : deferredContent;
   const markdownContent = useMemo(
@@ -300,8 +362,9 @@ export default function StreamdownMarkdown({
   return (
     <ReferenceBudget>
       <OperatorShellFence.Provider value={runScope}>
+      <MarkdownLinkOptionsContext.Provider value={linkOptions}>
       <Streamdown
-        key={`${kindsRevision}:${runNonce ?? ""}`}
+        key={`${kindsRevision}:${runNonce ?? ""}:${documentPath ?? ""}`}
         components={merged}
         controls={false}
         plugins={plugins}
@@ -314,6 +377,7 @@ export default function StreamdownMarkdown({
       >
         {markdownContent}
       </Streamdown>
+      </MarkdownLinkOptionsContext.Provider>
       </OperatorShellFence.Provider>
     </ReferenceBudget>
   );

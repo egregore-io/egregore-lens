@@ -12,7 +12,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictStr, model_validator
 
 
 class CommentLatestEntry(BaseModel):
@@ -355,6 +355,17 @@ class CommentEntryAppendArgs(BaseModel):
     author: CommentLocalAuthor = CommentLocalAuthor()
     #: Metadata v1 (``{"v": 1, "mentions": [...]}``); omitted means empty.
     metadata: dict[str, Any] | None = None
+
+
+class CommentAgentReplyArgs(BaseModel):
+    """An attributed local-script reply on a ticket's exact discussion."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    ref: StrictStr = Field(pattern=r"^T-[1-9][0-9]*/TH-[1-9][0-9]*$", max_length=64)
+    body: StrictStr = Field(max_length=8000)
+    who: StrictStr = Field(min_length=1, max_length=120)
+    expected_profile_binding: StrictStr = Field(pattern=r"^pb1:[0-9a-f]{64}$", min_length=68, max_length=68)
 
 
 class CommentThreadStateArgs(BaseModel):
@@ -822,6 +833,9 @@ class CommentReviewBatchSnapshot(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     sha256: str | None = Field(pattern=r"^[0-9a-f]{64}$")
+    #: T-1128: the operator asked for a screenshot. Only then is an owner who
+    #: cannot open a local file told the image was not delivered.
+    requested: bool = False
 
 
 class CommentDeliveryBatchPrepareArgs(BaseModel):

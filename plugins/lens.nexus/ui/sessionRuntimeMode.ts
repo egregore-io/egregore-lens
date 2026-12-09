@@ -26,7 +26,7 @@ export function classifyRuntimeTransport(
 /** Resolve headed/headless display mode from exact-bound runtime evidence only. */
 export function resolveSessionRuntimeMode(input: {
   connected: boolean;
-  binding?: { gatewayUrl: string; agentId: string; sessionId: string };
+  binding?: { gatewayUrl: string; agentId: string; sessionId: string; node?: string };
   runtimeSnapshot?: RuntimeSnapshotState;
   authorityValid?: boolean;
   fleetRuntimes?: readonly NexusRuntime[];
@@ -77,16 +77,22 @@ export function resolveSessionRuntimeMode(input: {
   }
 
   if (!fleetProvenanceValid || !fleetRuntimes?.length) return undefined;
-  const matches = fleetRuntimes.filter(
-    (row) =>
-      !row.remote &&
-      !remoteNodeOf(row) &&
+  const expectedNode = remoteNodeOf(binding);
+  const matches = fleetRuntimes.filter((row) => {
+    const rowNode = remoteNodeOf(row);
+    const rowIsRemote = Boolean(row.remote || rowNode);
+    const localityMatches = expectedNode
+      ? rowIsRemote && rowNode === expectedNode
+      : !row.remote && !rowNode;
+    return (
+      localityMatches &&
       row.agentId === binding.agentId &&
       row.runtimeId === binding.sessionId &&
       row.active === true &&
       isLivePresence(row.presence) &&
-      row.stoppedAt == null,
-  );
+      row.stoppedAt == null
+    );
+  });
   if (matches.length !== 1) return undefined;
   return classifyRuntimeTransport(matches[0]!.transport);
 }

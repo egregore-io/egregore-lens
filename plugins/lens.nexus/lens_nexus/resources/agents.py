@@ -32,6 +32,17 @@ def _validate_exact_token(value: str, field: str) -> str:
     return value
 
 
+def _normalize_optional_node(node: str | None) -> str | None:
+    if node is None:
+        return None
+    if not isinstance(node, str):
+        raise NexusError("Invalid node", kind="user")
+    clean = _validate_exact_token(node.strip().lower(), "node")
+    if len(clean) > 64:
+        raise NexusError("Invalid node", kind="user")
+    return clean
+
+
 AGENT_NOT_FOUND_MESSAGE = "That agent no longer exists"
 _LIFECYCLE_SUCCESS = {"kill": "removed", "evict": "evicted", "delete": "deleted"}
 _ROUTE_OR_METHOD_MISS_RE = re.compile(
@@ -141,14 +152,14 @@ class AgentsResource(Resource):
             )
         return payload
 
-    async def kill(self, agent: str) -> Ok:
-        return await self._lifecycle(agent, "kill")
+    async def kill(self, agent: str, *, node: str | None = None) -> Ok:
+        return await self._lifecycle(agent, "kill", node=node)
 
-    async def evict(self, agent: str) -> Ok:
-        return await self._lifecycle(agent, "evict")
+    async def evict(self, agent: str, *, node: str | None = None) -> Ok:
+        return await self._lifecycle(agent, "evict", node=node)
 
-    async def delete(self, agent: str) -> Ok:
-        return await self._lifecycle(agent, "delete")
+    async def delete(self, agent: str, *, node: str | None = None) -> Ok:
+        return await self._lifecycle(agent, "delete", node=node)
 
     async def submit_lifecycle(
         self,
@@ -157,19 +168,30 @@ class AgentsResource(Resource):
         action: RuntimeLifecycleAction,
         *,
         idempotency_key: str | None = None,
+        node: str | None = None,
+        launch_config: dict[str, Any] | None = None,
     ) -> RuntimeLifecycleReceipt:
         exact_agent_id = _validate_exact_token(agent_id, "agentId")
         exact_session_id = _validate_exact_token(session_id, "sessionId")
+        clean_node = _normalize_optional_node(node)
         if action not in _VALID_OPERATOR_LIFECYCLE_ACTIONS:
             raise NexusError(f"Unsupported lifecycle action: {action}", kind="user")
         headers: dict[str, str] | None = None
         if idempotency_key is not None:
             exact_key = _validate_exact_token(idempotency_key, "Idempotency-Key")
             headers = {"Idempotency-Key": exact_key}
+        request_body: dict[str, Any] = {
+            "sessionId": exact_session_id,
+            "action": action,
+        }
+        if clean_node is not None:
+            request_body["node"] = clean_node
+        if launch_config is not None:
+            request_body["launchConfig"] = launch_config
         transport = await self._transport()
         payload = await transport.post(
             f"/api/v1/agents/{quote(exact_agent_id, safe='')}/lifecycle",
-            {"sessionId": exact_session_id, "action": action},
+            request_body,
             headers=headers,
             expected_status=202,
         )
@@ -187,10 +209,12 @@ class AgentsResource(Resource):
         session_id: str,
         *,
         expected_action: RuntimeLifecycleAction | None = None,
+        node: str | None = None,
     ) -> RuntimeLifecycleStatus:
         exact_agent_id = _validate_exact_token(agent_id, "agentId")
         exact_command_id = _validate_exact_token(command_id, "commandId")
         exact_session_id = _validate_exact_token(session_id, "sessionId")
+        clean_node = _normalize_optional_node(node)
         if (
             expected_action is not None
             and expected_action not in _VALID_OPERATOR_LIFECYCLE_ACTIONS
@@ -199,9 +223,12 @@ class AgentsResource(Resource):
                 f"Unsupported lifecycle action: {expected_action}", kind="user"
             )
         transport = await self._transport()
+        params: dict[str, str] = {"sessionId": exact_session_id}
+        if clean_node is not None:
+            params["node"] = clean_node
         payload = await transport.get(
             f"/api/v1/agents/{quote(exact_agent_id, safe='')}/lifecycle/{quote(exact_command_id, safe='')}",
-            params={"sessionId": exact_session_id},
+            params=params,
         )
         try:
             parsed = RuntimeLifecycleStatus.model_validate(payload)
@@ -220,11 +247,17 @@ class AgentsResource(Resource):
             )
         return parsed
 
-    async def _lifecycle(self, agent: str, action: str) -> Ok:
+    async def _lifecycle(
+        self, agent: str, action: str, *, node: str | None = None
+    ) -> Ok:
+        clean_node = _normalize_optional_node(node)
         transport = await self._transport()
+        params: dict[str, str] = {action: "1"}
+        if clean_node is not None:
+            params["node"] = clean_node
         try:
             payload = await transport.delete(
-                f"/api/v1/agents/{quote(agent, safe='')}", params={action: "1"}
+                f"/api/v1/agents/{quote(agent, safe='')}", params=params
             )
         except NexusUpstreamError as error:
             if error.status_code == 404 and is_agent_not_found_error(

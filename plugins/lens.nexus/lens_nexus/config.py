@@ -120,15 +120,14 @@ async def resolve_gateway(
     probe: Callable[[str], Awaitable[bool]] = probe_gateway,
     pid_alive: Callable[[int], bool] = _pid_alive,
 ) -> ResolvedGateway:
-    if env_url:
-        return ResolvedGateway(normalize_gateway_url(env_url), "env")
-
     tried: list[tuple[str, str, str]] = []
     if manual_url:
         manual = normalize_gateway_url(manual_url)
         if await probe(manual):
             return ResolvedGateway(manual, "manual")
         tried.append((manual, "manual", "failed health"))
+    elif env_url:
+        return ResolvedGateway(normalize_gateway_url(env_url), "env")
 
     discovery = _read_discovery(nexus_home or globals()["nexus_home"]())
     discovery_url = discovery.get("url")

@@ -3,6 +3,8 @@ import * as pdfjs from "pdfjs-dist/legacy/build/pdf.mjs";
 import pdfWorkerUrl from "pdfjs-dist/legacy/build/pdf.worker.mjs?url";
 import {
   AlertCircle,
+  Camera,
+  CameraOff,
   ChevronDown,
   ChevronUp,
   Eraser,
@@ -2924,6 +2926,8 @@ export function PdfFileViewer({
 
   const [markedPageStatus, setMarkedPageStatus] = useState<{ message: string; error?: boolean } | null>(null);
   const [sendingMarkedPages, setSendingMarkedPages] = useState(false);
+  /** T-1128: the marked-page screenshot is opt-in for one send at a time. */
+  const [includeMarkedScreenshot, setIncludeMarkedScreenshot] = useState(false);
   const markedSendRef = useRef<object | null>(null);
   useLayoutEffect(() => {
     markedSendRef.current = null;
@@ -3213,7 +3217,9 @@ export function PdfFileViewer({
           ? "Saved marked PDF send confirmed."
           : result.attached
             ? "Sent the marked PDF screenshot."
-            : "Sent the comments. Image not delivered because the owner cannot open a file from this machine.";
+            : result.screenshotWithheld
+              ? "Sent the comments. Image not delivered because the owner cannot open a file from this machine."
+              : "Sent the comments.";
         if (markedSendRef.current === sendToken) {
           setMarkedPageStatus({
             message: [resultText, result.warning].filter(Boolean).join(" "),
@@ -3543,6 +3549,8 @@ export function PdfFileViewer({
     }
     const revision = editRevisionRef.current;
     const epoch = markedViewportEpoch.current;
+    const includeScreenshot = includeMarkedScreenshot;
+    setIncludeMarkedScreenshot(false);
     await runMarkedOperation(async (path, requireVisit) => {
       const requireCurrent = () => {
         requireVisit();
@@ -3551,7 +3559,7 @@ export function PdfFileViewer({
         }
       };
       const result = await sendReviewSnapshot({
-        path, items, port: commentsPort, delivery, target: markedPageTarget, requireCurrent,
+        path, items, port: commentsPort, delivery, target: markedPageTarget, requireCurrent, includeScreenshot,
         prepare: async (attach) => {
           if (attach && !viewport.ready) throw new Error("Wait for the visible PDF pages to finish rendering, then try again.");
           const image = attach ? await withReviewSnapshotOverlay(root, () => captureStableMarkedPdf(stage, () => {
@@ -3594,7 +3602,9 @@ export function PdfFileViewer({
         ? "Saved marked PDF send confirmed."
         : result.attached
         ? "Sent the marked PDF screenshot."
-        : "Sent the comments. Image not delivered because the owner cannot open a file from this machine.";
+        : result.screenshotWithheld
+          ? "Sent the comments. Image not delivered because the owner cannot open a file from this machine."
+          : "Sent the comments.";
       return [resultText, result.freshNotesUnsent ? "New comments were not sent." : null, result.warning].filter(Boolean).join(" ");
     });
   };
@@ -3673,7 +3683,9 @@ export function PdfFileViewer({
         ? "Saved marked PDF send confirmed."
         : result.attached
           ? "Sent the marked PDF screenshot."
-          : "Sent the comments. Image not delivered because the owner cannot open a file from this machine.";
+          : result.screenshotWithheld
+            ? "Sent the comments. Image not delivered because the owner cannot open a file from this machine."
+            : "Sent the comments.";
       return [resultText, markedRoutesRef.current.hasFresh ? "New comments were not sent." : null,
         result.warning].filter(Boolean).join(" ");
     });
@@ -3717,6 +3729,21 @@ export function PdfFileViewer({
             >
               <Send size={14} aria-hidden="true" />
               Send marked pages
+            </button>
+          ) : null}
+          {markedPageItems.length > 0 && markedPageTarget ? (
+            <button
+              type="button"
+              className="pdf-tb-btn"
+              aria-label="Include screenshot"
+              aria-pressed={includeMarkedScreenshot}
+              disabled={sendingMarkedPages}
+              title={includeMarkedScreenshot
+                ? "Screenshot on: this send includes the visible pages"
+                : "Screenshot off: send comments only. Click to include the visible pages"}
+              onClick={() => setIncludeMarkedScreenshot((on) => !on)}
+            >
+              {includeMarkedScreenshot ? <Camera size={14} aria-hidden="true" /> : <CameraOff size={14} aria-hidden="true" />}
             </button>
           ) : null}
           {pendingSuggestions.length > 0 ? (

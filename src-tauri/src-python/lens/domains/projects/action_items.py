@@ -25,6 +25,7 @@ from contextlib import contextmanager
 from typing import Any, TYPE_CHECKING
 
 from lens.bridge_events import emit_change
+from lens.domains.projects import board_lane
 from lens.domains.projects.action_board_rules import ID_MAX, has_control_character, single_line_text
 from lens.domains.comments import lifecycle
 from lens.domains.projects.action_column_rules import ColumnsCache, completion_after, item_scope
@@ -82,6 +83,8 @@ def _write_transaction() -> Iterator[sqlite3.Connection]:
     is checked inside this transaction, so a concurrent writer cannot slip in
     between the check and the write. Any error rolls everything back.
     """
+    from lens.domains.projects import board_lane
+
     conn = _connect_ui_cache_db()
     try:
         conn.execute("BEGIN IMMEDIATE")
@@ -89,9 +92,12 @@ def _write_transaction() -> Iterator[sqlite3.Connection]:
         conn.commit()
     except BaseException:
         conn.rollback()
+        board_lane.discard()
         raise
     finally:
         conn.close()
+    # T-1170 B3: changes staged on lens.action-board/items committed with the data.
+    board_lane.committed()
 
 
 @contextmanager
@@ -609,10 +615,10 @@ async def action_item_create_impl(
             _require_track_of_project(conn, track_id, item["egregoreProjectId"])
         ref_number = _upsert_action_item(conn, item)
         served = served_item(columns, _action_item_model(item, ref_number))
-    payload: dict[str, Any] = {"id": item["id"], "created": True}
-    if track_id is not None:
-        payload["trackId"] = track_id
-    emit_change(app_handle, "action_items_changed", payload)
+        payload: dict[str, Any] = {"id": item["id"], "created": True}
+        if track_id is not None:
+            payload["trackId"] = track_id
+        board_lane.stage(conn, "item", item["id"], payload)
     return served
 
 
@@ -762,18 +768,14 @@ async def action_item_update_impl(
         # Done or dropped closes the ticket's open discussions in this write.
         closed = lifecycle.Closed()
         lifecycle.close_for_subject(conn, "task", action_id, was_terminal, closed)
-    lifecycle.announce(app_handle, closed)
-    emit_change(
-        app_handle,
-        "action_items_changed",
-        {
+        board_lane.stage(conn, "item", item["id"], {
             "id": item["id"],
             "updated": True,
             **_track_change_payload(previous.get("trackId"), item["trackId"]),
             **status_report,
             **parent_report,
-        },
-    )
+        })
+    lifecycle.announce(app_handle, closed)
     return served
 
 
@@ -844,22 +846,18 @@ async def action_item_delete_impl(
         delete_item_associations(conn, action_id)
         conn.execute("DELETE FROM action_item_updates WHERE item_id = ?", (action_id,))
         conn.execute("DELETE FROM action_items WHERE id = ?", (action_id,))
-    payload: dict[str, Any] = {"id": action_id, "deleted": True}
-    if threads_deleted:
-        payload["threadsDeleted"] = threads_deleted
-    emit_change(app_handle, "action_items_changed", payload)
-    if threads_deleted:
-        emit_change(
-            app_handle,
-            "comment_threads_changed",
-            {
+        payload: dict[str, Any] = {"id": action_id, "deleted": True}
+        if threads_deleted:
+            payload["threadsDeleted"] = threads_deleted
+        board_lane.stage(conn, "item", action_id, payload, deleted=True)
+        if threads_deleted:
+            board_lane.stage_thread(conn, {
                 "threadId": None,
                 "subjectKind": "task",
                 "subjectKey": action_id,
                 "change": "subject_deleted",
                 "threadCount": threads_deleted,
-            },
-        )
+            })
     return True
 
 
@@ -940,9 +938,9 @@ async def action_items_group_into_story_impl(
             stored = _normalize_action_item_dict({**payload, "parent_id": story["id"], "updatedAt": written_at})
             grouped.append(served_item(columns, _action_item_model(stored, ref_number)))
         served_story = served_item(columns, _action_item_model(story, story_ref))
-    emit_change(
-        app_handle,
-        "action_items_changed",
-        {"id": story["id"], "created": True, "grouped": [item.id for item in grouped]},
-    )
+        board_lane.stage(conn, "item", story["id"],
+                         {"id": story["id"], "created": True, "grouped": [item.id for item in grouped]})
+        for moved in grouped:          # each grouped ticket's row changed too
+            conn.execute("UPDATE action_items SET last_seq = (SELECT last_seq FROM action_items WHERE id = ?) WHERE id = ?",
+                         (story["id"], moved.id))
     return ActionItemsGroupIntoStoryResult(story=served_story, items=grouped)

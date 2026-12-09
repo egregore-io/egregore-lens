@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { OUT_OF_PROCESS_SAFETY_POLL_MS } from "@/runtime/lanes/boardLane";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { installLensRuntime } from "@/runtime/LensRuntimeProvider";
@@ -615,8 +616,16 @@ describe("ActionBoardAssociations — Plain errors, live out-of-process refresh,
       // Simulate lens_links.py writing directly to SQLite (no action_items_changed event)
       links = [makeLink("l-ext", "blocked_by", "t99", "T-99", "Out-of-process blocker")];
 
+      // T-1170 B3: in-app writes arrive on the board lane; only out-of-process
+      // SQL writers need the slow, named safety poll (the 3 s poll is retired).
       await act(async () => {
         vi.advanceTimersByTime(3100);
+        await Promise.resolve();
+      });
+      expect(screen.queryByText("Out-of-process blocker")).toBeNull();
+
+      await act(async () => {
+        vi.advanceTimersByTime(OUT_OF_PROCESS_SAFETY_POLL_MS);
         await Promise.resolve();
       });
 

@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { Check, MessageSquareReply, Send, X } from "lucide-react";
+import { Camera, CameraOff, Check, MessageSquareReply, Send, X } from "lucide-react";
 import type { CommentMentionControl } from "@/ui/features/comments/CommentMentions";
 import { ReviewAvatar } from "./ReviewControls";
 import { extractNoteMentions } from "./reviewMentions";
-import type { ReviewNote } from "./reviewTypes";
+import type { ReviewNote, ReviewSendOptions } from "./reviewTypes";
 
 export type ReviewStatusFilter = "All" | "Open" | "Resolved";
 
@@ -45,8 +45,10 @@ interface RailProps {
   recipientPicker?: ReactNode;
   disabledReason?: string;
   visibleOnly?: boolean;
+  /** T-1128: show the opt-in screenshot toggle beside Send. */
+  screenshotOption?: boolean;
   onClose?: () => void;
-  onSend: () => void;
+  onSend: (options: ReviewSendOptions) => void;
 }
 
 export function ReviewNotesRail({
@@ -69,9 +71,11 @@ export function ReviewNotesRail({
   recipientPicker,
   disabledReason,
   visibleOnly,
+  screenshotOption,
   onClose,
   onSend,
 }: RailProps) {
+  const [includeScreenshot, setIncludeScreenshot] = useState(false);
   const [localStatus, setLocalStatus] = useState<ReviewStatusFilter>("All");
   const [localAuthor, setLocalAuthor] = useState<string | null>(null);
   const status = statusFilter ?? localStatus;
@@ -312,7 +316,11 @@ export function ReviewNotesRail({
               ? visibleOnly ? "Send notes with pins visible on the document" : "Send open notes for revision"
               : "Nothing new to send")
           }
-          onClick={onSend}
+          onClick={() => {
+            onSend({ includeScreenshot: Boolean(screenshotOption && includeScreenshot) });
+            // One send, one choice: the next send starts without a screenshot again.
+            setIncludeScreenshot(false);
+          }}
         >
           <Send size={14} />
           {visibleOnly
@@ -321,6 +329,21 @@ export function ReviewNotesRail({
             ? `Send${sendable ? " " + sendable : ""} to ${recipientLabel}`
             : `Send${sendable ? " " + sendable : ""} ${sendable === 1 ? "note" : "notes"}…`}
         </button>
+        {screenshotOption ? (
+          <button
+            type="button"
+            className="review-icon review-screenshot-toggle"
+            aria-label="Include screenshot"
+            aria-pressed={includeScreenshot}
+            title={includeScreenshot
+              ? "Screenshot on: this send includes the visible page"
+              : "Screenshot off: send comments only. Click to include the visible page"}
+            disabled={!!disabledReason}
+            onClick={() => setIncludeScreenshot((on) => !on)}
+          >
+            {includeScreenshot ? <Camera size={15} aria-hidden="true" /> : <CameraOff size={15} aria-hidden="true" />}
+          </button>
+        ) : null}
         {recipientPicker}
       </footer>
     </aside>

@@ -11,6 +11,8 @@ export interface MockupOpenRequest {
   nonce: number;
   /** The mock-up's ticket, when the caller knows it. */
   ticketId?: string;
+  /** The agent whose chat message held the link: the mock-up's default owner (T-1172). */
+  sourceAgent?: string;
   /** Optional exact Mock-ups surface ID when the caller revealed a specific seat. */
   targetSurfaceId?: string;
 }
@@ -21,13 +23,14 @@ const listeners = new Set<() => void>();
 
 export function requestMockupOpen(
   path: string,
-  options?: { ticketId?: string; targetSurfaceId?: string },
+  options?: { ticketId?: string; sourceAgent?: string; targetSurfaceId?: string },
 ): void {
   nonce += 1;
   pending = {
     nonce,
     path,
     ...(options?.ticketId ? { ticketId: options.ticketId } : {}),
+    ...(options?.sourceAgent ? { sourceAgent: options.sourceAgent } : {}),
     ...(options?.targetSurfaceId ? { targetSurfaceId: options.targetSurfaceId } : {}),
   };
   for (const listener of listeners) listener();

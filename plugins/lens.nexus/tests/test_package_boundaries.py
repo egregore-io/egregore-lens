@@ -102,7 +102,10 @@ def test_lens_production_defines_no_harness_model_authority() -> None:
     assert not (HARNESS_PACKAGE / "base.py").exists()
     assert not (HARNESS_PACKAGE / "registry.py").exists()
     violations: list[str] = []
+    tests_root = INTEGRATION_PACKAGE / "tests"
     for path in _python_files(INTEGRATION_PACKAGE):
+        if path.is_relative_to(tests_root):
+            continue
         tree = ast.parse(path.read_text(), filename=str(path))
         for node in ast.walk(tree):
             identifier: str | None = None

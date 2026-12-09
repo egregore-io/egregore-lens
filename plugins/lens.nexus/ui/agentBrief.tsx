@@ -13,6 +13,7 @@ import {
   useCallback,
   useEffect,
   useMemo,
+  useRef,
   useState,
   useSyncExternalStore,
 } from "react";
@@ -41,10 +42,16 @@ import {
   isRemoteMember,
   isUnreachablePresence,
   memberIdentity,
+  remoteNodeOf,
   resolveAgentLiveSubagents,
   runtimeCapabilities,
   shortSession,
 } from "./model";
+import {
+  isOwnerPeerLink,
+  peerLinksLookupScopeKey,
+  usePeerLinkLookup,
+} from "./linksApi";
 import { useNexusAgentSnapshot } from "./hooks";
 import { readCachedRuntimeSnapshot, viewerCacheKey } from "./nexusStatusCache";
 import { Identicon } from "./identicon";
@@ -66,7 +73,7 @@ import { useRuntimeSnapshot } from "./useRuntimeSnapshot";
 import type { ExactAgentIdentity } from "./exactAgentSideChat";
 import { agentTerminalEndpoint } from "./terminalEndpoint";
 import type { RuntimeSnapshotState } from "./runtimeSnapshotState";
-import { compactLane } from "./composerCompact";
+import { CompactUncertainError, compactLane } from "./composerCompact";
 import { EMPTY_SESSION_MODEL_SNAPSHOT } from "./sessionModelState";
 import type { LaneHookRequest } from "./hookRequests";
 
@@ -156,6 +163,19 @@ export function AgentBrief({
     setRuntimeRead({ binding: readBinding, rows });
   }, [readBinding]);
   const isRemoteBrief = Boolean(authority?.node?.trim() || isRemoteMember(member));
+  const remoteBriefNode = remoteNodeOf(member) ?? authority?.node ?? null;
+  const briefLookupScopeKey = peerLinksLookupScopeKey(
+    snapshot.sourceEpoch,
+    snapshot.status?.sourceGeneration,
+    ui.store.cacheAuthority,
+  );
+  const remoteBriefLink = usePeerLinkLookup(
+    ui.ctx.backend,
+    snapshot.status?.connected ? snapshot.status.gatewayUrl ?? null : null,
+    remoteBriefNode,
+    briefLookupScopeKey,
+  );
+  const allowRemoteBriefActions = !isRemoteBrief || isOwnerPeerLink(remoteBriefLink);
   const briefGatewayUrl = snapshot.status?.gatewayUrl ?? gatewayUrl ?? null;
   const briefAgentId = member?.agentId ?? authority?.agentId ?? null;
   const briefRuntimeId = member?.sessionId ?? authority?.sessionId ?? null;
@@ -301,6 +321,41 @@ export function AgentBrief({
     if (!hookLane || !ui.hookRequests?.watchLane) return;
     return ui.hookRequests.watchLane(hookLane);
   }, [hookLane, ui.hookRequests]);
+  const compactAbortRef = useRef<AbortController | null>(null);
+  useEffect(() => () => {
+    compactAbortRef.current?.abort();
+    compactAbortRef.current = null;
+  }, []);
+  const compactLaneAuthority = useMemo<NexusSessionLaneAuthority | undefined>(() => {
+    if (!sourceCurrent || !snapshot.status?.gatewayUrl || !member?.agentId || !member?.sessionId) {
+      return undefined;
+    }
+    return {
+      gatewayUrl: snapshot.status.gatewayUrl,
+      agentId: member.agentId,
+      sessionId: member.sessionId,
+      ...(authority?.node ? { node: authority.node } : {}),
+    };
+  }, [authority?.node, member?.agentId, member?.sessionId, snapshot.status?.gatewayUrl, sourceCurrent]);
+  const subscribeCompactReservation = useCallback(
+    (listener: () => void) =>
+      compactLaneAuthority && typeof ui.subscribeComposerCompact === "function"
+        ? ui.subscribeComposerCompact(listener)
+        : NOOP_SUBSCRIBE(),
+    [compactLaneAuthority, ui],
+  );
+  const readCompactReservation = useCallback(
+    () =>
+      compactLaneAuthority && typeof ui.unresolvedCompactReservation === "function"
+        ? ui.unresolvedCompactReservation(compactLaneAuthority)
+        : null,
+    [compactLaneAuthority, ui],
+  );
+  const compactReservation = useSyncExternalStore(
+    subscribeCompactReservation,
+    readCompactReservation,
+    () => null,
+  );
   const subscribeHookRequests = useCallback(
     (listener: () => void) =>
       hookLane && ui.hookRequests?.subscribe ? ui.hookRequests.subscribe(listener) : NOOP_SUBSCRIBE(),
@@ -463,6 +518,8 @@ export function AgentBrief({
         authority,
         gatewayUrl,
         isRemoteBrief,
+        allowRemoteBriefActions,
+        remoteBriefNode,
         liveSource,
         member,
         runtime: effectiveRuntime,
@@ -480,9 +537,14 @@ export function AgentBrief({
         artifacts,
         liveArtifacts: liveArtifactProjection.artifacts,
         refreshAfterLifecycle,
-        onAttach: !isRemoteBrief && terminalGateway && terminalAgentId && terminalSessionId
+        compactAbortRef,
+        compactReservation,
+        onAttach: allowRemoteBriefActions && terminalGateway && terminalAgentId && terminalSessionId
           ? () => openAgentTerminal(ui, displayName, {
-              agentId: terminalAgentId, sessionId: terminalSessionId, gatewayUrl: terminalGateway,
+              agentId: terminalAgentId,
+              sessionId: terminalSessionId,
+              gatewayUrl: terminalGateway,
+              ...(remoteBriefNode ? { node: remoteBriefNode } : {}),
             })
           : undefined,
       }),
@@ -499,6 +561,8 @@ export function AgentBrief({
       Boolean(authority),
       gatewayUrl,
       isRemoteBrief,
+      allowRemoteBriefActions,
+      remoteBriefNode,
       hookRequests,
       liveSource,
       sourceCurrent,
@@ -509,6 +573,7 @@ export function AgentBrief({
       terminalAgentId,
       terminalSessionId,
       refreshAfterLifecycle,
+      compactReservation,
       effectiveRuntime,
       runtimeSnapshot?.phase,
       runtimeSnapshot?.report.invalid,
@@ -577,13 +642,19 @@ export async function dispatchAgentBriefLifecycle({
   }
   const current = ui.store.getSnapshot();
   const boundMember = ui.memberForAgent(name);
+  const boundNode = remoteNodeOf(boundMember);
   const targetAgentId = boundMember?.agentId ?? member?.agentId;
   const sameAgentCount = targetAgentId
-    ? current.members.filter((candidate) => candidate.agentId === targetAgentId).length
+    ? current.members.filter(
+        (candidate) =>
+          candidate.agentId === targetAgentId &&
+          (remoteNodeOf(candidate) ?? null) === (boundNode ?? null),
+      ).length
     : 0;
   const identityChanged =
     Boolean(member?.agentId && boundMember?.agentId !== member.agentId) ||
-    Boolean(member?.sessionId && boundMember?.sessionId !== member.sessionId);
+    Boolean(member?.sessionId && boundMember?.sessionId !== member.sessionId) ||
+    (remoteNodeOf(member) ?? null) !== (boundNode ?? null);
   if (
     current.gatewayOffline ||
     !capturedGateway ||
@@ -599,11 +670,24 @@ export async function dispatchAgentBriefLifecycle({
     );
     return;
   }
+  if (boundNode && !ui.isOwnerRemoteNode?.(boundNode)) {
+    ui.ctx.fail(
+      `nexus.${verb}(${name})`,
+      new Error("Cannot run agent lifecycle actions on a non-owner remote peer agent"),
+    );
+    return;
+  }
   try {
     if (verb === "kill_agent") {
-      await ui.killAgent(boundMember.agentId ?? name);
+      await ui.killAgent(
+        boundMember.agentId ?? name,
+        boundNode ? { node: boundNode } : undefined,
+      );
     } else {
-      await ui.ctx.backend.invoke(verb, { name });
+      await ui.ctx.backend.invoke(verb, {
+        name,
+        ...(boundNode ? { node: boundNode } : {}),
+      });
     }
     await refreshAfterLifecycle?.(verb);
   } catch (error) {
@@ -617,9 +701,11 @@ function isUniqueLivePinnedMember(
   members: readonly NexusMember[],
 ): boolean {
   if (!member || !isLivePresence(member.presence)) return false;
+  const memberNode = remoteNodeOf(member) ?? null;
   return !members.some(
     (candidate) =>
       candidate.agentId === member.agentId &&
+      (remoteNodeOf(candidate) ?? null) === memberNode &&
       candidate.sessionId !== member.sessionId &&
       isLivePresence(candidate.presence),
   );
@@ -631,6 +717,8 @@ function buildAgentBriefContract({
   authority,
   gatewayUrl,
   isRemoteBrief = false,
+  allowRemoteBriefActions = true,
+  remoteBriefNode = null,
   liveSource,
   member,
   runtime,
@@ -648,6 +736,8 @@ function buildAgentBriefContract({
   artifacts,
   liveArtifacts,
   refreshAfterLifecycle,
+  compactAbortRef,
+  compactReservation,
   onAttach,
 }: {
   ui: NexusUi;
@@ -655,6 +745,8 @@ function buildAgentBriefContract({
   authority?: NexusSessionLaneAuthority;
   gatewayUrl?: string;
   isRemoteBrief?: boolean;
+  allowRemoteBriefActions?: boolean;
+  remoteBriefNode?: string | null;
   liveSource: boolean;
   member: NexusMember | null;
   runtime: NexusRuntime | null;
@@ -672,6 +764,8 @@ function buildAgentBriefContract({
   artifacts: EgregoreBriefArtifacts | null;
   liveArtifacts: readonly SessionBriefArtifact[];
   refreshAfterLifecycle: (verb: LifecycleVerb) => Promise<void>;
+  compactAbortRef?: { current: AbortController | null };
+  compactReservation?: ReturnType<NexusUi["unresolvedCompactReservation"]>;
   onAttach?: () => void;
 }): SessionBriefContract {
   const isPinnedBrief = Boolean(authority?.sessionId?.trim() || authority);
@@ -804,10 +898,37 @@ function buildAgentBriefContract({
     },
     telemetry: liveFacts.telemetry,
     // Canonical telemetry owns numbers; Compact remains a separate guarded action.
-    context: ui.store.getSnapshot().gatewayOffline ? {} : {
-      ...liveFacts.context,
-      compact: () => compactLane(ui, name, member, capturedGateway),
-    },
+    context: ui.store.getSnapshot().gatewayOffline
+      ? {}
+      : allowRemoteBriefActions
+        ? {
+            ...liveFacts.context,
+            ...(compactReservation
+              ? {
+                  compactState:
+                    compactReservation.status === "pending"
+                      ? ("busy" as const)
+                      : ("uncertain" as const),
+                  compactTitle: compactReservation.reason,
+                }
+              : {}),
+            compact: () => {
+              if (compactReservation) {
+                throw new CompactUncertainError(
+                  compactReservation.clientCommandId,
+                  compactReservation.reason,
+                );
+              }
+              compactAbortRef?.current?.abort();
+              const controller = new AbortController();
+              if (compactAbortRef) compactAbortRef.current = controller;
+              return compactLane(ui, name, member, capturedGateway, undefined, {
+                signal: controller.signal,
+                ...(remoteBriefNode ? { node: remoteBriefNode } : {}),
+              });
+            },
+          }
+        : { ...liveFacts.context },
     drilldown: {
       // Artifact feed = the plugin backend's PACT recording of this agent's
       // observed stream, projected through the SAME kernel command the
@@ -957,7 +1078,7 @@ function buildAgentBriefContract({
               ? []
               : [
                   ...(attachAction ? [attachAction] : []),
-                  ...(isPinnedBrief
+                  ...(isPinnedBrief || !allowRemoteBriefActions
                     ? []
                     : [
                         {

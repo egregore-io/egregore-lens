@@ -161,4 +161,24 @@ describe("ComposerInput Stop stays reachable with a draft", () => {
       expect(composerButtons()).toEqual(["Send"]);
     },
   );
+
+  it("regression RED: Stop stays visible and fires immediately while a pasted/sent message submit is still in flight", async () => {
+    const pendingSubmit = deferred();
+    const stop = vi.fn().mockResolvedValue(undefined);
+    const submit = vi.fn(() => pendingSubmit.promise);
+    const textbox = mount({ inFlight: true, stop, submit });
+
+    fireEvent.change(textbox, { target: { value: "pasted follow-up" } });
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    expect(submit).toHaveBeenCalledOnce();
+
+    // While submit is still pending, Stop MUST remain reachable and act immediately.
+    const stopButton = screen.getByRole("button", { name: "Stop" });
+    await act(async () => {
+      fireEvent.click(stopButton);
+    });
+    expect(stop).toHaveBeenCalledOnce();
+
+    await act(async () => pendingSubmit.resolve());
+  });
 });

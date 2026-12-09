@@ -84,6 +84,41 @@ it.each([undefined, "Command rejected before execution"])("settles an early bare
   await waitFor(() => expect(calls("compact")).toHaveLength(2));
 });
 
+it("renders uncertain unconfirmed state preserving clientCommandId with no Retry button or fresh-ID resend after lost reply", async () => {
+  const { send, calls, input } = await mountLane({
+    compactPoll: async (verb) => {
+      if (verb === "compact") {
+        return { ok: true, status: "pending", clientCommandId: "cc_write_1", timeoutMs: 125000 };
+      }
+      return {
+        ok: false,
+        status: "uncertain",
+        clientCommandId: "cc_write_1",
+        timeoutMs: 125000,
+        error: "nexus command /compact: observe websocket disconnected for one",
+      };
+    },
+  });
+  send("/compact");
+  const stripLabel = await screen.findByText("Compact status unconfirmed");
+  const strip = stripLabel.closest("[data-aux-notice-strip]");
+  expect(strip?.getAttribute("data-tone")).toBe("warn");
+  expect(strip?.hasAttribute("data-uncertain")).toBe(true);
+  expect(strip?.getAttribute("data-client-command-id")).toBe("cc_write_1");
+  expect(strip?.getAttribute("title")).toBe("observe websocket disconnected for one");
+  expect(screen.queryByText("Could not compact")).toBeNull();
+  expect(screen.queryByRole("button", { name: "Send it again" })).toBeNull();
+  expect(input.value).toBe("");
+  expect(calls("compact")).toHaveLength(1);
+
+  // Attempting to submit /compact again must not issue a fresh-ID resend or show Retry.
+  send("/compact");
+  await act(async () => {});
+  expect(calls("compact")).toHaveLength(1);
+  expect(screen.queryByRole("button", { name: "Send it again" })).toBeNull();
+  expect(screen.getByText("Compact status unconfirmed")).toBeTruthy();
+});
+
 it("review: a remote clock behind the renderer cannot strand an admitted compact", async () => {
   const { apply, calls, send } = await mountLane();
   send("/compact");
@@ -207,8 +242,9 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-async function mountLane({ harness = "claude", transport = "pty", compactError, compactAck, lateCatalog = false, acknowledgePrompt = true, runtimeStream = false }: {
+async function mountLane({ harness = "claude", transport = "pty", compactError, compactAck, compactPoll, lateCatalog = false, acknowledgePrompt = true, runtimeStream = false }: {
   compactAck?: Promise<void>;
+  compactPoll?: (verb: "compact" | "compact_status", args?: Record<string, unknown>) => Promise<unknown> | unknown;
   harness?: string;
   transport?: string;
   compactError?: string;
@@ -230,6 +266,7 @@ async function mountLane({ harness = "claude", transport = "pty", compactError, 
   });
   let connectedGateway = gateway;
   let compactFailure = compactError;
+  const refusedByCid = new Map<string, string>();
   let currentRuntimes: Array<Record<string, unknown>> = [
     { agentId: ids.agentId, runtimeId: ids.sessionId, active: true, harness, transport, presence: "online" },
   ];
@@ -249,11 +286,25 @@ async function mountLane({ harness = "claude", transport = "pty", compactError, 
       case "runtime_unwatch":
         return { ok: true };
       case "compact": {
+        if (compactPoll) return await compactPoll("compact", args);
         if (compactAck) await compactAck;
         const error = compactFailure;
         compactFailure = undefined;
-        if (error) throw new Error(error);
+        if (error) {
+          const cid = typeof args?.clientCommandId === "string" ? args.clientCommandId : "";
+          if (cid) refusedByCid.set(cid, error);
+          throw new Error(error);
+        }
         return { ok: true };
+      }
+      case "compact_status": {
+        if (compactPoll) return await compactPoll("compact_status", args);
+        const cid = typeof args?.clientCommandId === "string" ? args.clientCommandId : "";
+        const refusedError = cid ? refusedByCid.get(cid) : undefined;
+        if (refusedError) {
+          return { ok: false, status: "refused", clientCommandId: cid, error: refusedError };
+        }
+        return { ok: true, status: "done" };
       }
       case "prompt": return {
         disposition: acknowledgePrompt ? "acknowledged" : "ack_pending_uncertain",
@@ -463,7 +514,7 @@ it.each([
 ])("sends %s's bare compact through the exact binding", async (harness, text) => {
   const { calls, send } = await mountLane({ harness });
   send(text);
-  await waitFor(() => expect(calls("compact")).toEqual([selectors]));
+  await waitFor(() => expect(calls("compact")).toEqual([expect.objectContaining(selectors)]));
   expect(calls("prompt")).toEqual([]);
   expect(calls("command")).toEqual([]);
 });
@@ -471,7 +522,7 @@ it.each([
 it("releases a Codex request on its command reply and leaves triggerless episodes independent", async () => {
   const { calls, apply, send, input } = await mountLane({ harness: "codex" });
   send("/compact");
-  await waitFor(() => expect(calls("compact")).toEqual([selectors]));
+  await waitFor(() => expect(calls("compact")).toEqual([expect.objectContaining(selectors)]));
   expect(screen.queryByText("Compact sent to one")).toBeNull();
   apply({ op: "compaction_state", state: "active",
     compaction: { operationId: "codex-item", source: "codex", phase: "started" } });
@@ -480,7 +531,10 @@ it("releases a Codex request on its command reply and leaves triggerless episode
   expect(screen.queryByText("Compact sent to one")).toBeNull();
   expect(input.value).toBe("");
   send("/compact");
-  await waitFor(() => expect(calls("compact")).toEqual([selectors, selectors]));
+  await waitFor(() => expect(calls("compact")).toEqual([
+    expect.objectContaining(selectors),
+    expect.objectContaining(selectors),
+  ]));
 });
 
 it("sends a headed Claude note as a prompt without a queue bubble or operator echo", async () => {
@@ -547,17 +601,81 @@ it.each(["queued", "completed"] as const)("keeps same-text inputs without client
   expect(screen.getAllByText(note)).toHaveLength(2);
 });
 
-it("shows the rejection on hover, restores the command and resends it", async () => {
-  const reason = "The gateway refused compaction.";
+it("shows the rejection visibly and on hover, restores the command and resends it", async () => {
+  const reason = "headed_pre_entry_deferred: waiting for prompt";
+  const wrappedReason = `Error invoking remote method 'lens:invoke': Error: nexus.compact: nexus command /compact: ${reason}`;
   const draft = "  /compact  ";
-  const { calls, input, send } = await mountLane({ compactError: reason });
+  const { calls, input, send } = await mountLane({ compactError: wrappedReason });
   send(draft);
-  expect((await screen.findByText("Could not compact")).closest("[title]")?.getAttribute("title")).toBe(reason);
+  const label = await screen.findByText("Could not compact");
+  const strip = label.closest("[data-aux-notice-strip]");
+  expect(strip?.getAttribute("title")).toBe(reason);
+  expect(strip?.textContent).toContain(reason);
+  expect(screen.getByText(reason)).toBeTruthy();
   expect(input.value).toBe(draft);
   fireEvent.click(screen.getByRole("button", { name: "Send it again" }));
-  await waitFor(() => expect(calls("compact")).toEqual([selectors, selectors]));
+  await waitFor(() => expect(calls("compact")).toEqual([
+    expect.objectContaining(selectors),
+    expect.objectContaining(selectors),
+  ]));
   expect(input.value).toBe("");
   expect(screen.queryByText("Could not compact")).toBeNull();
+});
+
+it("polls compact_status through pending ticks to visible daemon error and resend success", async () => {
+  const reason = "headed_pre_entry_deferred: waiting for prompt";
+  const wrappedPollReason = `Error invoking remote method 'lens:invoke': Error: nexus.compact_status: nexus command /compact: ${reason}`;
+  let attempt = 0;
+  let pollCount = 0;
+  const { calls, input, send } = await mountLane({
+    compactPoll: (verb) => {
+      if (verb === "compact") {
+        attempt += 1;
+        pollCount = 0;
+        return { ok: true, status: "pending", clientCommandId: `cc_${attempt}`, timeoutMs: 125000 };
+      }
+      pollCount += 1;
+      if (attempt === 1) {
+        if (pollCount === 1) return { ok: true, status: "pending", clientCommandId: "cc_1" };
+        return { ok: false, status: "refused", clientCommandId: "cc_1", error: wrappedPollReason };
+      }
+      if (pollCount === 1) return { ok: true, status: "pending", clientCommandId: "cc_2" };
+      return { ok: true, status: "done", clientCommandId: "cc_2" };
+    },
+  });
+
+  send("  /compact  ");
+  const label = await screen.findByText("Could not compact");
+  const strip = label.closest("[data-aux-notice-strip]");
+  expect(strip?.getAttribute("title")).toBe(reason);
+  expect(strip?.textContent).toContain(reason);
+  expect(screen.getByText(reason)).toBeTruthy();
+  expect(calls("compact_status")).toHaveLength(2);
+  expect(input.value).toBe("  /compact  ");
+
+  fireEvent.click(screen.getByRole("button", { name: "Send it again" }));
+  await waitFor(() => expect(calls("compact")).toHaveLength(2));
+  await waitFor(() => expect(calls("compact_status")).toHaveLength(4));
+  expect(screen.queryByText("Could not compact")).toBeNull();
+  expect(input.value).toBe("");
+});
+
+it("stops compact_status polling immediately when the runtime disposes", async () => {
+  let abortedPolls = 0;
+  const disposedLane = await mountLane({
+    compactPoll: (verb) => {
+      if (verb === "compact") {
+        return { ok: true, status: "pending", clientCommandId: "cc_dispose", timeoutMs: 125000 };
+      }
+      abortedPolls += 1;
+      return { ok: true, status: "pending", clientCommandId: "cc_dispose" };
+    },
+  });
+  disposedLane.send("/compact");
+  await waitFor(() => expect(disposedLane.calls("compact")).toHaveLength(1));
+  disposedLane.ui.dispose();
+  await new Promise((resolve) => setTimeout(resolve, 350));
+  expect(abortedPolls).toBe(0);
 });
 
 it.each([undefined, -32011])("shows a headed note's terminal failure (%s) before any episode", async (errorCode) => {
@@ -615,14 +733,17 @@ it.each(["Send", "Send it again"])("shows the refused episode, then accepts %s",
   const detail = "Not enough messages to compact.";
   const { apply, calls, input, send } = await mountLane();
   send("/compact");
-  await waitFor(() => expect(calls("compact")).toEqual([selectors]));
+  await waitFor(() => expect(calls("compact")).toEqual([expect.objectContaining(selectors)]));
   apply({ op: "compaction_state", state: "active", compaction: { ...manualEpisode, phase: "started" } });
   apply({ op: "compaction_state", state: "cleared", reason: "cleared", detail });
   expect(screen.queryByTestId("nexus-compacting-strip")).toBeNull();
   expect((await screen.findByText("Could not compact")).closest("[title]")?.getAttribute("title")).toBe(detail);
   expect(input.value).toBe("/compact");
   fireEvent.click(screen.getByRole("button", { name: button }));
-  await waitFor(() => expect(calls("compact")).toEqual([selectors, selectors]));
+  await waitFor(() => expect(calls("compact")).toEqual([
+    expect.objectContaining(selectors),
+    expect.objectContaining(selectors),
+  ]));
   expect(screen.queryByText("Could not compact")).toBeNull();
   expect(input.value).toBe("");
 });
@@ -664,7 +785,7 @@ it("shows the headless Claude refusal", async () => {
   send("/compact");
   expect((await screen.findByText("Could not compact")).closest("[title]")?.getAttribute("title")).toBe(reason);
   expect(input.value).toBe("/compact");
-  expect(calls("compact")).toEqual([selectors]);
+  expect(calls("compact")).toEqual([expect.objectContaining(selectors)]);
   expect(calls("prompt")).toEqual([]);
 });
 
@@ -675,9 +796,9 @@ it("holds the command during its turn and dispatches it once the lane goes idle"
   expect(await screen.findByText("Compact sent to one")).toBeTruthy();
   expect(calls("compact")).toEqual([]);
   apply({ op: "turn_active", turnActive: false });
-  await waitFor(() => expect(calls("compact")).toEqual([selectors]));
+  await waitFor(() => expect(calls("compact")).toEqual([expect.objectContaining(selectors)]));
   apply({ op: "turn_active", turnActive: false });
-  expect(calls("compact")).toEqual([selectors]);
+  expect(calls("compact")).toEqual([expect.objectContaining(selectors)]);
   apply({
     op: "compaction_state", state: "active",
     compaction: { operationId: "cmp_one", phase: "started", source: "claude", trigger: "manual" },
@@ -1047,4 +1168,110 @@ it("suppresses spinning transcript pills while active, shows one completed marke
     vi.useRealTimers();
     unregister();
   }
+});
+
+it("recovers lost initial compact IPC reply with original clientCommandId, keeps uncertain on poll error, and resists unrelated manual episode until correlated terminal", async () => {
+  let allocatedCid = "";
+  let phase: "lost-submit" | "poll-error" = "lost-submit";
+  const { apply, calls, send } = await mountLane({
+    compactPoll: async (verb, args) => {
+      const cid = String(args?.clientCommandId ?? "");
+      if (verb === "compact") {
+        allocatedCid = cid;
+        if (phase === "lost-submit") {
+          throw new Error("BACKEND_TIMEOUT: initial reply lost");
+        }
+        return { ok: true, status: "pending", clientCommandId: cid, timeoutMs: 125000 };
+      }
+      if (phase === "lost-submit") {
+        // Unrelated manual episode starts & ends before compact_status settles uncertain.
+        apply({
+          op: "compaction_state",
+          state: "active",
+          compaction: { operationId: "unrelated-op", phase: "started", source: "claude", trigger: "manual" },
+        });
+        apply({
+          op: "compaction_state",
+          state: "completed",
+          compaction: { operationId: "unrelated-op", phase: "ended", source: "claude", trigger: "manual" },
+        });
+        return {
+          ok: false,
+          status: "uncertain",
+          clientCommandId: cid,
+          error: "command intent timed out after 120000ms",
+        };
+      }
+      throw new Error("poll transport dropped");
+    },
+  });
+
+  send("/compact");
+  const stripLabel = await screen.findByText("Compact status unconfirmed");
+  const strip = stripLabel.closest("[data-aux-notice-strip]");
+  expect(allocatedCid).toMatch(/^compact_/);
+  expect(strip?.getAttribute("data-client-command-id")).toBe(allocatedCid);
+  expect(calls("compact_status")[0]?.clientCommandId).toBe(allocatedCid);
+  expect(screen.queryByRole("button", { name: "Send it again" })).toBeNull();
+
+  // Another unrelated manual episode start/clear without original clientCommandId MUST NOT clear uncertainty.
+  apply({
+    op: "compaction_state",
+    state: "active",
+    compaction: { operationId: "unrelated-op-2", phase: "started", source: "claude", trigger: "manual" },
+  });
+  apply({
+    op: "compaction_state",
+    state: "cleared",
+    reason: "cleared",
+    detail: "Not enough messages to compact.",
+    compaction: { operationId: "unrelated-op-2", phase: "cleared", source: "claude" },
+  });
+  expect(screen.getByText("Compact status unconfirmed")).toBeTruthy();
+
+  // Correlated terminal command_receipt for original clientCommandId releases uncertainty.
+  apply({
+    op: "command_receipt",
+    runtimeSessionId: ids.sessionId,
+    sessionId: ids.sessionId,
+    commandId: "cmd_compact_done",
+    clientId: allocatedCid,
+    commandKind: "harness.compact",
+    callerId: "s_human",
+    callerKind: "human",
+    callerName: "Operator",
+    callerSessionId: "s_human",
+    state: "completed",
+    revision: 2,
+    seq: 2,
+  });
+  await waitFor(() => expect(screen.queryByText("Compact status unconfirmed")).toBeNull());
+
+  // Now verify poll error after pending also lands in unconfirmed state with NO Retry.
+  phase = "poll-error";
+  send("/compact");
+  const strip2 = (await screen.findByText("Compact status unconfirmed")).closest("[data-aux-notice-strip]");
+  expect(strip2?.getAttribute("data-client-command-id")).toBe(allocatedCid);
+  expect(screen.queryByRole("button", { name: "Send it again" })).toBeNull();
+});
+
+it("late compaction completion clears a stale 'Could not compact' failure cue", async () => {
+  const { apply, calls, send } = await mountLane({ compactError: "temporary gateway error" });
+  send("/compact");
+  await waitFor(() => expect(calls("compact")).toHaveLength(1));
+  expect(await screen.findByText("Could not compact")).toBeTruthy();
+
+  // Compaction actually completes late on the session (e.g. 68s+ slow Claude compact).
+  apply({
+    op: "compaction_state",
+    state: "active",
+    compaction: { operationId: "cmp_late_68s", phase: "started", source: "claude", trigger: "manual" },
+  });
+  apply({
+    op: "compaction_state",
+    state: "completed",
+    compaction: { operationId: "cmp_late_68s", phase: "ended", source: "claude", trigger: "manual" },
+  });
+
+  await waitFor(() => expect(screen.queryByText("Could not compact")).toBeNull());
 });

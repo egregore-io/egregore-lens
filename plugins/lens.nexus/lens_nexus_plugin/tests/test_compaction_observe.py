@@ -903,3 +903,113 @@ def test_lane_history_has_live_content_recognizes_compaction_rows():
     assert lane_history.has_live_content(started) is True
     assert lane_history.has_live_content({"channel": "compaction", "text": "", "compaction": None}) is False
     assert lane_history.observed_row(started, ended) == ended
+
+
+def test_real_gateway_noted_compact_frames_emit_receipt_and_compaction_without_client_command_id():
+    """Real Gateway wire frames for noted `/compact <note>` emit `command_receipt`
+    (`harness.prompt`) plus `compaction_state` episodes with NO `clientCommandId`."""
+    mutations: list[dict] = []
+    reader = _reader(mutations, agent_id="a_harbor", session_id="s_harbor")
+    reader._pending_inputs["lens:msg:harbor:1"] = {
+        "t": "input",
+        "clientMessageId": "lens:msg:harbor:1",
+    }
+
+    _feed(
+        reader,
+        {
+            "t": "input.ack",
+            "clientMessageId": "lens:msg:harbor:1",
+            "commandId": "cmd_noted_1",
+            "sessionId": "s_harbor",
+            "state": "queued",
+            "revision": 1,
+            "seq": 1,
+        },
+    )
+    _feed(
+        reader,
+        {
+            "t": "command.receipt",
+            "commandKind": "harness.prompt",
+            "commandId": "cmd_noted_1",
+            "clientId": "lens:msg:harbor:1",
+            "sessionId": "s_harbor",
+            "callerId": "s_human",
+            "callerKind": "local.human",
+            "callerName": "Operator",
+            "callerSessionId": "s_human",
+            "state": "completed",
+            "result": {"delivered": True},
+            "revision": 2,
+            "seq": 2,
+        },
+    )
+    _feed(
+        reader,
+        {
+            "type": "CUSTOM",
+            "name": "nexus.compaction",
+            "streamEventId": "201",
+            "timestamp": 1_700_000_500_000,
+            "value": {
+                "operationId": "cmp_noted_1",
+                "phase": "started",
+                "source": "claude",
+                "trigger": "manual",
+                "startedAt": 1_700_000_500_000,
+            },
+        },
+    )
+    # Disconnect + reconnect with active compaction snapshot, then terminal ended
+    reader._clear_live_compaction("disconnect")
+    _feed(
+        reader,
+        {
+            "t": "session.bound",
+            "agentId": "a_harbor",
+            "sessionId": "s_harbor",
+            "timestamp": 1_700_000_505_000,
+            "activeCompaction": {
+                "operationId": "cmp_noted_1",
+                "phase": "started",
+                "source": "claude",
+                "trigger": "manual",
+                "startedAt": 1_700_000_500_000,
+            },
+        },
+    )
+    _feed(
+        reader,
+        {
+            "type": "CUSTOM",
+            "name": "nexus.compaction",
+            "streamEventId": "202",
+            "timestamp": 1_700_000_512_000,
+            "value": {
+                "operationId": "cmp_noted_1",
+                "phase": "ended",
+                "source": "claude",
+                "trigger": "manual",
+                "endedAt": 1_700_000_512_000,
+            },
+        },
+    )
+
+    receipts = [m for m in mutations if m.get("op") == "command_receipt"]
+    assert len(receipts) == 1
+    assert receipts[0]["commandKind"] == "harness.prompt"
+    assert receipts[0]["clientId"] == "lens:msg:harbor:1"
+    assert receipts[0]["state"] == "completed"
+    assert receipts[0]["result"] == {"delivered": True}
+
+    compaction_states = [m for m in mutations if m.get("op") == "compaction_state"]
+    assert [m["state"] for m in compaction_states] == ["active", "cleared", "active", "completed"]
+    assert compaction_states[0]["compaction"]["operationId"] == "cmp_noted_1"
+    assert compaction_states[0]["compaction"]["trigger"] == "manual"
+    assert compaction_states[2]["compactionStartObserved"] is False
+    assert compaction_states[3]["compaction"]["operationId"] == "cmp_noted_1"
+    assert compaction_states[3]["compaction"]["phase"] == "ended"
+    for m in compaction_states:
+        if isinstance(m.get("compaction"), dict):
+            assert "clientCommandId" not in m["compaction"]

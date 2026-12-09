@@ -22,6 +22,7 @@ from typing import Any
 import pydantic
 import pytest
 
+from lens.domains.projects.tests import board_lane_support as lane_support
 from lens.runtime.command import _REGISTRY
 
 DECISION_WIRES = {
@@ -49,11 +50,13 @@ def _run(coro: Any) -> Any:
 
 @pytest.fixture
 def events(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, dict[str, Any], tuple[Any, ...]]]:
-    """Wire the store to tmp_path and record emitted decision events.
+    """Wire the store to tmp_path and record the board's lane events.
 
-    Each event records, from a separate connection at emit time, the
-    committed ``(decision count, event count, revision of the named
-    decision)``, so emit-after-commit is observable.
+    T-1170 B3: decision writes go on ``lens.action-board/items`` (the old
+    ``action_items_changed`` notice is gone). Each record is (key, payload,
+    and, from a separate connection at delivery, the committed ``(decision
+    count, event count, revision of the named decision)``), so
+    delivery-after-commit is observable.
     """
     db_path = tmp_path / "ui-cache.sqlite3"
     import lens.appspace as appspace_mod
@@ -65,10 +68,11 @@ def events(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, d
     monkeypatch.setattr(appspace_mod, "CACHE_ROOT", tmp_path / "cache")
     monkeypatch.setattr(helpers_mod, "LENS_DATA_HOME", tmp_path)
     for module in ("crud", "action_items", "action_tracks"):
-        monkeypatch.setattr(f"lens.domains.projects.{module}.emit_change", lambda *a, **k: None)
+        monkeypatch.setattr(f"lens.domains.projects.{module}.emit_change", lambda *a, **k: None, raising=False)
     recorded: list[tuple[str, dict[str, Any], tuple[Any, ...]]] = []
 
-    def record(_handle: Any, name: str, payload: dict[str, Any]) -> None:
+    def record(event: Any) -> None:
+        payload = event.payload
         conn = sqlite3.connect(db_path)
         try:
             decisions = conn.execute("SELECT COUNT(*) FROM action_decisions").fetchone()[0]
@@ -78,10 +82,12 @@ def events(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, d
             ).fetchone()
         finally:
             conn.close()
-        recorded.append((name, payload, (decisions, history, None if row is None else row[0])))
+        recorded.append((event.key, payload, (decisions, history, None if row is None else row[0])))
 
-    monkeypatch.setattr("lens.domains.projects.action_decisions.emit_change", record, raising=False)
-    return recorded
+    lane_support.attach(db_path)
+    lane_support.subscribe(record)
+    yield recorded
+    lane_support.detach()
 
 
 def _db(tmp_path: Path) -> sqlite3.Connection:
@@ -721,24 +727,24 @@ def test_answering_sends_nothing_and_creates_no_comment(tmp_path, events, monkey
     finally:
         conn.close()
     assert emitted_elsewhere == []
-    assert {name for name, _payload, _seen in events} == {"action_items_changed"}
+    assert {key for key, _payload, _seen in events} == {f"decision:{decision.id}"}
 
 
 # ---------------------------------------------------------------------------
 # Events: after commit, never on a refusal or conflict
 # ---------------------------------------------------------------------------
 
-def test_writes_emit_action_items_changed_after_commit(tmp_path, events):
+def test_writes_go_on_the_board_lane_after_commit(tmp_path, events):
     project = _project()
     decision = _create(project_id=project.id, options=_options("A"), recommended_key="a")
     assert events[-1] == (
-        "action_items_changed",
+        f"decision:{decision.id}",
         {"kind": "decision", "change": "created", "decisionId": decision.id, "projectId": project.id, "revision": 1},
         (1, 0, 1),
     )
     _answer(decision.id, 1, "approve")
     assert events[-1] == (
-        "action_items_changed",
+        f"decision:{decision.id}",
         {"kind": "decision", "change": "answered", "decisionId": decision.id, "projectId": project.id, "revision": 2},
         (1, 1, 2),
     )
@@ -1144,3 +1150,67 @@ def test_metadata_correction_cannot_edit_the_question_and_explicit_null_clears_o
     assert result.decision.asker is None and result.decision.title == d.title
     assert result.decision.asked_by == d.asked_by and result.decision.origin == "local_user"
     assert result.decision.revision == 2 and _events(d.id).events == []
+
+
+# ---------------------------------------------------------------------------
+# T-1170 B3: lens.action-board/items
+# ---------------------------------------------------------------------------
+
+@pytest.fixture
+def lane(tmp_path, events):
+    raw: list[Any] = []
+    lane_support.subscribe(raw.append)
+    return {"events": raw, "db": tmp_path / "ui-cache.sqlite3"}
+
+
+def _metadata(decision_id: str, expected_revision: int, **fields: Any) -> Any:
+    from lens.domains.projects.action_decisions import action_decision_metadata_update_impl
+    from lens.schemas import ActionDecisionMetadataUpdateArgs
+
+    body = ActionDecisionMetadataUpdateArgs(id=decision_id, expected_revision=expected_revision, **fields)
+    return _run(action_decision_metadata_update_impl(body, _FakeHandle()))
+
+
+def test_the_old_decision_notice_is_gone():
+    import lens.domains.projects.action_decisions as decisions_mod
+
+    assert "emit_change" not in vars(decisions_mod)
+
+
+def test_every_decision_write_queues_one_board_event_and_sets_last_seq(tmp_path, lane):
+    project = _project()
+    decision = _create(project_id=project.id, options=_options("A"), recommended_key="a")
+    steps = [
+        ("created", lambda: None),
+        ("answered", lambda: _answer(decision.id, 1, "approve")),
+        ("reopened", lambda: _reopen(decision.id, 2)),
+        ("withdrawn", lambda: _withdraw(decision.id, 3)),
+        ("metadata", lambda: _metadata(decision.id, 4, asker=None)),
+    ]
+    for count, (change, write) in enumerate(steps, start=1):
+        write()
+        assert len(lane["events"]) == count, change
+        event = lane["events"][-1]
+        assert (event.type, event.key) == ("board.changed", f"decision:{decision.id}")
+        assert event.payload == {"kind": "decision", "change": change, "decisionId": decision.id,
+                                 "projectId": project.id, "revision": count}
+        assert lane_support.last_seq(lane["db"], "action_decisions", decision.id) == event.seq
+
+
+def test_a_refused_or_conflicting_decision_write_queues_nothing(tmp_path, lane, monkeypatch):
+    decision = _create(options=_options("A"), recommended_key="a")
+    seq, head = lane["events"][-1].seq, lane_support.head_seq(lane["db"])
+    assert _reopen(decision.id, 9).status == "conflict"
+    assert _metadata(decision.id, 9, asker=None).status == "conflict"
+    with pytest.raises(RuntimeError):
+        _reopen(decision.id, 1)          # an open decision cannot be reopened
+    staged = lane_support.fail_after_stage(monkeypatch)
+    for write in (lambda: _answer(decision.id, 1, "approve"), lambda: _metadata(decision.id, 1, asker=None),
+                  lambda: _create(title="never")):
+        with pytest.raises(lane_support.StagedThenFailed):
+            write()
+    assert len(staged) == 3 and all(isinstance(s, int) for s in staged)
+    assert len(lane["events"]) == 1
+    assert lane_support.head_seq(lane["db"]) == head
+    assert lane_support.last_seq(lane["db"], "action_decisions", decision.id) == seq
+    assert [row[0] for row in _rows(tmp_path, "action_decisions")] == [decision.id]

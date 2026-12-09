@@ -2,6 +2,7 @@ import { useEffect } from "react";
 import { listenGlobalAguiChannel } from "@/runtime/agui/channels";
 import { decodeAguiFrame } from "@/runtime/agui/types";
 import { decodeRuntimeEvent } from "@/runtime/agui/runtimeEvents";
+import { subscribeBoardLane } from "@/runtime/lanes/boardLane";
 import {
   ingestControlRequest,
   ingestControlResolved,
@@ -48,6 +49,9 @@ const CHANGE_REFRESH_EVENTS: Record<string, string> = {
 };
 
 export function useGlobalAguiBridge(): void {
+  // T-1170 B3: board and ticket/decision discussion changes arrive on the bus
+  // lane lens.action-board/items and feed the same refresh events below.
+  useEffect(() => subscribeBoardLane(), []);
   useEffect(() => {
     let cancelled = false;
     let unlisten: (() => void) | undefined;

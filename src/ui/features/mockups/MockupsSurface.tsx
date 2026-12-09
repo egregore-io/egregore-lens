@@ -6,6 +6,7 @@ import { useSessionStore } from "@/stores/session/store/sessionStore";
 import { useLayoutPortOptional } from "@/stores/workbench/layout";
 import { consumeMockupOpenRequest, useMockupOpenRequest } from "@/stores/workbench/mockups";
 import { activeProjectIdForRail } from "@/ui/features/projects/rail/projectRailScope";
+import { TicketChip } from "@/ui/features/references/chips/kindChips";
 import { useSurfaceHeader, type SurfaceHeaderDeclaration } from "@/ui/workbench/frame/surfaceHeader";
 import type { PaneContributionRenderProps } from "@/ui/workbench/protocol";
 import { MockupApproveControl } from "./MockupApproveControl";
@@ -19,8 +20,9 @@ import {
   normalizeMockupPath,
   readMockupApproval,
   sameMockupFamily,
+  ticketsAttachingMockup,
 } from "./mockupApproval";
-import { useProjectMockups, type MockupCatalogEntry } from "./mockupDiscovery";
+import { useProjectMockups, useTicketDocuments, type MockupCatalogEntry } from "./mockupDiscovery";
 import { readMockupBoardIntegration, useMockupBoardIntegration } from "./mockupBoard";
 import {
   mockupFolder,
@@ -93,7 +95,11 @@ export function MockupsSurface({ contract }: Partial<PaneContributionRenderProps
     if (request.targetSurfaceId && request.targetSurfaceId !== surfaceId) return;
     if (!consumeMockupOpenRequest(request.nonce)) return;
     if (doc?.path !== request.path) setHeaderState(null);
-    setDoc(request.ticketId ? { path: request.path, ticketId: request.ticketId } : { path: request.path });
+    setDoc({
+      path: request.path,
+      ...(request.ticketId ? { ticketId: request.ticketId } : {}),
+      ...(request.sourceAgent ? { sourceAgent: request.sourceAgent } : {}),
+    });
     setView("canvas");
   });
 
@@ -129,7 +135,27 @@ export function MockupsSurface({ contract }: Partial<PaneContributionRenderProps
     );
   }, [doc, projectMockups.catalog]);
 
-  const linkedTicket = !doc ? null : ticketRef ? sharedTicket ?? lookedUpTicket : catalogEntryForDoc?.ticket ?? null;
+  const availableTickets = useMemo(
+    () => (projectMockups.selectedProjectId ? projectMockups.projectTickets : projectMockups.tickets)
+      .filter((ticket) => Boolean(ticket.egregoreProjectId) && currentWitness?.items.includes(ticket)),
+    [projectMockups.selectedProjectId, projectMockups.projectTickets, projectMockups.tickets, currentWitness],
+  );
+
+  // T-1185: a mock-up opened from a chat or Files still finds its ticket: the one ticket, of those
+  // Approve would offer, with this file or another file of its <topic>-mockups folder attached.
+  const findByAttachment = Boolean(doc) && !ticketRef && !catalogEntryForDoc?.ticket;
+  const attachedDocuments = useTicketDocuments(availableTickets, visit, findByAttachment);
+  const attachedTicket = useMemo(() => {
+    if (!doc || !findByAttachment) return null;
+    const matches = ticketsAttachingMockup(doc.path, attachedDocuments, availableTickets);
+    return matches.length === 1 ? matches[0]! : null;
+  }, [doc, findByAttachment, attachedDocuments, availableTickets]);
+
+  const linkedTicket = !doc
+    ? null
+    : ticketRef
+      ? sharedTicket ?? lookedUpTicket
+      : catalogEntryForDoc?.ticket ?? attachedTicket;
 
   const currentVersionLabel = headerState?.versionLabel ?? (headerState ? `v${headerState.version}` : "v1");
   const approval = linkedTicket ? readMockupApproval(linkedTicket.metadata) : null;
@@ -188,11 +214,6 @@ export function MockupsSurface({ contract }: Partial<PaneContributionRenderProps
     [doc?.path],
   );
 
-  const availableTickets = useMemo(
-    () => (projectMockups.selectedProjectId ? projectMockups.projectTickets : projectMockups.tickets)
-      .filter((ticket) => Boolean(ticket.egregoreProjectId) && currentWitness?.items.includes(ticket)),
-    [projectMockups.selectedProjectId, projectMockups.projectTickets, projectMockups.tickets, currentWitness],
-  );
   const hasBrowsableProject = projectMockups.projects.length > 0 || projectMockups.catalog.length > 0;
 
   const header = useMemo<SurfaceHeaderDeclaration>(() => {
@@ -209,6 +230,7 @@ export function MockupsSurface({ contract }: Partial<PaneContributionRenderProps
       const ticketLabel = linkedTicket
         ? `${linkedTicket.ref ?? linkedTicket.id} · ${linkedTicket.title}`
         : doc.ticketId;
+      const ticketChipRef = linkedTicket ? linkedTicket.ref : doc.ticketId;
       const approvalSummary =
         reviewState === "approved" && approval
           ? `Approved (${approval.version})`
@@ -242,6 +264,7 @@ export function MockupsSurface({ contract }: Partial<PaneContributionRenderProps
             versionLabel={currentVersionLabel}
           />
         ) : undefined,
+        ...(ticketChipRef ? { ticket: <TicketChip alias={ticketChipRef} /> } : {}),
         ticketLabel,
         approvalSummary,
       });
@@ -306,10 +329,11 @@ export function MockupsSurface({ contract }: Partial<PaneContributionRenderProps
           onSelectPath={(nextPath) => {
             if (nextPath !== doc.path) {
               setHeaderState(null);
-              setDoc(doc.ticketId ? { path: nextPath, ticketId: doc.ticketId } : { path: nextPath });
+              setDoc({ ...doc, path: nextPath });
             }
           }}
           path={doc.path}
+          sourceAgent={doc.sourceAgent ?? null}
         />
       ) : (
         <div className="mockups-empty">

@@ -2711,7 +2711,7 @@ export function prepareCommentDeliveryBatch(args: {
   message_body: string;
   members: CommentDeliveryBatchMemberInput[];
   replay_only?: boolean;
-  review_snapshot?: { sha256: string | null };
+  review_snapshot?: { sha256: string | null; requested?: boolean };
 }): Promise<CommentDeliveryBatchPrepareResult> {
   return invokeBackend<CommentDeliveryBatchPrepareResult>("comments.batch_prepare", args);
 }

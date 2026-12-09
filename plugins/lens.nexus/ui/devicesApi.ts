@@ -1,11 +1,14 @@
 /** Typed client + React hooks for owner devices & remote access (`/api/v1/devices`, `/api/v1/admin/settings/remote-access`). */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { DEFAULT_REVOKE_SCOPE } from "./ownerAuthPolicy";
 
 export type RemoteAccessCarrierMode = "none" | "direct" | "proxy" | "relay";
 export type DeviceKind = "phone" | "browser" | "desktop";
 export type DeviceAuthKind = "ed25519" | "webauthn_es256";
 export type DeviceScope = "read" | "message" | "operate";
+export type OwnerDeviceRole = "owner" | "device";
+export type RevokeScope = "everywhere" | "local";
 export type OwnerDeviceStatus = "active" | "revoked";
 export type DeviceEnrollmentStatus =
   | "issued"
@@ -14,6 +17,27 @@ export type DeviceEnrollmentStatus =
   | "refused"
   | "expired";
 
+export type TunnelConnectionState =
+  | "disabled"
+  | "connecting"
+  | "connected"
+  | "error";
+
+export type TunnelStatus = {
+  state: TunnelConnectionState;
+  publicUrl: string | null;
+  relayUrl: string | null;
+  lastError: string | null;
+  connectedAt: string | null;
+};
+
+/** Phone pairing capability (batch6). Omitted by Gateways that can't pair phones yet. */
+export type RemoteAccessPairing = {
+  sharedPasskeyDomain: string | null;
+  relayBlind: boolean;
+  ready: boolean;
+};
+
 export type RemoteAccessPolicy = {
   enabled: boolean;
   carrierMode: RemoteAccessCarrierMode;
@@ -21,7 +45,55 @@ export type RemoteAccessPolicy = {
   relayUrl: string | null;
   policyRevision: number;
   updatedAt: number;
+  /** Relay the Gateway uses when none is set. Older Gateways omit it. */
+  defaultRelayUrl?: string | null;
+  /** Address phones and browsers use, worked out by the Gateway. */
+  effectivePublicUrl?: string | null;
+  tunnelStatus?: TunnelStatus | null;
+  pairing?: RemoteAccessPairing | null;
+  relayConsentAt?: number | null;
+  relayConsentHost?: string | null;
 };
+
+/**
+ * Pairing issues a code and enrols a passkey only when the Gateway says it is
+ * ready and pairs through the relay-blind tunnel. The Gateway's `ready` owns the
+ * relay-domain rule (it requires the shared passkey domain in relay mode);
+ * sharedPasskeyDomain is null for an own domain, which is fine.
+ */
+export function pairingSupported(
+  overview: { remoteAccess?: Pick<RemoteAccessPolicy, "pairing"> | null } | null | undefined,
+): boolean {
+  const pairing = overview?.remoteAccess?.pairing;
+  return pairing?.ready === true && pairing?.relayBlind === true;
+}
+
+export function prefillRelayUrl(
+  policy: Pick<RemoteAccessPolicy, "relayUrl" | "defaultRelayUrl"> | null | undefined,
+): string {
+  return (
+    policy?.relayUrl?.trim() ||
+    policy?.defaultRelayUrl?.trim() ||
+    ""
+  );
+}
+
+export function reachableAddress(
+  policy: Pick<RemoteAccessPolicy, "effectivePublicUrl" | "publicUrl"> | null | undefined,
+): string | null {
+  return policy?.effectivePublicUrl?.trim() || policy?.publicUrl?.trim() || null;
+}
+
+/** Host part of a URL for display ("https://node.egregorelabs.io" -> "node.egregorelabs.io"). */
+export function displayHost(url: string | null | undefined): string {
+  const raw = url?.trim() ?? "";
+  if (!raw) return "";
+  try {
+    return new URL(raw).host || raw;
+  } catch {
+    return raw.replace(/^[a-z]+:\/\//i, "").replace(/\/+$/, "");
+  }
+}
 
 export type OwnerDevice = {
   deviceId: string;
@@ -32,6 +104,8 @@ export type OwnerDevice = {
   publicKeyFingerprint: string;
   credentialId: string | null;
   keyEpoch: number;
+  role?: OwnerDeviceRole | null;
+  ownerName?: string | null;
   status: OwnerDeviceStatus;
   scopes: DeviceScope[];
   createdAt: number;
@@ -122,23 +196,120 @@ export type RemoteAccessSettingsResult = RemoteAccessPolicy & {
   signingFingerprint: string;
 };
 
+export type OwnerAuthState = {
+  ownerEnrolled: boolean;
+  ownerName: string | null;
+  webAuthnRpId: string | null;
+  remoteAccessEnabled: boolean;
+  directLoopback: boolean;
+  principalType: string | null;
+  nodeId: string;
+  keyEpoch: number;
+  localOperatorName: string | null;
+};
+
+export type OwnerSignupChallengeResult = {
+  challengeId: string;
+  challengeB64: string;
+  rpId: string;
+  nodeId: string;
+  keyEpoch: number;
+};
+
+export type OwnerPasskeyAssertion = {
+  authenticatorDataB64: string;
+  clientDataJSONB64: string;
+  signatureB64: string;
+  type?: "webauthn.create" | "webauthn.get";
+};
+
+export type OwnerSignupRegisterResult = {
+  ok: boolean;
+  ownerEnrolled: boolean;
+  ownerName: string | null;
+  device: OwnerDevice;
+};
+
 export type DevicesBackend = {
   invoke<T>(command: string, args?: Record<string, unknown>): Promise<T>;
 };
 
+const PLAIN_DEVICE_ERRORS: Record<string, string> = {
+  invalid_carrier_mode: "That way of reaching this machine isn't supported.",
+  invalid_device_scope: "That access level isn't supported.",
+  invalid_pairing_code: "That pairing code isn't valid.",
+  pairing_code_already_used: "That pairing code was already used. Start again for a new one.",
+  pairing_code_expired: "The code expired. Start again for a new one.",
+  enrollment_expired: "The code expired. Start again for a new one.",
+  enrollment_not_found: "This pairing request is gone. Start again.",
+  enrollment_not_claimed: "This request changed while you were looking. Check it again.",
+  confirmation_code_required: "The match code is missing. Start again.",
+  confirmation_code_mismatch: "The codes don't match. Don't approve this device.",
+  device_not_found: "This device is no longer known to Nexus.",
+  device_revoked: "This device was already removed.",
+  device_not_active: "This device was already removed.",
+  device_authority_sync_failed:
+    "Saved here, but Nexus didn't confirm the change. Try again.",
+  remote_access_disabled: "Remote access is off.",
+  forbidden: "Lens isn't allowed to manage devices on this Gateway.",
+  unauthorized: "Lens isn't signed in to this Gateway.",
+  not_found: "This Gateway doesn't support devices yet.",
+  internal_error: "The Gateway hit a problem. Try again.",
+};
+
+function remoteAccessUrlError(message: string): string {
+  const relay = /relayUrl/i.test(message);
+  if (/must use one of/i.test(message)) {
+    return relay
+      ? "Start the relay address with https:// or wss://"
+      : "Start the address with https://";
+  }
+  if (/credentials/i.test(message)) {
+    return "Leave the user name and password out of the address.";
+  }
+  return "That isn't a web address.";
+}
+
+function sentenceCase(text: string): string {
+  const trimmed = text.trim();
+  if (!trimmed) return trimmed;
+  return trimmed.charAt(0).toUpperCase() + trimmed.slice(1);
+}
+
+/** Turn a device/remote-access failure into plain words, never a raw "[code] ..." string. */
 export function formatDeviceError(error: unknown): string {
   const raw =
     error instanceof Error
       ? error.message
       : typeof error === "string"
         ? error
-        : "Could not complete device request.";
+        : "";
   const cleaned = raw
     .replace(/^Error invoking remote method\s+['"][^'"]+['"]:\s*/i, "")
     .replace(/^(?:Error|PluginCommandError):\s*/i, "")
     .replace(/^nexus\.[a-z_]+(?:\([^)]*\))?:\s*/i, "")
     .trim();
-  return cleaned || "Could not complete device request.";
+  if (!cleaned) return "Something went wrong. Try again.";
+  if (/^Devices scope (?:changed|is not ready)/i.test(cleaned)) {
+    return "The Gateway changed while this was running. Try again.";
+  }
+  const coded = /^\[([a-z0-9_]+)\]\s*(.*)$/i.exec(cleaned);
+  if (!coded) return sentenceCase(cleaned);
+  const code = coded[1]!.toLowerCase();
+  const message = coded[2] ?? "";
+  if (code === "invalid_remote_access_url") return remoteAccessUrlError(message);
+  return PLAIN_DEVICE_ERRORS[code] ?? (sentenceCase(message) || "Something went wrong. Try again.");
+}
+
+/** Plain words for a relay tunnel's lastError. */
+export function formatTunnelError(lastError: string | null | undefined): string {
+  const raw = lastError?.trim() ?? "";
+  if (!raw) return "Couldn't reach the relay.";
+  if (/mismatched publicUrl/i.test(raw)) {
+    return "Couldn't reach the relay: it answered with a different address.";
+  }
+  if (/^tunnel closed/i.test(raw)) return "Couldn't reach the relay: it closed the connection.";
+  return `Couldn't reach the relay: ${raw}`;
 }
 
 export function formatAuthKindLabel(authKind: DeviceAuthKind | null | undefined): string {
@@ -205,11 +376,17 @@ export function createDevicesApi(
         ...scope,
         ...(input?.ttlMs !== undefined ? { ttlMs: input.ttlMs } : {}),
       }),
-    approveEnrollment: (enrollmentId: string, confirmationCode: string) =>
+    approveEnrollment: (
+      enrollmentId: string,
+      confirmationCode: string,
+      opts?: { role?: OwnerDeviceRole; ownerName?: string },
+    ) =>
       backend.invoke<ApproveEnrollmentResult>("device_approve_enrollment", {
         ...scope,
         enrollmentId,
         confirmationCode,
+        ...(opts?.role !== undefined ? { role: opts.role } : {}),
+        ...(opts?.ownerName !== undefined ? { ownerName: opts.ownerName } : {}),
       }),
     refuseEnrollment: (enrollmentId: string, reason?: string) =>
       backend.invoke<RefuseEnrollmentResult>("device_refuse_enrollment", {
@@ -236,10 +413,43 @@ export function createDevicesApi(
       carrierMode?: RemoteAccessCarrierMode;
       publicUrl?: string | null;
       relayUrl?: string | null;
+      relayConsentAccepted?: boolean;
     }) =>
       backend.invoke<RemoteAccessSettingsResult>("remote_access_update", {
         ...scope,
         ...input,
+      }),
+    getOwnerAuthState: () =>
+      backend.invoke<OwnerAuthState>("owner_auth_state", scope),
+    ownerSignupChallenge: (input?: { ownerName?: string }) =>
+      backend.invoke<OwnerSignupChallengeResult>("owner_signup_challenge", {
+        ...scope,
+        ...(input?.ownerName !== undefined ? { ownerName: input.ownerName } : {}),
+      }),
+    ownerSignupRegister: (input: {
+      challengeId: string;
+      ownerName: string;
+      label: string;
+      deviceKind: DeviceKind;
+      authKind: DeviceAuthKind;
+      publicKeySpkiB64: string;
+      credentialId: string;
+      proofAssertion: OwnerPasskeyAssertion;
+    }) =>
+      backend.invoke<OwnerSignupRegisterResult>("owner_signup_register", {
+        ...scope,
+        ...input,
+      }),
+    revokeOwnerPasskey: (input: {
+      deviceId?: string;
+      scope?: RevokeScope;
+      reason?: string;
+    }) =>
+      backend.invoke<RevokeDeviceResult>("owner_passkey_revoke", {
+        ...scope,
+        scope: input.scope ?? DEFAULT_REVOKE_SCOPE,
+        ...(input.deviceId !== undefined ? { deviceId: input.deviceId } : {}),
+        ...(input.reason !== undefined ? { reason: input.reason } : {}),
       }),
   };
 }
@@ -249,6 +459,7 @@ export type DevicesApi = ReturnType<typeof createDevicesApi>;
 export type DevicesOverviewState = {
   scopeId: string;
   overview: DevicesOverview | null;
+  ownerAuth: OwnerAuthState | null;
   loading: boolean;
   error: string | null;
   ready: boolean;
@@ -262,6 +473,7 @@ function emptyDevicesState(
   return {
     scopeId,
     overview: null,
+    ownerAuth: null,
     loading,
     error,
     ready: false,
@@ -313,6 +525,10 @@ function fenceDevicesApi(
     revokeDevice: guardMutation(rawApi.revokeDevice),
     getRemoteAccess: guardRead(rawApi.getRemoteAccess),
     updateRemoteAccess: guardMutation(rawApi.updateRemoteAccess),
+    getOwnerAuthState: guardRead(rawApi.getOwnerAuthState),
+    ownerSignupChallenge: guardMutation(rawApi.ownerSignupChallenge),
+    ownerSignupRegister: guardMutation(rawApi.ownerSignupRegister),
+    revokeOwnerPasskey: guardMutation(rawApi.revokeOwnerPasskey),
   };
 }
 
@@ -363,7 +579,20 @@ export function useDevicesOverview(
     );
     const rawApi = createDevicesApi(backend, cleanGateway);
     try {
-      const overview = await rawApi.getOverview();
+      const [overviewRes, ownerAuthRes] = await Promise.allSettled([
+        rawApi.getOverview(),
+        rawApi.getOwnerAuthState(),
+      ]);
+      if (overviewRes.status === "rejected") {
+        throw overviewRes.reason;
+      }
+      const overview = overviewRes.value;
+      const ownerAuth =
+        ownerAuthRes.status === "fulfilled" &&
+        ownerAuthRes.value &&
+        typeof ownerAuthRes.value.ownerEnrolled === "boolean"
+          ? ownerAuthRes.value
+          : null;
       if (
         !mountedRef.current ||
         epochRef.current !== requestEpoch ||
@@ -375,6 +604,7 @@ export function useDevicesOverview(
       setState({
         scopeId: requestScopeId,
         overview,
+        ownerAuth,
         loading: false,
         error: null,
         ready: true,
@@ -392,6 +622,7 @@ export function useDevicesOverview(
       setState({
         scopeId: requestScopeId,
         overview: null,
+        ownerAuth: null,
         loading: false,
         error: formatDeviceError(error),
         ready: false,

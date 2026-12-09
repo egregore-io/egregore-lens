@@ -110,4 +110,54 @@ describe("MarkdownPathLink web links (popover Open in Browser uses system defaul
     expect(requestPaneActivationMock).toHaveBeenCalledWith("browser", { reveal: true, slot: "right" });
     expect(requestBrowserUrlOpenMock).toHaveBeenCalledExactlyOnceWith("https://example.com/docs");
   });
+
+  it("opens web links in the system browser when webLinkTarget='external' and prevents default on click/middle-click", () => {
+    const openDefaultApplication = vi.fn(async () => ({
+      ok: true,
+      target: "https://example.com/docs",
+      command: ["shell.openExternal", "https://example.com/docs"],
+    }));
+    const runtime = { workspace: { openDefaultApplication } } as unknown as Parameters<typeof LensRuntimeProvider>[0]["runtime"];
+    render(
+      <LensRuntimeProvider runtime={runtime}>
+        <MarkdownPathLink href="https://example.com/docs" webLinkTarget="external">
+          docs link
+        </MarkdownPathLink>
+      </LensRuntimeProvider>,
+    );
+    const link = screen.getByRole("link", { name: "docs link" });
+    const clickEvent = new MouseEvent("click", { bubbles: true, cancelable: true });
+    link.dispatchEvent(clickEvent);
+    expect(clickEvent.defaultPrevented).toBe(true);
+    expect(openDefaultApplication).toHaveBeenCalledExactlyOnceWith("https://example.com/docs");
+    expect(requestPaneActivationMock).not.toHaveBeenCalled();
+    expect(requestBrowserUrlOpenMock).not.toHaveBeenCalled();
+
+    const auxEvent = new MouseEvent("auxclick", { bubbles: true, cancelable: true, button: 1 });
+    link.dispatchEvent(auxEvent);
+    expect(auxEvent.defaultPrevented).toBe(true);
+    expect(openDefaultApplication).toHaveBeenCalledTimes(2);
+  });
+
+  it("handles same-document #heading links without target=_blank, prevents default, and scrolls heading into view", () => {
+    const scrollIntoView = vi.fn();
+    render(
+      <div className="markdown-file-preview">
+        <MarkdownPathLink href="#section-two" target="_blank" rel="noopener noreferrer">
+          Jump
+        </MarkdownPathLink>
+        <h2>Section Two</h2>
+      </div>,
+    );
+    const heading = screen.getByRole("heading", { name: "Section Two" });
+    heading.scrollIntoView = scrollIntoView;
+    const link = screen.getByRole("link", { name: "Jump" });
+    expect(link.getAttribute("target")).toBeNull();
+
+    const clickEvent = new MouseEvent("click", { bubbles: true, cancelable: true });
+    link.dispatchEvent(clickEvent);
+    expect(clickEvent.defaultPrevented).toBe(true);
+    expect(scrollIntoView).toHaveBeenCalledTimes(1);
+    expect(requestBrowserUrlOpenMock).not.toHaveBeenCalled();
+  });
 });

@@ -1178,7 +1178,8 @@ async def test_links_list_uses_link_admin_auth_on_local_operator_and_handles_403
                     "tier": "admin",
                 },
             )
-        if path == "/api/v1/auth/operator-token":
+        if path == "/api/v1/auth/tokens":
+            assert request.headers.get("x-nexus-operator-token") == "nx_op_test"
             scopes = body["scopes"]
             if scopes == ["admin:*"] and mode["mint_status"] != 201:
                 return httpx.Response(mode["mint_status"], json={"error": {"code": "forbidden", "message": "secret-mint-denial"}})
@@ -1245,6 +1246,16 @@ async def test_links_list_uses_link_admin_auth_on_local_operator_and_handles_403
         return gateway, "storage"
 
     monkeypatch.setattr(backend, "_resolve_gateway", resolve_gateway)
+    from lens_nexus_plugin import daemon_ipc
+
+    async def _fake_ipc(**_kwargs):
+        if mode["login"] == "remote":
+            raise daemon_ipc.DaemonIpcUnavailable("remote")
+        return daemon_ipc.DaemonOperatorToken(
+            token="nx_op_test", daemon_boot_id="boot-test", name="Owner", project="default"
+        )
+
+    monkeypatch.setattr(daemon_ipc, "fetch_operator_token", _fake_ipc)
     handle = SimpleNamespace(emit=Mock())
 
     # 1. Status mints CONTROL_SCOPES only (no admin:*); links_list mints LinkAdminAuth ("admin:*") and succeeds.
@@ -1254,7 +1265,7 @@ async def test_links_list_uses_link_admin_auth_on_local_operator_and_handles_403
     assert listed.node == "workstation"
     assert [link.node for link in listed.links] == ["laptop"]
 
-    minted = [b["scopes"] for _, p, _, b in requests if p == "/api/v1/auth/operator-token"]
+    minted = [b["scopes"] for _, p, _, b in requests if p == "/api/v1/auth/tokens"]
     assert minted == [list(local_operator_auth.CONTROL_SCOPES), ["admin:*"]]
     links_reqs = [(auth, p) for _, p, auth, _ in requests if p == "/api/v1/links"]
     assert links_reqs == [("Bearer link-admin-access", "/api/v1/links")]
@@ -1341,7 +1352,8 @@ async def test_links_list_fails_closed_during_pending_sign_in_and_never_mints_ol
                     "tier": "admin",
                 },
             )
-        if path == "/api/v1/auth/operator-token":
+        if path == "/api/v1/auth/tokens":
+            assert request.headers.get("x-nexus-operator-token") == "nx_op_test"
             body = json.loads(request.content.decode("utf-8"))
             scopes = body["scopes"]
             token_value = "link-admin-access" if scopes == ["admin:*"] else "control-access"
@@ -1388,6 +1400,14 @@ async def test_links_list_fails_closed_during_pending_sign_in_and_never_mints_ol
         return gateway, "storage"
 
     monkeypatch.setattr(backend, "_resolve_gateway", resolve_gateway)
+    from lens_nexus_plugin import daemon_ipc
+
+    async def _fake_ipc(**_kwargs):
+        return daemon_ipc.DaemonOperatorToken(
+            token="nx_op_test", daemon_boot_id="boot-test", name="Owner", project="default"
+        )
+
+    monkeypatch.setattr(daemon_ipc, "fetch_operator_token", _fake_ipc)
     handle = SimpleNamespace(emit=Mock())
 
     # Establish pre-login link client and clear request log.
@@ -1405,7 +1425,7 @@ async def test_links_list_fails_closed_during_pending_sign_in_and_never_mints_ol
             await backend.links_list(NexusLinksListArgs(expectedGatewayUrl=gateway), handle)
         with pytest.raises(PluginCommandError, match="Sign-in is in progress"):
             await pre_login_client.links.list()
-        assert not any(path == "/api/v1/auth/operator-token" for _, path, _ in requests)
+        assert not any(path == "/api/v1/auth/tokens" for _, path, _ in requests)
         assert not any(path == "/api/v1/links" for _, path, _ in requests)
     finally:
         release_login_post.set()

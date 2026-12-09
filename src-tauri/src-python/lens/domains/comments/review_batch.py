@@ -174,7 +174,12 @@ def verified_review_snapshot(sha256: str) -> Path:
     return path
 
 
-def build_review_batch_message(path: str, notes: list[ReviewBatchNote], snapshot: Path | None) -> str:
+def build_review_batch_message(
+    path: str, notes: list[ReviewBatchNote], snapshot: Path | None, *, image_withheld: bool,
+) -> str:
+    """The operator opts in to a screenshot (T-1128). Without one the message just
+    ends; the owner hears of a missing image only when one was asked for and this
+    owner cannot open a file from this machine."""
     kind = review_document_kind(path)
     if kind is None:
         raise ValueError("Only reviewed PDF and HTML documents can be batched.")
@@ -190,9 +195,8 @@ def build_review_batch_message(path: str, notes: list[ReviewBatchNote], snapshot
         # Subsequent authored lines cannot supply an attachment trailer.
         lines.extend(f"> {line}" for line in rest)
         lines.append(f"History ({discussion}): {commands(discussion, appspace.LENS_DATA_HOME)['history']}")
-    lines.append("")
-    if snapshot is None:
-        lines.append(_IMAGE_NOT_DELIVERED)
-    else:
-        lines.extend(("Attachments:", f"- Review snapshot: {snapshot}", f"  thumbnail: {snapshot}"))
+    if snapshot is not None:
+        lines.extend(("", "Attachments:", f"- Review snapshot: {snapshot}", f"  thumbnail: {snapshot}"))
+    elif image_withheld:
+        lines.extend(("", _IMAGE_NOT_DELIVERED))
     return "\n".join(lines)

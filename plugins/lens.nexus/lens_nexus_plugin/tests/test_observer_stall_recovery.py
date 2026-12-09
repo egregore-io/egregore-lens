@@ -70,13 +70,19 @@ def test_local_operator_token_rotation_preserves_observers_and_updates_fleet_hea
 
     monkeypatch.setattr(backend, "_resolve_gateway", resolve)
 
+    from lens_nexus_plugin import daemon_ipc
+
+    async def _fake_ipc(**_kwargs):
+        return daemon_ipc.DaemonOperatorToken(
+            token="nx_op_test", daemon_boot_id="boot-test", name="operator", project="test-project"
+        )
+
+    monkeypatch.setattr(daemon_ipc, "fetch_operator_token", _fake_ipc)
+
     def handler(request: httpx.Request) -> httpx.Response:
         path = request.url.path
-        if path == "/api/login":
-            return httpx.Response(200, json=LOGIN)
-        if path == "/api/v1/whoami":
-            return httpx.Response(200, json=WHOAMI)
-        if path == "/api/v1/auth/operator-token":
+        if path == "/api/v1/auth/tokens":
+            assert request.headers.get("x-nexus-operator-token") == "nx_op_test"
             return httpx.Response(
                 201,
                 json={

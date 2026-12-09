@@ -31,7 +31,7 @@ function setup() {
     if (verb === "queue_snapshot") return { sessionId: args.sessionId, commands: [], sourceGeneration };
     if (verb === "observe_tail") return { events: [
       { id: `live-${args.sessionId}`, role: "agent", text: `Live ${args.name}`, when: 1 },
-    ], turnActive: true, sourceGeneration };
+    ], turnActive: true, activityLive: true, sourceGeneration };
     if (verb === "session_transcript") return readHistory(args);
     if (verb === "login") return { sourceGeneration: "replacement-auth" };
     return {};

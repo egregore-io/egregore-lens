@@ -83,6 +83,8 @@ export type NexusConversationRow = {
    * with Resend. */
   deliveryStatus?: "not_delivered";
   deliveryReason?: string | null;
+  /** T-1021: operator prompt proved interrupted by Stop via owned, current, accepted errorReason="interrupted". */
+  interrupted?: boolean;
   author: string;
   authorKind: string;
   sessionId: string | null;
@@ -308,6 +310,7 @@ export function toChatMessage(
                   ...(row.deliveryReason ? { deliveryReason: row.deliveryReason } : {}),
                 }
               : {}),
+            ...(row.mine && row.interrupted === true ? { interrupted: true } : {}),
             // The lane's agent's settled message, answerable item by item
             // (no byline: the session row stays a 1:1 bubble).
             ...(row.boundAgent === true && row.messageId

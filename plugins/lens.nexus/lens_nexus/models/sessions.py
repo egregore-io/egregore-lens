@@ -500,7 +500,20 @@ class QueueCommand(WireModel):
     created_at: int = Field(default=0, alias="createdAt")
     error: str | None = None
     error_code: StrictInt | None = Field(default=None, alias="errorCode", ge=-2147483648, le=2147483647)
+    # T-1021: the Gateway's structured terminal reason (error_json.reason), e.g.
+    # "interrupted" for a prompt Stop cut off before any reply. A malformed value
+    # is dropped, never a reason to refuse the whole queue read.
+    error_reason: str | None = Field(
+        default=None, alias="errorReason", exclude_if=lambda value: value is None
+    )
     correlation_owned: StrictBool | None = Field(default=None, alias="correlationOwned")
+
+    @field_validator("error_reason", mode="wrap")
+    @classmethod
+    def _bounded_error_reason(cls, value: Any, handler: Any) -> str | None:
+        if isinstance(value, str) and 0 < len(value) <= 64 and value.isascii() and value.isprintable():
+            return value
+        return None
 
 
 class QueueTurnObservation(WireModel):
@@ -730,3 +743,14 @@ class CommandResult(WireModel):
     error: str | None = None
     code: str | None = None
     payload: dict[str, Any] = Field(default_factory=dict)
+
+
+class SwitchSessionModeResult(WireModel):
+    ok: StrictBool
+    session_id: StrictStr = Field(alias="sessionId")
+    agent_id: StrictStr = Field(alias="agentId")
+    mode: Literal["headed", "headless"]
+    transport_mode: StrictStr = Field(alias="transportMode")
+    runtime_id: StrictStr | None = Field(
+        default=None, alias="runtimeId", exclude_if=lambda value: value is None
+    )

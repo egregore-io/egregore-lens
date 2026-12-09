@@ -19,6 +19,7 @@ from lens_nexus_plugin.projections.observe import ObserveReader
 from lens_nexus_plugin.bridge_models import (
     NexusCommandArgs,
     NexusCompactArgs,
+    NexusCompactStatusArgs,
     NexusSendNowArgs,
     NexusAgentLifecycleArgs,
     NexusDeleteThreadArgs,
@@ -2604,6 +2605,1384 @@ def test_observe_reader_captures_command_frames_off_the_row_pipeline():
     assert reader.command_result("cc_2")["code"] == "invalid_args"
     # None of the control frames become chat rows.
     assert reader.tail() == []
+
+
+def test_compact_outlasts_gateway_120s_timeout_while_ordinary_commands_keep_15s(monkeypatch):
+    clock = [1000.0]
+    deliver_after = 121.0
+    dispatched_at = 1000.0
+
+    class _TimedReader(_CommandReader):
+        def __init__(self, *, acked=False):
+            super().__init__(result=None)
+            self._acked = acked
+
+        def command_acked(self, client_command_id):
+            return self._acked
+
+        def command_result(self, client_command_id):
+            if clock[0] - dispatched_at >= deliver_after:
+                return {"t": "command.done", "clientCommandId": client_command_id, "ok": True}
+            return None
+
+    async def fast_sleep(_delay):
+        clock[0] += 1.0
+
+    monkeypatch.setattr(backend_module.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(backend_module.asyncio, "sleep", fast_sleep)
+
+    # Compact returns immediately as pending and outlasts Gateway's 120s timeout
+    # via non-blocking compact_status polls (125s budget).
+    compact_reader = _TimedReader(acked=True)
+    backend = _command_backend(monkeypatch, compact_reader)
+    compact_args = NexusCompactArgs(name="osprey", agentId="a_osprey", sessionId="s_osprey")
+    submit = _run(backend.compact(compact_args, object()))
+    assert submit.ok is True
+    assert submit.status == "pending"
+    assert submit.timeout_ms == 125_000
+    assert submit.client_command_id
+
+    poll_args = NexusCompactStatusArgs(
+        name="osprey", agentId="a_osprey", sessionId="s_osprey", clientCommandId=submit.client_command_id
+    )
+    clock[0] = 1120.0  # 120s elapsed: still pending
+    mid = _run(backend.compact_status(poll_args, object()))
+    assert mid.status == "pending"
+
+    clock[0] = 1121.0  # 121s elapsed: Gateway succeeds
+    res = _run(backend.compact_status(poll_args, object()))
+    assert res.ok is True
+    assert res.status == "done"
+
+    # Non-compact command still uses 15s, so a 121s delay times out at 15s without
+    # claiming the gateway predates commands when command.ack arrived.
+    clock[0] = dispatched_at
+    model_reader = _TimedReader(acked=True)
+    backend = _command_backend(monkeypatch, model_reader)
+    with pytest.raises(backend_module.PluginCommandError) as err_info:
+        _run(
+            backend.command(
+                NexusCommandArgs(name="osprey", agentId="a_osprey", sessionId="s_osprey", command="model"),
+                object(),
+            )
+        )
+    assert "timed out after 15s" in str(err_info.value)
+    assert "predate" not in str(err_info.value)
+
+
+def test_compact_timeout_error_does_not_claim_gateway_predates_commands(monkeypatch):
+    clock = [500.0]
+    monkeypatch.setattr(backend_module.time, "monotonic", lambda: clock[0])
+
+    reader = _CommandReader(result=None)
+    backend = _command_backend(monkeypatch, reader)
+    submit = _run(backend.compact(NexusCompactArgs(name="osprey", agentId="a_osprey", sessionId="s_osprey"), object()))
+    assert submit.status == "pending"
+    poll_args = NexusCompactStatusArgs(
+        name="osprey", agentId="a_osprey", sessionId="s_osprey", clientCommandId=submit.client_command_id
+    )
+    assert _run(backend.compact_status(poll_args, object())).status == "pending"
+
+    clock[0] = 625.0
+    timed_out = _run(backend.compact_status(poll_args, object()))
+    assert timed_out.ok is False
+    assert timed_out.status == "uncertain"
+    assert timed_out.client_command_id == submit.client_command_id
+    assert timed_out.error is not None
+    assert "timed out after 125s" in timed_out.error
+    assert "predate" not in timed_out.error
+
+
+def test_compact_late_scheduling_anchors_budget_to_actual_ws_dispatch_and_checks_live_ws(monkeypatch):
+    clock = [1000.0]
+    monkeypatch.setattr(backend_module.time, "monotonic", lambda: clock[0])
+
+    # 1. Refuses to dispatch when observe WS is not live/writable.
+    offline_reader = _bare_observe_reader()
+    offline_reader.live = False
+    offline_reader._pending_command_ids = set()
+    offline_reader._command_results = {}
+    offline_reader._command_acks = {}
+    offline_reader._command_dispatched_at = {}
+    backend = _command_backend(monkeypatch, offline_reader)
+    with pytest.raises(backend_module.PluginCommandError, match="not writable"):
+        _run(backend.compact(NexusCompactArgs(name="osprey", agentId="a_osprey", sessionId="s_osprey"), object()))
+    assert offline_reader._pending_command_ids == set()
+
+    # 2. Anchors the 125s Gateway window to actual WS dispatch, not invoke/queue time.
+    dispatched_at: dict[str, float] = {}
+    settled: dict[str, dict[str, Any]] = {}
+
+    class _WsDispatchReader(_CommandReader):
+        def __init__(self):
+            super().__init__(result=None)
+            self.live = True
+            self.cleared: list[str] = []
+
+        def command_dispatched_at(self, client_command_id):
+            return dispatched_at.get(client_command_id)
+
+        def command_result(self, client_command_id):
+            return settled.get(client_command_id)
+
+        def clear_pending_command(self, client_command_id):
+            self.cleared.append(client_command_id)
+
+    ws_reader = _WsDispatchReader()
+    backend = _command_backend(monkeypatch, ws_reader)
+    submit = _run(backend.compact(NexusCompactArgs(name="osprey", agentId="a_osprey", sessionId="s_osprey"), object()))
+    cid = submit.client_command_id
+    poll_args = NexusCompactStatusArgs(
+        name="osprey", agentId="a_osprey", sessionId="s_osprey", clientCommandId=cid
+    )
+
+    # Delayed 10s before actual WS send: timer has not started yet.
+    clock[0] = 1010.0
+    assert _run(backend.compact_status(poll_args, object())).status == "pending"
+    dispatched_at[cid] = 1010.0
+
+    # 121s after actual WS dispatch (131s since submit!): still within 125s budget.
+    clock[0] = 1131.0
+    assert _run(backend.compact_status(poll_args, object())).status == "pending"
+
+    # Gateway finishes at 1132.0 (122s after WS dispatch): succeeds cleanly.
+    clock[0] = 1132.0
+    settled[cid] = {"t": "command.done", "clientCommandId": cid, "ok": True}
+    done = _run(backend.compact_status(poll_args, object()))
+    assert done.status == "done"
+
+    # If Gateway still never answers by dispatched_at + 125s, clears pending & times out.
+    clock[0] = 2000.0
+    submit2 = _run(backend.compact(NexusCompactArgs(name="osprey", agentId="a_osprey", sessionId="s_osprey"), object()))
+    cid2 = submit2.client_command_id
+    dispatched_at[cid2] = 2005.0
+    clock[0] = 2129.0  # 124s after dispatch -> still pending
+    poll2 = NexusCompactStatusArgs(name="osprey", agentId="a_osprey", sessionId="s_osprey", clientCommandId=cid2)
+    assert _run(backend.compact_status(poll2, object())).status == "pending"
+    clock[0] = 2130.0  # 125s after dispatch -> unconfirmed lost reply (never a clean rejection)
+    timed_out2 = _run(backend.compact_status(poll2, object()))
+    assert timed_out2.ok is False
+    assert timed_out2.status == "uncertain"
+    assert timed_out2.client_command_id == cid2
+    assert timed_out2.error is not None
+    assert "timed out after 125s" in timed_out2.error
+    assert cid2 in ws_reader.cleared
+
+
+def test_compact_surfaces_verbatim_daemon_error_from_command_done_and_negative_ack(monkeypatch):
+    daemon_error = "headed_pre_entry_deferred: waiting for prompt confirmation"
+    reader = _CommandReader(
+        result={
+            "t": "command.done",
+            "ok": False,
+            "error": daemon_error,
+            "code": "upstream_error",
+        }
+    )
+    backend = _command_backend(monkeypatch, reader)
+    with pytest.raises(backend_module.PluginCommandError) as err_info:
+        _run(backend.compact(NexusCompactArgs(name="osprey", agentId="a_osprey", sessionId="s_osprey"), object()))
+    assert daemon_error in str(err_info.value)
+
+    observe_reader = _bare_observe_reader()
+    observe_reader._catalog = None
+    observe_reader._command_results = {}
+    observe_reader._command_acks = {}
+    observe_reader._command_dispatched_at = {}
+    observe_reader._pending_command_ids = {"cc_ack_ok", "cc_ack_fail"}
+    observe_reader._consume_message(
+        json.dumps(
+            {
+                "t": "command.ack",
+                "clientCommandId": "cc_ack_ok",
+                "ok": True,
+                "message": "accepted",
+                "detail": "queued",
+            }
+        )
+    )
+    assert observe_reader.command_acked("cc_ack_ok") is True
+    assert observe_reader.command_result("cc_ack_ok") is None
+
+    observe_reader._consume_message(
+        json.dumps(
+            {
+                "t": "command.ack",
+                "clientCommandId": "cc_ack_fail",
+                "ok": False,
+                "error": daemon_error,
+            }
+        )
+    )
+    assert observe_reader.command_result("cc_ack_fail")["error"] == daemon_error
+
+
+def test_compact_10_held_lanes_zero_invoke_scheduler_starvation(monkeypatch):
+    from lens import electron_bridge
+
+    backend = NexusBackend(_CookieHost())
+
+    async def resolve_gateway():
+        return "http://localhost:19999", "test"
+
+    monkeypatch.setattr(backend, "_resolve_gateway", resolve_gateway)
+
+    readers: dict[str, Any] = {}
+    for index in range(10):
+        agent_id = f"a_lane_{index}"
+        session_id = f"s_lane_{index}"
+        reader = _bare_observe_reader()
+        reader.name = f"lane-{index}"
+        reader.expected_agent_id = agent_id
+        reader.expected_session_id = session_id
+        reader._catalog = None
+        reader._command_acks = {}
+        reader._command_results = {}
+        reader._command_dispatched_at = {}
+        reader._pending_command_ids = set()
+        readers[session_id] = reader
+
+    def ensure_reader(base_url, headers, name, expected_session_id=None, protocols=(), expected_agent_id=None):
+        return readers[expected_session_id]
+
+    monkeypatch.setattr(backend._observers, "ensure", ensure_reader)
+
+    responses: list[dict[str, Any]] = []
+    monkeypatch.setattr(electron_bridge, "write_line", responses.append)
+    app_handle = electron_bridge.ElectronAppHandle()
+
+    async def handler(message, app):
+        command = message["command"]
+        args = message["args"]
+        if command == "nexus.compact":
+            res = await backend.compact(NexusCompactArgs.model_validate(args), app)
+            return {"type": "response", "id": message["id"], "ok": True, "result": res.model_dump(by_alias=True)}
+        if command == "nexus.compact_status":
+            res = await backend.compact_status(NexusCompactStatusArgs.model_validate(args), app)
+            return {"type": "response", "id": message["id"], "ok": True, "result": res.model_dump(by_alias=True)}
+        if command == "test.ordinary_ipc":
+            return {"type": "response", "id": message["id"], "ok": True, "result": {"fast": True}}
+        raise AssertionError(f"unexpected command {command}")
+
+    async def exercise():
+        scheduler = electron_bridge.InvokeScheduler(
+            app_handle,
+            max_concurrency=8,
+            max_queue=64,
+            timeout_seconds=1.0,
+            handler=handler,
+        )
+        scheduler.start()
+        try:
+            # Submit 10 concurrent compacts (> max_concurrency=8) across 10 real ObserveReaders.
+            for index in range(10):
+                assert scheduler.submit({
+                    "id": f"compact-{index}",
+                    "command": "nexus.compact",
+                    "args": {
+                        "name": f"lane-{index}",
+                        "agentId": f"a_lane_{index}",
+                        "sessionId": f"s_lane_{index}",
+                    },
+                })
+            # Ordinary IPC submitted behind 10 pending compacts completes immediately without starvation.
+            assert scheduler.submit({"id": "ordinary-1", "command": "test.ordinary_ipc", "args": {}})
+            deadline = asyncio.get_running_loop().time() + 1.0
+            while len(responses) < 11 and asyncio.get_running_loop().time() < deadline:
+                await asyncio.sleep(0.005)
+            assert len(responses) == 11
+
+            by_id = {r["id"]: r for r in responses}
+            assert by_id["ordinary-1"]["ok"] is True
+            assert by_id["ordinary-1"]["result"] == {"fast": True}
+
+            # Feed provisional command.ack with benign metadata to all 10 ObserveReaders.
+            cids: list[str] = []
+            for index in range(10):
+                res = by_id[f"compact-{index}"]["result"]
+                assert res["status"] == "pending"
+                cid = res["clientCommandId"]
+                cids.append(cid)
+                readers[f"s_lane_{index}"]._consume_message(
+                    json.dumps({
+                        "t": "command.ack",
+                        "clientCommandId": cid,
+                        "ok": True,
+                        "message": "accepted",
+                        "detail": "queued",
+                    })
+                )
+
+            # Polling status while provisional ack is held returns pending without blocking workers.
+            for index, cid in enumerate(cids):
+                assert scheduler.submit({
+                    "id": f"poll-pending-{index}",
+                    "command": "nexus.compact_status",
+                    "args": {
+                        "name": f"lane-{index}",
+                        "agentId": f"a_lane_{index}",
+                        "sessionId": f"s_lane_{index}",
+                        "clientCommandId": cid,
+                    },
+                })
+            deadline = asyncio.get_running_loop().time() + 1.0
+            while len(responses) < 21 and asyncio.get_running_loop().time() < deadline:
+                await asyncio.sleep(0.005)
+            by_id = {r["id"]: r for r in responses}
+            for index in range(10):
+                assert by_id[f"poll-pending-{index}"]["result"]["status"] == "pending"
+
+            # Settle all 10 lanes with command.done and confirm completion.
+            for index, cid in enumerate(cids):
+                readers[f"s_lane_{index}"]._consume_message(
+                    json.dumps({"t": "command.done", "clientCommandId": cid, "ok": True})
+                )
+                assert scheduler.submit({
+                    "id": f"poll-done-{index}",
+                    "command": "nexus.compact_status",
+                    "args": {
+                        "name": f"lane-{index}",
+                        "agentId": f"a_lane_{index}",
+                        "sessionId": f"s_lane_{index}",
+                        "clientCommandId": cid,
+                    },
+                })
+            deadline = asyncio.get_running_loop().time() + 1.0
+            while len(responses) < 31 and asyncio.get_running_loop().time() < deadline:
+                await asyncio.sleep(0.005)
+            by_id = {r["id"]: r for r in responses}
+            for index in range(10):
+                assert by_id[f"poll-done-{index}"]["ok"] is True
+                assert by_id[f"poll-done-{index}"]["result"]["status"] == "done"
+        finally:
+            await scheduler.close()
+
+    _run(exercise())
+
+
+def test_compact_pre_dispatch_cancel_and_reconnect_zero_late_writes(monkeypatch):
+    monkeypatch.setattr(ObserveReader, "_run", lambda self: None)
+    reader = ObserveReader(
+        "http://localhost:19999",
+        {},
+        "osprey",
+        expected_agent_id="a_osprey",
+        expected_session_id="s_osprey",
+    )
+    backend = _command_backend(monkeypatch, reader)
+
+    async def exercise():
+        sent: list[dict[str, Any]] = []
+
+        class _Ws:
+            async def send_json(self, payload):
+                sent.append(payload)
+
+        reader.live = True
+        reader._ws_binding_ready = asyncio.Event()
+        sender1 = asyncio.create_task(reader._send_inputs(_Ws(), require_binding=True))
+
+        submit1 = await backend.compact(
+            NexusCompactArgs(name="osprey", agentId="a_osprey", sessionId="s_osprey"),
+            object(),
+        )
+        cid1 = submit1.client_command_id
+        assert submit1.status == "pending"
+        await asyncio.sleep(0.02)
+        assert sent == []
+
+        # Pre-dispatch disconnect before any write attempt -> typed retriable refusal (never throws).
+        reader.live = False
+        sender1.cancel()
+        await asyncio.gather(sender1, return_exceptions=True)
+        pre_cancel_res = await backend.compact_status(
+            NexusCompactStatusArgs(
+                name="osprey", agentId="a_osprey", sessionId="s_osprey", clientCommandId=cid1
+            ),
+            object(),
+        )
+        assert pre_cancel_res.ok is False
+        assert pre_cancel_res.status == "refused"
+        assert pre_cancel_res.client_command_id == cid1
+        assert "disconnected" in (pre_cancel_res.error or "")
+        assert cid1 not in reader._pending_command_ids
+        assert cid1 in reader._cancelled_command_ids
+
+        # Reconnect and retry with a fresh cid2 -> zero late writes of cid1.
+        reader._requeue_pending_inputs()
+        reader.live = True
+        reader._consume_message(
+            json.dumps({"t": "session.bound", "agentId": "a_osprey", "sessionId": "s_osprey"})
+        )
+        reader._ws_binding_ready.set()
+        submit2 = await backend.compact(
+            NexusCompactArgs(name="osprey", agentId="a_osprey", sessionId="s_osprey"),
+            object(),
+        )
+        cid2 = submit2.client_command_id
+        assert cid2 != cid1
+        reader._input_queue.put(None)
+        await reader._send_inputs(_Ws(), require_binding=True)
+        assert [frame["clientCommandId"] for frame in sent] == [cid2]
+
+    _run(exercise())
+
+
+def test_compact_attempted_write_lost_reply_returns_uncertain_with_original_correlation(monkeypatch):
+    monkeypatch.setattr(ObserveReader, "_run", lambda self: None)
+    reader = ObserveReader(
+        "http://localhost:19999",
+        {},
+        "osprey",
+        expected_agent_id="a_osprey",
+        expected_session_id="s_osprey",
+    )
+    backend = _command_backend(monkeypatch, reader)
+
+    async def exercise():
+        class _FailSendWs:
+            async def send_json(self, payload):
+                raise RuntimeError("broken pipe during write")
+
+        reader.live = True
+        submit = await backend.compact(
+            NexusCompactArgs(name="osprey", agentId="a_osprey", sessionId="s_osprey"),
+            object(),
+        )
+        cid = submit.client_command_id
+        with pytest.raises(RuntimeError, match="broken pipe"):
+            await reader._send_inputs(_FailSendWs(), require_binding=False)
+
+        assert reader.command_write_attempted(cid) is True
+        reader.live = False
+        res = await backend.compact_status(
+            NexusCompactStatusArgs(
+                name="osprey", agentId="a_osprey", sessionId="s_osprey", clientCommandId=cid
+            ),
+            object(),
+        )
+        assert res.ok is False
+        assert res.status == "uncertain"
+        assert res.client_command_id == cid
+        assert res.error is not None
+        assert "disconnected" in res.error
+
+    _run(exercise())
+
+
+def test_compact_abandoned_ui_poll_backend_bounded_cleanup_and_weakref_release(monkeypatch):
+    import gc
+    import weakref
+
+    monkeypatch.setattr(ObserveReader, "_run", lambda self: None)
+    holder: dict[str, Any] = {}
+    reader = ObserveReader(
+        "http://localhost:19999",
+        {},
+        "osprey",
+        expected_agent_id="a_osprey",
+        expected_session_id="s_osprey",
+    )
+    reader.live = True
+    holder["reader"] = reader
+    reader_weak = weakref.ref(reader)
+
+    backend = NexusBackend(_CookieHost())
+    backend._compact_pending_expiry_s = 0.02
+
+    async def resolve_gateway():
+        return "http://localhost:19999", "test"
+
+    monkeypatch.setattr(backend, "_resolve_gateway", resolve_gateway)
+    monkeypatch.setattr(
+        backend._observers,
+        "ensure",
+        lambda *_args, **_kwargs: holder["reader"],
+    )
+
+    async def exercise():
+        submit = await backend.compact(
+            NexusCompactArgs(name="osprey", agentId="a_osprey", sessionId="s_osprey"),
+            object(),
+        )
+        cid = submit.client_command_id
+        assert cid in backend._compact_pending
+        assert cid in reader._pending_command_ids
+
+        # Abandon polling completely (zero compact_status calls!) -> backend expiry cleans up.
+        await asyncio.sleep(0.06)
+        assert cid not in backend._compact_pending
+        assert cid not in reader._pending_command_ids
+        assert cid in reader._cancelled_command_ids
+
+        # Also prove _compact_pending does NOT pin ObserveReader even before expiry.
+        submit2 = await backend.compact(
+            NexusCompactArgs(name="osprey", agentId="a_osprey", sessionId="s_osprey"),
+            object(),
+        )
+        assert submit2.client_command_id in backend._compact_pending
+
+    _run(exercise())
+    del reader
+    holder.clear()
+    gc.collect()
+    assert reader_weak() is None
+    backend.close()
+    assert backend._compact_pending == {}
+
+
+def test_compact_status_post_await_session_generation_check_rejects_prior_result_as_stale(monkeypatch):
+    reader = _CommandReader(result={"t": "command.done", "ok": True})
+    backend = _command_backend(monkeypatch, reader)
+
+    async def exercise():
+        entered = asyncio.Event()
+        release = asyncio.Event()
+
+        async def suspended_session_reader(*_args, **_kwargs):
+            entered.set()
+            await release.wait()
+            return reader
+
+        monkeypatch.setattr(backend, "_session_reader", suspended_session_reader)
+        poll_task = asyncio.create_task(
+            backend.compact_status(
+                NexusCompactStatusArgs(
+                    name="osprey",
+                    agentId="a_osprey",
+                    sessionId="s_osprey",
+                    clientCommandId="prior-cid",
+                ),
+                object(),
+            )
+        )
+        await entered.wait()
+        # Mutate operator/session source generation while _session_reader is suspended.
+        backend._session_source_generation = "replacement-generation"
+        release.set()
+
+        with pytest.raises(backend_module.PluginCommandError) as err_info:
+            await poll_task
+        assert err_info.value.kind == "stale"
+
+        # Also verify pending entry path rejects as stale if mutated while suspended.
+        backend._record_compact_pending(
+            "pending-cid",
+            reader=reader,
+            submitted_at=time.monotonic(),
+            agent_id="a_osprey",
+            session_id="s_osprey",
+            generation=backend._session_source_generation,
+        )
+        entered2 = asyncio.Event()
+        release2 = asyncio.Event()
+
+        async def suspended_session_reader2(*_args, **_kwargs):
+            entered2.set()
+            await release2.wait()
+            return reader
+
+        monkeypatch.setattr(backend, "_session_reader", suspended_session_reader2)
+        poll_task2 = asyncio.create_task(
+            backend.compact_status(
+                NexusCompactStatusArgs(
+                    name="osprey",
+                    agentId="a_osprey",
+                    sessionId="s_osprey",
+                    clientCommandId="pending-cid",
+                ),
+                object(),
+            )
+        )
+        await entered2.wait()
+        backend._session_source_generation = "replacement-generation-2"
+        release2.set()
+        with pytest.raises(backend_module.PluginCommandError) as err_info2:
+            await poll_task2
+        assert err_info2.value.kind == "stale"
+
+    _run(exercise())
+
+
+@pytest.mark.parametrize(
+    "reply_payload",
+    [
+        {
+            "t": "command.done",
+            "ok": False,
+            "error": "command intent timed out after 120000ms",
+            "code": "upstream_error",
+        },
+        {
+            "t": "command.done",
+            "ok": False,
+            "error": "daemon IPC request timed out after 120000ms: req-1",
+            "code": "upstream_error",
+        },
+        {
+            "t": "command.done",
+            "ok": False,
+            "error": "gateway waiter exceeded budget",
+            "code": "gateway_timeout",
+        },
+        {
+            "t": "command.done",
+            "ok": False,
+            "error": "504 Gateway Timeout",
+            "code": "upstream_error",
+        },
+        {
+            "t": "command.done",
+            "ok": False,
+            "error": "upstream failure",
+            "code": "upstream_error",
+        },
+    ],
+)
+def test_compact_gateway_120s_waiter_timeout_returns_uncertain_not_retriable(
+    monkeypatch, reply_payload
+):
+    settled: dict[str, dict[str, Any]] = {}
+
+    class _PollResultReader(_CommandReader):
+        def command_result(self, client_command_id):
+            row = settled.get(client_command_id)
+            return dict(row) if row is not None else None
+
+    reader = _PollResultReader(result=None)
+    backend = _command_backend(monkeypatch, reader)
+    submit = _run(
+        backend.compact(
+            NexusCompactArgs(
+                name="osprey",
+                agentId="a_osprey",
+                sessionId="s_osprey",
+                clientCommandId="cid-gw-timeout",
+            ),
+            object(),
+        )
+    )
+    assert submit.status == "pending"
+    assert submit.client_command_id == "cid-gw-timeout"
+
+    settled["cid-gw-timeout"] = {
+        **reply_payload,
+        "clientCommandId": "cid-gw-timeout",
+    }
+    res = _run(
+        backend.compact_status(
+            NexusCompactStatusArgs(
+                name="osprey",
+                agentId="a_osprey",
+                sessionId="s_osprey",
+                clientCommandId="cid-gw-timeout",
+            ),
+            object(),
+        )
+    )
+    assert res.ok is False
+    assert res.status == "uncertain"
+    assert res.client_command_id == "cid-gw-timeout"
+    assert reply_payload["error"] in (res.error or "")
+
+    # Even after pending is popped, subsequent recovery polls stay uncertain, never retriable.
+    res_again = _run(
+        backend.compact_status(
+            NexusCompactStatusArgs(
+                name="osprey",
+                agentId="a_osprey",
+                sessionId="s_osprey",
+                clientCommandId="cid-gw-timeout",
+            ),
+            object(),
+        )
+    )
+    assert res_again.status == "uncertain"
+    assert res_again.client_command_id == "cid-gw-timeout"
+
+
+@pytest.mark.parametrize(
+    "refusal_payload",
+    [
+        {
+            "t": "command.done",
+            "ok": False,
+            "error": "headed_pre_entry_deferred: waiting for prompt confirmation",
+            "code": "upstream_error",
+        },
+        {
+            "t": "command.err",
+            "error": "unknown command: compact",
+            "code": "unknown_command",
+        },
+        {
+            "t": "command.done",
+            "ok": False,
+            "error": "invalid arguments",
+            "code": "invalid_args",
+        },
+        {
+            "t": "command.done",
+            "ok": False,
+            "error": "unauthorized",
+            "code": "unauthorized",
+        },
+        {
+            "t": "command.done",
+            "ok": False,
+            "error": "session_not_found: s_osprey",
+            "code": "upstream_error",
+        },
+    ],
+)
+def test_compact_affirmative_terminal_refusal_returns_refused_on_recovery_poll(
+    monkeypatch, refusal_payload
+):
+    reader = _CommandReader(result=refusal_payload)
+    backend = _command_backend(monkeypatch, reader)
+    with pytest.raises(backend_module.PluginCommandError) as err_info:
+        _run(
+            backend.compact(
+                NexusCompactArgs(
+                    name="osprey",
+                    agentId="a_osprey",
+                    sessionId="s_osprey",
+                    clientCommandId="cid-refusal",
+                ),
+                object(),
+            )
+        )
+    assert refusal_payload["error"] in str(err_info.value)
+
+    recovery = _run(
+        backend.compact_status(
+            NexusCompactStatusArgs(
+                name="osprey",
+                agentId="a_osprey",
+                sessionId="s_osprey",
+                clientCommandId="cid-refusal",
+            ),
+            object(),
+        )
+    )
+    assert recovery.ok is False
+    assert recovery.status == "refused"
+    assert recovery.client_command_id == "cid-refusal"
+
+
+def test_compact_external_disposition_survives_release_buffers_replacement_and_expiry_while_missing_fails_closed(
+    monkeypatch,
+):
+    monkeypatch.setattr(ObserveReader, "_run", lambda self: None)
+    reader1 = ObserveReader(
+        "http://localhost:19999",
+        {},
+        "osprey",
+        expected_agent_id="a_osprey",
+        expected_session_id="s_osprey",
+    )
+    reader1.live = True
+    reader2 = ObserveReader(
+        "http://localhost:19999",
+        {},
+        "osprey",
+        expected_agent_id="a_osprey",
+        expected_session_id="s_osprey",
+    )
+    reader2.live = True
+    holder: dict[str, Any] = {"reader": reader1}
+
+    backend = NexusBackend(_CookieHost())
+    backend._compact_pending_expiry_s = 0.02
+
+    async def resolve_gateway():
+        return "http://localhost:19999", "test"
+
+    monkeypatch.setattr(backend, "_resolve_gateway", resolve_gateway)
+    monkeypatch.setattr(
+        backend._observers,
+        "ensure",
+        lambda *_args, **_kwargs: holder["reader"],
+    )
+
+    async def exercise():
+        class _AcceptWs:
+            async def send_json(self, _payload):
+                pass
+
+        # 1. Write attempted via real _send_inputs -> external disposition becomes "attempted".
+        submit_attempted = await backend.compact(
+            NexusCompactArgs(
+                name="osprey",
+                agentId="a_osprey",
+                sessionId="s_osprey",
+                clientCommandId="cid-write-released",
+            ),
+            object(),
+        )
+        assert submit_attempted.status == "pending"
+        reader1._input_queue.put(None)
+        await reader1._send_inputs(_AcceptWs(), require_binding=False)
+        assert backend._compact_dispositions["cid-write-released"]["state"] == "attempted"
+
+        # Clear reader-internal buffers, replace reader, and expire backend pending before polling!
+        reader1.release_buffers()
+        holder["reader"] = reader2
+        await asyncio.sleep(0.05)
+        assert "cid-write-released" not in backend._compact_pending
+        assert backend._compact_dispositions["cid-write-released"]["state"] == "uncertain"
+
+        res = await backend.compact_status(
+            NexusCompactStatusArgs(
+                name="osprey",
+                agentId="a_osprey",
+                sessionId="s_osprey",
+                clientCommandId="cid-write-released",
+            ),
+            object(),
+        )
+        assert res.ok is False
+        assert res.status == "uncertain"
+        assert res.client_command_id == "cid-write-released"
+
+        # 2. Missing / evicted clientCommandId with zero disposition fails closed as uncertain.
+        missing = await backend.compact_status(
+            NexusCompactStatusArgs(
+                name="osprey",
+                agentId="a_osprey",
+                sessionId="s_osprey",
+                clientCommandId="cid-evicted-missing",
+            ),
+            object(),
+        )
+        assert missing.ok is False
+        assert missing.status == "uncertain"
+        assert missing.client_command_id == "cid-evicted-missing"
+
+        # 3. Contrast: pre-dispatch expiry (zero write attempted, cleanly cancelled from _input_queue)
+        # records "unsubmitted" -> safely retriable ("refused").
+        submit_pre = await backend.compact(
+            NexusCompactArgs(
+                name="osprey",
+                agentId="a_osprey",
+                sessionId="s_osprey",
+                clientCommandId="cid-pre-expire",
+            ),
+            object(),
+        )
+        assert submit_pre.status == "pending"
+        await asyncio.sleep(0.05)
+        assert "cid-pre-expire" not in backend._compact_pending
+        assert backend._compact_dispositions["cid-pre-expire"]["state"] == "unsubmitted"
+
+        pre_res = await backend.compact_status(
+            NexusCompactStatusArgs(
+                name="osprey",
+                agentId="a_osprey",
+                sessionId="s_osprey",
+                clientCommandId="cid-pre-expire",
+            ),
+            object(),
+        )
+        assert pre_res.ok is False
+        assert pre_res.status == "refused"
+        assert pre_res.client_command_id == "cid-pre-expire"
+
+    _run(exercise())
+    backend.close()
+
+
+def test_compact_terminal_persisted_across_reader_eviction_before_first_status_and_node_verified(
+    monkeypatch,
+):
+    import gc
+
+    monkeypatch.setattr(ObserveReader, "_run", lambda self: None)
+
+    def _make_reader(node: str | None = None) -> ObserveReader:
+        r = ObserveReader(
+            "http://localhost:19999",
+            {},
+            "osprey",
+            expected_agent_id="a_osprey",
+            expected_session_id="s_osprey",
+        )
+        r.live = True
+        if node is not None:
+            r.expected_node = node
+        return r
+
+    active_reader = [_make_reader("node-a")]
+    backend = _command_backend(monkeypatch, active_reader[0])
+
+    async def _dynamic_session_reader(*args, **kwargs):
+        return active_reader[0]
+
+    monkeypatch.setattr(backend, "_session_reader", _dynamic_session_reader)
+
+    async def exercise():
+        # 1. command.done(ok=True) received on ObserveReader -> reader evicted & GC'd
+        #    BEFORE the first compact_status poll -> persisted terminal returns status="done".
+        submit_done = await backend.compact(
+            NexusCompactArgs(
+                name="osprey",
+                agentId="a_osprey",
+                sessionId="s_osprey",
+                expectedGatewayUrl="http://localhost:19999",
+                node="node-a",
+                clientCommandId="cid-evict-done",
+            ),
+            object(),
+        )
+        assert submit_done.status == "pending"
+        active_reader[0]._consume_message(
+            json.dumps(
+                {
+                    "t": "command.done",
+                    "ok": True,
+                    "sessionId": "s_osprey",
+                    "clientCommandId": "cid-evict-done",
+                }
+            )
+        )
+        # Evict and drop the reader completely before any status poll runs.
+        evicted_reader = active_reader[0]
+        evicted_reader.live = False
+        evicted_reader.release_buffers()
+        active_reader[0] = _make_reader("node-a")
+        del evicted_reader
+        gc.collect()
+
+        # Mismatched expected node MUST be refused before returning saved terminal result.
+        with pytest.raises(backend_module.PluginCommandError, match="switched operator"):
+            await backend.compact_status(
+                NexusCompactStatusArgs(
+                    name="osprey",
+                    agentId="a_osprey",
+                    sessionId="s_osprey",
+                    expectedGatewayUrl="http://localhost:19999",
+                    node="node-b",
+                    clientCommandId="cid-evict-done",
+                ),
+                object(),
+            )
+        with pytest.raises(backend_module.PluginCommandError, match="switched operator"):
+            await backend.compact_status(
+                NexusCompactStatusArgs(
+                    name="osprey",
+                    agentId="a_osprey",
+                    sessionId="s_osprey",
+                    expectedGatewayUrl="http://localhost:19999",
+                    clientCommandId="cid-evict-done",
+                ),
+                object(),
+            )
+
+        # Matching node recovers the exact correlated terminal "done" despite eviction.
+        done_res = await backend.compact_status(
+            NexusCompactStatusArgs(
+                name="osprey",
+                agentId="a_osprey",
+                sessionId="s_osprey",
+                expectedGatewayUrl="http://localhost:19999",
+                node="node-a",
+                clientCommandId="cid-evict-done",
+            ),
+            object(),
+        )
+        assert done_res.ok is True
+        assert done_res.status == "done"
+        assert done_res.client_command_id == "cid-evict-done"
+
+        # 2. Affirmative refusal command.done(ok=False) -> reader evicted -> returns status="refused".
+        submit_ref = await backend.compact(
+            NexusCompactArgs(
+                name="osprey",
+                agentId="a_osprey",
+                sessionId="s_osprey",
+                expectedGatewayUrl="http://localhost:19999",
+                node="node-a",
+                clientCommandId="cid-evict-refused",
+            ),
+            object(),
+        )
+        assert submit_ref.status == "pending"
+        active_reader[0]._consume_message(
+            json.dumps(
+                {
+                    "t": "command.done",
+                    "ok": False,
+                    "sessionId": "s_osprey",
+                    "clientCommandId": "cid-evict-refused",
+                    "error": "unsupported slash command /compact",
+                }
+            )
+        )
+        evicted2 = active_reader[0]
+        evicted2.live = False
+        evicted2.release_buffers()
+        active_reader[0] = _make_reader("node-a")
+        del evicted2
+        gc.collect()
+
+        ref_res = await backend.compact_status(
+            NexusCompactStatusArgs(
+                name="osprey",
+                agentId="a_osprey",
+                sessionId="s_osprey",
+                expectedGatewayUrl="http://localhost:19999",
+                node="node-a",
+                clientCommandId="cid-evict-refused",
+            ),
+            object(),
+        )
+        assert ref_res.ok is False
+        assert ref_res.status == "refused"
+        assert "unsupported slash command /compact" in (ref_res.error or "")
+
+        # 3. Pending entry refuses mismatched node WITHOUT removing the real owner's pending entry or timer.
+        submit_pending = await backend.compact(
+            NexusCompactArgs(
+                name="osprey",
+                agentId="a_osprey",
+                sessionId="s_osprey",
+                expectedGatewayUrl="http://localhost:19999",
+                node="node-a",
+                clientCommandId="cid-pending-node",
+            ),
+            object(),
+        )
+        assert submit_pending.status == "pending"
+        pending_entry_before = backend._compact_pending.get("cid-pending-node")
+        assert pending_entry_before is not None
+        timer_before = pending_entry_before.get("timer")
+        with pytest.raises(backend_module.PluginCommandError, match="switched operator"):
+            await backend.compact_status(
+                NexusCompactStatusArgs(
+                    name="osprey",
+                    agentId="a_osprey",
+                    sessionId="s_osprey",
+                    expectedGatewayUrl="http://localhost:19999",
+                    node="node-b",
+                    clientCommandId="cid-pending-node",
+                ),
+                object(),
+            )
+        # Real owner's pending entry and expiry timer must remain intact after wrong-node poll.
+        assert backend._compact_pending.get("cid-pending-node") is pending_entry_before
+        if timer_before is not None:
+            assert not timer_before.cancelled()
+        owner_pending_res = await backend.compact_status(
+            NexusCompactStatusArgs(
+                name="osprey",
+                agentId="a_osprey",
+                sessionId="s_osprey",
+                expectedGatewayUrl="http://localhost:19999",
+                node="node-a",
+                clientCommandId="cid-pending-node",
+            ),
+            object(),
+        )
+        assert owner_pending_res.ok is True
+        assert owner_pending_res.status == "pending"
+
+        # 3b. In-flight terminal publication keeps reader non-evictable until backend persists result.
+        import threading
+
+        active_reader[0] = _make_reader("node-a")
+        entered_publish = threading.Event()
+        release_publish = threading.Event()
+        orig_record_terminal = backend._record_compact_terminal_result
+
+        def _slow_record_terminal(cid, ev, **kwargs):
+            if cid == "cid-inflight-publish":
+                entered_publish.set()
+                release_publish.wait(timeout=2.0)
+            return orig_record_terminal(cid, ev, **kwargs)
+
+        monkeypatch.setattr(backend, "_record_compact_terminal_result", _slow_record_terminal)
+        submit_pub = await backend.compact(
+            NexusCompactArgs(
+                name="osprey",
+                agentId="a_osprey",
+                sessionId="s_osprey",
+                expectedGatewayUrl="http://localhost:19999",
+                node="node-a",
+                clientCommandId="cid-inflight-publish",
+            ),
+            object(),
+        )
+        assert submit_pub.status == "pending"
+        pub_reader = active_reader[0]
+        pub_reader._parked = True
+        pub_reader.turn_active = False
+        consumer = threading.Thread(
+            target=pub_reader._consume_message,
+            args=(
+                json.dumps(
+                    {
+                        "t": "command.done",
+                        "ok": True,
+                        "sessionId": "s_osprey",
+                        "clientCommandId": "cid-inflight-publish",
+                    }
+                ),
+            ),
+        )
+        consumer.start()
+        assert entered_publish.wait(timeout=2.0)
+        # While publication to backend is still in flight, reader MUST stay pinned (not evictable).
+        assert pub_reader.has_pending_work() is True
+        assert pub_reader.is_evictable() is False
+        release_publish.set()
+        consumer.join(timeout=2.0)
+        assert not consumer.is_alive()
+        # Once publication finishes, reader becomes evictable AND first status poll after eviction recovers "done".
+        assert pub_reader.has_pending_work() is False
+        assert pub_reader.is_evictable() is True
+        pub_reader.live = False
+        pub_reader.release_buffers()
+        active_reader[0] = _make_reader("node-a")
+        del pub_reader
+        gc.collect()
+        pub_res = await backend.compact_status(
+            NexusCompactStatusArgs(
+                name="osprey",
+                agentId="a_osprey",
+                sessionId="s_osprey",
+                expectedGatewayUrl="http://localhost:19999",
+                node="node-a",
+                clientCommandId="cid-inflight-publish",
+            ),
+            object(),
+        )
+        assert pub_res.ok is True
+        assert pub_res.status == "done"
+        monkeypatch.setattr(backend, "_record_compact_terminal_result", orig_record_terminal)
+
+        # 3c. Same-generation credential rotation while terminal publish callback is held:
+        #     invalidate_source() stops the reader and calls release_buffers(), yet
+        #     compact_status polling BEFORE the callback returns MUST still recover the
+        #     exact terminal result instead of degrading to "uncertain", and cleanup runs
+        #     once the callback finishes.
+        rot_reader = _make_reader("node-a")
+        active_reader[0] = rot_reader
+        backend._observers._readers[("http://localhost:19999", "a_osprey", "s_osprey")] = rot_reader
+        backend._control_scope = ("http://localhost:19999", "local")
+        rot_entered = threading.Event()
+        rot_release = threading.Event()
+
+        def _hold_rot_publish(*args, **kwargs):
+            rot_entered.set()
+            assert rot_release.wait(timeout=3.0)
+            return orig_record_terminal(*args, **kwargs)
+
+        monkeypatch.setattr(backend, "_record_compact_terminal_result", _hold_rot_publish)
+        submit_rot = await backend.compact(
+            NexusCompactArgs(
+                name="osprey",
+                agentId="a_osprey",
+                sessionId="s_osprey",
+                expectedGatewayUrl="http://localhost:19999",
+                node="node-a",
+                clientCommandId="cid-cred-rotate-publish",
+            ),
+            object(),
+        )
+        assert submit_rot.status == "pending"
+        rot_consumer = threading.Thread(
+            target=rot_reader._consume_message,
+            args=(
+                json.dumps(
+                    {
+                        "t": "command.done",
+                        "ok": True,
+                        "sessionId": "s_osprey",
+                        "clientCommandId": "cid-cred-rotate-publish",
+                    }
+                ),
+            ),
+        )
+        rot_consumer.start()
+        assert rot_entered.wait(timeout=2.0)
+
+        # Rotate same-generation credentials BEFORE callback finishes:
+        # _invalidate_session_sources(retire_control=False) keeps generation intact
+        # while calling _observers.invalidate_source(...) -> stop() + release_buffers().
+        gen_before_rotate = backend._session_source_generation
+        backend._invalidate_session_sources(retire_control=False)
+        assert backend._session_source_generation == gen_before_rotate
+        assert getattr(rot_reader, "_buffers_released", False) is True
+        # Fresh replacement reader is active for the rotated token.
+        active_reader[0] = _make_reader("node-a")
+
+        # Poll BEFORE callback returns: must still recover exact "done" (NOT "uncertain").
+        rot_res = await backend.compact_status(
+            NexusCompactStatusArgs(
+                name="osprey",
+                agentId="a_osprey",
+                sessionId="s_osprey",
+                expectedGatewayUrl="http://localhost:19999",
+                node="node-a",
+                clientCommandId="cid-cred-rotate-publish",
+            ),
+            object(),
+        )
+        assert rot_res.ok is True
+        assert rot_res.status == "done"
+
+        # Release callback and verify zero retained result / publishing state.
+        rot_release.set()
+        rot_consumer.join(timeout=2.0)
+        assert not rot_consumer.is_alive()
+        assert rot_reader.command_result("cid-cred-rotate-publish") is None
+        assert rot_reader.has_pending_work() is False
+        monkeypatch.setattr(backend, "_record_compact_terminal_result", orig_record_terminal)
+
+        # 3d. Post-expiry callback barrier race (both done and refused controls):
+        #     after pending expires (`pending is None`), if the terminal callback saves
+        #     done/refused into `_compact_dispositions` and removes the old reader's
+        #     command_result BETWEEN the initial saved-disposition lookup and the
+        #     `disp_reader.command_result(cid)` read, `compact_status` MUST recheck the
+        #     scoped terminal disposition and return "done"/"refused" (never "uncertain"),
+        #     while still rejecting cross-scope polls as stale.
+        for race_cid, wire_frame, expected_ok, expected_status in (
+            (
+                "cid-post-expiry-race-done",
+                {
+                    "t": "command.done",
+                    "ok": True,
+                    "sessionId": "s_osprey",
+                    "clientCommandId": "cid-post-expiry-race-done",
+                },
+                True,
+                "done",
+            ),
+            (
+                "cid-post-expiry-race-refused",
+                {
+                    "t": "command.err",
+                    "error": "agent refused /compact",
+                    "sessionId": "s_osprey",
+                    "clientCommandId": "cid-post-expiry-race-refused",
+                },
+                False,
+                "refused",
+            ),
+        ):
+            race_reader = _make_reader("node-a")
+            active_reader[0] = race_reader
+            race_entered = threading.Event()
+            race_release = threading.Event()
+
+            def _hold_race_publish(*args, **kwargs):
+                race_entered.set()
+                assert race_release.wait(timeout=3.0)
+                return orig_record_terminal(*args, **kwargs)
+
+            monkeypatch.setattr(backend, "_record_compact_terminal_result", _hold_race_publish)
+            submit_race = await backend.compact(
+                NexusCompactArgs(
+                    name="osprey",
+                    agentId="a_osprey",
+                    sessionId="s_osprey",
+                    expectedGatewayUrl="http://localhost:19999",
+                    node="node-a",
+                    clientCommandId=race_cid,
+                ),
+                object(),
+            )
+            assert submit_race.status == "pending"
+            race_consumer = threading.Thread(
+                target=race_reader._consume_message,
+                args=(json.dumps(wire_frame),),
+            )
+            race_consumer.start()
+            assert race_entered.wait(timeout=2.0)
+
+            # Expire pending and release buffers while the callback is still held,
+            # and switch active_reader to a fresh replacement reader so `pending is None`
+            # and `reader.command_result(race_cid)` is None.
+            backend._pop_compact_pending(race_cid)
+            race_reader.release_buffers()
+            active_reader[0] = _make_reader("node-a")
+
+            # Trigger the exact race window: AFTER the initial `_saved_disposition_result()`
+            # saw non-terminal state, release the callback right before `disp_reader.command_result`
+            # reads so the callback writes done/refused AND pops `race_cid` from `race_reader`.
+            orig_cmd_result = race_reader.command_result
+
+            def _raced_command_result(cid: str):
+                if cid == race_cid:
+                    race_release.set()
+                    race_consumer.join(timeout=2.0)
+                    assert not race_consumer.is_alive()
+                return orig_cmd_result(cid)
+
+            monkeypatch.setattr(race_reader, "command_result", _raced_command_result)
+            race_res = await backend.compact_status(
+                NexusCompactStatusArgs(
+                    name="osprey",
+                    agentId="a_osprey",
+                    sessionId="s_osprey",
+                    expectedGatewayUrl="http://localhost:19999",
+                    node="node-a",
+                    clientCommandId=race_cid,
+                ),
+                object(),
+            )
+            assert race_res.ok is expected_ok
+            assert race_res.status == expected_status
+            assert orig_cmd_result(race_cid) is None
+            # Cross-scope poll against the persisted terminal disposition still fails stale.
+            with pytest.raises(backend_module.PluginCommandError) as wrong_scope_err:
+                await backend.compact_status(
+                    NexusCompactStatusArgs(
+                        name="osprey",
+                        agentId="a_osprey",
+                        sessionId="s_osprey",
+                        expectedGatewayUrl="http://localhost:19999",
+                        node="node-b",
+                        clientCommandId=race_cid,
+                    ),
+                    object(),
+                )
+            assert wrong_scope_err.value.kind == "stale"
+            monkeypatch.setattr(backend, "_record_compact_terminal_result", orig_record_terminal)
+
+        # 4. Pre-dispatch queue timeout returns typed status="refused" (never throws).
+        monkeypatch.setattr(backend_module, "_SESSION_COMMAND_TIMEOUT_S", 0.01)
+        active_reader[0]._ws_binding_ready = asyncio.Event()
+        submit_qto = await backend.compact(
+            NexusCompactArgs(
+                name="osprey",
+                agentId="a_osprey",
+                sessionId="s_osprey",
+                expectedGatewayUrl="http://localhost:19999",
+                node="node-a",
+                clientCommandId="cid-pre-queue-timeout",
+            ),
+            object(),
+        )
+        assert submit_qto.status == "pending"
+        await asyncio.sleep(0.03)
+        qto_res = await backend.compact_status(
+            NexusCompactStatusArgs(
+                name="osprey",
+                agentId="a_osprey",
+                sessionId="s_osprey",
+                expectedGatewayUrl="http://localhost:19999",
+                node="node-a",
+                clientCommandId="cid-pre-queue-timeout",
+            ),
+            object(),
+        )
+        assert qto_res.ok is False
+        assert qto_res.status == "refused"
+        assert "could not be dispatched" in (qto_res.error or "")
+
+    _run(exercise())
+    backend.close()
 
 
 def test_delete_thread_uses_thread_delete_route(monkeypatch):
@@ -5196,8 +6575,14 @@ def test_retired_topic_reader_cannot_report_connection_loss(monkeypatch, tmp_pat
     monkeypatch.setattr(backend_module, "TopicEventReader", _RecordingTopicReader)
     real_ensure = NexusBackend._ensure_fleet_reader.__get__(backend)
     monkeypatch.setattr(backend, "_ensure_fleet_reader", real_ensure)
+    # T-1170 B1 (replaces the nexus:fleet emit assertions): connection notices
+    # ride lens.nexus/link; the fencing property under test is unchanged.
     events = []
-    app = SimpleNamespace(emit=lambda name, event: events.append((name, event)))
+    emitted = []
+    backend._host.lanes = SimpleNamespace(
+        set_now=lambda lane, event_type, key, payload, **_kw: events.append((lane, event_type, payload)),
+        publish=lambda *_a, **_kw: None)
+    app = SimpleNamespace(emit=lambda name, event: emitted.append((name, event)))
     backend._ensure_fleet_reader(_THREAD_A, app)
     first = _RecordingTopicReader.started[-1]
     backend._ensure_fleet_reader(_THREAD_B, app)
@@ -5206,7 +6591,8 @@ def test_retired_topic_reader_cannot_report_connection_loss(monkeypatch, tmp_pat
     assert events == []
     event = {"kind":"gateway_connection", "gatewayUrl":_THREAD_B, "state":"disconnected"}
     _run(second.emit(event))
-    assert events == [(backend_module.FLEET_EVENT, event)]
+    assert events == [("lens.nexus/link", "gateway.connection", event)]
+    assert emitted == []
     backend._session_source_generation = "new-auth-generation"
     _run(second.emit(event))
     assert len(events) == 1
@@ -5216,6 +6602,7 @@ def test_retired_topic_reader_cannot_report_connection_loss(monkeypatch, tmp_pat
     assert second.stopped
     _run(replacement.emit(event))
     assert len(events) == 2
+    assert emitted == []
 
 
 def _configure_model_args(**overrides):
@@ -6409,3 +7796,87 @@ def test_dm_agent_post_dispatch_500_timeout_and_missing_id_use_honest_uncertain_
     accepted = _run(backend.dm_agent(args, object()))
     assert accepted.model_dump() == {"status": "accepted", "messageId": "m_retry_ok", "reason": ""}
     assert seen_keys == ["dm:same-retry-key"] * 4
+
+
+def test_compact_slow_68s_succeeds_and_disposition_ttl_covers_late_completion(monkeypatch):
+    """T-1089 R9: a 68s+ slow Claude compaction stays pending past 70s and succeeds cleanly,
+    and external disposition retention covers late completions past 180s (>= 300s TTL)."""
+    fake_now = [1000.0]
+    monkeypatch.setattr(backend_module.time, "monotonic", lambda: fake_now[0])
+    settled: dict[str, dict[str, Any]] = {}
+
+    class _SlowReader(_CommandReader):
+        def command_result(self, client_command_id):
+            row = settled.get(client_command_id)
+            return dict(row) if row is not None else None
+
+    reader = _SlowReader(result=None)
+    backend = _command_backend(monkeypatch, reader)
+    assert backend_module._COMPACT_COMMAND_TIMEOUT_S >= 120.0
+    assert backend_module._COMPACT_DISPOSITION_TTL_S >= 300.0
+
+    submit = _run(
+        backend.compact(
+            NexusCompactArgs(
+                name="triage",
+                agentId="a_triage",
+                sessionId="s_triage",
+                clientCommandId="cid-slow-68s",
+            ),
+            object(),
+        )
+    )
+    assert submit.status == "pending"
+    assert (submit.timeout_ms or 0) >= 120_000
+
+    # At +70s (past triage's 68s compact duration), status MUST still be pending, never failed/timed out.
+    fake_now[0] += 70.0
+    mid = _run(
+        backend.compact_status(
+            NexusCompactStatusArgs(
+                name="triage",
+                agentId="a_triage",
+                sessionId="s_triage",
+                clientCommandId="cid-slow-68s",
+            ),
+            object(),
+        )
+    )
+    assert mid.status == "pending"
+
+    # At +72s, native compaction finishes and returns done.
+    fake_now[0] += 2.0
+    settled["cid-slow-68s"] = {
+        "t": "command.done",
+        "ok": True,
+        "clientCommandId": "cid-slow-68s",
+    }
+    done = _run(
+        backend.compact_status(
+            NexusCompactStatusArgs(
+                name="triage",
+                agentId="a_triage",
+                sessionId="s_triage",
+                clientCommandId="cid-slow-68s",
+            ),
+            object(),
+        )
+    )
+    assert done.ok is True
+    assert done.status == "done"
+
+    # Disposition remains retained past 180s (200s later) so a late recovery poll still sees done.
+    fake_now[0] += 200.0
+    late = _run(
+        backend.compact_status(
+            NexusCompactStatusArgs(
+                name="triage",
+                agentId="a_triage",
+                sessionId="s_triage",
+                clientCommandId="cid-slow-68s",
+            ),
+            object(),
+        )
+    )
+    assert late.ok is True
+    assert late.status == "done"

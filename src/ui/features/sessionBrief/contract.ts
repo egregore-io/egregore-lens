@@ -31,6 +31,8 @@ export type SessionBriefContext =
       remainingPercent?: number;
       provenance?: string;
       compact?: () => Promise<void> | void;
+      compactState?: "busy" | "uncertain";
+      compactTitle?: string;
     }
   | {
       kind: "traffic";

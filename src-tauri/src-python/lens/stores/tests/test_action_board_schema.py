@@ -253,21 +253,24 @@ def test_fresh_store_creates_action_board_tables(db_path: Path) -> None:
     columns = [row[1] for row in _columns(db_path, "action_tracks")]
     assert columns == [
         "id", "project_id", "name", "summary", "position", "state", "created_at", "updated_at",
-        "ref_number",
+        "ref_number", "last_seq",
     ]
 
 
 def test_fresh_store_gives_action_items_a_nullable_track_column(db_path: Path) -> None:
     _open_store()
     columns = _columns(db_path, "action_items")
-    assert [row[1] for row in columns] == [*_PREVIOUS_ACTION_ITEM_COLUMNS, "track_id", "ref_number", "status_changed_at"]
-    _cid, _name, col_type, notnull, default, pk = columns[-3]
+    # T-1170 B3 adds last_seq (nullable INTEGER) after the earlier additive columns.
+    assert [row[1] for row in columns] == [*_PREVIOUS_ACTION_ITEM_COLUMNS, "track_id", "ref_number", "status_changed_at", "last_seq"]
+    _cid, _name, col_type, notnull, default, pk = columns[-4]
     assert (col_type, notnull, default, pk) == ("TEXT", 0, None, 0)
-    _cid, _name, col_type, notnull, default, pk = columns[-2]
+    _cid, _name, col_type, notnull, default, pk = columns[-3]
     assert (col_type, notnull, default, pk) == ("INTEGER", 0, None, 0)
     # Time in status: nullable, no default (a row from before reads its best stored time).
-    _cid, _name, col_type, notnull, default, pk = columns[-1]
+    _cid, _name, col_type, notnull, default, pk = columns[-2]
     assert (col_type, notnull, default, pk) == ("REAL", 0, None, 0)
+    _cid, _name, col_type, notnull, default, pk = columns[-1]
+    assert (col_type, notnull, default, pk) == ("INTEGER", 0, None, 0)
     conn = _raw(db_path)
     try:
         info = conn.execute("PRAGMA index_info(idx_action_items_track)").fetchall()
@@ -324,7 +327,7 @@ def test_upgrade_keeps_previous_rows_ids_and_bytes(db_path: Path, monkeypatch: p
     for name in _NEW_TABLES + _NEW_INDEXES:
         assert name in after_schema
     columns = _columns(db_path, "action_items")
-    assert [row[1] for row in columns] == [*_PREVIOUS_ACTION_ITEM_COLUMNS, "track_id", "ref_number", "status_changed_at"]
+    assert [row[1] for row in columns] == [*_PREVIOUS_ACTION_ITEM_COLUMNS, "track_id", "ref_number", "status_changed_at", "last_seq"]
     conn = _raw(db_path)
     try:
         assert conn.execute(
@@ -975,7 +978,7 @@ def test_a_refused_comment_store_still_gets_working_decisions(
     data_home = tmp_path / "data-home"
     data_home.mkdir(mode=0o700)
     monkeypatch.setattr(appspace_mod, "LENS_DATA_HOME", data_home)
-    monkeypatch.setattr("lens.domains.projects.action_decisions.emit_change", lambda *a, **k: None)
+    monkeypatch.setattr("lens.domains.projects.action_decisions.emit_change", lambda *a, **k: None, raising=False)
     path = tmp_path / "refused.sqlite3"
     monkeypatch.setattr(sc, "UI_CACHE_DB_PATH", path)
     availability.reset_for_tests()

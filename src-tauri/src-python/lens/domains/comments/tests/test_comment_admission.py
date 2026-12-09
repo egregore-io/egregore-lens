@@ -16,6 +16,8 @@ from typing import Any
 
 import pytest
 
+from lens.domains.comments.tests.conftest import BOARD_LANE, start_board_lane, stop_board_lane, thread_changes
+
 FIXED_NOW = 1_800_000_000.0
 
 
@@ -50,7 +52,7 @@ def use_data_home(home: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 
 @pytest.fixture
-def store(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+def store(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest) -> dict[str, Any]:
     from lens.domains.comments import availability, capabilities
 
     events: list[tuple[str, dict[str, Any]]] = []
@@ -60,12 +62,22 @@ def store(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
 
     for module in ("projects.crud", "projects.action_items", "projects.action_tracks",
                    "comments.threads", "comments.capabilities", "comments.lifecycle"):
-        monkeypatch.setattr(f"lens.domains.{module}.emit_change", record)
+        # T-1170 B3: board writers that moved to the board lane no longer emit.
+        monkeypatch.setattr(f"lens.domains.{module}.emit_change", record, raising=module.startswith("comments."))
     availability.reset_for_tests()
     capabilities.reset_for_tests()
     home = tmp_path / "home-a"
     db = use_data_home(home, monkeypatch)
-    yield {"home": home, "db": db, "events": events, "tmp": tmp_path}
+    # T-1170 B3: ticket and decision discussion changes ride the board lane.
+    # Binding the lane opens the store, so a test that proves its code creates
+    # no store asks for the fixture without it (@pytest.mark.without_board_lane).
+    lane: list[Any] = []
+    with_lane = request.node.get_closest_marker("without_board_lane") is None
+    if with_lane:
+        start_board_lane(db).subscribe("lens.core", BOARD_LANE, lane.append)
+    yield {"home": home, "db": db, "events": events, "lane": lane, "tmp": tmp_path}
+    if with_lane:
+        stop_board_lane()
     availability.reset_for_tests()
     capabilities.reset_for_tests()
 
@@ -271,11 +283,12 @@ def test_admission_freezes_one_labelled_snapshot_and_mints_capabilities(store):
         token = read_token(path)
         assert token.hex() not in dumped
         assert all(token.hex() not in repr(row) for row in capability_rows)
-    assert store["events"][-1] == (
-        "comment_threads_changed",
+    assert thread_changes(store["lane"])[-1] == (
+        f"thread:{s['thread'].id}",
         {"threadId": s["thread"].id, "subjectKind": "task", "subjectKey": s["task"].id,
          "change": "admitted", "entryId": s["entry"].id},
     )
+    assert [p for name, p in store["events"] if name == "comment_threads_changed"] == []
 
 
 def test_a_default_that_is_also_mentioned_is_one_row_with_the_default_label(store):

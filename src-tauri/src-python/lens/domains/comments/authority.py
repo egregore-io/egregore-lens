@@ -37,7 +37,11 @@ def _data_home() -> Path:
 
 def profile_binding() -> str:
     """The canonical binding of this process's data home; refuses unsafe homes."""
-    home = _data_home()
+    return profile_binding_for_home(_data_home())
+
+
+def profile_binding_for_home(home: Path) -> str:
+    """Bind an explicit home without changing the host's configured profile."""
     real = os.path.realpath(home)
     try:
         st = os.lstat(real)

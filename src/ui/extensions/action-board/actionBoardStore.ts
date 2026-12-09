@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { OUT_OF_PROCESS_SAFETY_POLL_MS } from "@/runtime/lanes/boardLane";
 import { LENS_ACTION_ITEMS_REFRESH_EVENT } from "@/lib/protocol";
 import type {
   ProjectActionItemsReadStatus,
@@ -1497,7 +1498,7 @@ export interface ActionItemAssociationsHandle {
   removeLink(id: string): Promise<boolean>;
 }
 
-const ASSOCIATIONS_POLL_MS = 3000;
+const ASSOCIATIONS_POLL_MS = OUT_OF_PROCESS_SAFETY_POLL_MS; // T-1170 B3: was 3 s; in-app writes ride the board lane
 
 /**
  * Subscribe to a single ticket's associations (linked documents + related
@@ -1686,7 +1687,7 @@ export function useActionItemAssociations(itemId: string | null): ActionItemAsso
 
 // --- Ticket updates (T-278) -------------------------------------------------
 
-const UPDATES_POLL_INTERVAL_MS = 3000;
+const UPDATES_POLL_INTERVAL_MS = OUT_OF_PROCESS_SAFETY_POLL_MS; // T-1170 B3: was 3 s; in-app writes ride the board lane
 
 export interface ActionItemUpdatesState {
   updates: ActionItemUpdate[];

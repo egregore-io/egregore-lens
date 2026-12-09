@@ -1,6 +1,7 @@
 // The one adapter between the comments port and the `comments` runtime
 // namespace (C39 wire shapes). Every wire field name lives in this file; the
 // shared UI sees only the port's types (CommentsPort.ts).
+import { OUT_OF_PROCESS_SAFETY_POLL_MS } from "@/runtime/lanes/boardLane";
 import { useMemo } from "react";
 import { agentDisplayName } from "./CommentDeliveryPort";
 import { LENS_COMMENT_THREADS_REFRESH_EVENT } from "@/lib/protocol";
@@ -454,7 +455,7 @@ export function createRuntimeCommentsPort(runtime: CommentsRuntime): DeliveringC
             messageBody: string;
             members: readonly CommentDeliveryBatchMemberInputView[];
             replayOnly?: boolean;
-            reviewSnapshot?: { sha256: string | null };
+            reviewSnapshot?: { sha256: string | null; requested?: boolean };
           }) =>
             call(async () => {
               const result = await runtime.prepareDeliveryBatch!({
@@ -975,7 +976,9 @@ function watchEntries(runtime: CommentsRuntime, listener: ChangeListener): () =>
         notify({ threadId: null, subjectKind: null, subjectKey: null, change: "appended" });
       }
     };
-    const timer = window.setInterval(poll, 3000);
+    // T-1170 B3: was 3 s. Ticket/decision discussions arrive on the board
+    // lane; this probe stays only for out-of-process SQL writers.
+    const timer = window.setInterval(poll, OUT_OF_PROCESS_SAFETY_POLL_MS);
     document.addEventListener("visibilitychange", poll);
     watch = {
       listeners,

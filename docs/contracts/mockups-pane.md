@@ -57,8 +57,17 @@ Enforcement: `electron/mockupHostCore.test.cjs` (node:test) and `electron/mockup
 - **P2a. Links route here.** `openFileInApp` and `openChatFileInRail` send an `.html` file under a
   `mockups/` or `<topic>-mockups/` folder (`isMockupPath`) to this pane instead of Files. Files offers
   "Open in Mock-ups" in its header for any HTML file.
-- **P3. Open by file and ticket.** `requestMockupOpen(path, {ticketId?})` is a one-shot request the
-  mounted pane consumes, after `requestPaneActivation`.
+  A link to a `<topic>-mockups` folder itself opens that folder's `index.html` in this pane
+  (`mockupEntryPath`, T-1172), never Files' "a folder, not a file" error. This includes the Nerve
+  Center mock-ups in internal-docs (under `.git`): H2/H3 root the mock-up at its own folder, so
+  the `.git` segment above that root is never checked and nothing else under `.git` is served.
+- **P3. Open by file and ticket.** `requestMockupOpen(path, {ticketId?, sourceAgent?})` is a one-shot
+  request the mounted pane consumes, after `requestPaneActivation`. `sourceAgent` (T-1172) is the
+  agent whose chat message held the link: `ChatTurn` provides it per agent row
+  (`ChatFileSourceAgentContext`, `chatRowSourceAgent`: the row's agent byline, else its session
+  lane's agent, never the operator), and the chat's file chips and attachment cards pass it through
+  `openChatFileInRail` → `openMockupInPane`. The pane hands it to `MockupReviewHost` and keeps it
+  across sibling-version switches.
 - **P4. Frame.** The pane follows the surface frame (C46). It declares its controls unconditionally
   through `useSurfaceHeader(header)` (regardless of global `active` focus, so switching focus to
   Chat in `main` keeps the right-rail Mock-ups header intact without reverting to a duplicate canvas
@@ -87,8 +96,13 @@ Enforcement: `electron/mockupHostCore.test.cjs` (node:test) and `electron/mockup
     unsent draft/reply text preserved across panel open/close toggles. When the Notes side panel is
     closed, `ReviewNoteCard` floats on the canvas as usual.
   - **Mentions, status & operator identity:** Both draft and reply composers support `@mention`
-    autocomplete from the project's linked agents (`useProjectCommentDelivery`), live mention chips,
-    and the `"To send to an agent, type @"` hint. Saved notes with `@mentions` display mention
+    autocomplete from the recipients Files offers for the same file (`buildReviewMentionControl`):
+    the project's linked agents (`useProjectCommentDelivery`), or, for a mock-up in no project
+    (Downloads, internal-docs), the connected roster (`useCrossProjectCommentDelivery` with
+    `includeRoster`), live mention chips, and the `"To send to an agent, type @"` hint. A note or
+    reply that names an agent is sent to that agent at once through N2's batch path
+    (`resolveReviewMentionTarget`, the exact entry, `mentionTriggered`; `directWithoutOwner` for a
+    roster agent), as in Files (T-1172). Saved notes with `@mentions` display mention
     chips and a `"Not sent yet"` badge while `state === "unsent"` (plain notes without `@mentions`
     stay plain saved notes without `"Not sent yet"` noise). Local human entries use
     presentation-only operator attribution via `useOperatorIdentity({ projectId })` (notes are
@@ -118,9 +132,22 @@ Enforcement: `electron/mockupHostCore.test.cjs` (node:test) and `electron/mockup
   exist, contains zoomed artboard overflow within each pane, and exits cleanly via `Compare` or
   `Escape` (releasing compare tokens while retaining the primary token).
 - **N2. Sending** uses T-1035's shared batch contract (`sendReviewSnapshot`, `reviewSnapshotItems`)
-  with a delivery target from the T-1034 owner path, or the note's stored project link. There is
-  no custom message path and no owner store. Capture references are same-machine only, and an
-  off-machine send says that no image was delivered.
+  with a delivery target from the T-660 file-owner path (`useFileOwnership`, `useMockupOwner`).
+  There is no custom message path and no owner store. The Notes rail's Send ("Send N to <owner>")
+  sends every unsent open note on the latest version in one marked batch; a mock-up in no project
+  sends only its own (project-less) notes. The screenshot is the visible part of the artboard
+  (`.mockups-canvas` / `.mockups-artboard`, `reviewSnapshotViewport`), captured with the pane's
+  floating controls and Notes panel hidden. Capture references are same-machine only, and an
+  off-machine send says that no image was delivered. Desktop check of the webview capture is
+  still pending (T-1172).
+  - **N2a. Owner (T-1172).** The owner chip (`FileOwnerChip`) sits in the pane header (or above the
+    canvas without a frame) and changes the owner in Lens's store. The owner is, in order: the one
+    stored in Lens (a cleared owner stays cleared); else the agent whose chat message opened the
+    mock-up (P3 `sourceAgent`); else the nearest folder's legacy `.mockup-owner`, inside or outside a
+    project. A default handle must name exactly one candidate (a local roster agent for a mock-up
+    in no project, a linked agent of its project otherwise); it is then saved once with
+    `setOwner`, never written to the mock-up's folder. In a project with no agent owner, Send goes
+    to the project manager.
 - **N3. Approve** records on the mock-up's project ticket via the bundled Action Board’s
   host-only `ticketReview.save` (writing flat primitive
   `mockup_approved_path`, `mockup_approved_version`, `mockup_approved_hash`, and
@@ -138,7 +165,10 @@ per region, not in New pane, not in the default layout), `mockupOpenRequests.tes
 `MockupsSurface.test.tsx` (no address in the pane's text, header controls, All mock-ups list toggle,
 and Switch mock-up menu). Enforcement (N1): `MockupReviewHost.test.tsx`
 (the shown version served from memory on the partition, a pick saved as a review note with key,
-quote and rect, Send off and saying why, released on close), `MockupCanvas.test.tsx`, and the
+quote and rect, Send off and saying why, released on close; T-1172: default owner from the chat
+agent, from `.mockup-owner` outside projects, a stored owner kept, the owner chip in the header,
+Send all as one marked batch to the owner, and @mention candidates and delivery outside projects),
+`openMockup.test.ts` (`sourceAgent` carried; `chatRowSourceAgent`), `MockupCanvas.test.tsx`, and the
 picker's tests (`electron/mockupPicker.test.cjs`, and the Electron run in `mockupHost.test.cjs`).
 Enforcement (N1b): `mockupVersions.test.ts` (stem parsing, numeric/suffix sibling sorting, changed
 text-run count), `MockupCompareView.test.tsx` (dual webviews, independent size reports, shared
@@ -150,5 +180,5 @@ zoom, Escape exit, no rendered addresses), and `MockupReviewHost.test.tsx` / `Mo
 Stages: H (with `MOCKUP_SCRIPTS = true`), P1–P4 (v23 pane header via `useSurfaceHeader` including
 Look/Note, All mock-ups list view, Switch mock-up menu, and Approve; floating bottom-left zoom/Fit +
 `Sandboxed`; and floating top-right Notes panel), N1, N1b (Versions & Compare), and N3 (Approve
-recorded on ticket) are built and tested. Until N2 lands, Send stays off (until T-1035) and the
-Notes panel says notes are saved but not sent. Send (N2) is next once T-1035 lands.
+recorded on ticket) are built and tested. N2 (Send all, @mentions, owner defaults; T-1172) is built
+and unit-tested; the desktop check of the webview screenshot is pending.

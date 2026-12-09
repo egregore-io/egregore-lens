@@ -1,7 +1,7 @@
 // React glue for the framework-free store.
 import { useCallback, useRef, useSyncExternalStore } from "react";
 import type { NexusAgentSelector, NexusSnapshot, NexusStore } from "./store";
-import type { NexusMember, NexusRuntime } from "./model";
+import { isLocalityCompatibleRuntime, type NexusMember, type NexusRuntime } from "./model";
 import type { NexusUi } from "./runtime";
 
 export function useNexusSnapshot(store: NexusStore): NexusSnapshot {
@@ -105,14 +105,20 @@ function resolveAgentEntryFromSnapshot(
     (aid ? snap.members.find((m) => samePeerScope(m, initialMember) && m.agentId === aid) : undefined) ??
     (name ? snap.members.find((m) => samePeerScope(m, initialMember) && m.name === name) : undefined) ??
     initialMember;
-  // Remote peers must never bind to a local runtime even when agentId/sessionId collide.
-  const liveRuntime = isRemotePeer(liveMember)
-    ? null
-    : (liveMember.agentId && liveMember.sessionId
-        ? snap.runtimes.find(
-            (rt) => rt.agentId === liveMember.agentId && rt.runtimeId === liveMember.sessionId,
-          )
-        : undefined) ?? initialRuntime;
+  // Remote peers must never bind to a local runtime (and local members must never
+  // bind to a remote runtime) even when agentId/sessionId collide.
+  const liveRuntime =
+    (liveMember.agentId && liveMember.sessionId
+      ? snap.runtimes.find(
+          (rt) =>
+            isLocalityCompatibleRuntime(liveMember, rt) &&
+            rt.agentId === liveMember.agentId &&
+            rt.runtimeId === liveMember.sessionId,
+        )
+      : undefined) ??
+    (initialRuntime && isLocalityCompatibleRuntime(liveMember, initialRuntime)
+      ? initialRuntime
+      : null);
   return { member: liveMember, runtime: liveRuntime };
 }
 

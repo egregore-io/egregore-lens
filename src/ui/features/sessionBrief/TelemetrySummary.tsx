@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import type { SessionBriefTelemetry } from "./telemetryContract";
 import { Button, Meter } from "@/ui/design/primitives";
 import "./telemetry-summary.css";
@@ -103,12 +103,33 @@ function tilePrimaryMetric(row: TelemetryRow, observed: boolean): string {
 export function TelemetrySummary({
   telemetry,
   onCompact,
+  compactState: compactStateProp,
+  compactTitle,
 }: {
   telemetry: SessionBriefTelemetry;
   onCompact?: () => Promise<void> | void;
+  compactState?: "busy" | "uncertain";
+  compactTitle?: string;
 }) {
   const [openId, setOpenId] = useState<TelemetryRow["id"] | null>(null);
-  const [compactState, setCompactState] = useState<"idle" | "busy" | "done">("idle");
+  const [compactState, setCompactState] = useState<"idle" | "busy" | "done" | "uncertain">("idle");
+  useEffect(() => {
+    if (compactStateProp === "uncertain") {
+      setCompactState("uncertain");
+    } else if (compactStateProp === "busy") {
+      setCompactState("busy");
+    } else {
+      setCompactState((prev) =>
+        prev === "uncertain" || prev === "busy" ? "idle" : prev,
+      );
+    }
+  }, [compactStateProp]);
+  const effectiveCompactState =
+    compactStateProp === "uncertain"
+      ? "uncertain"
+      : compactStateProp === "busy"
+        ? "busy"
+        : compactState;
 
   const ordered = [...telemetry.rows].sort(
     (a, b) => (TILE_ORDER[a.id] ?? 9) - (TILE_ORDER[b.id] ?? 9),
@@ -117,13 +138,17 @@ export function TelemetrySummary({
   const latestObserved = ordered.find((r) => r.observedAt)?.observedAt;
 
   const runCompact = async () => {
-    if (!onCompact) return;
+    if (!onCompact || effectiveCompactState === "uncertain" || effectiveCompactState === "busy") return;
     setCompactState("busy");
     try {
       await onCompact();
       setCompactState("done");
-    } catch {
-      setCompactState("idle");
+    } catch (error) {
+      if (error instanceof Error && error.name === "CompactUncertainError") {
+        setCompactState("uncertain");
+      } else {
+        setCompactState("idle");
+      }
     }
   };
 
@@ -225,14 +250,22 @@ export function TelemetrySummary({
               <Button
                 variant="outline"
                 size="xs"
-                disabled={compactState === "busy"}
+                data-compact-state={effectiveCompactState}
+                title={
+                  effectiveCompactState === "uncertain"
+                    ? compactTitle ?? "Compaction status unconfirmed; wait before trying again."
+                    : undefined
+                }
+                disabled={effectiveCompactState === "busy" || effectiveCompactState === "uncertain"}
                 onClick={() => void runCompact()}
               >
-                {compactState === "busy"
+                {effectiveCompactState === "busy"
                   ? "Compacting…"
-                  : compactState === "done"
-                    ? "Compact sent"
-                    : "Compact"}
+                  : effectiveCompactState === "uncertain"
+                    ? "Compact unconfirmed"
+                    : effectiveCompactState === "done"
+                      ? "Compact sent"
+                      : "Compact"}
               </Button>
             </div>
           ) : null}
@@ -253,14 +286,22 @@ export function TelemetrySummary({
               variant="ghost"
               size="xs"
               className="lens-brief-compact-inline"
-              disabled={compactState === "busy"}
+              data-compact-state={effectiveCompactState}
+              title={
+                effectiveCompactState === "uncertain"
+                  ? compactTitle ?? "Compaction status unconfirmed; wait before trying again."
+                  : undefined
+              }
+              disabled={effectiveCompactState === "busy" || effectiveCompactState === "uncertain"}
               onClick={() => void runCompact()}
             >
-              {compactState === "busy"
+              {effectiveCompactState === "busy"
                 ? "Compacting…"
-                : compactState === "done"
-                  ? "Compact sent"
-                  : "Compact"}
+                : effectiveCompactState === "uncertain"
+                  ? "Compact unconfirmed"
+                  : effectiveCompactState === "done"
+                    ? "Compact sent"
+                    : "Compact"}
             </Button>
           ) : null}
         </div>

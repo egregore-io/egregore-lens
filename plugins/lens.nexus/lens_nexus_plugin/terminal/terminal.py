@@ -474,3 +474,191 @@ class SubprocessTerminalAttach(_DeferredReader):
                 os.close(self._fd)
             except OSError:
                 pass
+
+
+class RemoteTerminalHandshakeError(RuntimeError):
+    """Gateway WS terminal handshake rejection carrying HTTP status."""
+
+    def __init__(self, status: int, message: str) -> None:
+        super().__init__(message)
+        self.status = status
+
+
+def _valid_terminal_dim(value: object) -> bool:
+    return type(value) is int and 0 < value <= 65535
+
+
+class RemoteTerminalAttach(_DeferredReader):
+    """Interactive remote headed terminal attach bridged over Nexus Gateway WS.
+
+    Connects to ``WS /api/v1/agent-sessions/:sessionId/terminal?node=...&agentId=...``
+    and bridges S->C ``hello``/``output``/``resize``/``exit``/``error`` into the
+    exact same ``nexus:terminal`` event channel used by local attaches.
+    """
+
+    def __init__(
+        self,
+        attach_id: str,
+        session_id: str,
+        http_session: object,
+        ws: object,
+        emit: EmitFn,
+    ) -> None:
+        super().__init__()
+        self.attach_id = attach_id
+        self._session_id = session_id
+        self._http_session = http_session
+        self._ws = ws
+        self._emit = emit
+        self._seq = 0
+
+    @classmethod
+    async def open(
+        cls,
+        ws_url: str,
+        *,
+        headers: dict[str, str],
+        protocols: tuple[str, ...],
+        session_id: str,
+        emit: EmitFn,
+        attach_id: str,
+    ) -> "RemoteTerminalAttach":
+        import aiohttp
+
+        http_session = aiohttp.ClientSession(headers=headers)
+        try:
+            ws = await http_session.ws_connect(
+                ws_url,
+                headers=headers,
+                protocols=protocols,
+                heartbeat=20.0,
+            )
+        except aiohttp.WSServerHandshakeError as error:
+            await http_session.close()
+            raise RemoteTerminalHandshakeError(
+                error.status,
+                error.message or f"Remote terminal rejected ({error.status})",
+            ) from error
+        except Exception:
+            await http_session.close()
+            raise
+        return cls(attach_id, session_id, http_session, ws, emit)
+
+    def _next(self, event: dict) -> None:
+        self._seq += 1
+        self._emit({"attachId": self.attach_id, "seq": self._seq, **event})
+
+    async def _close_transport(self) -> None:
+        ws = self._ws
+        if ws is not None:
+            try:
+                await ws.close()
+            except Exception:  # noqa: BLE001
+                pass
+        http_session = self._http_session
+        if http_session is not None:
+            try:
+                await http_session.close()
+            except Exception:  # noqa: BLE001
+                pass
+
+    async def _read_loop(self) -> None:
+        import aiohttp
+
+        try:
+            while True:
+                msg = await self._ws.receive()
+                if msg.type in (
+                    aiohttp.WSMsgType.CLOSE,
+                    aiohttp.WSMsgType.CLOSING,
+                    aiohttp.WSMsgType.CLOSED,
+                ):
+                    break
+                if msg.type == aiohttp.WSMsgType.ERROR:
+                    err_msg = "Remote terminal websocket error."
+                    self._read_failed(err_msg)
+                    self._next({"kind": "error", "message": err_msg})
+                    break
+                if msg.type != aiohttp.WSMsgType.TEXT:
+                    continue
+                try:
+                    frame = json.loads(msg.data)
+                except (TypeError, ValueError):
+                    continue
+                if not isinstance(frame, dict):
+                    continue
+                kind = frame.get("t")
+                if kind == "hello":
+                    sid = frame.get("sessionId")
+                    if isinstance(sid, str) and sid and sid != self._session_id:
+                        raise RuntimeError("Remote terminal session mismatch.")
+                    cols, rows = frame.get("cols"), frame.get("rows")
+                    if _valid_terminal_dim(cols) and _valid_terminal_dim(rows):
+                        self._next({"kind": "resize", "cols": cols, "rows": rows})
+                    self._output_ready()
+                elif kind == "output":
+                    chunk = frame.get("chunk")
+                    if isinstance(chunk, str) and chunk:
+                        raw = base64.b64decode(chunk, validate=True)
+                        if raw:
+                            self._next(
+                                {
+                                    "kind": "output",
+                                    "chunk": base64.b64encode(raw).decode("ascii"),
+                                }
+                            )
+                        self._output_ready()
+                elif kind == "resize":
+                    cols, rows = frame.get("cols"), frame.get("rows")
+                    if _valid_terminal_dim(cols) and _valid_terminal_dim(rows):
+                        self._next({"kind": "resize", "cols": cols, "rows": rows})
+                elif kind == "error":
+                    message = str(frame.get("message") or "Remote terminal error.")
+                    self._read_failed(message)
+                    self._next({"kind": "error", "message": message})
+                elif kind == "exit":
+                    if not self._initial_output.is_set():
+                        exit_message = frame.get("message")
+                        self._read_failed(
+                            str(exit_message)
+                            if isinstance(exit_message, str) and exit_message
+                            else "Remote terminal exited."
+                        )
+                    break
+        except asyncio.CancelledError:
+            raise
+        except Exception as err:  # noqa: BLE001
+            self._read_failed(str(err))
+            self._next({"kind": "error", "message": str(err)})
+        finally:
+            self._retire()
+            await self._close_transport()
+            self._next({"kind": "exit"})
+
+    async def write_input(self, data: bytes) -> None:
+        if self._closed or self._ws is None or getattr(self._ws, "closed", False):
+            return
+        await self._ws.send_json(
+            {"t": "input", "chunk": base64.b64encode(data).decode("ascii")}
+        )
+
+    async def write_resize(self, cols: int, rows: int) -> None:
+        if self._closed or self._ws is None or getattr(self._ws, "closed", False):
+            return
+        if not _valid_terminal_dim(cols) or not _valid_terminal_dim(rows):
+            raise ValueError(f"invalid terminal size: {cols}x{rows}")
+        await self._ws.send_json({"t": "resize", "cols": cols, "rows": rows})
+
+    async def _close(self) -> None:
+        if self._ws is not None and not getattr(self._ws, "closed", False):
+            try:
+                await asyncio.wait_for(self._ws.send_json({"t": "detach"}), timeout=0.5)
+            except Exception:  # noqa: BLE001
+                pass
+        if self._task is not None:
+            self._task.cancel()
+            try:
+                await self._task
+            except asyncio.CancelledError:
+                pass
+        await self._close_transport()

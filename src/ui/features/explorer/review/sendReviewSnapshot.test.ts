@@ -64,11 +64,11 @@ function setup(target: CommentDeliveryTarget, body: string, frozen = false) {
 }
 
 describe("send marked document review", () => {
-  it("admits local comments in visual order and sends one frozen batch with the image", async () => {
+  it("admits local comments in visual order and sends one frozen batch with the image when asked", async () => {
     const body = `1. Change 1\n2. Change 2\n\nAttachments:\n- Review snapshot: ${image}\n  thumbnail: ${image}`;
     const { args, admit, prepareBatch, record, send } = setup(local, body);
     args.items = reviewSnapshotItems([mark(2), mark(1)]);
-    expect((await sendReviewSnapshot(args)).attached).toBe(true);
+    expect((await sendReviewSnapshot({ ...args, includeScreenshot: true })).attached).toBe(true);
     expect(args.prepare).toHaveBeenCalledWith(true);
     expect(admit.mock.calls).toEqual([
       ["entry1", [], { fileOwner: local.direct, forBatch: true }],
@@ -81,6 +81,40 @@ describe("send marked document review", () => {
     expect(send).toHaveBeenCalledOnce();
     expect(send).toHaveBeenCalledWith(local, { text: body, key: "lens-comment-review-batch:exact" });
     expect(record).toHaveBeenCalledOnce();
+  });
+
+  it("a local send takes no screenshot by default and one only when asked", async () => {
+    const plain = setup(local, "1. Change 1\nHistory (TH-1): lens-thread history TH-1");
+    const result = await sendReviewSnapshot(plain.args);
+    expect(plain.args.prepare).toHaveBeenCalledWith(false);
+    expect(plain.prepareBatch).toHaveBeenCalledWith(expect.objectContaining({ reviewSnapshot: { sha256: null } }));
+    expect(result).toMatchObject({ attached: false, screenshotWithheld: false });
+
+    const body = `1. Change 1\n\nAttachments:\n- Review snapshot: ${image}\n  thumbnail: ${image}`;
+    const opted = setup(local, body);
+    expect(await sendReviewSnapshot({ ...opted.args, includeScreenshot: true })).toMatchObject({
+      attached: true, screenshotWithheld: false,
+    });
+    expect(opted.args.prepare).toHaveBeenCalledWith(true);
+    expect(opted.prepareBatch).toHaveBeenCalledWith(expect.objectContaining({ reviewSnapshot: { sha256 } }));
+
+    // Asked for, but the owner cannot open a file from this machine.
+    const remote = setup(peer, "1. Change 1\n\nImage not delivered. The owner cannot open a file from this machine.");
+    expect(await sendReviewSnapshot({ ...remote.args, includeScreenshot: true })).toMatchObject({
+      attached: false, screenshotWithheld: true,
+    });
+    expect(remote.args.prepare).toHaveBeenCalledWith(false);
+  });
+
+  it("regression P2: tells the host a screenshot was asked for only when it was", async () => {
+    const plain = setup(peer, "1. Change 1");
+    await sendReviewSnapshot(plain.args);
+    expect(plain.prepareBatch).toHaveBeenCalledWith(expect.objectContaining({ reviewSnapshot: { sha256: null } }));
+    const asked = setup(peer, "1. Change 1\n\nImage not delivered. The owner cannot open a file from this machine.");
+    await sendReviewSnapshot({ ...asked.args, includeScreenshot: true });
+    expect(asked.prepareBatch).toHaveBeenCalledWith(expect.objectContaining({
+      reviewSnapshot: { sha256: null, requested: true },
+    }));
   });
 
   it("sends text without taking a screenshot for a peer or an off-machine Gateway", async () => {
@@ -217,7 +251,8 @@ describe("send marked document review", () => {
   });
 
   it("resumes an admitted-but-unbatched marked send via Retry for the exact frozen entry and recipient without re-admitting", async () => {
-    const body = `1. @box make this blue\n\nAttachments:\n- Review snapshot: ${image}\n  thumbnail: ${image}`;
+    // T-1128: Retry never asks for a screenshot, so the resumed batch is text only.
+    const body = "1. @box make this blue\nHistory (TH-1): lens-thread history TH-1";
     const f = setup(local, body, true);
     const prepareDeliveryBatch = vi.fn()
       .mockResolvedValueOnce({ batch: null, replayed: false, resumable: true })
@@ -237,15 +272,15 @@ describe("send marked document review", () => {
       delivery: f.args.delivery,
       resumePrepare,
     });
-    expect(result).toMatchObject({ count: 1, attached: true, replayed: false });
-    expect(resumePrepare).toHaveBeenCalledExactlyOnceWith(true);
+    expect(result).toMatchObject({ count: 1, attached: false, screenshotWithheld: false, replayed: false });
+    expect(resumePrepare).toHaveBeenCalledExactlyOnceWith(false);
     expect(f.admit).not.toHaveBeenCalled();
     expect(prepareDeliveryBatch).toHaveBeenNthCalledWith(1, expect.objectContaining({
       recipient: local.recipient, replayOnly: true, reviewSnapshot: { sha256: null },
       members: [{ entryId: "entry1", threadId: "thread1", entryRecipientId: "snap1" }],
     }));
     expect(prepareDeliveryBatch).toHaveBeenNthCalledWith(2, expect.objectContaining({
-      recipient: local.recipient, reviewSnapshot: { sha256 },
+      recipient: local.recipient, reviewSnapshot: { sha256: null },
       members: [{ entryId: "entry1", threadId: "thread1", entryRecipientId: "snap1" }],
     }));
     expect(f.send).toHaveBeenCalledExactlyOnceWith(local, { text: body, key: "lens-comment-review-batch:exact" });

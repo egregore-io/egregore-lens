@@ -4,7 +4,7 @@ Contract §3.2 (FROZEN). The host is the plugin's ONLY door to the kernel:
 - ``command(fn)``: wire name is DERIVED (``<ns>.<fn.__name__>``) — a foreign
   namespace is inexpressible, not merely validated.
 - ``storage`` / ``storage_dir``: private, scoped to the plugin id.
-- ``subscribe`` / ``emit``: capability-gated event streams.
+- ``lanes``: the Lens event bus (T-1170), gated by ``lanes`` / ``laneUses``.
 - ``sidecar(id)``: handles for the plugin's OWN sidecars.
 - ``kernel``: capability-gated read access to kernel services.
 
@@ -18,6 +18,8 @@ from __future__ import annotations
 import json
 import logging
 import os
+import tempfile
+import threading
 from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -26,20 +28,12 @@ from lens.plugin.gate import PluginGateError
 from lens.runtime.command import _REGISTRY, _ipc_wrap
 
 if TYPE_CHECKING:
+    from lens.bus import LaneBus
     from lens.plugin.interop import InteropBroker
     from lens.plugin.manifest import PluginManifest
     from lens.plugin.sidecar import SidecarHandle, SidecarSupervisor
 
 logger = logging.getLogger(__name__)
-
-#: capability → event streams it grants (contract §5)
-_STREAM_CAPABILITY = {
-    "session": "events:session",
-    "turn": "events:turn",
-    "nav": "events:nav",
-    "fleet": "events:fleet",
-}
-
 
 class PluginCommandError(RuntimeError):
     """Raise from a plugin command for a renderer-facing failure. ``kind``
@@ -58,36 +52,116 @@ def _data_root() -> Path:
     return Path.home() / ".local" / "share" / "egregore-lens"
 
 
+def _ensure_private_dir_no_symlink(directory: Path) -> None:
+    if directory.is_symlink():
+        raise ValueError(f"refusing symlink plugin storage directory {directory}")
+    if directory.exists() and not directory.is_dir():
+        raise ValueError(f"refusing non-directory plugin storage path {directory}")
+    directory.mkdir(parents=True, exist_ok=True)
+    if os.name == "posix":
+        os.chmod(directory, 0o700)
+
+
+_STORAGE_LOCKS_GUARD = threading.Lock()
+_STORAGE_LOCKS: dict[Path, threading.RLock] = {}
+
+
+def _storage_lock_for(path: Path) -> threading.RLock:
+    # Normalize parent directory without dereferencing a symlink leaf so distinct
+    # `_Storage` instances targeting the same `storage.json` always share one RLock.
+    key = path.parent.resolve(strict=False) / path.name
+    with _STORAGE_LOCKS_GUARD:
+        lock = _STORAGE_LOCKS.get(key)
+        if lock is None:
+            lock = threading.RLock()
+            _STORAGE_LOCKS[key] = lock
+        return lock
+
+
 class _Storage:
     """Plugin-scoped KV, JSON-file backed (wave-1; swap for a store later
-    without contract change — get/set/delete is the frozen surface)."""
+    without contract change — get/set/delete/update is the frozen surface).
+
+    Protected by a per-path RLock (shared across instances targeting the same
+    storage file) and atomic 0600 writes (0700 parent dir, refusing symlinks on
+    writes) so plugin secrets (bearer, cookies, CSRF, MCP env/headers) and
+    concurrent read-modify-write updates are safe in one place.
+    """
 
     def __init__(self, path: Path):
         self._path = path
+        self._lock = _storage_lock_for(path)
 
-    def _read(self) -> dict[str, Any]:
+    def _read_unlocked(self) -> dict[str, Any]:
+        if self._path.parent.is_symlink() or self._path.is_symlink():
+            logger.error("refusing symlink in plugin storage %s", self._path)
+            return {}
         if not self._path.is_file():
             return {}
         try:
-            return json.loads(self._path.read_text())
+            data = json.loads(self._path.read_text(encoding="utf-8"))
+            return data if isinstance(data, dict) else {}
         except (OSError, json.JSONDecodeError):
             logger.error("plugin storage unreadable at %s", self._path)
             return {}
 
+    def _write_unlocked(self, data: dict[str, Any]) -> None:
+        _ensure_private_dir_no_symlink(self._path.parent)
+        if self._path.is_symlink():
+            raise ValueError(f"refusing symlink plugin storage file {self._path}")
+        encoded = json.dumps(data, indent=1)
+        fd, tmp_name = tempfile.mkstemp(
+            prefix=".storage-", suffix=".tmp", dir=str(self._path.parent)
+        )
+        tmp_path = Path(tmp_name)
+        try:
+            if os.name == "posix":
+                os.fchmod(fd, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                handle.write(encoded)
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.replace(tmp_path, self._path)
+            if os.name == "posix":
+                os.chmod(self._path, 0o600)
+        except BaseException:
+            try:
+                tmp_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+            raise
+
     def get(self, key: str, default: Any = None) -> Any:
-        return self._read().get(key, default)
+        with self._lock:
+            return self._read_unlocked().get(key, default)
 
     def set(self, key: str, value: Any) -> None:
-        data = self._read()
-        data[key] = value
-        self._path.parent.mkdir(parents=True, exist_ok=True)
-        self._path.write_text(json.dumps(data, indent=1))
+        with self._lock:
+            data = self._read_unlocked()
+            data[key] = value
+            self._write_unlocked(data)
+
+    def update(
+        self,
+        key: str,
+        updater: Callable[[Any], Any],
+        default: Any = None,
+    ) -> Any:
+        """Atomically read-modify-write one key under the storage lock."""
+        with self._lock:
+            data = self._read_unlocked()
+            current = data.get(key, default)
+            updated = updater(current)
+            data[key] = updated
+            self._write_unlocked(data)
+            return updated
 
     def delete(self, key: str) -> None:
-        data = self._read()
-        if key in data:
-            del data[key]
-            self._path.write_text(json.dumps(data, indent=1))
+        with self._lock:
+            data = self._read_unlocked()
+            if key in data:
+                del data[key]
+                self._write_unlocked(data)
 
 
 class KernelReads:
@@ -131,6 +205,7 @@ class BackendHost:
         manifest: "PluginManifest",
         supervisor: "SidecarSupervisor | None" = None,
         interop: "InteropBroker | None" = None,
+        lane_bus: "LaneBus | None" = None,
     ):
         self.manifest = manifest
         self.plugin_id = manifest.id
@@ -139,7 +214,8 @@ class BackendHost:
         self.capabilities: frozenset[str] = frozenset(manifest.capabilities)
         self._supervisor = supervisor
         self._interop = interop
-        self._subscriptions: list[tuple[str, Callable]] = []
+        self._lane_bus = lane_bus
+        self._lanes: PluginLanes | None = None
         self._tools: dict[str, tuple[Callable[..., Any], Callable[..., Any] | None]] = {}
         self.kernel = KernelReads(self)
 
@@ -296,50 +372,16 @@ class BackendHost:
 
         return pactree
 
-    # -- events ------------------------------------------------------------
-    def subscribe(self, stream: str, handler: Callable) -> Callable[[], None]:
-        capability = _STREAM_CAPABILITY.get(stream)
-        if capability is None:
-            raise PluginGateError(
-                self.plugin_id, f'subscribe("{stream}")',
-                "unknown event stream",
-                f"Use one of: {', '.join(sorted(_STREAM_CAPABILITY))}",
-            )
-        self.require_capability(capability)
-        entry = (stream, handler)
-        self._subscriptions.append(entry)
-        _stream_subscribers.setdefault(stream, []).append(handler)
+    # -- lanes: the Lens event bus (T-1170) --------------------------------
+    @property
+    def lanes(self) -> "PluginLanes":
+        """The plugin's door to the Lens event bus. Publishing and subscribing
+        are gated by the manifest's ``lanes`` and ``laneUses``."""
+        if self._lanes is None:
+            from lens.bus import default_bus
 
-        def _unsubscribe() -> None:
-            if entry in self._subscriptions:
-                self._subscriptions.remove(entry)
-            handlers = _stream_subscribers.get(stream, [])
-            if handler in handlers:
-                handlers.remove(handler)
-
-        return _unsubscribe
-
-    def emit(self, stream: str, payload: Any) -> None:
-        """Emit onto the plugin's OWN prefix (``<ns>.<stream>``). Gated like
-        ``subscribe`` — emitting a stream kind requires its events capability
-        (beatrice's audit: fleet = read + emit-own, BOTH gated)."""
-        capability = _STREAM_CAPABILITY.get(stream)
-        if capability is None:
-            raise PluginGateError(
-                self.plugin_id, f'emit("{stream}")',
-                "unknown event stream",
-                f"Use one of: {', '.join(sorted(_STREAM_CAPABILITY))}",
-            )
-        self.require_capability(capability)
-        wire_stream = f"{self.namespace}.{stream}"
-        for handler in _stream_subscribers.get(wire_stream, []):
-            try:
-                handler(payload)
-            except Exception:  # subscriber bugs never take the emitter down
-                logger.exception(
-                    "subscriber failed on %s (emitted by %s)",
-                    wire_stream, self.plugin_id,
-                )
+            self._lanes = PluginLanes(self.plugin_id, self._lane_bus or default_bus())
+        return self._lanes
 
     # -- sidecars ----------------------------------------------------------
     def sidecar(self, sidecar_id: str) -> "SidecarHandle":
@@ -375,22 +417,59 @@ class BackendHost:
 
             agent_inventory.unregister_provider(self.plugin_id)
             self._inventory_registered = False
-        for stream, handler in list(self._subscriptions):
-            handlers = _stream_subscribers.get(stream, [])
-            if handler in handlers:
-                handlers.remove(handler)
-        self._subscriptions.clear()
+        if self._lanes is not None:
+            self._lanes.dispose()
 
 
-#: kernel-side stream fan-out: kernel emitters call publish(); plugin
-#: subscriptions land here. Streams: session/turn/nav/fleet + <ns>.<stream>.
-_stream_subscribers: dict[str, list[Callable]] = {}
+class PluginLanes:
+    """``host.lanes``: publish declared changes, set now-lane values, and
+    subscribe to lanes the plugin lists in ``laneUses`` (or owns)."""
 
+    def __init__(self, plugin_id: str, bus: "LaneBus") -> None:
+        self._plugin_id = plugin_id
+        self._bus = bus
+        self._unsubscribes: list[Callable[[], None]] = []
 
-def publish(stream: str, payload: Any) -> None:
-    """Kernel-side entry: fan a kernel event out to plugin subscribers."""
-    for handler in list(_stream_subscribers.get(stream, [])):
-        try:
-            handler(payload)
-        except Exception:
-            logger.exception("plugin subscriber failed on %s", stream)
+    def publish(self, lane: str, event_type: str, payload: Any, *, key: str | None = None,
+                cause: str | None = None, corr: str | None = None, actor: dict[str, str] | None = None,
+                src: dict[str, Any] | None = None, conn: Any = None, via_user: bool = False,
+                tombstone: bool = False) -> Any:
+        return self._bus.publish(self._plugin_id, lane, event_type, payload, key=key, cause=cause,
+                                 corr=corr, actor=actor, src=src, conn=conn, via_user=via_user,
+                                 tombstone=tombstone)
+
+    def tombstones_since(self, lane: str, after_seq: int) -> dict[str, Any]:
+        """Deletions on one of the plugin's own lanes after ``after_seq`` (resume)."""
+        decl = self._bus.registry.lane(lane)
+        if decl is None or decl.plugin_id != self._plugin_id:
+            raise PluginGateError(self._plugin_id, f'lanes.tombstones_since("{lane}")', "is not a lane this plugin declares",
+                                  "Read tombstones only for lanes declared in this plugin's lanes")
+        return self._bus.tombstones_since(lane, after_seq)
+
+    def committed(self, lane: str | None = None) -> None:
+        self._bus.committed(lane)
+
+    def set_now(self, lane: str, event_type: str, key: str, value: Any, *, actor: dict[str, str] | None = None,
+                cause: str | None = None, corr: str | None = None) -> Any:
+        return self._bus.set_now(self._plugin_id, lane, event_type, key, value, actor=actor, cause=cause, corr=corr)
+
+    def bind_store(self, lane: str, path: Path) -> None:
+        """Bind one of the plugin's own event lanes to the SQLite file holding its data."""
+        decl = self._bus.registry.lane(lane)
+        if decl is None or decl.plugin_id != self._plugin_id:
+            raise PluginGateError(self._plugin_id, f'lanes.bind_store("{lane}")', "is not a lane this plugin declares",
+                                  "Bind only lanes declared in this plugin's lanes")
+        self._bus.bind_store(lane, path)
+
+    def subscribe(self, lane: str, handler: Callable[[Any], None], *, on_gap: Callable[[str], None] | None = None) -> Callable[[], None]:
+        unsubscribe, _ack = self._bus.subscribe(self._plugin_id, lane, handler, on_gap=on_gap)
+        self._unsubscribes.append(unsubscribe)
+        return unsubscribe
+
+    def dispose(self) -> None:
+        for unsubscribe in self._unsubscribes:
+            try:
+                unsubscribe()
+            except Exception:
+                logger.exception("lane unsubscribe failed for %s", self._plugin_id)
+        self._unsubscribes.clear()

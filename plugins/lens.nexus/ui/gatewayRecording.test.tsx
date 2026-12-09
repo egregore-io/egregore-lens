@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { fleetLanesFrom } from "./nexusLanes.testShim";
 import { afterEach, expect, it, vi } from "vitest";
 import { render, waitFor } from "@testing-library/react";
 import { createChatPlaneContract } from "@/plugin/chat-plane";
@@ -37,7 +38,7 @@ function setup(mode: string | null = "gateway", rejectPact = false) {
     listeners.set(stream, listener);
     return () => { listeners.delete(stream); };
   });
-  const ctx = { backend: { invoke }, events: { on }, storage: { get: (_key: string, fallback: unknown) => fallback, set: async () => {} }, fail: vi.fn() } as unknown as PluginContext;
+  const ctx = { backend: { invoke }, events: { on }, lanes: fleetLanesFrom({ on }), storage: { get: (_key: string, fallback: unknown) => fallback, set: async () => {} }, fail: vi.fn() } as unknown as PluginContext;
   return {
     ui: new NexusUi(ctx),
     invoke,
@@ -50,7 +51,8 @@ function setup(mode: string | null = "gateway", rejectPact = false) {
 
 it("mounts with no local PACT event capability and keeps live subscriptions", () => {
   const { ui, on } = setup("gateway", true);
-  expect(on.mock.calls.map(([stream]) => stream)).toEqual(["hook-requests", "fleet", "session-stream"]);
+  // T-1170 B1: fleet arrives through ctx.lanes (the shim feeds the agents lane from "fleet").
+  expect(on.mock.calls.map(([stream]) => stream)).toEqual(["hook-requests", "session-stream", "fleet"]);
   ui.dispose();
 });
 

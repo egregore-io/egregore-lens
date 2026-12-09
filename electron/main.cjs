@@ -345,8 +345,15 @@ async function createWindow() {
     process.stdout.write(`[renderer:gone] ${JSON.stringify(details)}\n`);
   });
   // Web links that ask for a new window (Streamdown "Open link", _blank) open in the
-  // system browser; the app never spawns a child window for them.
-  installExternalLinkHandler(win, shell, (line) => process.stderr.write(`${line}\n`));
+  // system browser; the app never spawns a child window for them, and main-frame
+  // navigations away from the pinned app entry are refused (T-1101).
+  installExternalLinkHandler(
+    win,
+    shell,
+    (line) => process.stderr.write(`${line}\n`),
+    undefined,
+    { appEntry: lensAppEntry },
+  );
   installBrowserGuestSecurity(win, session, {
     isKnownPartition: (partition) =>
       Boolean(mockups?.isPartition(partition)) || browserGuestHost.isKnownPartition(partition),

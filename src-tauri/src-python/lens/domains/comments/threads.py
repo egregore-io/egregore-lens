@@ -23,8 +23,11 @@ Rules:
   anything. A thread's subject and project never change, so moving a task
   never touches its threads.
 
-Writes emit ``comment_threads_changed`` after commit with ``{threadId,
-subjectKind, subjectKey, change, entryId?, recipientId?}``.
+Writes announce ``{threadId, subjectKind, subjectKey, change, entryId?,
+recipientId?}``. A ticket or decision discussion's change is queued as
+``thread.changed`` on the board lane inside the write transaction (T-1170
+B3, ``board_lane.stage_thread``); any other subject's is emitted as
+``comment_threads_changed`` after commit.
 """
 from __future__ import annotations
 
@@ -58,6 +61,7 @@ from lens.domains.comments.availability import require_available
 from lens.domains.comments.file_threads import insert_anchor, project_for_path, with_file_anchors
 from lens.domains.comments.metadata import canonical_json, parse_stored as parse_stored_metadata
 from lens.domains.comments.metadata import validate_v1 as validate_metadata
+from lens.domains.projects import board_lane
 from lens.domains.projects.action_items import _read_connection, _write_transaction
 from lens.schemas import (
     CommentAdmissionArgs,
@@ -603,6 +607,20 @@ def _event(thread: CommentThread, change: str, **extra: Any) -> dict[str, Any]:
     }
 
 
+def _stage_change(conn: Any, thread: CommentThread, change: str, **extra: Any) -> dict[str, Any] | None:
+    """In the write transaction: a ticket or decision discussion's change is
+    queued on the board lane and commits with the write; any other subject's
+    payload is returned for ``_notify`` to emit after commit."""
+    payload = _event(thread, change, **extra)
+    return None if board_lane.stage_thread(conn, payload) else payload
+
+
+def _notify(app_handle: "AppHandle", notice: dict[str, Any] | None) -> None:
+    """After commit: the notice ``_stage_change`` left for a non-board subject."""
+    if notice is not None:
+        emit_change(app_handle, _CHANGE_CHANNEL, notice)
+
+
 def _insert_recipient(conn: Any, thread_id: str, identity: tuple[str, str, str, str], now: float) -> str | None:
     """Add an active recipient; returns its id, or None if it was already active."""
     existing = conn.execute(
@@ -1114,7 +1132,8 @@ async def comment_thread_open_impl(
         if subject.kind == "file":
             insert_anchor(conn, thread_id, subject.value, now)
         thread = _require_thread(conn, thread_id)
-    emit_change(app_handle, _CHANGE_CHANNEL, _event(thread, "opened"))
+        notice = _stage_change(conn, thread, "opened")
+    _notify(app_handle, notice)
     return thread
 
 
@@ -1163,9 +1182,10 @@ async def comment_entry_append_impl(
              canonical_json(metadata)),
         )
         entry = _read_entry(conn, thread, number)
-    assert entry is not None
+        assert entry is not None
+        notice = _stage_change(conn, thread, "appended", entryId=entry.id)
     _export_review_thread(thread)
-    emit_change(app_handle, _CHANGE_CHANNEL, _event(thread, "appended", entryId=entry.id))
+    _notify(app_handle, notice)
     return entry
 
 
@@ -1197,8 +1217,9 @@ async def _set_state(body: CommentThreadStateArgs, app_handle: "AppHandle", *, s
         if state == "closed":
             revoked = capabilities().revoke_issued(conn, "thread_id = ?", (thread_id,), "thread_closed")
         thread = _require_thread(conn, thread_id)
+        notice = _stage_change(conn, thread, change)
     _export_review_thread(thread)
-    emit_change(app_handle, _CHANGE_CHANNEL, _event(thread, change))
+    _notify(app_handle, notice)
     capabilities().tidy_credentials(revoked)
     return thread
 
@@ -1268,9 +1289,12 @@ async def comment_recipient_add_impl(
             """,
             (thread_id, *identity),
         ).fetchone()
-    recipient = _recipient_from_row(row)
-    if recipient_id is not None:
-        emit_change(app_handle, _CHANGE_CHANNEL, _event(thread, "recipient_added", recipientId=recipient.id))
+        recipient = _recipient_from_row(row)
+        notice = (
+            None if recipient_id is None
+            else _stage_change(conn, thread, "recipient_added", recipientId=recipient.id)
+        )
+    _notify(app_handle, notice)
     return recipient
 
 
@@ -1292,6 +1316,7 @@ async def comment_recipient_remove_impl(
             raise RuntimeError(f"comment thread recipient not found: {recipient_id}")
         changed = row[7] is None
         revoked: list[str] = []
+        notice = None
         if changed:
             conn.execute(
                 "UPDATE comment_thread_recipients SET removed_at = ? WHERE id = ?",
@@ -1307,8 +1332,8 @@ async def comment_recipient_remove_impl(
                 f"SELECT {_RECIPIENT_COLUMNS} FROM comment_thread_recipients WHERE id = ?",
                 (recipient_id,),
             ).fetchone()
-    if changed:
-        emit_change(app_handle, _CHANGE_CHANNEL, _event(thread, "recipient_removed", recipientId=recipient_id))
+            notice = _stage_change(conn, thread, "recipient_removed", recipientId=recipient_id)
+    _notify(app_handle, notice)
     capabilities().tidy_credentials(revoked)
     return _recipient_from_row(row)
 
@@ -1507,11 +1532,11 @@ async def admit_comment_for_delivery(
         with _comment_write() as conn:
             thread, replayed = freeze_comment_recipients(conn, body, authority, legacy_credentials=written)
             result = caps.admission_result(conn, body.entry_id.strip(), replayed=replayed)
+            notice = None if replayed else _stage_change(conn, thread, "admitted", entryId=result.entry_id)
     except BaseException:
         caps._discard_files_after_rollback(written)
         raise
-    if not replayed:
-        emit_change(app_handle, _CHANGE_CHANNEL, _event(thread, "admitted", entryId=result.entry_id))
+    _notify(app_handle, notice)
     return result
 
 
@@ -1653,7 +1678,7 @@ async def record_comment_receipt(
     if body.state == "not_sent" and message_id is not None:
         raise RuntimeError("not_sent cannot carry a message_id")
     detail = multiline_text(body.detail, "receipt detail", max_len=_DETAIL_MAX)
-    created = False
+    notice = None
     with _comment_write() as conn:
         snapshot = conn.execute(
             "SELECT entry_id, project_id, kind FROM comment_entry_recipients WHERE id = ?", (snapshot_id,)
@@ -1715,13 +1740,8 @@ async def record_comment_receipt(
                     f"SELECT {_RECEIPT_COLUMNS} FROM comment_entry_receipts WHERE id = ?", (receipt_id,)
                 ).fetchone()
             )
-            created = True
-    if created:
-        emit_change(
-            app_handle,
-            _CHANGE_CHANNEL,
-            _event(thread, "receipt", entryId=str(snapshot[0]), recipientId=snapshot_id),
-        )
+            notice = _stage_change(conn, thread, "receipt", entryId=str(snapshot[0]), recipientId=snapshot_id)
+    _notify(app_handle, notice)
     return receipt
 
 

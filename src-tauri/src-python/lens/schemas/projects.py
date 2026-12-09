@@ -29,6 +29,12 @@ class ProjectListResult(BaseModel):
     projects: list[ProjectMeta]
 
 
+class ProjectsCliContext(BaseModel):
+    """Host-derived profile identity for the local CLI's target check."""
+
+    profile_binding: str
+
+
 class CreateProjectArgs(BaseModel):
     name: str
 

@@ -325,6 +325,14 @@
     color: var(--lens-text-secondary);
   }
 
+  .nx-compact-request-cue[data-failed] .lens-aux-notice-strip-label {
+    flex-shrink: 0;
+  }
+
+  .nx-compact-request-cue[data-failed] .lens-aux-notice-strip-detail {
+    color: var(--lens-text-secondary);
+  }
+
   .nx-compact-request-cue[data-failed] .nx-compact-held-cue-icon {
     color: var(--lens-danger);
   }

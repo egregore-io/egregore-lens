@@ -1,20 +1,40 @@
 // @vitest-environment jsdom
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { useEffect } from "react";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { ReviewFile, ReviewMark } from "@/runtime/types/reviews";
+import type { CommentDelivery, CommentDeliveryTarget } from "@/ports/comments/CommentDeliveryPort";
+import { fileOwnerRecipient, type CommentFileOwnershipView } from "@/ports/comments/CommentsPort";
 import type { MockupCanvasProps } from "./MockupCanvas";
 import type { MockupHeaderState } from "./mockupHeader";
-import { MOCKUP_SEND_PENDING, MockupReviewHost, htmlFromDataUrl } from "./MockupReviewHost";
+import { MockupReviewHost, htmlFromDataUrl } from "./MockupReviewHost";
 
 const fixture = vi.hoisted(() => {
-  const review = { open: vi.fn(), content: vi.fn(), note: vi.fn(), edit: vi.fn(), keep: vi.fn(), remove: vi.fn() };
+  const review = {
+    open: vi.fn(),
+    content: vi.fn(),
+    note: vi.fn(),
+    edit: vi.fn(),
+    keep: vi.fn(),
+    remove: vi.fn(),
+    sendEntry: vi.fn(),
+  };
   const readTree = vi.fn();
   const port = {
     subscribe: vi.fn(() => () => undefined),
     appendComment: vi.fn(),
     closeThread: vi.fn(),
     reopenThread: vi.fn(),
+    getFileOwner: vi.fn(),
+    setFileOwner: vi.fn(),
+    listRecipients: vi.fn(async () => []),
+    addRecipient: vi.fn(),
+    admitForDelivery: vi.fn(),
+    recordReceipt: vi.fn(),
+    prepareDeliveryBatch: vi.fn(),
+    recordBatchReceipt: vi.fn(),
   };
   return {
     review,
@@ -22,15 +42,20 @@ const fixture = vi.hoisted(() => {
     runtime: { comments: { review }, workspace: { readTree } },
     port,
     delivery: null as Record<string, unknown> | null,
+    crossDelivery: null as Record<string, unknown> | null,
     activeProjectId: "p-active" as string | null,
     operator: null as { name: string } | null,
     operatorOptions: undefined as { projectId?: string | null } | undefined,
+    realCanvas: false,
   };
 });
 vi.mock("@/runtime", () => ({ useLensRuntimeOptional: () => fixture.runtime }));
 vi.mock("@/ports/comments/runtimeCommentsPort", () => ({ useRuntimeCommentsPort: () => fixture.port }));
 vi.mock("@/stores/extensions/commentDelivery", () => ({
   useProjectCommentDelivery: () => fixture.delivery,
+}));
+vi.mock("@/ui/features/explorer/crossProjectCommentDelivery", () => ({
+  useCrossProjectCommentDelivery: ({ enabled }: { enabled: boolean }) => (enabled ? fixture.crossDelivery : null),
 }));
 vi.mock("@/stores/extensions/operatorIdentity", () => ({
   useOperatorIdentity: (options?: { projectId?: string | null }) => {
@@ -43,13 +68,16 @@ vi.mock("@/ui/features/explorer/useFileReaderComments", () => ({
   fileCommentProjectId: ({ fileProjectId, activeProjectId }: { fileProjectId: string | null; activeProjectId: string | null }) =>
     fileProjectId ?? activeProjectId,
 }));
-vi.mock("./MockupCanvas", () => ({
-  MockupCanvas: (p: MockupCanvasProps) => {
+// T-1128 step 2: a test can mount the real canvas, so it sees the marks a screenshot shows.
+vi.mock("./MockupCanvas", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./MockupCanvas")>();
+  function FakeCanvas(p: MockupCanvasProps) {
     useEffect(() => {
       void window.lensElectron?.mockupPick?.({ webContentsId: 7, picking: p.picking ?? true });
     }, [p.picking]);
     return (
-      <div>
+      <div className="mockups-canvas">
+        <div className="mockups-artboard">
         <span data-testid="served">{`${p.partition} ${p.url}`}</span>
         <button
           type="button"
@@ -75,10 +103,16 @@ vi.mock("./MockupCanvas", () => ({
         </div>
         {p.overlay}
         <div data-testid="mockup-canvas-card">{p.card}</div>
+        </div>
       </div>
     );
-  },
-}));
+  }
+  return {
+    ...actual,
+    MockupCanvas: (p: MockupCanvasProps) =>
+      fixture.realCanvas ? <actual.MockupCanvas {...p} /> : <FakeCanvas {...p} />,
+  };
+});
 
 const PATH = "/work/topic-mockups/notify-settings.html";
 const HTML = "<h1>Réglages</h1>";
@@ -100,7 +134,25 @@ let mockupPick: ReturnType<typeof vi.fn>;
 
 beforeEach(() => {
   vi.clearAllMocks();
+  fixture.realCanvas = false;
   fixture.delivery = null;
+  fixture.crossDelivery = null;
+  fixture.port.getFileOwner.mockImplementation(async (path: string): Promise<CommentFileOwnershipView> => ({
+    path,
+    storageKind: "record",
+    owner: null,
+    source: "none",
+    projectId: null,
+  }));
+  fixture.port.setFileOwner.mockImplementation(async (path: string, owner: CommentFileOwnershipView["owner"]) => ({
+    path,
+    storageKind: "record",
+    owner,
+    source: owner ? "record" : "none",
+    projectId: null,
+    explicitlyCleared: owner === null,
+  }));
+  fixture.port.listRecipients.mockImplementation(async () => []);
   fixture.activeProjectId = "p-active";
   fixture.operator = null;
   fixture.operatorOptions = undefined;
@@ -119,6 +171,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  vi.restoreAllMocks();
   delete (window as { lensElectron?: unknown }).lensElectron;
 });
 
@@ -151,12 +204,12 @@ it("saves a picked element as a review note with its key, quote and rect", async
   );
 });
 
-it("keeps Send off until the shared send path lands, and says so", async () => {
+it("keeps Send off and says why when no agent can receive the notes", async () => {
   render(<MockupReviewHost name="notify-settings" path={PATH} />);
   await screen.findByTestId("served");
   const send = screen.getByRole("button", { name: /^Send/ });
   expect((send as HTMLButtonElement).disabled).toBe(true);
-  expect(send.getAttribute("title")).toBe(MOCKUP_SEND_PENDING);
+  expect(send.getAttribute("title")).toBe("Agent delivery is unavailable");
 });
 
 it("releases the served version when the mock-up closes", async () => {
@@ -353,7 +406,7 @@ it("inSurfaceFrame hides toolbar and rail at rest, publishes header state, and t
   const rail = within(floating as HTMLElement).getByRole("complementary", { name: "Notes" });
   const send = within(rail).getByRole("button", { name: /^Send/ }) as HTMLButtonElement;
   expect(send.disabled).toBe(true);
-  expect(send.getAttribute("title")).toBe(MOCKUP_SEND_PENDING);
+  expect(send.getAttribute("title")).toBe("Agent delivery is unavailable");
 
   fireEvent.click(within(rail).getByRole("button", { name: "Close notes" }));
   expect(header!.notesOpen).toBe(false);
@@ -902,7 +955,7 @@ it("offers @mention autocomplete in draft and reply, inserts @name + chip, keeps
   fireEvent.click(await screen.findByRole("option", { name: /coordinator/i }));
   expect(draftField.value).toContain("@coordinator ");
   expect(screen.getByRole("group", { name: "Mentions" }).textContent).toContain("@coordinator");
-  expect(screen.getByRole("group", { name: "Mentions" }).textContent).toContain("Not sent yet — mockup delivery lands next.");
+  expect(screen.getByRole("group", { name: "Mentions" }).textContent).not.toContain("mockup delivery lands next");
 
   // Reply @mention flow on an existing note
   const rail = screen.getByRole("complementary", { name: "Notes" });
@@ -1140,3 +1193,551 @@ it("passes file projectId null (not activeProjectId) to operator attribution for
   expect(within(card).getByText("You")).toBeTruthy();
   expect(within(card).queryByText("Operator")).toBeNull();
 });
+
+// T-1172: notes reach the agent who owns the mock-up, inside or outside a project.
+
+const GATEWAY = "http://127.0.0.1:4100";
+const SNAPSHOT = "a".repeat(64);
+const BATCH_BODY =
+  "HTML review comments on " + PATH + ":\n\n1. Tighten header\n\nAttachments:\n- Review snapshot: /lens/review-snapshots/a.png\n  thumbnail: /lens/review-snapshots/a.png";
+
+function rosterTarget(name: string): CommentDeliveryTarget {
+  const direct = { providerId: "lens.nexus", gatewayUrl: GATEWAY, agentId: `a_${name}`, node: null };
+  return { linkId: `roster:${name}`, label: name, state: "online", recipient: fileOwnerRecipient(direct), direct, unlinked: true };
+}
+
+function rosterDelivery(targets: CommentDeliveryTarget[], send = vi.fn<CommentDelivery["send"]>(async () => ({
+  status: "accepted" as const,
+  providerId: "lens.nexus",
+  messageId: "m1",
+}))): CommentDelivery {
+  return {
+    loading: false,
+    targets,
+    projectManagerLinkId: null,
+    askerLinkId: null,
+    assigneeLinkId: null,
+    unavailableReason: null,
+    send,
+  } as CommentDelivery;
+}
+
+function looseMark(id: string, number: number, body: string): ReviewMark {
+  const mark = makeMark(id, number, "open");
+  return {
+    ...mark,
+    thread: { ...mark.thread, project_id: null },
+    entries: [{ ...mark.entries[0]!, id: `e-${id}`, body }],
+  } as unknown as ReviewMark;
+}
+
+function storedOwner(target: CommentDeliveryTarget): CommentFileOwnershipView {
+  return {
+    path: PATH,
+    storageKind: "record",
+    owner: { kind: "agent", id: target.label, label: target.label, direct: target.direct },
+    source: "record",
+    projectId: null,
+  };
+}
+
+function showCanvas(container: HTMLElement) {
+  vi.spyOn(document.documentElement, "clientWidth", "get").mockReturnValue(1000);
+  vi.spyOn(document.documentElement, "clientHeight", "get").mockReturnValue(800);
+  vi.spyOn(container.querySelector<HTMLElement>(".mockups-canvas")!, "getBoundingClientRect")
+    .mockReturnValue(new DOMRect(0, 0, 900, 700));
+  vi.spyOn(container.querySelector<HTMLElement>(".mockups-artboard")!, "getBoundingClientRect")
+    .mockReturnValue(new DOMRect(20, 20, 860, 1200));
+  // T-1128 step 2: a screenshot needs each sent note's pin on the visible canvas.
+  container.querySelectorAll<HTMLElement>("[data-review-pin]").forEach((pin, index) => {
+    vi.spyOn(pin, "getBoundingClientRect").mockReturnValue(new DOMRect(100, 100 + index * 40, 19, 19));
+  });
+}
+
+function wireBatch(target: CommentDeliveryTarget, marks: ReviewMark[]) {
+  fixture.review.sendEntry.mockImplementation(async (_path: string, threadId: string, _version?: number, entryId?: string) => {
+    const mark = marks.find((m) => m.thread.id === threadId)!;
+    return entryId ? mark.entries.find((e) => e.id === entryId)! : mark.entries.at(-1)!;
+  });
+  fixture.port.admitForDelivery.mockImplementation(async (entryId: string) => ({
+    recipients: [{ recipient: target.recipient, snapshotId: `s-${entryId}`, label: target.label }],
+  }));
+  fixture.port.prepareDeliveryBatch.mockResolvedValue({
+    replayed: false,
+    batch: { id: "b1", state: "pending", idempotencyKey: "k1", members: marks.map(() => ({})), messageBody: BATCH_BODY },
+  });
+  fixture.port.recordBatchReceipt.mockResolvedValue({});
+  const capture = vi.fn(async (_bounds: { x: number; y: number; width: number; height: number }) => ({ sha256: SNAPSHOT }));
+  window.lensElectron = {
+    ...(window.lensElectron as object),
+    captureReviewSnapshot: capture,
+  } as unknown as NonNullable<Window["lensElectron"]>;
+  return capture;
+}
+
+it("defaults the owner of a mock-up outside any project to the agent whose chat message opened it", async () => {
+  const coordinator = rosterTarget("coordinator");
+  fixture.crossDelivery = rosterDelivery([coordinator, rosterTarget("bravo")]) as unknown as Record<string, unknown>;
+  fixture.review.open.mockResolvedValue({ ...doc(), project_id: null });
+  render(<MockupReviewHost name="notify-settings" path={PATH} sourceAgent="coordinator" />);
+  await waitFor(() =>
+    expect(fixture.port.setFileOwner).toHaveBeenCalledWith(PATH, {
+      kind: "agent",
+      id: "coordinator",
+      label: "coordinator",
+      direct: coordinator.direct,
+    }),
+  );
+  expect(await screen.findByRole("button", { name: "File owner: @coordinator" })).toBeTruthy();
+});
+
+it("falls back to the folder's .mockup-owner for a mock-up outside any project", async () => {
+  const worker = rosterTarget("bravo");
+  fixture.crossDelivery = rosterDelivery([rosterTarget("coordinator"), worker]) as unknown as Record<string, unknown>;
+  fixture.review.open.mockResolvedValue({ ...doc(), project_id: null });
+  fixture.port.getFileOwner.mockResolvedValue({
+    path: PATH,
+    storageKind: "record",
+    owner: { kind: "agent", id: "bravo", label: "bravo", recipient: null },
+    source: "mockup_owner",
+    projectId: null,
+  });
+  render(<MockupReviewHost name="notify-settings" path={PATH} />);
+  await waitFor(() =>
+    expect(fixture.port.setFileOwner).toHaveBeenCalledWith(PATH, { kind: "agent", id: "bravo", label: "bravo", direct: worker.direct }),
+  );
+  expect(await screen.findByRole("button", { name: "File owner: @bravo" })).toBeTruthy();
+});
+
+it("the maker in.mockup-owner outranks the agent whose chat opened the mock-up", async () => {
+  const scribe = rosterTarget("scribe");
+  fixture.crossDelivery = rosterDelivery([rosterTarget("coordinator"), scribe]) as unknown as Record<string, unknown>;
+  fixture.review.open.mockResolvedValue({ ...doc(), project_id: null });
+  fixture.port.getFileOwner.mockResolvedValue({
+    path: PATH,
+    storageKind: "record",
+    owner: { kind: "agent", id: "Scribe", label: "Scribe", recipient: null },
+    source: "mockup_owner",
+    projectId: null,
+  });
+  render(<MockupReviewHost name="notify-settings" path={PATH} sourceAgent="coordinator" />);
+  await waitFor(() =>
+    expect(fixture.port.setFileOwner).toHaveBeenCalledWith(PATH, {
+      kind: "agent",
+      id: "scribe",
+      label: "scribe",
+      direct: scribe.direct,
+    }),
+  );
+  expect(fixture.port.setFileOwner).toHaveBeenCalledTimes(1);
+  expect(await screen.findByRole("button", { name: "File owner: @scribe" })).toBeTruthy();
+});
+
+it("never saves the chat agent over a.mockup-owner it cannot reach", async () => {
+  fixture.crossDelivery = rosterDelivery([rosterTarget("coordinator")]) as unknown as Record<string, unknown>;
+  fixture.review.open.mockResolvedValue({ ...doc(), project_id: null });
+  fixture.port.getFileOwner.mockResolvedValue({
+    path: PATH,
+    storageKind: "record",
+    owner: { kind: "agent", id: "Scribe", label: "Scribe", recipient: null },
+    source: "mockup_owner",
+    projectId: null,
+  });
+  render(<MockupReviewHost name="notify-settings" path={PATH} sourceAgent="coordinator" />);
+  expect(await screen.findByRole("button", { name: "File owner: @Scribe" })).toBeTruthy();
+  await act(async () => undefined);
+  expect(fixture.port.setFileOwner).not.toHaveBeenCalled();
+});
+
+it("never saves the chat agent over a.mockup-owner naming Operator", async () => {
+  fixture.crossDelivery = rosterDelivery([rosterTarget("coordinator")]) as unknown as Record<string, unknown>;
+  fixture.review.open.mockResolvedValue({ ...doc(), project_id: null });
+  fixture.port.getFileOwner.mockResolvedValue({
+    path: PATH,
+    storageKind: "record",
+    owner: { kind: "human", id: "operator", label: "Operator", recipient: null },
+    source: "mockup_owner",
+    projectId: null,
+  });
+  render(<MockupReviewHost name="notify-settings" path={PATH} sourceAgent="coordinator" />);
+  expect(await screen.findByRole("button", { name: "File owner: Operator" })).toBeTruthy();
+  await act(async () => undefined);
+  expect(fixture.port.setFileOwner).not.toHaveBeenCalled();
+});
+
+it("keeps an owner already stored in Lens over the chat it was opened from", async () => {
+  const worker = rosterTarget("bravo");
+  fixture.crossDelivery = rosterDelivery([rosterTarget("coordinator"), worker]) as unknown as Record<string, unknown>;
+  fixture.review.open.mockResolvedValue({ ...doc(), project_id: null });
+  fixture.port.getFileOwner.mockResolvedValue(storedOwner(worker));
+  render(<MockupReviewHost name="notify-settings" path={PATH} sourceAgent="coordinator" />);
+  expect(await screen.findByRole("button", { name: "File owner: @bravo" })).toBeTruthy();
+  await act(async () => undefined);
+  expect(fixture.port.setFileOwner).not.toHaveBeenCalled();
+});
+
+it("puts the owner chip in the pane header when hosted in the surface frame", async () => {
+  const coordinator = rosterTarget("coordinator");
+  fixture.crossDelivery = rosterDelivery([coordinator]) as unknown as Record<string, unknown>;
+  fixture.review.open.mockResolvedValue({ ...doc(), project_id: null });
+  fixture.port.getFileOwner.mockResolvedValue(storedOwner(coordinator));
+  let header: MockupHeaderState | null = null;
+  render(
+    <MockupReviewHost inSurfaceFrame name="notify-settings" onHeaderChange={(next) => (header = next)} path={PATH} />,
+  );
+  await screen.findByTestId("served");
+  await waitFor(() => expect(header?.ownerControl).toBeTruthy());
+  render(<>{header!.ownerControl}</>);
+  expect(await screen.findByRole("button", { name: "File owner: @coordinator" })).toBeTruthy();
+});
+
+it.each([false, true])("Send all delivers every unsent note to the owner in one marked batch, outside any project (screenshot asked: %s)", async (asked) => {
+  // T-1128: the mock-up screenshot goes only when the camera toggle is on.
+  const coordinator = rosterTarget("coordinator");
+  const delivery = rosterDelivery([coordinator]);
+  fixture.crossDelivery = delivery as unknown as Record<string, unknown>;
+  const marks = [looseMark("t1", 1, "Tighten header"), looseMark("t2", 2, "Bigger button")];
+  fixture.review.open.mockResolvedValue({ ...doc(marks), project_id: null });
+  fixture.port.getFileOwner.mockResolvedValue(storedOwner(coordinator));
+  const capture = wireBatch(coordinator, marks);
+  const { container } = render(<MockupReviewHost name="notify-settings" path={PATH} />);
+  await screen.findByTestId("served");
+  showCanvas(container);
+  const send = await screen.findByRole("button", { name: "Send 2 to coordinator" });
+  await waitFor(() => expect((send as HTMLButtonElement).disabled).toBe(false));
+  const toggle = screen.getByRole("button", { name: "Include screenshot" });
+  expect(toggle.getAttribute("aria-pressed")).toBe("false");
+  if (asked) fireEvent.click(toggle);
+  fireEvent.click(send);
+  await waitFor(() => expect(delivery.send).toHaveBeenCalledExactlyOnceWith(coordinator, { text: BATCH_BODY, key: "k1" }));
+  expect(fixture.port.admitForDelivery).toHaveBeenCalledWith("e-t1", [], { fileOwner: coordinator.direct, forBatch: true });
+  expect(fixture.port.admitForDelivery).toHaveBeenCalledWith("e-t2", [], { fileOwner: coordinator.direct, forBatch: true });
+  expect(fixture.port.prepareDeliveryBatch).toHaveBeenCalledWith(
+    expect.objectContaining({
+      path: PATH,
+      recipient: coordinator.recipient,
+      members: [
+        { entryRecipientId: "s-e-t1", threadId: "t1", entryId: "e-t1" },
+        { entryRecipientId: "s-e-t2", threadId: "t2", entryId: "e-t2" },
+      ],
+      reviewSnapshot: { sha256: asked ? SNAPSHOT : null },
+    }),
+  );
+  expect(capture).toHaveBeenCalledTimes(asked ? 1 : 0);
+  expect(fixture.port.recordBatchReceipt).toHaveBeenCalledWith("b1", {
+    state: "accepted_by_bus",
+    providerId: "lens.nexus",
+    messageId: "m1",
+  });
+  expect(await screen.findByText(/Sent 2 notes to coordinator/)).toBeTruthy();
+});
+
+it("offers @mention candidates for a mock-up outside any project and delivers a mentioned note", async () => {
+  const coordinator = rosterTarget("coordinator");
+  const delivery = rosterDelivery([coordinator, rosterTarget("bravo")]);
+  fixture.crossDelivery = delivery as unknown as Record<string, unknown>;
+  const created = looseMark("t-new", 1, "@coordinator tighten this");
+  let current: ReviewFile = { ...doc(), project_id: null };
+  fixture.review.open.mockImplementation(async () => current);
+  fixture.review.note.mockImplementation(async () => {
+    current = { ...doc([created]), project_id: null };
+    return { ...current, created_thread_id: "t-new" };
+  });
+  const capture = wireBatch(coordinator, [created]);
+  const { container } = render(<MockupReviewHost name="notify-settings" path={PATH} />);
+  await screen.findByTestId("served");
+  showCanvas(container);
+
+  fireEvent.click(screen.getByText("Pick element"));
+  const field = screen.getByRole("textbox", { name: /what should change/i }) as HTMLTextAreaElement;
+  field.focus();
+  fireEvent.change(field, { target: { value: "@tr", selectionStart: 3 } });
+  fireEvent.click(await screen.findByRole("option", { name: /coordinator/i }));
+  expect(field.value).toContain("@coordinator ");
+  fireEvent.change(field, { target: { value: "@coordinator tighten this" } });
+  fireEvent.click(screen.getByText("Save"));
+
+  await waitFor(() => expect(delivery.send).toHaveBeenCalledTimes(1));
+  expect(fixture.review.sendEntry).toHaveBeenCalledWith(PATH, "t-new", 1, "e-t-new");
+  expect(fixture.port.admitForDelivery).toHaveBeenCalledWith("e-t-new", [], {
+    directRecipient: { endpoint: coordinator.direct, label: "coordinator" },
+    forBatch: true,
+  });
+  expect((delivery.send as ReturnType<typeof vi.fn>).mock.calls[0]![0]).toEqual(coordinator);
+  // T-1128: a mention sends the note without a screenshot.
+  expect(capture).not.toHaveBeenCalled();
+  expect(fixture.port.prepareDeliveryBatch).toHaveBeenCalledWith(expect.objectContaining({ reviewSnapshot: { sha256: null } }));
+});
+
+it("regression a standalone mock-up resolves @Maintainer over a stale same-name project link and names who was not sent", async () => {
+  // Operator's case: discussion owns the mock-up (no project). Maintainer is live on the roster and
+  // also linked into a project under an older session id, so the roster cannot shadow
+  // that link and the cross-project delivery carries two "Maintainer" targets.
+  const names = ["Maintainer", "Orst", "nel", "discussion", "integrator", "Tester", "coordinator"];
+  const live = Object.fromEntries(names.map((name) => [name, rosterTarget(name)]));
+  const staleIntegratorLink: CommentDeliveryTarget = {
+    linkId: "link-egregore-lens-maintainer", label: "Maintainer", state: "online",
+    recipient: { projectId: "egregore-lens", kind: "nexus-agent", source: GATEWAY, targetId: "a_s_old_orbit_session" },
+  };
+  const delivery = rosterDelivery([...names.map((name) => live[name]!), staleIntegratorLink]);
+  fixture.crossDelivery = delivery as unknown as Record<string, unknown>;
+  fixture.port.getFileOwner.mockResolvedValue(storedOwner(live.discussion!));
+  const body = "trying to add someone else like @Maintainer however Maintainer doesnt resolve @coordinator";
+  const created = looseMark("t-maintainer", 1, body);
+  let current: ReviewFile = { ...doc(), project_id: null };
+  fixture.review.open.mockImplementation(async () => current);
+  fixture.review.note.mockImplementation(async () => {
+    current = { ...doc([created]), project_id: null };
+    return { ...current, created_thread_id: "t-maintainer" };
+  });
+  wireBatch(live.Maintainer!, [created]);
+  // T-1128: a mention send carries no screenshot, so the host builds a text-only body.
+  fixture.port.prepareDeliveryBatch.mockResolvedValue({
+    replayed: false,
+    batch: {
+      id: "b1", state: "pending", idempotencyKey: "k1", members: [{}],
+      messageBody: `HTML review comments on ${PATH}:\n\n1. ${body}\nHistory (TH-1): lens-thread history TH-1`,
+    },
+  });
+  const { container } = render(<MockupReviewHost name="compact-composer-mockups" path={PATH} />);
+  await screen.findByTestId("served");
+  showCanvas(container);
+
+  fireEvent.click(screen.getByText("Pick element"));
+  const field = screen.getByRole("textbox", { name: /what should change/i }) as HTMLTextAreaElement;
+  field.focus();
+  fireEvent.change(field, { target: { value: "@Or", selectionStart: 3 } });
+  expect(await screen.findByRole("option", { name: /Maintainer/ })).toBeTruthy();
+  fireEvent.change(field, { target: { value: body } });
+  fireEvent.click(screen.getByText("Save"));
+
+  await waitFor(() => expect(delivery.send).toHaveBeenCalledTimes(1));
+  expect((delivery.send as ReturnType<typeof vi.fn>).mock.calls[0]![0]).toEqual(live.Maintainer);
+  expect(fixture.port.admitForDelivery).toHaveBeenCalledExactlyOnceWith("e-t-maintainer", [], {
+    directRecipient: { endpoint: live.Maintainer!.direct, label: "Maintainer" },
+    forBatch: true,
+  });
+  expect(await screen.findByText(/Sent 1 note to Maintainer\..*Not sent to @coordinator/)).toBeTruthy();
+});
+
+// T-1128 step 2: "if I send a screenshot it should have a mark of what I was talking about."
+// The mock-up canvas draws each note as a box on the element and a numbered pin. These tests
+// mount the real canvas and look at what is on it while Lens captures.
+
+const MARK_STYLES = [
+  readFileSync(resolve(__dirname, "../explorer/review/ReviewPages.css"), "utf8"),
+  readFileSync(resolve(__dirname, "./mockups.css"), "utf8"),
+]
+  .join("\n")
+  .replace(/\/\*[\s\S]*?\*\//g, "");
+/** Style rules in source order; jsdom does not resolve var() or lay out, so the test applies them. */
+const MARK_RULES = [...MARK_STYLES.matchAll(/([^{}]+)\{([^{}]*)\}/g)]
+  .map((m) => ({ selector: m[1]!.trim(), body: m[2]! }))
+  .filter((rule) => rule.selector && !rule.selector.startsWith("@"));
+
+function ruleMatches(element: Element, selector: string): boolean {
+  try {
+    return element.matches(selector);
+  } catch {
+    return false;
+  }
+}
+
+/** The value the last matching rule declares for `property` on this element, if any. */
+function declared(element: Element, property: string): string | null {
+  const name = property.replace(/[-]/g, "\\-");
+  let value: string | null = null;
+  for (const rule of MARK_RULES) {
+    if (!ruleMatches(element, rule.selector)) continue;
+    const found = rule.body.match(new RegExp(`(?:^|;)\\s*${name}\\s*:\\s*([^;]+)`));
+    if (found) value = found[1]!.trim();
+  }
+  return value;
+}
+
+/** A custom property inherits: the nearest element that declares it wins. */
+function inherited(element: Element, property: string): string | null {
+  for (let node: Element | null = element; node; node = node.parentElement) {
+    const value = declared(node, property);
+    if (value) return value;
+  }
+  return null;
+}
+
+/** Whether a capture-time rule hides this element or one of its ancestors. */
+function hiddenWhileCapturing(element: Element): boolean {
+  const hiding = MARK_RULES.filter(
+    (rule) =>
+      rule.selector.includes("data-review-snapshot-capturing") &&
+      /(?:visibility\s*:\s*hidden|display\s*:\s*none)/.test(rule.body),
+  );
+  for (let node: Element | null = element; node; node = node.parentElement) {
+    if (hiding.some((rule) => ruleMatches(node!, rule.selector))) return true;
+  }
+  return false;
+}
+
+/** How Files draws a mark on an HTML review sheet: the style a mock-up mark reuses. */
+function filesHtmlMarkStyle() {
+  const sheet = document.createElement("div");
+  sheet.className = "review-sheet review-sheet-html";
+  sheet.innerHTML =
+    '<div class="review-page-mark-group"><div class="review-page-mark"></div><button class="review-page-pin">1</button></div>';
+  document.body.append(sheet);
+  try {
+    const box = sheet.querySelector(".review-page-mark")!;
+    const pin = sheet.querySelector(".review-page-pin")!;
+    return {
+      boxBorder: declared(box, "border"),
+      boxColour: inherited(box, "--mark"),
+      pinBackground: declared(pin, "background"),
+      pinColour: declared(pin, "color"),
+    };
+  } finally {
+    sheet.remove();
+  }
+}
+
+type MarkSeen = {
+  id: string;
+  number: string | null;
+  box: { left: string; top: string; width: string; height: string } | null;
+  boxBorder: string | null;
+  boxColour: string | null;
+  pinBackground: string | null;
+  pinColour: string | null;
+  hidden: boolean;
+  pinInsideCapture: boolean;
+};
+
+function marksOnCanvas(root: ParentNode, ids: string[], bounds: { x: number; y: number; width: number; height: number }) {
+  return ids.map((id): MarkSeen => {
+    const pin = root.querySelector<HTMLElement>(`[data-review-pin="${id}"]`);
+    const box = pin?.closest(".review-page-mark-group")?.querySelector<HTMLElement>(".review-page-mark") ?? null;
+    const rect = pin?.getBoundingClientRect();
+    const cx = rect ? rect.x + rect.width / 2 : NaN;
+    const cy = rect ? rect.y + rect.height / 2 : NaN;
+    return {
+      id,
+      number: pin?.textContent ?? null,
+      box: box ? { left: box.style.left, top: box.style.top, width: box.style.width, height: box.style.height } : null,
+      boxBorder: box ? declared(box, "border") : null,
+      boxColour: box ? inherited(box, "--mark") : null,
+      pinBackground: pin ? declared(pin, "background") : null,
+      pinColour: pin ? declared(pin, "color") : null,
+      hidden: Boolean((pin && hiddenWhileCapturing(pin)) || (box && hiddenWhileCapturing(box))),
+      pinInsideCapture:
+        Boolean(rect && rect.width > 0 && rect.height > 0) &&
+        cx >= bounds.x && cx < bounds.x + bounds.width && cy >= bounds.y && cy < bounds.y + bounds.height,
+    };
+  });
+}
+
+/** Lay the real canvas's pins where the mock-up artboard puts them (artboard at 20,20, 860 x 1200). */
+function placePins(container: HTMLElement, rects: Record<string, [number, number, number, number]>) {
+  for (const [id, [x, y]] of Object.entries(rects)) {
+    const pin = container.querySelector<HTMLElement>(`[data-review-pin="${id}"]`)!;
+    vi.spyOn(pin, "getBoundingClientRect").mockReturnValue(new DOMRect(20 + x * 860 - 9.5, 20 + y * 1200 - 9.5, 19, 19));
+  }
+}
+
+function markAt(id: string, number: number, body: string, rect: [number, number, number, number]): ReviewMark {
+  return { ...looseMark(id, number, body), rect } as ReviewMark;
+}
+
+it("regression with Include screenshot on, the mock-up capture shows a numbered box on every element being sent", async () => {
+  fixture.realCanvas = true;
+  const coordinator = rosterTarget("coordinator");
+  const delivery = rosterDelivery([coordinator]);
+  fixture.crossDelivery = delivery as unknown as Record<string, unknown>;
+  const rects: Record<string, [number, number, number, number]> = {
+    t1: [0.1, 0.2, 0.3, 0.1],
+    t2: [0.5, 0.4, 0.2, 0.05],
+  };
+  const marks = [markAt("t1", 1, "Tighten header", rects.t1!), markAt("t2", 2, "Bigger button", rects.t2!)];
+  fixture.review.open.mockResolvedValue({ ...doc(marks), project_id: null });
+  fixture.port.getFileOwner.mockResolvedValue(storedOwner(coordinator));
+  const capture = wireBatch(coordinator, marks);
+  const { container } = render(<MockupReviewHost name="notify-settings" path={PATH} />);
+  await screen.findByTestId("mockups-webview");
+  showCanvas(container);
+  placePins(container, rects);
+  let seen: MarkSeen[] = [];
+  let capturing: string | null = null;
+  capture.mockImplementation(async (bounds: { x: number; y: number; width: number; height: number }) => {
+    capturing = container.querySelector(".review-host")!.getAttribute("data-review-snapshot-capturing");
+    seen = marksOnCanvas(container, ["t1", "t2"], bounds);
+    return { sha256: SNAPSHOT };
+  });
+  const send = await screen.findByRole("button", { name: "Send 2 to coordinator" });
+  await waitFor(() => expect((send as HTMLButtonElement).disabled).toBe(false));
+  fireEvent.click(screen.getByRole("button", { name: "Include screenshot" }));
+  fireEvent.click(send);
+  await waitFor(() => expect(delivery.send).toHaveBeenCalledOnce());
+  expect(capture).toHaveBeenCalledExactlyOnceWith({ x: 20, y: 20, width: 860, height: 680 });
+  expect(capturing).toBe("true");
+  const files = filesHtmlMarkStyle();
+  expect(files.boxColour).toBeTruthy();
+  expect(files.pinBackground).toBeTruthy();
+  const pct = (n: number) => `${n * 100}%`;
+  expect(seen).toEqual(
+    (["t1", "t2"] as const).map((id, index) => ({
+      id,
+      number: String(index + 1),
+      // The box sits on the element's rect, as on the page.
+      box: { left: pct(rects[id]![0]), top: pct(rects[id]![1]), width: pct(rects[id]![2]), height: pct(rects[id]![3]) },
+      // Drawn as Files draws a mark on an HTML sheet: a grey box and a white pin with a black number.
+      boxBorder: files.boxBorder,
+      boxColour: files.boxColour,
+      pinBackground: files.pinBackground,
+      pinColour: files.pinColour,
+      hidden: false,
+      pinInsideCapture: true,
+    })),
+  );
+  expect(fixture.port.prepareDeliveryBatch).toHaveBeenCalledWith(
+    expect.objectContaining({ reviewSnapshot: { sha256: SNAPSHOT } }),
+  );
+});
+
+it.each([true, false])(
+  "regression a note whose mark is off the captured canvas (screenshot asked: %s)",
+  async (asked) => {
+    fixture.realCanvas = true;
+    const coordinator = rosterTarget("coordinator");
+    const delivery = rosterDelivery([coordinator]);
+    fixture.crossDelivery = delivery as unknown as Record<string, unknown>;
+    const rects: Record<string, [number, number, number, number]> = {
+      t1: [0.1, 0.2, 0.3, 0.1],
+      // Below the fold: the canvas shows the artboard only down to y = 700.
+      t2: [0.1, 0.8, 0.3, 0.1],
+    };
+    const marks = [markAt("t1", 1, "Tighten header", rects.t1!), markAt("t2", 2, "Bigger button", rects.t2!)];
+    fixture.review.open.mockResolvedValue({ ...doc(marks), project_id: null });
+    fixture.port.getFileOwner.mockResolvedValue(storedOwner(coordinator));
+    const capture = wireBatch(coordinator, marks);
+    const { container } = render(<MockupReviewHost name="notify-settings" path={PATH} />);
+    await screen.findByTestId("mockups-webview");
+    showCanvas(container);
+    placePins(container, rects);
+    const send = await screen.findByRole("button", { name: "Send 2 to coordinator" });
+    await waitFor(() => expect((send as HTMLButtonElement).disabled).toBe(false));
+    if (asked) fireEvent.click(screen.getByRole("button", { name: "Include screenshot" }));
+    fireEvent.click(send);
+    if (asked) {
+      // A screenshot without note 2's mark would not show what it is about: nothing is sent.
+      expect(await screen.findByText(/note 2 .*on the canvas/i)).toBeTruthy();
+      expect(capture).not.toHaveBeenCalled();
+      expect(fixture.port.admitForDelivery).not.toHaveBeenCalled();
+      expect(fixture.port.prepareDeliveryBatch).not.toHaveBeenCalled();
+      expect(delivery.send).not.toHaveBeenCalled();
+    } else {
+      // The default stays: no screenshot, so where the marks are does not matter.
+      await waitFor(() => expect(delivery.send).toHaveBeenCalledOnce());
+      expect(capture).not.toHaveBeenCalled();
+      expect(fixture.port.prepareDeliveryBatch).toHaveBeenCalledWith(
+        expect.objectContaining({ reviewSnapshot: { sha256: null } }),
+      );
+    }
+  },
+);

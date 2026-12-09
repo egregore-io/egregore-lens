@@ -30,7 +30,6 @@ from lens_nexus_plugin.bridge_models import (
     NexusCompactArgs,
     NexusDmHistoryArgs,
     NexusEmptyArgs,
-    NexusHistoryArgs,
     NexusInterruptArgs,
     NexusObserveArgs,
     NexusPromptArgs,
@@ -38,6 +37,7 @@ from lens_nexus_plugin.bridge_models import (
     NexusReadMessageArgs,
     NexusSearchArgs,
     NexusSteerArgs,
+    NexusThreadHistoryArgs,
 )
 
 
@@ -105,16 +105,10 @@ class _App:
 
 
 def _backend() -> NexusBackend:
-    backend = object.__new__(NexusBackend)
-    backend._host = _Host()
-    backend._terminals = {}
-    backend._fleet = None
+    backend = NexusBackend(_Host())
     backend._bus_topics = ()
     backend._rest_provenance_count = 0
-    backend._observers = ObserveRegistry()
     backend._session_source_generation = "fixture-generation"
-    backend._portable_scope = None
-    backend._portable_clients = {}
     return backend
 
 
@@ -266,7 +260,7 @@ async def test_gateway_read_matrix_returns_portable_values_without_pact_or_termi
 
     status = await backend.status(NexusEmptyArgs(), app)
     threads = await backend.threads(NexusEmptyArgs(), app)
-    thread_history = await backend.thread_history(NexusHistoryArgs(name="core"), app)
+    thread_history = await backend.thread_history(NexusThreadHistoryArgs(name="core"), app)
     dm_history = await backend.dm_history(
         NexusDmHistoryArgs(name="a_bravo", me="a_alice"), app
     )
@@ -288,9 +282,12 @@ async def test_gateway_read_matrix_returns_portable_values_without_pact_or_termi
         "error": None,
         "writeAuthenticated": True,
         "recordingMode": "gateway",
+        "localOperatorName": None,
+        "localOperatorProject": None,
+        "sourceGeneration": "fixture-generation",
     }
     assert threads.model_dump(by_alias=True)["threads"] == [
-        {"name": "core", "members": ["a_bravo"], "lastAt": 9}
+        {"name": "core", "threadId": None, "members": ["a_bravo"], "lastAt": 9}
     ]
     assert thread_history.model_dump(by_alias=True)["entries"][0]["messageId"] == "m_thread"
     assert dm_history.model_dump(by_alias=True)["entries"][0]["messageId"] == "m_dm"
@@ -716,7 +713,9 @@ async def test_portable_resource_results_match_the_frozen_backend_shapes() -> No
     )
 
     assert (await nexus.threads.list()).model_dump(by_alias=True) == {
-        "threads": [{"name": "core", "members": ["a_bravo"], "lastAt": 9}]
+        "threads": [
+            {"name": "core", "threadId": None, "members": ["a_bravo"], "lastAt": 9}
+        ]
     }
     assert (await nexus.agents.show("a_bravo")).model_dump(by_alias=True) == {
         "agent": {

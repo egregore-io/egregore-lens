@@ -2,6 +2,7 @@
 // T-1082 failing repros on Lens main (f6db13a3f, including Vector's V7 9de8a2752):
 // Proves concrete mechanisms where Lens rail and/or chat stop updating completely
 // until a Ctrl+R reload.
+import { fleetLanesFrom } from "./nexusLanes.testShim";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { PluginContext } from "./plugin-api";
 import { NexusUi } from "./runtime";
@@ -202,16 +203,18 @@ describe("Lens main UI stall-until-reload reproductions", () => {
       }
       return {};
     });
+    const events = {
+      on: (channel: string, cb: (event: unknown) => void) => {
+        const set = listeners.get(channel) ?? new Set();
+        set.add(cb);
+        listeners.set(channel, set);
+        return () => set.delete(cb);
+      },
+    };
     const ctx = {
       backend: { invoke },
-      events: {
-        on: (channel: string, cb: (event: unknown) => void) => {
-          const set = listeners.get(channel) ?? new Set();
-          set.add(cb);
-          listeners.set(channel, set);
-          return () => set.delete(cb);
-        },
-      },
+      events,
+      lanes: fleetLanesFrom(events),
       storage: { get: (_k: string, f: unknown) => f, set: async () => {} },
       fail: vi.fn(),
     } as unknown as PluginContext;

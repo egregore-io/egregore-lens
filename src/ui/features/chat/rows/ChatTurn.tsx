@@ -45,7 +45,7 @@ import {
   ListItemReplyBlock,
   ListItemReplyScope,
 } from "../quotes/ListItemReply";
-import { openChatFileInRail } from "@/ui/workbench/routing/openChatFile";
+import { ChatFileSourceAgentContext, chatRowSourceAgent, openChatFileInRail } from "@/ui/workbench/routing/openChatFile";
 import { ReferenceBudget } from "@/ui/features/references/ReferenceBudget";
 import { OperatorChatTranscript } from "../rendering/operatorCodeRun";
 import "./rows.css";
@@ -253,6 +253,7 @@ function ChatTurnImpl({
         />
       }
     >
+      <ChatFileSourceAgentContext.Provider value={chatRowSourceAgent(role, metadata)}>
       <div
         data-terminal-status={terminalStatus ?? undefined}
         className="u-stack u-gap-1"
@@ -302,6 +303,7 @@ function ChatTurnImpl({
         </div>
       ) : null}
       </div>
+      </ChatFileSourceAgentContext.Provider>
     </ChatMessageItem>
   );
 }

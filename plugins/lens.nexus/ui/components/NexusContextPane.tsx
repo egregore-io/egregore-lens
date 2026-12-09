@@ -16,6 +16,7 @@ import {
   type ConversationMode,
   type NexusUi,
 } from "../runtime";
+import { isOwnerPeerLink, peerLinksLookupScopeKey, usePeerLinksMap } from "../linksApi";
 import { avatarForMember } from "../store";
 import { HarnessBadge, Presence } from "../shared";
 import { makeSideChat } from "./Conversation";
@@ -50,6 +51,20 @@ export function makeNexusContextPane(ui: NexusUi) {
     const selected = selectedChat(props.params, gatewayUrl);
     const [showLaunch, setShowLaunch] = useState(false);
     const [launched, setLaunched] = useState(false);
+    const agents = visibleMembers(snapshot.members).sort((left, right) =>
+      left.name.localeCompare(right.name, undefined, { sensitivity: "base" }),
+    );
+    const hasRemoteAgents = agents.some(isRemoteMember);
+    const peerLinks = usePeerLinksMap(
+      ui.ctx?.backend,
+      snapshot.status?.connected ? (gatewayUrl ?? null) : null,
+      peerLinksLookupScopeKey(
+        snapshot.sourceEpoch,
+        snapshot.status?.sourceGeneration,
+        ui.store.cacheAuthority,
+      ),
+      !selected && hasRemoteAgents,
+    );
     useEffect(() => {
       if (!snapshot.status) void ui.store.refresh();
     }, [snapshot.status]);
@@ -73,9 +88,6 @@ export function makeNexusContextPane(ui: NexusUi) {
 
     const visibleThreads = snapshot.threads.filter(
       (thread) => !ui.archivedThreadNames().has(thread.name),
-    );
-    const agents = visibleMembers(snapshot.members).sort((left, right) =>
-      left.name.localeCompare(right.name, undefined, { sensitivity: "base" }),
     );
 
     return (
@@ -180,6 +192,11 @@ export function makeNexusContextPane(ui: NexusUi) {
               {agents.map((member) => {
                 const remoteNode = remoteNodeOf(member);
                 const remoteAgent = isRemoteMember(member);
+                const openMode: ConversationMode =
+                  !remoteAgent ||
+                  isOwnerPeerLink(remoteNode ? peerLinks?.get(remoteNode) : null)
+                    ? "session"
+                    : "dm";
                 return (
                 <div
                   key={`${remoteNode ? `remote:${remoteNode}:` : ""}${member.agentId ?? "agent"}:${member.sessionId}`}
@@ -193,7 +210,7 @@ export function makeNexusContextPane(ui: NexusUi) {
                     onClick={() =>
                       props.updateParams(
                         {
-                          mode: remoteAgent ? "dm" : "session",
+                          mode: openMode,
                           target: member.name,
                           agentId: member.agentId,
                           sessionId: member.sessionId,
@@ -202,7 +219,7 @@ export function makeNexusContextPane(ui: NexusUi) {
                           me: null,
                           suggestedName: null,
                         },
-                        { title: conversationTitle(remoteAgent ? "dm" : "session", member.name) },
+                        { title: conversationTitle(openMode, member.name) },
                       )
                     }
                   >

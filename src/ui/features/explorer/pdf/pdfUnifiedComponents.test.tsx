@@ -272,7 +272,8 @@ describe("unified PDF components", () => {
 
     // Explicit @mention sends directly to that agent without any owner setup.
     fireEvent.change(editor, { target: { value: "@triage review this section" } });
-    expect(screen.getByText(/Will send to @trisha with screenshot/i)).toBeTruthy();
+    // T-1128: a mention send carries no screenshot, so the hint no longer promises one.
+    expect(screen.getByText("Will send to @triage")).toBeTruthy();
     expect(screen.getByRole("button", { name: "Save & Send" })).toBeTruthy();
     await act(async () => fireEvent.click(screen.getByRole("button", { name: "Save & Send" })));
     expect(onCreateMark).toHaveBeenLastCalledWith(anchor, "@triage review this section", TARGETS[0]);
@@ -471,7 +472,7 @@ describe("unified PDF components", () => {
 
     const replyInput = screen.getByLabelText("Reply to comment thread") as HTMLInputElement;
     fireEvent.change(replyInput, { target: { value: "@triage please verify" } });
-    expect(screen.getByText("Will send to @triage with screenshot")).toBeTruthy();
+    expect(screen.getByText("Will send to @triage")).toBeTruthy();
     expect(screen.getByText("Saves first")).toBeTruthy();
 
     fireEvent.submit(replyInput.closest("form")!);

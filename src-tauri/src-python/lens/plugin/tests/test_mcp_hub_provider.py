@@ -447,6 +447,13 @@ async def test_execute_hub_invocation_real_action_board_and_security_controls(
     assert missing_proj["error"]["code"] == "invalid_arguments"
 
     # 2. Explicit Lens projectId creates ticket with verified calling-agent attribution + UI event + audit.
+    # T-1170 B3: the UI event is the board lane's board.changed (it replaced the agui notice).
+    from lens.bus import default_bus
+
+    bus = default_bus()
+    bus.set_delivery("sync")
+    lane_events: list[Any] = []
+    unsubscribe, _ack = bus.subscribe("lens.core", "lens.action-board/items", lane_events.append)
     created = await execute_hub_invocation(
         action_board_registry,
         provider_id="action_board",
@@ -463,7 +470,8 @@ async def test_execute_hub_invocation_real_action_board_and_security_controls(
     assert item["origin"] == {"type": "agent", "id": "a_nel_7"}
     assert created["structuredContent"]["createdByAgentName"] == "nel"
     assert json.loads(created["content"][0]["text"])["item"]["id"] == item["id"]
-    assert len(app_handle.events) > 0
+    assert [(e.type, e.payload) for e in lane_events] == [("board.changed", {"id": item["id"], "created": True})]
+    unsubscribe()
 
     # 3. Remote caller is refused fail-closed before handler runs and audited.
     remote_caller = _verified_caller(agent_id="a_remote_1", name="remote-bot", origin="remote")

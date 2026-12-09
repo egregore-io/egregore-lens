@@ -18,6 +18,8 @@ from typing import Any
 
 import pytest
 
+from lens.domains.projects.tests import board_lane_support as lane_support
+
 
 class _FakeHandle:
     pass
@@ -43,14 +45,13 @@ def events(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, d
     monkeypatch.setattr(appspace_mod, "CACHE_ROOT", tmp_path / "cache")
     monkeypatch.setattr(helpers_mod, "LENS_DATA_HOME", tmp_path)
     monkeypatch.setattr("lens.domains.projects.crud.emit_change", lambda *a, **k: None)
+    # T-1170 B3: item and track writes go on lens.action-board/items (the
+    # action_items_changed notice is gone); record (key, payload) per event.
     recorded: list[tuple[str, dict[str, Any]]] = []
-
-    def record(_handle: Any, name: str, payload: dict[str, Any]) -> None:
-        recorded.append((name, payload))
-
-    monkeypatch.setattr("lens.domains.projects.action_items.emit_change", record)
-    monkeypatch.setattr("lens.domains.projects.action_tracks.emit_change", record)
-    return recorded
+    lane_support.attach(db_path)
+    lane_support.subscribe(lambda event: recorded.append((event.key, event.payload)))
+    yield recorded
+    lane_support.detach()
 
 
 def _db(tmp_path: Path) -> sqlite3.Connection:
@@ -462,26 +463,26 @@ def test_concurrent_assignments_and_track_delete_keep_the_invariant(tmp_path, ev
 # Events
 # ---------------------------------------------------------------------------
 
-def test_task_track_writes_emit_discriminated_action_items_changed(tmp_path, events):
+def test_task_track_writes_queue_discriminated_board_events(tmp_path, events):
     project = _project("Events")
     other = _project("Elsewhere")
     first, second = _track(project.id, "One"), _track(project.id, "Two")
 
     plain = _create("Plain")
-    assert events[-1] == ("action_items_changed", {"id": plain.id, "created": True})
+    assert events[-1] == (f"item:{plain.id}", {"id": plain.id, "created": True})
 
     tracked = _create("Tracked", egregoreProjectId=project.id, trackId=first.id)
     assert events[-1] == (
-        "action_items_changed",
+        f"item:{tracked.id}",
         {"id": tracked.id, "created": True, "trackId": first.id},
     )
 
     _update(tracked.id, {"title": "No track change"})
-    assert events[-1] == ("action_items_changed", {"id": tracked.id, "updated": True})
+    assert events[-1] == (f"item:{tracked.id}", {"id": tracked.id, "updated": True})
 
     _update(tracked.id, {"trackId": second.id})
     assert events[-1] == (
-        "action_items_changed",
+        f"item:{tracked.id}",
         {
             "id": tracked.id,
             "updated": True,
@@ -493,7 +494,7 @@ def test_task_track_writes_emit_discriminated_action_items_changed(tmp_path, eve
 
     _update(tracked.id, {"egregoreProjectId": other.id})
     assert events[-1] == (
-        "action_items_changed",
+        f"item:{tracked.id}",
         {
             "id": tracked.id,
             "updated": True,
@@ -506,7 +507,7 @@ def test_task_track_writes_emit_discriminated_action_items_changed(tmp_path, eve
     _update(tracked.id, {"egregoreProjectId": project.id, "trackId": second.id})
     _delete_track(second.id)
     assert events[-1] == (
-        "action_items_changed",
+        f"track:{second.id}",
         {
             "kind": "track",
             "change": "deleted",
@@ -581,7 +582,7 @@ def test_task_delete_while_comments_are_unavailable_counts_through_a_validated_t
 
     assert _delete_item(plain.id) is True
     assert plain.id not in _rows(tmp_path)
-    assert events[-1] == ("action_items_changed", {"id": plain.id, "deleted": True})
+    assert events[-1] == (f"item:{plain.id}", {"id": plain.id, "deleted": True})
 
 
 def test_task_delete_is_refused_when_comment_threads_is_unrecognised(tmp_path, events, quiet_comments):

@@ -69,6 +69,11 @@ import {
   waitingMessagesTooltip,
 } from "./components/CompactingStrip";
 import {
+  isOwnerPeerLink,
+  peerLinksLookupScopeKey,
+  usePeerLinkLookup,
+} from "./linksApi";
+import {
   harnessKind,
   isHumanMember,
   isLivePresence,
@@ -89,6 +94,7 @@ import {
   useLaneWaitingCount,
 } from "./laneAttention";
 import { AgentWaitingMark } from "./shared";
+import { classifyRuntimeTransport } from "./sessionRuntimeMode";
 import {
   avatarForMember,
   isRosterCurrentForAuthority,
@@ -143,6 +149,7 @@ export type ProjectNexusUi = {
     subscribe(listener: () => void): () => void;
     refresh(): Promise<void>;
     readonly replacingPublishedAuthority?: boolean;
+    readonly cacheAuthority?: string | null;
   };
   conversationRows(
     mode: "thread",
@@ -201,6 +208,7 @@ export type ProjectNexusUi = {
     target: string | undefined,
     authority?: { agentId: string; sessionId: string; gatewayUrl?: string; node?: string },
   ): void;
+  isOwnerRemoteNode?(node: string | null | undefined): boolean;
   openSideChat?(
     mode: "session" | "thread" | "dm",
     target: string | undefined,
@@ -222,7 +230,7 @@ export type ProjectNexusUi = {
     jobRole: string | null,
     expectedGatewayUrl?: string,
   ): Promise<void>;
-  killAgent?(source: string): Promise<void>;
+  killAgent?(source: string, authority?: { node?: string | null }): Promise<void>;
   deleteAgent?(
     source: string,
     currentName: string,
@@ -234,15 +242,29 @@ export type ProjectNexusUi = {
     consent: DestructiveAgentConsent,
   ): Promise<void>;
   runAgentLifecycleAction?(
-    member: Pick<NexusMember, "agentId" | "sessionId" | "kind" | "agent" | "name">,
+    member: Pick<
+      NexusMember,
+      "agentId" | "sessionId" | "kind" | "agent" | "name" | "remote" | "node"
+    >,
     action: RuntimeLifecycleAction,
   ): Promise<AgentLifecycleOperation | null>;
+  switchSessionMode?(
+    target: string,
+    mode: "headed" | "headless",
+    authority?: {
+      agentId: string;
+      sessionId: string;
+      gatewayUrl?: string;
+      node?: string;
+    },
+  ): Promise<unknown>;
   subscribeAgentLifecycle?(listener: () => void): () => void;
   getAgentLifecycleSnapshot?(): ReadonlyMap<string, AgentLifecycleOperation>;
   getAgentLifecycleSettledResult?(
     gatewayUrl: string,
     agentId: string,
     sessionId: string,
+    node?: string | null,
   ): AgentLifecycleSettledResult | null;
   identityName?(): string;
   onIdentityChange?(listener: () => void): () => void;
@@ -1803,7 +1825,12 @@ function ProjectNexusLinksView({
       if (typeof ui.openAgentSessionInRail === "function") {
         ui.openAgentSessionInRail(target.name, target.authority);
       } else if (typeof ui.openSideChat === "function") {
-        ui.openSideChat(isRemoteMember(member) ? "dm" : "session", target.name, undefined, undefined, {
+        const openMode =
+          !isRemoteMember(member) ||
+          ui.isOwnerRemoteNode?.(remoteNodeOf(member))
+            ? "session"
+            : "dm";
+        ui.openSideChat(openMode, target.name, undefined, undefined, {
           authority: target.authority,
           moveToRegion: true,
         });
@@ -2307,6 +2334,20 @@ const LinkedAgentRow = memo(function LinkedAgentRow({
   }
 
   const remoteMember = member ? isRemoteMember(member) : false;
+  const remoteNode = member ? remoteNodeOf(member) : null;
+  const linkSnap = ui.store?.getSnapshot?.();
+  const remotePeerLink = usePeerLinkLookup(
+    ui.ctx?.backend,
+    !cached && remoteMember ? gateway : null,
+    remoteNode,
+    peerLinksLookupScopeKey(
+      sourceEpoch,
+      linkSnap?.status?.sourceGeneration,
+      ui.store?.cacheAuthority,
+    ),
+  );
+  const allowRemoteOwner = !remoteMember || isOwnerPeerLink(remotePeerLink);
+  const remoteOpenMode = allowRemoteOwner ? "session" : "dm";
   const durableAgentId = member?.agentId?.trim();
   const handleSetJobRole =
     member && !remoteMember && !cached && durableAgentId && onSetAgentJobRole
@@ -2316,7 +2357,12 @@ const LinkedAgentRow = memo(function LinkedAgentRow({
   const lifecycleOp =
     gateway && member?.agentId && member.sessionId
       ? (lifecycleOps.get(
-          agentLifecycleTargetKey(gateway, member.agentId, member.sessionId),
+          agentLifecycleTargetKey(
+            gateway,
+            member.agentId,
+            member.sessionId,
+            remoteNode,
+          ),
         ) ?? null)
       : null;
   const lifecycleAvail = resolveAgentLifecycleAvailability({
@@ -2325,6 +2371,7 @@ const LinkedAgentRow = memo(function LinkedAgentRow({
     member,
     runtime: exactLifecycleRuntime,
     operation: lifecycleOp,
+    remoteAllowed: allowRemoteOwner,
   });
   const lifecycleSettled =
     gateway && member?.agentId && member?.sessionId
@@ -2332,6 +2379,7 @@ const LinkedAgentRow = memo(function LinkedAgentRow({
           gateway,
           member.agentId,
           member.sessionId,
+          remoteNode,
         ) ?? null)
       : null;
   const lifecycleDisplay = formatAgentLifecycleStatus(
@@ -2339,10 +2387,10 @@ const LinkedAgentRow = memo(function LinkedAgentRow({
     lifecycleSettled,
   );
   const canInvokeLifecycle = Boolean(
-    !remoteMember && lifecycleAvail.authorized && ui.runAgentLifecycleAction && member,
+    allowRemoteOwner && lifecycleAvail.authorized && ui.runAgentLifecycleAction && member,
   );
   const invokeLifecycleAction = (action: RuntimeLifecycleAction) => {
-    if (!member || remoteMember || !ui.runAgentLifecycleAction) return;
+    if (!member || !allowRemoteOwner || !ui.runAgentLifecycleAction) return;
     setLifecycleError(null);
     void ui.runAgentLifecycleAction(member, action).catch((error: unknown) => {
       const text =
@@ -2352,11 +2400,36 @@ const LinkedAgentRow = memo(function LinkedAgentRow({
       setLifecycleError(text);
     });
   };
+  const currentRuntimeMode = exactLifecycleRuntime
+    ? classifyRuntimeTransport(exactLifecycleRuntime.transport)
+    : undefined;
+  const invokeSwitchMode = (nextMode: "headed" | "headless") => {
+    if (!member?.agentId || !member.sessionId || !allowRemoteOwner || !ui.switchSessionMode) {
+      return;
+    }
+    setLifecycleError(null);
+    void ui
+      .switchSessionMode(member.name, nextMode, {
+        agentId: member.agentId,
+        sessionId: member.sessionId,
+        ...(gateway ? { gatewayUrl: gateway } : {}),
+        ...(remoteNode ? { node: remoteNode } : {}),
+      })
+      .catch((error: unknown) => {
+        const text =
+          error instanceof Error && error.message.trim()
+            ? error.message.trim()
+            : String(error ?? "Switch mode failed");
+        setLifecycleError(text);
+      });
+  };
 
   const contextMenu =
     agentMenuEnabled && member && !cached ? (
       <AgentContextMenuContent
         remote={remoteMember}
+        allowRemoteLifecycle={remoteMember && allowRemoteOwner}
+        openMode={remoteOpenMode}
         onOpenInMain={() => onOpenAgentInMain(member, gateway)}
         onOpenInRail={() => onOpenAgentInRail(member, gateway)}
         currentJobRole={member.jobRole}
@@ -2382,9 +2455,15 @@ const LinkedAgentRow = memo(function LinkedAgentRow({
             ? () => invokeLifecycleAction("resume")
             : undefined
         }
+        currentRuntimeMode={currentRuntimeMode}
+        onSwitchMode={
+          allowRemoteOwner && currentRuntimeMode && ui.switchSessionMode
+            ? invokeSwitchMode
+            : undefined
+        }
         onRename={remoteMember ? undefined : () => onRenameAgent(member)}
-        onKill={remoteMember ? undefined : () => onKillAgent(member)}
-        onDelete={remoteMember ? undefined : () => onDeleteAgent(member)}
+        onKill={allowRemoteOwner ? () => onKillAgent(member) : undefined}
+        onDelete={allowRemoteOwner ? () => onDeleteAgent(member) : undefined}
       />
     ) : undefined;
   const jobRoleDropdownItem =

@@ -1,0 +1,707 @@
+// @vitest-environment jsdom
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { createChatPlaneContract } from "@/plugin/chat-plane";
+import { AgentBrief } from "./agentBrief";
+import { makeConversation } from "./components/Conversation";
+import { makeRailSection } from "./components/RailSection";
+import { makeFramedConversation } from "./laneHeader";
+import { clearPeerLinksCache, type PeerLink } from "./linksApi";
+import type { NexusMember, NexusRuntime } from "./model";
+import type { PluginContext } from "./plugin-api";
+import { NexusUi } from "./runtime";
+import { agentTerminalEndpoint } from "./terminalEndpoint";
+import { createNexusTerminalProvider } from "./terminalProvider";
+
+vi.mock("@/stores/ai/providers", () => ({
+  useProviderPort: () => ({ listProviders: async () => ({ groups: [] }) }),
+}));
+
+vi.mock("@/ui/terminal/TerminalPane", () => ({
+  TerminalPane: ({
+    pane,
+  }: {
+    pane: { terminalBinding?: { endpoint?: { endpointId?: string } } };
+  }) => (
+    <div data-testid="terminal-pane-stub">
+      {pane.terminalBinding?.endpoint?.endpointId}
+    </div>
+  ),
+}));
+
+(globalThis as Record<string, unknown>).ResizeObserver ??= class {
+  observe() {}
+  unobserve() {}
+  disconnect() {}
+};
+
+const GATEWAY_URL = "http://127.0.0.1:8795";
+
+const OWNER_LINK: PeerLink = {
+  node: "laptop",
+  direction: "outbound",
+  mode: "owner",
+  generation: 1,
+  status: "connected",
+  rosterSynced: true,
+  rosterRevision: 1,
+  remoteAgentCount: 1,
+  createdAt: 1000,
+  updatedAt: 2000,
+};
+
+const TALK_LINK: PeerLink = {
+  node: "milan",
+  direction: "outbound",
+  mode: "talk",
+  generation: 1,
+  status: "connected",
+  rosterSynced: true,
+  rosterRevision: 1,
+  remoteAgentCount: 1,
+  createdAt: 1000,
+  updatedAt: 2000,
+};
+
+const LOCAL_MEMBER: NexusMember = {
+  agentId: "a_shared",
+  name: "bravo",
+  sessionId: "s_shared",
+  kind: "agent",
+  agent: "claude",
+  role: null,
+  presence: "online",
+  currentWork: null,
+};
+
+const OWNER_REMOTE_MEMBER: NexusMember = {
+  agentId: "a_shared",
+  name: "bravo@laptop",
+  sessionId: "s_shared",
+  kind: "agent",
+  agent: "claude",
+  role: null,
+  presence: "online",
+  currentWork: "Running checks",
+  remote: true,
+  node: "laptop",
+  remoteName: "bravo",
+};
+
+const TALK_REMOTE_ALICE: NexusMember = {
+  agentId: "a_milan",
+  name: "alice@milan",
+  sessionId: "s_milan",
+  kind: "agent",
+  agent: "codex",
+  role: null,
+  presence: "online",
+  currentWork: "Reviewing",
+  remote: true,
+  node: "milan",
+  remoteName: "alice",
+};
+
+const OWNER_REMOTE_RUNTIME: NexusRuntime = {
+  agentId: "a_shared",
+  runtimeId: "s_shared",
+  harness: "claude",
+  transport: "pty",
+  presence: "online",
+  active: true,
+  remote: true,
+  node: "laptop",
+  capabilities: ["prompt", "observe", "attach"],
+};
+
+const TALK_REMOTE_RUNTIME: NexusRuntime = {
+  agentId: "a_milan",
+  runtimeId: "s_milan",
+  harness: "codex",
+  transport: "pty",
+  presence: "online",
+  active: true,
+  remote: true,
+  node: "milan",
+  capabilities: ["prompt", "observe", "attach"],
+};
+
+function makeHarness(options?: {
+  members?: NexusMember[];
+  runtimes?: NexusRuntime[];
+  links?: PeerLink[];
+  agentLifecycleAuthorized?: boolean;
+  extraInvoke?: (verb: string, args?: Record<string, unknown>) => Promise<unknown> | unknown;
+}) {
+  const members = options?.members ?? [LOCAL_MEMBER, OWNER_REMOTE_MEMBER, TALK_REMOTE_ALICE];
+  const runtimes = options?.runtimes ?? [OWNER_REMOTE_RUNTIME, TALK_REMOTE_RUNTIME];
+  const links = options?.links ?? [OWNER_LINK, TALK_LINK];
+  const openSurface = vi.fn();
+  const openTerminal = vi.fn();
+  const invoke = vi.fn(async (verb: string, args?: Record<string, unknown>) => {
+    if (options?.extraInvoke) {
+      const handled = await options.extraInvoke(verb, args);
+      if (handled !== undefined) return handled;
+    }
+    if (verb === "status") {
+      return {
+        configured: true,
+        connected: true,
+        writeAuthenticated: true,
+        agentLifecycleAuthorized: options?.agentLifecycleAuthorized ?? true,
+        gatewayUrl: GATEWAY_URL,
+        localOperatorName: "operator",
+        localOperatorProject: "default",
+        recordingMode: "gateway",
+        sourceGeneration: "gen-1",
+      };
+    }
+    if (verb === "members") return { members };
+    if (verb === "threads") return { threads: [] };
+    if (verb === "runtimes") return { runtimes };
+    if (verb === "links_list") return { node: "desktop", links };
+    if (verb === "link_invites_list") return { node: "desktop", invites: [] };
+    if (verb === "link_threads_list") return { node: String(args?.node ?? ""), threads: [] };
+    if (verb === "gateway_recording" || verb === "dm_history") {
+      return { entries: [] };
+    }
+    if (verb === "session_messages" || verb === "session_messages_page") {
+      return { rows: [], entries: [] };
+    }
+    if (verb === "session_hitl_status") return { state: "idle" };
+    if (verb === "agent_skills" || verb === "command_catalog" || verb === "commands") {
+      return { skills: [], commands: [], catalogVersion: "1" };
+    }
+    if (verb === "queue_snapshot") {
+      return {
+        target: String(args?.name ?? ""),
+        sessionId: String(args?.sessionId ?? ""),
+        turnActive: false,
+        steerCapability: "native_steer",
+        seq: 1,
+        revision: 1,
+        commands: [],
+      };
+    }
+    if (verb === "switch_mode") {
+      return {
+        ok: true,
+        sessionId: String(args?.sessionId ?? "s_shared"),
+        agentId: String(args?.agentId ?? "a_shared"),
+        mode: args?.mode ?? "headless",
+        transportMode: args?.mode === "headed" ? "pty" : "acp",
+        runtimeId: "rt_new",
+      };
+    }
+    if (verb === "agent_lifecycle_submit") {
+      return {
+        commandId: "cmd_lc_1",
+        status: "pending",
+        createdAt: 1700000000000,
+        revision: 1,
+        seq: 1,
+        sessionId: String(args?.sessionId ?? "s_shared"),
+      };
+    }
+    if (verb === "agent_lifecycle_status") {
+      return {
+        commandId: String(args?.commandId ?? "cmd_lc_1"),
+        agentId: String(args?.agentId ?? "a_shared"),
+        sessionId: String(args?.sessionId ?? "s_shared"),
+        action: String(args?.action ?? "stop"),
+        phase: "stopped",
+        revision: 2,
+      };
+    }
+    if (verb === "delete_agent" || verb === "kill_agent" || verb === "compact") {
+      return { ok: true };
+    }
+    if (verb === "steer") {
+      return {
+        sessionId: String(args?.sessionId ?? "s_shared"),
+        accepted: true,
+        delivery: "native",
+        turnId: "turn_1",
+      };
+    }
+    return {};
+  });
+  const ctx = {
+    backend: { invoke },
+    events: {
+      on: vi.fn((_name: string, _cb: (event: unknown) => void) => {
+        const unsub = Object.assign(vi.fn(), { ready: Promise.resolve() });
+        return unsub;
+      }),
+    },
+    nav: { openSurface },
+    terminal: { open: openTerminal },
+    storage: { get: (_key: string, fallback: unknown) => fallback, set: async () => {} },
+    fail: vi.fn(),
+    chatPlane: createChatPlaneContract(),
+  } as unknown as PluginContext;
+  const ui = new NexusUi(ctx);
+  return { ui, invoke, openSurface, openTerminal, ctx };
+}
+
+beforeEach(() => {
+  window.localStorage.removeItem("lens.terminalDoor.skipConfirm");
+  clearPeerLinksCache();
+});
+
+afterEach(() => {
+  cleanup();
+  window.localStorage.removeItem("lens.terminalDoor.skipConfirm");
+  clearPeerLinksCache();
+});
+
+describe("Owner remote parity & terminal attach", () => {
+  it("unlocks compact and steer for Owner remote sessions with node, while strictly blocking Talk links", async () => {
+    const h = makeHarness();
+    try {
+      await h.ui.store.refresh();
+      await waitFor(() => expect(h.ui.isOwnerRemoteNode("laptop")).toBe(true));
+
+      // Owner remote runComposerCompact forwards node to backend compact
+      const outcome = await h.ui.runComposerCompact(
+        "bravo@laptop",
+        {
+          agentId: "a_shared",
+          sessionId: "s_shared",
+          gatewayUrl: GATEWAY_URL,
+          node: "laptop",
+        },
+        {},
+        "full",
+        { text: "/compact", draftKey: 1, draftRevision: 1 },
+      );
+      expect(outcome).toEqual({ kind: "requested" });
+      expect(h.invoke).toHaveBeenCalledWith(
+        "compact",
+        expect.objectContaining({
+          name: "bravo@laptop",
+          agentId: "a_shared",
+          sessionId: "s_shared",
+          expectedGatewayUrl: GATEWAY_URL,
+          node: "laptop",
+        }),
+      );
+
+      // Owner remote steerSession forwards node to backend steer
+      await h.ui.steerSession("bravo@laptop", "adjust course", "steer-owner-1", {
+        agentId: "a_shared",
+        sessionId: "s_shared",
+        gatewayUrl: GATEWAY_URL,
+        node: "laptop",
+      });
+      expect(h.invoke).toHaveBeenCalledWith(
+        "steer",
+        expect.objectContaining({
+          name: "bravo@laptop",
+          agentId: "a_shared",
+          sessionId: "s_shared",
+          expectedGatewayUrl: GATEWAY_URL,
+          node: "laptop",
+          message: "adjust course",
+          clientMessageId: "steer-owner-1",
+        }),
+      );
+
+      // Talk remote session compact is strictly blocked before any backend RPC
+      h.invoke.mockClear();
+      expect(() =>
+        h.ui.runComposerCompact(
+          "alice@milan",
+          {
+            agentId: "a_milan",
+            sessionId: "s_milan",
+            gatewayUrl: GATEWAY_URL,
+            node: "milan",
+          },
+          {},
+          "no-note",
+          { text: "/compact", draftKey: 2, draftRevision: 1 },
+        ),
+      ).toThrow(/remote/i);
+      expect(h.invoke.mock.calls.filter(([verb]) => verb === "compact")).toHaveLength(0);
+
+      // Conversation un-gates compactAction for Owner remote, keeps Talk gated
+      const hConv = makeHarness();
+      try {
+        await hConv.ui.store.refresh();
+        await waitFor(() => expect(hConv.ui.isOwnerRemoteNode("laptop")).toBe(true));
+        const Conversation = makeConversation(hConv.ui);
+        const ownerView = render(
+          <Conversation
+            params={{
+              mode: "session",
+              target: "bravo@laptop",
+              gatewayUrl: GATEWAY_URL,
+              agentId: "a_shared",
+              sessionId: "s_shared",
+              node: "laptop",
+            }}
+            active={true}
+            updateParams={vi.fn()}
+          />,
+        );
+        await waitFor(() =>
+          expect(screen.getByRole("button", { name: /^Context remaining/i })).toBeTruthy(),
+        );
+        fireEvent.click(screen.getByRole("button", { name: /^Context remaining/i }));
+        const compactBtn = await screen.findByTestId("composer-context-compact-btn");
+        expect((compactBtn as HTMLButtonElement).disabled).toBe(false);
+        fireEvent.click(compactBtn);
+        await waitFor(() =>
+          expect(hConv.invoke).toHaveBeenCalledWith(
+            "compact",
+            expect.objectContaining({
+              name: "bravo@laptop",
+              agentId: "a_shared",
+              sessionId: "s_shared",
+              node: "laptop",
+            }),
+          ),
+        );
+        ownerView.unmount();
+
+        const talkView = render(
+          <Conversation
+            params={{
+              mode: "session",
+              target: "alice@milan",
+              gatewayUrl: GATEWAY_URL,
+              agentId: "a_milan",
+              sessionId: "s_milan",
+              node: "milan",
+            }}
+            active={true}
+            updateParams={vi.fn()}
+          />,
+        );
+        const talkContextBtn = await screen.findByRole("button", { name: /^Context remaining/i });
+        fireEvent.click(talkContextBtn);
+        await act(async () => {});
+        expect(screen.queryByTestId("composer-context-compact-btn")).toBeNull();
+        expect(screen.queryByRole("button", { name: "Compact" })).toBeNull();
+        talkView.unmount();
+      } finally {
+        hConv.ui.dispose();
+      }
+    } finally {
+      h.ui.dispose();
+    }
+  });
+
+  it("wires switchSessionMode for Owner remote sessions and blocks Talk links", async () => {
+    const h = makeHarness();
+    try {
+      await h.ui.store.refresh();
+      await waitFor(() => expect(h.ui.isOwnerRemoteNode("laptop")).toBe(true));
+
+      const switchFn = (
+        h.ui as unknown as {
+          switchSessionMode: (
+            target: string,
+            mode: "headed" | "headless",
+            authority?: {
+              agentId: string;
+              sessionId: string;
+              gatewayUrl?: string;
+              node?: string;
+            },
+          ) => Promise<unknown>;
+        }
+      ).switchSessionMode;
+
+      const res = await switchFn.call(h.ui, "bravo@laptop", "headless", {
+        agentId: "a_shared",
+        sessionId: "s_shared",
+        gatewayUrl: GATEWAY_URL,
+        node: "laptop",
+      });
+      expect(res).toMatchObject({
+        ok: true,
+        sessionId: "s_shared",
+        agentId: "a_shared",
+        mode: "headless",
+        transportMode: "acp",
+      });
+      expect(h.invoke).toHaveBeenCalledWith(
+        "switch_mode",
+        expect.objectContaining({
+          name: "bravo@laptop",
+          agentId: "a_shared",
+          sessionId: "s_shared",
+          expectedGatewayUrl: GATEWAY_URL,
+          node: "laptop",
+          mode: "headless",
+        }),
+      );
+
+      // Talk link MUST be blocked with zero backend calls
+      h.invoke.mockClear();
+      await expect(
+        switchFn.call(h.ui, "alice@milan", "headless", {
+          agentId: "a_milan",
+          sessionId: "s_milan",
+          gatewayUrl: GATEWAY_URL,
+          node: "milan",
+        }),
+      ).rejects.toThrow(/owner/i);
+      expect(h.invoke.mock.calls.filter(([verb]) => verb === "switch_mode")).toHaveLength(0);
+    } finally {
+      h.ui.dispose();
+    }
+  });
+
+  it("enables lifecycle (Restart/Stop/Resume, Kill, Delete, Switch mode) for Owner remote agents, isolates local tombstones, and denies Talk links", async () => {
+    const h = makeHarness();
+    try {
+      await h.ui.store.refresh();
+      await waitFor(() => expect(h.ui.isOwnerRemoteNode("laptop")).toBe(true));
+
+      // 1. runAgentLifecycleAction passes node on Owner remote member
+      const op = await h.ui.runAgentLifecycleAction(OWNER_REMOTE_MEMBER, "stop");
+      expect(op).not.toBeNull();
+      expect(h.invoke).toHaveBeenCalledWith(
+        "agent_lifecycle_submit",
+        expect.objectContaining({
+          agentId: "a_shared",
+          sessionId: "s_shared",
+          action: "stop",
+          node: "laptop",
+        }),
+      );
+      await waitFor(() =>
+        expect(h.invoke).toHaveBeenCalledWith(
+          "agent_lifecycle_status",
+          expect.objectContaining({
+            agentId: "a_shared",
+            sessionId: "s_shared",
+            node: "laptop",
+          }),
+        ),
+      );
+
+      // 2. Talk remote member is strictly blocked for runAgentLifecycleAction, killAgent, deleteAgent
+      h.invoke.mockClear();
+      await expect(h.ui.runAgentLifecycleAction(TALK_REMOTE_ALICE, "stop")).rejects.toThrow(/owner/i);
+      await expect(
+        h.ui.killAgent(TALK_REMOTE_ALICE.agentId!, { node: "milan" }),
+      ).rejects.toThrow(/remote/i);
+      await expect(
+        h.ui.deleteAgentConfirmed(TALK_REMOTE_ALICE.agentId!, TALK_REMOTE_ALICE.name, {
+          gatewayUrl: GATEWAY_URL,
+          agentId: TALK_REMOTE_ALICE.agentId!,
+          sessionId: TALK_REMOTE_ALICE.sessionId,
+          node: "milan",
+        }),
+      ).rejects.toThrow(/remote/i);
+      expect(
+        h.invoke.mock.calls.filter(([verb]) =>
+          ["agent_lifecycle_submit", "kill_agent", "delete_agent"].includes(verb),
+        ),
+      ).toHaveLength(0);
+
+      // 3. killAgent and deleteAgentConfirmed pass node for Owner remote and DO NOT tombstone local same-ID bravo
+      await h.ui.killAgent(OWNER_REMOTE_MEMBER.agentId!, { node: "laptop" });
+      expect(h.invoke).toHaveBeenCalledWith(
+        "kill_agent",
+        expect.objectContaining({ name: "a_shared", node: "laptop" }),
+      );
+
+      await h.ui.deleteAgentConfirmed(OWNER_REMOTE_MEMBER.agentId!, OWNER_REMOTE_MEMBER.name, {
+        gatewayUrl: GATEWAY_URL,
+        agentId: OWNER_REMOTE_MEMBER.agentId!,
+        sessionId: OWNER_REMOTE_MEMBER.sessionId,
+        node: "laptop",
+      });
+      expect(h.invoke).toHaveBeenCalledWith(
+        "delete_agent",
+        expect.objectContaining({
+          name: "a_shared",
+          expectedGatewayUrl: GATEWAY_URL,
+          node: "laptop",
+        }),
+      );
+      const afterMembers = h.ui.store.getSnapshot().members;
+      expect(afterMembers.some((m) => m.name === "bravo" && !m.remote)).toBe(true);
+      expect(afterMembers.some((m) => m.name === "bravo@laptop")).toBe(false);
+
+      // 4. RailSection AgentContextMenu shows lifecycle & switch mode for Owner remote, hides for Talk remote
+      const h2 = makeHarness();
+      try {
+        await h2.ui.store.refresh();
+        await waitFor(() => expect(h2.ui.isOwnerRemoteNode("laptop")).toBe(true));
+        const Rail = makeRailSection(h2.ui);
+        render(<Rail />);
+
+        fireEvent.click(screen.getByRole("button", { name: "Remote · laptop" }));
+        const ownerRow = await screen.findByRole("button", { name: /bob@laptop/i });
+        fireEvent.contextMenu(ownerRow, { clientX: 40, clientY: 80 });
+        expect(await screen.findByRole("menuitem", { name: "Restart agent" })).toBeTruthy();
+        expect(screen.getByRole("menuitem", { name: "Stop agent" })).toBeTruthy();
+        expect(screen.getByRole("menuitem", { name: "Switch to headless" })).toBeTruthy();
+        expect(screen.getByRole("menuitem", { name: "Kill runtime" })).toBeTruthy();
+        expect(screen.getByRole("menuitem", { name: "Delete agent…" })).toBeTruthy();
+        // Rename stays local-only
+        expect(screen.queryByRole("menuitem", { name: "Rename agent" })).toBeNull();
+
+        fireEvent.click(screen.getByRole("menuitem", { name: "Switch to headless" }));
+        await waitFor(() =>
+          expect(h2.invoke).toHaveBeenCalledWith(
+            "switch_mode",
+            expect.objectContaining({
+              agentId: "a_shared",
+              sessionId: "s_shared",
+              mode: "headless",
+              node: "laptop",
+            }),
+          ),
+        );
+        if (screen.queryByRole("menu")) {
+          fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
+        }
+
+        fireEvent.click(await screen.findByRole("button", { name: "Remote · milan" }));
+        const talkRow = await screen.findByRole("button", { name: /alice@milan/i });
+        fireEvent.contextMenu(talkRow, { clientX: 40, clientY: 120 });
+        expect(await screen.findByRole("menuitem", { name: "Open DM in main" })).toBeTruthy();
+        expect(screen.queryByRole("menuitem", { name: "Restart agent" })).toBeNull();
+        expect(screen.queryByRole("menuitem", { name: "Stop agent" })).toBeNull();
+        expect(screen.queryByRole("menuitem", { name: "Switch to headless" })).toBeNull();
+        expect(screen.queryByRole("menuitem", { name: "Kill runtime" })).toBeNull();
+        expect(screen.queryByRole("menuitem", { name: "Delete agent…" })).toBeNull();
+      } finally {
+        h2.ui.dispose();
+      }
+    } finally {
+      h.ui.dispose();
+    }
+  });
+
+  it("carries node in agentTerminalEndpoint + terminalProvider and un-gates terminalDoor/Brief terminal for Owner remote headed agents only", async () => {
+    // 1. Pure endpoint + provider forwarding of node
+    const remoteEndpoint = agentTerminalEndpoint("bravo@laptop", {
+      gatewayUrl: GATEWAY_URL,
+      agentId: "a_shared",
+      sessionId: "s_shared",
+      node: "Laptop",
+    });
+    const invokeProvider = vi.fn(async (verb: string) =>
+      verb === "terminal_attach" ? { attachId: "remote-attach-1" } : { ok: true },
+    );
+    const provider = createNexusTerminalProvider({
+      backend: { invoke: invokeProvider as PluginContext["backend"]["invoke"] },
+      events: { on: () => () => {} },
+    });
+    const conn = await provider.connect(remoteEndpoint);
+    expect(invokeProvider).toHaveBeenCalledWith("terminal_attach", {
+      expectedGatewayUrl: GATEWAY_URL,
+      agentId: "a_shared",
+      sessionId: "s_shared",
+      node: "laptop",
+    });
+    conn.close();
+
+    // 2. Framed Conversation exposes terminalDoor for Owner remote headed agent & opens remote terminal
+    const h = makeHarness();
+    try {
+      await h.ui.store.refresh();
+      await waitFor(() => expect(h.ui.isOwnerRemoteNode("laptop")).toBe(true));
+
+      const FramedConversation = makeFramedConversation(h.ui, makeConversation(h.ui));
+      const ownerView = render(
+        <FramedConversation
+          params={{
+            mode: "session",
+            target: "bravo@laptop",
+            gatewayUrl: GATEWAY_URL,
+            agentId: "a_shared",
+            sessionId: "s_shared",
+            node: "laptop",
+          }}
+          active={true}
+          updateParams={vi.fn()}
+        />,
+      );
+      const door = await screen.findByTestId("composer-terminal-door");
+      fireEvent.click(door);
+      const dialog = await screen.findByRole("dialog", { name: "Open bravo@laptop's terminal?" });
+      fireEvent.click(within(dialog).getByRole("button", { name: "Open terminal" }));
+      expect((await screen.findByTestId("terminal-pane-stub")).textContent).toBe(
+        `session:${JSON.stringify([GATEWAY_URL, "a_shared", "s_shared", "laptop"])}`,
+      );
+      ownerView.unmount();
+
+      // 3. Talk remote agent (even with pty runtime) MUST NOT expose terminalDoor
+      const talkView = render(
+        <FramedConversation
+          params={{
+            mode: "session",
+            target: "alice@milan",
+            gatewayUrl: GATEWAY_URL,
+            agentId: "a_milan",
+            sessionId: "s_milan",
+            node: "milan",
+          }}
+          active={true}
+          updateParams={vi.fn()}
+        />,
+      );
+      await act(async () => {});
+      expect(screen.queryByTestId("composer-terminal-door")).toBeNull();
+      talkView.unmount();
+
+      // 4. AgentBrief exposes Open terminal with node for Owner remote headed agent, omits for Talk
+      const ownerBrief = render(
+        <AgentBrief
+          ui={h.ui}
+          name="bravo@laptop"
+          gatewayUrl={GATEWAY_URL}
+          authority={{
+            agentId: "a_shared",
+            sessionId: "s_shared",
+            gatewayUrl: GATEWAY_URL,
+            node: "laptop",
+          }}
+        />,
+      );
+      expect(await screen.findByTestId("nexus-agent-brief")).toBeTruthy();
+      fireEvent.click(screen.getByRole("tab", { name: "Details" }));
+      const openTermBtn = await screen.findByRole("button", { name: "Open terminal" });
+      fireEvent.click(openTermBtn);
+      expect(h.openTerminal).toHaveBeenCalledWith(
+        expect.objectContaining({
+          endpoint: expect.objectContaining({
+            endpointId: `session:${JSON.stringify([GATEWAY_URL, "a_shared", "s_shared", "laptop"])}`,
+          }),
+        }),
+        expect.any(Object),
+      );
+      ownerBrief.unmount();
+
+      h.openTerminal.mockClear();
+      const talkBrief = render(
+        <AgentBrief
+          ui={h.ui}
+          name="alice@milan"
+          gatewayUrl={GATEWAY_URL}
+          authority={{
+            agentId: "a_milan",
+            sessionId: "s_milan",
+            gatewayUrl: GATEWAY_URL,
+            node: "milan",
+          }}
+        />,
+      );
+      expect(await screen.findByTestId("nexus-agent-brief")).toBeTruthy();
+      fireEvent.click(screen.getByRole("tab", { name: "Details" }));
+      expect(screen.queryByRole("button", { name: "Open terminal" })).toBeNull();
+      talkBrief.unmount();
+    } finally {
+      h.ui.dispose();
+    }
+  });
+});

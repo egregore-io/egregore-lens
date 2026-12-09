@@ -1,5 +1,6 @@
 """Lens hook watch lifetime and volatile reply routing, scoped to an authenticated lane."""
 import asyncio
+import logging
 import threading
 import time
 from collections import OrderedDict
@@ -11,6 +12,8 @@ from lens_nexus.models.hook_requests import Digest, HookArgs, HookReceipt, Ident
 from lens_nexus.transport.hook_requests import HookStream
 from lens_nexus.transport.websocket import SessionTarget
 from .approval_rules import RuleSelector, RuleUse
+
+logger = logging.getLogger(__name__)
 
 # An untimed request (no-timer fix) has no deadline, but a rule use still needs a bounded claim
 # window: the one-shot receipt and the in-memory attempt both expire by it. It is anchored to the
@@ -77,8 +80,16 @@ class _Watch:
     receipts: OrderedDict = field(default_factory=OrderedDict)
     future: Future | None = None
     stopped: bool = False
+    # T-1170 B2: the asks ledger (table + lens.nexus/asks). Optional, and never
+    # allowed to stop the renderer getting its frame.
+    asks: object | None = None
 
     def publish(self, event):
+        if event["kind"] == "frame" and self.asks is not None:
+            try:
+                self.asks.record_frame(self.binding, event["frame"], dict(self.offers))
+            except Exception:
+                logger.exception("asks ledger could not record %s for %s", event["frame"].get("t"), self.binding.get("sessionId"))
         if event["kind"] == "frame":
             frame = event["frame"]
             if frame["t"] == SNAPSHOT:
@@ -132,8 +143,9 @@ class _Watch:
 
 
 class HookWatchRegistry:
-    def __init__(self):
+    def __init__(self, asks=None):
         self._lock = threading.RLock()
+        self.asks = asks
         self._watches = {}
         self._rule_attempts = {}
         self._in_flight_replies: set[tuple[str, str, str, str, int]] = set()
@@ -178,9 +190,12 @@ class HookWatchRegistry:
 
     def start(self, body, gateway, auth, emit):
         target = SessionTarget(gateway, body.agent_id, body.session_id, node=getattr(body, "node", None))
-        watch = _Watch(HookStream(target, auth), emit, {**body.model_dump(by_alias=True), "gatewayUrl": gateway})
+        watch = _Watch(HookStream(target, auth), emit, {**body.model_dump(by_alias=True), "gatewayUrl": gateway},
+                       asks=self.asks)
         with self._lock:
             if body.watch_id in self._watches or len(self._watches) >= 64:
+                if len(self._watches) >= 64:
+                    logger.warning("hook watch refused at the 64-watch cap: agent=%s session=%s", body.agent_id, body.session_id)
                 raise ValueError("duplicate hook watch or capacity reached")
             self._watches[body.watch_id] = watch
 
@@ -275,6 +290,21 @@ class HookWatchRegistry:
             watch.receipts[body.request_id] = (offer, receipt)
             if len(watch.receipts) > 128:
                 watch.receipts.popitem(last=False)
+        self.note_settled(body, gateway, receipt, offer=offer)
+
+    def note_settled(self, body, gateway, receipt, *, offer=None, approval_rule_id=None, outcome=None):
+        """T-1170 B2: record a terminal HTTP or rule receipt in the asks ledger."""
+        if self.asks is None:
+            return
+        data = receipt.model_dump(by_alias=True, exclude_none=True) if hasattr(receipt, "model_dump") else dict(receipt)
+        option = data.get("selectedOptionId") or getattr(getattr(body, "outcome", None), "option_id", None)
+        if outcome is None:
+            outcome = offer.options.get(option) if offer is not None and option else None
+        binding = {"gatewayUrl": gateway, "agentId": body.agent_id, "sessionId": body.session_id}
+        try:
+            self.asks.record_receipt(binding, body.request_id, data, outcome=outcome, approval_rule_id=approval_rule_id)
+        except Exception:
+            logger.exception("asks ledger could not record a receipt for %s", body.request_id)
 
     def rule_offer(self, body, gateway, auth):
         with self._lock:

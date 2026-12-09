@@ -1,4 +1,6 @@
 // @vitest-environment jsdom
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { useState } from "react";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
@@ -1341,3 +1343,65 @@ it.each([
     }
   },
 );
+
+// T-1128 step 2: an HTML review screenshot shows each sent note's box and number. The host
+// captures the sheet with data-review-snapshot-capturing set on its root; the marks stay.
+it("keeps each note's box on its element and its numbered pin while a screenshot is captured", async () => {
+  const styles = readFileSync(resolve(__dirname, "./ReviewPages.css"), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
+  const rules = [...styles.matchAll(/([^{}]+)\{([^{}]*)\}/g)].map((m) => ({ selector: m[1]!.trim(), body: m[2]! }));
+  const matches = (element: Element, selector: string) => {
+    try {
+      return element.matches(selector);
+    } catch {
+      return false;
+    }
+  };
+  const markColour = (element: Element) => {
+    for (let node: Element | null = element; node; node = node.parentElement) {
+      const found = rules.filter((r) => matches(node!, r.selector)).map((r) => r.body.match(/(?:^|;)\s*--mark\s*:\s*([^;]+)/)?.[1]).filter(Boolean);
+      if (found.length) return found.at(-1)!.trim();
+    }
+    return null;
+  };
+  const hidden = (element: Element) => {
+    const hiding = rules.filter((r) => r.selector.includes("data-review-snapshot-capturing") && /visibility\s*:\s*hidden|display\s*:\s*none/.test(r.body));
+    for (let node: Element | null = element; node; node = node.parentElement) {
+      if (hiding.some((r) => matches(node!, r.selector))) return true;
+    }
+    return false;
+  };
+  Object.defineProperty(window, "lensElectron", {
+    value: {
+      captureReviewHtml: vi.fn().mockResolvedValue({ width: 1200, height: 760, image: "data:image/png;base64,AA==", targets: [] }),
+    },
+    configurable: true,
+  });
+  try {
+    const notes = [
+      { id: "t1", number: 1, anchor, version: 1, entries: [], resolved: false, state: "unsent" as const },
+      {
+        id: "t2", number: 2, anchor: { page: 1, x: 0.5, y: 0.6, width: 0.3, height: 0.05 },
+        version: 1, entries: [], resolved: false, state: "unsent" as const,
+      },
+    ];
+    const p = { ...props(), kind: "html" as const, filePath: "/tmp/index.html", dataUrl: "data:text/html;base64,QQ==" };
+    const { container } = render(
+      <div className="review-host" data-review-snapshot-capturing="true">
+        <ReviewPages {...p} notes={notes} />
+      </div>,
+    );
+    await screen.findByRole("img", { name: "Mock-up page" });
+    for (const note of notes) {
+      const pin = container.querySelector<HTMLElement>(`[data-review-pin="${note.id}"]`)!;
+      const box = pin.closest(".review-page-mark-group")!.querySelector<HTMLElement>(".review-page-mark")!;
+      expect(pin.textContent).toBe(String(note.number));
+      expect([box.style.left, box.style.top, box.style.width, box.style.height]).toEqual(
+        [note.anchor.x, note.anchor.y, note.anchor.width, note.anchor.height].map((n) => `${n * 100}%`),
+      );
+      expect(markColour(box)).toBe("gray");
+      expect([hidden(pin), hidden(box)]).toEqual([false, false]);
+    }
+  } finally {
+    Reflect.deleteProperty(window, "lensElectron");
+  }
+});

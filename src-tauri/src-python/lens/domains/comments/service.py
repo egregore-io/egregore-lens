@@ -12,6 +12,7 @@ from lens.schemas.reviews import (
     ReviewSuggestionSetStatusArgs,
 )
 from lens.schemas import (
+    CommentAgentReplyArgs,
     CommentDecisionSummariesArgs,
     CommentDeliveryBatch,
     CommentDeliveryBatchPrepareArgs,
@@ -59,12 +60,18 @@ if TYPE_CHECKING:
 
 class CommentsService(CommandService):
     """Typed-subject comment threads. No verb edits or deletes a comment or
-    writes a relayed or agent-authored comment. ``entry_admit`` admits a saved
-    comment for delivery under the host's own authority and ``receipt_record``
-    records returned evidence. The agent reply script appends directly to
-    the same store read by this service."""
+    writes a relayed comment. ``entry_admit`` admits a saved comment for
+    delivery under the host's own authority and ``receipt_record`` records
+    returned evidence. ``agent_reply`` preserves the local script's explicit
+    agent attribution and lifecycle rules through this host-owned door."""
 
     name = "comments"
+
+    @register_command
+    async def agent_reply(self, body: CommentAgentReplyArgs, app_handle: "AppHandle") -> CommentEntry:
+        """wire: comments.agent_reply"""
+        from lens.domains.comments.cli_reply import agent_reply_impl
+        return await agent_reply_impl(body, app_handle)
 
     @register_command
     async def latest_entry_id(self, app_handle: "AppHandle") -> CommentLatestEntry:

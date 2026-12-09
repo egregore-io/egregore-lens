@@ -10619,4 +10619,977 @@ describe("NexusUi.setAgentJobRole durable agentId targeting", () => {
       ui.dispose();
     }
   });
+
+  it("preserves exact-lane uncertain compact reservation across same-viewer reconnect and unrelated manual episodes until correlated terminal", async () => {
+    let connected = true;
+    let sourceGeneration = "gen-1";
+    let allocatedCid = "";
+    const { ctx, invoke } = fakeCtx({
+      status: () => ({
+        configured: true,
+        connected,
+        gatewayUrl: "http://g",
+        writeAuthenticated: true,
+        localOperatorName: "Owner",
+        localOperatorProject: "default",
+        sourceGeneration,
+      }),
+      members: () => ({ members: [{ name: "harbor", agentId: "a_harbor", sessionId: "s_harbor", agent: "claude", presence: "online" }] }),
+      runtimes: () => ({ runtimes: [{ agentId: "a_harbor", runtimeId: "s_harbor", active: true, harness: "claude", transport: "pty", presence: "online" }] }),
+      compact: (args: Record<string, unknown>) => {
+        allocatedCid = String(args.clientCommandId ?? "");
+        return { ok: true, status: "pending", clientCommandId: allocatedCid, timeoutMs: 125000 };
+      },
+      compact_status: (args: Record<string, unknown>) => ({
+        ok: false,
+        status: "uncertain",
+        clientCommandId: String(args.clientCommandId ?? ""),
+        error: "command intent timed out after 120000ms",
+      }),
+    });
+    const ui = new NexusUi(ctx);
+    try {
+      await ui.store.refresh();
+      const authority = { agentId: "a_harbor", sessionId: "s_harbor", gatewayUrl: "http://g" };
+      const laneKey = ui.sessionLaneKey("harbor", authority);
+
+      const pendingOutcome = ui.runComposerCompact("harbor", authority, {}, "full", {
+        text: "/compact",
+        draftKey: 1,
+        draftRevision: 1,
+      });
+      expect(pendingOutcome).not.toBeNull();
+      const outcome = await pendingOutcome!;
+      expect(outcome).toEqual({
+        kind: "uncertain",
+        clientCommandId: allocatedCid,
+        reason: "command intent timed out after 120000ms",
+      });
+      expect(ui.unresolvedCompactReservation(authority)?.clientCommandId).toBe(allocatedCid);
+
+      // Unrelated manual compaction episode without matching clientCommandId must NOT release reservation.
+      ui.sessionStream.apply({
+        session: laneKey,
+        runtimeSessionId: "s_harbor",
+        op: "compaction_state",
+        state: "active",
+        compaction: { operationId: "unrelated-op", phase: "started", source: "claude", trigger: "manual" },
+      });
+      ui.sessionStream.apply({
+        session: laneKey,
+        runtimeSessionId: "s_harbor",
+        op: "compaction_state",
+        state: "completed",
+        compaction: { operationId: "unrelated-op", phase: "ended", source: "claude", trigger: "manual" },
+      });
+      expect(ui.unresolvedCompactReservation(authority)?.clientCommandId).toBe(allocatedCid);
+      expect(ui.composerCompactRequest(laneKey)?.outcome.kind).toBe("uncertain");
+
+      // Same-viewer disconnect + reconnect clears composerCompactRequests yet preserves unresolved reservation!
+      connected = false;
+      await ui.store.refresh();
+      connected = true;
+      sourceGeneration = "gen-2";
+      await ui.store.refresh();
+
+      expect(ui.unresolvedCompactReservation(authority)?.clientCommandId).toBe(allocatedCid);
+      expect(ui.composerCompactRequest(laneKey)?.outcome).toEqual({
+        kind: "uncertain",
+        clientCommandId: allocatedCid,
+        reason: "command intent timed out after 120000ms",
+      });
+      // Subsequent compact attempt on the exact lane stays fenced (no fresh ID!).
+      expect(
+        ui.runComposerCompact("harbor", authority, {}, "full", {
+          text: "/compact",
+          draftKey: 1,
+          draftRevision: 2,
+        }),
+      ).toBeNull();
+      expect(invoke.mock.calls.filter(([verb]) => verb === "compact")).toHaveLength(1);
+
+      // Seed runtimeSessionId on the exact lane stream just like observe.py does on connect.
+      ui.sessionStream.apply({
+        session: laneKey,
+        runtimeSessionId: "s_harbor",
+        op: "queue_snapshot",
+        seq: 0,
+        revision: 0,
+        commands: [],
+      });
+
+      // Foreign clientId receipt must NOT release the reservation.
+      ui.sessionStream.apply({
+        session: laneKey,
+        runtimeSessionId: "s_harbor",
+        op: "command_receipt",
+        sessionId: "s_harbor",
+        commandId: "cmd_other",
+        clientId: "foreign-cid",
+        commandKind: "harness.compact",
+        callerId: "s_human",
+        callerKind: "human",
+        callerName: "Operator",
+        callerSessionId: "s_human",
+        state: "completed",
+        revision: 1,
+        seq: 1,
+      });
+      expect(ui.unresolvedCompactReservation(authority)?.clientCommandId).toBe(allocatedCid);
+
+      // Correlated terminal receipt for the original clientCommandId releases the reservation.
+      ui.sessionStream.apply({
+        session: laneKey,
+        runtimeSessionId: "s_harbor",
+        op: "command_receipt",
+        sessionId: "s_harbor",
+        commandId: "cmd_own",
+        clientId: allocatedCid,
+        commandKind: "harness.compact",
+        callerId: "s_human",
+        callerKind: "human",
+        callerName: "Operator",
+        callerSessionId: "s_human",
+        state: "completed",
+        revision: 2,
+        seq: 2,
+      });
+      expect(ui.unresolvedCompactReservation(authority)).toBeNull();
+      expect(ui.composerCompactRequest(laneKey)).toBeNull();
+    } finally {
+      ui.dispose();
+    }
+  });
+
+  it("reserves exact lane before invoke so held submit/poll across reconnect and Brief/Composer overlap never dispatch a fresh ID, caches reservation snapshots, and allows clean pre-write refusal retry", async () => {
+    const { compactLane, CompactUncertainError } = await import("./composerCompact");
+    let connected = true;
+    let sourceGeneration = "gen-1";
+    const holdCompact: { resolve: ((value: unknown) => void) | null } = { resolve: null };
+    const holdStatus: { resolve: ((value: unknown) => void) | null } = { resolve: null };
+    let statusBehavior: "hold" | "refused" | "done" = "hold";
+    let compactBehavior: "hold" | "pending" | "done" = "hold";
+    const compactCids: string[] = [];
+
+    const { ctx } = fakeCtx({
+      status: () => ({
+        configured: true,
+        connected,
+        gatewayUrl: "http://g",
+        writeAuthenticated: true,
+        localOperatorName: "Owner",
+        localOperatorProject: "default",
+        sourceGeneration,
+      }),
+      members: () => ({ members: [{ name: "harbor", agentId: "a_harbor", sessionId: "s_harbor", agent: "claude", presence: "online" }] }),
+      runtimes: () => ({ runtimes: [{ agentId: "a_harbor", runtimeId: "s_harbor", active: true, harness: "claude", transport: "pty", presence: "online" }] }),
+      compact: (args: Record<string, unknown>) => {
+        const cid = String(args.clientCommandId ?? "");
+        compactCids.push(cid);
+        if (compactBehavior === "hold") {
+          return new Promise((resolve) => {
+            holdCompact.resolve = resolve;
+          });
+        }
+        if (compactBehavior === "pending") {
+          return { ok: true, status: "pending", clientCommandId: cid, timeoutMs: 125000 };
+        }
+        return { ok: true, status: "done", clientCommandId: cid, timeoutMs: 125000 };
+      },
+      compact_status: (args: Record<string, unknown>) => {
+        const cid = String(args.clientCommandId ?? "");
+        if (statusBehavior === "hold") {
+          return new Promise((resolve) => {
+            holdStatus.resolve = resolve;
+          });
+        }
+        if (statusBehavior === "refused") {
+          return {
+            ok: false,
+            status: "refused",
+            clientCommandId: cid,
+            error: "nexus command /compact: observe websocket disconnected for harbor",
+          };
+        }
+        return { ok: true, status: "done", clientCommandId: cid, timeoutMs: 125000 };
+      },
+    });
+    const ui = new NexusUi(ctx);
+    try {
+      await ui.store.refresh();
+      const authority = { agentId: "a_harbor", sessionId: "s_harbor", gatewayUrl: "http://g" };
+      const laneKey = ui.sessionLaneKey("harbor", authority);
+      const member = { agentId: "a_harbor", sessionId: "s_harbor" };
+
+      // 1. Held initial invoke("compact") from Composer: reservation exists immediately BEFORE
+      //    invoke resolves, blocking Brief from overlapping on the same lane.
+      const heldSubmitPromise = ui.runComposerCompact("harbor", authority, {}, "full", {
+        text: "/compact",
+        draftKey: 1,
+        draftRevision: 1,
+      });
+      expect(heldSubmitPromise).not.toBeNull();
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(compactCids).toHaveLength(1);
+      const cidHeldSubmit = compactCids[0]!;
+      expect(ui.unresolvedCompactReservation(authority)?.clientCommandId).toBe(cidHeldSubmit);
+      expect(ui.unresolvedCompactReservation(authority)?.status).toBe("pending");
+
+      // Overlapping Brief call while initial invoke is still held MUST fail closed with zero 2nd invoke.
+      await expect(
+        compactLane(ui, "harbor", member, "http://g"),
+      ).rejects.toBeInstanceOf(CompactUncertainError);
+      expect(compactCids).toHaveLength(1);
+
+      // Same-viewer disconnect + reconnect while initial invoke is held promotes reservation to
+      // uncertain (preserving cidHeldSubmit) so neither Composer nor Brief can send a fresh ID.
+      connected = false;
+      await ui.store.refresh();
+      connected = true;
+      sourceGeneration = "gen-2";
+      await ui.store.refresh();
+      holdCompact.resolve?.({ ok: true, status: "pending", clientCommandId: cidHeldSubmit });
+      await heldSubmitPromise;
+
+      expect(ui.unresolvedCompactReservation(authority)?.clientCommandId).toBe(cidHeldSubmit);
+      expect(ui.unresolvedCompactReservation(authority)?.status).toBe("uncertain");
+      // Reservation-only snapshot must be referentially cached for useSyncExternalStore.
+      const snap1 = ui.composerCompactRequest(laneKey);
+      const snap2 = ui.composerCompactRequest(laneKey);
+      expect(snap1).not.toBeNull();
+      expect(Object.is(snap1, snap2)).toBe(true);
+      expect(snap1?.outcome.kind).toBe("uncertain");
+
+      // Neither Composer nor Brief can dispatch a fresh ID after reconnect.
+      expect(
+        ui.runComposerCompact("harbor", authority, {}, "full", {
+          text: "/compact",
+          draftKey: 1,
+          draftRevision: 2,
+        }),
+      ).toBeNull();
+      await expect(
+        compactLane(ui, "harbor", member, "http://g"),
+      ).rejects.toBeInstanceOf(CompactUncertainError);
+      expect(compactCids).toHaveLength(1);
+
+      // Correlated terminal receipt releases the reservation cleanly.
+      ui.sessionStream.apply({
+        session: laneKey,
+        runtimeSessionId: "s_harbor",
+        op: "queue_snapshot",
+        seq: 0,
+        revision: 0,
+        commands: [],
+      });
+      ui.sessionStream.apply({
+        session: laneKey,
+        runtimeSessionId: "s_harbor",
+        op: "command_receipt",
+        sessionId: "s_harbor",
+        commandId: "cmd_r5_1",
+        clientId: cidHeldSubmit,
+        commandKind: "harness.compact",
+        callerId: "s_human",
+        callerKind: "human",
+        callerName: "Operator",
+        callerSessionId: "s_human",
+        state: "completed",
+        revision: 1,
+        seq: 1,
+      });
+      expect(ui.unresolvedCompactReservation(authority)).toBeNull();
+      expect(ui.composerCompactRequest(laneKey)).toBeNull();
+
+      // 2. Held compact_status poll + same-viewer reconnect (started from Brief):
+      //    blocks overlapping Composer AND retains reservation across reconnect for both seats.
+      compactBehavior = "pending";
+      statusBehavior = "hold";
+      const briefHeldPoll = compactLane(ui, "harbor", member, "http://g", undefined, {
+        pollIntervalMs: 1,
+      });
+      await new Promise((resolve) => setTimeout(resolve, 15));
+      expect(compactCids).toHaveLength(2);
+      const cidHeldPoll = compactCids[1]!;
+      expect(ui.unresolvedCompactReservation(authority)?.clientCommandId).toBe(cidHeldPoll);
+      // Overlapping Composer call while Brief's status poll is held is blocked immediately.
+      expect(
+        ui.runComposerCompact("harbor", authority, {}, "full", {
+          text: "/compact",
+          draftKey: 1,
+          draftRevision: 3,
+        }),
+      ).toBeNull();
+
+      // Reconnect while compact_status is held -> reservation promoted to uncertain, blocks both seats.
+      connected = false;
+      await ui.store.refresh();
+      holdStatus.resolve?.({ ok: true, status: "pending", clientCommandId: cidHeldPoll });
+      await expect(briefHeldPoll).rejects.toThrow();
+      connected = true;
+      sourceGeneration = "gen-3";
+      await ui.store.refresh();
+
+      expect(ui.unresolvedCompactReservation(authority)?.clientCommandId).toBe(cidHeldPoll);
+      expect(ui.unresolvedCompactReservation(authority)?.status).toBe("uncertain");
+      const snapAfterPollDrop1 = ui.composerCompactRequest(laneKey);
+      const snapAfterPollDrop2 = ui.composerCompactRequest(laneKey);
+      expect(Object.is(snapAfterPollDrop1, snapAfterPollDrop2)).toBe(true);
+      expect(
+        ui.runComposerCompact("harbor", authority, {}, "full", {
+          text: "/compact",
+          draftKey: 1,
+          draftRevision: 4,
+        }),
+      ).toBeNull();
+      await expect(
+        compactLane(ui, "harbor", member, "http://g"),
+      ).rejects.toBeInstanceOf(CompactUncertainError);
+      expect(compactCids).toHaveLength(2);
+
+      // Release via correlated terminal receipt.
+      ui.sessionStream.apply({
+        session: laneKey,
+        runtimeSessionId: "s_harbor",
+        op: "command_receipt",
+        sessionId: "s_harbor",
+        commandId: "cmd_r5_2",
+        clientId: cidHeldPoll,
+        commandKind: "harness.compact",
+        callerId: "s_human",
+        callerKind: "human",
+        callerName: "Operator",
+        callerSessionId: "s_human",
+        state: "completed",
+        revision: 2,
+        seq: 2,
+      });
+      expect(ui.unresolvedCompactReservation(authority)).toBeNull();
+
+      // 3. Clean pre-write refusal positive: compact_status returns typed status="refused" ->
+      //    releases reservation cleanly so Retry dispatches a fresh ID and succeeds.
+      compactBehavior = "pending";
+      statusBehavior = "refused";
+      await expect(
+        compactLane(ui, "harbor", member, "http://g", undefined, { pollIntervalMs: 1 }),
+      ).rejects.toThrow("observe websocket disconnected for harbor");
+      expect(compactCids).toHaveLength(3);
+      expect(ui.unresolvedCompactReservation(authority)).toBeNull();
+      expect(ui.composerCompactRequest(laneKey)).toBeNull();
+
+      compactBehavior = "done";
+      await compactLane(ui, "harbor", member, "http://g", undefined, { pollIntervalMs: 1 });
+      expect(compactCids).toHaveLength(4);
+      expect(compactCids[3]).not.toBe(compactCids[2]);
+      expect(ui.unresolvedCompactReservation(authority)).toBeNull();
+    } finally {
+      ui.dispose();
+    }
+  });
+
+  it("reserves shared exact lane for noted /compact <note> so Brief Compact cannot issue a second write while held or across reconnect", async () => {
+    const { compactLane, CompactUncertainError } = await import("./composerCompact");
+    let connected = true;
+    let sourceGeneration = "gen-1";
+    const holdPrompt: { resolve: ((value: unknown) => void) | null } = { resolve: null };
+    const compactCalls: string[] = [];
+    const promptCalls: string[] = [];
+
+    const { ctx } = fakeCtx({
+      status: () => ({
+        configured: true,
+        connected,
+        gatewayUrl: "http://g",
+        writeAuthenticated: true,
+        localOperatorName: "Owner",
+        localOperatorProject: "default",
+        sourceGeneration,
+      }),
+      members: () => ({ members: [{ name: "harbor", agentId: "a_harbor", sessionId: "s_harbor", agent: "claude", presence: "online" }] }),
+      runtimes: () => ({ runtimes: [{ agentId: "a_harbor", runtimeId: "s_harbor", active: true, harness: "claude", transport: "pty", presence: "online" }] }),
+      prompt: (args: Record<string, unknown>) => {
+        promptCalls.push(String(args.clientMessageId ?? ""));
+        return new Promise((resolve) => {
+          holdPrompt.resolve = resolve;
+        });
+      },
+      compact: (args: Record<string, unknown>) => {
+        compactCalls.push(String(args.clientCommandId ?? ""));
+        return { ok: true, status: "done", clientCommandId: String(args.clientCommandId ?? "") };
+      },
+    });
+    const ui = new NexusUi(ctx);
+    try {
+      await ui.store.refresh();
+      const authority = { agentId: "a_harbor", sessionId: "s_harbor", gatewayUrl: "http://g" };
+      const laneKey = ui.sessionLaneKey("harbor", authority);
+      const member = { agentId: "a_harbor", sessionId: "s_harbor" };
+
+      // Hold a noted `/compact keep plan` prompt in flight.
+      const notedPromise = ui.runComposerCompact("harbor", authority, { note: "keep plan" }, "full", {
+        text: "/compact keep plan",
+        draftKey: 1,
+        draftRevision: 1,
+      });
+      expect(notedPromise).not.toBeNull();
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(promptCalls).toHaveLength(1);
+      expect(ui.unresolvedCompactReservation(authority)?.status).toBe("pending");
+
+      // Clicking Brief Compact while noted prompt is held MUST be fenced (zero compact invoke!).
+      await expect(
+        compactLane(ui, "harbor", member, "http://g"),
+      ).rejects.toBeInstanceOf(CompactUncertainError);
+      expect(compactCalls).toHaveLength(0);
+
+      // Disconnect + reconnect while noted prompt is held promotes reservation to uncertain,
+      // keeping both Brief and Composer fenced across reconnect.
+      connected = false;
+      await ui.store.refresh();
+      connected = true;
+      sourceGeneration = "gen-2";
+      await ui.store.refresh();
+      holdPrompt.resolve?.({ ok: true });
+      await notedPromise;
+
+      const resAfterDrop = ui.unresolvedCompactReservation(authority);
+      expect(resAfterDrop?.status).toBe("uncertain");
+      expect(resAfterDrop?.clientCommandId).toBe(promptCalls[0]);
+      await expect(
+        compactLane(ui, "harbor", member, "http://g"),
+      ).rejects.toBeInstanceOf(CompactUncertainError);
+      expect(compactCalls).toHaveLength(0);
+
+      // Unrelated manual compaction BEFORE caller-owned prompt admission MUST NOT bind or release.
+      ui.sessionStream.apply({
+        session: laneKey,
+        runtimeSessionId: "s_harbor",
+        op: "compaction_state",
+        state: "active",
+        compaction: {
+          operationId: "cmp_before_admission",
+          phase: "started",
+          source: "claude",
+          trigger: "manual",
+        },
+      });
+      ui.sessionStream.apply({
+        session: laneKey,
+        runtimeSessionId: "s_harbor",
+        op: "compaction_state",
+        state: "completed",
+        compaction: {
+          operationId: "cmp_before_admission",
+          phase: "ended",
+          source: "claude",
+          trigger: "manual",
+        },
+      });
+      expect(ui.unresolvedCompactReservation(authority)?.status).toBe("uncertain");
+
+      // After reconnect, real Gateway->observe.py events deliver `queue_snapshot` and
+      // `command_receipt` (`harness.prompt`, `completed`). That proves prompt delivery,
+      // NOT that native compaction ended. Both seats MUST remain fenced!
+      ui.sessionStream.apply({
+        session: laneKey,
+        runtimeSessionId: "s_harbor",
+        op: "queue_snapshot",
+        correlationCurrent: true,
+        queueSequence: 1,
+        queueRevision: 1,
+        commands: [
+          {
+            commandId: "cmd_noted_1",
+            clientMessageId: promptCalls[0]!,
+            sessionId: "s_harbor",
+            text: "/compact keep plan",
+            state: "queued",
+            createdAt: 1000,
+            correlationOwned: true,
+            sequence: 1,
+            revision: 1,
+          },
+        ],
+      });
+      ui.sessionStream.apply({
+        session: laneKey,
+        runtimeSessionId: "s_harbor",
+        op: "command_receipt",
+        sessionId: "s_harbor",
+        commandId: "cmd_noted_1",
+        clientId: promptCalls[0]!,
+        commandKind: "harness.prompt",
+        callerId: "s_human",
+        callerKind: "human",
+        callerName: "Operator",
+        callerSessionId: "s_human",
+        state: "completed",
+        result: { delivered: true },
+        revision: 2,
+        seq: 2,
+      });
+      // A subsequent empty queue_snapshot (normal once the prompt leaves the active queue)
+      // still preserves fence AND remembers caller-owned prompt admission.
+      ui.sessionStream.apply({
+        session: laneKey,
+        runtimeSessionId: "s_harbor",
+        op: "queue_snapshot",
+        correlationCurrent: true,
+        queueSequence: 3,
+        queueRevision: 3,
+        commands: [],
+      });
+      expect(ui.unresolvedCompactReservation(authority)?.status).toBe("uncertain");
+      await expect(
+        compactLane(ui, "harbor", member, "http://g"),
+      ).rejects.toBeInstanceOf(CompactUncertainError);
+      expect(compactCalls).toHaveLength(0);
+
+      // Unbound ended, recovered snapshot (`compactionStartObserved: false`), and auto compaction
+      // episodes (real observe.py shape — NO clientCommandId) MUST NOT bind or release.
+      ui.sessionStream.apply({
+        session: laneKey,
+        runtimeSessionId: "s_harbor",
+        op: "compaction_state",
+        state: "completed",
+        compaction: {
+          operationId: "cmp_unrelated_ended",
+          phase: "ended",
+          source: "claude",
+          trigger: "manual",
+        },
+      });
+      ui.sessionStream.apply({
+        session: laneKey,
+        runtimeSessionId: "s_harbor",
+        op: "compaction_state",
+        state: "active",
+        compactionStartObserved: false,
+        compaction: {
+          operationId: "cmp_recovered_snapshot",
+          phase: "started",
+          source: "claude",
+          trigger: "manual",
+        },
+      });
+      ui.sessionStream.apply({
+        session: laneKey,
+        runtimeSessionId: "s_harbor",
+        op: "compaction_state",
+        state: "completed",
+        compaction: {
+          operationId: "cmp_recovered_snapshot",
+          phase: "ended",
+          source: "claude",
+          trigger: "manual",
+        },
+      });
+      ui.sessionStream.apply({
+        session: laneKey,
+        runtimeSessionId: "s_harbor",
+        op: "compaction_state",
+        state: "active",
+        compaction: {
+          operationId: "cmp_auto",
+          phase: "started",
+          source: "claude",
+          trigger: "auto",
+        },
+      });
+      ui.sessionStream.apply({
+        session: laneKey,
+        runtimeSessionId: "s_harbor",
+        op: "compaction_state",
+        state: "completed",
+        compaction: {
+          operationId: "cmp_auto",
+          phase: "ended",
+          source: "claude",
+          trigger: "auto",
+        },
+      });
+      expect(ui.unresolvedCompactReservation(authority)?.status).toBe("uncertain");
+
+      // Bravo R8 HOLD control: delivery is NOT command-to-episode ownership.
+      // An unbound noted-compact reservation after reconnect MUST NOT guess/adopt
+      // an arbitrary manual compaction episode without explicit command-to-episode proof,
+      // even after caller-owned prompt admission/delivery.
+      ui.sessionStream.apply({
+        session: laneKey,
+        runtimeSessionId: "s_harbor",
+        op: "compaction_state",
+        state: "active",
+        compaction: {
+          operationId: "cmp_unrelated_native_b",
+          phase: "started",
+          source: "claude",
+          trigger: "manual",
+        },
+      });
+      expect(ui.unresolvedCompactReservation(authority)?.status).toBe("uncertain");
+      expect(ui.unresolvedCompactReservation(authority)?.episode).toBeUndefined();
+      ui.sessionStream.apply({
+        session: laneKey,
+        runtimeSessionId: "s_harbor",
+        op: "compaction_state",
+        state: "completed",
+        compaction: {
+          operationId: "cmp_unrelated_native_b",
+          phase: "ended",
+          source: "claude",
+          trigger: "manual",
+        },
+      });
+      // Unrelated native B ending MUST leave A fenced on BOTH Composer and Brief!
+      expect(ui.unresolvedCompactReservation(authority)?.status).toBe("uncertain");
+      await expect(
+        compactLane(ui, "harbor", member, "http://g"),
+      ).rejects.toBeInstanceOf(CompactUncertainError);
+      expect(
+        ui.runComposerCompact("harbor", authority, { note: "second" }, "full", {
+          text: "/compact second",
+          draftKey: 2,
+          draftRevision: 1,
+        }),
+      ).toBeNull();
+    } finally {
+      ui.dispose();
+    }
+  });
+
+  it("queued noted prompt A stays fenced when unrelated native manual B starts and ends across reconnect", async () => {
+    const { compactLane, CompactUncertainError } = await import("./composerCompact");
+    let connected = true;
+    let sourceGeneration = "gen-1";
+    const promptCalls: string[] = [];
+    const { ctx } = fakeCtx({
+      status: () => ({
+        connected,
+        gatewayUrl: "http://g",
+        writeAuthenticated: true,
+        localOperatorName: "Owner",
+        localOperatorProject: "default",
+        sourceGeneration,
+      }),
+      members: () => ({ members: [{ name: "harbor", agentId: "a_harbor", sessionId: "s_harbor", agent: "claude", presence: "online" }] }),
+      runtimes: () => ({ runtimes: [{ agentId: "a_harbor", runtimeId: "s_harbor", active: true, harness: "claude", transport: "pty", presence: "online" }] }),
+      prompt: (args: Record<string, unknown>) => {
+        promptCalls.push(String(args.clientMessageId ?? ""));
+        return { ok: true };
+      },
+    });
+    const ui = new NexusUi(ctx);
+    try {
+      await ui.store.refresh();
+      const authority = { agentId: "a_harbor", sessionId: "s_harbor", gatewayUrl: "http://g" };
+      const laneKey = ui.sessionLaneKey("harbor", authority);
+      const member = { agentId: "a_harbor", sessionId: "s_harbor" };
+
+      const noted = ui.runComposerCompact("harbor", authority, { note: "keep summary" }, "full", {
+        text: "/compact keep summary",
+        draftKey: 1,
+        draftRevision: 1,
+      });
+      expect(noted).not.toBeNull();
+      await noted;
+      expect(promptCalls).toHaveLength(1);
+
+      // Disconnect + reconnect while noted prompt A is ONLY queued (never bound to an episode).
+      connected = false;
+      await ui.store.refresh();
+      connected = true;
+      sourceGeneration = "gen-2";
+      await ui.store.refresh();
+
+      ui.sessionStream.apply({
+        session: laneKey,
+        runtimeSessionId: "s_harbor",
+        op: "queue_snapshot",
+        correlationCurrent: true,
+        queueSequence: 1,
+        queueRevision: 1,
+        commands: [
+          {
+            commandId: "cmd_queued_a",
+            clientMessageId: promptCalls[0]!,
+            sessionId: "s_harbor",
+            text: "/compact keep summary",
+            state: "queued",
+            createdAt: 1000,
+            correlationOwned: true,
+            sequence: 1,
+            revision: 1,
+          },
+        ],
+      });
+
+      // Separate native /compact B starts and finishes while A is still queued.
+      ui.sessionStream.apply({
+        session: laneKey,
+        runtimeSessionId: "s_harbor",
+        op: "compaction_state",
+        state: "active",
+        compaction: {
+          operationId: "cmp_native_b",
+          phase: "started",
+          source: "claude",
+          trigger: "manual",
+        },
+      });
+      ui.sessionStream.apply({
+        session: laneKey,
+        runtimeSessionId: "s_harbor",
+        op: "compaction_state",
+        state: "completed",
+        compaction: {
+          operationId: "cmp_native_b",
+          phase: "ended",
+          source: "claude",
+          trigger: "manual",
+        },
+      });
+
+      // A MUST remain fenced on both seats and unbound.
+      expect(ui.unresolvedCompactReservation(authority)?.status).toBe("uncertain");
+      expect(ui.unresolvedCompactReservation(authority)?.episode).toBeUndefined();
+      await expect(
+        compactLane(ui, "harbor", member, "http://g"),
+      ).rejects.toBeInstanceOf(CompactUncertainError);
+    } finally {
+      ui.dispose();
+    }
+  });
+
+  it("preserves bound noted-compact episode and refusal guards across reconnect without clientCommandId", async () => {
+    let connected = true;
+    let sourceGeneration = "gen-1";
+    const promptCalls: string[] = [];
+    const { ctx } = fakeCtx({
+      status: () => ({
+        connected,
+        gatewayUrl: "http://g",
+        writeAuthenticated: true,
+        localOperatorName: "Owner",
+        localOperatorProject: "default",
+        sourceGeneration,
+      }),
+      members: () => ({ members: [{ name: "harbor", agentId: "a_harbor", sessionId: "s_harbor", agent: "claude", presence: "online" }] }),
+      runtimes: () => ({ runtimes: [{ agentId: "a_harbor", runtimeId: "s_harbor", active: true, harness: "claude", transport: "pty", presence: "online" }] }),
+      prompt: (args: Record<string, unknown>) => {
+        promptCalls.push(String(args.clientMessageId ?? ""));
+        return { ok: true };
+      },
+    });
+    const ui = new NexusUi(ctx);
+    try {
+      await ui.store.refresh();
+      const authority = { agentId: "a_harbor", sessionId: "s_harbor", gatewayUrl: "http://g" };
+      const laneKey = ui.sessionLaneKey("harbor", authority);
+
+      // 1. Episode bound BEFORE disconnect survives reconnect and releases on keyed refusal (not uncertain clear or unrelated).
+      const firstNoted = ui.runComposerCompact("harbor", authority, { note: "keep types" }, "full", {
+        text: "/compact keep types",
+        draftKey: 1,
+        draftRevision: 1,
+      });
+      expect(firstNoted).not.toBeNull();
+      await firstNoted;
+      expect(promptCalls).toHaveLength(1);
+      ui.sessionStream.apply({
+        session: laneKey,
+        runtimeSessionId: "s_harbor",
+        op: "queue_transition",
+        correlationCurrent: true,
+        command: {
+          commandId: "cmd_bound_1",
+          clientMessageId: promptCalls[0]!,
+          sessionId: "s_harbor",
+          text: "/compact keep types",
+          state: "queued",
+          createdAt: 1000,
+          correlationOwned: true,
+          sequence: 1,
+          revision: 1,
+        },
+      });
+      ui.sessionStream.apply({
+        session: laneKey,
+        runtimeSessionId: "s_harbor",
+        op: "compaction_state",
+        state: "active",
+        compaction: {
+          operationId: "cmp_bound_1",
+          phase: "started",
+          source: "claude",
+          trigger: "manual",
+        },
+      });
+      expect(ui.unresolvedCompactReservation(authority)?.episode).toEqual({
+        operationId: "cmp_bound_1",
+        source: "claude",
+      });
+
+      // Disconnect + reconnect preserves the bound episode on the uncertain reservation.
+      connected = false;
+      await ui.store.refresh();
+      connected = true;
+      sourceGeneration = "gen-2";
+      await ui.store.refresh();
+      expect(ui.unresolvedCompactReservation(authority)?.status).toBe("uncertain");
+      expect(ui.unresolvedCompactReservation(authority)?.episode).toEqual({
+        operationId: "cmp_bound_1",
+        source: "claude",
+      });
+
+      // Unrelated episode clear and uncertain clear on bound episode both keep fence intact.
+      ui.sessionStream.apply({
+        session: laneKey,
+        runtimeSessionId: "s_harbor",
+        op: "compaction_state",
+        state: "cleared",
+        reason: "cleared",
+        detail: "Other refusal",
+        compaction: { operationId: "cmp_other", phase: "cleared", source: "claude" },
+      });
+      ui.sessionStream.apply({
+        session: laneKey,
+        runtimeSessionId: "s_harbor",
+        op: "compaction_state",
+        state: "cleared",
+        reason: "cleared",
+        detail: "disconnect while compacting",
+        compaction: { operationId: "cmp_bound_1", phase: "cleared", source: "claude" },
+      });
+      expect(ui.unresolvedCompactReservation(authority)?.status).toBe("uncertain");
+
+      // Non-uncertain keyed refusal for the bound episode (NO clientCommandId) releases!
+      ui.sessionStream.apply({
+        session: laneKey,
+        runtimeSessionId: "s_harbor",
+        op: "compaction_state",
+        state: "cleared",
+        reason: "cleared",
+        detail: "Not enough messages to compact",
+        compaction: { operationId: "cmp_bound_1", phase: "cleared", source: "claude" },
+      });
+      expect(ui.unresolvedCompactReservation(authority)).toBeNull();
+
+      // 2. Disconnect BEFORE compaction starts:
+      //    (a) non-uncertain harness.prompt refusal releases cleanly;
+      //    (b) uncertain (-32011) harness.prompt failure stays fenced.
+      const secondNoted = ui.runComposerCompact("harbor", authority, { note: "keep diff" }, "full", {
+        text: "/compact keep diff",
+        draftKey: 1,
+        draftRevision: 2,
+      });
+      expect(secondNoted).not.toBeNull();
+      await secondNoted;
+      expect(promptCalls).toHaveLength(2);
+      connected = false;
+      await ui.store.refresh();
+      connected = true;
+      sourceGeneration = "gen-3";
+      await ui.store.refresh();
+      expect(ui.unresolvedCompactReservation(authority)?.status).toBe("uncertain");
+
+      ui.sessionStream.apply({
+        session: laneKey,
+        runtimeSessionId: "s_harbor",
+        op: "queue_snapshot",
+        correlationCurrent: true,
+        queueSequence: 2,
+        queueRevision: 2,
+        commands: [
+          {
+            commandId: "cmd_refused_2",
+            clientMessageId: promptCalls[1]!,
+            sessionId: "s_harbor",
+            text: "/compact keep diff",
+            state: "queued",
+            createdAt: 2000,
+            correlationOwned: true,
+            sequence: 2,
+            revision: 2,
+          },
+        ],
+      });
+      ui.sessionStream.apply({
+        session: laneKey,
+        runtimeSessionId: "s_harbor",
+        op: "command_receipt",
+        sessionId: "s_harbor",
+        commandId: "cmd_refused_2",
+        clientId: promptCalls[1]!,
+        commandKind: "harness.prompt",
+        callerId: "s_human",
+        callerKind: "human",
+        callerName: "Operator",
+        callerSessionId: "s_human",
+        state: "failed",
+        error: { code: 400, message: "Prompt refused by harness" },
+        revision: 3,
+        seq: 3,
+      });
+      expect(ui.unresolvedCompactReservation(authority)).toBeNull();
+
+      const thirdNoted = ui.runComposerCompact("harbor", authority, { note: "keep tests" }, "full", {
+        text: "/compact keep tests",
+        draftKey: 1,
+        draftRevision: 3,
+      });
+      expect(thirdNoted).not.toBeNull();
+      await thirdNoted;
+      expect(promptCalls).toHaveLength(3);
+      connected = false;
+      await ui.store.refresh();
+      connected = true;
+      sourceGeneration = "gen-4";
+      await ui.store.refresh();
+      expect(ui.unresolvedCompactReservation(authority)?.status).toBe("uncertain");
+
+      ui.sessionStream.apply({
+        session: laneKey,
+        runtimeSessionId: "s_harbor",
+        op: "queue_snapshot",
+        correlationCurrent: true,
+        queueSequence: 3,
+        queueRevision: 3,
+        commands: [
+          {
+            commandId: "cmd_uncertain_3",
+            clientMessageId: promptCalls[2]!,
+            sessionId: "s_harbor",
+            text: "/compact keep tests",
+            state: "queued",
+            createdAt: 3000,
+            correlationOwned: true,
+            sequence: 3,
+            revision: 3,
+          },
+        ],
+      });
+      ui.sessionStream.apply({
+        session: laneKey,
+        runtimeSessionId: "s_harbor",
+        op: "command_receipt",
+        sessionId: "s_harbor",
+        commandId: "cmd_uncertain_3",
+        clientId: promptCalls[2]!,
+        commandKind: "harness.prompt",
+        callerId: "s_human",
+        callerKind: "human",
+        callerName: "Operator",
+        callerSessionId: "s_human",
+        state: "failed",
+        error: { code: -32011, message: "delivery outcome unknown" },
+        revision: 4,
+        seq: 4,
+      });
+      expect(ui.unresolvedCompactReservation(authority)?.status).toBe("uncertain");
+    } finally {
+      ui.dispose();
+    }
+  });
 });

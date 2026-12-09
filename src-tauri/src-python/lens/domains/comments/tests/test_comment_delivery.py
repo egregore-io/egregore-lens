@@ -13,6 +13,8 @@ from typing import Any
 
 import pytest
 
+from lens.domains.comments.tests.conftest import thread_changes
+
 from lens.domains.comments.tests.test_comment_admission import (  # noqa: F401 - fixture
     GATEWAY,
     _FakeHandle,
@@ -272,7 +274,9 @@ def test_replay_after_the_first_receipt_files_a_previously_unmatched_message_onc
     assert (reply.number, reply.body) == (2, content)
     assert (reply.relay.provider_id, reply.relay.message_id) == ("lens.nexus", message_id)
     assert reply.created_at > 0
-    assert len([p for _, p in store["events"] if p.get("change") == "reply"]) == 1
+    # T-1170 B3: a ticket discussion's reply is queued once on the board lane.
+    assert len([p for _, p in thread_changes(store["lane"]) if p.get("change") == "reply"]) == 1
+    assert [p for _, p in store["events"] if p.get("change") == "reply"] == []
 
 
 def test_reversed_replies_file_once_by_thread_with_local_sequence_and_gateway_evidence(store):
@@ -298,7 +302,9 @@ def test_reversed_replies_file_once_by_thread_with_local_sequence_and_gateway_ev
             "relay", "reply", "a_triage", "triage")
         assert reply.created_at > 0
         assert (reply.relay.provider_id, reply.relay.message_id) == ("lens.nexus", key)
-    assert len([p for _, p in store["events"] if p.get("change") == "reply"]) == 2
+    # T-1170 B3: a ticket discussion's replies are queued on the board lane.
+    assert len([p for _, p in thread_changes(store["lane"]) if p.get("change") == "reply"]) == 2
+    assert [p for _, p in store["events"] if p.get("change") == "reply"] == []
 
 
 def test_only_an_accepted_send_to_a_current_link_admits_its_enveloped_reply(store):

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { isMockupPath } from "./mockupPaths";
+import { isMockupPath, mockupEntryPath, mockupTopicFolder } from "./mockupPaths";
 
 describe("isMockupPath (C47)", () => {
   it("accepts HTML under mockups/ or a <topic>-mockups folder", () => {
@@ -13,5 +13,47 @@ describe("isMockupPath (C47)", () => {
     expect(isMockupPath("/work/proj/site/index.html")).toBe(false);
     expect(isMockupPath("/work/proj/-mockups/index.html")).toBe(false);
     expect(isMockupPath("/work/mockups.html")).toBe(false);
+  });
+});
+
+describe("mockupEntryPath", () => {
+  it("opens a mock-up folder link at its index.html, including folders under internal-docs/.git", () => {
+    expect(mockupEntryPath("/home/e/Downloads/temp/devices-mockups")).toBe("/home/e/Downloads/temp/devices-mockups/index.html");
+    expect(mockupEntryPath("/home/e/Downloads/temp/devices-mockups/")).toBe("/home/e/Downloads/temp/devices-mockups/index.html");
+    expect(mockupEntryPath("/home/e/p/egregore-nexus/.git/internal-docs/mockups/window-model-v2-mockups")).toBe(
+      "/home/e/p/egregore-nexus/.git/internal-docs/mockups/window-model-v2-mockups/index.html",
+    );
+    expect(mockupEntryPath("C:\\work\\topic-mockups")).toBe("C:\\work\\topic-mockups\\index.html");
+  });
+
+  it("keeps mock-up HTML files as they are", () => {
+    expect(mockupEntryPath("/home/e/p/egregore-nexus/.git/internal-docs/mockups/x-mockups/v2.html")).toBe(
+      "/home/e/p/egregore-nexus/.git/internal-docs/mockups/x-mockups/v2.html",
+    );
+  });
+
+  it("leaves everything else to Files", () => {
+    expect(mockupEntryPath("/work/proj/mockups/notes.md")).toBeNull();
+    expect(mockupEntryPath("/work/proj/site")).toBeNull();
+    expect(mockupEntryPath("/work/proj/mockups")).toBeNull();
+    expect(mockupEntryPath("/work/proj/-mockups")).toBeNull();
+    expect(mockupEntryPath("/work/proj/topic-mockups.zip")).toBeNull();
+  });
+});
+
+describe("mockupTopicFolder", () => {
+  it("names the nearest <topic>-mockups folder a file sits in", () => {
+    expect(mockupTopicFolder("/home/e/p/egregore-nexus/.git/internal-docs/mockups/gateway-signup-mockups/signup-v2.html")).toBe(
+      "/home/e/p/egregore-nexus/.git/internal-docs/mockups/gateway-signup-mockups",
+    );
+    expect(mockupTopicFolder("/work/topic-mockups/screens/a.html")).toBe("/work/topic-mockups");
+    expect(mockupTopicFolder("/work/outer-mockups/inner-mockups/a.html")).toBe("/work/outer-mockups/inner-mockups");
+  });
+
+  it("has none for a plain mockups/ folder or a file outside one", () => {
+    expect(mockupTopicFolder("/work/proj/mockups/a.html")).toBeNull();
+    expect(mockupTopicFolder("/work/proj/-mockups/a.html")).toBeNull();
+    expect(mockupTopicFolder("/work/proj/site/index.html")).toBeNull();
+    expect(mockupTopicFolder("/work/topic-mockups")).toBeNull();
   });
 });

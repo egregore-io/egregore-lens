@@ -2,6 +2,7 @@
 // T-1159 Part 2 RED->GREEN tests:
 // Wire Lens to T-1161 Gateway push events (agent.lifecycle, session.transcript.updated,
 // session.model) and remove the last three fallback polling timers.
+import { fleetLanesFrom } from "./nexusLanes.testShim";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { PluginContext } from "./plugin-api";
 import {
@@ -73,22 +74,24 @@ function createRuntimeHarness(overrides: Record<string, unknown | ((args: Record
     return {};
   });
   const fail = vi.fn();
+  const events = {
+    on: (stream: string, listener: (payload: unknown) => void) => {
+      let bucket = listeners.get(stream);
+      if (!bucket) {
+        bucket = new Set();
+        listeners.set(stream, bucket);
+      }
+      bucket.add(listener);
+      return () => {
+        bucket?.delete(listener);
+      };
+    },
+  };
   const ctx = {
     backend: { invoke },
     fail,
-    events: {
-      on: (stream: string, listener: (payload: unknown) => void) => {
-        let bucket = listeners.get(stream);
-        if (!bucket) {
-          bucket = new Set();
-          listeners.set(stream, bucket);
-        }
-        bucket.add(listener);
-        return () => {
-          bucket?.delete(listener);
-        };
-      },
-    },
+    events,
+    lanes: fleetLanesFrom(events),
     storage: { get: (_key: string, fallback: unknown) => fallback, set: async () => {} },
   } as unknown as PluginContext;
   const ui = new NexusUi(ctx);
@@ -501,5 +504,50 @@ describe("push-driven lifecycle, transcript, and model updates (zero fallback ti
     expect(ui.store.getSnapshot().gatewayPushUnsupported).toBe(true);
     ui.store.noteAuthorityChange();
     expect(ui.store.getSnapshot().gatewayPushUnsupported).toBe(false);
+  });
+
+  it("4b. gateway_push_capability survives UI reload via status() and cold-boot pre-connected arrival race (H1)", async () => {
+    // 1. Reload / second window: status() reports latched gatewayPushUnsupported=true on first refresh.
+    const reloaded = createRuntimeHarness({
+      status: async () => ({
+        configured: true,
+        connected: true,
+        gatewayUrl: GATEWAY,
+        recordingMode: "gateway",
+        writeAuthenticated: true,
+        gatewayPushUnsupported: true,
+        gatewayPushUnsupportedError: "sys.agent.lifecycle is not a Gateway message topic",
+      }),
+    });
+    await reloaded.ui.store.refresh();
+    expect(reloaded.ui.store.getSnapshot().gatewayPushUnsupported).toBe(true);
+    expect(reloaded.ui.store.getSnapshot().gatewayPushUnsupportedError).toContain(
+      "not a Gateway message topic",
+    );
+
+    // 2. Cold-boot race: gateway_push_capability(supported=false) arrives BEFORE status.connected === true commits.
+    const cold = createRuntimeHarness();
+    expect(cold.ui.store.getSnapshot().status).toBeNull();
+    cold.emit("fleet", {
+      kind: "gateway_push_capability",
+      gatewayUrl: GATEWAY,
+      topic: "sys.agent.lifecycle",
+      supported: false,
+      error: "sys.agent.lifecycle is not a Gateway message topic",
+    });
+    await cold.ui.store.refresh();
+    expect(cold.ui.store.getSnapshot().gatewayPushUnsupported).toBe(true);
+
+    // 3. Cold-boot foreign-gateway push event is discarded once connected to active GATEWAY.
+    const foreign = createRuntimeHarness();
+    foreign.emit("fleet", {
+      kind: "gateway_push_capability",
+      gatewayUrl: OTHER_GATEWAY,
+      topic: "sys.agent.lifecycle",
+      supported: false,
+      error: "sys.agent.lifecycle is not a Gateway message topic",
+    });
+    await foreign.ui.store.refresh();
+    expect(foreign.ui.store.getSnapshot().gatewayPushUnsupported).toBeFalsy();
   });
 });

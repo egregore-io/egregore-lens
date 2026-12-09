@@ -4,6 +4,11 @@ The status writers (a ticket update, a column re-kind or delete, a decision
 transition) call ``close_for_subject`` inside their write transaction and
 ``announce`` after commit. Closing also revokes the reply capabilities
 issued for those discussions, exactly as closing one by hand does.
+
+T-1170 B3: a ticket's or decision's closures are queued on the board lane
+(``thread.changed``) by ``close_for_subject`` itself, in the same
+transaction; ``announce`` emits ``comment_threads_changed`` only for any
+subject the lane does not carry.
 """
 from __future__ import annotations
 
@@ -14,6 +19,7 @@ from typing import TYPE_CHECKING, Any
 
 from lens.bridge_events import emit_change
 from lens.domains.comments import availability
+from lens.domains.projects import board_lane
 from lens.stores import comment_lifecycle as rules
 
 if TYPE_CHECKING:
@@ -26,7 +32,10 @@ _CHANNEL = "comment_threads_changed"
 
 @dataclass
 class Closed:
-    """What one write did to discussions, announced after its commit."""
+    """What one write did to discussions that is left for ``announce`` after
+    its commit: closures on subjects the board lane does not carry (those on
+    tickets and decisions were already queued in the transaction), and the
+    reply capabilities revoked."""
 
     subjects: list[tuple[str, str]] = field(default_factory=list)
     threads: list[tuple[str, str, str]] = field(default_factory=list)
@@ -45,32 +54,38 @@ def is_terminal(conn: Any, kind: str, key: str) -> bool:
 
 def close_for_subject(conn: Any, kind: str, key: str, was_terminal: bool, closed: Closed) -> None:
     """In the caller's write transaction: close the subject's open
-    discussions when it is terminal now, and note a change of terminal state
-    (either way) for ``announce``."""
+    discussions when it is terminal now, and record each closure and a change
+    of terminal state (either way): on the board lane for a ticket or
+    decision, else in ``closed`` for ``announce``."""
     if not usable(conn):
         return
     now_terminal = is_terminal(conn, kind, key)
-    if now_terminal != was_terminal:
-        closed.subjects.append((kind, key))
-    if not now_terminal:
-        return
-    ids = rules.close_subject_threads(conn, kind, key)
-    if not ids:
-        return
-    from lens.domains.comments import capabilities
+    ids = rules.close_subject_threads(conn, kind, key) if now_terminal else []
+    if ids:
+        from lens.domains.comments import capabilities
 
-    marks = ", ".join("?" for _ in ids)
-    closed.revoked += capabilities.revoke_issued(conn, f"thread_id IN ({marks})", tuple(ids), "thread_closed")
-    closed.threads += [(thread_id, kind, key) for thread_id in ids]
+        marks = ", ".join("?" for _ in ids)
+        closed.revoked += capabilities.revoke_issued(conn, f"thread_id IN ({marks})", tuple(ids), "thread_closed")
+    for thread_id in ids:
+        if not board_lane.stage_thread(conn, _payload(thread_id, kind, key, "closed")):
+            closed.threads.append((thread_id, kind, key))
+    if now_terminal != was_terminal and not board_lane.stage_thread(conn, _payload(None, kind, key, "subject_state")):
+        closed.subjects.append((kind, key))
+
+
+def _payload(thread_id: str | None, kind: str, key: str, change: str) -> dict[str, Any]:
+    return {"threadId": thread_id, "subjectKind": kind, "subjectKey": key, "change": change}
 
 
 def announce(app_handle: "AppHandle", closed: Closed) -> None:
     """After commit: each closed discussion, then each subject whose terminal
-    state changed (panels re-read whether a new discussion may start)."""
+    state changed (panels re-read whether a new discussion may start), for
+    the subjects the board lane does not carry; then tidy revoked
+    credentials."""
     for thread_id, kind, key in closed.threads:
-        emit_change(app_handle, _CHANNEL, {"threadId": thread_id, "subjectKind": kind, "subjectKey": key, "change": "closed"})
+        emit_change(app_handle, _CHANNEL, _payload(thread_id, kind, key, "closed"))
     for kind, key in closed.subjects:
-        emit_change(app_handle, _CHANNEL, {"threadId": None, "subjectKind": kind, "subjectKey": key, "change": "subject_state"})
+        emit_change(app_handle, _CHANNEL, _payload(None, kind, key, "subject_state"))
     if closed.revoked:
         from lens.domains.comments import capabilities
 

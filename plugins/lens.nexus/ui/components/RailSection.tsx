@@ -38,6 +38,11 @@ import { AgentDetailsPeek } from "./AgentDetailsPeek";
 import { NewAgentModal } from "./NewAgentModal";
 import { formatNewChannelError, NewChannelModal } from "./NewChannelModal";
 import { useNexusAgentEntry, useNexusFleetSnapshot } from "../hooks";
+import {
+  isOwnerPeerLink,
+  peerLinksLookupScopeKey,
+  usePeerLinkLookup,
+} from "../linksApi";
 import { avatarForMember, isRosterCurrentForAuthority, type NexusStore } from "../store";
 import { PeekFor } from "@/ui/features/references/chips/kindChips";
 import type { ReferenceScope as ReferenceScopeValue } from "@/ui/features/references/references";
@@ -86,6 +91,7 @@ import {
   type RemoteRailView,
 } from "../railRemoteGroups";
 import { Identicon } from "../identicon";
+import { classifyRuntimeTransport } from "../sessionRuntimeMode";
 import { AgentWaitingMark, Presence, RemoteMachineMark } from "../shared";
 import { agentAttentionEndpoint, laneWaitingCount, subscribeLaneAttention, useLaneWaitingCount } from "../laneAttention";
 import {
@@ -580,8 +586,13 @@ export function makeRailSection(ui: NexusUi) {
       if (typeof ui.openAgentSessionInRail === "function") {
         ui.openAgentSessionInRail(target.name, target.authority);
       } else {
+        const openMode =
+          !isRemoteMember(member) ||
+          ui.isOwnerRemoteNode?.(remoteNodeOf(member))
+            ? "session"
+            : "dm";
         ui.openSideChat?.(
-          isRemoteMember(member) ? "dm" : "session",
+          openMode,
           target.name,
           undefined,
           undefined,
@@ -640,6 +651,24 @@ export function makeRailSection(ui: NexusUi) {
     const handleResumeAgent = useCallback((member: NexusMember) => {
       void ui.runAgentLifecycleAction?.(member, "resume").catch(() => undefined);
     }, [ui]);
+
+    const handleSwitchMode = useCallback(
+      (member: NexusMember, mode: "headed" | "headless") => {
+        if (!member.agentId || !member.sessionId || !ui.switchSessionMode) return;
+        const currentGateway = ui.store.getSnapshot().status?.connected
+          ? (ui.store.getSnapshot().status?.gatewayUrl ?? undefined)
+          : undefined;
+        void ui
+          .switchSessionMode(member.name, mode, {
+            agentId: member.agentId,
+            sessionId: member.sessionId,
+            ...(currentGateway ? { gatewayUrl: currentGateway } : {}),
+            ...(remoteNodeOf(member) ? { node: remoteNodeOf(member)! } : {}),
+          })
+          .catch(() => undefined);
+      },
+      [ui],
+    );
 
     const handleRenameAgent = useCallback((member: NexusMember) => {
       agentLatestRef.current.agentMenu.startRename(member);
@@ -789,6 +818,9 @@ export function makeRailSection(ui: NexusUi) {
         member,
         snapshot.runtimes,
       );
+      const memberNode = remoteNodeOf(member);
+      const allowRemoteOwner =
+        !isRemoteMember(member) || Boolean(ui.isOwnerRemoteNode?.(memberNode));
       const lifecycleOp =
         peekGateway && member.agentId && member.sessionId
           ? (lifecycleOps.get(
@@ -796,6 +828,7 @@ export function makeRailSection(ui: NexusUi) {
                 peekGateway,
                 member.agentId,
                 member.sessionId,
+                memberNode,
               ),
             ) ?? null)
           : null;
@@ -805,6 +838,7 @@ export function makeRailSection(ui: NexusUi) {
         member,
         runtime: exactLifecycleRuntime,
         operation: lifecycleOp,
+        remoteAllowed: allowRemoteOwner,
       });
       const lifecycleSettled =
         peekGateway && member.agentId && member.sessionId
@@ -812,6 +846,7 @@ export function makeRailSection(ui: NexusUi) {
               peekGateway,
               member.agentId,
               member.sessionId,
+              memberNode,
             ) ?? null)
           : null;
       const lifecycleDisplay = formatAgentLifecycleStatus(
@@ -875,7 +910,7 @@ export function makeRailSection(ui: NexusUi) {
             !agentActionsDisabled && lifecycleAvail.isOperatorStopped
           }
           stopped={Boolean(
-            !isRemoteMember(member) &&
+            allowRemoteOwner &&
             (lifecycleAvail.isOperatorStopped || lifecycleAvail.isStopped),
           )}
           renaming={rowRenaming}
@@ -902,6 +937,7 @@ export function makeRailSection(ui: NexusUi) {
           onRestart={hasLifecycleInvoker ? handleRestartAgent : undefined}
           onStop={hasLifecycleInvoker ? handleStopAgent : undefined}
           onResume={hasLifecycleInvoker ? handleResumeAgent : undefined}
+          onSwitchMode={handleSwitchMode}
           onRename={handleRenameAgent}
           onKill={handleKillAgent}
           onDelete={handleDeleteAgent}
@@ -1518,6 +1554,7 @@ type AgentRowProps = {
   onRestart?: (member: NexusMember) => void;
   onStop?: (member: NexusMember) => void;
   onResume?: (member: NexusMember) => void;
+  onSwitchMode?: (member: NexusMember, mode: "headed" | "headless") => void;
   onRename: (member: NexusMember) => void;
   onKill: (member: NexusMember) => void;
   onDelete: (member: NexusMember) => void;
@@ -1615,6 +1652,7 @@ function areAgentRowPropsEqual(prev: AgentRowProps, next: AgentRowProps): boolea
     prev.onRestart === next.onRestart &&
     prev.onStop === next.onStop &&
     prev.onResume === next.onResume &&
+    prev.onSwitchMode === next.onSwitchMode &&
     prev.onRename === next.onRename &&
     prev.onKill === next.onKill &&
     prev.onDelete === next.onDelete &&
@@ -1657,6 +1695,7 @@ const AgentRow = memo(function AgentRow({
   onRestart: onRestartProp,
   onStop: onStopProp,
   onResume: onResumeProp,
+  onSwitchMode: onSwitchModeProp,
   onRename,
   onKill,
   onDelete,
@@ -1667,6 +1706,20 @@ const AgentRow = memo(function AgentRow({
 }: AgentRowProps) {
   const { member, runtime } = useNexusAgentEntry(store, initialMember, initialRuntime);
   const liveSnap = store ? store.getSnapshot() : null;
+  const remoteNode = remoteNodeOf(member);
+  const remoteAgent = isRemoteMember(member);
+  const remotePeerLink = usePeerLinkLookup(
+    ctx?.backend,
+    !readOnly && remoteAgent ? gatewayUrl : null,
+    remoteNode,
+    peerLinksLookupScopeKey(
+      sourceEpoch ?? liveSnap?.sourceEpoch,
+      liveSnap?.status?.sourceGeneration,
+      store?.cacheAuthority,
+    ),
+  );
+  const allowRemoteOwner = !remoteAgent || isOwnerPeerLink(remotePeerLink);
+  const remoteOpenMode = allowRemoteOwner ? "session" : "dm";
   const liveLifecycleAvail =
     store && liveSnap
       ? resolveAgentLifecycleAvailability({
@@ -1675,6 +1728,7 @@ const AgentRow = memo(function AgentRow({
           member,
           runtime: exactRuntimeForAgentLifecycle(member, liveSnap.runtimes),
           operation: lifecycleOp,
+          remoteAllowed: allowRemoteOwner,
         })
       : null;
   const operatorStopped = liveLifecycleAvail
@@ -1682,13 +1736,13 @@ const AgentRow = memo(function AgentRow({
     : initialOperatorStopped;
   const stopped = liveLifecycleAvail
     ? Boolean(
-        !isRemoteMember(member) &&
+        allowRemoteOwner &&
           (liveLifecycleAvail.isOperatorStopped || liveLifecycleAvail.isStopped),
       )
     : initialStopped;
   const canInvokeLiveLifecycle = liveLifecycleAvail
-    ? Boolean(!isRemoteMember(member) && liveLifecycleAvail.authorized)
-    : true;
+    ? Boolean(allowRemoteOwner && liveLifecycleAvail.authorized)
+    : allowRemoteOwner;
   const onRestart = liveLifecycleAvail
     ? canInvokeLiveLifecycle && liveLifecycleAvail.canRestart
       ? onRestartProp
@@ -1773,8 +1827,6 @@ const AgentRow = memo(function AgentRow({
   const verifiedIdle = ownActivityKey.endsWith(":1");
   const waitingRequests = useLaneWaitingCount(agentAttentionEndpoint(readOnly ? null : peekScope?.gateway, member));
   const waitingOnYou = waitingRequests > 0;
-  const remoteNode = remoteNodeOf(member);
-  const remoteAgent = isRemoteMember(member);
   const unreachable = isUnreachablePresence(member.presence);
   const inactiveVeto = Boolean(
     unreachable || operatorStopped || stopped || !isLivePresence(member.presence),
@@ -1959,6 +2011,8 @@ const AgentRow = memo(function AgentRow({
         {!readOnly && (
           <AgentContextMenuContent
             remote={remoteAgent}
+            allowRemoteLifecycle={remoteAgent && allowRemoteOwner}
+            openMode={remoteOpenMode}
             onOpenInMain={() => onOpenInMain(member)}
             onOpenInRail={() => onOpenInRail(member)}
             onOpenDetails={onOpenDetails ? () => onOpenDetails(member) : undefined}
@@ -1973,9 +2027,17 @@ const AgentRow = memo(function AgentRow({
             onRestart={onRestart ? () => onRestart(member) : undefined}
             onStop={onStop ? () => onStop(member) : undefined}
             onResume={onResume ? () => onResume(member) : undefined}
+            currentRuntimeMode={
+              runtime ? classifyRuntimeTransport(runtime.transport) : undefined
+            }
+            onSwitchMode={
+              allowRemoteOwner && runtime && onSwitchModeProp
+                ? (nextMode) => onSwitchModeProp(member, nextMode)
+                : undefined
+            }
             onRename={remoteAgent ? undefined : () => onRename(member)}
-            onKill={remoteAgent ? undefined : () => onKill(member)}
-            onDelete={remoteAgent ? undefined : () => onDelete(member)}
+            onKill={allowRemoteOwner ? () => onKill(member) : undefined}
+            onDelete={allowRemoteOwner ? () => onDelete(member) : undefined}
             onHideFromRail={remoteAgent && onHideFromRail ? () => onHideFromRail(member) : undefined}
           />
         )}

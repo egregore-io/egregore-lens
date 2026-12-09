@@ -7,7 +7,6 @@ from pydantic import BaseModel, ConfigDict, Field, StrictBool
 from lens.plugin import PluginCommandError
 from .loop_platform import PlatformLoops
 
-LOOPS_CHANGED_STREAM = "nexus:fleet"
 
 
 Scheduler = Literal["systemd", "in-process"]
@@ -105,9 +104,11 @@ async def _call(action, *args):
 
 
 class LoopCommands:
-    def __init__(self, local_gateway, service=None):
+    def __init__(self, local_gateway, service=None, on_changed=None):
         self.local_gateway = local_gateway
         self.service = service or PlatformLoops()
+        # T-1170 B1: loop changes go to lens.nexus/agents through the bus.
+        self._on_changed = on_changed
 
     async def loops_list(self, body: LoopScope) -> LoopList:
         targets = ()
@@ -117,13 +118,9 @@ class LoopCommands:
                 targets = body.targets
         return LoopList.model_validate(await _call(self.service.snapshot, body.project, targets))
 
-    @staticmethod
-    def _emit_changed(app_handle: Any, loop_id: str | None = None) -> None:
-        if app_handle is None:
-            return
-        emit = getattr(app_handle, "emit", None)
-        if callable(emit):
-            emit(LOOPS_CHANGED_STREAM, {"kind": "loops_changed", "loopId": loop_id})
+    def _emit_changed(self, app_handle: Any, loop_id: str | None = None) -> None:
+        if self._on_changed is not None:
+            self._on_changed(loop_id)
 
     async def loops_save(self, body: SaveLoop, app_handle: Any = None) -> LoopReceipt:
         receipt = LoopReceipt.model_validate(await _call(self.service.save, body.draft.model_dump(), body.loop_id))

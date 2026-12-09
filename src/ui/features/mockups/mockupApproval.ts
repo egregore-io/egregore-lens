@@ -1,4 +1,5 @@
-import type { PersistedActionItem } from "@/runtime/types/projects";
+import type { ActionItemDocument, PersistedActionItem } from "@/runtime/types/projects";
+import { mockupTopicFolder } from "./mockupPaths";
 import { parseMockupVersionStem } from "./mockupVersions";
 
 export type MockupReviewState = "in-review" | "approved" | "superseded";
@@ -82,6 +83,30 @@ export function findTicketByIdOrRef(
     tickets.find((ticket) => ticket.ref != null && ticket.ref.toLowerCase() === lower) ??
     null
   );
+}
+
+/**
+ * T-1185: the tickets a mock-up belongs to by the files attached to them on the board: those with
+ * this exact file attached, else those with any file attached in its `<topic>-mockups` folder, so
+ * a new version (v2, v3) inherits the ticket of the one before. One ticket is the link; several
+ * mean the caller asks. Tickets keep their order in `tickets`; documents of unseen tickets count
+ * for nothing.
+ */
+export function ticketsAttachingMockup(
+  path: string,
+  documents: readonly ActionItemDocument[],
+  tickets: readonly PersistedActionItem[],
+): PersistedActionItem[] {
+  const files = documents.filter((doc) => doc.kind === "file");
+  const ticketsWith = (matches: (target: string) => boolean) => {
+    const ids = new Set(files.filter((doc) => matches(normalizeMockupPath(doc.target))).map((doc) => doc.item_id));
+    return tickets.filter((ticket) => ids.has(ticket.id));
+  };
+  const shown = normalizeMockupPath(path);
+  const exact = ticketsWith((target) => target === shown);
+  if (exact.length > 0) return exact;
+  const folder = mockupTopicFolder(shown);
+  return folder ? ticketsWith((target) => mockupTopicFolder(target) === folder) : [];
 }
 
 export function formatApprovalUpdateNote(name: string, versionLabel: string, now: Date = new Date()): string {

@@ -203,6 +203,7 @@ export type ProjectNexusUi = {
   openAgentSession?(
     target: string | undefined,
     authority?: { agentId: string; sessionId: string; gatewayUrl?: string; node?: string },
+    options?: { asTab?: boolean },
   ): void;
   openAgentSessionInRail?(
     target: string | undefined,
@@ -1813,6 +1814,21 @@ function ProjectNexusLinksView({
     [ui],
   );
 
+  // T-910 r2.1: the same open as a deliberate tab beside main's one thing.
+  const handleOpenAgentAsTabInMain = useCallback(
+    (member: NexusMember, gateway: string | null) => {
+      const target = resolveCurrentAgentOpenAuthority({
+        snapshot: ui.store.getSnapshot(),
+        capturedGatewayUrl: gateway,
+        capturedSourceEpoch: rowActionLatestRef.current.sourceEpoch,
+        member,
+      });
+      if (!target) return;
+      ui.openAgentSession?.(target.name, target.authority, { asTab: true });
+    },
+    [ui],
+  );
+
   const handleOpenAgentInRail = useCallback(
     (member: NexusMember, gateway: string | null) => {
       const target = resolveCurrentAgentOpenAuthority({
@@ -1976,6 +1992,7 @@ function ProjectNexusLinksView({
                 agentMenuEnabled={!agentActionsDisabled && hasAgentActions}
                 renaming={rowRenaming}
                 onOpenAgentInMain={handleOpenAgentInMain}
+                onOpenAgentAsTabInMain={handleOpenAgentAsTabInMain}
                 onOpenAgentInRail={handleOpenAgentInRail}
                 onRenameAgent={handleRenameAgent}
                 onSetAgentJobRole={
@@ -2151,6 +2168,7 @@ type LinkedAgentRowProps = LinkRowProps & {
   agentMenuEnabled: boolean;
   renaming: AgentRenameState;
   onOpenAgentInMain: (member: NexusMember, gateway: string | null) => void;
+  onOpenAgentAsTabInMain: (member: NexusMember, gateway: string | null) => void;
   onOpenAgentInRail: (member: NexusMember, gateway: string | null) => void;
   onSetAgentJobRole?: (member: NexusMember, jobRoleId: string | null, gateway: string | null) => Promise<void> | void;
   onRenameAgent: (member: NexusMember) => void;
@@ -2233,6 +2251,7 @@ function areLinkedAgentRowPropsEqual(
     prev.agentMenuEnabled === next.agentMenuEnabled &&
     prev.renaming === next.renaming &&
     prev.onOpenAgentInMain === next.onOpenAgentInMain &&
+    prev.onOpenAgentAsTabInMain === next.onOpenAgentAsTabInMain &&
     prev.onOpenAgentInRail === next.onOpenAgentInRail &&
     prev.onSetAgentJobRole === next.onSetAgentJobRole &&
     prev.onRenameAgent === next.onRenameAgent &&
@@ -2258,6 +2277,7 @@ const LinkedAgentRow = memo(function LinkedAgentRow({
   agentMenuEnabled,
   renaming,
   onOpenAgentInMain,
+  onOpenAgentAsTabInMain,
   onOpenAgentInRail,
   onSetAgentJobRole,
   onRenameAgent,
@@ -2431,6 +2451,7 @@ const LinkedAgentRow = memo(function LinkedAgentRow({
         allowRemoteLifecycle={remoteMember && allowRemoteOwner}
         openMode={remoteOpenMode}
         onOpenInMain={() => onOpenAgentInMain(member, gateway)}
+        onOpenAsTabInMain={() => onOpenAgentAsTabInMain(member, gateway)}
         onOpenInRail={() => onOpenAgentInRail(member, gateway)}
         currentJobRole={member.jobRole}
         onSetJobRole={

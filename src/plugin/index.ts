@@ -54,6 +54,7 @@ export type { PluginEvents, EventStreamName, Unsubscribe } from "./events";
 export type {
   PluginBackendInvoke,
   BackendInvokeArgs,
+  BackendInvokeOptions,
   BackendVerb,
 } from "./backend";
 export type {

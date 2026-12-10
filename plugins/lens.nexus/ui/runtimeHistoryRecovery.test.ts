@@ -42,7 +42,7 @@ it.each(["removed", "replaced"])("rejects an exact lane %s by capability refresh
   const sessionReads = invoke.mock.calls.filter(([verb]) =>
     ["queue_snapshot", "observe_tail", "session_transcript"].includes(verb),
   );
-  expect(sessionReads).toEqual([["queue_snapshot", { name: "one", ...authority }]]);
+  expect(sessionReads).toEqual([["queue_snapshot", { name: "one", ...authority }, { read: true }]]);
 });
 
 it.each([null, "local"])("explicit retry refreshes stale capability %s and resumes mounted history polling", async mode => {
@@ -60,7 +60,7 @@ it.each([null, "local"])("explicit retry refreshes stale capability %s and resum
   await expect(ui.bootstrapSession("one", "s_one", true, authority)).resolves.toBeUndefined();
   expect(invoke.mock.calls.map(([verb]) => verb)[0]).toBe("status");
   expect(errors.at(-1)).toBeNull();
-  expect(invoke).toHaveBeenCalledWith("session_transcript", expect.objectContaining({ ...authority, expectedGatewayUrl: initialGateway }));
+  expect(invoke).toHaveBeenCalledWith("session_transcript", expect.objectContaining({ ...authority, expectedGatewayUrl: initialGateway }), { read: true });
   const before = invoke.mock.calls.filter(([verb]) => verb === "session_transcript").length;
   await vi.advanceTimersByTimeAsync(2100);
   expect(invoke.mock.calls.filter(([verb]) => verb === "session_transcript").length).toBeGreaterThan(before);
@@ -130,6 +130,6 @@ it("opens durable history for an offline exact lane from a cold roster", async (
   });
   await expect(ui.bootstrapSession("one", "s_one", true, authority)).resolves.toBeUndefined();
   expect(ui.store.getSnapshot().members).toEqual([expect.objectContaining({ ...authority, presence: "offline" })]);
-  expect(invoke).toHaveBeenCalledWith("session_transcript", expect.objectContaining({ ...authority, expectedGatewayUrl: initialGateway }));
+  expect(invoke).toHaveBeenCalledWith("session_transcript", expect.objectContaining({ ...authority, expectedGatewayUrl: initialGateway }), { read: true });
   expect(ui.sessionConversationRows("one", "me", authority).some(row => row.body === "Committed before restart")).toBe(true);
 });

@@ -4,6 +4,7 @@ import {
   BackendTimeoutError,
   isBackendTimeoutError,
 } from "@/lib/backendTimeout";
+import { BackendNotAdmittedError, NOT_ADMITTED_CODE } from "@/lib/backendNotAdmitted";
 
 export { BackendTimeoutError, isBackendTimeoutError };
 
@@ -93,6 +94,12 @@ export async function invokeBackend<T>(
             typeof response.timeoutMs === "number" ? response.timeoutMs : 0,
             response.message,
           );
+        }
+        if (
+          response.__lensInvokeResult === false &&
+          response.code === NOT_ADMITTED_CODE
+        ) {
+          throw new BackendNotAdmittedError(response.label ?? command, response.message);
         }
         if (response.__lensInvokeResult === true) {
           return response.value;

@@ -33,7 +33,7 @@ async function fixture() {
 it("returns an empty channel only after its captured Gateway successfully reads an empty history", async () => {
   const { peek, invoke } = await fixture();
   expect(await peek()).toEqual({ type: "channel", name: channelName, members: 2, messages: [] });
-  expect(invoke).toHaveBeenCalledWith("thread_history", { name: channelName, limit: 2, expectedGatewayUrl: gateway });
+  expect(invoke).toHaveBeenCalledWith("thread_history", { name: channelName, limit: 2, expectedGatewayUrl: gateway }, { read: true });
 });
 
 it("shows the latest two Gateway messages with the channel’s member count", async () => {

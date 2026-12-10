@@ -1,13 +1,13 @@
 import { useMemo, useState } from "react";
-import { SquareTerminal } from "lucide-react";
 import { Spinner } from "@/ui/design/primitives";
 import { useChatPort } from "@/stores/session/sessions";
 import { useLayoutPortOptional } from "@/stores/workbench/layout";
 import { useChatPaneContract } from "@/stores/session/chatPanes/useChatPaneContract";
 import type { PaneContributionRenderProps } from "@/ui/workbench/protocol";
 import { buildFooterStatusContract } from "@/ui/workbench/contracts";
-import { useSurfaceFrameKey, useSurfaceHeader, type SurfaceHeaderDeclaration } from "@/ui/workbench/frame/surfaceHeader";
-import { isOperatorShellDrawerOpen, openOperatorShellDrawer } from "@/ui/scaffolds/shell/openFloatingShell";
+import { useSurfaceFrameKey } from "@/ui/workbench/frame/surfaceHeader";
+import { isShellTabOpen, openMainShellTab, sessionShellTitleFor } from "@/ui/terminal/shellTabs";
+import { MAIN_SHELL_TITLE } from "@/ui/terminal/localShell";
 import { openChatOperatorShell, operatorSessionShellKey } from "@/ui/scaffolds/shell/operatorSessionSelection";
 import { LOCAL_SHELL_CWD_PENDING_REASON, useLocalShellCwd } from "@/ui/terminal/useLocalShellCwd";
 import { ChatPanel } from "./ChatPanel";
@@ -42,54 +42,42 @@ export function ChatSurface({
   const allowStandaloneShell = !shellKey && !pane?.chatBinding;
   const frame = useSurfaceFrameKey();
   const shellCwd = useLocalShellCwd();
+  // T-910 story 3: the composer's terminal door opens (or jumps to) this
+  // session's own Shell tab; a chat with no session yet opens the Main shell.
+  const shellTitle = shellKey && layout ? sessionShellTitleFor(layout, frame) : MAIN_SHELL_TITLE;
   const shellOpen = Boolean(layout && (shellKey
-    ? isOperatorShellDrawerOpen(layout, { sessionKey: shellKey })
-    : allowStandaloneShell && shellCwd.status === "ready" && isOperatorShellDrawerOpen(layout, { cwd: shellCwd.cwd })));
-  const shellWaiting = shellKey ? !layout || !frame
-    : !allowStandaloneShell || shellCwd.status === "pending";
-  const chatHeaderDecl = useMemo<SurfaceHeaderDeclaration | null>(() => {
-    if (!layout) return null;
-    return {
-      items: [
-        {
-          id: "chat-tools",
-          label: "Chat tools",
-          kind: "center",
-          content: (
-            <div className="lens-surface-frame-center-pill" data-testid="chat-header-center-tools">
-              <button
-                type="button"
-                className="lens-surface-frame-center-btn"
-                aria-label={shellOpen ? "Focus Shell" : "Open Shell"}
-                aria-pressed={shellOpen}
-                title={
-                  shellWaiting
-                    ? shellKey ? "Waiting for this session"
-                      : allowStandaloneShell ? LOCAL_SHELL_CWD_PENDING_REASON : "Waiting for this session"
-                    : shellOpen
-                      ? "Focus Shell (your own shell)"
-                      : "Open Shell (your own shell)"
-                }
-                data-testid="chat-header-shell-btn"
-                disabled={shellWaiting}
-                aria-busy={(allowStandaloneShell && shellCwd.status === "pending") || undefined}
-                onClick={(event) => {
-                  if (shellKey && frame) {
-                    if (event.nativeEvent.isTrusted) openChatOperatorShell(layout, frame, shellKey);
-                  } else if (allowStandaloneShell && shellCwd.status === "ready") {
-                    openOperatorShellDrawer(layout, { cwd: shellCwd.cwd });
-                  }
-                }}
-              >
-                <SquareTerminal aria-hidden="true" />
-              </button>
-            </div>
-          ),
-        },
-      ],
+    ? isShellTabOpen(layout, { sessionKey: shellKey })
+    : allowStandaloneShell && isShellTabOpen(layout)));
+  const shellDisabledReason = shellKey
+    ? !layout || !frame ? "Waiting for this session" : null
+    : !allowStandaloneShell
+      ? "Waiting for this session"
+      : shellCwd.status === "pending" ? LOCAL_SHELL_CWD_PENDING_REASON : null;
+  const ownDoor = lensChatContract.core.composer.terminalDoor;
+  const contract = useMemo(() => {
+    if (!layout || ownDoor) return lensChatContract;
+    const terminalDoor = {
+      kind: "shell" as const,
+      label: shellOpen ? `Go to ${shellTitle}` : `Open ${shellTitle}`,
+      disabledReason: shellDisabledReason,
+      onOpen: (input?: { trusted: boolean }) => {
+        // T-975: a session Shell starts only on the operator's own click or key.
+        if (shellKey && frame) {
+          if (input?.trusted) openChatOperatorShell(layout, frame, shellKey);
+        }
+        else if (allowStandaloneShell && shellCwd.status === "ready") {
+          openMainShellTab(layout, { cwd: shellCwd.cwd });
+        }
+      },
     };
-  }, [frame, layout, shellOpen, shellCwd, shellKey, shellWaiting, allowStandaloneShell]);
-  useSurfaceHeader(chatHeaderDecl);
+    return {
+      ...lensChatContract,
+      core: {
+        ...lensChatContract.core,
+        composer: { ...lensChatContract.core.composer, terminalDoor },
+      },
+    };
+  }, [allowStandaloneShell, frame, layout, lensChatContract, ownDoor, shellCwd, shellDisabledReason, shellKey, shellOpen, shellTitle]);
   const conciergeWikiMarkdown = useConciergeWikiMarkdown(
     isConciergeSession(activeSessionMeta) ? activeSessionMeta?.project_id : null,
   );
@@ -121,7 +109,7 @@ export function ChatSurface({
   return (
     <ChatPanel
       className=""
-      contract={lensChatContract}
+      contract={contract}
       surfaceId={paneId}
       data-chat-empty={isEmptyDraft ? "true" : undefined}
       style={placementToCssVars(DEFAULT_CHAT_WATERMARK_PLACEMENT)}

@@ -123,6 +123,10 @@ export type PluginNavSurfacePlacement = Readonly<{
    *  opening a duplicate. */
   moveToRegion?: boolean;
   regionAffinity?: RegionId;
+  /** T-910 r2.1: "Open as tab in main". The open goes the usual way but tabs
+   *  in beside main's one thing instead of replacing it (a deliberate tab);
+   *  a thing already open elsewhere joins main as a tab. */
+  asTab?: boolean;
 }>;
 
 export interface PluginNav {

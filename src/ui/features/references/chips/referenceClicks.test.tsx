@@ -344,7 +344,8 @@ describe("the right-click menu, the same for every kind", () => {
     Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
     render(<View text="see !T-242" />);
     await waitFor(() => expect(chip("ticket").dataset.chipState).toBe("ready"));
-    expect(await menuOf(chip("ticket"))).toEqual(["Go to board", "Open in overlay", "Open in right rail", "Copy link", "Copy id"]);
+    // T-910 r2: "Open as tab in main" (Owner) follows the rail open.
+    expect(await menuOf(chip("ticket"))).toEqual(["Go to board", "Open in overlay", "Open in right rail", "Open as tab in main", "Copy link", "Copy id"]);
     pick("Go to board");
     await settle();
     expect(calls.to).toEqual([expect.objectContaining({ extensionSurfaceId: "projects-dashboard", params: expect.objectContaining({ projectId: "p1", tab: "action-board" }) })]);

@@ -27,7 +27,7 @@ import { SessionStoreProvider } from "@/stores/session/sessions";
 import { SettingsProvider } from "@/stores/workbench/appChrome";
 import { WindowStoreProvider } from "@/stores/workbench/windows";
 import { WorkbenchEngineProvider } from "@/stores/workbench/engine";
-import { surfaceIdsInTree } from "@/ui/workbench/protocol";
+import { leafTabIds, mainPaneLeaf, surfaceIdsInTree } from "@/ui/workbench/protocol";
 import { TiledLayout } from "@/ui/workbench/layout/TiledLayout";
 import { buildSurfaceContractFromInstance } from "@/ui/workbench/contracts";
 import { renderSurfaceViaPane } from "@/ui/workbench/surfaces/surfacePaneBridge";
@@ -452,5 +452,111 @@ describe("opening an agent session in the rail keeps its chat there", () => {
     await waitFor(() => expect(within(rightRegionEl()).getByTestId("nexus-agent-brief")).toBeTruthy());
     // The chat stays open in the rail behind it.
     expect(surfacesOf(current, "nexus-conversation")).toHaveLength(1);
+  });
+});
+
+// T-910 r2 (Owner, item 4): an ordinary open replaces main's one thing; the
+// explicit way to tab something in is the right-click "Open as tab in main".
+describe("Open as tab in main", () => {
+  function mainPaneTabs(current: () => Probe): string[] {
+    const leaf = mainPaneLeaf(current().layout.state);
+    return leaf ? leafTabIds(leaf) : [];
+  }
+  function mainStrip(): HTMLElement | null {
+    return document.querySelector<HTMLElement>('[data-region="main"] [data-pane-tabs]');
+  }
+
+  it("on agent B with agent A in main: main holds A and B and shows its strip", async () => {
+    fake.members.push({ name: "bravo", agentId: "a_bravo", sessionId: "s_2", identity: "identity-bravo", agent: "claude", presence: "online" });
+    const { current } = await mountWorkbench();
+    await openInMainFromRail(current);
+    const agentASurface = current().layout.state.regions.main.activeSurfaceId!;
+    expect(mainPaneTabs(current)).toEqual([agentASurface]);
+    expect(mainStrip()).toBeNull();
+
+    const agentBRow = within(screen.getByTestId("nexus-rail-host")).getByRole("button", { name: /^bob/i });
+    await openFromMenu(agentBRow, "Open as tab in main");
+
+    const state = current().layout.state;
+    const agentBSurface = state.regions.main.activeSurfaceId!;
+    expect(state.surfaces[agentBSurface]).toMatchObject({ extensionSurfaceId: "nexus-conversation", params: expect.objectContaining({ target: "bravo" }) });
+    expect(mainPaneTabs(current)).toEqual([agentASurface, agentBSurface]);
+    expect(state.surfaces[agentBSurface]?.tabbedIn).toBe(true);
+    expect(mainStrip()).not.toBeNull();
+  });
+
+  it("an ordinary open of agent B still replaces A in main, with no strip", async () => {
+    fake.members.push({ name: "bravo", agentId: "a_bravo", sessionId: "s_2", identity: "identity-bravo", agent: "claude", presence: "online" });
+    const { current } = await mountWorkbench();
+    await openInMainFromRail(current);
+    const agentBRow = within(screen.getByTestId("nexus-rail-host")).getByRole("button", { name: /^bob/i });
+    await openFromMenu(agentBRow, "Open agent session in main");
+    const agentBSurface = current().layout.state.regions.main.activeSurfaceId!;
+    expect(mainPaneTabs(current)).toEqual([agentBSurface]);
+    expect(mainStrip()).toBeNull();
+  });
+});
+
+// T-910 r2 (Owner): "Move to center" replaces main's one thing like any
+// ordinary open; the replaced chat keeps its draft. "Open as tab in main" is
+// the way to put it beside.
+describe("Move to center replaces; Open as tab in main tabs in", () => {
+  function mainPaneTabs(current: () => Probe): string[] {
+    const leaf = mainPaneLeaf(current().layout.state);
+    return leaf ? leafTabIds(leaf) : [];
+  }
+  function mainStrip(): HTMLElement | null {
+    return document.querySelector<HTMLElement>('[data-region="main"] [data-pane-tabs]');
+  }
+  function mainComposer(): HTMLTextAreaElement {
+    const main = document.querySelector<HTMLElement>('[data-region="main"]')!;
+    return within(main).getByRole("textbox") as HTMLTextAreaElement;
+  }
+  function agentBRow() {
+    return within(screen.getByTestId("nexus-rail-host")).getByRole("button", { name: /^bob/i });
+  }
+  function addAgentB() {
+    fake.members.push({ name: "bravo", agentId: "a_bravo", sessionId: "s_2", identity: "identity-bravo", agent: "claude", presence: "online" });
+  }
+  async function agentAInMainAgentBInRail(current: () => Probe) {
+    await openInMainFromRail(current);
+    const agentASurface = current().layout.state.regions.main.activeSurfaceId!;
+    await waitFor(() => expect(mainComposer()).toBeTruthy());
+    fireEvent.change(mainComposer(), { target: { value: "draft for alpha" } });
+    await openFromMenu(agentBRow(), "Open agent session in rail");
+    const agentBSurface = current().layout.state.regions.right.activeSurfaceId!;
+    expect(current().layout.state.surfaces[agentBSurface]?.params).toMatchObject({ target: "bravo" });
+    return { ada, bob };
+  }
+
+  it("Move to center on B in the rail, with A in main: main = [B], no strip, and A keeps its draft", async () => {
+    addAgentB();
+    const { current } = await mountWorkbench();
+    const { ada, bob } = await agentAInMainAgentBInRail(current);
+
+    await act(async () => {
+      current().layout.moveSurface(agentBSurface, "main");
+    });
+    await settle();
+    expect(mainPaneTabs(current)).toEqual([agentBSurface]);
+    expect(current().layout.state.surfaces[agentASurface]).toBeUndefined();
+    expect(mainStrip()).toBeNull();
+
+    // Reopening A replaces again and brings its draft back.
+    await openInMainFromRail(current);
+    await waitFor(() => expect(mainComposer().value).toBe("draft for alpha"));
+    expect(mainPaneTabs(current)).toHaveLength(1);
+    expect(mainStrip()).toBeNull();
+  });
+
+  it("Open as tab in main on B in the rail, with A in main: main = [A, B] and the strip shows", async () => {
+    addAgentB();
+    const { current } = await mountWorkbench();
+    const { ada, bob } = await agentAInMainAgentBInRail(current);
+
+    await openFromMenu(agentBRow(), "Open as tab in main");
+    expect(mainPaneTabs(current)).toEqual([agentASurface, agentBSurface]);
+    expect(current().layout.state.surfaces[agentBSurface]?.tabbedIn).toBe(true);
+    expect(mainStrip()).not.toBeNull();
   });
 });

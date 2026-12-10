@@ -1763,7 +1763,7 @@ describe("NexusUi session runtime contract", () => {
       await ui.completeFirstBoot("Operator", "test-password");
       const bootstrap = ui.bootstrapSession("harbor");
       await vi.advanceTimersByTimeAsync(0);
-      expect(invoke).toHaveBeenCalledWith("submission_recovery", expect.objectContaining({ queueEntries: [] }));
+      expect(invoke).toHaveBeenCalledWith("submission_recovery", expect.objectContaining({ queueEntries: [] }), { read: true });
       observe.resolve({ events: [], live: true, activityLive: true, sourceGeneration: "source", queue: {
         ...snapshot, commands: [{ ...durable, seq: durable.sequence }], seq: 2, revision: 2,
       } });
@@ -1771,7 +1771,7 @@ describe("NexusUi session runtime contract", () => {
       await vi.advanceTimersByTimeAsync(0);
       expect(invoke).toHaveBeenCalledWith("submission_recovery", expect.objectContaining({
         queueEntries: [{ commandId: "durable", clientMessageId: "original" }],
-      }));
+      }), { read: true });
       expect(ui.queueProjection("harbor").messages).toEqual([]);
       expect(ui.sessionStream.getSnapshot("harbor").queueCommands.get("durable")?.state).toBe("claimed");
       ui.dispose();
@@ -1892,7 +1892,7 @@ describe("NexusUi session runtime contract", () => {
       });
       expect(invoke).toHaveBeenCalledWith("submission_recovery", expect.objectContaining({
         reconciled: [{ clientMessageId: "original", commandId: "promoted" }],
-      }));
+      }), { read: true });
       expect(invoke.mock.calls.filter(([verb]) => ["prompt", "steer", "queue_mutate"].includes(verb))).toEqual([]);
       ui.dispose();
     });
@@ -3433,7 +3433,7 @@ describe("NexusUi session runtime contract", () => {
         const live = !observed;
         seedActivity(ui, cached, sameValue ? live : observed);
         const read = ui.bootstrapSession("harbor", null, false);
-        expect(invoke).toHaveBeenCalledWith("observe_tail", expect.anything());
+        expect(invoke).toHaveBeenCalledWith("observe_tail", expect.anything(), { read: true });
         await Promise.resolve();
         emit("session-stream", {
           session: "harbor",
@@ -3654,7 +3654,7 @@ describe("NexusUi session runtime contract", () => {
     expect(invoke).toHaveBeenCalledWith("observe_stop", {
       name: "harbor",
       agentId: "a_harbor",
-    });
+    }, { cleanup: expect.anything() });
     expect(ui.activeLane()).toBeNull();
     expect(ctx.nav.openSurface).toHaveBeenCalledWith(
       "nexus",
@@ -3780,7 +3780,7 @@ describe("NexusUi session runtime contract", () => {
         agentId: "a_harbor",
         sessionId: "s_harbor",
         gateway: "http://g",
-      });
+      }, { cleanup: expect.anything() });
     } finally {
       ui.dispose();
     }
@@ -3878,7 +3878,7 @@ describe("NexusUi session runtime contract", () => {
         agentId: advanced.agentId,
         sessionId: advanced.sessionId,
         gateway: "http://g",
-      });
+      }, { cleanup: expect.anything() });
     } finally {
       finishDelete();
       await deleting.catch(() => undefined);
@@ -4107,16 +4107,16 @@ describe("NexusUi session runtime contract", () => {
         agentId: "a_harbor",
         sessionId: "s_harbor_old",
         gateway: "http://g",
-      });
+      }, { cleanup: expect.anything() });
       expect(invoke).toHaveBeenCalledWith("observe_stop", {
         name: "harbor",
         agentId: "a_harbor",
         sessionId: "s_harbor_current",
         gateway: "http://g",
-      });
+      }, { cleanup: expect.anything() });
       expect(invoke).not.toHaveBeenCalledWith(
         "observe_stop",
-        expect.objectContaining({ agentId: "a_harbor_other" }),
+        expect.objectContaining({ agentId: "a_harbor_other" }), { cleanup: expect.anything() },
       );
       expect(ui.sessionStream.getSnapshot(oldLaneKey).rows.size).toBe(0);
       expect(ui.sessionStream.getSnapshot(otherLaneKey).rows.size).toBe(1);
@@ -4220,7 +4220,7 @@ describe("NexusUi session runtime contract", () => {
         agentId: "a_orbit",
         sessionId: "s_012345678667b818eb37376aa5a3c47f",
         gateway: "http://g",
-      });
+      }, { cleanup: expect.anything() });
       expect(ui.activeLane()).toBeNull();
       expect(ctx.nav.openSurface).toHaveBeenCalledWith(
         "nexus",
@@ -4275,7 +4275,7 @@ describe("NexusUi session runtime contract", () => {
       /stable agent id/i,
     );
     expect(invoke).not.toHaveBeenCalledWith("delete_agent", expect.anything());
-    expect(invoke).not.toHaveBeenCalledWith("observe_stop", expect.anything());
+    expect(invoke).not.toHaveBeenCalledWith("observe_stop", expect.anything(), { cleanup: expect.anything() });
     expect(ui.store.getSnapshot().members.map((m) => m.name)).toEqual(["orbit"]);
     ui.dispose();
   });
@@ -4320,7 +4320,7 @@ describe("NexusUi session runtime contract", () => {
       await expect(ui.deleteAgent("a_orbit", "orbit")).rejects.toBe(failure);
 
       expect(ctx.fail).toHaveBeenCalledWith("nexus.delete_agent(a_orbit)", failure);
-      expect(invoke).not.toHaveBeenCalledWith("observe_stop", expect.anything());
+      expect(invoke).not.toHaveBeenCalledWith("observe_stop", expect.anything(), { cleanup: expect.anything() });
       expect(ui.activeLane()).toEqual({
         mode: "session",
         target: "orbit",
@@ -5626,7 +5626,7 @@ describe("NexusUi session runtime contract", () => {
             agentId: "a_harbor", sessionId: "s_harbor", expectedGatewayUrl: "http://g",
             direction: "before", syncLatest: true,
             limit: 80,
-          });
+          }, { read: true });
 
           responses.session_transcript = page([], 4, 2);
           for (let refresh = 0; refresh < 2; refresh += 1) {
@@ -5663,6 +5663,7 @@ describe("NexusUi session runtime contract", () => {
           ).toEqual([
             "session_transcript",
             { name: "harbor", agentId: "a_harbor", sessionId: "s_harbor", expectedGatewayUrl: "http://g", direction: "before", limit: 80, syncLatest: true },
+            { read: true },
           ]);
         } finally {
           reopened.dispose();
@@ -5719,6 +5720,7 @@ describe("NexusUi session runtime contract", () => {
         direction: "after", syncLatest: true, anchorRowId: "turn-1", anchorSeq: 1,
         limit: 80,
       },
+      { read: true },
     ]);
 
     responses.session_transcript = {
@@ -6082,7 +6084,7 @@ describe("NexusUi session runtime contract", () => {
       anchorSeq: 2,
       direction: "before",
       limit: 80,
-    });
+    }, { read: true });
 
     resolveOlder({
       total: 3,
@@ -6555,7 +6557,7 @@ describe("NexusUi session runtime contract", () => {
       name: "harbor",
       agentId: "a_harbor",
       sessionId: "s_harbor",
-    });
+    }, { read: true });
     expect(ui.sessionModelSnapshot("harbor").catalog).toEqual(
       expect.objectContaining({
         agentId: "a_harbor",
@@ -6619,7 +6621,7 @@ describe("NexusUi session runtime contract", () => {
       name: "duplicate",
       agentId: "a_two",
       sessionId: "s_two",
-    });
+    }, { read: true });
   });
 
   it("keeps one stable agent's two runtime-session model lanes distinct", async () => {
@@ -7200,7 +7202,7 @@ describe("NexusUi session runtime contract", () => {
       agentId: "a_harbor",
       sessionId: "s_harbor",
       gateway: "http://gateway-a",
-    });
+    }, { cleanup: expect.anything() });
     expect(
       invoke.mock.calls.filter(([verb]) => verb === "observe_stop"),
     ).toHaveLength(1);
@@ -7407,7 +7409,7 @@ describe("NexusUi session runtime contract", () => {
       agentId: "a_harbor",
       sessionId: "s_harbor",
       gateway: "http://g",
-    });
+    }, { read: true });
     expect([
       ...ui.sessionStream.getSnapshot("harbor").queueCommands.values(),
     ]).toEqual(
@@ -7718,7 +7720,7 @@ describe("NexusUi session runtime contract", () => {
       name: "harbor",
       agentId: "a_harbor",
       sessionId: "s_current",
-    });
+    }, { read: true });
     expect(ui.sessionStream.getSnapshot("harbor").runtimeSessionId).toBe(
       "s_current",
     );
@@ -7750,7 +7752,7 @@ describe("NexusUi session runtime contract", () => {
     );
     expect(invoke).not.toHaveBeenCalledWith(
       "observe_tail",
-      expect.objectContaining({ sessionId: "s_current" }),
+      expect.objectContaining({ sessionId: "s_current" }), { read: true },
     );
   });
 
@@ -7795,7 +7797,7 @@ describe("NexusUi session runtime contract", () => {
       agentId: "a_harbor",
       sessionId: "s_harbor",
       gateway: "http://g",
-    });
+    }, { read: true });
     expect(ui.sessionStream.getSnapshot("harbor").turnActive).toBe(false);
     expect(invoke.mock.calls.filter(([verb]) => verb === "prompt")).toEqual([]);
   });
@@ -7822,7 +7824,7 @@ describe("NexusUi session runtime contract", () => {
 
     releaseMain();
     await Promise.resolve();
-    expect(invoke).not.toHaveBeenCalledWith("observe_stop", expect.anything());
+    expect(invoke).not.toHaveBeenCalledWith("observe_stop", expect.anything(), { cleanup: expect.anything() });
 
     releaseSide();
     await Promise.resolve();
@@ -7830,7 +7832,7 @@ describe("NexusUi session runtime contract", () => {
       name: "harbor",
       sessionId: "s_harbor",
       gateway: "http://g",
-    });
+    }, { cleanup: expect.anything() });
     expect(ui.sessionModelSnapshot("harbor").catalog).toBeNull();
   });
 
@@ -7884,7 +7886,7 @@ describe("NexusUi session runtime contract", () => {
       agentId: "a_harbor",
       sessionId: "s_harbor",
       gateway: "http://g",
-    });
+    }, { read: true });
     expect(ui.queueProjection("harbor").messages).toEqual([]);
   });
 
@@ -8342,7 +8344,7 @@ describe("composer command routing (SPEC-ws-full-command-access v1)", () => {
       name: "harbor",
       agentId: "a_harbor",
       sessionId: "s_harbor",
-    });
+    }, { read: true });
   });
 
   it("caches session_skills per gateway|harness|cwd, fences stale epochs, and fails open to []", async () => {
@@ -8406,7 +8408,7 @@ describe("composer command routing (SPEC-ws-full-command-access v1)", () => {
         harness: "codex",
         cwd: "/repo-b",
         expectedGatewayUrl: "http://g",
-      });
+      }, { read: true });
     });
     expect(
       failingUi.sessionSkillsFor("harbor", undefined, { harness: "codex", cwd: "/repo-b" }),
@@ -8422,7 +8424,7 @@ it.each(["addThreadMember", "removeThreadMember"] as const)("refuses a stale mem
   try {
     await ui.store.refresh();
     const source = { gatewayUrl: CONNECTED.status.gatewayUrl, sourceEpoch: ui.store.getSnapshot().sourceEpoch! };
-    expect(invoke).toHaveBeenCalledWith("threads", { expectedGatewayUrl: source.gatewayUrl });
+    expect(invoke).toHaveBeenCalledWith("threads", { expectedGatewayUrl: source.gatewayUrl }, { read: true });
     responses.status = { ...CONNECTED.status, gatewayUrl: "http://elsewhere" };
     await ui.store.refresh();
     responses.status = CONNECTED.status;
@@ -9280,7 +9282,7 @@ describe("exact native model configuration", () => {
           agentId: "a_one",
           sessionId: "s_old",
           gateway: "http://g",
-        }));
+        }), { cleanup: expect.anything() });
 
         // Opening a brand-new live session for the same display name does NOT inherit retired state.
         serverMembers = [

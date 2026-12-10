@@ -220,6 +220,14 @@ export async function createWtermGhosttyAdapter(
 ): Promise<TerminalEngineAdapter> {
   const core = await createGhosttyCore();
   const { renderCore, invalidateAll } = withRowInvalidation(core);
+  // While > 0, protocol replies are being produced by HISTORICAL output and are discarded.
+  let historyDepth = 0;
+  const onData = options.writable
+    ? (data: string) => {
+        if (historyDepth > 0) return;
+        options.onData(data);
+      }
+    : () => undefined;
   const terminal = new WTerm(host, {
     cols: options.cols,
     rows: options.rows,
@@ -228,7 +236,7 @@ export async function createWtermGhosttyAdapter(
     cursorBlink: true,
     debug: false,
     // A missing callback makes WTerm echo keyboard input into its local parser.
-    onData: options.writable ? options.onData : () => undefined,
+    onData,
     onResize: options.onResize,
     onTitle: options.onTitle,
   });
@@ -389,9 +397,28 @@ export async function createWtermGhosttyAdapter(
     ? bindRedrawnCellClickFocus(host, () => { if (!failed) terminal.focus(); })
     : () => {};
 
+  // WTerm drains query replies synchronously after each write and again on every render.
+  const drainResponses =
+    typeof terminalInternal["_drainResponses"] === "function"
+      ? (terminalInternal["_drainResponses"] as () => void).bind(terminal)
+      : () => undefined;
+
   return {
     write(data) {
       terminal.write(data);
+    },
+    writeHistory(data) {
+      // Replies already queued by earlier live output still go to the program.
+      guard(() => drainResponses());
+      historyDepth += 1;
+      try {
+        terminal.write(data);
+        // Discard every reply this history provoked now, so a later render's drain (which
+        // runs unmuted) finds none of them.
+        guard(() => drainResponses());
+      } finally {
+        historyDepth -= 1;
+      }
     },
     resize(cols, rows) {
       terminal.resize(cols, rows);

@@ -4,7 +4,6 @@
 // header. Threads AND sessions live-follow the observe stream. SINGLE RENDERER —
 // no message markup here. Session rows are pushed; thread/DM history follows
 // the gateway read projection.
-import { gestureIsForSurface, inspectGestureDetail } from "../inspectGesture";
 import {
   useCallback,
   useContext,
@@ -19,7 +18,6 @@ import { Clock, RotateCcw, Send, TriangleAlert } from "lucide-react";
 import { ChatPanel } from "@/ui/features/chat/ChatPanel";
 import {
   SurfaceFrameContext,
-  useSurfaceFramePlacement,
   useSurfaceFrameUnderAppHeader,
 } from "@/ui/workbench/frame/surfaceHeader";
 import { ReferenceScope } from "@/ui/features/references/ReferenceLink";
@@ -32,7 +30,7 @@ import { LaneQuestionStatus } from "../LaneQuestionStatus";
 import { agentAttentionEndpoint } from "../laneAttention";
 import { projectNexusInteractive } from "../interactiveElements";
 import { AuxNoticeStrip } from "@/ui/features/chat/composer/AuxNoticeStrip";
-import { ComposerDraft } from "@/ui/features/chat/composer/ComposerDraft";
+import { ComposerDraft, composerDraftRegistry } from "@/ui/features/chat/composer/ComposerDraft";
 import { Composer } from "@/ui/features/chat/composer/Composer";
 import type { ChatInput } from "@/ports/chat/ChatPort";
 import type { SurfaceRenderProps } from "../plugin-api";
@@ -66,7 +64,6 @@ import {
   buildNexusChatContract,
   createNexusSessionModelProfile,
   type NexusConversationRow,
-  type NexusSurfaceRole,
 } from "../chatContract";
 import { EMPTY_SESSION_MODEL_SNAPSHOT, nativeSwitchSettled } from "../sessionModelState";
 import { AgentBrief } from "../agentBrief";
@@ -81,6 +78,7 @@ import {
 } from "../linksApi";
 import { buildComposerWorkingDirectory } from "../composerWorkingDirectory";
 import { isLocalOperatorSession, localOperatorSessionFolder } from "../operatorSessionFolder";
+import { nexusSessionProjectScope } from "../sessionProjectScope";
 import { rosterFromCapturedSource } from "../conversationHeader";
 import { resolveSessionRuntimeMode } from "../sessionRuntimeMode";
 import { ThreadBrief } from "../threadBrief";
@@ -299,8 +297,6 @@ function filterActiveCompactionTranscriptRows<
   return filtered;
 }
 
-const MAX_RETAINED_SURFACE_DRAFTS = 16;
-
 type RetainedSurfaceDraft = {
   text: string;
   transferKey: string;
@@ -311,41 +307,18 @@ type RetainedSurfaceDraft = {
   optimisticClearToken: number | null;
 };
 
-const activeSessionDrafts = new WeakMap<
-  NexusUi,
-  Map<
-    string,
-    {
-      draft: HeldDraft;
-      transferKey: string | null;
-      viewer: string | null;
-      gateway: string | null;
-    }
-  >
->();
+type NexusDraftSeat = {
+  draft: HeldDraft;
+  transferKey: string | null;
+  viewer: string | null;
+  gateway: string | null;
+};
 
-const retainedSurfaceDrafts = new WeakMap<
-  NexusUi,
-  Map<string, RetainedSurfaceDraft>
->();
-
-function setRetainedSurfaceDraft(
-  ui: NexusUi,
-  draftKey: string,
-  entry: RetainedSurfaceDraft,
-): void {
-  let map = retainedSurfaceDrafts.get(ui);
-  if (!map) {
-    map = new Map();
-    retainedSurfaceDrafts.set(ui, map);
-  }
-  map.delete(draftKey);
-  map.set(draftKey, entry);
-  while (map.size > MAX_RETAINED_SURFACE_DRAFTS) {
-    const oldestKey = map.keys().next().value;
-    if (oldestKey === undefined) break;
-    map.delete(oldestKey);
-  }
+/** T-910 story 2: this UI's drafts live in the one core draft registry
+ *  (ComposerDraft.ts), seated while their chat is mounted and retained
+ *  (most recent 16) after it unmounts. */
+function nexusDrafts(ui: NexusUi) {
+  return composerDraftRegistry<NexusDraftSeat, RetainedSurfaceDraft>(ui);
 }
 
 function settleDmDraft(
@@ -414,16 +387,26 @@ function settleDmAttemptAcrossSeats(
   };
 
   applyToDraft(originDraft);
-  const activeMap = activeSessionDrafts.get(ui);
+  const activeMap = nexusDrafts(ui).seats;
   if (activeMap) {
     for (const held of activeMap.values()) {
       applyToDraft(held.draft);
     }
   }
 
-  const retainedMap = retainedSurfaceDrafts.get(ui);
+  const retainedMap = nexusDrafts(ui).retained;
   if (retainedMap) {
+    // T-910 r2: one entry can sit under two keys (its surface and the chat's
+    // identity); settle it once, and drop every key of a dropped entry.
+    const settled = new Set<object>();
+    const dropped = new Set<object>();
     for (const [key, entry] of retainedMap.entries()) {
+      if (dropped.has(entry)) {
+        retainedMap.delete(key);
+        continue;
+      }
+      if (settled.has(entry)) continue;
+      settled.add(entry);
       const matchesAttempt = entry.dmAttempt?.token === attempt.token;
       const matchesPending = entry.pendingAttemptToken === attempt.token;
       const matchesOptimisticClear =
@@ -440,6 +423,7 @@ function settleDmAttemptAcrossSeats(
       if (outcome === "accepted") {
         if (matchesOptimisticClear) {
           retainedMap.delete(key);
+          dropped.add(entry);
         } else if (matchesAttempt) {
           entry.dmAttempt = null;
         }
@@ -485,22 +469,16 @@ function threadDraftTransferKey(input: {
   return null;
 }
 
-export function makeConversation(
-  ui: NexusUi,
-  defaultSurfaceRole: NexusSurfaceRole = "main",
-) {
+export function makeConversation(ui: NexusUi) {
   const LiveConversation = makeLiveConversation(ui);
   return function Conversation(props: SurfaceRenderProps) {
     const snapshot = useNexusSnapshot(ui.store);
-    const framePlacement = useSurfaceFramePlacement();
     const frameUnderAppHeader = useSurfaceFrameUnderAppHeader();
-    const effectiveSurfaceRole: NexusSurfaceRole =
-      defaultSurfaceRole === "side" ||
-      framePlacement === "rail" ||
-      framePlacement === "overlay"
-        ? "side"
-        : "main";
-    const needsAppHeaderInset = frameUnderAppHeader ?? effectiveSurfaceRole !== "side";
+    // T-910 story 2: a chat tab owns its chat wherever it sits. Nothing here
+    // depends on the frame's placement (the A-055 "side" role is retired): a
+    // chat in the rail, a split or a pop-out keeps the same composer, Brief
+    // route and lane as in the main pane.
+    const needsAppHeaderInset = frameUnderAppHeader ?? true;
     const viewer = ui.store.cacheAuthority;
     const frameSurfaceId = useContext(SurfaceFrameContext)?.key ?? null;
     const params = props.params;
@@ -588,6 +566,8 @@ export function makeConversation(
       : transferKey
         ? `${mode}:${transferKey}`
         : null;
+    /** The chat's own identity key in the draft registry (T-910 r2). */
+    const identityDraftKey = transferKey ? `${mode}:${transferKey}` : null;
     const requestedSourceKey =
       typeof sourceSurfaceId === "string" && sourceSurfaceId.trim()
         ? `surface:${sourceSurfaceId.trim()}`
@@ -624,7 +604,7 @@ export function makeConversation(
         !mismatched && transferKey &&
           ui.consumeDraftTransferForSession?.(transferKey, frameSurfaceId),
       );
-      const activeMap = activeSessionDrafts.get(ui);
+      const activeMap = nexusDrafts(ui).seats;
       const held = transferArmed
         ? (requestedSourceKey ? activeMap?.get(requestedSourceKey) : undefined) ??
           (draftKey ? activeMap?.get(draftKey) : undefined)
@@ -640,16 +620,20 @@ export function makeConversation(
         };
       }
       const retainedSourceKey = transferArmed
-        ? (requestedSourceKey && retainedSurfaceDrafts.get(ui)?.has(requestedSourceKey)
+        ? (requestedSourceKey && nexusDrafts(ui).retained.has(requestedSourceKey)
             ? requestedSourceKey
-            : draftKey && retainedSurfaceDrafts.get(ui)?.has(draftKey)
+            : draftKey && nexusDrafts(ui).retained.has(draftKey)
               ? draftKey
               : null)
         : frameSurfaceId && draftKey
-          ? draftKey
+          ? nexusDrafts(ui).retained.has(draftKey) || !identityDraftKey
+            ? draftKey
+            : // T-910 r2: this chat's tab was replaced in main and reopened
+              // as a new tab: its draft is found by the chat's identity.
+              identityDraftKey
           : null;
       if (!mismatched && retainedSourceKey) {
-        const retained = retainedSurfaceDrafts.get(ui)?.get(retainedSourceKey);
+        const retained = nexusDrafts(ui).retained.get(retainedSourceKey);
         if (retained && canReuse(retained)) {
           const restored = newDraft();
           const matchesRetainedAttempt = Boolean(
@@ -747,22 +731,19 @@ export function makeConversation(
     useEffect(() => {
       draft.mounts++;
       if (drafts.consumedRetainedKey) {
-        retainedSurfaceDrafts.get(ui)?.delete(drafts.consumedRetainedKey);
+        nexusDrafts(ui).retained.delete(drafts.consumedRetainedKey);
       }
       if (draftKey) {
-        retainedSurfaceDrafts.get(ui)?.delete(draftKey);
-        let activeMap = activeSessionDrafts.get(ui);
-        if (!activeMap) {
-          activeMap = new Map();
-          activeSessionDrafts.set(ui, activeMap);
-        }
+        nexusDrafts(ui).retained.delete(draftKey);
+        if (identityDraftKey) nexusDrafts(ui).retained.delete(identityDraftKey);
+        const activeMap = nexusDrafts(ui).seats;
         if (
           requestedSourceKey &&
           requestedSourceKey !== draftKey &&
           activeMap.get(requestedSourceKey)?.draft === draft
         ) {
           activeMap.delete(requestedSourceKey);
-          retainedSurfaceDrafts.get(ui)?.delete(requestedSourceKey);
+          nexusDrafts(ui).retained.delete(requestedSourceKey);
         }
         activeMap.set(draftKey, {
           draft,
@@ -777,7 +758,7 @@ export function makeConversation(
         queueMicrotask(() => {
           if (!draft.mounts) {
             if (draftKey) {
-              const activeMap = activeSessionDrafts.get(ui);
+              const activeMap = nexusDrafts(ui).seats;
               if (activeMap?.get(draftKey)?.draft === draft) {
                 activeMap.delete(draftKey);
                 if (frameSurfaceId && transferKey) {
@@ -801,7 +782,7 @@ export function makeConversation(
                       ? pendingAttempt.message
                       : "");
                   if (text) {
-                    setRetainedSurfaceDraft(ui, draftKey, {
+                    const entry = {
                       text,
                       transferKey,
                       viewer: drafts.viewer,
@@ -818,9 +799,14 @@ export function makeConversation(
                       optimisticClearToken: ownsOptimisticClear
                         ? pendingAttempt!.token
                         : null,
-                    });
+                    };
+                    nexusDrafts(ui).retain(draftKey, entry);
+                    // T-910 r2: also under the chat's identity, so a new tab
+                    // of the same chat (after main replaced this one) finds it.
+                    if (identityDraftKey) nexusDrafts(ui).retain(identityDraftKey, entry);
                   } else {
-                    retainedSurfaceDrafts.get(ui)?.delete(draftKey);
+                    nexusDrafts(ui).retained.delete(draftKey);
+                    if (identityDraftKey) nexusDrafts(ui).retained.delete(identityDraftKey);
                   }
                 }
               }
@@ -829,7 +815,7 @@ export function makeConversation(
           }
         });
       };
-    }, [draft, draftKey, drafts.consumedRetainedKey, drafts.gateway, drafts.viewer, frameSurfaceId, requestedSourceKey, transferKey]);
+    }, [draft, draftKey, drafts.consumedRetainedKey, drafts.gateway, drafts.viewer, frameSurfaceId, identityDraftKey, requestedSourceKey, transferKey]);
     if (mismatched) {
       // Nothing loads: no history read, observer, composer or controls.
       return (
@@ -851,19 +837,19 @@ export function makeConversation(
       );
     }
     if (snapshot.gatewayOffline) {
-      return <OfflineConversation ui={ui} params={params} snapshot={snapshot} surfaceRole={effectiveSurfaceRole} />;
+      return <OfflineConversation ui={ui} params={params} snapshot={snapshot} />;
     }
-    return <LiveConversation {...props} snapshot={snapshot} draft={draft} surfaceRole={effectiveSurfaceRole} />;
+    return <LiveConversation {...props} snapshot={snapshot} draft={draft} />;
   };
 }
 
 // Only a previously verified viewer and Gateway can enter this branch. Read
 // the two held transcript windows; the live pane attaches observers and queues.
-function OfflineConversation({ ui, params, snapshot, surfaceRole }: {
-  ui: NexusUi; params: SurfaceRenderProps["params"]; snapshot: NexusSnapshot; surfaceRole: NexusSurfaceRole;
+function OfflineConversation({ ui, params, snapshot }: {
+  ui: NexusUi; params: SurfaceRenderProps["params"]; snapshot: NexusSnapshot;
 }) {
   const frameUnderAppHeader = useSurfaceFrameUnderAppHeader();
-  const needsAppHeaderInset = frameUnderAppHeader ?? surfaceRole !== "side";
+  const needsAppHeaderInset = frameUnderAppHeader ?? true;
   const target = typeof params.target === "string" ? params.target : "";
   const mode = params.mode === "session" || params.mode === "dm" ? params.mode : "thread";
   const gateway = snapshot.status?.gatewayUrl;
@@ -900,7 +886,7 @@ function OfflineConversation({ ui, params, snapshot, surfaceRole }: {
   const identity = rows.length ? ui.resolveConversationIdentity(mode, target, authority) : null;
   const contract = identity && buildNexusChatContract({
     chatPlane: ui.ctx.chatPlane!, mode, target, identity, operatorName: operator,
-    rows: filterActiveCompactionTranscriptRows(rows), surfaceRole,
+    rows: filterActiveCompactionTranscriptRows(rows),
     readOnly: true, inFlight: false,
     onSubmit: async () => { throw new Error("Gateway offline"); },
   });
@@ -939,9 +925,9 @@ const EMPTY_SESSION_LIFECYCLE_OPS: ReadonlyMap<string, AgentLifecycleOperation> 
 const NOOP_SESSION_LIFECYCLE_SUB = () => () => {};
 
 function makeLiveConversation(ui: NexusUi) {
-  return function NexusConversation({ params, chatBinding, active, close, snapshot, draft, surfaceRole }: SurfaceRenderProps & { snapshot: NexusSnapshot; draft: HeldDraft; surfaceRole: NexusSurfaceRole }) {
+  return function NexusConversation({ params, active, close, snapshot, draft }: SurfaceRenderProps & { snapshot: NexusSnapshot; draft: HeldDraft }) {
     const frameUnderAppHeader = useSurfaceFrameUnderAppHeader();
-    const needsAppHeaderInset = frameUnderAppHeader ?? surfaceRole !== "side";
+    const needsAppHeaderInset = frameUnderAppHeader ?? true;
     // In-place sign-in (Prism, dm m_4079e6ae): the human gets blocked HERE,
     // mid-conversation — a dashboard-only affordance doesn't repair the
     // failing surface. Keyed off backend write-auth readiness, never the
@@ -1413,6 +1399,16 @@ function makeLiveConversation(ui: NexusUi) {
       const project = member?.project?.trim() || null;
       return project ? { ...base, project } : base;
     }, [mode, runtimeSnapshot, sessionAuthority, status?.connected, target, ui]);
+    // T-969: Nexus has no safe per-session project field yet, so the pane's
+    // picker is unavailable with its reason and never writes.
+    const laneProject = laneMember?.project?.trim() || null;
+    const composerProjectScope = useMemo(
+      () =>
+        mode === "session"
+          ? nexusSessionProjectScope({ remote: isRemoteSession, agentLaunchProject: laneProject })
+          : undefined,
+      [isRemoteSession, laneProject, mode],
+    );
     const composerRuntimeMode = useMemo(
       () =>
         mode === "session" &&
@@ -1588,15 +1584,11 @@ function makeLiveConversation(ui: NexusUi) {
     // restored surfaces claim it on mount (openConversation never ran for
     // them), navigating away releases it. Stale lanes hijacked the ⓘ gesture
     // and scoped the members pane to threads no longer on screen.
-    // A linked thread claims no lane: the lane's thread brief and members
-    // scope read by name on whatever Gateway is connected.
-    const linkedThread = mode === "thread" && surfaceRole === "side" && linkedGatewayUrl !== null;
     useEffect(() => {
       if (
         !active ||
         !target ||
         linkedSourceBlocked ||
-        linkedThread ||
         sessionUnretained ||
         !sessionStoreReady
       ) {
@@ -1607,7 +1599,6 @@ function makeLiveConversation(ui: NexusUi) {
     }, [
       active,
       linkedSourceBlocked,
-      linkedThread,
       mode,
       sessionAuthority,
       sessionStoreReady,
@@ -1620,7 +1611,7 @@ function makeLiveConversation(ui: NexusUi) {
     // clicking an agent must never hide messages/history). Brief-in-main
     // only on an explicit view:"brief" request.
     const [brief, setBrief] = useState<string | null>(() =>
-      (mode === "session" || (surfaceRole === "side" && mode === "dm")) &&
+      mode === "session" &&
       target &&
       params.view === "brief"
         ? target
@@ -1630,7 +1621,7 @@ function makeLiveConversation(ui: NexusUi) {
     const [briefInitialTab, setBriefInitialTab] = useState<"drilldown" | "tasks" | "session" | "details">("drilldown");
     useEffect(() => {
       setBrief(
-        (mode === "session" || (surfaceRole === "side" && mode === "dm")) &&
+        mode === "session" &&
           target &&
           params.view === "brief"
           ? target
@@ -1638,80 +1629,7 @@ function makeLiveConversation(ui: NexusUi) {
       );
       setBriefFromChat(false);
       setBriefInitialTab("drilldown");
-    }, [mode, surfaceRole, target, params.view]);
-    useEffect(() => {
-      if (surfaceRole !== "side") return;
-      const onInspect = (event: Event) => {
-        if (!(event instanceof CustomEvent)) return;
-        const detail = event.detail as {
-          extensionId?: string;
-          extensionSurfaceId?: string;
-          params?: SurfaceRenderProps["params"];
-          chatBinding?: SurfaceRenderProps["chatBinding"];
-        };
-        if (
-          detail?.extensionSurfaceId !== "nexus-conversation" &&
-          detail?.extensionSurfaceId !== "nexus-side-chat"
-        ) {
-          return;
-        }
-        if (
-          detail.chatBinding &&
-          chatBinding &&
-          detail.chatBinding.resolverId !== chatBinding.resolverId
-        ) {
-          return;
-        }
-        if (
-          detail.params &&
-          (detail.params.mode !== params.mode ||
-            detail.params.target !== params.target ||
-            detail.params.me !== params.me ||
-            detail.params.agentId !== params.agentId ||
-            detail.params.sessionId !== params.sessionId ||
-            detail.params.gatewayUrl !== params.gatewayUrl)
-        ) {
-          return;
-        }
-        if ((mode === "dm" || mode === "session") && target) {
-          setBrief((previous) => {
-            const next = previous ? null : target;
-            setBriefFromChat(next !== null);
-            return next;
-          });
-        }
-      };
-      window.addEventListener("lens:pane-tab-inspect", onInspect);
-      return () => window.removeEventListener("lens:pane-tab-inspect", onInspect);
-    }, [
-      chatBinding,
-      mode,
-      params.agentId,
-      params.gatewayUrl,
-      params.me,
-      params.mode,
-      params.sessionId,
-      params.target,
-      surfaceRole,
-      target,
-    ]);
-    const inspectOwnSurfaceId = useContext(SurfaceFrameContext)?.key ?? null;
-    useEffect(() => {
-      if (surfaceRole !== "side") return;
-      const onSessionInspect = (event: Event) => {
-        if (event.defaultPrevented) return;
-        // A gesture for the main pane is not this side chat's to claim.
-        if (!gestureIsForSurface(inspectGestureDetail(event), inspectOwnSurfaceId)) return;
-        if ((mode === "dm" || mode === "session") && target) {
-          event.preventDefault();
-          setBrief(target);
-          setBriefFromChat(true);
-        }
-      };
-      window.addEventListener("lens:session-inspect", onSessionInspect);
-      return () =>
-        window.removeEventListener("lens:session-inspect", onSessionInspect);
-    }, [inspectOwnSurfaceId, mode, surfaceRole, target]);
+    }, [mode, target, params.view]);
     const operator = ui.identityName();
     // The source visit is the store's own source epoch: the store advances it
     // in the very commit that publishes another Gateway, connection, write
@@ -3074,7 +2992,6 @@ function makeLiveConversation(ui: NexusUi) {
           inFlight: streamSnapshot.turnActive,
           claudeSession,
           resolveMessage: (id) => ui.resolvedMessage(id),
-          surfaceRole,
           ...(mode === "session"
             ? {
                 pagination: {
@@ -3228,20 +3145,21 @@ function makeLiveConversation(ui: NexusUi) {
                     submitCompact("/compact", {});
                   },
                 },
+                // T-969 / D6: one pane-owned Brief route whatever the pane's
+                // placement. The Brief of THIS lane's session opens in the
+                // window's rail (beside the pane when the pane is itself in
+                // the rail), never in place of the conversation.
+                inspectBrief: () => ui.openAgentBrief(displayTarget, sessionAuthority),
               }
             : {}),
-          ...(mode === "session" && allowRemoteSessionRuntime
+          ...(mode === "session" && !allowRemoteSessionRuntime
             ? {
-                inspectBrief: () => {
-                  if (surfaceRole !== "side" && typeof ui.openAgentBrief === "function") {
-                    ui.openAgentBrief(displayTarget, sessionAuthority);
-                    return;
-                  }
-                  setBrief(displayTarget);
-                  setBriefFromChat(true);
-                },
+                // A peer lane's Brief lives on its own machine; no local
+                // stand-in opens instead.
+                inspectBriefUnavailableReason: "A peer lane's Brief opens on its own machine",
               }
             : {}),
+          ...(composerProjectScope ? { projectScope: composerProjectScope } : {}),
           ...(mode === "thread"
             ? {
                 channelFooter: {
@@ -3759,7 +3677,7 @@ function makeLiveConversation(ui: NexusUi) {
 
     if (waitingForRoster && explicitSessionAuthority) {
       return <KeptSessionPreview ui={ui} target={target} authority={explicitSessionAuthority}
-        operator={operator} surfaceRole={surfaceRole} />;
+        operator={operator} />;
     }
 
     if (linkedGatewayUrl && linkedSourceBlocked) {
@@ -3822,8 +3740,8 @@ function makeLiveConversation(ui: NexusUi) {
     if (brief) {
       return (
         <div
-          className={surfaceRole === "side" ? "nx-side" : "nx-main"}
-          data-testid={surfaceRole === "side" ? "nexus-side-chat-brief" : "nexus-conversation-brief"}
+          className="nx-main"
+          data-testid="nexus-conversation-brief"
         >
           <AgentBrief
             ui={ui}
@@ -4486,11 +4404,11 @@ function programLabel(harness: string | undefined): string | undefined {
   return harness ? PROGRAM_LABELS[harness] : undefined;
 }
 
-function KeptSessionPreview({ ui, target, authority, operator, surfaceRole }: {
-  ui: NexusUi; target: string; authority: NexusSessionLaneAuthority; operator: string; surfaceRole: NexusSurfaceRole;
+function KeptSessionPreview({ ui, target, authority, operator }: {
+  ui: NexusUi; target: string; authority: NexusSessionLaneAuthority; operator: string;
 }) {
   const frameUnderAppHeader = useSurfaceFrameUnderAppHeader();
-  const needsAppHeaderInset = frameUnderAppHeader ?? surfaceRole !== "side";
+  const needsAppHeaderInset = frameUnderAppHeader ?? true;
   const key = ui.sessionLaneKey(target, authority);
   const subscribeKeptLane = useCallback(
     (listener: () => void) =>
@@ -4517,7 +4435,7 @@ function KeptSessionPreview({ ui, target, authority, operator, surfaceRole }: {
     );
   }
   const contract = buildNexusChatContract({
-    chatPlane: ui.ctx.chatPlane!, mode: "session", target, identity, operatorName: operator, surfaceRole,
+    chatPlane: ui.ctx.chatPlane!, mode: "session", target, identity, operatorName: operator,
     rows: filterActiveCompactionTranscriptRows(ui.sessionConversationRows(target, operator, authority)), inFlight: false,
     onSubmit: async () => { throw new Error("The live session is still connecting"); },
   });
@@ -4542,13 +4460,6 @@ function useDocumentTitle(mode: string, target: string): void {
   }, [mode, target]);
 }
 
-/**
- * Side-role wrapper preserved for isolated component tests; production binds
- * the single unified `makeConversation(ui)` which adapts by frame placement.
- */
-export function makeSideChat(ui: NexusUi) {
-  return makeConversation(ui, "side");
-}
 
 /** The ⓘ surface: an agent's session brief as a standalone right-rail
  * inspector (presentation:"inspector" — no named tab; the header ⓘ chip

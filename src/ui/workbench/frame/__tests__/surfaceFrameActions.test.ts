@@ -71,8 +71,10 @@ describe("one action list, placements differ only by policy", () => {
     }
     expect(menuIds("rail")).toContain("move-to-main");
     expect(menuIds("rail")).toContain("keep-open");
-    expect(menuIds("rail")).not.toContain("move-to-right");
-    expect(menuIds("main")).not.toContain("move-to-main");
+    // T-910 r2 (Owner): every tab menu offers both moves; where the tab
+    // already is, its own move is listed disabled (surfaceFrameLayout reasons).
+    expect(menuIds("rail")).toContain("move-to-right");
+    expect(menuIds("main")).toContain("move-to-main");
     expect(menuIds("main")).toContain("move-to-right");
     expect(menuIds("split")).toContain("move-to-main");
     expect(menuIds("split")).toContain("move-to-right");

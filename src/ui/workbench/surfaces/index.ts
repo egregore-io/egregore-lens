@@ -6,5 +6,5 @@ export {
   registerSurface,
   unregisterSurface,
 } from "./surfaceRegistry";
-export { resolveEphemeralSurface, resolveSurface } from "./SurfaceResolver";
+export { resolveSurface } from "./SurfaceResolver";
 export { registerDefaultSurfaces } from "./defaultSurfaces";

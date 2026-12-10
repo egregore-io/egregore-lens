@@ -27,7 +27,9 @@ export function chatRowSourceAgent(role: string, metadata: Record<string, unknow
   return typeof lane === "string" && lane.trim() ? lane.trim() : null;
 }
 
-/** Open the existing Editor on the right without ever promoting it into chat's seat. */
+/** Open a file in the window's one Files tab (T-1019's shared Editor): focused
+ * where it already is, else opened as a tab in the top (chat) pane (T-910,
+ * main-v3). The open addresses that exact Editor surface. */
 export function openChatFileInRail(
   path: string,
   options?: { commentThreadRef?: string; sourceAgent?: string | null },
@@ -35,9 +37,9 @@ export function openChatFileInRail(
   // A mock-up, or a link to a mock-up folder, opens in the Mock-ups pane (C47, T-1172).
   const mockup = mockupEntryPath(path);
   if (mockup) return openMockupInPane(mockup, options?.sourceAgent ? { sourceAgent: options.sourceAgent } : undefined);
-  const targetSurfaceId = requestPaneActivation(FILES_SURFACE_ID, { slot: "right", reveal: true, filesMode: "edit" });
+  const targetSurfaceId = requestPaneActivation(FILES_SURFACE_ID, { reveal: true, filesMode: "edit" });
   if (!targetSurfaceId) {
-    toast({ kind: "error", message: "Could not open the file in the right rail." });
+    toast({ kind: "error", message: "Could not open the file." });
     return false;
   }
   // An untargeted request could be consumed by another pane before the rail opens.

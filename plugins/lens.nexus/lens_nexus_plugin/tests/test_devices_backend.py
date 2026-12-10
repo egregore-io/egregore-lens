@@ -60,13 +60,18 @@ def test_link_admin_transport_allows_devices_and_remote_access_and_blocks_traver
     _validate_link_admin_request("PUT", "/api/v1/devices/dev_1/grants")
     _validate_link_admin_request("GET", "/api/v1/admin/settings/remote-access")
     _validate_link_admin_request("PUT", "/api/v1/admin/settings/remote-access")
+    # Agent memory settings are admin:* on the Gateway, so they ride this admin transport too.
+    _validate_link_admin_request("GET", "/api/v1/admin/settings/agent-memory")
+    _validate_link_admin_request("PUT", "/api/v1/admin/settings/agent-memory")
 
     for bad_path in (
         "/api/v1/devices-evil",
         "/api/v1/devices/../messages",
         "/api/v1/devices/%2e%2e/messages",
         "/api/v1/admin/settings/remote-access/extra",
-        "/api/v1/admin/settings/agent-memory",
+        "/api/v1/admin/settings/agent-memory/extra",
+        "/api/v1/admin/settings/other",
+        "/api/v1/admin/settings",
     ):
         with pytest.raises(PluginCommandError):
             _validate_link_admin_request("GET", bad_path)

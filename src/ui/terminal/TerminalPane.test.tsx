@@ -6,14 +6,14 @@ import { createTestRuntime } from "@/runtime/implementations/testRuntime";
 import { installLensRuntime } from "@/runtime/LensRuntimeProvider";
 import { WorkbenchEngineProvider } from "@/stores/workbench/engine";
 import { LayoutStoreProvider, useLayoutPort } from "@/stores/workbench/layout";
-import type { WorkbenchPane } from "@/ui/workbench/protocol";
+import { bottomPaneLeaf, leafTabIds, type WorkbenchPane } from "@/ui/workbench/protocol";
 import { createWtermGhosttyAdapter } from "./engine/wtermGhosttyAdapter";
 import {
   clearTerminalProvidersForTest,
   registerTerminalProvider,
 } from "./provider/terminalProviderRegistry";
 import { TerminalPane } from "./TerminalPane";
-import { localShellOpenInput, localShellTerminalBinding } from "./localShell";
+import { localShellTerminalBinding, sessionShellOpenInput } from "./localShell";
 import { captureOperatorShellFocus, clearTerminalSessionsForTest, operatorShellAttachmentId, resetTerminalConnectionAfterPrepare } from "./terminalSessionRegistry";
 
 const terminalMockState = vi.hoisted(() => ({
@@ -80,15 +80,21 @@ describe("TerminalPane", () => {
     expect(terminal.getAttribute("data-lens-session-id")).toBe(sessionId);
   });
 
+  // T-910 story 3: a session's Shell is a tab in the work area's bottom split (it was the
+  // bottom drawer). The pane renders only its shown tab, as TiledRegion does.
   function mountOperatorDrawer() {
     installLensRuntime(createTestRuntime());
     let layout!: LayoutPort;
     function Capture() {
       layout = useLayoutPort();
-      const bottom = layout.state.regions.bottom;
-      const surface = bottom.activeSurfaceId ? layout.state.surfaces[bottom.activeSurfaceId] : undefined;
-      return bottom.mode === "open" && surface?.terminalBinding
-        ? <TerminalPane pane={{ ...pane, id: surface.id, surfaceId: surface.id, terminalBinding: surface.terminalBinding }} />
+      const main = layout.state.regions.main;
+      const leaf = bottomPaneLeaf(main.tree);
+      const shown = leaf
+        ? main.activeSurfaceId && leafTabIds(leaf).includes(main.activeSurfaceId) ? main.activeSurfaceId : leaf.surfaceId
+        : undefined;
+      const surface = shown ? layout.state.surfaces[shown] : undefined;
+      return surface?.terminalBinding
+        ? <TerminalPane key={surface.id} pane={{ ...pane, id: surface.id, surfaceId: surface.id, terminalBinding: surface.terminalBinding }} />
         : null;
     }
     render(
@@ -99,22 +105,25 @@ describe("TerminalPane", () => {
       </WorkbenchEngineProvider>,
     );
     function open(sessionId: string) {
-      const input = localShellOpenInput({
-        sessionKey: encodeURIComponent(JSON.stringify(["native", sessionId])),
-        operatorDrawer: true,
-      });
+      const input = sessionShellOpenInput(encodeURIComponent(JSON.stringify(["native", sessionId])));
       let surfaceId!: string;
-      act(() => { surfaceId = layout.openSurface(input); });
+      act(() => { surfaceId = layout.openTab!(input); });
       return {
         endpointId: input.terminalBinding!.endpoint.endpointId,
         surfaceId,
       };
     }
-    return { open, layout: () => layout };
+    // Closing a Shell tab closes the view only.
+    function close(surfaceId: string) {
+      act(() => layout.closeSurface(surfaceId));
+    }
+    // The work area's chat, captured before any Shell tab opens.
+    const chat = layout.state.regions.main.activeSurfaceId!;
+    return { open, close, layout: () => layout, chat: () => chat };
   }
 
   it.each(["close", "switch"] as const)(
-    "retires the exact mounted drawer immediately on %s while the first prompt is held",
+    "retires the exact mounted Shell tab immediately on %s while the first prompt is held",
     async (action) => {
       const { createElectronTerminalProvider } = await import("./provider/electronTerminalProvider");
       const attached = new Set<string>();
@@ -138,8 +147,7 @@ describe("TerminalPane", () => {
       expect(operatorShellAttachmentId(a.endpointId, "unequal-surface")).toBeUndefined();
       expect(terminalMockState.engines[0]!.focus).not.toHaveBeenCalled(); // Passive opens never get an intent.
       const heldId = operatorShellAttachmentId(a.endpointId, a.surfaceId)!;
-      const mainId = drawer.layout().state.regions.main.activeSurfaceId!;
-      act(() => drawer.layout().focusSurface(mainId));
+      act(() => drawer.layout().focusSurface(drawer.chat()));
       expect(operatorShellAttachmentId(a.endpointId, a.surfaceId)).toBeUndefined();
       expect(attached.has(heldId)).toBe(true); // Visible but passive can still display output.
       act(() => drawer.layout().focusSurface(a.surfaceId));
@@ -149,7 +157,7 @@ describe("TerminalPane", () => {
       const pending = new Promise<void>((resolve) => { firstPrompt = resolve; }).then(() => {
         if (operatorShellAttachmentId(a.endpointId, a.surfaceId) === heldId && attached.has(heldId)) submit();
       });
-      if (action === "close") act(() => drawer.layout().closeRegion("bottom"));
+      if (action === "close") drawer.close(a.surfaceId);
       else drawer.open("session-b");
       expect(bridge.terminalDetach).toHaveBeenCalledExactlyOnceWith(heldId);
       expect(operatorShellAttachmentId(a.endpointId, a.surfaceId)).toBeUndefined();
@@ -165,7 +173,7 @@ describe("TerminalPane", () => {
     },
   );
 
-  it("detaches a native reply that arrives after the mounted drawer has closed", async () => {
+  it("detaches a native reply that arrives after the mounted Shell tab has closed", async () => {
     const { createElectronTerminalProvider } = await import("./provider/electronTerminalProvider");
     let attached!: (result: { attachId: string }) => void;
     const bridge = {
@@ -180,7 +188,7 @@ describe("TerminalPane", () => {
     const drawer = mountOperatorDrawer();
     const a = drawer.open("session-a");
     await waitFor(() => expect(bridge.terminalAttach).toHaveBeenCalledOnce());
-    act(() => drawer.layout().closeRegion("bottom"));
+    drawer.close(a.surfaceId);
     await act(async () => attached({ attachId: "retired" }));
     expect(bridge.terminalDetach).toHaveBeenCalledExactlyOnceWith("retired");
     expect(operatorShellAttachmentId(a.endpointId, a.surfaceId)).toBeUndefined();
@@ -253,7 +261,7 @@ describe("TerminalPane", () => {
       expect(focuses()).toBe(shouldFocus ? 1 : 0);
       if (shouldFocus) {
         expect(document.activeElement).toBe(screen.getByRole("textbox"));
-        act(() => drawer.layout().closeRegion("bottom"));
+        drawer.close(target.surfaceId);
         target = drawer.open("focus-a"); // No second focus handoff on passive reattach.
         await waitFor(() => expect(operatorShellAttachmentId(target.endpointId, target.surfaceId)).toBeDefined());
         expect(focuses()).toBe(1);

@@ -54,6 +54,14 @@ from the REGISTERED surface — the compliant shape this contract makes law).
 - Per-open fields are caller-owned; the contract says nothing about their
   values beyond their types.
 - New fields on `SurfaceOpenInput` fail TypeScript until classified (I1).
+- **Deliberate tab-in (T-910 r2.1/r2.2).** "Open as tab in main" is NOT a
+  `SurfaceOpenInput` field and cannot be smuggled through one. It rides the
+  open's placement: `OpenTabOptions.asTab` in the work-area door (`openTab`;
+  `resolvePaneTarget` decides "tab" instead of "replace"), reached from a
+  plugin only through `ctx.nav.openSurface(id, params, { asTab: true })`
+  (L8 door) and from core through `openAsTabInMain(open)`. The resulting
+  `SurfaceInstance.tabbedIn` is placement state the reducer stamps (C1:
+  persisted, older builds ignore it), never a caller-supplied input.
 
 ## 3. Invariants (conformance tests)
 
@@ -69,6 +77,11 @@ from the REGISTERED surface — the compliant shape this contract makes law).
 - **I4**: rehydration of carried fields follows C1's schema (this contract
   covers the OPEN axis; C1 covers the RELOAD axis; the value's single source
   is the same registration in both).
+- **I5 (T-910 r2.2)**: a deliberate tab-in is expressed only by the open's
+  placement (`asTab` / a named pane / a strip or dwell drop), never by a
+  `SurfaceOpenInput` field; `tabbedIn` is stamped by the reducer
+  (`markDeliberateTabIn`). Tests: `layoutRollback.test.ts`,
+  `openInRail.manifest.test.tsx`, `openAsTabInMain.test.tsx`.
 
 ## 4. Silent-violation mode this kills
 

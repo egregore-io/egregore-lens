@@ -1,0 +1,137 @@
+/*
+ * Work-area pane tab strip (T-910 story 1; mock-ups main-v3, narrow-v3,
+ * jump-v3). Tokens only. The tab itself is the shared PaneTab (its label,
+ * close and active look come from chrome.css and the Button primitive);
+ * this file only lays out the strip and adds the jump flash, drop marks,
+ * "⋯ n more" and the pane drop zones.
+ */
+
+.lens-pane-tabs {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  height: 40px;
+  min-width: 0;
+  padding-inline: var(--lens-space-2) calc(var(--lens-space-1) * 1.5);
+  border-bottom: 1px solid var(--lens-border-default);
+  background: color-mix(in srgb, var(--lens-bg-secondary) 60%, transparent);
+  position: relative;
+  z-index: 3;
+}
+
+.lens-pane-tabs-scroll {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  overflow: hidden;
+}
+
+.lens-pane-tabs .lens-pane-tab {
+  position: relative;
+  flex: none;
+  max-width: 220px;
+}
+
+/* Jump-to-existing (jump-v3): the accent ring pulses twice. */
+.lens-pane-tabs .lens-pane-tab[data-flash="true"] {
+  box-shadow:
+    0 0 0 2px color-mix(in srgb, var(--lens-accent) 70%, transparent),
+    0 0 18px color-mix(in srgb, var(--lens-accent) 45%, transparent);
+  animation: lens-pane-tab-flash 800ms var(--lens-easing-standard) 2;
+}
+
+@keyframes lens-pane-tab-flash {
+  0%,
+  100% {
+    box-shadow:
+      0 0 0 2px color-mix(in srgb, var(--lens-accent) 70%, transparent),
+      0 0 18px color-mix(in srgb, var(--lens-accent) 45%, transparent);
+  }
+  50% {
+    box-shadow:
+      0 0 0 2px color-mix(in srgb, var(--lens-accent) 30%, transparent),
+      0 0 4px transparent;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .lens-pane-tabs .lens-pane-tab[data-flash="true"] {
+    animation: none;
+  }
+}
+
+/* Where a dragged tab will land in the strip. */
+.lens-pane-tab[data-drop-before="true"]::before,
+.lens-pane-tab[data-drop-after="true"]::after {
+  content: "";
+  position: absolute;
+  top: 4px;
+  bottom: 4px;
+  width: 2px;
+  border-radius: var(--lens-radius-full);
+  background: var(--lens-accent);
+}
+
+.lens-pane-tab[data-drop-before="true"]::before {
+  left: -3px;
+}
+
+.lens-pane-tab[data-drop-after="true"]::after {
+  right: -3px;
+}
+
+/* "⋯ n more" (narrow-v3). */
+.lens-pane-tabs .lens-pane-tabs-more {
+  flex: none;
+  height: 27px;
+  padding-inline: var(--lens-space-2);
+  gap: 5px;
+  border: 1px solid var(--lens-border-default);
+  border-radius: var(--lens-radius-control);
+  color: var(--lens-text-secondary);
+  font-size: var(--lens-text-xs);
+}
+
+.lens-pane-tabs .lens-pane-tabs-more[data-state="open"] {
+  background: var(--lens-bg-hover);
+  border-color: var(--lens-border-strong);
+  color: var(--lens-text-primary);
+}
+
+.lens-pane-tabs-more svg {
+  width: 13px;
+  height: 13px;
+}
+
+/* A pane under a dragged tab: the half (or centre) it would take. */
+.lens-pane-drop-zone {
+  position: absolute;
+  z-index: 7;
+  pointer-events: none;
+  border: 2px dashed color-mix(in srgb, var(--lens-accent) 70%, transparent);
+  border-radius: var(--lens-radius-sm);
+  background: color-mix(in srgb, var(--lens-accent) 10%, transparent);
+}
+
+.lens-pane-drop-zone[data-zone="center"] {
+  inset: 44px 6px 6px;
+}
+
+.lens-pane-drop-zone[data-zone="left"] {
+  inset: 6px 50% 6px 6px;
+}
+
+.lens-pane-drop-zone[data-zone="right"] {
+  inset: 6px 6px 6px 50%;
+}
+
+.lens-pane-drop-zone[data-zone="top"] {
+  inset: 6px 6px 50% 6px;
+}
+
+.lens-pane-drop-zone[data-zone="bottom"] {
+  inset: 50% 6px 6px 6px;
+}

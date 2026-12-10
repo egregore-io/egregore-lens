@@ -1,26 +1,42 @@
+import type { ReactNode } from "react";
 import { Folder, GitBranch, Hash, Layers } from "lucide-react";
 import type { ChatContract } from "@/ui/workbench/contracts";
-import { useSurfaceFramePlacement } from "@/ui/workbench/frame/surfaceHeader";
+import { useComposerHost } from "./composerHost";
 
 type WorkingDirectory = NonNullable<ChatContract["core"]["composer"]["workingDirectory"]>;
 type ChannelFooter = NonNullable<ChatContract["core"]["composer"]["channelFooter"]>;
 
 /**
- * v23 A-051..A-055: quiet scope footer beneath the composer showing project,
- * reported working folder, and branch (when reported). In compact rail chat,
- * project is omitted while folder/branch stay concise.
+ * v23 A-051..A-054: quiet scope footer beneath the composer showing project,
+ * reported working folder, and branch (when reported). T-969 / T-910 story 2:
+ * every chat host shows all three, wherever it sits; a narrow host (fold level
+ * 1, narrow-v4) moves the project and folder into the composer's More and
+ * keeps the branch. When the session owns a project picker, `projectPicker`
+ * takes the read-only project note's seat.
  */
-export function WorkingDirectoryScopeBar({ directory }: { directory: WorkingDirectory }) {
-  const placement = useSurfaceFramePlacement();
-  const compactRail = placement === "rail";
+export function WorkingDirectoryScopeBar({
+  directory,
+  projectPicker,
+}: {
+  directory: WorkingDirectory;
+  /** The session's project picker; undefined keeps the read-only note. */
+  projectPicker?: ReactNode;
+}) {
+  // T-910 story 2 (narrow-v4): at fold level 1 and below the project note and
+  // the working folder fold with the picker into the composer's More (which
+  // lists them); the branch stays. Only when a full composer with More is
+  // mounted in this host, so nothing is ever dropped.
+  const host = useComposerHost();
+  const folded = Boolean(host && host.foldLevel >= 1 && host.overflowMounted);
   const path = directory.status === "reported" && directory.path?.trim()
     ? directory.path : null;
   const project = directory.project?.trim() || null;
   const branch = directory.branch?.trim() || null;
   const title = path ? `Reported working folder: ${path}` : "Working folder is not currently reported";
+  if (folded && !branch) return null;
   return (
-    <div className="lens-composer-scope-bar u-row" data-rail={compactRail ? "true" : undefined}>
-      {!compactRail && project ? (
+    <div className="lens-composer-scope-bar u-row">
+      {projectPicker !== undefined ? projectPicker : project && !folded ? (
         <span
           className="lens-composer-scope-chip lens-composer-chip u-min-w-0"
           role="note"
@@ -31,17 +47,19 @@ export function WorkingDirectoryScopeBar({ directory }: { directory: WorkingDire
           <span className="lens-composer-scope-label">{project}</span>
         </span>
       ) : null}
-      <span
-        className="lens-composer-scope-chip lens-composer-chip u-min-w-0"
-        role="note"
-        aria-label={title}
-        title={title}
-      >
-        <Folder className="lens-composer-scope-icon" aria-hidden="true" />
-        <span className="lens-composer-scope-label">
-          {path ? abbreviatedFolder(path) : "Folder unavailable"}
+      {folded ? null : (
+        <span
+          className="lens-composer-scope-chip lens-composer-chip u-min-w-0"
+          role="note"
+          aria-label={title}
+          title={title}
+        >
+          <Folder className="lens-composer-scope-icon" aria-hidden="true" />
+          <span className="lens-composer-scope-label">
+            {path ? abbreviatedFolder(path) : "Folder unavailable"}
+          </span>
         </span>
-      </span>
+      )}
       {branch ? (
         <span
           className="lens-composer-scope-chip lens-composer-chip u-min-w-0"

@@ -1,6 +1,6 @@
 import type { LayoutPort } from "@/ports/layout/LayoutPort";
 import { setPreviewPlacement } from "@/stores/workbench/explorer/previewPlacement";
-import { notifySurfaceOpenRequested } from "@/stores/workbench/layout/surfaceReveal";
+import { notifySurfaceOpenRequested, notifySurfaceRevealed } from "@/stores/workbench/layout/surfaceReveal";
 import { getActiveViewSlotLocks } from "@/stores/workbench/layout/viewSlotLocks";
 import {
   FILES_SURFACE_ID,
@@ -51,6 +51,19 @@ export function openWorkspaceFilesPane(
   } : {};
   if (pickerId && state.surfaces[pickerId]?.kind !== "picker") return;
   const pane = findWorkspaceFilesPane(state, target);
+  // T-910: with no seat asked for and no editor open yet, the editor opens as
+  // a tab in the work area (the pane right of the current one, the default
+  // for a file). A takeover holding main keeps today's rail seat.
+  if (!pane && !target && !pickerId && layout.openTab && !regionHasExclusiveOccupant(state, "main")) {
+    if (state.maximized) layout.restoreMaximizedSurface();
+    const id = layout.openTab({
+      kind: FILES_SURFACE_ID,
+      title: FILES_SURFACE_TITLE,
+      ...input,
+      ...modeInput,
+    });
+    return id || undefined;
+  }
   const destination = target ?? pane?.seat ?? "right";
   const requestedSeat = target ?? (!pane ? destination : undefined);
   if (requestedSeat && workspaceFilesSeatUnavailable(state, requestedSeat)) {
@@ -109,5 +122,7 @@ export function openWorkspaceFilesPane(
   }
   if (pickerId) layout.closeSurface(pickerId);
   notifySurfaceOpenRequested({ surfaceId: id });
+  // Already open: its tab takes focus and flashes (one instance per thing).
+  if (!target && !pickerId) notifySurfaceRevealed(id);
   return id;
 }

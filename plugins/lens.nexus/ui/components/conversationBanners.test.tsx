@@ -21,7 +21,25 @@ import {
   agentLifecycleTargetKey,
   type AgentLifecycleOperation,
 } from "../agentLifecycle";
-import { makeConversation, makeSideChat } from "./Conversation";
+import { makeConversation } from "./Conversation";
+import { retireIdleRuntimeWatchesForTests } from "../runtimeWatchHub";
+import { SurfaceFrame } from "@/ui/workbench/frame/SurfaceFrame";
+import type { ReactNode } from "react";
+
+/** A chat seated in the right rail's frame (T-910 story 2: the inset comes
+ *  from the frame it sits in, never from a placement-derived "side" role). */
+function InRail({ children }: { children: ReactNode }) {
+  return (
+    <SurfaceFrame
+      frameKey="rail-chat"
+      placement="rail"
+      title="one"
+      policy={() => ({ placement: "rail", title: "one", handlers: {} })}
+    >
+      {children}
+    </SurfaceFrame>
+  );
+}
 import {
   bannerDismissKey,
   formatLoadErrorBanner,
@@ -257,7 +275,7 @@ describe("mounted Nexus Conversation banners", () => {
   it("review: closing the busy runtime watch releases equal-revision settlement to fleet", async () => {
     const incarnation = { id: `ri_${"b".repeat(64)}`, startedAt: 200 };
     const { ui, view, invoke, setFleet, emitWatch } = await mountConversation({ lifecycle: incarnation });
-    await waitFor(() => expect(invoke).toHaveBeenCalledWith("runtime_watch", expect.anything()));
+    await waitFor(() => expect(invoke).toHaveBeenCalledWith("runtime_watch", expect.anything(), { read: true }));
     const rebound: NexusRuntime = {
       agentId: authority.agentId,
       runtimeId: authority.sessionId,
@@ -275,7 +293,10 @@ describe("mounted Nexus Conversation banners", () => {
     const current = () => ui.agentLifecycle.getOperation("http://gateway", authority.agentId, authority.sessionId);
     await waitFor(() => expect(current()?.phase).toBe("resumed"));
     view.unmount();
-    expect(invoke).toHaveBeenCalledWith("runtime_unwatch", expect.anything());
+    // T-910 r2: the lane's shared watch lingers briefly for the next
+    // consumer, then closes (and unwatches).
+    retireIdleRuntimeWatchesForTests(ui.ctx);
+    expect(invoke).toHaveBeenCalledWith("runtime_unwatch", expect.anything(), { cleanup: expect.anything() });
     setFleet([rebound]);
     await act(async () => {
       await ui.store.refresh();
@@ -467,8 +488,9 @@ describe("mounted Nexus Conversation banners", () => {
 
   it("does not apply the main-pane floating-header standalone inset to the right-rail mismatch fallback", async () => {
     const mounted = await mountConversation();
-    const SideChat = makeSideChat(mounted.ui);
+    const SideChat = makeConversation(mounted.ui);
     render(
+      <InRail>
       <SideChat
         params={{
           mode: "session",
@@ -487,7 +509,8 @@ describe("mounted Nexus Conversation banners", () => {
         }}
         active
         updateParams={() => {}}
-      />,
+      />
+      </InRail>,
     );
     const fallback = screen.getByTestId("nexus-side-chat-unavailable");
     expect(fallback.getAttribute("data-standalone")).toBeNull();
@@ -752,13 +775,15 @@ describe("NewChannelModal duplicate and transport error formatting", () => {
 describe("host inset, available-space clamp, and A->B->A dismissal policy", () => {
   it("seats live right-rail side-chat banners at top 0px and clamps header maxHeight to available space", async () => {
     const mounted = await mountConversation({ warning: "Gateway recording gap" });
-    const SideChat = makeSideChat(mounted.ui);
+    const SideChat = makeConversation(mounted.ui);
     const sideView = render(
-      <SideChat
-        params={{ mode: "session", target: "one", ...authority }}
-        active
-        updateParams={() => {}}
-      />,
+      <InRail>
+        <SideChat
+          params={{ mode: "session", target: "one", ...authority }}
+          active
+          updateParams={() => {}}
+        />
+      </InRail>,
     );
     await act(async () => {});
     const sideHeader = sideView.container.querySelector(".lens-chat-panel-header") as HTMLElement | null;
@@ -791,7 +816,7 @@ describe("host inset, available-space clamp, and A->B->A dismissal policy", () =
 
   it("drops the global app-header inset when a main conversation is seated in a split or expanded TileFrame and refreshes on move", async () => {
     const mounted = await mountConversation({ warning: "Gateway recording gap" });
-    const MainChat = makeConversation(mounted.ui, "main");
+    const MainChat = makeConversation(mounted.ui);
     const ids = createIdFactory();
     const baseState = createDefaultLayout(ids);
     const mainId = baseState.activeSurfaceId;
@@ -865,7 +890,9 @@ describe("host inset, available-space clamp, and A->B->A dismissal policy", () =
       />
     );
 
-    // 1) Alone in main (header seat, under-header): reserves global app header once (48px).
+    // 1) Alone in main. T-910 (main-v3; was: the header seat, under the app header, 48px):
+    //    a lone pane draws its own tab strip and row like a split pane, so ChatPanel
+    //    counts no app-header offset here either.
     const view = render(renderTiled(aloneState));
     await act(async () => {});
     const mainTile = () =>
@@ -873,8 +900,8 @@ describe("host inset, available-space clamp, and A->B->A dismissal policy", () =
     const header = () =>
       mainTile().querySelector(".lens-chat-panel-header") as HTMLElement;
     expect(mainTile().classList.contains("lens-header-offset")).toBe(false);
-    expect(header().style.top).toBe("48px");
-    expect(header().style.maxHeight).toBe("max(0px, calc(100% - 48px))");
+    expect(header().style.top).toBe("0px");
+    expect(header().style.maxHeight).toBe("max(0px, calc(100% - 0px))");
 
     // 2) Tiled in a real main split (TiledRegion -> TileFrame draws its own row
     //    at the top of the plate: v23 gate 1 fix 3, no lens-header-offset band):
@@ -909,12 +936,13 @@ describe("host inset, available-space clamp, and A->B->A dismissal policy", () =
     expect(header().style.top).toBe("0px");
     expect(header().style.maxHeight).toBe("max(0px, calc(100% - 0px))");
 
-    // 4) Moved back to alone in main: immediately restores the 48px under-header inset.
+    // 4) Moved back to alone in main: refreshes on the move. T-910 (was: restores the
+    //    48px under-header inset): alone, the pane draws its own strip and row, so 0px.
     view.rerender(renderTiled(aloneState));
     await act(async () => {});
     expect(mainTile().classList.contains("lens-header-offset")).toBe(false);
-    expect(header().style.top).toBe("48px");
-    expect(header().style.maxHeight).toBe("max(0px, calc(100% - 48px))");
+    expect(header().style.top).toBe("0px");
+    expect(header().style.maxHeight).toBe("max(0px, calc(100% - 0px))");
   });
 });
 

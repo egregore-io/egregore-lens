@@ -63,33 +63,27 @@
     box-shadow: none;
   }
 
-  .lens-docked-composer,
-  .lens-floating-transcript,
-  .lens-floating-composer {
+  .lens-docked-composer {
     border-color: transparent !important;
     background: var(--lens-surface-inset) !important;
     box-shadow: none;
     backdrop-filter: blur(16px);
   }
 
-  .lens-docked-composer,
-  .lens-floating-composer {
+  .lens-docked-composer {
     border-color: color-mix(in srgb, var(--lens-text-primary) 7%, transparent) !important;
   }
 
-  .lens-docked-composer:focus-within,
-  .lens-floating-composer:focus-within {
+  .lens-docked-composer:focus-within {
     border-color: color-mix(in srgb, var(--lens-text-primary) 11%, transparent) !important;
     background: color-mix(in srgb, var(--lens-chrome-bg) 98%, var(--lens-surface-inset)) !important;
   }
 
-  .lens-docked-composer textarea,
-  .lens-floating-composer textarea {
+  .lens-docked-composer textarea {
     color: var(--lens-text-primary);
   }
 
-  .lens-docked-composer button,
-  .lens-floating-composer button {
+  .lens-docked-composer button {
     transition:
       background-color 120ms ease,
       color 120ms ease,

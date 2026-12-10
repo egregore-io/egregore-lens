@@ -251,7 +251,7 @@ describe("rail agent hover vs mention chip hover", () => {
           role="assistant"
           metadata={{
             author: { id: "s_bravo", name: "Bravo", kind: "agent", harness: "codex", presence: "online", sessionId: "s_bravo" },
-            nexus: { mode: "thread", target: "core-leads", messageId: "m_1", surfaceRole: "main" },
+            nexus: { mode: "thread", target: "core-leads", messageId: "m_1" },
           }}
         />
       </ReferenceScope>,

@@ -48,7 +48,9 @@ afterEach(() => {
   delete window.lensElectron;
 });
 
-it("click opens the rail tab; double-click opens the dialog with the strip, close controls and Dock back to that tab", async () => {
+// T-910 (main-v3; replaces "click opens the rail tab"): a ticket's tab opens in the top (chat)
+// pane of the work area, not the right rail; the dialog and Dock back work on that tab.
+it("click opens the ticket's tab in the top pane; double-click opens the dialog with the strip, close controls and Dock back to that tab", async () => {
   const backend = createFakeActionItemsBackend();
   backend.install();
   for (const item of [story, ticket]) backend.table.set(item.id, item as never);
@@ -65,20 +67,20 @@ it("click opens the rail tab; double-click opens the dialog with the strip, clos
     </LayoutStoreProvider></WorkbenchEngineProvider></LensRuntimeProvider>);
     const card = screen.getByRole("button", { name: "Ticket on board" });
 
-    // Click: the rail tab, no dialog.
+    // Click: the ticket's tab in the top pane, no dialog.
     fireEvent.click(card, { detail: 1 });
     await waitFor(() => {
-      const rail = layout.state.regions.right;
-      expect(layout.state.surfaces[rail.activeSurfaceId ?? ""]?.params?.taskRef).toBe(ticket.ref);
+      const pane = layout.state.regions.main;
+      expect(layout.state.surfaces[pane.activeSurfaceId ?? ""]?.params?.taskRef).toBe(ticket.ref);
     });
-    const railTab = layout.state.regions.right.activeSurfaceId;
+    const railTab = layout.state.regions.main.activeSurfaceId;
     expect(screen.queryByRole("dialog")).toBeNull();
 
-    // Double-click: the dialog, over the same rail tab.
+    // Double-click: the dialog, over the same tab.
     fireEvent.click(card, { detail: 2 });
     fireEvent.doubleClick(card);
     const dialog = await screen.findByRole("dialog", { name: ticket.ref });
-    expect(layout.state.regions.right.activeSurfaceId).toBe(railTab);
+    expect(layout.state.regions.main.activeSurfaceId).toBe(railTab);
 
     // The story strip: Subtask of the story, and where it stands.
     const strip = await within(dialog).findByRole("navigation", { name: "Parent tasks" });
@@ -103,7 +105,7 @@ it("click opens the rail tab; double-click opens the dialog with the strip, clos
     // Dock in right rail: back to the tab it came from.
     act(() => { fireEvent.click(within(dialog).getByRole("button", { name: "Dock in right rail" })); });
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-    expect(layout.state.regions.right.activeSurfaceId).toBe(railTab);
+    expect(layout.state.regions.main.activeSurfaceId).toBe(railTab);
   } finally {
     cleanup();
     await extension.dispose();

@@ -70,6 +70,16 @@ export type SurfaceHeaderItem = Readonly<{
   menuContent?: ReactNode;
   /** Takes the room left in the row and truncates first (a ticket's title). */
   grow?: boolean;
+  /**
+   * Also drawn on the surface's tab, after its title, the same way as in the
+   * row (T-910 story 2, main-v4 "Timber ●": a chat's presence dot).
+   */
+  tab?: boolean;
+  /**
+   * Also listed on the surface's tab right-click menu (T-910 story 3: a Shell tab's
+   * "End shell"). Only a plain action (`onSelect`) is listed there.
+   */
+  tabMenu?: boolean;
 }>;
 
 export type SurfaceHeaderIdentity = Readonly<{

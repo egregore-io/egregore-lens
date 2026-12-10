@@ -185,7 +185,7 @@ export async function compactLane(
       try {
         reply = await ui.ctx.backend.invoke<CompactInvokeResult>(
           "compact_status",
-          { ...args, clientCommandId: currentId },
+          { ...args, clientCommandId: currentId }, { read: true },
         );
       } catch (pollError) {
         requireCapturedBinding();
@@ -273,7 +273,7 @@ export async function compactLane(
       try {
         recovery = await ui.ctx.backend.invoke<CompactInvokeResult>(
           "compact_status",
-          { ...args, clientCommandId },
+          { ...args, clientCommandId }, { read: true },
         );
       } catch (recoveryError) {
         requireCapturedBinding();

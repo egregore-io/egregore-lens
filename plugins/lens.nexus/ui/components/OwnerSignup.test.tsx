@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import fs from "node:fs";
 import path from "node:path";
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { NexusSnapshot } from "../store";
 import type { NexusUi } from "../runtime";
@@ -153,7 +153,16 @@ function makeHarness(opts: {
       const id = args.deviceId as string | undefined;
       if (id) devices = devices.filter((d) => d.deviceId !== id);
       else ownerEnrolled = false;
-      return { ok: true, deviceId: id ?? "owner", status: "revoked", revokedSessions: 1, policyRevision: 3 };
+      const revokedDeviceIds = id ? [id] : devices.filter((d) => d.role === "owner").map((d) => d.deviceId);
+      return {
+        ok: true,
+        status: "revoked",
+        scope: args.scope,
+        revokedDeviceIds,
+        revokedCount: revokedDeviceIds.length,
+        revokedSessions: 1,
+        policyRevision: 3,
+      };
     }
     if (cmd === "device_issue_enrollment") {
       const issued: devicesApi.DeviceEnrollment = {
@@ -239,6 +248,9 @@ function makeHarness(opts: {
     invoke,
     setEnrollments: (next: devicesApi.DeviceEnrollment[]) => {
       enrollments = next;
+    },
+    setRemoteAccess: (patch: Partial<devicesApi.RemoteAccessPolicy>) => {
+      policy = { ...policy, ...patch };
     },
   };
 }
@@ -737,5 +749,356 @@ describe("zero-prompt auth, zero default relay, and signup/owner/relay UI", () =
     const css = fs.readFileSync(path.join(__dirname, "../nexus.css"), "utf8");
     expect(css).toContain(".nx-su-");
     expect(css).toMatch(/\.nx-dev-modal-panel[\s\S]*?max-width:\s*calc\(100vw\s*-\s*32px\)/);
+  });
+
+  it("mounts fixed viewport overlay (nx-modal-overlay) on OwnerSignupModal and PairDeviceModal so clicking Sign up or Pair displays visibly on screen", async () => {
+    const css = fs.readFileSync(path.join(__dirname, "../nexus.css"), "utf8");
+    expect(css).toMatch(/\.nx-modal-overlay\s*\{[\s\S]*?position:\s*fixed;[\s\S]*?inset:\s*0;[\s\S]*?z-index:/);
+
+    // 1. OwnerSignupModal (Sign up click when ownerEnrolled=false)
+    const signupHarness = makeHarness({
+      ownerEnrolled: false,
+      remoteAccess: { enabled: true, carrierMode: "relay", relayUrl: "https://node.egregorelabs.io" },
+    });
+    const first = render(<DevicesRemoteAccessView ui={signupHarness.ui} onBack={vi.fn()} />);
+    const ownerGroup = await screen.findByTestId("devices-owner-group");
+    fireEvent.click(within(ownerGroup).getByRole("button", { name: /Sign up/i }));
+    const signupDialog = await screen.findByTestId("owner-signup-modal");
+    const signupOverlay = signupDialog.closest(".lens-modal-overlay");
+    expect(signupOverlay).not.toBeNull();
+    expect(signupOverlay!.classList.contains("nx-modal-overlay")).toBe(true);
+    first.unmount();
+
+    // 2. PairDeviceModal (Pair a device click when ownerEnrolled=true)
+    const pairHarness = makeHarness({
+      ownerEnrolled: true,
+      devices: [
+        {
+          deviceId: "dev_owner_1",
+          label: "Owner's iPhone",
+          deviceKind: "phone",
+          authKind: "webauthn_es256",
+          publicKeySpkiB64: "MFkw",
+          publicKeyFingerprint: "fp-owner-1",
+          credentialId: "cred-owner-1",
+          keyEpoch: 2,
+          role: "owner",
+          ownerName: "Operator",
+          status: "active",
+          scopes: ["read", "message", "operate"],
+          createdAt: Date.now() - 60_000,
+          approvedAt: Date.now() - 60_000,
+          lastSeenAt: Date.now(),
+          revokedAt: null,
+          revokedReason: null,
+        },
+      ],
+      remoteAccess: { enabled: true, carrierMode: "relay", relayUrl: "https://node.egregorelabs.io" },
+    });
+    render(<DevicesRemoteAccessView ui={pairHarness.ui} onBack={vi.fn()} />);
+    const pairBtn = await screen.findByTestId("devices-pair-btn");
+    fireEvent.click(pairBtn);
+    const pairDialog = await screen.findByTestId("pair-device-modal");
+    const pairOverlay = pairDialog.closest(".lens-modal-overlay");
+    expect(pairOverlay).not.toBeNull();
+    expect(pairOverlay!.classList.contains("nx-modal-overlay")).toBe(true);
+  });
+
+  it("bounded auto-poll refreshes Devices overview while relay tunnel is connecting or pairing is not yet ready, then stops", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const harness = makeHarness({
+      ownerEnrolled: false,
+      remoteAccess: {
+        enabled: true,
+        carrierMode: "relay",
+        relayUrl: "https://node.egregorelabs.io",
+        effectivePublicUrl: "https://node-1.node.egregorelabs.io",
+        tunnelStatus: {
+          state: "connecting",
+          publicUrl: "https://node-1.node.egregorelabs.io",
+          relayUrl: "https://node.egregorelabs.io",
+          lastError: null,
+          connectedAt: null,
+        },
+        pairing: {
+          sharedPasskeyDomain: "node.egregorelabs.io",
+          relayBlind: true,
+          ready: false,
+        },
+      },
+    });
+    const view = render(<DevicesRemoteAccessView ui={harness.ui} onBack={vi.fn()} />);
+    await screen.findByText(/Connecting…/);
+    const callsInitial = harness.invoke.mock.calls.filter(([c]) => c === "devices_overview").length;
+
+    // Tunnel connects, but ACME leaf cert / pairing.ready is still false -> keeps polling.
+    harness.setRemoteAccess({
+      tunnelStatus: {
+        state: "connected",
+        publicUrl: "https://node-1.node.egregorelabs.io",
+        relayUrl: "https://node.egregorelabs.io",
+        lastError: null,
+        connectedAt: new Date().toISOString(),
+      },
+      pairing: {
+        sharedPasskeyDomain: "node.egregorelabs.io",
+        relayBlind: true,
+        ready: false,
+      },
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2_200);
+    });
+    const callsAfterConnected = harness.invoke.mock.calls.filter(([c]) => c === "devices_overview").length;
+    expect(callsAfterConnected).toBeGreaterThan(callsInitial);
+
+    // Now pairing.ready flips true -> next poll picks it up and polling stops.
+    harness.setRemoteAccess({
+      pairing: {
+        sharedPasskeyDomain: "node.egregorelabs.io",
+        relayBlind: true,
+        ready: true,
+      },
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2_200);
+    });
+    const callsAtReady = harness.invoke.mock.calls.filter(([c]) => c === "devices_overview").length;
+    expect(callsAtReady).toBeGreaterThan(callsAfterConnected);
+    expect(screen.queryByText(/Connecting…/)).toBeNull();
+    expect(screen.getByText(/Connected/)).toBeTruthy();
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(6_500);
+    });
+    expect(harness.invoke.mock.calls.filter(([c]) => c === "devices_overview").length).toBe(callsAtReady);
+    view.unmount();
+
+    // Bounded cap: if tunnel stays connecting forever, polling halts cleanly after max attempts.
+    const stuckHarness = makeHarness({
+      ownerEnrolled: false,
+      remoteAccess: {
+        enabled: true,
+        carrierMode: "relay",
+        relayUrl: "https://node.egregorelabs.io",
+        effectivePublicUrl: "https://node-1.node.egregorelabs.io",
+        tunnelStatus: {
+          state: "connecting",
+          publicUrl: null,
+          relayUrl: "https://node.egregorelabs.io",
+          lastError: null,
+          connectedAt: null,
+        },
+        pairing: {
+          sharedPasskeyDomain: "node.egregorelabs.io",
+          relayBlind: true,
+          ready: false,
+        },
+      },
+    });
+    render(<DevicesRemoteAccessView ui={stuckHarness.ui} onBack={vi.fn()} />);
+    await screen.findByText(/Connecting…/);
+    for (let i = 0; i < 20; i += 1) {
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(2_200);
+      });
+    }
+    const callsAtCap = stuckHarness.invoke.mock.calls.filter(([c]) => c === "devices_overview").length;
+    expect(callsAtCap).toBe(1 + devicesApi.REMOTE_ACCESS_POLL_MAX_ATTEMPTS);
+    for (let i = 0; i < 5; i += 1) {
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(2_200);
+      });
+    }
+    expect(stuckHarness.invoke.mock.calls.filter(([c]) => c === "devices_overview").length).toBe(callsAtCap);
+  });
+
+  it("manual refresh overlapping an already-scheduled silent poll that rejects never leaves loading stuck or supersedes the manual refresh", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const harness = makeHarness({
+      ownerEnrolled: false,
+      remoteAccess: {
+        enabled: true,
+        carrierMode: "relay",
+        relayUrl: "https://node.egregorelabs.io",
+        effectivePublicUrl: "https://node-1.node.egregorelabs.io",
+        tunnelStatus: {
+          state: "connecting",
+          publicUrl: "https://node-1.node.egregorelabs.io",
+          relayUrl: "https://node.egregorelabs.io",
+          lastError: null,
+          connectedAt: null,
+        },
+        pairing: {
+          sharedPasskeyDomain: "node.egregorelabs.io",
+          relayBlind: true,
+          ready: false,
+        },
+      },
+    });
+
+    const baseInvoke = harness.invoke.getMockImplementation()!;
+    let overviewCalls = 0;
+    let resolveManual!: (val: Awaited<ReturnType<typeof baseInvoke>>) => void;
+    let overlappingSilentCalls = 0;
+
+    harness.invoke.mockImplementation(async (cmd: string, args: Record<string, unknown> = {}) => {
+      if (cmd === "devices_overview") {
+        overviewCalls += 1;
+        if (overviewCalls === 2) {
+          // Deferred manual refresh response.
+          return await new Promise((resolve) => {
+            resolveManual = resolve;
+          });
+        }
+        if (overviewCalls === 3) {
+          // If an already-scheduled silent poll overlaps the in-flight manual refresh, reject it.
+          overlappingSilentCalls += 1;
+          throw new Error("transient silent poll failure");
+        }
+      }
+      return await baseInvoke(cmd, args);
+    });
+
+    render(<DevicesRemoteAccessView ui={harness.ui} onBack={vi.fn()} />);
+    await screen.findByText(/Connecting…/);
+    const refreshBtn = screen.getByRole("button", { name: /^Refresh$/i }) as HTMLButtonElement;
+    expect(refreshBtn.disabled).toBe(false);
+
+    // Advance close to the 2000ms readiness poll timer, then trigger manual Refresh.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1_800);
+    });
+    fireEvent.click(refreshBtn);
+    expect(overviewCalls).toBe(2);
+
+    // Advance past 2000ms while manual refresh is still in flight.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(600);
+    });
+
+    // Now resolve the manual refresh with connected + ready state.
+    harness.setRemoteAccess({
+      tunnelStatus: {
+        state: "connected",
+        publicUrl: "https://node-1.node.egregorelabs.io",
+        relayUrl: "https://node.egregorelabs.io",
+        lastError: null,
+        connectedAt: new Date().toISOString(),
+      },
+      pairing: {
+        sharedPasskeyDomain: "node.egregorelabs.io",
+        relayBlind: true,
+        ready: true,
+      },
+    });
+    const finalOverview = await baseInvoke("devices_overview", {});
+    await act(async () => {
+      resolveManual(finalOverview);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    // Manual refresh must win (not superseded by silent poll), update to Connected, and clear loading.
+    expect(overlappingSilentCalls).toBe(0);
+    expect(screen.queryByText(/Connecting…/)).toBeNull();
+    expect(screen.getByText(/Connected/)).toBeTruthy();
+    expect(refreshBtn.disabled).toBe(false);
+  });
+
+  it("held old-scope manual refresh never suppresses readiness polling after switching the mounted view to a new gateway scope", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const GATEWAY_A = "http://127.0.0.1:4551";
+    const GATEWAY_B = "http://127.0.0.1:4552";
+
+    const harnessA = makeHarness({
+      ownerEnrolled: false,
+      remoteAccess: { enabled: false, carrierMode: "direct" },
+    });
+    const baseInvokeA = harnessA.invoke.getMockImplementation()!;
+    let resolveA!: (val: Awaited<ReturnType<typeof baseInvokeA>>) => void;
+    harnessA.invoke.mockImplementation(async (cmd: string, args: Record<string, unknown> = {}) => {
+      if (cmd === "devices_overview") {
+        return await new Promise((resolve) => {
+          resolveA = resolve;
+        });
+      }
+      return await baseInvokeA(cmd, args);
+    });
+
+    const harnessB = makeHarness({
+      ownerEnrolled: false,
+      remoteAccess: {
+        enabled: true,
+        carrierMode: "relay",
+        relayUrl: "https://node.egregorelabs.io",
+        effectivePublicUrl: "https://node-b.node.egregorelabs.io",
+        tunnelStatus: {
+          state: "connecting",
+          publicUrl: "https://node-b.node.egregorelabs.io",
+          relayUrl: "https://node.egregorelabs.io",
+          lastError: null,
+          connectedAt: null,
+        },
+        pairing: {
+          sharedPasskeyDomain: "node.egregorelabs.io",
+          relayBlind: true,
+          ready: false,
+        },
+      },
+    });
+    const uiB = {
+      ...harnessB.ui,
+      store: {
+        ...harnessB.ui.store,
+        snapshot: () => makeSnapshot(GATEWAY_B),
+      },
+    } as unknown as NexusUi;
+
+    // 1. Mount on gateway A with its initial manual refresh held open.
+    const view = render(<DevicesRemoteAccessView ui={harnessA.ui} onBack={vi.fn()} />);
+    await waitFor(() => {
+      expect(harnessA.invoke.mock.calls.some(([c]) => c === "devices_overview")).toBe(true);
+    });
+
+    // 2. Switch the SAME mounted component to gateway B (no remount key on Dashboard/Settings).
+    view.rerender(<DevicesRemoteAccessView ui={uiB} onBack={vi.fn()} />);
+    await screen.findByText(/Connecting…/);
+    const callsBInitial = harnessB.invoke.mock.calls.filter(([c]) => c === "devices_overview").length;
+
+    // 3. Gateway B becomes connected + ready while gateway A's old manual refresh is STILL pending.
+    harnessB.setRemoteAccess({
+      tunnelStatus: {
+        state: "connected",
+        publicUrl: "https://node-b.node.egregorelabs.io",
+        relayUrl: "https://node.egregorelabs.io",
+        lastError: null,
+        connectedAt: new Date().toISOString(),
+      },
+      pairing: {
+        sharedPasskeyDomain: "node.egregorelabs.io",
+        relayBlind: true,
+        ready: true,
+      },
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2_200);
+    });
+
+    expect(harnessB.invoke.mock.calls.filter(([c]) => c === "devices_overview").length).toBeGreaterThan(
+      callsBInitial,
+    );
+    expect(screen.queryByText(/Connecting…/)).toBeNull();
+    expect(screen.getByText(/Connected/)).toBeTruthy();
+
+    // 4. Release stale gateway A manual refresh; gateway B remains Connected and unaffected.
+    const staleOverviewA = await baseInvokeA("devices_overview", {});
+    await act(async () => {
+      resolveA(staleOverviewA);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(screen.getByText(/Connected/)).toBeTruthy();
+    expect(GATEWAY_A).not.toBe(GATEWAY_B);
   });
 });

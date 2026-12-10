@@ -9,12 +9,10 @@ import { useSessionStore as useSessionSliceStore } from "@/stores/session/store/
 import { WorkbenchEngineProvider } from "@/stores/workbench/engine";
 import { LayoutStoreProvider, useLayoutPort } from "@/stores/workbench/layout";
 import { openChatOperatorShell, selectedOperatorShellSession } from "@/ui/scaffolds/shell/operatorSessionSelection";
-import {
-  SurfaceFrameContext,
-  useSurfaceHeaderDeclaration,
-} from "@/ui/workbench/frame/surfaceHeader";
+import { SurfaceFrameContext } from "@/ui/workbench/frame/surfaceHeader";
 import type { ChatContract } from "@/ui/workbench/contracts";
 import { surfaceToPane } from "@/ui/workbench/surfaces/surfacePaneBridge";
+import { useChatContract } from "./chatContractContext";
 import { ChatSurface } from "./ChatSurface";
 
 vi.mock("@/stores/session/sessions", async (load) => {
@@ -24,8 +22,16 @@ vi.mock("@/stores/session/sessions", async (load) => {
   return { ...actual, useChatPort: () => primary };
 });
 
+// T-910 story 3: the session's terminal door is in its composer (it was the
+// "chat-tools" Shell pill in the header row). Only the door's contract matters here.
 vi.mock("./composer/Composer", () => ({
-  Composer: () => <div data-testid="composer" />,
+  Composer: () => {
+    const door = useChatContract().core.composer.terminalDoor;
+    return door ? (
+      <button type="button" aria-label={door.label} disabled={Boolean(door.disabledReason)}
+        onClick={(event) => door.onOpen({ trusted: event.nativeEvent.isTrusted })} />
+    ) : <div data-testid="composer" />;
+  },
 }));
 
 // JSDOM has no viewport measurements. The real ChatPanel still owns the
@@ -151,12 +157,13 @@ it.each(["warm", "cold"] as const)("uses the current native project across a glo
 
   let layout!: LayoutPort;
   let paneId = "";
+  let mainId: string | undefined;
   function Capture() {
     useGlobalAguiBridge();
     layout = useLayoutPort();
     const surface = layout.state.surfaces[paneId];
-    const mainSurface = layout.state.surfaces[layout.state.regions.main.activeSurfaceId!];
-    const declaration = useSurfaceHeaderDeclaration(paneId);
+    mainId ??= layout.state.regions.main.activeSurfaceId!;
+    const mainSurface = layout.state.surfaces[mainId];
     return surface ? <>
       <SurfaceFrameContext.Provider value={{ key: mainSurface.id, placement: "main", underAppHeader: true }}>
         <ChatSurface pane={surfaceToPane(mainSurface, true)} paneId={mainSurface.id} />
@@ -164,7 +171,6 @@ it.each(["warm", "cold"] as const)("uses the current native project across a glo
       <SurfaceFrameContext.Provider value={{ key: paneId, placement: "rail", underAppHeader: false }}>
         <ChatSurface pane={surfaceToPane(surface, true)} paneId={paneId} />
       </SurfaceFrameContext.Provider>
-      {declaration?.items?.find((item) => item.id === "chat-tools")?.content}
     </> : null;
   }
 
@@ -181,16 +187,22 @@ it.each(["warm", "cold"] as const)("uses the current native project across a glo
     });
   });
   await screen.findByRole("button", { name: "Copy" });
-  const header = screen.getByRole<HTMLButtonElement>("button", { name: "Open Shell" });
+  const door = (verb: "Open" | "Go to") =>
+    screen.getByRole<HTMLButtonElement>("button", { name: `${verb} Bound native · Shell` });
   const sessionKey = encodeURIComponent(JSON.stringify(["native", bound.id]));
   const endpointId = `local-session-shell:${sessionKey}`;
-  fireEvent.click(header);
+  const terminalKeys = () => Object.values(layout.state.surfaces)
+    .flatMap((surface) => surface.terminalBinding?.endpoint.endpointId ?? []);
+  const shellTab = () => Object.values(layout.state.surfaces)
+    .find((surface) => surface.terminalBinding?.endpoint.endpointId === endpointId)?.id;
+  // Keep the trusted-click boundary on the door: JSDOM dispatch is not operator input.
+  fireEvent.click(door("Open"));
   expect(prepare).not.toHaveBeenCalled();
   await act(async () => openChatOperatorShell(layout, paneId, sessionKey));
   expect(prepare).toHaveBeenCalledExactlyOnceWith({ endpointId });
   expect(runningFolder).toBeUndefined();
   prepare.mockClear();
-  expect(layout.state.regions.bottom.mode).not.toBe("open");
+  expect(terminalKeys()).toEqual([]);
 
   await act(async () => admitRoster.resolve({ sessions: [main, bound] }));
   const run = await screen.findByRole<HTMLButtonElement>("button", { name: "Run" });
@@ -203,15 +215,17 @@ it.each(["warm", "cold"] as const)("uses the current native project across a glo
   fireEvent.click(run);
   expect(prepare).not.toHaveBeenCalled();
   expect(runBlock).not.toHaveBeenCalled();
-  const mainId = layout.state.regions.main.activeSurfaceId!;
+  const mainChat = mainId!;
   const oldPreparation = deferred<TerminalShellPreparation>();
   if (kind === "warm") {
     await act(async () => openChatOperatorShell(layout, paneId, sessionKey));
     expect(runningFolder).toBe("/own-native-folder");
+    // Closing the Shell tab leaves the Shell running (reopened below, warm).
     act(() => {
-      layout.closeRegion("bottom");
+      layout.closeSurface(shellTab()!);
       layout.focusSurface(paneId);
     });
+    expect(terminalKeys()).toEqual([]);
   } else {
     heldPrepare = oldPreparation.promise;
     act(() => openChatOperatorShell(layout, paneId, sessionKey));
@@ -252,7 +266,7 @@ it.each(["warm", "cold"] as const)("uses the current native project across a glo
   await waitFor(() => expect(reassignedRun.title).toBe("Run this command in your session Shell"));
   if (kind === "warm") {
     await act(async () => warm.resolve({ started: false }));
-    expect(layout.state.regions.bottom.mode).toBe("open");
+    expect(terminalKeys()).toEqual([endpointId]);
     expect(finish).not.toHaveBeenCalled();
   } else {
     const oldId = "pending:/own-native-folder";
@@ -260,7 +274,7 @@ it.each(["warm", "cold"] as const)("uses the current native project across a glo
     expect(finish).toHaveBeenCalledExactlyOnceWith({ endpointId, preparationId: oldId, accept: false });
     expect(provisional).toBeUndefined();
     expect(runningFolder).toBeUndefined();
-    expect(layout.state.regions.bottom.mode).not.toBe("open");
+    expect(terminalKeys()).toEqual([]);
   }
   heldPrepare = undefined;
   prepare.mockClear();
@@ -268,14 +282,10 @@ it.each(["warm", "cold"] as const)("uses the current native project across a glo
 
   // Exercise the actual header callback behind the trusted-click check.
   // A native-bound Shell can start before any Run.
-  expect(screen.getByRole<HTMLButtonElement>("button", {
-    name: kind === "warm" ? "Focus Shell" : "Open Shell",
-  }).disabled).toBe(false);
+  expect(door(kind === "warm" ? "Go to" : "Open").disabled).toBe(false);
   await act(async () => openChatOperatorShell(layout, paneId, sessionKey));
-  const terminalKeys = () => Object.values(layout.state.surfaces)
-    .flatMap((surface) => surface.terminalBinding?.endpoint.endpointId ?? []);
   expect(terminalKeys()).toEqual([`local-session-shell:${sessionKey}`]);
-  expect(layout.state.regions.bottom.mode).toBe("open");
+  expect(layout.state.activeSurfaceId).toBe(shellTab());
   expect(prepare).toHaveBeenCalledExactlyOnceWith({
     endpointId, cwd: "/new-bound-folder",
   });
@@ -286,8 +296,9 @@ it.each(["warm", "cold"] as const)("uses the current native project across a glo
   else expect(finish).not.toHaveBeenCalled();
   expect(runBlock).not.toHaveBeenCalled();
 
-  act(() => layout.focusSurface(mainId));
-  expect(terminalKeys()).toEqual([]);
+  // T-910 story 3: the session's Shell tab does not follow the selected chat.
+  act(() => layout.focusSurface(mainChat));
+  expect(terminalKeys()).toEqual([`local-session-shell:${sessionKey}`]);
   act(() => layout.focusSurface(paneId));
   expect(terminalKeys()).toEqual([`local-session-shell:${sessionKey}`]);
   expect(layout.state.activeSurfaceId).toBe(paneId);

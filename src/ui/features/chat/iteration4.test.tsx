@@ -4,6 +4,7 @@ import { act, cleanup, fireEvent, render, screen } from "@testing-library/react"
 import { createChatPlaneContract } from "@/plugin/chat-plane";
 import { ChatContractProvider } from "@/ui/features/chat/chatContractContext";
 import { AuxiliaryChatBar } from "@/ui/features/chat/composer/AuxiliaryChatBar";
+import { ComposerInput } from "@/ui/features/chat/composer/ComposerInput";
 import { composeReplyMessage } from "@/ui/features/chat/quotes/chatReplies";
 import { registerAgentHealthSource } from "@/stores/attention";
 import type { AgentHealthAlert } from "@/ports/attention";
@@ -108,7 +109,7 @@ describe("Iteration 4: Queue band, Working strip, unified Needs You + health (A-
     render(
       <ChatContractProvider contract={contract}>
         <AuxiliaryChatBar showWorkingState>
-          <div data-testid="composer-stub" />
+          <ComposerInput />
         </AuxiliaryChatBar>
       </ChatContractProvider>,
     );
@@ -121,7 +122,8 @@ describe("Iteration 4: Queue band, Working strip, unified Needs You + health (A-
     fireEvent.click(sendNowBtn);
     expect(sendQueuedNow).toHaveBeenCalledTimes(1);
 
-    // Working strip stays visible right underneath queue band with Stop control.
+    // Working strip stays visible right underneath the queue band; the one
+    // Stop sits beside Send (T-963, T-969).
     expect(screen.getByTestId("auxbar-working-strip")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Stop" }));
     expect(stop).toHaveBeenCalledTimes(1);

@@ -1,32 +1,16 @@
+import { openNativeSessionBrief } from "@/stores/session/chatPanes/nativeSessionOwnership";
 import {
   useCallback,
   useEffect,
   useMemo,
   useRef,
-  type ComponentType,
   type CSSProperties,
-  type SVGProps,
 } from "react";
+import { Info, Plus } from "lucide-react";
 import {
-  Download,
-  FileText,
-  Info,
-  MoreHorizontal,
-  PanelRight,
-  Plus,
-  X,
-  Pin,
-} from "lucide-react";
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuSeparator,
-  DropdownMenuTrigger,
   Button,
   IconButton,
 } from "@/ui/design/primitives";
-import { useProfilePort } from "@/stores/ai/profiles";
 import { useSessionChromePort } from "@/stores/session/sessionChrome";
 import {
   isLeftRailToggleLocked,
@@ -38,8 +22,6 @@ import {
   appHeaderStyleVars,
   buildChromeContract,
   buildHeaderContract,
-  surfaceContractFor,
-  useLayoutCommands,
 } from "@/ui/workbench/contracts";
 import {
   type SurfaceInstance,
@@ -51,13 +33,11 @@ import {
 } from "@/ui/workbench/protocol";
 import { surfaceToPane } from "@/ui/workbench/surfaces/surfacePaneBridge";
 import {
-  requestSurfaceParamsUpdate,
   useWorkbenchViewSlotLocks,
 } from "@/ui/workbench/routing";
-import { SurfaceFrameHeaderSeat } from "@/ui/workbench/frame/SurfaceFrameHeaderSeat";
-import { useSurfaceHeaderDeclaration } from "@/ui/workbench/frame/surfaceHeader";
 import { SurfaceFrameRailSeat, railStripSeatSurface } from "@/ui/workbench/frame/SurfaceFrameRailSeat";
-import { SurfaceTabStripMenu, useRailTabKeepOpen } from "@/ui/workbench/frame/SurfaceTabMenu";
+import { SurfaceTabStripMenu } from "@/ui/workbench/frame/SurfaceTabMenu";
+import { PaneTab } from "@/ui/workbench/frame/PaneTab";
 import { runSurfaceFrameAction } from "@/ui/workbench/frame/useSurfaceFrameHotkeys";
 import { paneTabShortcutTarget, paneTabStripShortcuts } from "@/ui/design/patterns/navigation/tabShortcuts";
 import type { LayoutPort } from "@/ports";
@@ -65,18 +45,15 @@ import { HeaderNavigationControls } from "./header/HeaderNavigationControls";
 import { TitlebarPortal } from "./titlebarSlots";
 import { useNavigationHotkeys } from "./useNavigationHotkeys";
 import { HeaderSideControls } from "./header/HeaderSideControls";
-import { MarketplaceHeaderControls } from "./header/MarketplaceHeaderControls";
 import {
   resolveChatPaneSessionId,
   resolveClosedRightRailTarget,
   resolveSessionInspectTarget,
 } from "./sessionBriefRailTarget";
 import { useNavigation } from "@/stores/workbench/navigation/NavigationProvider";
-import type { AppPage } from "./header/appPage";
-import { appPageViewRef } from "@/stores/workbench/navigation/appPageViewRef";
 import { newPanePickerOpenInput } from "./newPanePickerOpenInput";
-import { FILES_SURFACE_ID } from "@/ui/features/files/filesSurface";
 import "./chrome.css";
+import { setBriefButtonSeat } from "./WorkbenchTileRowExtras";
 import { requestNarrowRightRailHide, useNarrowRightRailStashed } from "@/stores/workbench/layout/narrowRightRail";
 import { notifySurfaceOpenRequested } from "@/stores/workbench/layout/surfaceReveal";
 
@@ -95,10 +72,7 @@ export function AppHeader() {
     sessionId: activeSessionId,
     sessionEpisode,
   } = sessionChrome;
-  const profilePort = useProfilePort();
-  const { activeProfile, profiles } = profilePort;
   const layout = useLayoutPort();
-  const layoutCommands = useLayoutCommands(layout);
 
   const leftRegion = layout.state.regions.left;
   const rightRegion = layout.state.regions.right;
@@ -118,16 +92,6 @@ export function AppHeader() {
   const mainRegion = layout.state.regions.main;
   const mainSurface = mainRegion.activeSurfaceId
     ? layout.state.surfaces[mainRegion.activeSurfaceId]
-    : null;
-  const mainSurfaceContract = mainSurface
-    ? surfaceContractFor({
-        surface: mainSurface,
-        ["active"]: true,
-        frame: "tile",
-        header: chrome.header,
-        layoutActions: layoutCommands,
-        regionId: "main",
-      })
     : null;
   const mainPane = mainSurface ? surfaceToPane(mainSurface, true) : null;
   const mainContribution = mainPane ? resolvePaneContribution(mainPane) : null;
@@ -151,36 +115,10 @@ export function AppHeader() {
         })
       : null;
 
-  const openSessionBriefSurface = useCallback((sessionId?: string | null) => {
-    const targetSessionId =
-      typeof sessionId === "string" && sessionId.trim().length > 0
-        ? sessionId
-        : null;
-    layout.openSurface({
-      kind: "page",
-      title: "Brief",
-      placement: "tab",
-      regionAffinity: "right",
-      presentation: "inspector",
-      detachable: false,
-      ...(targetSessionId ? { sessionId: targetSessionId } : {}),
-      ...(targetSessionId
-        ? {
-            associations: [
-              {
-                type: "session" as const,
-                sessionId: targetSessionId,
-                role: "observer" as const,
-              },
-            ],
-          }
-        : {}),
-      params: {
-        contributionId: "session_brief",
-        ...(targetSessionId ? { sessionId: targetSessionId } : {}),
-      },
-    });
-  }, [layout]);
+  const openSessionBriefSurface = useCallback(
+    (sessionId?: string | null) => openNativeSessionBrief(layout, sessionId),
+    [layout],
+  );
   const openNewPanePickerSurface = useCallback(() => {
     layout.openSurface(newPanePickerOpenInput(mainSurface));
   }, [layout, mainSurface]);
@@ -276,8 +214,6 @@ export function AppHeader() {
   const inspectAvailable =
     sessionInspectTarget === "egregore-session-brief" ||
     sessionInspectTarget === "extension-session-brief";
-  const MainHeaderControls = mainContribution?.HeaderControls;
-  const MainHeaderRightControls = mainContribution?.HeaderRightControls;
   const cycleNumber = preferredNumber(
     activeSessionMeta?.current_cycle,
     sessionEpisode,
@@ -296,7 +232,6 @@ export function AppHeader() {
       }),
     [cycleNumber, layout.state, mainContribution, mainSurface, sessionTitle, slotLocks],
   );
-  const activePage = headerContract.appPage?.page ?? null;
   // ⓘ has EXACTLY ONE behavior (Owner 2026-07-05): it opens the ⓘ pane — the
   // session brief as the right-rail inspector. A cancelable event first lets
   // the owning extension supply its brief for the same pane; native chats fall
@@ -377,43 +312,12 @@ export function AppHeader() {
     sessionInspectTarget,
   ]);
   const {
-    to: navigationTo,
     canGoBack,
     canGoForward,
     back,
     forward,
   } = useNavigation();
   useNavigationHotkeys({ canGoBack, canGoForward, back, forward });
-  const emitMarketplaceEvent = useCallback(
-    (name: string, detail?: Record<string, unknown>) => {
-      if (typeof window === "undefined") return;
-      const fire = () =>
-        window.dispatchEvent(new CustomEvent(name, { detail }));
-      fire();
-      window.requestAnimationFrame(fire);
-    },
-    [],
-  );
-
-  const navigateMarketplace = useCallback(
-    (page: AppPage) => {
-      navigationTo(appPageViewRef(page));
-    },
-    [navigationTo],
-  );
-
-  const resetMarketplaceView = useCallback(() => {
-    emitMarketplaceEvent("lens:marketplace-reset-view");
-  }, [emitMarketplaceEvent]);
-
-  const switchMarketplaceProfile = useCallback(
-    async (profileId: string) => {
-      if (!profileId) return;
-      await profilePort.switchProfile(profileId);
-    },
-    [profilePort],
-  );
-
   const headerStyle = appHeaderStyleVars(chrome) as CSSProperties;
   const rightSurfaces = surfaceIdsInTree(rightRegion.tree)
     .map((surfaceId) => layout.state.surfaces[surfaceId])
@@ -448,6 +352,26 @@ export function AppHeader() {
       }
     }
   }, [inspectorActive, inspectorSurface, layout, rightInspectorSurfaces]);
+
+  // T-910: the chat's Brief button now sits on the row of the tab the Brief
+  // follows (main's active chat), drawn by that pane. Same press as before.
+  const pressBriefRef = useRef<() => void>(() => {});
+  pressBriefRef.current = () => {
+    if (inspectorSurface) {
+      layout.focusSurface(inspectorSurface.id);
+      notifySurfaceOpenRequested({ surfaceId: inspectorSurface.id });
+    } else inspectSession();
+  };
+  const pressBrief = useCallback(() => pressBriefRef.current(), []);
+  const briefSurfaceId = inspectAvailable && mainSurface ? mainSurface.id : null;
+  useEffect(() => {
+    setBriefButtonSeat(
+      briefSurfaceId
+        ? { surfaceId: briefSurfaceId, active: inspectorActive, onPress: pressBrief }
+        : null,
+    );
+  }, [briefSurfaceId, inspectorActive, pressBrief]);
+  useEffect(() => () => setBriefButtonSeat(null), []);
   const rightPaneSurfaces = (rightHeldExclusive
     ? rightSurfaces.filter(
         (surface) =>
@@ -528,61 +452,6 @@ export function AppHeader() {
       />
     ) : null;
 
-  if (headerContract.branch === "app-page" && activePage) {
-    // The header page chip reflects the ACTUAL current app-page (derived from
-    // the main surface). We used to fall back to marketplaceNav.activePage, but
-    // that mirror only resets on a null page — so it goes stale when you leave
-    // the marketplace for another app-page (e.g. Open Agents), leaking the
-    // Profiles/Scaffolds nav chips there and showing the wrong active chip.
-    const marketplaceHeaderPage = activePage;
-    return (
-      <>
-        <div
-          className="lens-app-header"
-          data-tauri-drag-region
-          data-rail-open={railOpen ? "true" : "false"}
-          data-side-open={sideOpen ? "true" : "false"}
-          style={headerStyle}
-        >
-          <div aria-hidden="true" className="lens-header-divider" />
-          <div className="lens-header-edge-slot lens-header-edge-slot-start" data-no-drag="">
-            <TitlebarPortal slot="start">
-              <HeaderNavigationControls
-                canGoBack={canGoBack}
-                canGoForward={canGoForward}
-                onBack={back}
-                onForward={forward}
-                onToggleRail={onToggleRail}
-                railOpen={railPanelExpanded}
-                railToggleDisabled={leftRailLocked}
-              />
-            </TitlebarPortal>
-          </div>
-
-          <div className="lens-header-main-strip lens-header-main-strip-padded">
-            <MarketplaceHeaderControls
-              activePage={marketplaceHeaderPage}
-              activeProfileId={activeProfile?.profile_id ?? ""}
-              activeProfileName={activeProfile?.bundle.name ?? "Profile"}
-              profiles={profiles}
-              onManage={resetMarketplaceView}
-              onNavigate={navigateMarketplace}
-              onProfileSelect={(profileId) =>
-                void switchMarketplaceProfile(profileId).catch(() => {})
-              }
-            />
-          </div>
-
-          <div aria-hidden="true" className="lens-header-side-slot">
-            <div className="lens-header-side-content">
-              <div className="lens-header-side-placeholder" />
-            </div>
-          </div>
-        </div>
-      </>
-    );
-  }
-
   if (headerContract.branch === "rail-only") {
     return (
       <div
@@ -610,90 +479,14 @@ export function AppHeader() {
     );
   }
 
-  // Alone in main, the surface's frame row is seated here; in a split each
-  // pane draws its own row, so the title slot stays empty.
+  // T-910: every work-area pane draws its own tab strip and row on its plate
+  // (main-v3), alone or split, so the band over main seats nothing: it is
+  // no window-drag area and lets presses through to the panes underneath.
+  // The pane rows get what this seat used to carry (the surface's header
+  // controls, an app page's controls, the chat's Brief button) through
+  // WorkbenchTileRowExtras.
   const mainTree = mainRegion.tree;
   const mainSplit = mainTree != null && !isTileLeaf(mainTree);
-  const mainSeated = mainSurface != null && mainTree != null && !mainSplit;
-  const mainTitleSeat = (
-    <>
-      {headerContract.title.kind === "contribution" &&
-          mainPane &&
-          MainHeaderControls ? (
-            <MainHeaderControls
-              active={mainPane.active}
-              contract={mainSurfaceContract ?? undefined}
-              pane={mainPane}
-              paneId={mainPane.id}
-              slot={mainPane.slot}
-              // These controls belong to a TILED surface (pane.id is the
-              // surface id); params must flow through the layout store,
-              // not the legacy window-pane state.
-              updatePaneParams={requestSurfaceParamsUpdate}
-            />
-          ) : headerContract.title.kind === "chat" ? (
-            <>
-              <span
-                className="lens-header-title-text u-truncate"
-                title={
-                  headerContract.title.cycle != null
-                    ? `${headerContract.title.sessionTitle} · cycle ${headerContract.title.cycle}`
-                    : headerContract.title.sessionTitle
-                }
-              >
-                {headerContract.title.sessionTitle}
-              </span>
-              <DropdownMenu>
-                <DropdownMenuTrigger asChild>
-                  <IconButton
-                    type="button"
-                    title="Conversation menu"
-                    variant="ghost"
-                    size="icon-xs"
-                    className="lens-header-button"
-                  >
-                    <MoreHorizontal className="lens-shell-glyph-sm" />
-                  </IconButton>
-                </DropdownMenuTrigger>
-                <DropdownMenuContent align="start">
-                  <DropdownMenuItem disabled>
-                    <Download className="lens-shell-menu-glyph" />
-                    Export conversation
-                  </DropdownMenuItem>
-                  <DropdownMenuSeparator />
-                  <DropdownMenuItem
-                    disabled={!inspectAvailable}
-                    onSelect={inspectSession}
-                  >
-                    <Info className="lens-shell-menu-glyph" />
-                    Session brief
-                  </DropdownMenuItem>
-                  <DropdownMenuItem disabled>Rename...</DropdownMenuItem>
-                  <DropdownMenuItem disabled>Archive</DropdownMenuItem>
-                </DropdownMenuContent>
-              </DropdownMenu>
-            </>
-          ) : headerContract.title.kind === "plain" ? (
-            <span className="lens-header-title-text u-truncate">
-              {headerContract.title.text}
-            </span>
-          ) : null}
-    </>
-  );
-  const mainRightControls =
-    headerContract.rightZone.contribution && MainHeaderRightControls && mainPane ? (
-      <MainHeaderRightControls
-        active={!headerContract.hidden.conversationChrome}
-        contract={mainSurfaceContract ?? undefined}
-        pane={mainPane}
-        paneId={mainPane.id}
-        slot="main"
-        // mainPane mirrors the main-region tiled surface; route param
-        // writes through the layout store.
-        updatePaneParams={requestSurfaceParamsUpdate}
-      />
-    ) : null;
-
   return (
     <>
       <div
@@ -737,69 +530,11 @@ export function AppHeader() {
 
         <div
           className="lens-header-main-strip"
-          // T-883 (Owner): with the main split, each pane's own row sits in
-          // this band. The header is a window drag region, which takes every
-          // press before the page sees it, so the panes' buttons (⋯ and the
-          // rest) were dead. Split, this strip is no drag area and lets
-          // presses through to the pane rows.
           data-main-split={mainSplit ? "true" : undefined}
-          data-no-drag={mainSplit ? "" : undefined}
+          data-no-drag=""
         >
-          {mainSeated && mainSurface ? (
-            <div
-              className="lens-header-frame-seat"
-              data-hidden={headerContract.hidden.conversationChrome ? "true" : "false"}
-            >
-              {/* The surface frame's row, seated in the title slot: the
-                  surface's identity and items plus the general controls. The
-                  H0 title seat and right-zone controls stay its fallbacks. */}
-              <SurfaceFrameHeaderSeat
-                surface={mainSurface}
-                port={layout}
-                identityFallback={
-                  <div className="lens-header-title-pill">
-                    {mainTitleSeat}
-                  </div>
-                }
-                extraTools={mainRightControls}
-                beforeCapsule={
-                  inspectAvailable ? (
-                    // v23 A-003: the chat's ⓘ Brief, right of the header,
-                    // washed while the Brief is the rail's showing tab.
-                    <IconButton
-                      type="button"
-                      variant="ghost"
-                      size="icon-xs"
-                      className="lens-header-button lens-header-brief-button"
-                      aria-label="Session brief"
-                      aria-pressed={inspectorActive}
-                      title="Session brief"
-                      data-active={inspectorActive ? "true" : undefined}
-                      onClick={() => {
-                        if (inspectorSurface) {
-                          layout.focusSurface(inspectorSurface.id);
-                          notifySurfaceOpenRequested({ surfaceId: inspectorSurface.id });
-                        } else inspectSession();
-                      }}
-                    >
-                      <Info className="lens-shell-glyph-sm" />
-                    </IconButton>
-                  ) : undefined
-                }
-              />
-            </div>
-          ) : mainSplit ? null : (
-            <div
-              className="lens-header-title-layer"
-              data-hidden={headerContract.hidden.conversationChrome ? "true" : "false"}
-            >
-              <div className="lens-header-title-pill">{mainTitleSeat}</div>
-            </div>
-          )}
-
           <div
             className="lens-header-right-zone"
-            data-seated={mainSeated ? "true" : undefined}
             data-hidden={headerContract.hidden.conversationChrome ? "true" : "false"}
           >
             {headerContract.rightZone.house.map((item) =>
@@ -817,9 +552,6 @@ export function AppHeader() {
                 </div>
               ),
             )}
-
-
-            {mainSeated || mainSplit ? null : mainRightControls}
           </div>
         </div>
 
@@ -936,7 +668,7 @@ function HeaderEditorTabs({
               (candidate) => candidate.id === (pane.surfaceId ?? pane.id),
             );
             return (
-              <HeaderPaneTab
+              <PaneTab
                 key={pane.id}
                 pane={pane}
                 surface={surface}
@@ -965,99 +697,6 @@ function HeaderEditorTabs({
       )}
     </div>
   );
-}
-
-function HeaderPaneTab({
-  pane,
-  surface,
-  port,
-  exclusive,
-  isActive,
-  onClose,
-  onSelect,
-}: {
-  pane: WorkbenchPane;
-  surface: SurfaceInstance | undefined;
-  port?: LayoutPort;
-  exclusive: boolean;
-  isActive: boolean;
-  onClose: (pane: WorkbenchPane) => void;
-  onSelect: (id: string) => void;
-}) {
-  const keepOpen = useRailTabKeepOpen(surface, port);
-  const kept = useSurfaceHeaderDeclaration(surface?.id ?? "")?.keepOpen?.kept === true;
-  return (
-    <Button
-      {...paneTabShortcutTarget(pane.surfaceId ?? pane.id)}
-      data-frame-shortcut-owner={surface?.id ?? pane.surfaceId ?? pane.id}
-      aria-selected={exclusive ? undefined : isActive}
-      onClick={() => onSelect(pane.id)}
-      onDoubleClick={() => {
-        if (keepOpen?.enabled) keepOpen.run();
-      }}
-      role={exclusive ? undefined : "tab"}
-      variant={isActive ? "primary" : "ghost"}
-    >
-      <HeaderPaneTabLabel pane={pane} onClose={onClose} kept={kept} />
-    </Button>
-  );
-}
-
-// v23 (B-076): a tab keeps its leading kind icon, shows a pin mark when it
-// is kept open, and has its own close after the title (on hover and on the
-// showing tab) instead of swapping the icon for a close.
-function HeaderPaneTabLabel({
-  pane,
-  onClose,
-  kept = false,
-}: {
-  pane: WorkbenchPane;
-  onClose: (pane: WorkbenchPane) => void;
-  kept?: boolean;
-}) {
-  const contribution = resolvePaneContribution(pane);
-  const Icon = headerPaneIcon(contribution?.id, contribution?.Icon);
-  const closable = pane.closable !== false;
-  return (
-    <span className="lens-header-pane-tab-label">
-      {Icon ? (
-        <Icon
-          aria-hidden="true"
-          className="lens-shell-glyph-sm u-shrink-0 lens-tab-glyph"
-          data-swap="false"
-        />
-      ) : null}
-      <span className="u-truncate">{pane.title}</span>
-      {kept ? (
-        <Pin aria-label="Kept open" className="lens-tab-kept u-shrink-0" />
-      ) : null}
-      {closable ? (
-        <span
-          role="button"
-          tabIndex={-1}
-          aria-label={`Close ${pane.title}`}
-          title={`Close ${pane.title}`}
-          className="lens-tab-close u-center u-shrink-0"
-          onPointerDown={(event) => event.stopPropagation()}
-          onClick={(event) => {
-            event.stopPropagation();
-            onClose(pane);
-          }}
-        >
-          <X className="lens-shell-glyph-sm" />
-        </span>
-      ) : null}
-    </span>
-  );
-}
-
-function headerPaneIcon(
-  contributionId: string | undefined,
-  fallback: ComponentType<SVGProps<SVGSVGElement>> | undefined,
-) {
-  if (contributionId === FILES_SURFACE_ID) return FileText;
-  if (contributionId === "context_explorer") return PanelRight;
-  return fallback;
 }
 
 function preferredNumber(

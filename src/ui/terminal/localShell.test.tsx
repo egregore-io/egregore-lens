@@ -11,7 +11,7 @@ import type {
   SurfaceInstance,
   SurfaceOpenInput,
 } from "@/ui/workbench/protocol";
-import { createDefaultLayout, createIdFactory } from "@/ui/workbench/protocol";
+import { createDefaultLayout, createIdFactory, openTab as openTabOp, bottomPaneLeaf, leafTabIds } from "@/ui/workbench/protocol";
 import { resolvePaneContribution } from "@/ui/workbench/protocol/paneContributions";
 import { clearPanePickerContributionsForTest } from "@/ui/workbench/protocol/panePickerContribution";
 import { surfaceToPane } from "@/ui/workbench/surfaces/surfacePaneBridge";
@@ -20,7 +20,7 @@ import {
   registerNativePanePickerContributions,
   resetNativePanePickerContributionsForTest,
 } from "@/ui/workbench/surfaces/nativePanePickerContributions";
-import { isOperatorShellDrawerOpen, openOperatorShellDrawer } from "@/ui/scaffolds/shell/openFloatingShell";
+import { isShellTabOpen, openMainShellTab } from "./shellTabs";
 import { HeaderBuiltInScaffoldsPill } from "@/ui/workbench/chrome/header/HeaderScaffoldControls";
 import { LENS_PROJECTS_REFRESH_EVENT } from "@/lib/protocol";
 import { agentTerminalEndpoint } from "../../../plugins/lens.nexus/ui/terminalEndpoint";
@@ -31,6 +31,7 @@ import { clearTerminalSessionsForTest } from "./terminalSessionRegistry";
 const mocks = vi.hoisted(() => ({
   convertSurface: vi.fn(),
   openSurface: vi.fn((_input: unknown) => "surface-shell"),
+  openTab: vi.fn((_input: unknown) => "surface-shell"),
   getProject: vi.fn(),
   layoutState: null as unknown,
   engines: [] as Array<{ host: HTMLElement; onData: (data: string) => void }>,
@@ -46,6 +47,7 @@ vi.mock("@/stores/workbench/layout", async (importOriginal) => {
     },
     convertSurface: mocks.convertSurface,
     openSurface: mocks.openSurface,
+    openTab: mocks.openTab,
     focusSurface: vi.fn(),
   };
   return { ...actual, useLayoutPort: () => port, useLayoutPortOptional: () => port };
@@ -210,6 +212,7 @@ describe("Shell tab is a live PTY", () => {
     registerTerminalPane();
     mocks.convertSurface.mockReset();
     mocks.openSurface.mockClear();
+    mocks.openTab.mockClear();
     mocks.getProject.mockReset();
     mocks.getProject.mockResolvedValue({ resources: [folder("/home/u/Projects/acme")] });
     mocks.engines.length = 0;
@@ -294,49 +297,52 @@ describe("Shell tab is a live PTY", () => {
     expect(resolvePaneContribution(shellPane)?.id).toBe("terminal");
   });
 
-  it("the >_ Shell button opens the live project terminal in the World drawer, not the scaffold prompt", async () => {
+  // T-910 story 3: replaces "the >_ Shell button opens the live project terminal in the
+  // World drawer": the drawer is retired; the no-session Shell is the window's Main shell tab.
+  it("the >_ Shell button opens the live project terminal as the Main shell tab in the bottom split, not the scaffold prompt", async () => {
     const { bridge } = installBridge();
-    const openSurface = vi.fn((_input: SurfaceOpenInput) => "surface-shell");
+    const ids = createIdFactory();
+    let state = createDefaultLayout(ids);
+    const openTab = vi.fn((input: SurfaceOpenInput) => {
+      const result = openTabOp(state, input, ids);
+      state = result.state;
+      return result.surfaceId;
+    });
+    const getState = () => state;
     const layout = {
-      state: createDefaultLayout(createIdFactory()),
-      openSurface,
+      get state() { return state; },
+      getState,
+      openTab,
+      openSurface: vi.fn(),
       focusSurface: vi.fn(),
     } as unknown as LayoutPort;
 
-    const options = { cwd: "/home/u/Projects/acme" };
-    expect(openOperatorShellDrawer(layout, options)).toEqual({
-      surfaceId: "surface-shell", endpointId: "local-shell:/home/u/Projects/acme",
-    });
-    const input = openSurface.mock.calls[0]![0];
+    const opened = openMainShellTab(layout, { cwd: "/home/u/Projects/acme" });
+    expect(opened?.endpointId).toBe("local-shell");
+    expect(openTab).toHaveBeenCalledTimes(1);
+    const input = openTab.mock.calls[0]![0];
     expect(input.kind).toBe("terminal");
-    expect(input.regionAffinity).toBe("bottom");
-    expect(input.placement).toBe("split");
+    expect(input.title).toBe("Main shell");
     expect(input.params?.contributionId).toBeUndefined();
     expect(input.terminalBinding?.endpoint).toMatchObject({
       providerId: "lens.plugins.local.terminal",
-      endpointId: "local-shell:/home/u/Projects/acme",
+      endpointId: "local-shell",
       metadata: { cwd: "/home/u/Projects/acme", operatorDrawer: true },
     });
+    expect(leafTabIds(bottomPaneLeaf(state.regions.main.tree)!)).toEqual([opened!.surfaceId]);
+    expect(isShellTabOpen(layout)).toBe(true);
 
-    const surface = asSurface(input);
-    const opened: LayoutPort = { ...layout, state: {
-      ...layout.state,
-      surfaces: { ...layout.state.surfaces, [surface.id]: surface },
-      regions: {
-        ...layout.state.regions,
-        bottom: { ...layout.state.regions.bottom, mode: "open",
-          tree: { type: "leaf", id: "shell-leaf", surfaceId: surface.id } },
-      },
-    } };
-    expect(isOperatorShellDrawerOpen(opened, options)).toBe(true);
-    expect(isOperatorShellDrawerOpen(opened, { cwd: "/another-project" })).toBe(false);
-
+    const surface = state.surfaces[opened!.surfaceId]!;
     expect(mountSurface(surface)).toBe(terminalPaneContribution);
     await waitFor(() =>
-      expect(bridge.terminalAttach.mock.calls[0]![0]).toMatchObject({ cwd: "/home/u/Projects/acme" }),
+      expect(bridge.terminalAttach.mock.calls[0]![0]).toMatchObject({ endpointId: "local-shell", cwd: "/home/u/Projects/acme" }),
     );
     expect(screen.getByTestId("terminal-pane")).toBeTruthy();
     expectNoStaticPrompt();
+    // One Main shell: opening it again from another project jumps to it (same endpoint).
+    expect(openMainShellTab(layout, { cwd: "/another-project" })).toEqual(opened);
+    expect(openTab).toHaveBeenCalledTimes(2);
+    expect(leafTabIds(bottomPaneLeaf(state.regions.main.tree)!)).toEqual([opened!.surfaceId]);
   });
 
   it("a cold Terminal click while the project folder read is pending opens nothing, then opens in the project folder", async () => {
@@ -368,24 +374,31 @@ describe("Shell tab is a live PTY", () => {
     expect(bridge.terminalAttach.mock.calls.map(([arg]) => arg.endpointId)).not.toContain("local-shell");
   });
 
-  it("the header >_ Shell button waits for a pending project folder, then opens it there", async () => {
+  it("the header >_ Shell button waits for a pending project folder, then opens the Main shell there", async () => {
+    // A work area to open the Main shell tab into.
+    const state = mocks.layoutState as ReturnType<typeof layoutState>;
+    mocks.layoutState = {
+      ...state,
+      regions: { ...state.regions, main: { ...state.regions.main, tree: { type: "leaf", id: "leaf-lane", surfaceId: "lane-1" } } },
+    };
     const release = deferredProjectRead();
     render(<HeaderBuiltInScaffoldsPill />);
     const button = screen.getByRole("button", { name: "Open Shell" }) as HTMLButtonElement;
     await waitFor(() => expect(mocks.getProject).toHaveBeenCalledWith("p1"));
     expect(button.disabled).toBe(true);
     fireEvent.click(button);
-    expect(mocks.openSurface).not.toHaveBeenCalled();
+    expect(mocks.openTab).not.toHaveBeenCalled();
 
     await release(["/home/u/Projects/acme"]);
     await waitFor(() => expect(button.disabled).toBe(false));
     fireEvent.click(button);
-    expect(mocks.openSurface).toHaveBeenCalledTimes(1);
-    const input = mocks.openSurface.mock.calls[0]![0] as SurfaceOpenInput;
+    expect(mocks.openSurface).not.toHaveBeenCalled();
+    expect(mocks.openTab).toHaveBeenCalledTimes(1);
+    const input = mocks.openTab.mock.calls[0]![0] as SurfaceOpenInput;
     expect(input.kind).toBe("terminal");
-    expect(input.regionAffinity).toBe("bottom");
+    expect(input.title).toBe("Main shell");
     expect(input.terminalBinding?.endpoint).toMatchObject({
-      endpointId: "local-shell:/home/u/Projects/acme",
+      endpointId: "local-shell",
       metadata: { cwd: "/home/u/Projects/acme", operatorDrawer: true },
     });
   });

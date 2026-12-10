@@ -59,6 +59,20 @@ function regionKinds(state: WorkbenchLayoutState, region: "main" | "right" | "bo
 
 // --- Persistence ------------------------------------------------------------
 
+/**
+ * T-910 r2: a restored main pane keeps only its shown tab and deliberate
+ * (`tabbedIn`) tabs (migration tested in layoutRollback.t910.test.ts). These
+ * fixtures are about binding normalization across several main tabs, so they
+ * mark main's tabs deliberate to keep them through the restore.
+ */
+function withDeliberateMainTabs(state: WorkbenchLayoutState): WorkbenchLayoutState {
+  const surfaces = { ...state.surfaces };
+  for (const id of surfaceIdsInTree(state.regions.main.tree)) {
+    if (surfaces[id]) surfaces[id] = { ...surfaces[id]!, tabbedIn: true };
+  }
+  return { ...state, surfaces };
+}
+
 test("storage key is the dedicated v1 tiling key", () => {
   assert.equal(TILING_LAYOUT_STORAGE_KEY, "egregore-lens.surface-tiling-layout.v1");
 });
@@ -146,6 +160,8 @@ test("surface rehydration schema classifies every SurfaceInstance field", () => 
       "regionClaim",
       "remappedFromSurfaceId",
       "sessionId",
+      // T-910 r2: a deliberate tab-in persists (kept by the main-pane restore).
+      "tabbedIn",
       "title",
     ].sort(),
   );
@@ -726,7 +742,7 @@ test("deserializeLayout and normalizeLayoutChatBindings preserve deliberate same
     assert.ok(beforeIds.includes(opened.surfaceId));
     assert.ok(beforeIds.includes(split.surfaceId));
 
-    const restored = deserializeLayout(serializeLayout(split.state));
+    const restored = deserializeLayout(serializeLayout(withDeliberateMainTabs(split.state)));
     assert.ok(restored);
     assert.deepEqual(
       surfaceIdsInTree(restored.regions.main.tree),
@@ -960,7 +976,7 @@ test("migrates legacy nexus-side-chat (with and without chatBinding) to nexus-co
       },
     };
 
-    const restored = deserializeLayout(serializeLayout(poisoned));
+    const restored = deserializeLayout(serializeLayout(withDeliberateMainTabs(poisoned)));
     assert.ok(restored);
 
     // 1. nexus-side-chat migrated to nexus-conversation with synthesized canonical chatBinding,
@@ -1287,7 +1303,7 @@ test("deserializeLayout self-heals a legacy singleton nexus-conversation corrupt
     },
   };
 
-  const restored = deserializeLayout(serializeLayout(corrupted));
+  const restored = deserializeLayout(serializeLayout(withDeliberateMainTabs(corrupted)));
   assert.ok(restored);
 
   // Legacy singleton healed to match its thread params, stale agent context stripped.

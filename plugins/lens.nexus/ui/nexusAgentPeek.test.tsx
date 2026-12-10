@@ -263,7 +263,7 @@ describe("Nexus agent peek session wiring", () => {
     const unsub = session.subscribe(listener);
 
     // Wait for watch registration.
-    await waitFor(() => expect(ctx.invoke).toHaveBeenCalledWith("hook_requests_watch", expect.any(Object)));
+    await waitFor(() => expect(ctx.invoke).toHaveBeenCalledWith("hook_requests_watch", expect.any(Object), { read: true }));
     const watchArgs = ctx.invoke.mock.calls.find(([verb]) => verb === "hook_requests_watch")?.[1] as {
       watchId: string;
     };
@@ -395,7 +395,7 @@ describe("Nexus agent peek session wiring", () => {
       (snap) => snap.members[0] ?? null,
     );
     const unsub = session.subscribe(() => undefined);
-    await waitFor(() => expect(ctx.invoke).toHaveBeenCalledWith("hook_requests_watch", expect.any(Object)));
+    await waitFor(() => expect(ctx.invoke).toHaveBeenCalledWith("hook_requests_watch", expect.any(Object), { read: true }));
     const watchArgs = ctx.invoke.mock.calls.find(([verb]) => verb === "hook_requests_watch")?.[1] as { watchId: string };
     act(() => {
       ctx.emitHook({
@@ -510,7 +510,7 @@ describe("Nexus agent peek session wiring", () => {
       (snap) => snap.members[0] ?? null,
     );
     const unsub = session.subscribe(() => undefined);
-    await waitFor(() => expect(ctx.invoke).toHaveBeenCalledWith("hook_requests_watch", expect.any(Object)));
+    await waitFor(() => expect(ctx.invoke).toHaveBeenCalledWith("hook_requests_watch", expect.any(Object), { read: true }));
     const watchArgs = ctx.invoke.mock.calls.find(([verb]) => verb === "hook_requests_watch")?.[1] as { watchId: string };
 
     // 1. Permission settled in terminal mid-RPC (offer removed before reply resolves -> HookRequestStore.reply returns null)
@@ -707,7 +707,7 @@ describe("Nexus agent peek session wiring", () => {
       (snap) => snap.members[0] ?? null,
     );
     const unsub = session.subscribe(() => undefined);
-    await waitFor(() => expect(ctx.invoke).toHaveBeenCalledWith("hook_requests_watch", expect.any(Object)));
+    await waitFor(() => expect(ctx.invoke).toHaveBeenCalledWith("hook_requests_watch", expect.any(Object), { read: true }));
     const watchArgs = ctx.invoke.mock.calls.find(([verb]) => verb === "hook_requests_watch")?.[1] as { watchId: string };
 
     // Capture permission callbacks (including alwaysAllow via real lensRuleContext)
@@ -920,7 +920,7 @@ describe("Nexus agent peek session wiring", () => {
       (snap) => snap.members[0] ?? null,
     );
     const unsub = session.subscribe(() => undefined);
-    await waitFor(() => expect(ctx.invoke).toHaveBeenCalledWith("hook_requests_watch", expect.any(Object)));
+    await waitFor(() => expect(ctx.invoke).toHaveBeenCalledWith("hook_requests_watch", expect.any(Object), { read: true }));
     const watchArgs = ctx.invoke.mock.calls.find(([verb]) => verb === "hook_requests_watch")?.[1] as { watchId: string };
 
     // 1. Concurrent opposite-option Lens receipt (allowOnce called, receipt reports reject_once) -> no false "Allowed once"
@@ -1196,7 +1196,7 @@ describe("Nexus agent peek session wiring", () => {
       (snap) => snap.members[0] ?? null,
     );
     const unsub = session.subscribe(() => undefined);
-    await waitFor(() => expect(ctx.invoke).toHaveBeenCalledWith("hook_requests_watch", expect.any(Object)));
+    await waitFor(() => expect(ctx.invoke).toHaveBeenCalledWith("hook_requests_watch", expect.any(Object), { read: true }));
     const watchArgs = ctx.invoke.mock.calls.find(([verb]) => verb === "hook_requests_watch")?.[1] as { watchId: string };
 
     // 1. Losing Allow once vs competing Lens cancellation (HTTP 409: resolvedBy="lens", no selectedOptionId, firstWinner=false)

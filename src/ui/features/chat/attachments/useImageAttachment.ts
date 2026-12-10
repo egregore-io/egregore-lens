@@ -52,7 +52,20 @@ export function useImageAttachment({
   const runtime = useLensRuntimeOptional();
   const [localAttachments, setAttachments] = useState<ComposerImageAttachment[]>([]);
   const attachments = draftStore?.getSnapshot().attachments ?? localAttachments;
-  const [attachmentError, setAttachmentError] = useState<string | null>(null);
+  // T-969: an attachment error belongs to the draft (session) it was raised
+  // for. A host that switches sessions without remounting never shows A's
+  // error in B's composer, not even for one render. It is held on the draft
+  // itself, so it stays with A while A's draft is retained (T-910 story 3:
+  // a retargeted host releases the seats it no longer shows).
+  const [localError, setLocalError] = useState<string | null>(null);
+  const attachmentError = draftStore ? draftStore.getSnapshot().attachmentError : localError;
+  const setAttachmentError = useCallback(
+    (message: string | null) => {
+      if (draftStore) draftStore.setAttachmentError(message);
+      else setLocalError(message);
+    },
+    [draftStore],
+  );
   const attachmentsRef = useRef<ComposerImageAttachment[]>([]);
 
   useEffect(() => {
@@ -122,6 +135,7 @@ export function useImageAttachment({
       draftStore,
       onAttached,
       runtime,
+      setAttachmentError,
       unavailableReason,
       unsupportedActionReason,
     ],
@@ -183,7 +197,7 @@ export function useImageAttachment({
     surfaceUnsupportedImageAttachment(
       unsupportedActionReason ?? "This model doesn't support images",
     );
-  }, [clearAttachments, unavailableReason, unsupportedActionReason]);
+  }, [clearAttachments, setAttachmentError, unavailableReason, unsupportedActionReason]);
 
   const outgoingAttachments = useMemo(
     () => attachments.map(stripComposerAttachment),

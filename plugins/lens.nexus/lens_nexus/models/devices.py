@@ -146,6 +146,20 @@ class RevokeDeviceResult(WireModel):
     policy_revision: int = Field(alias="policyRevision")
 
 
+class OwnerPasskeyRevokeResult(WireModel):
+    """What revoking owner passkeys did. The Gateway's ``POST /api/v1/devices/owner/revoke``
+    ("Revoke everywhere") revokes every owner passkey and answers with the set it revoked; one
+    passkey is revoked through ``/api/v1/devices/{id}/revoke`` and is reported the same way."""
+
+    ok: bool = True
+    status: Literal["revoked"] = "revoked"
+    scope: RevokeScope
+    revoked_device_ids: list[str] = Field(alias="revokedDeviceIds")
+    revoked_count: int = Field(alias="revokedCount")
+    revoked_sessions: int = Field(default=0, alias="revokedSessions")
+    policy_revision: int = Field(alias="policyRevision")
+
+
 class RemoteAccessSettingsResult(RemoteAccessPolicy):
     node_id: str = Field(alias="nodeId")
     key_epoch: int = Field(alias="keyEpoch")

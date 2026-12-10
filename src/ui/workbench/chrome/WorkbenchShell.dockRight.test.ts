@@ -22,7 +22,6 @@ import {
   type WorkbenchLayoutState,
 } from "@/ui/workbench/protocol";
 import {
-  dockFloatingChatRightForLayout,
   dockFloatingSurfaceRightForLayout,
 } from "./WorkbenchShell";
 
@@ -103,74 +102,10 @@ function makeRealLayoutPort(initialState: WorkbenchLayoutState): LayoutPort & {
 }
 
 describe("WorkbenchShell dock-right helpers", () => {
-  it("dockFloatingChatRightForLayout moves an already-open locked main session chat to right without duplicating", () => {
-    const ids = createIdFactory();
-    const base = createDefaultLayout(ids);
-    const inMain = replaceRegionSurface(
-      base,
-      "main",
-      {
-        kind: "chat",
-        navProvenance: markNavDriven("to"),
-        sessionId: "s-42",
-        title: "Session 42",
-        chatBinding: {
-          resolverId: "egregore.session",
-          target: { sessionId: "s-42" },
-        },
-      },
-      ids,
-    );
-    expect(inMain.state.surfaces[inMain.surfaceId]?.closePolicy).toBe("locked");
-    const layout = makeRealLayoutPort(inMain.state);
-
-    dockFloatingChatRightForLayout(layout, { id: "s-42", title: "Session 42" });
-
-    const next = layout.getState();
-    expect(surfaceIdsInTree(next.regions.right.tree)).toContain(inMain.surfaceId);
-    expect(surfaceIdsInTree(next.regions.main.tree)).not.toContain(inMain.surfaceId);
-    expect(next.regions.right.activeSurfaceId).toBe(inMain.surfaceId);
-    expect(next.surfaces[inMain.surfaceId]?.closePolicy).toBe("close-region-if-last");
-    // main remains safe via ensureMainInvariant with an empty root chat.
-    expect(surfaceIdsInTree(next.regions.main.tree)).toHaveLength(1);
-    expect(
-      Object.values(next.surfaces).filter(
-        (s) => s.kind === "chat" && s.sessionId === "s-42",
-      ),
-    ).toHaveLength(1);
-  });
-
-  it("dockFloatingChatRightForLayout docks a floating session chat overlay into right without duplicating", () => {
-    const ids = createIdFactory();
-    const base = createDefaultLayout(ids);
-    const opened = openSurface(
-      base,
-      {
-        kind: "chat",
-        navProvenance: markNavDriven("to"),
-        placement: "tab",
-        regionAffinity: "main",
-        sessionId: "s-42",
-        title: "Session 42",
-      },
-      ids,
-    );
-    const floated = floatSurface(opened.state, opened.surfaceId, ids);
-    expect(floated.floating.map((f) => f.ref.surfaceId)).toContain(opened.surfaceId);
-
-    const layout = makeRealLayoutPort(floated);
-    dockFloatingChatRightForLayout(layout, { id: "s-42", title: "Session 42" });
-
-    const next = layout.getState();
-    expect(next.floating).toEqual([]);
-    expect(surfaceIdsInTree(next.regions.right.tree)).toContain(opened.surfaceId);
-    expect(
-      Object.values(next.surfaces).filter(
-        (s) => s.kind === "chat" && s.sessionId === "s-42",
-      ),
-    ).toHaveLength(1);
-  });
-
+  // T-910 story 1 retired dockFloatingChatRightForLayout with
+  // FloatingChatWindow (its Dock right button was the only caller): a native
+  // session chat is a pane tab now and moves by dragging its tab. The shared
+  // dock path below keeps its no-duplicate and refusal properties.
   it("dockFloatingSurfaceRightForLayout moves an existing main-tab Nexus conversation to right and docks floating pop-outs cleanly", () => {
     const ids = createIdFactory();
     const base = createDefaultLayout(ids);
@@ -262,21 +197,33 @@ describe("WorkbenchShell dock-right helpers", () => {
     const inMain = openSurface(
       base,
       {
-        kind: "chat",
+        kind: "extension",
         navProvenance: markNavDriven("to"),
         placement: "tab",
         regionAffinity: "main",
-        sessionId: "s-42",
-        title: "Session 42",
+        extensionId: "lens.nexus",
+        extensionSurfaceId: "nexus-conversation",
+        title: "alpha",
+        params: { mode: "session", target: "alpha", agentId: "a_alpha", sessionId: "s_1" },
+        chatBinding: {
+          resolverId: "lens.nexus.conversation",
+          target: { mode: "session", gatewayUrl: "http://127.0.0.1:4100", agentId: "a_alpha", sessionId: "s_1" },
+        },
       },
       ids,
     );
+    const specialistTarget = () => ({
+      key: `surface:${inMain.surfaceId}`,
+      title: "alpha",
+      subtitle: null,
+      surface: inMain.state.surfaces[inMain.surfaceId]!,
+    });
 
     // (a) locked-closed right rail: returns false, nothing moved or opened.
     setActiveViewSlotLocks({ right: { mode: "locked-closed" } });
     const lockedLayout = makeRealLayoutPort(inMain.state);
     expect(
-      dockFloatingChatRightForLayout(lockedLayout, { id: "s-42", title: "Session 42" }),
+      dockFloatingSurfaceRightForLayout(lockedLayout, specialistTarget()),
     ).toBe(false);
     expect(lockedLayout.getState().regions.right.mode).toBe("closed");
     expect(lockedLayout.getState().regions.right.previousTree ?? null).toBeNull();
@@ -286,7 +233,7 @@ describe("WorkbenchShell dock-right helpers", () => {
     const floated = floatSurface(inMain.state, inMain.surfaceId, ids);
     const lockedFloatLayout = makeRealLayoutPort(floated);
     expect(
-      dockFloatingChatRightForLayout(lockedFloatLayout, { id: "s-42", title: "Session 42" }),
+      dockFloatingSurfaceRightForLayout(lockedFloatLayout, specialistTarget()),
     ).toBe(false);
     expect(lockedFloatLayout.getState().floating).toHaveLength(1);
     expect(lockedFloatLayout.getState().regions.right.mode).toBe("closed");
@@ -306,7 +253,7 @@ describe("WorkbenchShell dock-right helpers", () => {
     );
     const exclusiveLayout = makeRealLayoutPort(withExclusiveRight.state);
     expect(
-      dockFloatingChatRightForLayout(exclusiveLayout, { id: "s-42", title: "Session 42" }),
+      dockFloatingSurfaceRightForLayout(exclusiveLayout, specialistTarget()),
     ).toBe(false);
     expect(surfaceIdsInTree(exclusiveLayout.getState().regions.right.tree)).toEqual([
       withExclusiveRight.surfaceId,

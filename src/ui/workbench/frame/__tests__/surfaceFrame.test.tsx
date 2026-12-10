@@ -31,7 +31,7 @@ import { FloatingSurfaceLayer } from "@/ui/workbench/layout/FloatingSurfaceLayer
 import { RailRegion } from "@/ui/workbench/layout/RailRegion";
 import { SurfaceFrameRailSeat } from "../SurfaceFrameRailSeat";
 import { SurfaceFrame } from "../SurfaceFrame";
-import { SurfaceFrameHeaderSeat } from "../SurfaceFrameHeaderSeat";
+import { TileRowExtrasContext } from "../tileRowExtras";
 import {
   resetSurfaceHeadersForTest,
   useSurfaceHeader,
@@ -136,7 +136,12 @@ describe("the general header: same controls in every placement, by policy", () =
     expect(rows.map(generalLabels)).toEqual([["split-right", "expand", "more"], ["split-right", "expand", "pop-out", "more", "close"]]);
   });
 
-  it("alone in main, the tile draws no row: the app header seat draws it", () => {
+  // T-910 (main-v3; replaces "alone in main, the tile draws no row: the app header seat
+  // draws it"): every work-area pane draws its own tab strip and then its own row, alone
+  // or split. The general controls stay the same by policy.
+  // T-910 r2 (Owner: "by default tabs don't show on main"): alone in main the
+  // pane shows its one thing: no tab strip, its own row first.
+  it("alone in main, the tile draws no tab strip, only its own row, with the same general controls", () => {
     const { state } = layoutWith();
     const port = mockPort(state);
     const { container } = render(
@@ -148,15 +153,15 @@ describe("the general header: same controls in every placement, by policy", () =
         activeSurfaceId={state.activeSurfaceId}
       />,
     );
-    expect(container.querySelector("[data-surface-frame-row]")).toBeNull();
-    expect(container.querySelector('[data-frame-seat="header"]')).not.toBeNull();
-    const surface = state.surfaces[state.activeSurfaceId]!;
-    render(<SurfaceFrameHeaderSeat surface={surface} port={port} />);
-    const seat = document.querySelector<HTMLElement>('[data-seat="header"]')!;
-    expect(seat.dataset.surfaceFrameRow).toBe("main");
+    expect(container.querySelector('[data-frame-seat="header"]')).toBeNull();
+    const strip = container.querySelector<HTMLElement>("[data-pane-tabs]");
+    const row = container.querySelector<HTMLElement>("[data-surface-frame-row]");
+    expect(strip).toBeNull();
+    expect(row).not.toBeNull();
+    expect(row!.dataset.surfaceFrameRow).toBe("main");
     // The main lane is locked: close is not drawn; the menu greys it.
     // The last centre tile cannot float, so Pop out is left out of its capsule.
-    expect(generalLabels(seat)).toEqual(["split-right", "expand", "more"]);
+    expect(generalLabels(row!)).toEqual(["split-right", "expand", "more"]);
   });
 
   it("a right-rail tab draws split right, expand, pop out, more, close", () => {
@@ -356,32 +361,41 @@ describe("the individual part: declared items render in every placement", () => 
     }
   });
 
-  it("the app header seat draws the same declaration as the tile would", () => {
+  // T-910 story 1 retired the app header seat (SurfaceFrameHeaderSeat): the
+  // pane draws its own row, and the shell's row extras (identity fallback,
+  // right-zone controls) reach it through TileRowExtrasContext. Same two
+  // properties, re-targeted to the pane row.
+  it("a declaration wins over the shell's identity fallback in the pane row", () => {
     const { state } = layoutWith();
     const port = mockPort(state);
-    const surface = state.surfaces[state.activeSurfaceId]!;
     render(
-      <>
+      <TileRowExtrasContext.Provider value={{ identityFallback: () => <span>fallback</span> }}>
         <TiledRegion renderContext={renderContext("main")} node={state.regions.main.tree!} port={port}
           renderSurface={(s) => <DeclaringSurface id={s.id} />} activeSurfaceId={state.activeSurfaceId} />
-        <SurfaceFrameHeaderSeat surface={surface} port={port} identityFallback={<span>fallback</span>} />
-      </>,
+      </TileRowExtrasContext.Provider>,
     );
-    const seat = document.querySelector<HTMLElement>('[data-seat="header"]')!;
-    expect(within(seat).getByText(`Declared ${surface.id}`)).toBeTruthy();
-    expect(within(seat).queryByText("fallback")).toBeNull();
-    expect(seat.querySelector('[data-frame-item="state"]')).not.toBeNull();
+    const row = document.querySelector<HTMLElement>("[data-surface-frame-row]")!;
+    expect(within(row).getByText(`Declared ${state.activeSurfaceId}`)).toBeTruthy();
+    expect(within(row).queryByText("fallback")).toBeNull();
+    expect(row.querySelector('[data-frame-item="state"]')).not.toBeNull();
   });
 
-  it("without a declaration the seat keeps the existing title seat and right-zone controls", () => {
+  it("without a declaration the pane row keeps the shell's title seat and right-zone controls", () => {
     const { state } = layoutWith();
-    const surface = state.surfaces[state.activeSurfaceId]!;
     render(
-      <SurfaceFrameHeaderSeat surface={surface} port={mockPort(state)}
-        identityFallback={<span>legacy title</span>} extraTools={<span>legacy controls</span>} />,
+      <TileRowExtrasContext.Provider
+        value={{
+          identityFallback: () => <span>legacy title</span>,
+          extraTools: () => <span>legacy controls</span>,
+        }}
+      >
+        <TiledRegion renderContext={renderContext("main")} node={state.regions.main.tree!} port={mockPort(state)}
+          renderSurface={(s) => <div data-body={s.id}>body</div>} activeSurfaceId={state.activeSurfaceId} />
+      </TileRowExtrasContext.Provider>,
     );
-    expect(screen.getByText("legacy title")).toBeTruthy();
-    expect(screen.getByText("legacy controls")).toBeTruthy();
+    const row = document.querySelector<HTMLElement>("[data-surface-frame-row]")!;
+    expect(within(row).getByText("legacy title")).toBeTruthy();
+    expect(within(row).getByText("legacy controls")).toBeTruthy();
   });
 });
 

@@ -31,12 +31,14 @@ import {
   Cpu,
   Eraser,
   FileText,
-  Glasses,
   Hash,
   Image as ImageIcon,
+  Folder,
+  Layers,
+  Info,
   ListChecks,
-  Mic,
   Monitor,
+  MoreHorizontal,
   Paperclip,
   Plus,
   Puzzle,
@@ -89,11 +91,18 @@ import {
 import { placeCommandMenu, type CommandMenuPlacement } from "./commandMenuPlacement";
 import { useProviderPort } from "@/stores/ai/providers";
 import { useChatContract } from "../chatContractContext";
-import { useSurfaceFramePlacement } from "@/ui/workbench/frame/surfaceHeader";
+import { useComposerFoldLevel, useComposerHost } from "./composerHost";
+import {
+  ProjectScopeMenuRows,
+  projectScopeLabel,
+  projectScopeTitle,
+  useProjectChoices,
+} from "./projectScope";
 import { ChatRowActionsContext } from "../quotes/chatReplies";
 import type {
   ChatComposerCommand,
   ChatContract,
+  ChatProjectScopeAction,
   ChatModelOptionControl,
   ChatModelOptions,
 } from "@/ui/workbench/contracts";
@@ -119,11 +128,9 @@ import {
   useImageAttachmentCapability,
 } from "@/ui/features/chat/attachments/useImageAttachment";
 
-// Shared composer body. Two presentations:
-//   - default: stacked — multi-line textarea + chrome row underneath. Used
-//     by the docked Composer surface.
-//   - slim:    single-row pill — + | input | model · mic · send. Used by
-//     the floating chat overlay where vertical space is precious.
+// Shared composer body: multi-line textarea + chrome row underneath. The one
+// composer every chat uses, wherever its tab sits (T-910 story 2 retired the
+// floating window's one-row "slim" variant with the floating window itself).
 
 const noDraft = () => null;
 const noSubscription = () => () => {};
@@ -220,7 +227,6 @@ export function ComposerInput({
   onChange,
   onSubmit,
   placeholder,
-  slim = false,
   submitLabel = "Send",
 }: {
   autoFocus?: boolean;
@@ -235,7 +241,6 @@ export function ComposerInput({
     attachments?: ChatMediaAttachment[],
   ) => void | Promise<void>;
   placeholder?: string;
-  slim?: boolean;
   submitLabel?: string;
 }) {
   const contract = useChatContract();
@@ -549,6 +554,12 @@ export function ComposerInput({
     [attachImageFile],
   );
 
+  // T-969: a send in progress belongs to the draft (session) it was sent
+  // from. With a per-session draft store, only THAT draft is busy; another
+  // session's draft shown here afterwards can send.
+  const submitBusy = () =>
+    draftStore ? draftStore.getSnapshot().submitting : submitInFlightRef.current;
+
   const submit = async (modeOverride?: "queue" | "steer") => {
     const text = draft.trim();
     const requestedMode =
@@ -566,8 +577,7 @@ export function ComposerInput({
     if (
       submissionUnavailable ||
       busySendBlocked ||
-      draftStore?.getSnapshot().submitting ||
-      submitInFlightRef.current ||
+      submitBusy() ||
       stopCoordinator.isStopping()
     ) {
       return;
@@ -608,7 +618,8 @@ export function ComposerInput({
 
     submitInFlightRef.current = true;
     setCommandMenuMode(null);
-    draftStore?.setSubmitting(true);
+    // T-969: the exact witness of this send (host/draft/attempt).
+    const attemptId = draftStore ? draftStore.beginAttempt() : undefined;
     setSubmitting(true);
     const submittedDraft = draft;
     if (text) setDraft("");
@@ -623,6 +634,7 @@ export function ComposerInput({
           ...(attachmentsToSend.length > 0
             ? { attachments: attachmentsToSend }
             : {}),
+          ...(attemptId ? { attemptId } : {}),
         };
         if (requestedMode === "steer" && steer) {
           await steer(input);
@@ -656,6 +668,7 @@ export function ComposerInput({
   };
 
   const stop = async () => {
+    // T-963 (7.1 Unified Stop): Stop stays clickable while a follow-up send is in flight.
     if (disabled) {
       return;
     }
@@ -748,9 +761,21 @@ export function ComposerInput({
     stopping ||
     !(hasDraftContent || hasPendingContent);
 
-  const placement = useSurfaceFramePlacement();
   const rowActions = useContext(ChatRowActionsContext);
-  const compactRail = !slim && placement === "rail";
+  // T-969 / T-910 story 2: a chat tab owns its chat, so every chat composer
+  // gets the full chrome row wherever its tab sits. Only the host's own width
+  // folds anything, and only into More (composerHost.tsx): the project at
+  // level 1, the terminal door and Commands at level 2. The Brief, the ring
+  // and Send never fold. Outside a composer host this row measures itself.
+  const composerHost = useComposerHost();
+  const [chromeRow, setChromeRow] = useState<HTMLDivElement | null>(null);
+  const ownFoldLevel = useComposerFoldLevel(composerHost ? null : chromeRow);
+  const foldLevel = composerHost ? composerHost.foldLevel : ownFoldLevel;
+  const registerOverflow = composerHost?.registerOverflow;
+  useLayoutEffect(() => {
+    if (!registerOverflow) return undefined;
+    return registerOverflow();
+  }, [registerOverflow]);
 
   const insertTokenAtCaret = useCallback(
     (token: "@" | "#" | "/") => {
@@ -818,7 +843,7 @@ export function ComposerInput({
     <Textarea
       ref={textareaRef}
       data-composer-instance-id={composerOwnerId}
-      rows={slim ? 1 : 2}
+      rows={2}
       value={draft}
       onChange={(e) => editDraft(e.target.value)}
       onFocus={markInteracted}
@@ -834,14 +859,14 @@ export function ComposerInput({
       aria-controls={matchingCommands.length ? commandMenuId : undefined}
       aria-activedescendant={activeCommandId}
       aria-describedby={inputHint ? commandHintId : undefined}
-      className={slim ? "lens-composer-slim-input" : "lens-composer-input"}
+      className="lens-composer-input"
     />
   );
   const commandMenuLabel = commandCatalog?.label ?? "Commands and skills";
   const hasRecentGroups =
     !query?.trim() && matchingCommands.some((command) => command.recent);
   const composerInput = commandCatalog ? (
-    <div className="lens-composer-command-input" data-slim={slim} ref={commandInputRef}>
+    <div className="lens-composer-command-input" ref={commandInputRef}>
       {textarea}
       {inputHint ? (
         <span className="lens-composer-command-hint" id={commandHintId}>
@@ -1121,6 +1146,20 @@ export function ComposerInput({
   const validRuntimeMode =
     runtimeMode === "headed" || runtimeMode === "headless" ? runtimeMode : null;
   const terminalDoor = contract.core.composer.terminalDoor;
+  const inspectBrief = contract.core.composer.inspectBrief;
+  // The pane's own Brief: open it, or say honestly why this session's Brief
+  // cannot open from here (a peer lane). Never a stand-in route.
+  const brief: ComposerBrief | null = inspectBrief
+    ? { open: inspectBrief, disabledReason: null }
+    : contract.core.composer.inspectBriefUnavailableReason
+      ? { open: null, disabledReason: contract.core.composer.inspectBriefUnavailableReason }
+      : null;
+  // Telemetry lanes always show the ring; otherwise the subscription ring sits
+  // with the profile's effort control, as before.
+  const usageRingShown = Boolean(
+    contract.addOns.telemetry ||
+      (contract.addOns.profile.available && !chatScopedModelCatalog),
+  );
   const customAddOnChips = contract.addOns.custom
     .filter((addOn) => addOn.capability.available)
     .map((addOn) => (
@@ -1132,47 +1171,6 @@ export function ComposerInput({
         {addOn.label}
       </span>
     ));
-  if (slim) {
-    return (
-      <>
-        <PlanModeBar
-          confirmedPriorModeId={confirmedPriorModeId}
-          gestureGuard={optionGestureGuard}
-          onRequireExplicitModeChoice={openPlanExitPicker}
-        />
-        {imageFileInput}
-        {attachmentPreview}
-        {attachmentErrorRow}
-        <div className="lens-composer-slim-row u-row">
-          {attachMenu}
-          {composerInput}
-          {customAddOnChips}
-          {contract.addOns.profile.available ? (
-            <ModelChip
-              open={modelMenuOpen}
-              onOpenChange={handleModelMenuOpenChange}
-              focusPermissionsOnOpen={focusPermissionsOnOpen}
-              confirmedPriorModeId={confirmedPriorModeId}
-              gestureGuard={optionGestureGuard}
-            />
-          ) : null}
-          {validRuntimeMode ? <RuntimeModeIndicator mode={validRuntimeMode} /> : null}
-          {contract.addOns.telemetry ? <UsageRing /> : null}
-          {contract.addOns.profile.available && !chatScopedModelCatalog ? (
-            <ReasoningEffortSelect />
-          ) : null}
-          <ChromeChip title="Visualize (coming soon)" disabled iconOnly>
-            <Glasses className="lens-composer-icon" />
-          </ChromeChip>
-          <ChromeChip title="Voice (coming soon)" disabled iconOnly>
-            <Mic className="lens-composer-icon" />
-          </ChromeChip>
-          {sendButton}
-        </div>
-      </>
-    );
-  }
-
   return (
     <>
       <PlanModeBar
@@ -1184,9 +1182,13 @@ export function ComposerInput({
       {composerInput}
       {attachmentPreview}
       {attachmentErrorRow}
-      <div className="lens-composer-chrome u-row" data-rail={compactRail ? "true" : undefined}>
+      <div
+        ref={setChromeRow}
+        className="lens-composer-chrome u-row"
+        data-fold-level={foldLevel}
+      >
         {attachMenu}
-        {slashButton}
+        {foldLevel < 2 ? slashButton : null}
         {customAddOnChips}
         {contract.addOns.profile.available ? (
           <ModelChip
@@ -1198,17 +1200,32 @@ export function ComposerInput({
           />
         ) : null}
         <div className="u-flex-1" />
-        {!compactRail && terminalDoor ? (
+        {foldLevel > 0 ? (
+          <ComposerOverflowMenu
+            terminalDoor={foldLevel >= 2 ? terminalDoor ?? null : null}
+            runtimeMode={foldLevel >= 2 && !terminalDoor ? validRuntimeMode : null}
+            projectScope={contract.core.composer.projectScope ?? null}
+            workingDirectory={contract.core.composer.workingDirectory ?? null}
+            commands={
+              foldLevel >= 2
+                ? {
+                    label: commandCatalog ? "Commands and skills" : "Insert / command",
+                    disabled: disabled || submissionUnavailable,
+                    open: openCommandMenu,
+                  }
+                : null
+            }
+          />
+        ) : null}
+        {foldLevel < 2 && terminalDoor ? (
           <TerminalDoorButton door={terminalDoor} />
-        ) : !compactRail && validRuntimeMode ? (
+        ) : foldLevel < 2 && validRuntimeMode ? (
           <RuntimeModeIndicator mode={validRuntimeMode} />
         ) : null}
-        {!compactRail && contract.addOns.telemetry ? <UsageRing /> : null}
+        {brief ? <BriefButton brief={brief} /> : null}
+        {usageRingShown ? <UsageRing /> : null}
         {contract.addOns.profile.available && !chatScopedModelCatalog ? (
-          <>
-            {!compactRail && !contract.addOns.telemetry ? <UsageRing /> : null}
-            <ReasoningEffortSelect />
-          </>
+          <ReasoningEffortSelect />
         ) : null}
         <span className="lens-composer-send-slot">{sendButton}</span>
       </div>
@@ -1236,11 +1253,13 @@ function TerminalDoorButton({
           data-testid="composer-terminal-door"
           className="lens-composer-control lens-composer-chip lens-composer-terminal-door"
           data-icon-only="true"
-          onClick={() => {
-            if (!disabled) door.onOpen();
+          onClick={(event) => {
+            if (!disabled) door.onOpen({ trusted: event.nativeEvent.isTrusted });
           }}
         >
-          <Monitor className="lens-composer-icon" aria-hidden="true" />
+          {door.kind === "shell"
+            ? <Terminal className="lens-composer-icon" aria-hidden="true" />
+            : <Monitor className="lens-composer-icon" aria-hidden="true" />}
         </Button>
       </Tooltip>
     </TooltipProvider>
@@ -1267,6 +1286,219 @@ function RuntimeModeIndicator({ mode }: { mode: "headed" | "headless" }) {
   );
 }
 
+type ComposerBrief =
+  | { open: () => void; disabledReason: null }
+  | { open: null; disabledReason: string };
+
+/** The pane's own session brief (v23 A-050 inspectBrief), beside the ring.
+ *  Same name as the header's ⓘ: "Session brief". */
+function BriefButton({ brief }: { brief: ComposerBrief }) {
+  const tip = brief.disabledReason ?? "Session brief";
+  return (
+    <TooltipProvider>
+      <Tooltip side="top" label={tip}>
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon-sm"
+          aria-label="Session brief"
+          title={tip}
+          disabled={!brief.open}
+          data-testid="composer-brief-button"
+          className="lens-composer-control lens-composer-chip"
+          data-icon-only="true"
+          onClick={() => brief.open?.()}
+        >
+          <Info className="lens-composer-icon" aria-hidden="true" />
+        </Button>
+      </Tooltip>
+    </TooltipProvider>
+  );
+}
+
+/**
+ * T-969 / T-910 story 2 (narrow-v4): a narrow chat host keeps every session
+ * control, folded here, never dropped. Each entry runs the same action under
+ * the same name as its bar control: the terminal door opens the same
+ * terminal, the project entry opens the same picker list, Commands opens the
+ * same command menu. The button reads "More" with the count of folded
+ * session controls (Commands is listed under them, not counted). The Brief,
+ * the context ring, Send and Stop never fold.
+ */
+function ComposerOverflowMenu({
+  terminalDoor,
+  runtimeMode,
+  projectScope,
+  workingDirectory,
+  commands,
+}: {
+  terminalDoor: NonNullable<ChatContract["core"]["composer"]["terminalDoor"]> | null;
+  runtimeMode: "headed" | "headless" | null;
+  projectScope: ChatProjectScopeAction | null;
+  workingDirectory: NonNullable<ChatContract["core"]["composer"]["workingDirectory"]> | null;
+  commands: { label: string; disabled: boolean; open(): void } | null;
+}) {
+  // Run after the menu has closed and released focus, so the terminal or
+  // the command menu keeps the focus it takes.
+  const pendingAction = useRef<(() => void) | null>(null);
+  // Radix's select event is synthetic: the door's trust comes from the
+  // operator's own pointer or key on the item.
+  const doorTrusted = useRef(false);
+  // T-910 story 2 (narrow-v4): the scope row's project note and working
+  // folder fold with the picker (WorkingDirectoryScopeBar); they are listed
+  // here, read-only, so nothing is dropped. A picker takes the note's seat.
+  const projectNote = !projectScope ? workingDirectory?.project?.trim() || null : null;
+  const folderPath =
+    workingDirectory?.status === "reported" && workingDirectory.path?.trim()
+      ? workingDirectory.path.trim()
+      : null;
+  const folded =
+    (terminalDoor || runtimeMode ? 1 : 0) + (projectScope || projectNote ? 1 : 0);
+  if (folded === 0 && !commands && !folderPath) return null;
+  const doorDisabled = Boolean(terminalDoor?.disabledReason);
+  const RuntimeIcon = runtimeMode === "headed" ? Monitor : Cpu;
+  const runtimeLabel = runtimeMode === "headed" ? "Headed" : "Headless";
+  return (
+    <span className="lens-composer-overflow" data-testid="composer-overflow">
+      <DropdownMenu>
+        <DropdownMenuTrigger asChild>
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            aria-label="More session controls"
+            title="More: folded composer controls"
+            data-testid="composer-overflow-trigger"
+            className="lens-composer-control lens-composer-chip lens-composer-overflow-trigger"
+          >
+            <MoreHorizontal className="lens-composer-icon" aria-hidden="true" />
+            <span>More</span>
+            {folded > 0 ? (
+              <span className="lens-composer-overflow-count" data-testid="composer-overflow-count">
+                {folded}
+              </span>
+            ) : null}
+          </Button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent
+          align="end"
+          className="lens-composer-overflow-menu"
+          data-testid="composer-overflow-menu"
+          onCloseAutoFocus={(event) => {
+            const action = pendingAction.current;
+            if (!action) return;
+            pendingAction.current = null;
+            event.preventDefault();
+            action();
+          }}
+        >
+          <DropdownMenuLabel>Folded from the composer</DropdownMenuLabel>
+          {terminalDoor ? (
+            <DropdownMenuItem
+              aria-label={terminalDoor.label}
+              title={terminalDoor.disabledReason ?? terminalDoor.label}
+              disabled={doorDisabled}
+              data-testid="composer-overflow-terminal-door"
+              onPointerDown={(event) => { doorTrusted.current = event.nativeEvent.isTrusted; }}
+              onKeyDown={(event) => { doorTrusted.current = event.nativeEvent.isTrusted; }}
+              onSelect={() => {
+                const trusted = doorTrusted.current;
+                doorTrusted.current = false;
+                if (!doorDisabled) pendingAction.current = () => terminalDoor.onOpen({ trusted });
+              }}
+            >
+              {terminalDoor.kind === "shell"
+                ? <Terminal className="lens-composer-menu-icon" aria-hidden="true" />
+                : <Monitor className="lens-composer-menu-icon" aria-hidden="true" />}
+              <span className="lens-composer-menu-copy">
+                <span>{terminalDoor.label}</span>
+                {terminalDoor.disabledReason ? <span>{terminalDoor.disabledReason}</span> : null}
+              </span>
+            </DropdownMenuItem>
+          ) : runtimeMode ? (
+            <DropdownMenuLabel
+              className="lens-composer-overflow-status"
+              data-runtime-mode={runtimeMode}
+              data-testid="composer-overflow-runtime-mode"
+            >
+              <RuntimeIcon className="lens-composer-menu-icon" aria-hidden="true" />
+              <span>{runtimeLabel}</span>
+            </DropdownMenuLabel>
+          ) : null}
+          {projectScope ? <ProjectPickerOverflowEntry scope={projectScope} /> : null}
+          {projectNote ? (
+            <DropdownMenuLabel
+              className="lens-composer-overflow-status"
+              title={`Project: ${projectNote}`}
+              data-testid="composer-overflow-project-note"
+            >
+              <Layers className="lens-composer-menu-icon" aria-hidden="true" />
+              <span>{projectNote}</span>
+            </DropdownMenuLabel>
+          ) : null}
+          {folderPath ? (
+            <DropdownMenuLabel
+              className="lens-composer-overflow-status"
+              title={`Reported working folder: ${folderPath}`}
+              data-testid="composer-overflow-folder"
+            >
+              <Folder className="lens-composer-menu-icon" aria-hidden="true" />
+              <span className="u-truncate">{folderPath}</span>
+            </DropdownMenuLabel>
+          ) : null}
+          {commands ? (
+            <>
+              {folded > 0 ? <DropdownMenuSeparator /> : null}
+              <DropdownMenuItem
+                aria-label={commands.label}
+                disabled={commands.disabled}
+                data-testid="composer-overflow-commands"
+                onSelect={() => {
+                  if (!commands.disabled) pendingAction.current = commands.open;
+                }}
+              >
+                <Slash className="lens-composer-menu-icon" aria-hidden="true" />
+                <span>Commands</span>
+              </DropdownMenuItem>
+            </>
+          ) : null}
+        </DropdownMenuContent>
+      </DropdownMenu>
+    </span>
+  );
+}
+
+/** The project picker's fold: a submenu with the picker's own rows. */
+function ProjectPickerOverflowEntry({ scope }: { scope: ChatProjectScopeAction }) {
+  const choices = useProjectChoices(scope);
+  const label = projectScopeLabel(scope, choices.choices);
+  return (
+    <DropdownMenuSub
+      onOpenChange={(open) => {
+        if (open) void choices.load();
+      }}
+    >
+      <DropdownMenuSubTrigger
+        title={projectScopeTitle(scope, label)}
+        disabled={Boolean(scope.disabledReason)}
+        data-scoped={scope.current ? "true" : "false"}
+        data-testid="composer-overflow-project-picker"
+      >
+        <Layers className="lens-composer-menu-icon" aria-hidden="true" />
+        <span className="lens-composer-menu-copy">
+          <span>{label}</span>
+          {scope.disabledReason ? <span>{scope.disabledReason}</span> : null}
+        </span>
+      </DropdownMenuSubTrigger>
+      <DropdownMenuPortal>
+        <DropdownMenuSubContent className="lens-composer-scope-menu">
+          <ProjectScopeMenuRows scope={scope} choices={choices} />
+        </DropdownMenuSubContent>
+      </DropdownMenuPortal>
+    </DropdownMenuSub>
+  );
+}
+
 function traceComposer(message: string, details?: Record<string, unknown>) {
   const debugWindow = window as typeof window & {
     __lensDevTrace?: (
@@ -1276,36 +1508,6 @@ function traceComposer(message: string, details?: Record<string, unknown>) {
     ) => void;
   };
   debugWindow.__lensDevTrace?.("composer", message, details);
-}
-
-function ChromeChip({
-  children,
-  title,
-  disabled,
-  iconOnly,
-  onClick,
-}: {
-  children: React.ReactNode;
-  title: string;
-  disabled?: boolean;
-  iconOnly?: boolean;
-  onClick?: () => void;
-}) {
-  return (
-    <Button
-      type="button"
-      title={title}
-      aria-label={title}
-      disabled={disabled}
-      onClick={onClick}
-      variant="ghost"
-      size={iconOnly ? "icon-sm" : "sm"}
-      className="lens-composer-control lens-composer-chip"
-      data-icon-only={iconOnly ? "true" : "false"}
-    >
-      {children}
-    </Button>
-  );
 }
 
 function AttachmentMenu({

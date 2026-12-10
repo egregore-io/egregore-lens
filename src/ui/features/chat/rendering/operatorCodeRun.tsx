@@ -6,10 +6,11 @@ import type { LayoutPort } from "@/ports";
 import type { TerminalRunLanguage, TerminalRunResult, TerminalShellPreparation, TerminalShellPreparationDecision } from "@/types/electron";
 import { useLayoutPortOptional } from "@/stores/workbench/layout/layoutStore";
 import { toast } from "@/stores/toasts";
-import { prepareOperatorSessionShellDrawer } from "@/ui/scaffolds/shell/prepareOperatorSessionShell";
+import { prepareOperatorSessionShellTab } from "@/ui/scaffolds/shell/prepareOperatorSessionShell";
 import { selectOperatorShellSession, selectedOperatorShellSession, useOperatorShellOpener } from "@/ui/scaffolds/shell/operatorSessionSelection";
 import { LOCAL_ELECTRON_TERMINAL_PROVIDER_ID } from "@/ui/terminal/provider/electronTerminalProvider";
 import { captureOperatorShellFocus, operatorShellAttachmentId } from "@/ui/terminal/terminalSessionRegistry";
+import { isShellTabShowing, sessionShellTitleFor } from "@/ui/terminal/shellTabs";
 import { LOCAL_SHELL_CWD_FAILED_REASON, LOCAL_SHELL_CWD_PENDING_REASON, useOperatorShellCwd, type OperatorShellCwd } from "@/ui/terminal/useLocalShellCwd";
 
 export type OperatorChatRunScope = Readonly<{
@@ -27,7 +28,7 @@ export const OperatorChatTranscript = createContext<OperatorChatRunScope | null>
 export const OperatorShellFence = createContext<{ nonce: string; transcript: OperatorChatRunScope } | null>(null);
 
 const SUBMISSION_UNKNOWN = "Could not confirm execution. Check Shell before trying again.";
-const DRAWER_UNAVAILABLE = "Could not open this session’s Shell. Check its folder and the bottom drawer.";
+const SHELL_TAB_UNAVAILABLE = "Could not open this session’s Shell. Check its folder.";
 const SHELL_START_TIMEOUT = 5000;
 
 export function isTerminalRunLanguage(value: unknown): value is TerminalRunLanguage {
@@ -169,8 +170,8 @@ export function useOperatorChatShellOpener(scope: OperatorChatRunScope | null) {
           chatSourceIsCurrent(scope) && selectedOperatorShellSession(layout) === selection;
         try {
           const folder = startupFolder(scope, cwd);
-          const drawer = await prepareOperatorSessionShellDrawer({
-            layout, sessionKey: scope.sessionKey, cwd: folder, isCurrent,
+          const drawer = await prepareOperatorSessionShellTab({
+            layout, sessionKey: scope.sessionKey, title: sessionShellTitleFor(layout, scope.frame), cwd: folder, isCurrent,
             startupFolderIsCurrent: () => !!folder && startupFolder(scope, cwd) === folder,
             prepare: (input) => bridge.terminalPrepareSessionShell!(input),
             finish: (input) => bridge.terminalFinishSessionShell!(input),
@@ -183,7 +184,7 @@ export function useOperatorChatShellOpener(scope: OperatorChatRunScope | null) {
             }
           }
         } catch {
-          if (isCurrent()) toast({ kind: "error", message: DRAWER_UNAVAILABLE });
+          if (isCurrent()) toast({ kind: "error", message: SHELL_TAB_UNAVAILABLE });
         } finally {
           pending.current = false;
           if (!handedOff) focus.cancel();
@@ -200,13 +201,15 @@ export function useOperatorChatShellOpener(scope: OperatorChatRunScope | null) {
 
 /** One trusted click: prepare, reveal, and submit once into that exact Shell. */
 export async function runOperatorCodeBlock({
-  layout, command, language, cwd, sessionKey, focus, isCurrent, startupFolderIsCurrent, prepare, finish, run, onNeedsFolder,
+  layout, command, language, cwd, sessionKey, title, focus, isCurrent, startupFolderIsCurrent, prepare, finish, run, onNeedsFolder,
 }: {
   layout: LayoutPort;
   command: string;
   language: TerminalRunLanguage;
   cwd?: string;
   sessionKey: string;
+  /** The session Shell tab's name ("Timber · Shell"). */
+  title?: string;
   focus: ReturnType<typeof captureOperatorShellFocus>;
   isCurrent(): boolean;
   startupFolderIsCurrent?(): boolean;
@@ -219,28 +222,26 @@ export async function runOperatorCodeBlock({
   let handedOff = false;
   try {
     if (!isCurrent() || !layout.getState) return;
-    const drawer = await prepareOperatorSessionShellDrawer({
-      layout, cwd, sessionKey, isCurrent, startupFolderIsCurrent, prepare, finish,
+    const drawer = await prepareOperatorSessionShellTab({
+      layout, cwd, sessionKey, title, isCurrent, startupFolderIsCurrent, prepare, finish,
     });
     if (!drawer) return;
     if ("needsFolder" in drawer) {
       onNeedsFolder?.();
       return;
     }
-    const sameDrawerIsActive = () => {
+    // Run submits only into the exact Shell tab the user sees now.
+    const sameShellTabIsShowing = () => {
       const state = layout.getState!();
-      const bottom = state.regions.bottom;
       const endpoint = state.surfaces[drawer.surfaceId]?.terminalBinding?.endpoint;
       const metadata = endpoint?.metadata;
-      return bottom.mode === "open" && bottom.activeSurfaceId === drawer.surfaceId &&
-        state.activeRegionId === "bottom" && state.activeSurfaceId === drawer.surfaceId &&
-        (!state.maximized || state.maximized.surfaceId === drawer.surfaceId) &&
+      return isShellTabShowing(state, drawer.surfaceId) &&
         endpoint?.providerId === LOCAL_ELECTRON_TERMINAL_PROVIDER_ID &&
         endpoint.endpointId === drawer.endpointId &&
         metadata !== null && typeof metadata === "object" && !Array.isArray(metadata) &&
         metadata.operatorDrawer === true;
     };
-    const viewIsCurrent = () => isCurrent() && sameDrawerIsActive();
+    const viewIsCurrent = () => isCurrent() && sameShellTabIsShowing();
     if (!viewIsCurrent()) return;
     focus.handoff(drawer, viewIsCurrent);
     handedOff = true;
@@ -280,7 +281,7 @@ export async function runOperatorCodeBlock({
     } else if (isCurrent()) {
       toast({
         kind: "error",
-        message: DRAWER_UNAVAILABLE,
+        message: SHELL_TAB_UNAVAILABLE,
       });
     }
   } finally {
@@ -357,6 +358,7 @@ export function OperatorCodeRunButton({
         language,
         cwd: folder,
         sessionKey: transcript.sessionKey,
+        title: sessionShellTitleFor(layout, transcript.frame),
         focus,
         isCurrent: () => sourceIsCurrent() && selectedOperatorShellSession(layout) === selection,
         startupFolderIsCurrent: () => !!folder && startupFolder(transcript, cwd) === folder,

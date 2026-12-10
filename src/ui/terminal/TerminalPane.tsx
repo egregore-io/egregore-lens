@@ -9,6 +9,8 @@ import {
 } from "./terminalSessionRegistry";
 import type { TerminalExit } from "./provider/terminalProviderRegistry";
 import { localOperatorShellSessionId } from "./localShell";
+import { isShellTabShowing } from "./shellTabs";
+import { useShellTabHeader } from "./shellTabHeader";
 import "./terminal.css";
 
 /**
@@ -27,6 +29,7 @@ export function TerminalPane({ pane }: { pane: WorkbenchPane }) {
     subscribeTerminalConnectionVersion(endpointKey, notify), [endpointKey]);
   const getVersion = useCallback(() => terminalConnectionVersion(endpointKey), [endpointKey]);
   const version = useSyncExternalStore(subscribe, getVersion, getVersion);
+  useShellTabHeader(pane);
   return <TerminalPaneView key={JSON.stringify([endpointKey, version])} pane={pane} sessionId={sessionId} />;
 }
 
@@ -52,11 +55,10 @@ function TerminalPaneView({ pane, sessionId }: { pane: WorkbenchPane; sessionId?
     setExit(null);
     const session = acquireTerminalSession(binding, hostRef.current, sessionId ? {
       surfaceId,
+      // The operator Shell is current only while its tab is the one shown and focused.
       isActive: () => {
         const state = readLayout?.();
-        const bottom = state?.regions.bottom;
-        return bottom?.mode === "open" && bottom.activeSurfaceId === surfaceId &&
-          state?.activeSurfaceId === surfaceId && (!state.maximized || state.maximized.surfaceId === surfaceId);
+        return state !== undefined && isShellTabShowing(state, surfaceId);
       },
     } : undefined);
     const unsubscribeError = session.onError(setError);

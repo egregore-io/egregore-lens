@@ -219,6 +219,7 @@ import { act, render, renderHook } from "@testing-library/react";
 import React from "react";
 import {
   LayoutStoreProvider,
+  openAsTabInMain,
   useLayoutPort,
 } from "@/stores/workbench/layout";
 import { SettingsProvider } from "@/stores/workbench/appChrome";
@@ -556,10 +557,15 @@ describe("useNavigation", () => {
       const extensionSurfaceId = result.current.layout.state.regions.main.activeSurfaceId;
       expect(extensionSurfaceId).toBeTruthy();
 
+      // T-910 r2/r2.1: a plain open replaces main's shown thing; the
+      // session's chat is opened as a tab in main (deliberately), so the
+      // extension surface stays in main beside it to regain focus.
       act(() => {
-        result.current.navigation.to({
-          kind: "session",
-          sessionId: "session-1",
+        openAsTabInMain(() => {
+          result.current.navigation.to({
+            kind: "session",
+            sessionId: "session-1",
+          });
         });
       });
 
@@ -582,7 +588,10 @@ describe("useNavigation", () => {
     }
   });
 
-  it("restores a moved unbound main extension surface from the right rail via direct navigation.to and preserves requested params", async () => {
+  // T-910 (replaces "restores a moved unbound main extension surface from
+  // the right rail ... to main"): one instance per thing; navigation focuses
+  // the open surface where it lives and refreshes its params there.
+  it("focuses a moved unbound main extension surface in the right rail via direct navigation.to and refreshes its requested params there", async () => {
     const extension = registerBundledExtension(
       {
         id: "lens.test.nav-rail-restore",
@@ -642,18 +651,23 @@ describe("useNavigation", () => {
         });
       });
 
-      expect(result.current.layout.state.regions.main.activeSurfaceId).toBe(cliProxyId);
-      expect(result.current.layout.state.surfaces[cliProxyId!]?.regionAffinity).toBe("main");
-      expect(activeMainParams(result.current.layout.state)).toEqual({
-        section: "accounts",
-      });
-      expect(result.current.layout.state.regions.right.activeSurfaceId).not.toBe(cliProxyId);
+      const after = result.current.layout.state;
+      expect(after.regions.right.activeSurfaceId).toBe(cliProxyId);
+      expect(after.activeSurfaceId).toBe(cliProxyId);
+      expect(after.surfaces[cliProxyId!]?.regionAffinity).toBe("right");
+      expect(after.surfaces[cliProxyId!]?.params).toEqual({ section: "accounts" });
+      expect(after.regions.main.activeSurfaceId).not.toBe(cliProxyId);
+      expect(
+        Object.values(after.surfaces).filter((s) => s.extensionSurfaceId === "cli-proxy"),
+      ).toHaveLength(1);
     } finally {
       await extension.dispose();
     }
   });
 
-  it("moves a bound channel already open in the right rail to main without duplicating or corrupting a bound legacy main conversation", async () => {
+  // T-910 (replaces "moves a bound channel already open in the right rail to
+  // main"): the open channel is focused where it lives, never moved or copied.
+  it("focuses a bound channel already open in the right rail where it is, without duplicating or corrupting a bound legacy main conversation", async () => {
     const extension = registerBundledExtension(
       {
         id: "lens.nexus",
@@ -761,7 +775,7 @@ describe("useNavigation", () => {
       expect(chipSurfaceId).not.toBe("extension:lens.nexus:nexus-conversation:main");
       expect(result.current.layout.state.surfaces[chipSurfaceId]?.chatBinding).toBeUndefined();
 
-      // Clicking #Nexus in the left rail (bound) moves the existing right-rail tab into main cleanly.
+      // Clicking #Nexus in the left rail (bound) focuses the existing right-rail tab where it is.
       act(() => {
         result.current.navigation.to({
           kind: "extension-surface",
@@ -778,8 +792,14 @@ describe("useNavigation", () => {
         });
       });
 
-      expect(result.current.layout.state.regions.main.activeSurfaceId).toBe(rightChannelId);
-      expect(result.current.layout.state.surfaces[rightChannelId]?.regionAffinity).toBe("main");
+      expect(result.current.layout.state.regions.right.activeSurfaceId).toBe(rightChannelId);
+      expect(result.current.layout.state.activeSurfaceId).toBe(rightChannelId);
+      expect(result.current.layout.state.surfaces[rightChannelId]?.regionAffinity).toBe("right");
+      expect(
+        Object.values(result.current.layout.state.surfaces).filter(
+          (s) => s.chatBinding && JSON.stringify(s.chatBinding) === JSON.stringify(channelBinding),
+        ),
+      ).toHaveLength(1);
       expect(result.current.layout.state.surfaces[rightChannelId]?.params).toEqual({
         mode: "thread",
         target: "Nexus",
@@ -787,7 +807,6 @@ describe("useNavigation", () => {
         threadId: "t_nexus_1",
       });
       expect(result.current.layout.state.surfaces[rightChannelId]?.chatBinding).toEqual(channelBinding);
-      expect(result.current.layout.state.regions.right.activeSurfaceId).not.toBe(rightChannelId);
     } finally {
       await extension.dispose();
     }
@@ -821,7 +840,9 @@ describe("useNavigation", () => {
         kind: "extension-surface", extensionId: "lens.nexus", extensionSurfaceId: "nexus-conversation",
         params: chipParams, title: "# Ops",
       }));
-      expect(surfaceIdsInTree(hook.result.current.layout.state.regions.main.tree)).toEqual(surfaceIdsInTree(opened.state.regions.main.tree));
+      // T-910 r2: the restore kept main's shown tab (the channel); the root
+      // chat beside it was not tabbed in deliberately and left the layout.
+      expect(surfaceIdsInTree(hook.result.current.layout.state.regions.main.tree)).toEqual([opened.surfaceId]);
       expect(hook.result.current.navigation.canGoBack).toBe(false);
     } finally {
       hook.unmount();

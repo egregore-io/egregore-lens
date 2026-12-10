@@ -143,14 +143,26 @@ class ElectronAppHandle:
         write_line({"type": "event", "event": event, "payload": payload})
 
 
-def _error_response(message: dict[str, Any], error: str) -> dict[str, Any]:
+def _error_response(
+    message: dict[str, Any], error: str, code: str | None = None
+) -> dict[str, Any]:
     command = str(message.get("command") or "")
-    return {
+    response: dict[str, Any] = {
         "type": "response",
         "id": message.get("id"),
         "ok": False,
         "error": f"{command}: {error}" if command else error,
     }
+    if code:
+        response["code"] = code
+    return response
+
+
+def _error_code(exc: BaseException) -> str | None:
+    """A machine-readable code declared by the exception's TYPE (for example
+    SendNotAdmittedError.lens_error_code). Never derived from its text."""
+    code = getattr(type(exc), "lens_error_code", None)
+    return code if isinstance(code, str) and code else None
 
 
 async def _invoke_response(
@@ -175,7 +187,7 @@ async def _invoke_response(
         return response
     except Exception as exc:
         logger.exception("Electron bridge command failed: %s", command)
-        return _error_response(message, str(exc))
+        return _error_response(message, str(exc), _error_code(exc))
 
 
 async def invoke(message: dict[str, Any], app_handle: ElectronAppHandle) -> None:

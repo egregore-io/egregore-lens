@@ -514,184 +514,6 @@
     pointer-events: auto;
   }
 
-  .lens-floating-chat-window {
-    pointer-events: auto;
-    position: absolute;
-    inset-block-start: 0;
-    inset-inline-start: 0;
-    z-index: var(--lens-z-floating);
-    display: grid;
-    grid-template-rows: auto minmax(0, 1fr);
-    inline-size: min(31rem, calc(100vw - var(--lens-space-6)));
-    block-size: min(40rem, calc(100vh - 7rem));
-    min-block-size: min(18rem, calc(100vh - 7rem));
-    overflow: hidden;
-    border: var(--lens-border-width) solid var(--lens-border-default);
-    border-radius: var(--lens-radius-lg);
-    background: color-mix(in srgb, var(--lens-chrome-bg) 96%, var(--lens-surface-inset));
-    box-shadow: var(--lens-shadow-elevated);
-    color: var(--lens-text-primary);
-  }
-
-  .lens-floating-chat-window[data-compact="true"]:not([data-minimized="true"]):not([data-maximized="true"]) {
-    inline-size: min(26rem, calc(100vw - var(--lens-space-6)));
-    block-size: min(32rem, calc(100vh - 7rem));
-  }
-
-  /* Multiplex sidebar visible: give the window room for list + chat. */
-  .lens-floating-chat-window:not([data-minimized="true"]):has(.lens-floating-chat-sessions) {
-    inline-size: min(46rem, calc(100vw - var(--lens-space-6)));
-  }
-
-  /* Maximized: fill the whole workbench content area; the restore button
-     returns to the floating size and position. */
-  .lens-floating-chat-window[data-maximized="true"] {
-    inset: 0;
-    inline-size: auto;
-    block-size: auto;
-    min-block-size: 0;
-    border: 0;
-    border-radius: 0;
-  }
-
-  .lens-floating-chat-window[data-minimized="true"] {
-    grid-template-rows: auto;
-    inline-size: min(23rem, calc(100vw - var(--lens-space-6)));
-    block-size: auto;
-    min-block-size: 0;
-  }
-
-  .lens-floating-chat-body-row {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr);
-    min-block-size: 0;
-  }
-
-  .lens-floating-chat-body-row:has(.lens-floating-chat-sessions) {
-    grid-template-columns: 13rem minmax(0, 1fr);
-  }
-
-  .lens-floating-chat-sessions {
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
-    min-block-size: 0;
-    overflow-y: auto;
-    padding: var(--lens-space-2);
-    border-inline-end: 1px solid color-mix(in srgb, var(--lens-border-subtle) 70%, transparent);
-    background: color-mix(in srgb, var(--lens-bg-secondary) 60%, transparent);
-  }
-
-  .lens-floating-chat-session-row {
-    display: flex;
-    align-items: center;
-    gap: var(--lens-space-2);
-    border: 0;
-    border-radius: var(--lens-radius-md);
-    background: transparent;
-    padding: var(--lens-space-2);
-    font: inherit;
-    font-size: var(--lens-text-xs);
-    color: var(--lens-text-secondary);
-    text-align: start;
-    cursor: pointer;
-  }
-
-  .lens-floating-chat-session-row:hover {
-    background: var(--lens-bg-hover);
-  }
-
-  .lens-floating-chat-session-row[data-active="true"] {
-    background: var(--lens-row-selected, var(--lens-bg-hover));
-    color: var(--lens-text-primary);
-  }
-
-  .lens-floating-chat-session-main {
-    display: flex;
-    flex-direction: column;
-    flex: 1 1 auto;
-  }
-
-  .lens-floating-chat-session-sub {
-    font-size: var(--lens-text-micro);
-    color: var(--lens-text-faint);
-  }
-
-  .lens-floating-chat-main {
-    display: grid;
-    grid-template-rows: minmax(0, 1fr) auto auto;
-    min-block-size: 0;
-  }
-
-  /* Flex, not a fixed-column grid: the control set varies (sidebar toggle,
-     maximize, dock) and a fixed template wraps extras onto broken rows. */
-  .lens-floating-chat-header {
-    display: flex;
-    align-items: center;
-    gap: var(--lens-space-2);
-    min-block-size: 2.75rem;
-    padding: var(--lens-space-2);
-    border-block-end: 1px solid color-mix(in srgb, var(--lens-border-subtle) 70%, transparent);
-    background: color-mix(in srgb, var(--lens-bg-secondary) 82%, transparent);
-  }
-
-  .lens-floating-chat-window[data-minimized="true"] .lens-floating-chat-header {
-    border-block-end: 0;
-  }
-
-  .lens-floating-chat-drag {
-    inline-size: 1.75rem;
-    block-size: 1.75rem;
-    border: 0;
-    border-radius: 6px;
-    background: transparent;
-    color: var(--lens-text-muted);
-    cursor: grab;
-  }
-
-  .lens-floating-chat-drag:active {
-    cursor: grabbing;
-  }
-
-  .lens-floating-chat-drag:hover,
-  .lens-floating-chat-drag:focus-visible {
-    background: color-mix(in srgb, var(--lens-text-primary) 7%, transparent);
-    color: var(--lens-text-primary);
-    outline: 0;
-  }
-
-  .lens-floating-chat-title {
-    display: grid;
-    flex: 1 1 auto;
-    gap: 0.0625rem;
-  }
-
-  .lens-floating-chat-title-line {
-    font-size: var(--lens-text-sm);
-    font-weight: 650;
-    line-height: 1.25;
-  }
-
-  .lens-floating-chat-subtitle {
-    color: var(--lens-text-muted);
-    font-size: var(--lens-text-xs);
-    line-height: 1.2;
-  }
-
-  .lens-floating-chat-body {
-    display: grid;
-    grid-template-rows: minmax(0, 1fr);
-    min-block-size: 0;
-    overflow: hidden;
-    background: var(--lens-bg-primary);
-  }
-
-  .lens-floating-chat-surface-body > * {
-    min-block-size: 0;
-    min-inline-size: 0;
-    block-size: 100%;
-  }
-
   /* Bottom-right hidden corner trigger for floating last chat (T-594). */
   .lens-corner-chat-anchor {
     position: absolute;
@@ -782,26 +604,6 @@
     }
   }
 
-  .lens-floating-chat-composer-wrap {
-    padding: var(--lens-space-2);
-  }
-
-  .lens-floating-chat-auxbar {
-    width: 100%;
-    max-width: 100%;
-    border-radius: var(--lens-radius-lg);
-  }
-
-  .lens-floating-chat-composer {
-    border-block-start: var(--lens-border-width) solid
-      color-mix(in srgb, var(--lens-border-subtle) 70%, transparent);
-    padding-inline: var(--lens-space-2);
-  }
-
-  .lens-floating-chat-auxbar > .lens-floating-chat-composer:first-child {
-    border-block-start: 0;
-  }
-
   .lens-chat-shell-aux-chip[data-state="active"] {
     color: var(--lens-warning);
   }
@@ -813,13 +615,6 @@
     font-size: var(--lens-text-micro);
     color: var(--lens-text-muted);
     font-variant-numeric: tabular-nums;
-  }
-
-  .lens-floating-chat-mux-hint {
-    border-block-start: 1px solid color-mix(in srgb, var(--lens-border-subtle) 70%, transparent);
-    padding: var(--lens-space-1) var(--lens-space-3);
-    font-size: var(--lens-text-micro);
-    color: var(--lens-text-faint);
   }
 
   .lens-chat-wiki-link {
@@ -864,15 +659,6 @@
   .lens-chat-shell-history-rows {
     left: 0;
     right: 0;
-  }
-
-  /* T-648: Drop expensive GPU backdrop-filter blurs on floating chat windows
-     while panels or floating surfaces drag. Placed at the end of
-     @layer lens-features so it wins over earlier blur declarations. */
-  html[data-lens-panel-drag-active="true"] .lens-floating-chat-window,
-  html[data-lens-floating-drag-active="true"] .lens-floating-chat-window {
-    backdrop-filter: none;
-    -webkit-backdrop-filter: none;
   }
 }
 

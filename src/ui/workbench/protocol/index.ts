@@ -13,4 +13,5 @@ export * from "./contextScopeBinding";
 export * from "./terminalBinding";
 export * from "./surfaceDefinitions";
 export * from "./surfaceCardinality";
+export * from "./paneTabs";
 export * from "../contracts";

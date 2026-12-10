@@ -6,6 +6,7 @@ import { useLayoutPort, useLayoutPortOptional } from "@/stores/workbench/layout"
 import { buildExtensionSurfaceOpenInputs } from "@/stores/extensions/extensionStore";
 import { registerChatPaneBindingResolver } from "@/ui/workbench/protocol/chatPaneBinding";
 import { findLeaf, findSurfaceRegion } from "@/ui/workbench/protocol/layoutReducer";
+import { regionHasExclusiveOccupant } from "@/ui/workbench/protocol/surfaceCardinality";
 
 /** C40 discussions have a durable message address but no runtime session. */
 export function registerTaskDiscussionResolver() {
@@ -41,9 +42,25 @@ export function useOpenTaskTabOptional(): ((taskRef: string) => void) | null {
 
 /** The same door without a hook (a reference opened from any surface that has the layout). */
 export function openTaskTab(layout: LayoutPort, taskRef: string): void {
-  // A ticket opens as a tab of the right rail, never a bottom or side split of
-  // the surface it was clicked in (Owner 2026-11-25, T-129 opened under the
-  // dashboard from a channel in the rail).
+  // T-910 (Owner 2026-12-09, superseding the right-rail rule of 2026-11-25):
+  // a ticket opens as a tab in the pane right of the current one, or, when
+  // it is already open anywhere, its tab is focused where it is and flashes.
+  const refs = taskDiscussionRefs({ taskRef });
+  const [input] = refs
+    ? buildExtensionSurfaceOpenInputs({
+        extensionId: ACTION_BOARD_EXTENSION_ID,
+        surfaceId: ACTION_BOARD_TASK_SURFACE_ID,
+        params: refs,
+        title: refs.taskRef,
+        chatBinding: { resolverId: TASK_DISCUSSION_RESOLVER_ID, target: refs },
+      })
+    : [];
+  if (input && layout.openTab && !regionHasExclusiveOccupant(layout.state, "main")) {
+    if (layout.state.maximized) layout.restoreMaximizedSurface();
+    layout.openTab(input);
+    notifyTicketRailOpened();
+    return;
+  }
   openTaskDiscussionSide(layout, ACTION_BOARD_EXTENSION_ID, ACTION_BOARD_TASK_SURFACE_ID, { taskRef }, { rail: true });
   notifyTicketRailOpened();
 }
@@ -139,11 +156,11 @@ export function openTaskTabReplacing(layout: LayoutPort, taskRef: string, replac
   const floating = old ? state.floating.some((overlay) => overlay.ref.surfaceId === old.id) : false;
   const region = old ? state.regions[old.regionAffinity] : undefined;
   if (!old || floating || old.chatBinding?.resolverId !== TASK_DISCUSSION_RESOLVER_ID || !region ||
-      region.id !== "right" || state.maximized || state.surfaces[input.surfaceId]) {
+      (region.id !== "right" && region.id !== "main") || state.maximized || state.surfaces[input.surfaceId]) {
     openTaskTab(layout, refs.taskRef);
     return input.surfaceId;
   }
-  if (region.mode !== "open") layout.restoreRegion(region.id);
+  if (region.id !== "main" && region.mode !== "open") layout.restoreRegion(region.id);
   const id = layout.convertSurface(old.id, { ...input, regionAffinity: old.regionAffinity });
   layout.focusSurface(id);
   notifyTicketRailOpened();

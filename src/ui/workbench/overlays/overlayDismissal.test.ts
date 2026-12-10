@@ -4,7 +4,7 @@
  * Tests for:
  * 1. Each registered overlay kind has a `dismissal` config in the registry.
  * 2. `getDismissal` returns the config for a registered kind.
- * 3. Dialogs and FloatingChatWindow have correct dismissal semantics verified
+ * 3. Dialogs and floating windows have correct dismissal semantics verified
  *    via the overlay registry's dismissal config lookups.
  * 4. Zero live (non-test) references to OverlayContract / buildOverlayContract
  *    / createOverlayHost remain after deletion.

@@ -291,11 +291,8 @@ type NexusRowDetails = {
   producerMessageId: string | null;
   mode: ConversationMode | null;
   target: string;
-  surfaceRole: NexusSurfaceRole;
   replies: NexusReplyDetails | null;
 };
-
-type NexusSurfaceRole = "main" | "side";
 
 type NexusReplyDetails = {
   count: number;
@@ -343,7 +340,6 @@ function nexusRowFromMetadata(
     producerMessageId: producerMessageId === messageId ? producerMessageId : null,
     mode: conversationModeValue(nexus.mode),
     target: stringValue(nexus.target) ?? "",
-    surfaceRole: nexus.surfaceRole === "side" ? "side" : "main",
     replies,
   };
 }

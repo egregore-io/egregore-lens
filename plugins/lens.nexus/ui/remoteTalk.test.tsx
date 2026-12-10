@@ -31,7 +31,7 @@ import { AgentContextMenuContent, resolveCurrentAgentOpenAuthority } from "./com
 import { ContextMenu, ContextMenuTrigger } from "@/ui/design/primitives/overlays";
 import { SurfaceFrameContext } from "@/ui/workbench/frame/surfaceHeader";
 import { AgentsGrid } from "./components/AgentsGrid";
-import { makeConversation, makeSideChat } from "./components/Conversation";
+import { makeConversation } from "./components/Conversation";
 import { NewChannelModal } from "./components/NewChannelModal";
 import { PeerLinksView } from "./components/PeerLinksView";
 import { makeRailSection } from "./components/RailSection";
@@ -1182,7 +1182,7 @@ describe("qualification fixes: live DM updates, remote open routing, and human o
       expect(h.invoke).toHaveBeenCalledWith("dm_history", expect.objectContaining({
         name: "echo@owner-test",
         expectedGatewayUrl: h.gatewayUrl,
-      }));
+      }), { read: true });
     });
     const readsBefore = h.invoke.mock.calls.filter(([verb]) => verb === "dm_history").length;
 
@@ -1291,7 +1291,7 @@ describe("qualification fixes: live DM updates, remote open routing, and human o
         node: REMOTE_ONLINE.node!,
       };
       const view = render(<Conversation key="original" params={params} updateParams={() => {}} active />);
-      await waitFor(() => expect(h.invoke).toHaveBeenCalledWith("dm_history", expect.anything()));
+      await waitFor(() => expect(h.invoke).toHaveBeenCalledWith("dm_history", expect.anything(), { read: true }));
       await act(async () => {
         roster[0] = { ...REMOTE_ONLINE, agentId: "a_replacement", sessionId: "s_replacement" };
         await h.ui.store.refresh();
@@ -1423,7 +1423,7 @@ describe("qualification fixes: live DM updates, remote open routing, and human o
       expect(h.invoke).toHaveBeenCalledWith("dm_history", expect.objectContaining({
         name: REMOTE_ONLINE.name,
         expectedGatewayUrl: h.gatewayUrl,
-      }));
+      }), { read: true });
     } finally {
       h.ui.dispose();
     }
@@ -1453,7 +1453,7 @@ describe("qualification fixes: live DM updates, remote open routing, and human o
         expect(h.invoke).toHaveBeenCalledWith("dm_history", expect.objectContaining({
           name: REMOTE_ONLINE.name,
           expectedGatewayUrl: h.gatewayUrl,
-        }));
+        }), { read: true });
       });
       const input = await screen.findByRole("textbox");
       fireEvent.change(input, { target: { value: "captured gateway-a draft" } });
@@ -1541,7 +1541,7 @@ describe("qualification fixes: live DM updates, remote open routing, and human o
         expect(h.invoke).toHaveBeenCalledWith("dm_history", expect.objectContaining({
           name: REMOTE_ONLINE.name,
           expectedGatewayUrl: h.gatewayUrl,
-        }));
+        }), { read: true });
       });
       const readsBefore = h.invoke.mock.calls.filter(([verb]) => verb === "dm_history").length;
       const input = await screen.findByRole("textbox");
@@ -1606,7 +1606,7 @@ describe("qualification fixes: live DM updates, remote open routing, and human o
     try {
       await h.ui.store.refresh();
       const Conversation = makeConversation(h.ui);
-      const SideChat = makeSideChat(h.ui);
+      const SideChat = makeConversation(h.ui);
       const dmParams = {
         mode: "dm",
         target: REMOTE_ONLINE.name,
@@ -1701,7 +1701,7 @@ describe("qualification fixes: live DM updates, remote open routing, and human o
     try {
       await h.ui.store.refresh();
       const Conversation = makeConversation(h.ui);
-      const SideChat = makeSideChat(h.ui);
+      const SideChat = makeConversation(h.ui);
       const params = {
         mode: "dm",
         target: REMOTE_ONLINE.name,
@@ -2803,7 +2803,7 @@ describe("qualification fixes: live DM updates, remote open routing, and human o
     try {
       await h.ui.store.refresh();
       const Conversation = makeConversation(h.ui);
-      const SideChat = makeSideChat(h.ui);
+      const SideChat = makeConversation(h.ui);
       const params = {
         mode: "dm",
         target: REMOTE_ONLINE.name,

@@ -126,6 +126,13 @@ export type SurfaceInstance = {
   presentation?: "chat" | "view" | "inspector";
   /** Whether this surface may open in a detached OS window (gate-checked). */
   detachable?: boolean;
+  /**
+   * T-910 r2: deliberately tabbed into its pane (a drop on a strip, a dwell,
+   * an opener that named a pane). The main pane keeps such tabs across a
+   * restore; a plain open replaces main's one thing instead of adding a tab.
+   * An older build ignores this field.
+   */
+  tabbedIn?: boolean;
   /** Positive slot-ownership proof stamped ONLY when an explicit-ID collision
    * forced `avoidSurfaceIdCollision` to mint a fresh `id`. Never copied by
    * `surfaceOpenInputFromInstance` (so splits/clones never inherit it). */

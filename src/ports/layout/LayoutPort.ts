@@ -3,11 +3,13 @@ import type {
   LeftRailChromeMode,
   LeftRailDomain,
   OpenPaneInput,
+  OpenTabOptions,
   OptionalRegionId,
   PaneParams,
   RegionId,
   SurfaceOpenInput,
   SurfaceUpdateOptions,
+  TabDropTarget,
   TileDirection,
   TilePlacement,
   WindowBounds,
@@ -39,6 +41,12 @@ export type LayoutPort = {
   restoreLayout(state: WorkbenchLayoutState): void;
 
   openSurface(input: SurfaceOpenInput): string;
+  /** T-910: open as a tab in the work area (one instance per thing; the
+   *  kind's default pane unless `options.target` names one). Focuses and
+   *  flashes the existing tab when the thing is already open. */
+  openTab?(input: SurfaceOpenInput, options?: OpenTabOptions): string;
+  /** T-910: move an open tab onto a pane's strip or a pane's edge. */
+  moveTab?(surfaceId: string, target: TabDropTarget): void;
   // Merge params into a mounted surface (e.g. dashboard scope navigation).
   updateSurfaceParams(
     surfaceId: string,

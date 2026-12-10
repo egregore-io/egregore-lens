@@ -138,7 +138,7 @@ it("fetches durable changes and recording health for retained exact lanes on tra
   const authority = { agentId: binding.agentId, sessionId: binding.sessionId };
   const release = ui.retainSessionObserver("one", "s_one", authority);
   await ui.refreshSessionDelta("one", authority);
-  expect(invoke).toHaveBeenCalledWith("session_transcript", expect.objectContaining({ name: "one", ...authority, expectedGatewayUrl: binding.gateway }));
+  expect(invoke).toHaveBeenCalledWith("session_transcript", expect.objectContaining({ name: "one", ...authority, expectedGatewayUrl: binding.gateway }), { read: true });
   const before = invoke.mock.calls.filter(([verb]) => verb === "session_transcript").length;
   // No periodic polling timer fires while idle.
   await vi.advanceTimersByTimeAsync(8000);

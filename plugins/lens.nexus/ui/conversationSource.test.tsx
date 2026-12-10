@@ -142,16 +142,16 @@ describe("linked session pane on its captured Gateway", () => {
     expect(calls(invoke,"configure_model")).toHaveLength(1);
   });
 
-  it("review: one switch has one confirmation budget across main and side seats", async () => {
+  it("review: one switch has one confirmation budget across two panes on the same session", async () => {
     const { ui, invoke } = await harness(A, { ...modelCatalog, binding: { ...modelCatalog.binding, ...IDS } });
     await ui.refreshSessionModelCatalog("one", LINKED);
     const choice = ui.sessionModelSnapshot("one", LINKED).acpCatalog!.choices[1]!;
     await ui.configureSessionModel("one", choice, undefined, LINKED);
     const Main = makeConversation(ui);
-    const Side = makeConversation(ui, "side");
+    const Other = makeConversation(ui);
     vi.useFakeTimers();
     try {
-      render(<><Main active params={LINKED} updateParams={() => {}} /><Side active={false} params={LINKED} updateParams={() => {}} /></>);
+      render(<><Main active params={LINKED} updateParams={() => {}} /><Other active={false} params={LINKED} updateParams={() => {}} /></>);
       await act(async () => {});
       const baseline = calls(invoke, "models").length;
       for (let i = 0; i < 22; i++) await act(async () => { await vi.advanceTimersByTimeAsync(1000); });

@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import type { PluginContext, Unsubscribe } from "./plugin-api";
+import type { PluginContext } from "./plugin-api";
+import { acquireRuntimeWatch, runtimeStreamKnown } from "./runtimeWatchHub";
 import type { RuntimeReportBinding } from "./runtimeReportState";
-import { createRuntimeSnapshotState, normalizeGatewayUrl, reduceRuntimeSnapshotState, type RuntimeSnapshotState } from "./runtimeSnapshotState";
+import { createRuntimeSnapshotState, normalizeGatewayUrl, reduceRuntimeSnapshotState, restartRuntimeSnapshotState, type RuntimeSnapshotState } from "./runtimeSnapshotState";
 import { nextCompactionEpoch } from "./sessionStreamStore";
 import { clearCachedRuntimeSnapshot, writeCachedRuntimeSnapshot } from "./nexusStatusCache";
 
@@ -17,7 +18,6 @@ export function useRuntimeSnapshot(
     [ctx, gatewayUrl, binding?.agentId, binding?.runtimeId, sourceEpoch, viewerKey],
   );
   const [current, setCurrent] = useState<{ owner: object; state: RuntimeSnapshotState }>();
-  const [watchEpoch, setWatchEpoch] = useState(0);
   const streamSupportedRef = useRef(false);
   const pendingState = useMemo(
     () => (owner.binding ? createRuntimeSnapshotState(owner.binding) : undefined),
@@ -27,96 +27,94 @@ export function useRuntimeSnapshot(
     const target = owner.binding;
     const targetViewerKey = owner.viewerKey;
     if (!target || !ctx.events) return;
-    const watchId = crypto.randomUUID();
-    let cancelled = false, started = false, settled = false, failed = false;
-    let restart: ReturnType<typeof setTimeout> | undefined;
-    let listener: Unsubscribe;
     const initial = createRuntimeSnapshotState(target);
-    try {
-      listener = ctx.events.on("runtime-snapshot", (event: unknown) => {
-        if (cancelled || failed || !event || typeof event !== "object" || (event as Record<string, unknown>).watchId !== watchId) return;
-        const value = event as Record<string, unknown>;
-        if (value.kind === "closed" && typeof value.gatewayUrl === "string" && normalizeGatewayUrl(value.gatewayUrl) === target.gatewayUrl && value.agentId === target.agentId && !restart) {
-          // Authentication/source replacement revokes the backend reader. Reacquire current
-          // credentials in a fresh command; never mutate or revive the old watch.
-          restart = setTimeout(() => setWatchEpoch(epoch => epoch + 1), 1000);
-        }
-        setCurrent(previous => {
-          const next = reduceRuntimeSnapshotState(previous?.owner === owner ? previous.state : initial, event);
-          // T-1159: Persist accepted runtime snapshots in memory (debounced to storage)
-          // isolated by (gatewayUrl, viewerKey, agentId, runtimeId) so Session Brief
-          // and chat headers paint immediately on open, reload, or reconnect.
-          if (targetViewerKey !== undefined) {
-            if (next.phase === "ready" && next.runtimes) {
-              writeCachedRuntimeSnapshot(
+    let live = true;
+    const remember = (next: RuntimeSnapshotState, value: Record<string, unknown>) => {
+        // T-1159: Persist accepted runtime snapshots in memory (debounced to storage)
+        // isolated by (gatewayUrl, viewerKey, agentId, runtimeId) so Session Brief
+        // and chat headers paint immediately on open, reload, or reconnect.
+        if (targetViewerKey !== undefined) {
+          if (next.phase === "ready" && next.runtimes) {
+            writeCachedRuntimeSnapshot(
+              target.gatewayUrl,
+              target.agentId,
+              target.runtimeId,
+              {
+                runtime: next.runtime ?? null,
+                runtimes: next.runtimes,
+              },
+              targetViewerKey,
+            );
+          } else if (
+            value.kind === "frame" &&
+            value.frame &&
+            typeof value.frame === "object" &&
+            (value.frame as Record<string, unknown>).t === "runtime.unavailable"
+          ) {
+            const reason = (value.frame as Record<string, unknown>).reason;
+            if (reason === "unauthorized" || reason === "notFound") {
+              clearCachedRuntimeSnapshot(
                 target.gatewayUrl,
                 target.agentId,
                 target.runtimeId,
-                {
-                  runtime: next.runtime ?? null,
-                  runtimes: next.runtimes,
-                },
                 targetViewerKey,
               );
-            } else if (
-              value.kind === "frame" &&
-              value.frame &&
-              typeof value.frame === "object" &&
-              (value.frame as Record<string, unknown>).t === "runtime.unavailable"
-            ) {
-              const reason = (value.frame as Record<string, unknown>).reason;
-              if (reason === "unauthorized" || reason === "notFound") {
-                clearCachedRuntimeSnapshot(
-                  target.gatewayUrl,
-                  target.agentId,
-                  target.runtimeId,
-                  targetViewerKey,
-                );
-              }
             }
           }
-          return { owner, state: next };
-        });
+        }
+    };
+    const accept = (event: unknown) => {
+      if (!live || !event || typeof event !== "object") return;
+      const value = event as Record<string, unknown>;
+      setCurrent(previous => {
+        const next = reduceRuntimeSnapshotState(previous?.owner === owner ? previous.state : initial, event);
+        remember(next, value);
+        return { owner, state: next };
       });
-    } catch {
+    };
+    // T-910 r2.2: on join, the shared watch hands the state an always-on
+    // consumer with this binding holds (the same reducer, folded by the hub).
+    const seed = (state: RuntimeSnapshotState) => {
+      if (!live) return;
+      remember(state, {});
+      setCurrent({ owner, state });
+    };
+    const awaitSnapshot = () => {
+      if (!live) return;
+      setCurrent(previous => ({ owner, state: previous?.owner === owner
+        ? restartRuntimeSnapshotState(previous.state)
+        : initial }));
+    };
+    // T-910 story 2 r2: one shared watch per agent lane (runtimeWatchHub);
+    // this consumer only reduces its events for its own runtime and viewer.
+    awaitSnapshot();
+    const release = acquireRuntimeWatch(
+      ctx,
+      { gatewayUrl: target.gatewayUrl, agentId: target.agentId },
+      owner.sourceEpoch,
+      {
+        binding: target,
+        onSeed: seed,
+        onEvent: accept,
+        onRestart: awaitSnapshot,
+        onFailed: () => {
+          if (!live) return;
+          setCurrent(previous => ({ owner, state: { ...(previous?.owner === owner ? previous.state : initial), phase: "unavailable", awaitingRecovery: true, compactionInvalidatedEpoch: nextCompactionEpoch() } }));
+        },
+      },
+    );
+    if (!release) {
       // Older hosts have no declared runtime stream. Their REST view stays Snapshot-only.
+      live = false;
+      setCurrent(undefined);
       return;
     }
-    if (!listener.ready) { listener(); return; }
     streamSupportedRef.current = true;
-    setCurrent(previous => ({ owner, state: previous?.owner === owner
-      ? { ...previous.state, phase: "awaitingSnapshot", closed: false, generation: 0, sequence: 0, subscriptionId: "",
-          report: { ...previous.state.report, phase: "awaitingSnapshot" } }
-      : initial }));
-    const unwatch = () => {
-      void ctx.backend.invoke("runtime_unwatch", { watchId }).catch(error => ctx.fail("runtime_unwatch", error));
-    };
-    void listener.ready.then(async () => {
-      if (cancelled) return;
-      started = true;
-      try {
-        await ctx.backend.invoke("runtime_watch", { watchId, gatewayUrl: target.gatewayUrl, agentId: target.agentId });
-      } finally {
-        settled = true;
-        if (cancelled) unwatch();
-      }
-    }).catch(error => {
-      if (!cancelled) {
-        failed = true;
-        listener();
-        if (started) unwatch();
-        setCurrent(previous => ({ owner, state: { ...(previous?.owner === owner ? previous.state : initial), phase: "unavailable", awaitingRecovery: true, compactionInvalidatedEpoch: nextCompactionEpoch() } }));
-        ctx.fail("runtime_watch", error);
-      }
-    });
     return () => {
-      cancelled = true;
-      clearTimeout(restart);
-      listener();
-      // An IPC start can finish after unmount; its finally owns that exact cleanup.
-      if (started && settled) unwatch();
+      live = false;
+      release();
     };
-  }, [ctx, owner, watchEpoch]);
+  }, [ctx, owner]);
   if (current?.owner === owner) return current.state;
-  return streamSupportedRef.current ? pendingState : undefined;
+  return streamSupportedRef.current || runtimeStreamKnown(ctx) ? pendingState : undefined;
 }

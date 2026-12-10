@@ -5,7 +5,7 @@ import { toast } from "@/stores/toasts";
 import type { OperatorSessionIdentity } from "@/ui/workbench/contracts/types";
 import { useSurfaceFrameKey } from "@/ui/workbench/frame/surfaceHeader";
 import type { WorkbenchLayoutState } from "@/ui/workbench/protocol";
-import { syncOperatorShellDrawer } from "./openFloatingShell";
+import { sessionShellKeyOfTab } from "@/ui/terminal/shellTabs";
 
 export function operatorSessionShellKey(identity: OperatorSessionIdentity | undefined): string | null {
   if (!identity?.sessionId.trim()) return null;
@@ -54,12 +54,19 @@ export function openChatOperatorShell(layout: LayoutPort, frame: string, session
   else toast({ kind: "error", message: "This session’s Shell is not ready yet." });
 }
 
+/** While its own Shell tab is in use, the chat that owns that Shell keeps the selection
+ * (T-910 story 3: the session's Shell is a tab, not a drawer following the selection). */
+function isOwnShellTab(state: WorkbenchLayoutState, selection: Selection): boolean {
+  return selection.sessionKey !== null &&
+    sessionShellKeyOfTab(state, state.activeSurfaceId) === selection.sessionKey;
+}
+
 export function selectedOperatorShellSession(layout: LayoutPort): Selection | undefined {
   if (!layout.getState) return undefined;
   const selection = selected.get(layout.getState);
   const state = layout.getState();
   return selection && state.surfaces[selection.frame] &&
-    (state.activeSurfaceId === selection.frame || state.activeRegionId === "bottom" ||
+    (state.activeSurfaceId === selection.frame || isOwnShellTab(state, selection) ||
       isPairedInspector(state, selection.frame, selection.sessionKey))
     ? selection
     : undefined;
@@ -72,12 +79,11 @@ export function selectOperatorShellSession(layout: LayoutPort, frame: string, se
   if (previous?.frame !== frame || previous.sessionKey !== sessionKey) {
     selected.set(read, { frame, sessionKey });
   }
-  syncOperatorShellDrawer(layout, sessionKey ? { sessionKey } : {});
 }
 
-/** Only the selected workbench frame drives the drawer. While using the
- * drawer, its originating frame still owns the selection. A background chat
- * mounting or updating must never change either shell. */
+/** Only the selected workbench frame is the Shell selection. While using its
+ * own Shell tab, the originating frame still owns the selection. A background
+ * chat mounting or updating never changes it, and no Shell tab follows it. */
 export function useOperatorShellSelection(sessionKey: string | null) {
   const layout = useLayoutPortOptional();
   const frame = useSurfaceFrameKey();
@@ -86,7 +92,8 @@ export function useOperatorShellSelection(sessionKey: string | null) {
     if (!layout || !frame || !state?.surfaces[frame]) return;
     if (state.activeSurfaceId === frame ||
         isPairedInspector(state, frame, sessionKey) ||
-        (state.activeRegionId === "bottom" && selectedOperatorShellSession(layout)?.frame === frame)) {
+        (selectedOperatorShellSession(layout)?.frame === frame &&
+          sessionShellKeyOfTab(state, state.activeSurfaceId) === sessionKey)) {
       selectOperatorShellSession(layout, frame, sessionKey);
     }
   }, [frame, layout, sessionKey]);

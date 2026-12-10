@@ -5,7 +5,7 @@ import {
   paneContributionIdForPane,
   surfaceIdsInTree,
 } from "@/ui/workbench/protocol";
-import { notifySurfaceOpenRequested } from "@/stores/workbench/layout/surfaceReveal";
+import { notifySurfaceOpenRequested, notifySurfaceRevealed } from "@/stores/workbench/layout/surfaceReveal";
 import { isSlotStateAllowed, useLayoutPort } from "@/stores/workbench/layout";
 import { uiDebug } from "@/lib/uiLog";
 import type {
@@ -20,6 +20,8 @@ import { FILES_SURFACE_ID, type WorkspaceFilesMode } from "@/ui/features/files/f
 import { BROWSER_SURFACE_ID } from "@/ui/features/browser/browserSurface";
 import { MOCKUPS_SURFACE_ID } from "@/ui/features/mockups/mockupsSurface";
 import { openWorkspaceFilesPane } from "./openWorkspaceFilesPane";
+import { regionHasExclusiveOccupant } from "@/ui/workbench/protocol/surfaceCardinality";
+import { findOpenTab } from "@/ui/workbench/protocol/layoutReducer";
 
 const ACTIVATE_PANE_EVENT = "lens:activate-pane";
 const SURFACE_PARAMS_UPDATE_EVENT = "lens:surface-params-update";
@@ -132,6 +134,45 @@ export function usePaneActivationEvents(): void {
           ...(mode === "browse" || mode === "edit" ? { mode } : {}),
           floatIfRightUnavailable: !explicitSlot,
         }));
+        return;
+      }
+      // T-910: a browser with no seat asked for is a work-area tab: focused
+      // where it already is, else opened in the bottom split (main-v3
+      // placement, DEFAULT_PANE_TARGET.browser), created if absent.
+      if (
+        surfaceKind === "browser" &&
+        !explicitSlot &&
+        !exclusive &&
+        tiledLayout.openTab &&
+        !regionHasExclusiveOccupant(tiledLayout.state, "main")
+      ) {
+        if (tiledLayout.state.maximized) tiledLayout.restoreMaximizedSurface();
+        // Revealing is visibility-only: the one Browser tab, wherever it is,
+        // is focused without refreshing its bindings or pages.
+        const existingBrowser =
+          event.detail?.reveal === true
+            ? findOpenTab(tiledLayout.state, { kind: "browser" })
+            : null;
+        if (existingBrowser) {
+          if (existingBrowser.placement === "floating") {
+            tiledLayout.focusFloatingSurface(existingBrowser.overlayId);
+          } else {
+            if (existingBrowser.regionId !== "main" && existingBrowser.regionId !== "left") {
+              revealSlot(existingBrowser.regionId, tiledLayout);
+            }
+            tiledLayout.focusSurface(existingBrowser.surface.id);
+          }
+          notifySurfaceOpenRequested({ surfaceId: existingBrowser.surface.id });
+          notifySurfaceRevealed(existingBrowser.surface.id);
+          resolveSurface(existingBrowser.surface.id);
+          return;
+        }
+        resolveSurface(
+          tiledLayout.openTab({
+            kind: "browser",
+            ...(paneInput.title ? { title: paneInput.title } : {}),
+          }) || undefined,
+        );
         return;
       }
       if (

@@ -61,12 +61,15 @@ type PendingRestartConfirm = {
   authority: AgentMemoryAuthority;
 };
 
-export function normalizeNexusSettingsSection(
-  raw: unknown,
-): NexusSettingsSection {
-  if (raw === "gateway") return "gateway";
-  if (raw === "devices") return "devices";
-  return "memory";
+/** A settings route: a known section, or "unavailable" for one this build does not have. */
+export type NexusSettingsRoute = NexusSettingsSection | "unavailable";
+
+export function normalizeNexusSettingsSection(raw: unknown): NexusSettingsRoute {
+  // Only a missing section lands on the default; an unknown one never silently
+  // opens a different section.
+  if (raw === undefined || raw === null || raw === "") return "memory";
+  if (raw === "memory" || raw === "devices" || raw === "gateway") return raw;
+  return "unavailable";
 }
 
 export function NexusSettingsView({
@@ -77,7 +80,7 @@ export function NexusSettingsView({
   onSetGateway,
 }: {
   ui: NexusUi;
-  section: NexusSettingsSection;
+  section: NexusSettingsRoute;
   onSection: (next: NexusSettingsSection) => void;
   onBack: () => void;
   onSetGateway: (url: string | null) => Promise<void>;
@@ -779,6 +782,15 @@ export function NexusSettingsView({
                 )}
               </div>
             </div>
+          ) : section === "unavailable" ? (
+            <section
+              className="nx-settings-panel"
+              data-testid="nexus-settings-unavailable"
+            >
+              <p className="nx-settings-note">
+                This settings page isn't available yet.
+              </p>
+            </section>
           ) : section === "devices" ? (
             <div data-testid="nexus-settings-devices">
               <DevicesRemoteAccessView

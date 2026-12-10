@@ -348,13 +348,11 @@ export function useProjectsRailModel() {
       setSessionsError(null);
       try {
         const existingProject = findProjectByName(projects, projectName);
-        const updated = await archivePort.setSessionProject(session.id, {
+        // The backend acknowledges with `true`; the refresh reads the result.
+        await archivePort.setSessionProject(session.id, {
           project_id: existingProject?.id ?? null,
           project_name: existingProject ? null : projectName,
         });
-        setSessions((prev) =>
-          prev.map((item) => (item.id === updated.id ? updated : item)),
-        );
         await refresh();
       } catch (e) {
         setSessionsError(`Add to project failed: ${String(e)}`);
@@ -530,12 +528,9 @@ export function useProjectsRailModel() {
       if (session.project_id === project.id) return;
       setSessionsError(null);
       try {
-        const updated = await archivePort.setSessionProject(session.id, {
+        await archivePort.setSessionProject(session.id, {
           project_id: project.id,
         });
-        setSessions((prev) =>
-          prev.map((item) => (item.id === updated.id ? updated : item)),
-        );
         await refresh();
       } catch (e) {
         setSessionsError(`Add to project failed: ${String(e)}`);
@@ -549,12 +544,9 @@ export function useProjectsRailModel() {
     async (session: SessionMeta) => {
       setSessionsError(null);
       try {
-        const updated = await archivePort.setSessionProject(session.id, {
+        await archivePort.setSessionProject(session.id, {
           project_name: "",
         });
-        setSessions((prev) =>
-          prev.map((item) => (item.id === updated.id ? updated : item)),
-        );
         await refresh();
       } catch (e) {
         setSessionsError(`Remove from project failed: ${String(e)}`);
@@ -612,6 +604,11 @@ export function useProjectsRailModel() {
     openWorkspaceFilesPane(layout, { mode: "browse", floatIfRightUnavailable: true });
   }, [layout]);
   const openBrowserSurface = useCallback(() => {
+    // T-910: the rail opens a work-area tab (or focuses the open one).
+    if (layout.openTab) {
+      layout.openTab({ kind: "browser", title: "Browser" });
+      return;
+    }
     layout.openSurface({
       kind: "browser",
       title: "Browser",

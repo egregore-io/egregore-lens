@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createTestRuntime, LensRuntimeProvider } from "@/runtime";
 import { WorkbenchEngineProvider } from "@/stores/workbench/engine";
@@ -41,7 +41,7 @@ function mount(tabs: ReadonlyArray<"logs" | "terminal" | "files">) {
     layout = useLayoutPort();
     return <>
       <TiledLayout port={layout} renderSurface={(surface) => <div>{surface.title}</div>} />
-      <RailStripSeat port={layout} />
+      <div data-testid="rail-seat"><RailStripSeat port={layout} /></div>
     </>;
   }
   const view = render(
@@ -59,7 +59,9 @@ function mount(tabs: ReadonlyArray<"logs" | "terminal" | "files">) {
 it("pairs a singleton Files tab with an existing rail tab through the real Split button", () => {
   const harness = mount(["logs", "files"]);
   const [logs, files] = harness.opened;
-  const button = harness.view.getByRole("button", { name: /^Split right/ });
+  // The rail pane's own Split right, in the rail's seated row (T-910: the
+  // work-area pane now draws its own row with a Split right of its own).
+  const button = within(harness.view.getByTestId("rail-seat")).getByRole("button", { name: /^Split right/ });
   fireEvent.click(button);
   const tree = harness.layout.state.regions.right.tree!;
   expect(tree.type).toBe("split");

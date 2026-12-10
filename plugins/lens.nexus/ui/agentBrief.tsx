@@ -220,7 +220,7 @@ export function AgentBrief({
     try {
       const result = await ui.ctx.backend.invoke<{ runtimes: NexusRuntime[] }>(
         "agent_runtimes",
-        { agentId: authority?.agentId ?? name },
+        { agentId: authority?.agentId ?? name }, { read: true },
       );
       return authority ? result.runtimes.filter(row => row.agentId === authority.agentId && row.runtimeId === authority.sessionId) : result.runtimes;
     } catch {
@@ -397,7 +397,7 @@ export function AgentBrief({
           return await ui.ctx.backend.invoke<{
             groups: readonly SessionArtifactGroup[];
             total: number;
-          }>("session_artifacts", args);
+          }>("session_artifacts", args, { read: true });
         } catch (error) {
           // The shared artifact cache retains its last verified projection on
           // rejection; report through Lens's visible failure door as well.

@@ -12,7 +12,7 @@ import {
 } from "@/plugin/projectIntegrationSideOpen";
 import { registerChatRowRenderer } from "@/ui/features/chat/rendering/chatRenderRegistry";
 import { SurfaceFrameContext } from "@/ui/workbench/frame/surfaceHeader";
-import { makeConversation, makeSideChat } from "./components/Conversation";
+import { makeConversation } from "./components/Conversation";
 import {
   classifySideChatBinding,
   exactAgentParamsAgree,
@@ -161,7 +161,7 @@ describe("exact agent side chat: render, restore and rename", () => {
     first.ui.dispose();
     // A fresh plugin instance renders the persisted params and binding.
     const { ui, invoke } = await harness();
-    const SideChat = makeSideChat(ui);
+    const SideChat = makeConversation(ui);
     render(<SideChat params={opened.params} chatBinding={opened.chatBinding} active updateParams={() => {}} />);
     await act(async () => {});
 
@@ -180,7 +180,7 @@ describe("exact agent side chat: render, restore and rename", () => {
     const { ui, invoke } = await harness();
     const opened = exactAgentSideChatTarget(AGENT_SESSION, "alpha", "project-7");
     invoke.mockClear();
-    const SideChat = makeSideChat(ui);
+    const SideChat = makeConversation(ui);
     render(
       <SideChat params={{ ...opened.params, ...change }} chatBinding={opened.chatBinding} active updateParams={() => {}} />,
     );
@@ -195,7 +195,7 @@ describe("exact agent side chat: render, restore and rename", () => {
     const { ui, invoke } = await harness();
     const opened = exactAgentSideChatTarget(AGENT_SESSION, "alpha", "project-7");
     invoke.mockClear();
-    const SideChat = makeSideChat(ui);
+    const SideChat = makeConversation(ui);
     render(
       <SideChat
         params={opened.params}
@@ -213,7 +213,7 @@ describe("exact agent side chat: render, restore and rename", () => {
     const { ui, invoke, roster } = await harness();
     const opened = exactAgentSideChatTarget(AGENT_SESSION, "alpha", "project-7");
     const updateParams = vi.fn();
-    const SideChat = makeSideChat(ui);
+    const SideChat = makeConversation(ui);
     render(<SideChat params={opened.params} chatBinding={opened.chatBinding} active updateParams={updateParams} />);
     await act(async () => {});
     expect(updateParams).not.toHaveBeenCalled();
@@ -241,7 +241,7 @@ describe("exact agent side chat: render, restore and rename", () => {
     const sessionBinding = exactAgentSideChatBinding(remoteIdentity, "alpha@box2");
     const sessionParams = { mode: "session", target: "alpha@box2", ...remoteIdentity, projectId: "project-7" };
     const updateParams = vi.fn();
-    const SideChat = makeSideChat(ui);
+    const SideChat = makeConversation(ui);
     render(<SideChat params={sessionParams} chatBinding={sessionBinding} active updateParams={updateParams} />);
     await act(async () => {});
 
@@ -260,7 +260,7 @@ describe("exact agent side chat: render, restore and rename", () => {
     const { ui, roster } = await harness([local, remote]);
     const opened = exactAgentSideChatTarget(AGENT_SESSION, "alpha", "project-7");
     const updateParams = vi.fn();
-    const SideChat = makeSideChat(ui);
+    const SideChat = makeConversation(ui);
     render(<SideChat params={opened.params} chatBinding={opened.chatBinding} active updateParams={updateParams} />);
     await act(async () => {});
     expect(updateParams).not.toHaveBeenCalled();
@@ -277,7 +277,7 @@ describe("exact agent side chat: render, restore and rename", () => {
     );
     const opened = exactAgentSideChatTarget(AGENT_SESSION, "alpha", "project-7");
     const updateParams = vi.fn();
-    const SideChat = makeSideChat(ui);
+    const SideChat = makeConversation(ui);
     render(<SideChat params={opened.params} chatBinding={opened.chatBinding} active updateParams={updateParams} />);
     await act(async () => {});
     expect(updateParams).not.toHaveBeenCalled();
@@ -286,37 +286,10 @@ describe("exact agent side chat: render, restore and rename", () => {
     const other = await harness([
       { name: "alpha-2", agentId: "a_alpha", sessionId: "s_2", agent: "claude", presence: "online" },
     ]);
-    const SideChatOther = makeSideChat(other.ui);
+    const SideChatOther = makeConversation(other.ui);
     render(<SideChatOther params={opened.params} chatBinding={opened.chatBinding} active updateParams={updateParams} />);
     await act(async () => {});
     expect(updateParams).not.toHaveBeenCalled();
-  });
-
-  it("scopes the tab-inspect gesture to the exact tab when two agents share a name", async () => {
-    const { ui } = await harness([
-      { name: "alpha", agentId: "a_alpha", sessionId: "s_1", agent: "claude", presence: "online" },
-      { name: "alpha", agentId: "a_twin", sessionId: "s_9", agent: "claude", presence: "online" },
-    ]);
-    const first = exactAgentSideChatTarget(AGENT_SESSION, "alpha", "project-7");
-    const twin = exactAgentSideChatTarget({ gatewayUrl: GATEWAY, agentId: "a_twin", sessionId: "s_9" }, "alpha", "project-7");
-    const SideChat = makeSideChat(ui);
-    render(
-      <>
-        <SideChat params={first.params} chatBinding={first.chatBinding} active updateParams={() => {}} />
-        <SideChat params={twin.params} chatBinding={twin.chatBinding} active updateParams={() => {}} />
-      </>,
-    );
-    await act(async () => {});
-    await act(async () => {
-      window.dispatchEvent(
-        new CustomEvent("lens:pane-tab-inspect", {
-          detail: { extensionId: "lens.nexus", extensionSurfaceId: "nexus-side-chat", params: twin.params },
-        }),
-      );
-    });
-
-    expect(screen.getAllByTestId("nexus-side-chat-brief")).toHaveLength(1);
-    expect(screen.getAllByTestId("nexus-conversation")).toHaveLength(1);
   });
 
   it("normalizes complete pre-upgrade session targets while refusing name-only or distinct identities", () => {
@@ -471,7 +444,7 @@ describe("exact agent side chat: render, restore and rename", () => {
   it("keys active session drafts by surfaceId so moving one split transfers only its own draft and leaves concurrent splits intact", async () => {
     const { ui } = await harness();
     const Conversation = makeConversation(ui);
-    const SideChat = makeSideChat(ui);
+    const SideChat = makeConversation(ui);
     const sharedParams = { mode: "session", target: "alpha", ...AGENT_SESSION };
 
     const view = render(
@@ -576,7 +549,7 @@ describe("exact agent side chat: render, restore and rename", () => {
       const liveTarget = exactAgentSideChatTarget(liveIdentity, "alpha", "project-7");
       const closeGhost = vi.fn();
       const closeLive = vi.fn();
-      const SideChat = makeSideChat(ui);
+      const SideChat = makeConversation(ui);
 
       render(
         <>
@@ -703,7 +676,7 @@ describe("exact agent side chat: render, restore and rename", () => {
       await ui.store.refresh();
 
       const ghostTarget = exactAgentSideChatTarget(AGENT_SESSION, "alpha", "project-7");
-      const SideChat = makeSideChat(ui);
+      const SideChat = makeConversation(ui);
 
       render(
         <SideChat

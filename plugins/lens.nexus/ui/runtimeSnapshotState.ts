@@ -74,6 +74,19 @@ export function createRuntimeSnapshotState(binding: RuntimeReportBinding): Runti
   return { phase: "awaitingSnapshot", generation: 0, sequence: 0, subscriptionId: "", report: createRuntimeReportState(normalized), closed: false, awaitingRecovery: false, compactionInvalidatedEpoch: 0 };
 }
 
+/**
+ * A consumer's state when its watch is replaced after the reader closed
+ * (T-910 r2.3): the connection coordinates reset so the new watch's first
+ * `connecting` is accepted, while the report high-water mark, the last
+ * accepted roster and the recovery latch are kept. The mounted hook and the
+ * shared watch hub both use this, so a late consumer keeps exactly what an
+ * always-on consumer keeps.
+ */
+export function restartRuntimeSnapshotState(state: RuntimeSnapshotState): RuntimeSnapshotState {
+  return { ...state, phase: "awaitingSnapshot", closed: false, generation: 0, sequence: 0, subscriptionId: "",
+    report: { ...state.report, phase: "awaitingSnapshot" } };
+}
+
 /** The integration watch ID is checked by the hook. Socket generation is Lens transport
  * provenance, not a public native observer token. Snapshot sequence never replaces reportRevision.
  */

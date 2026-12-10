@@ -19,7 +19,8 @@ behavior and row/input authority are unchanged. A delayed steer refusal settles
 its own operation without clearing newer stamped activity.
 
 T-975's [local Run slice](./terminal-binding.md#run-a-chat-block-in-the-operator-terminal-t-975-local-slice)
-defines one persistent user Shell per exact session ID in the bottom drawer.
+defines one persistent user Shell per exact session ID, as its own Shell tab
+in the work area's bottom split (T-910 story 3), plus one Main shell.
 An explicit Shell click or Run can start it in the verified project or local
 session folder. Run executes immediately at its idle prompt; passive
 selection and attachments cannot start it. It is independent of agent shells.
@@ -162,7 +163,7 @@ than inferring durable offline state.
 | C4 | Wire command naming `<domain>.*` | [wire-naming.md](./wire-naming.md) | liv (cara countersign) | liv | 🟩 ENFORCED | registration door (command.py KERNEL_DOMAINS + register_wire_domain) · plugin-namespace door (host.py assert_plugin_namespace) · ts transport `WireCommandId` template type + runtime guard · 2 bare calls canonicalized |
 | C5 | Design-token binding | [design-token-binding.md](./design-token-binding.md) | ellie | percy gate | 🟩 ENFORCED | `/home/developer/Projects/egregore-lens/src/ui/design/tokens/designTokenRegistry.ts` + shared row, ticket, tone and dialog presentation + style audit in CI |
 | C6 | Gateway/sidecar resolution | [gateway-resolution.md](./gateway-resolution.md) | cara | cara | 🟩 DONE | 🟩 ENFORCED — merged + liv kill-test (real SIGKILL, dead-pid skip, zero-restart re-resolution). Reference pattern for discovered services. |
-| C8 | SurfaceOpenInput smuggling audit | [surface-open-input.md](./surface-open-input.md) | cara | percy gate | 🟩 ENFORCED | `/home/developer/Projects/egregore-lens/src/ui/workbench/protocol/surfaceOpenInputContract.ts` + openSurface door |
+| C8 | SurfaceOpenInput smuggling audit | [surface-open-input.md](./surface-open-input.md) | cara | percy gate | 🟩 ENFORCED | `/home/developer/Projects/egregore-lens/src/ui/workbench/protocol/surfaceOpenInputContract.ts` + openSurface door. T-910 r2.2: a deliberate tab-in rides the open's placement (`OpenTabOptions.asTab`, I5), never a `SurfaceOpenInput` field; `tabbedIn` is reducer-stamped. |
 | C9 | Extension→pane adapter completeness | [extension-pane-adapter.md](./extension-pane-adapter.md) | percy | percy | 🟩 DONE | 🟩 ENFORCED — exhaustive key policy live |
 | C10 | Session lanes = plain 1:1 chat | [session-lane-purity.md](./session-lane-purity.md) | cara | cara | 🟩 ENFORCED | DEV hard-error in `buildChatContract` via `src/ui/workbench/contracts/chatLanePurity.ts` (exhaustive built-in-kind record); gates `chatLanePurity.test.ts` I1–I3 |
 | C11 | Composer attachment core | [composer-attachments.md](./composer-attachments.md) | ellie | percy gate | 🟩 ENFORCED | `/home/developer/Projects/egregore-lens/src/ui/features/chat/composer/composerAttachmentContract.ts` + composer surface audit |
@@ -218,7 +219,7 @@ than inferring durable offline state.
 | L5 | Session lifecycle (reserve/rewind/fork) | [session-lifecycle.md](./session-lifecycle.md) | warden | beatrice | 🟩 DONE | 🟩 ENFORCED — I4/I5 target resolver live; lifecycle door gates I1-I3/I6-I9 enforced in session admin + FE guard preservation tests |
 | L6 | Rail composition/order | [rail-composition.md](./rail-composition.md) | cara | beatrice | 🟩 DONE | 🟩 ENFORCED — `buildRailComposition` + ProjectsRail standard/takeover band-order gates; Projects Center Fleet controls retire on project refresh (`useProjectLinkedFleet.test.tsx`, `ProjectRailAgentsChannels.test.tsx`) |
 | L7 | Overlay/toast host authority | [overlay-host.md](./overlay-host.md) | oscar | oscar | 🟠 IN BUILD | 🟠 gate in build (oscar, active WIP) — single-mount authority, hard reject |
-| L8 | Native↔plugin door symmetry | [door-symmetry.md](./door-symmetry.md) | oscar | oscar (after L7) | 🟦 QUEUED | 🟦 gate queued behind L7 — ctx.nav declared-id gate + check:ui-architecture promotion |
+| L8 | Native↔plugin door symmetry | [door-symmetry.md](./door-symmetry.md) | oscar | oscar (after L7) | 🟦 QUEUED | 🟦 gate queued behind L7 — ctx.nav declared-id gate + check:ui-architecture promotion. T-910 r2.2: `ctx.nav.openSurface` `asTab` ↔ native `openAsTabInMain` (I6); `ctx.backend.invoke` admission lanes `read`/`cleanup`, Stop always admitted (I7; r2.3: an owed cleanup is never dropped before it is sent, retried on failure, one per key); check:ui-architecture covers `plugins/` for the layout store. |
 
 | — | Tiling/claims (L4) | code-as-spec — `src/ui/workbench/protocol/tiling.ts` + `conformanceGate.ts` | — | — | 🟩 DONE | flipped on audit evidence |
 
@@ -283,7 +284,7 @@ Supporting gates: CI-ization of the conformance suite — ✅ DONE (liv; `test:c
 
 - 2026-11-30 — T-594 updates [L7 I2](./overlay-host.md#3-invariants-testable-statements--each-becomes-a-conformance-test):
   the single `escapeCoordinator` now seats floating workbench windows
-  (`registerFloatingEscapeDismissal`, e.g. `FloatingChatWindow`) between modal
+  (`registerFloatingEscapeDismissal` / `bindFloatingEscapeDismissal`, e.g. a floating surface) between modal
   overlays/dialogs and takeover/exclusive exits, and seats portaled modal
   dialogs (`bindModalEscapeDismissal`: reference overlays, Action Board ticket
   pop-up, Overview decision pop-up, Nexus sign-in dialog) directly after host-managed `OverlayHost`

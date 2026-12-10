@@ -1380,8 +1380,11 @@ describe("ComposerInput image attachments", () => {
     await waitFor(() => expect(mockSurfaceUserActionError).toHaveBeenCalledWith(
       new Error(reason), expect.objectContaining({ action: "message.send" }),
     ));
+    // T-969: a send from a draft store carries its exact attempt witness.
     expect(mockSendMessage).toHaveBeenCalledWith({
-      text, attachments: [expect.objectContaining({ path: attachment.path })],
+      text,
+      attachments: [expect.objectContaining({ path: attachment.path })],
+      attemptId: expect.stringMatching(new RegExp(`/${draftStore.id}/1$`)),
     });
     expect(draftStore.getSnapshot()).toMatchObject({ text, attachments: [attachment] });
     expect(screen.getByText("cat.png")).toBeTruthy();

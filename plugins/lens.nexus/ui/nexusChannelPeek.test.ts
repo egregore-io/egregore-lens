@@ -95,7 +95,7 @@ describe("nexusChannelPeek", () => {
       name: "Nexus",
       limit: 2,
       expectedGatewayUrl: GATEWAY,
-    });
+    }, { read: true });
 
     historyRows.mockResolvedValueOnce({
       entries: [
@@ -126,7 +126,7 @@ describe("nexusChannelPeek", () => {
       name: "Nexus",
       limit: 8,
       expectedGatewayUrl: GATEWAY,
-    });
+    }, { read: true });
     expect(session!.getSnapshot()!.messages).toHaveLength(3);
 
     unsub();

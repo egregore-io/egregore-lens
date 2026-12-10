@@ -90,7 +90,7 @@ the kind.
   blocking fall-through — followed by fallback registered portaled modal dialogs
   via `bindModalEscapeDismissal`, such as the Nexus sign-in dialog, in LIFO
   order), then floating workbench windows
-  (`registerFloatingEscapeDismissal`, e.g. `FloatingChatWindow`, in LIFO order),
+  (`registerFloatingEscapeDismissal` / `bindFloatingEscapeDismissal`, e.g. a floating surface, in LIFO order),
   then active takeover exit, then non-takeover exclusive exit
   (`OverlayHost.tsx:58-92`, `escapeCoordinator.ts`). A direct-mount modal cannot
   install its own Escape listener that pre-empts the coordinator.

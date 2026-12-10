@@ -71,8 +71,11 @@ function renderChat() {
   return render(<ChatPanel contract={contract} />);
 }
 
+// T-910 (main-v3; replaces the forced right-rail slot): a chat file click asks for the
+// one shared Editor without forcing the rail. The Editor is focused where it already is,
+// else opened as a tab in the top pane; the open still addresses that exact Editor.
 function expectRailOpen(path: string) {
-  expect(routes.activate).toHaveBeenCalledExactlyOnceWith("files", { slot: "right", reveal: true, filesMode: "edit" });
+  expect(routes.activate).toHaveBeenCalledExactlyOnceWith("files", { reveal: true, filesMode: "edit" });
   expect(routes.open).toHaveBeenCalledExactlyOnceWith(path, { targetSurfaceId: "existing-editor-id" });
 }
 
@@ -129,10 +132,10 @@ describe("chat transcript file opens", () => {
     routes.activate.mockReturnValue(undefined);
     renderChat();
     fireEvent.click(await screen.findByRole("link", { name: plainPath }));
-    expect(routes.activate).toHaveBeenCalledExactlyOnceWith("files", { slot: "right", reveal: true, filesMode: "edit" });
+    expect(routes.activate).toHaveBeenCalledExactlyOnceWith("files", { reveal: true, filesMode: "edit" });
     expect(routes.open).not.toHaveBeenCalled();
     expect(routes.toast).toHaveBeenCalledExactlyOnceWith({
-      kind: "error", message: "Could not open the file in the right rail.",
+      kind: "error", message: "Could not open the file.",
     });
   });
 

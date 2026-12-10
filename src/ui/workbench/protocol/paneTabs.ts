@@ -1,0 +1,278 @@
+import { TASK_DISCUSSION_RESOLVER_ID } from "@/ports/extensions/taskDiscussionTarget";
+import type {
+  SurfaceInstance,
+  SurfaceOpenInput,
+  TileLeaf,
+  TileNode,
+  TileSplit,
+  WorkbenchLayoutState,
+} from "./tiling";
+
+// ---------------------------------------------------------------------------
+// Panes and their tabs (T-910 story 1). A pane is a TileLeaf of the work
+// area's tile tree; its tabs are `tabSurfaceIds` in order; its active tab is
+// `surfaceId`. Pure helpers only: the reducer (layoutReducer.openTab/moveTab)
+// does the state changes.
+// ---------------------------------------------------------------------------
+
+/** Where a new tab goes. */
+export type PaneTarget =
+  /** The main (top, chat) pane: the first pane holding a chat, else the first pane. */
+  | "main"
+  /** The work area's bottom split, spanning the work area; created if absent. */
+  | "bottom"
+  /** A tab in the pane to the right of the current one (split if none). Never a default. */
+  | "right"
+  /** A tab in the pane below the current one (split if none). Never a default. */
+  | "below"
+  /** A tab in the current pane. */
+  | "current";
+
+/** The kinds the default-placement table knows. */
+export type TabPlacementKind =
+  | "chat"
+  | "terminal"
+  | "browser"
+  | "file"
+  | "ticket"
+  | "page"
+  | "plugin"
+  | "other";
+
+/**
+ * Default placement per kind, as the approved main-v3 mock-up draws it (Owner,
+ * 2026-12-09): the top pane holds the chat and takes the Files tab, tickets,
+ * pages and plugin views as tabs in its strip; terminals and the Browser tab
+ * go into the bottom split. Nothing opens to the right by default. The ONE
+ * table: change a default here. An opener may still name its own target.
+ */
+export const DEFAULT_PANE_TARGET: Readonly<Record<TabPlacementKind, PaneTarget>> = {
+  chat: "main",
+  file: "main",
+  ticket: "main",
+  page: "main",
+  plugin: "main",
+  terminal: "bottom",
+  browser: "bottom",
+  other: "current",
+};
+
+type PlacementSource = Pick<
+  SurfaceInstance,
+  | "kind"
+  | "sessionId"
+  | "chatBinding"
+  | "extensionId"
+  | "extensionSurfaceId"
+  | "params"
+  | "terminalBinding"
+  | "presentation"
+>;
+
+export function tabPlacementKindOf(source: PlacementSource): TabPlacementKind {
+  // A chat-bound thing is a chat, unless it is a ticket's discussion.
+  if (source.chatBinding?.resolverId === TASK_DISCUSSION_RESOLVER_ID) return "ticket";
+  if (source.chatBinding) return "chat";
+  if (source.kind === "chat" || source.presentation === "chat") return "chat";
+  switch (source.kind) {
+    case "terminal":
+    case "shell":
+      return "terminal";
+    case "browser":
+      return "browser";
+    case "files":
+    case "mockups":
+      return "file";
+    case "page":
+      return "page";
+    case "extension":
+      return "plugin";
+    default:
+      return "other";
+  }
+}
+
+export function defaultPaneTargetFor(source: PlacementSource): PaneTarget {
+  return DEFAULT_PANE_TARGET[tabPlacementKindOf(source)];
+}
+
+/** A window's static tab (Owner, 2026-12-09: one per window, holding its
+ *  files or pages as sub-tabs): the Files tab and the Browser tab. A restore
+ *  never prunes one from main (T-910 r2.3). */
+export function isStaticWindowTab(surface: Pick<SurfaceInstance, "kind"> | null | undefined): boolean {
+  return surface?.kind === "files" || surface?.kind === "browser";
+}
+
+/** A pane's tabs, in order (the active tab included once). */
+export function leafTabIds(leaf: TileLeaf): string[] {
+  if (!leaf.tabSurfaceIds?.length) return [leaf.surfaceId];
+  return [...new Set([...leaf.tabSurfaceIds, leaf.surfaceId])];
+}
+
+export function treeLeaves(node: TileNode | null | undefined): TileLeaf[] {
+  if (!node) return [];
+  if (node.type === "leaf") return [node];
+  return [...treeLeaves(node.children[0]), ...treeLeaves(node.children[1])];
+}
+
+export function findLeafById(
+  node: TileNode | null | undefined,
+  leafId: string,
+): TileLeaf | null {
+  return treeLeaves(node).find((leaf) => leaf.id === leafId) ?? null;
+}
+
+export function leafHoldingSurface(
+  node: TileNode | null | undefined,
+  surfaceId: string,
+): TileLeaf | null {
+  return treeLeaves(node).find((leaf) => leafTabIds(leaf).includes(surfaceId)) ?? null;
+}
+
+/** Root-to-node path of splits above `leafId` (each with the side it took). */
+function pathToLeaf(
+  node: TileNode,
+  leafId: string,
+): { split: TileSplit; side: 0 | 1 }[] | null {
+  if (node.type === "leaf") return node.id === leafId ? [] : null;
+  for (const side of [0, 1] as const) {
+    const sub = pathToLeaf(node.children[side], leafId);
+    if (sub) return [{ split: node, side }, ...sub];
+  }
+  return null;
+}
+
+/**
+ * The pane right of (or below) `leafId`: the first pane of the nearest row
+ * (column) split where `leafId` sits in the first half. Null when none.
+ */
+export function neighborLeaf(
+  tree: TileNode | null | undefined,
+  leafId: string,
+  side: "right" | "below",
+): TileLeaf | null {
+  if (!tree) return null;
+  const path = pathToLeaf(tree, leafId);
+  if (!path) return null;
+  const direction = side === "right" ? "row" : "column";
+  for (let index = path.length - 1; index >= 0; index -= 1) {
+    const step = path[index]!;
+    if (step.split.direction === direction && step.side === 0) {
+      return treeLeaves(step.split.children[1])[0] ?? null;
+    }
+  }
+  return null;
+}
+
+/** The main pane: the first pane of the top part holding a chat, else the
+ * top part's first pane (the bottom split is never the main pane). */
+export function mainPaneLeaf(state: WorkbenchLayoutState): TileLeaf | null {
+  const tree = state.regions.main?.tree;
+  const top =
+    tree && tree.type === "split" && tree.direction === "column" ? tree.children[0] : tree;
+  const leaves = treeLeaves(top);
+  return (
+    leaves.find((leaf) =>
+      leafTabIds(leaf).some((id) => {
+        const surface = state.surfaces[id];
+        return surface ? tabPlacementKindOf(surface) === "chat" : false;
+      }),
+    ) ??
+    leaves[0] ??
+    null
+  );
+}
+
+/** The pane you are in: the one holding `from`, else main's active tab, else the first. */
+export function currentPaneLeaf(
+  state: WorkbenchLayoutState,
+  from?: string | null,
+): TileLeaf | null {
+  const tree = state.regions.main?.tree;
+  return (
+    (from ? leafHoldingSurface(tree, from) : null) ??
+    (state.regions.main?.activeSurfaceId
+      ? leafHoldingSurface(tree, state.regions.main.activeSurfaceId)
+      : null) ??
+    treeLeaves(tree)[0] ??
+    null
+  );
+}
+
+export type PaneTargetResolution =
+  | { kind: "tab"; leafId: string }
+  /** T-910 r2: replace the pane's shown thing (main shows its one thing). */
+  | { kind: "replace"; leafId: string }
+  | { kind: "split"; leafId: string; edge: PaneEdge }
+  /** A new bottom split under the whole work area (main-v3's shell row). */
+  | { kind: "split-root"; edge: "bottom" };
+
+export type PaneEdge = "left" | "right" | "top" | "bottom";
+
+/**
+ * T-910 r2: whether a work-area pane draws its tab strip. The ONE decision:
+ * the main pane shows its one thing with no strip, and draws the strip only
+ * once it holds a second (deliberately tabbed-in) tab, or while a tab is
+ * being dragged (so its strip is a drop target). Every other pane keeps it.
+ */
+export function paneShowsTabStrip(
+  state: WorkbenchLayoutState,
+  leaf: TileLeaf,
+  tabDragActive: boolean,
+): boolean {
+  if (mainPaneLeaf(state)?.id !== leaf.id) return true;
+  return tabDragActive || leafTabIds(leaf).length > 1;
+}
+
+/** The work area's bottom split: the first pane of the lower half of a root
+ * column split. Null when the work area has no bottom split yet. */
+export function bottomPaneLeaf(tree: TileNode | null | undefined): TileLeaf | null {
+  if (!tree || tree.type === "leaf" || tree.direction !== "column") return null;
+  return treeLeaves(tree.children[1])[0] ?? null;
+}
+
+/**
+ * Where a new tab of `input` lands in the work area: the kind's default
+ * (DEFAULT_PANE_TARGET) unless the opener names a target.
+ */
+export function resolvePaneTarget(
+  state: WorkbenchLayoutState,
+  input: SurfaceOpenInput,
+  options: { target?: PaneTarget; from?: string | null; asTab?: boolean } = {},
+): PaneTargetResolution | null {
+  const tree = state.regions.main?.tree;
+  if (!tree) return null;
+  const target = options.target ?? defaultPaneTargetFor(input);
+  const current = currentPaneLeaf(state, options.from);
+  if (!current) return null;
+  switch (target) {
+    case "current":
+      return { kind: "tab", leafId: current.id };
+    case "main": {
+      // T-910 r2 (Owner): "by default tabs don't show on main". A plain open
+      // into main replaces its shown thing; a second tab there comes only
+      // from a deliberate tab-in (moveTab onto its strip, or a dwell).
+      const main = mainPaneLeaf(state) ?? current;
+      // "Open as tab in main" (Owner, r2) tabs in deliberately. The Files tab
+      // is a window's static tab (Owner, 2026-12-09: one per window, holding
+      // its files as sub-tabs): it joins beside the chat.
+      if (options.asTab || tabPlacementKindOf(input) === "file") return { kind: "tab", leafId: main.id };
+      return { kind: "replace", leafId: main.id };
+    }
+    case "bottom": {
+      const bottom = bottomPaneLeaf(tree);
+      return bottom ? { kind: "tab", leafId: bottom.id } : { kind: "split-root", edge: "bottom" };
+    }
+    case "right":
+    case "below": {
+      const neighbor = neighborLeaf(tree, current.id, target);
+      if (neighbor) return { kind: "tab", leafId: neighbor.id };
+      return { kind: "split", leafId: current.id, edge: target === "right" ? "right" : "bottom" };
+    }
+  }
+}
+
+/** Where a dragged tab is dropped: a strip position, or a pane edge/centre. */
+export type TabDropTarget =
+  | { kind: "tab"; leafId: string; index?: number }
+  | { kind: "split"; leafId: string; edge: PaneEdge };

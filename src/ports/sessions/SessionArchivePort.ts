@@ -48,6 +48,6 @@ export type SessionArchivePort = {
   setSessionProject(
     sessionId: string,
     options: { project_id?: string | null; project_name?: string | null },
-  ): Promise<SessionMeta>;
+  ): Promise<boolean>;
   updateProject(projectId: string, patch: ProjectPatch): Promise<Project>;
 };

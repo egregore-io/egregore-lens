@@ -16,7 +16,8 @@ import type { PluginContext } from "./plugin-api";
 import type { NexusRuntime } from "./model";
 import telemetryFixture from "../tests/fixtures/runtime.telemetry.json";
 import acpCatalogFixture from "../tests/fixtures/session-model-catalog-acp.json";
-import { makeConversation, makeSideChat } from "./components/Conversation";
+import { makeConversation } from "./components/Conversation";
+import { retireIdleRuntimeWatchesForTests } from "./runtimeWatchHub";
 import type { SurfaceRenderProps } from "./plugin-api";
 
 afterEach(() => {
@@ -37,14 +38,15 @@ describe("AgentBrief", () => {
     await waitFor(() => expect(ui.ctx.fail).toHaveBeenCalledWith(
       "nexus.session_artifacts(harbor)", expect.objectContaining({ message: expect.stringContaining("Artifact groups unavailable") }),
     ));
-    expect(invoke).toHaveBeenCalledWith("session_artifacts", { name: "harbor", limit: 200 });
+    expect(invoke).toHaveBeenCalledWith("session_artifacts", { name: "harbor", limit: 200 }, { read: true });
     expect(on.mock.calls.some(([stream]) => stream === "pact")).toBe(false);
     ui.dispose();
   });
-  it.each(["main", "side"] as const)("keeps the %s embedded brief on its captured Gateway", async (surface) => {
+  // T-910 story 2: one conversation wherever it sits (the "side" role retired).
+  it("keeps the embedded brief on its captured Gateway", async () => {
     const { ui } = await fakeUi();
     Object.assign(ui.ctx, { chatPlane: { buildConversation: vi.fn(() => ({})) } });
-    const View = surface === "main" ? makeConversation(ui) : makeSideChat(ui);
+    const View = makeConversation(ui);
     const props: SurfaceRenderProps = { active: false, updateParams: vi.fn(), params: { mode: "session", target: "harbor", view: "brief", agentId: "a_harbor", sessionId: "s_harbor", gatewayUrl: "http://nexus" } };
     const view = render(<View {...props} />);
     expect(screen.getByText("online")).toBeTruthy();
@@ -132,7 +134,7 @@ describe("AgentBrief", () => {
     ] });
     const view = render(<AgentBrief ui={ui} name="harbor" authority={{ agentId: "a_harbor", sessionId: "s_harbor" }} gatewayUrl="http://nexus" />);
     expect(await screen.findByText("kestrel")).toBeTruthy();
-    await waitFor(() => expect(invoke).toHaveBeenCalledWith("agent_runtimes", { agentId: "a_harbor" }));
+    await waitFor(() => expect(invoke).toHaveBeenCalledWith("agent_runtimes", { agentId: "a_harbor" }, { read: true }));
     // v23 A-163: model is owned by the composer, not duplicated in the Brief hero.
     expect(screen.queryByText("glm-5.2")).toBeNull();
     expect(screen.queryByText("offline")).toBeNull();
@@ -148,7 +150,7 @@ describe("AgentBrief", () => {
   it.each(["disconnected", "unavailable", "empty", "gateway"] as const)("qualifies cached busy hero after %s instead of claiming live presence", async (transition) => {
     const { ui, invoke, emit } = await fakeUi({ runtimeStream: true, presence: "busy" });
     const rendered = render(<AgentBrief ui={ui} name="harbor" />);
-    await waitFor(() => expect(invoke).toHaveBeenCalledWith("runtime_watch", expect.anything()));
+    await waitFor(() => expect(invoke).toHaveBeenCalledWith("runtime_watch", expect.anything(), { read: true }));
     const call = invoke.mock.calls.find(([verb]) => verb === "runtime_watch")!;
     const watchId = (call as unknown as [string, { watchId: string }])[1].watchId;
     const common = { watchId, gatewayUrl: "http://nexus", agentId: "a_harbor", connectionGeneration: 1, subscriptionId: "hero" };
@@ -187,7 +189,7 @@ describe("AgentBrief", () => {
     });
     const rendered = render(<AgentBrief ui={ui} name="harbor" />);
     try {
-      await waitFor(() => expect(invoke).toHaveBeenCalledWith("runtime_watch", expect.anything()));
+      await waitFor(() => expect(invoke).toHaveBeenCalledWith("runtime_watch", expect.anything(), { read: true }));
       const call = invoke.mock.calls.find(([verb]) => verb === "runtime_watch")!;
       const watchId = (call as unknown as [string, { watchId: string }])[1].watchId;
       const common = { watchId, gatewayUrl: "http://nexus", agentId: "a_harbor", connectionGeneration: 1, subscriptionId: "hero" };
@@ -211,7 +213,7 @@ describe("AgentBrief", () => {
   it("seats the live runtime watch, invalidates availability and honors authoritative absence", async () => {
     const { ui, invoke, emit } = await fakeUi({ runtimeStream: true });
     const rendered = render(<AgentBrief ui={ui} name="harbor" />);
-    await waitFor(() => expect(invoke).toHaveBeenCalledWith("runtime_watch", expect.objectContaining({ agentId: "a_harbor", gatewayUrl: "http://nexus" })));
+    await waitFor(() => expect(invoke).toHaveBeenCalledWith("runtime_watch", expect.objectContaining({ agentId: "a_harbor", gatewayUrl: "http://nexus" }), { read: true }));
     const call = invoke.mock.calls.find(([verb]) => verb === "runtime_watch")!;
     const watchId = (call as unknown as [string, { watchId: string }])[1].watchId;
     expect(screen.getAllByText("Awaiting snapshot")).toHaveLength(3);
@@ -238,13 +240,17 @@ describe("AgentBrief", () => {
     expect(screen.queryByTitle(/7 tokens · session cumulative/)).toBeNull();
     expect(screen.getAllByText("Connected")).toHaveLength(3);
     rendered.unmount();
-    expect(invoke).toHaveBeenCalledWith("runtime_unwatch", { watchId });
+    // T-910 story 2 r2: the lane's shared watch lingers briefly for the next
+    // consumer, then stops and unwatches.
+    expect(invoke).not.toHaveBeenCalledWith("runtime_unwatch", { watchId }, { cleanup: expect.anything() });
+    retireIdleRuntimeWatchesForTests(ui.ctx);
+    expect(invoke).toHaveBeenCalledWith("runtime_unwatch", { watchId }, { cleanup: expect.anything() });
     ui.dispose();
   });
   it("labels a stopped canonical runtime historical even while the roster is still online", async () => {
     const { ui, invoke, emit } = await fakeUi({ runtimeStream: true });
     const rendered = render(<AgentBrief ui={ui} name="harbor" />);
-    await waitFor(() => expect(invoke).toHaveBeenCalledWith("runtime_watch", expect.anything()));
+    await waitFor(() => expect(invoke).toHaveBeenCalledWith("runtime_watch", expect.anything(), { read: true }));
     const call = invoke.mock.calls.find(([verb]) => verb === "runtime_watch")!;
     const watchId = (call as unknown as [string, { watchId: string }])[1].watchId;
     const common = { watchId, gatewayUrl: "http://nexus", agentId: "a_harbor", connectionGeneration: 1, subscriptionId: "stopped" };
@@ -301,7 +307,7 @@ describe("AgentBrief", () => {
     else runtime.runtimeId = "foreign";
     const { ui, invoke } = await fakeUi({ runtime });
     render(<AgentBrief ui={ui} name="harbor" />);
-    await waitFor(() => expect(invoke).toHaveBeenCalledWith("agent_runtimes", { agentId: "harbor" }));
+    await waitFor(() => expect(invoke).toHaveBeenCalledWith("agent_runtimes", { agentId: "harbor" }, { read: true }));
     expect(screen.queryByTitle(/75% remaining · native/)).toBeNull();
     ui.dispose();
   });
@@ -711,7 +717,7 @@ describe("AgentBrief", () => {
     const { ui, invoke, emit } = await fakeUi({ runtimeStream: true });
     const authority = { agentId: "a_harbor", sessionId: "s_harbor" };
     render(<AgentBrief ui={ui} name="harbor" authority={authority} gatewayUrl="http://nexus" />);
-    await waitFor(() => expect(invoke).toHaveBeenCalledWith("runtime_watch", expect.anything()));
+    await waitFor(() => expect(invoke).toHaveBeenCalledWith("runtime_watch", expect.anything(), { read: true }));
     const watchId = (invoke.mock.calls.find(([verb]) => verb === "runtime_watch")! as unknown as [string, { watchId: string }])[1].watchId;
     const row = structuredClone(telemetryFixture);
     row.agentId = "a_harbor";
@@ -775,7 +781,7 @@ describe("AgentBrief", () => {
     const authority = { agentId: "a_harbor", sessionId: "s_harbor" };
     const laneKey = ui.sessionLaneKey("harbor", authority);
     render(<AgentBrief ui={ui} name="harbor" authority={authority} gatewayUrl="http://nexus" />);
-    await waitFor(() => expect(invoke).toHaveBeenCalledWith("runtime_watch", expect.anything()));
+    await waitFor(() => expect(invoke).toHaveBeenCalledWith("runtime_watch", expect.anything(), { read: true }));
     const watchId = (invoke.mock.calls.find(([verb]) => verb === "runtime_watch")! as unknown as [string, { watchId: string }])[1].watchId;
     const common = { watchId, gatewayUrl: "http://nexus", agentId: "a_harbor", connectionGeneration: 1, subscriptionId: "live-watch" };
     const row = structuredClone(telemetryFixture);
@@ -792,7 +798,7 @@ describe("AgentBrief", () => {
     });
     expect(await screen.findByRole("meter", { name: "Remaining context · native" })).toBeTruthy();
 
-    await waitFor(() => expect(invoke).toHaveBeenCalledWith("hook_requests_watch", expect.anything()));
+    await waitFor(() => expect(invoke).toHaveBeenCalledWith("hook_requests_watch", expect.anything(), { read: true }));
     const hookWatchId = (invoke.mock.calls as unknown as [string, { watchId?: string }][]).find(
       ([verb]) => verb === "hook_requests_watch",
     )?.[1]?.watchId;
@@ -888,13 +894,13 @@ describe("AgentBrief", () => {
       const rendered = render(
         <AgentBrief ui={ui} name="harbor" authority={authority} gatewayUrl="http://nexus" />,
       );
-      await waitFor(() => expect(invoke).toHaveBeenCalledWith("runtime_watch", expect.anything()));
+      await waitFor(() => expect(invoke).toHaveBeenCalledWith("runtime_watch", expect.anything(), { read: true }));
       const watchId = (invoke.mock.calls.find(([verb]) => verb === "runtime_watch")! as unknown as [
         string,
         { watchId: string },
       ])[1].watchId;
       await waitFor(() =>
-        expect(invoke).toHaveBeenCalledWith("hook_requests_watch", expect.anything()),
+        expect(invoke).toHaveBeenCalledWith("hook_requests_watch", expect.anything(), { read: true }),
       );
       const hookWatchId = (invoke.mock.calls as unknown as [string, { watchId?: string }][]).find(
         ([verb]) => verb === "hook_requests_watch",

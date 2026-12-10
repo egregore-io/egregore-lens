@@ -31,7 +31,7 @@ afterEach(() => {
 
 const TRANSPORT_LEAK_RE = /\b(?:pty|tmux|raw|acp|app-?server|opencode-plugin)\b/i;
 
-function mount(runtimeMode?: "headed" | "headless", slim = false) {
+function mount(runtimeMode?: "headed" | "headless") {
   const contract = createChatPlaneContract().buildConversation({
     identity: { chatId: "agent-session", scope: "primary", presentation: "conversation" },
     transcript: { rows: [], messages: [] },
@@ -39,7 +39,7 @@ function mount(runtimeMode?: "headed" | "headless", slim = false) {
   });
   return render(
     <ChatContractProvider contract={contract}>
-      <ComposerInput slim={slim} />
+      <ComposerInput />
     </ChatContractProvider>,
   );
 }
@@ -77,10 +77,25 @@ describe("ComposerInput runtimeMode indicator", () => {
     expect(tooltip.textContent ?? "").not.toMatch(TRANSPORT_LEAK_RE);
   });
 
-  it("renders in slim mode when supplied", () => {
-    const view = mount("headed", true);
-    expect(view.container.querySelector(".lens-composer-slim-row")).not.toBeNull();
-    expect(screen.getByRole("img", { name: "Headed" })).toBeTruthy();
+  // T-910 story 2: the slim variant retired; a narrow composer folds the
+  // runtime mode into More instead of dropping it.
+  it("a narrow composer keeps the runtime mode, folded into More", () => {
+    const rect = vi
+      .spyOn(HTMLElement.prototype, "getBoundingClientRect")
+      .mockImplementation(
+        () => ({ width: 360, height: 40, top: 0, left: 0, right: 360, bottom: 40, x: 0, y: 0, toJSON() {} }) as DOMRect,
+      );
+    try {
+      const view = mount("headed");
+      expect(view.container.querySelector(".lens-composer-chrome [data-runtime-mode]")).toBeNull();
+      fireEvent.pointerDown(screen.getByRole("button", { name: "More session controls" }), {
+        button: 0,
+        ctrlKey: false,
+      });
+      expect(screen.getByTestId("composer-overflow-runtime-mode").textContent).toContain("Headed");
+    } finally {
+      rect.mockRestore();
+    }
   });
 
   it("renders no indicator when runtimeMode is omitted or invalid", () => {

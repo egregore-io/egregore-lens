@@ -653,10 +653,12 @@ describe("Nexus subagents consistency across runtime snapshot, fleet rows, Conve
       </>,
     );
 
+    // T-910 story 2 r2: the Conversation, its header and the AgentBrief of one
+    // agent lane share ONE runtime watch.
     await waitFor(() =>
       expect(
         invoke.mock.calls.filter(([verb]) => verb === "runtime_watch").length,
-      ).toBeGreaterThanOrEqual(2),
+      ).toBe(1),
     );
     const watchIds = invoke.mock.calls
       .filter(([verb]) => verb === "runtime_watch")

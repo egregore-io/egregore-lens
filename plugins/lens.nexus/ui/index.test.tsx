@@ -28,6 +28,7 @@ import { exactAgentSideChatTarget } from "./exactAgentSideChat";
 import promptDispositions from "../tests/fixtures/prompt_dispositions.json";
 import telemetryFixture from "../tests/fixtures/runtime.telemetry.json";
 import recordingGapFixture from "../tests/fixtures/recording_gap.json";
+import { retireIdleRuntimeWatchesForTests } from "./runtimeWatchHub";
 
 // While a turn runs the redesign composer shows Stop twice: the send button
 // turns into Stop, and the auxiliary bar has its own. Both use one stop
@@ -347,7 +348,7 @@ describe("activate", () => {
     await plugin.activate(ctx);
     await waitFor(() => expect(ctx.backend.invoke).toHaveBeenCalledWith("hook_requests_watch", {
       gatewayUrl: "http://g", agentId: "a1", sessionId: "s1", watchId: expect.any(String),
-    }));
+    }, { read: true }));
     const [, watch] = invoke.mock.calls.find(([verb]) => verb === "hook_requests_watch")!;
     const lane = { agentId: "a1", sessionId: "s1", runtimeId: "r1" };
     emitEvent("hook-requests", {
@@ -2153,7 +2154,7 @@ describe("conversation", () => {
     await waitFor(() =>
       expect(invoke).toHaveBeenCalledWith(
         "session_transcript",
-        expect.anything(),
+        expect.anything(), { read: true },
       ),
     );
     view.rerender(
@@ -2252,7 +2253,7 @@ describe("conversation", () => {
     await waitFor(() =>
       expect(invoke).toHaveBeenCalledWith(
         "session_transcript",
-        expect.anything(),
+        expect.anything(), { read: true },
       ),
     );
     responses.status = {
@@ -2710,6 +2711,7 @@ describe("conversation", () => {
       expect(invoke.mock.calls.filter(([verb]) => verb === "session_transcript").at(-1)).toEqual([
         "session_transcript",
         expect.objectContaining({ expectedGatewayUrl: "http://g", agentId: "a2", sessionId: "e_51" }),
+        { read: true },
       ]);
       if (oldSucceeds) expect(screen.getByRole("alert")).toBeTruthy();
       await act(async () => {
@@ -2821,7 +2823,7 @@ describe("conversation", () => {
       name: "harbor",
       agentId: "a1",
       sessionId: "s_475",
-    });
+    }, { read: true });
     expect(mockListProviders).not.toHaveBeenCalled();
     expect(target.getAttribute("data-disabled")).toBeNull();
 
@@ -3297,10 +3299,12 @@ describe("conversation", () => {
         [
           "observe_tail",
           expect.objectContaining({ name: "worker", agentId: "a_shared", sessionId: "s_old" }),
+          { read: true },
         ],
         [
           "observe_tail",
           expect.objectContaining({ name: "worker", agentId: "a_shared", sessionId: "s_new" }),
+          { read: true },
         ],
       ]),
     );
@@ -3463,7 +3467,7 @@ describe("conversation", () => {
       sessionId: "s_475",
       gateway: "http://gateway-a",
       observerEpoch: 1,
-    });
+    }, { cleanup: expect.anything() });
     expect(
       invoke.mock.calls
         .filter(([verb]) => verb === "observe_tail" || verb === "observe_stop")
@@ -3480,7 +3484,7 @@ describe("conversation", () => {
     plugin.activate(ctx);
     const Conversation = bound.surfaces.get("nexus-conversation")!;
     const view = render(<Conversation params={{ mode: "session", target: "harbor", view: "chat", agentId: "a1", sessionId: "s_475" }} updateParams={() => {}} active />);
-    await waitFor(() => expect(invoke).toHaveBeenCalledWith("runtime_watch", expect.objectContaining({ agentId: "a1", gatewayUrl: "http://g" })));
+    await waitFor(() => expect(invoke).toHaveBeenCalledWith("runtime_watch", expect.objectContaining({ agentId: "a1", gatewayUrl: "http://g" }), { read: true }));
     const args = invoke.mock.calls.find(([verb]) => verb === "runtime_watch")![1] as { watchId: string };
     const base = { gatewayUrl: "http://g", agentId: "a1", watchId: args.watchId, subscriptionId: "telemetry", connectionGeneration: 1 };
     const runtime = { ...structuredClone(telemetryFixture), agentId: "a1", runtimeId: "s_475" };
@@ -3499,7 +3503,11 @@ describe("conversation", () => {
     expect(screen.getByRole("button", { name: "Context remaining · Disconnected" })).toBeTruthy();
     expect(screen.queryByText("89.5%")).toBeNull();
     view.unmount();
-    await waitFor(() => expect(invoke).toHaveBeenCalledWith("runtime_unwatch", { watchId: args.watchId }));
+    // T-910 story 2 r2: the lane's shared watch lingers briefly for the next
+    // consumer, then stops and unwatches.
+    expect(invoke).not.toHaveBeenCalledWith("runtime_unwatch", { watchId: args.watchId }, { cleanup: expect.anything() });
+    retireIdleRuntimeWatchesForTests(ctx);
+    await waitFor(() => expect(invoke).toHaveBeenCalledWith("runtime_unwatch", { watchId: args.watchId }, { cleanup: expect.anything() }));
   });
 
   it("session mode: observe rows + the inject-a-turn composer", async () => {

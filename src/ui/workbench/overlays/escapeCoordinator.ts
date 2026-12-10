@@ -10,7 +10,7 @@
  *         ActionBoardTicketPopup, Overview DecisionPopup): close the topmost
  *         registered dialog and stop.
  *   2. Floating workbench windows (`registerFloatingEscapeDismissal`, LIFO —
- *      e.g. FloatingChatWindow): close the topmost floating window and stop.
+ *      e.g. a floating surface window): close the topmost floating window and stop.
  *   3. Active takeover exit: if no overlay, modal dialog, or floating window
  *      consumed Escape AND a takeover view is active, deactivate it via
  *      requestWorkbenchViewDeactivation.
@@ -79,7 +79,7 @@ type EscapeDismissalEntry = { onClose: EscapeDismissalCallback; zIndex?: number 
 // floating workbench windows, takeover views, and exclusive region exits.
 const modalEscapeStack: EscapeDismissalEntry[] = [];
 
-// LIFO stack of mounted floating workbench windows (e.g. FloatingChatWindow).
+// LIFO stack of mounted floating workbench windows (e.g. floating surfaces).
 // Evaluated after modal overlays & portaled dialogs and before takeover /
 // exclusive region exits, so a newer dialog/menu/overlay always dismisses
 // ahead of a background floating window.

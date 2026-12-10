@@ -61,6 +61,27 @@ export type RemoteAccessPolicy = {
  * relay-domain rule (it requires the shared passkey domain in relay mode);
  * sharedPasskeyDomain is null for an own domain, which is fine.
  */
+export const REMOTE_ACCESS_POLL_INTERVAL_MS = 2_000;
+export const REMOTE_ACCESS_POLL_MAX_ATTEMPTS = 15;
+
+export function shouldPollRemoteAccessReadiness(
+  overview: Pick<DevicesOverview, "remoteAccess"> | null | undefined,
+): boolean {
+  const ra = overview?.remoteAccess;
+  if (!ra?.enabled) return false;
+  const tunnelState = ra.tunnelStatus?.state ?? null;
+  if (tunnelState === "connecting") return true;
+  if (
+    ra.carrierMode === "relay" &&
+    tunnelState === "connected" &&
+    ra.pairing != null &&
+    ra.pairing.ready === false
+  ) {
+    return true;
+  }
+  return false;
+}
+
 export function pairingSupported(
   overview: { remoteAccess?: Pick<RemoteAccessPolicy, "pairing"> | null } | null | undefined,
 ): boolean {
@@ -186,6 +207,18 @@ export type RevokeDeviceResult = {
   ok: boolean;
   deviceId: string;
   status: "revoked";
+  revokedSessions: number;
+  policyRevision: number;
+};
+
+/** Result of revoking owner passkeys: "Revoke everywhere" revokes all of them (the Gateway's
+ *  POST /api/v1/devices/owner/revoke); removing one passkey is reported the same way. */
+export type OwnerPasskeyRevokeResult = {
+  ok: boolean;
+  status: "revoked";
+  scope: RevokeScope;
+  revokedDeviceIds: string[];
+  revokedCount: number;
   revokedSessions: number;
   policyRevision: number;
 };
@@ -445,7 +478,7 @@ export function createDevicesApi(
       scope?: RevokeScope;
       reason?: string;
     }) =>
-      backend.invoke<RevokeDeviceResult>("owner_passkey_revoke", {
+      backend.invoke<OwnerPasskeyRevokeResult>("owner_passkey_revoke", {
         ...scope,
         scope: input.scope ?? DEFAULT_REVOKE_SCOPE,
         ...(input.deviceId !== undefined ? { deviceId: input.deviceId } : {}),
@@ -564,19 +597,33 @@ export function useDevicesOverview(
     };
   }, []);
 
-  const refresh = useCallback(async (): Promise<DevicesOverview | null> => {
+  const pollAttemptsRef = useRef<{ key: string; count: number }>({ key: "", count: 0 });
+  const activeManualEpochRef = useRef<number | null>(null);
+
+  const refresh = useCallback(async (opts?: { silent?: boolean }): Promise<DevicesOverview | null> => {
+    const silent = opts?.silent === true;
     const requestScopeId = currentScopeId;
     if (!cleanGateway) {
+      activeManualEpochRef.current = null;
       readyScopeRef.current = null;
       setState(emptyDevicesState(requestScopeId, false, null));
       return null;
     }
+    if (silent && activeManualEpochRef.current !== null && activeManualEpochRef.current === epochRef.current) {
+      return null;
+    }
     const requestEpoch = ++epochRef.current;
-    setState((prev) =>
-      prev.scopeId === requestScopeId
-        ? { ...prev, loading: true, error: null }
-        : emptyDevicesState(requestScopeId, true),
-    );
+    if (!silent) {
+      pollAttemptsRef.current.count = 0;
+      activeManualEpochRef.current = requestEpoch;
+    }
+    if (!silent) {
+      setState((prev) =>
+        prev.scopeId === requestScopeId
+          ? { ...prev, loading: true, error: null }
+          : emptyDevicesState(requestScopeId, true),
+      );
+    }
     const rawApi = createDevicesApi(backend, cleanGateway);
     try {
       const [overviewRes, ownerAuthRes] = await Promise.allSettled([
@@ -618,6 +665,9 @@ export function useDevicesOverview(
       ) {
         return null;
       }
+      if (silent) {
+        return null;
+      }
       readyScopeRef.current = null;
       setState({
         scopeId: requestScopeId,
@@ -628,12 +678,55 @@ export function useDevicesOverview(
         ready: false,
       });
       return null;
+    } finally {
+      if (!silent && activeManualEpochRef.current === requestEpoch) {
+        activeManualEpochRef.current = null;
+      }
     }
   }, [backend, cleanGateway, currentScopeId]);
 
   useEffect(() => {
     void refresh();
   }, [refresh]);
+
+  const pollKey = `${currentScopeId}\x1f${visibleState.overview?.remoteAccess.policyRevision ?? ""}\x1f${visibleState.overview?.remoteAccess.carrierMode ?? ""}\x1f${visibleState.overview?.remoteAccess.relayUrl ?? ""}`;
+  const readinessPending = shouldPollRemoteAccessReadiness(visibleState.overview);
+  const needsReadinessPoll =
+    Boolean(cleanGateway) &&
+    visibleState.ready &&
+    !visibleState.loading &&
+    readinessPending;
+
+  useEffect(() => {
+    if (pollAttemptsRef.current.key !== pollKey) {
+      pollAttemptsRef.current = { key: pollKey, count: 0 };
+    }
+    if (!readinessPending) {
+      pollAttemptsRef.current.count = 0;
+      return;
+    }
+    if (!needsReadinessPoll) {
+      return;
+    }
+    if (pollAttemptsRef.current.count >= REMOTE_ACCESS_POLL_MAX_ATTEMPTS) {
+      return;
+    }
+    let cancelled = false;
+    const timer = setTimeout(() => {
+      if (
+        cancelled ||
+        (activeManualEpochRef.current !== null && activeManualEpochRef.current === epochRef.current)
+      ) {
+        return;
+      }
+      pollAttemptsRef.current.count += 1;
+      void refresh({ silent: true });
+    }, REMOTE_ACCESS_POLL_INTERVAL_MS);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [needsReadinessPoll, readinessPending, pollKey, visibleState.overview, refresh]);
 
   const api = useMemo(() => {
     const rawApi = createDevicesApi(backend, cleanGateway);

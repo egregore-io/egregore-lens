@@ -89,6 +89,18 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
+class SendNotAdmittedError(RuntimeError):
+    """T-969: a send/inject refused BEFORE admission: no turn, nothing queued.
+
+    The one machine-readable proof that a user message was not admitted. The
+    Electron bridge maps this exception TYPE (never its text) to the error
+    code ``lens_error_code`` on the response for the exact request, and the
+    renderer offers Retry only on that code. Any other failure (a lost reply,
+    an error after admission, any text) is delivery-unknown.
+    """
+
+    lens_error_code = "not_admitted"
+
 
 def _turn_content_from_send_args(body: SendArgs, session_id: str | None) -> Any:
     """Return the runtime turn content, preserving PACT-native media parts."""
@@ -163,22 +175,27 @@ class SessionsService(CommandService):
         from lens.runtime.egregore_adapter.agent_factory import _normalise_lens_send_mode
         # Consume egregore's bus (scaffold.state.changed / tool.task.* / control.*) and
         # forward it to the frontend as AG-UI STATE/CUSTOM events. Idempotent.
-        bus_relay.attach(app_handle)
         session_id = body.session_id or self._current_session_id()
         task_id = uuid.uuid4().hex
 
-        if runtime_registry.active_task(session_id) is not None:
-            raise RuntimeError("a turn is already in flight for this session — stop it or wait")
+        # T-969: everything up to create_task runs BEFORE admission: no turn
+        # exists yet, so any failure here is a proven refusal.
+        try:
+            bus_relay.attach(app_handle)
+            if runtime_registry.active_task(session_id) is not None:
+                raise RuntimeError("a turn is already in flight for this session — stop it or wait")
 
-        # Reuse the cached agent (pact-backed across turns); build it from the active
-        # profile on first send. egregore persists the agent's config as session state.
-        agent = ensure_session_agent(session_id, self.store)
-        turn_content = _turn_content_from_send_args(body, session_id)
+            # Reuse the cached agent (pact-backed across turns); build it from the active
+            # profile on first send. egregore persists the agent's config as session state.
+            agent = ensure_session_agent(session_id, self.store)
+            turn_content = _turn_content_from_send_args(body, session_id)
 
-        from lens.runtime.egregore_adapter.stream_bridge import attach_agent_stream_bridge
+            from lens.runtime.egregore_adapter.stream_bridge import attach_agent_stream_bridge
 
-        stream_bridge = attach_agent_stream_bridge(agent, session_id, app_handle)
-        mode = _normalise_lens_send_mode(body.mode or "stream")
+            stream_bridge = attach_agent_stream_bridge(agent, session_id, app_handle)
+            mode = _normalise_lens_send_mode(body.mode or "stream")
+        except Exception as exc:
+            raise SendNotAdmittedError(exc) from exc
 
         def _emit_turn_event(event: Any) -> None:
             return None
@@ -449,7 +466,7 @@ class SessionsService(CommandService):
         from lens.runtime.egregore_adapter import agent_factory, runtime_registry
         session_id = body.session_id or self._current_session_id()
         if not session_id:
-            raise RuntimeError("inject_message requires a session_id")
+            raise SendNotAdmittedError("inject_message requires a session_id")
         in_flight = runtime_registry.active_task(session_id) is not None
         priority = body.priority or "later"
         route = "impose" if priority == "now" else "dispatch"
@@ -461,12 +478,17 @@ class SessionsService(CommandService):
             in_flight,
             len(body.text or ""),
         )
-        agent = ensure_session_agent(str(session_id), self.store)
-        from lens.runtime.egregore_adapter.stream_bridge import attach_agent_stream_bridge
+        # T-969: before the runtime enqueue nothing is queued: a proven refusal.
+        try:
+            agent = ensure_session_agent(str(session_id), self.store)
+            from lens.runtime.egregore_adapter.stream_bridge import attach_agent_stream_bridge
 
-        attach_agent_stream_bridge(agent, str(session_id), app_handle)
+            attach_agent_stream_bridge(agent, str(session_id), app_handle)
+        except Exception as exc:
+            raise SendNotAdmittedError(exc) from exc
+        # An exception from the enqueue itself is NOT proof either way.
         if not await agent_factory.enqueue_runtime_message(str(session_id), body.text, priority):
-            raise RuntimeError("no live session to inject into")
+            raise SendNotAdmittedError("no live session to inject into")
         return InjectMessageResult(queued=True, in_flight=in_flight, priority=priority)
 
     @register_command

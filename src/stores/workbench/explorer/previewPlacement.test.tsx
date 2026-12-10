@@ -18,11 +18,9 @@ import { createTestRuntime, LensRuntimeProvider } from "@/runtime";
 import { filesSurfaceState } from "@/ui/features/files/filesSurfaceState";
 import { TiledLayout } from "@/ui/workbench/layout/TiledLayout";
 import { RailStripSeat } from "@/ui/workbench/frame/SurfaceFrameRailSeat";
-import { SurfaceFrameHeaderSeat } from "@/ui/workbench/frame/SurfaceFrameHeaderSeat";
 import {
   findLeaf,
   findSurfaceRegion,
-  isTileLeaf,
   registerPaneContribution,
   surfaceIdsInTree,
   type SurfaceInstance,
@@ -1097,18 +1095,9 @@ describe("previewPlacement (Auto / Left / Right / Pinned)", () => {
     function WorkbenchHost() {
       port = useLayoutPort();
       usePaneActivationEvents();
-      const mainRegion = port.state.regions.main;
-      const seatedMain =
-        mainRegion.tree &&
-        isTileLeaf(mainRegion.tree) &&
-        mainRegion.activeSurfaceId
-          ? port.state.surfaces[mainRegion.activeSurfaceId]
-          : null;
+      // T-910: the main pane draws its own row (no app header seat).
       return (
         <>
-          {seatedMain ? (
-            <SurfaceFrameHeaderSeat surface={seatedMain} port={port} />
-          ) : null}
           <TiledLayout
             port={port}
             renderSurface={(surface) =>
@@ -1136,15 +1125,20 @@ describe("previewPlacement (Auto / Left / Right / Pinned)", () => {
       </LensRuntimeProvider>,
     );
 
-    // 1. Open file via openFileInApp (right rail), Pop out -> real floating window with ONE SurfaceFrame, 8 resize handles, and Floating ▾ button.
+    // 1. Open file via openFileInApp, Pop out -> real floating window with ONE SurfaceFrame, 8 resize handles, and Floating ▾ button.
     act(() => {
       openFileInApp(deck.path);
     });
-    // A file click opens in the right rail (Owner, 2026-12-02); Pop out floats it.
-    await waitFor(() => expect(port.state.regions.right.mode).toBe("open"));
+    // T-910 (main-v3): a file click opens the Files tab in the top (chat)
+    // pane of the work area (was: the right rail, Owner 2026-12-02); Pop out floats it.
+    await waitFor(() =>
+      expect(
+        surfaceIdsInTree(port.state.regions.main.tree).some((id) => port.state.surfaces[id]?.kind === "files"),
+      ).toBe(true),
+    );
     expect(port.state.floating).toHaveLength(0);
-    const railFilesId = surfaceIdsInTree(port.state.regions.right.tree).find((id) => port.state.surfaces[id]?.kind === "files")!;
-    act(() => port.floatSurface!(railFilesId));
+    const paneFilesId = surfaceIdsInTree(port.state.regions.main.tree).find((id) => port.state.surfaces[id]?.kind === "files")!;
+    act(() => port.floatSurface!(paneFilesId));
     await waitFor(() => expect(port.state.floating).toHaveLength(1));
     const filesId = port.state.floating[0]!.ref.surfaceId;
     expect(isFilesFloating(port.state, filesId)).toBe(true);
@@ -1260,18 +1254,9 @@ describe("previewPlacement (Auto / Left / Right / Pinned)", () => {
     function WorkbenchHost() {
       port = useLayoutPort();
       usePaneActivationEvents();
-      const mainRegion = port.state.regions.main;
-      const seatedMain =
-        mainRegion.tree &&
-        isTileLeaf(mainRegion.tree) &&
-        mainRegion.activeSurfaceId
-          ? port.state.surfaces[mainRegion.activeSurfaceId]
-          : null;
+      // T-910: the main pane draws its own row (no app header seat).
       return (
         <>
-          {seatedMain ? (
-            <SurfaceFrameHeaderSeat surface={seatedMain} port={port} />
-          ) : null}
           <TiledLayout
             port={port}
             renderSurface={(surface) =>
@@ -1303,11 +1288,16 @@ describe("previewPlacement (Auto / Left / Right / Pinned)", () => {
     act(() => {
       openFileInApp(deck.path);
     });
-    // A file click opens in the right rail (Owner, 2026-12-02); Pop out floats it.
-    await waitFor(() => expect(port.state.regions.right.mode).toBe("open"));
+    // T-910 (main-v3): a file click opens the Files tab in the top (chat)
+    // pane of the work area (was: the right rail, Owner 2026-12-02); Pop out floats it.
+    await waitFor(() =>
+      expect(
+        surfaceIdsInTree(port.state.regions.main.tree).some((id) => port.state.surfaces[id]?.kind === "files"),
+      ).toBe(true),
+    );
     expect(port.state.floating).toHaveLength(0);
-    const railFilesId = surfaceIdsInTree(port.state.regions.right.tree).find((id) => port.state.surfaces[id]?.kind === "files")!;
-    act(() => port.floatSurface!(railFilesId));
+    const paneFilesId = surfaceIdsInTree(port.state.regions.main.tree).find((id) => port.state.surfaces[id]?.kind === "files")!;
+    act(() => port.floatSurface!(paneFilesId));
     await waitFor(() => expect(port.state.floating).toHaveLength(1));
     const filesId = port.state.floating[0]!.ref.surfaceId;
 

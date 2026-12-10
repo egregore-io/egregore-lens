@@ -262,7 +262,7 @@ describe("Conversation chat bar headed/headless indicator", () => {
       ui.store.noteAuthorityChange();
     });
     expect(screen.queryByRole("img", { name: /Head/ })).toBeNull();
-    expect(invoke).toHaveBeenCalledWith("runtime_unwatch", { watchId: watchA });
+    expect(invoke).toHaveBeenCalledWith("runtime_unwatch", { watchId: watchA }, { cleanup: expect.anything() });
     expect(watchIds).toHaveLength(2);
     const watchB = watchIds[1]!;
     expect(watchB).not.toBe(watchA);

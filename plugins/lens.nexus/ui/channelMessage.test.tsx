@@ -21,7 +21,6 @@ afterEach(() => {
 function messageMetadata(
   options: {
     replies?: Record<string, unknown> | null;
-    surfaceRole?: "main" | "side";
     presence?: string;
     mode?: "thread" | "dm";
     producerMessageId?: string | null;
@@ -47,7 +46,6 @@ function messageMetadata(
       messageId: "m_1234",
       producerMessageId: options.producerMessageId === undefined ? "m_1234" : options.producerMessageId,
       replies: options.replies ?? null,
-      surfaceRole: options.surfaceRole ?? "main",
     },
   };
 }

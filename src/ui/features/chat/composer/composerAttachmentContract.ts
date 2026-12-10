@@ -52,7 +52,6 @@ export type ComposerSurfaceAttachmentRecord = {
 export const COMPOSER_SURFACE_ATTACHMENT_IDS = [
   "core.chatSurface",
   "core.dockedComposer",
-  "core.floatingWindow",
   "nexus.conversation",
   "extension.actionBoardAssistant",
   "extension.assistantComposer",
@@ -73,14 +72,6 @@ export const COMPOSER_SURFACE_ATTACHMENT_RECORDS = {
   "core.dockedComposer": {
     surface: "docked chat composer",
     component: "src/ui/features/chat/composer/Composer.tsx",
-    usesSharedAttachmentCore: true,
-    submitShape: "ComposerInput",
-    clearsDraft: "after-success-only",
-    preservesOnFailure: true,
-  },
-  "core.floatingWindow": {
-    surface: "floating window chat composer",
-    component: "src/ui/features/chat/FloatingChatWindow.tsx",
     usesSharedAttachmentCore: true,
     submitShape: "ComposerInput",
     clearsDraft: "after-success-only",
@@ -118,7 +109,6 @@ export const COMPOSER_SURFACE_ATTACHMENT_RECORDS = {
 export const COMPOSER_SURFACE_ATTACHMENT_SOURCE_FILES = {
   "core.chatSurface": ["src/ui/features/chat/ChatSurface.tsx"],
   "core.dockedComposer": ["src/ui/features/chat/composer/Composer.tsx"],
-  "core.floatingWindow": ["src/ui/features/chat/FloatingChatWindow.tsx"],
   "nexus.conversation": [
     "plugins/lens.nexus/ui/chatContract.ts",
     "plugins/lens.nexus/ui/components/Conversation.tsx",

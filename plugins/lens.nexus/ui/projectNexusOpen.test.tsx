@@ -7,7 +7,7 @@ import { act, cleanup, render } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createChatPlaneContract } from "@/plugin/chat-plane";
 import { registerChatRowRenderer } from "@/ui/features/chat/rendering/chatRenderRegistry";
-import { makeSideChat } from "./components/Conversation";
+import { makeConversation } from "./components/Conversation";
 import { NexusUi } from "./runtime";
 import type { PluginContext, ProjectIntegrationRuntimeLink } from "./plugin-api";
 import { createProjectNexusIntegrationBinding } from "./ProjectNexusIntegration";
@@ -84,7 +84,7 @@ it("renders the opened agent link on the exact captured gateway, agent and sessi
   // T-639: unified nexus-conversation surface opens in the right region via regionAffinity.
   expect(target.surfaceId).toBe("nexus-conversation");
 
-  const SideChat = makeSideChat(ui);
+  const SideChat = makeConversation(ui);
   render(
     <SideChat params={target.params} chatBinding={target.chatBinding} active updateParams={() => {}} />,
   );
@@ -100,7 +100,7 @@ it("renders the opened agent link on the exact captured gateway, agent and sessi
 it("keeps an open S1 pane on S1 when the agent moves to S2; a new open captures S2", async () => {
   const { ui, invoke, roster, binding } = await harness();
   const first = binding.open({ projectId: "project-7", selectedId: "link-alpha", runtimeLinks: [link] });
-  const SideChat = makeSideChat(ui);
+  const SideChat = makeConversation(ui);
   render(
     <SideChat params={first.params} chatBinding={first.chatBinding} active updateParams={() => {}} />,
   );

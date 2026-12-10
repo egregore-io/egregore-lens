@@ -96,32 +96,6 @@
     );
   }
 
-  .lens-composer-slim-row {
-    height: 36px;
-    width: 100%;
-    gap: calc(var(--lens-space-1) * 1.5);
-  }
-
-  .lens-composer-slim-input {
-    height: var(--lens-space-7);
-    flex: 1 1 0%;
-    resize: none;
-    border: 0;
-    background: transparent;
-    font-size: var(--lens-text-sm);
-    line-height: 1.75rem;
-    color: var(--lens-text-primary);
-    outline: none;
-  }
-
-  .lens-composer-slim-input:focus {
-    box-shadow: none;
-  }
-
-  .lens-composer-slim-input::placeholder {
-    color: var(--lens-text-muted);
-  }
-
   .lens-composer-input {
     min-height: 56px;
     resize: none;
@@ -259,6 +233,42 @@
     min-width: 220px;
   }
 
+  /* T-969 / T-910 story 2 (narrow-v4): a narrow chat host folds the project
+     (level 1) and the terminal door and Commands (level 2) into More, which
+     reads "More" with the count of folded controls. The Brief, the ring and
+     Send never fold. */
+  .lens-composer-overflow {
+    position: relative;
+    display: inline-flex;
+    flex-shrink: 0;
+  }
+
+  .lens-composer-overflow-trigger {
+    gap: var(--lens-space-1);
+  }
+
+  .lens-composer-overflow-count {
+    min-width: 16px;
+    padding: 0 4px;
+    border-radius: var(--lens-radius-full);
+    background: var(--lens-surface-raised);
+    color: var(--lens-text-muted);
+    font-size: var(--lens-text-micro);
+    line-height: 16px;
+    text-align: center;
+  }
+
+  .lens-composer-overflow-menu {
+    min-width: 220px;
+  }
+
+  .lens-composer-overflow-status {
+    display: flex;
+    align-items: center;
+    gap: var(--lens-space-2);
+    color: var(--lens-text-muted);
+  }
+
   .lens-composer-menu-icon {
     width: var(--lens-space-3);
     height: var(--lens-space-3);
@@ -287,10 +297,6 @@
     min-width: 0;
   }
 
-  .lens-composer-command-input[data-slim="true"] {
-    flex: 1 1 0%;
-  }
-
   .lens-composer-command-input > textarea {
     display: block;
     width: 100%;
@@ -306,11 +312,6 @@
     pointer-events: none;
     text-overflow: ellipsis;
     white-space: pre;
-  }
-
-  .lens-composer-command-input[data-slim="true"] .lens-composer-command-hint {
-    inset: 0 var(--lens-space-3) auto;
-    line-height: 1.75rem;
   }
 
   .lens-composer-command-hint > span {
@@ -1311,20 +1312,6 @@
     color: var(--lens-text-muted);
   }
 
-  .lens-composer-auxbar-stop {
-    display: inline-flex;
-    height: var(--lens-space-6);
-    align-items: center;
-    gap: var(--lens-space-1);
-    border-radius: calc(var(--lens-radius-md) - 2px);
-    padding-inline: calc(var(--lens-space-1) * 1.5);
-  }
-
-  .lens-composer-auxbar-stop:hover {
-    background: var(--lens-bg-hover);
-    color: var(--lens-text-primary);
-  }
-
   .lens-composer-auxbar-icon-btn {
     display: flex;
     width: var(--lens-space-6);
@@ -2262,10 +2249,8 @@
      surfaces move so 180 Hz drags stay compositor-only. Placed at the end of
      @layer lens-features so it wins over @layer base/components/feature blurs. */
   html[data-lens-panel-drag-active="true"] .lens-composer-auxbar,
-  html[data-lens-panel-drag-active="true"] .lens-floating-composer,
   html[data-lens-panel-drag-active="true"] .lens-docked-composer,
   html[data-lens-floating-drag-active="true"] .lens-composer-auxbar,
-  html[data-lens-floating-drag-active="true"] .lens-floating-composer,
   html[data-lens-floating-drag-active="true"] .lens-docked-composer {
     backdrop-filter: none;
     -webkit-backdrop-filter: none;

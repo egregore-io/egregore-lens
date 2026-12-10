@@ -11,13 +11,17 @@ import { LOCAL_ELECTRON_TERMINAL_PROVIDER_ID } from "./provider/electronTerminal
  * the folder; Lens main resolves the passwd login shell (`-l -i`, checked against
  * /etc/shells) and its allowlisted env (T-975 L1).
  *
- * Standalone shells are keyed by folder. An agent-session drawer shell
- * instead uses the exact session identity, independent of its starting cwd.
- * Only explicit Shell or Run supplies that cwd; the drawer binding is reattach-only.
+ * Picker shells are keyed by folder. A session's Shell tab (T-910 story 3) instead uses the
+ * exact session identity, independent of its starting cwd; only explicit Shell or Run
+ * supplies that cwd, and its binding is reattach-only. The Main shell is the one folderless
+ * endpoint. `operatorDrawer` is the wire name main checks for a managed Shell (T-975); it
+ * predates Shell tabs and stays the IPC contract.
  */
 export const LOCAL_SHELL_ENDPOINT_PREFIX = "local-shell";
 export const LOCAL_SESSION_SHELL_ENDPOINT_PREFIX = "local-session-shell:";
 export const LOCAL_SHELL_TITLE = "Shell";
+/** The one Shell not tied to a session (Owner: "a main one can carry everything"). */
+export const MAIN_SHELL_TITLE = "Main shell";
 
 type LocalShellOptions = { operatorDrawer?: true; sessionKey?: string };
 
@@ -98,6 +102,42 @@ export function localShellOpenInput(
     regionAffinity: options.operatorDrawer ? "bottom" : "right",
     terminalBinding: localShellTerminalBinding(options.cwd, title, options),
   };
+}
+
+/**
+ * The Main shell tab (T-910 story 3): one per window, not tied to a session, on the folderless
+ * local endpoint. `cwd` is only where it starts the first time; reopening jumps to it.
+ */
+export function mainShellOpenInput(cwd?: string | null): SurfaceOpenInput {
+  const folder = cwd?.trim() || null;
+  return {
+    kind: "terminal",
+    title: MAIN_SHELL_TITLE,
+    terminalBinding: {
+      endpoint: {
+        providerId: LOCAL_ELECTRON_TERMINAL_PROVIDER_ID,
+        endpointId: LOCAL_SHELL_ENDPOINT_PREFIX,
+        title: MAIN_SHELL_TITLE,
+        writable: true,
+        resizePty: true,
+        metadata: { ...(folder ? { cwd: folder } : {}), operatorDrawer: true },
+      },
+    },
+  };
+}
+
+/** A session's Shell tab ("Timber · Shell"): the exact session endpoint, reattach-only. */
+export function sessionShellOpenInput(sessionKey: string, title: string = LOCAL_SHELL_TITLE): SurfaceOpenInput {
+  return {
+    kind: "terminal",
+    title,
+    terminalBinding: localShellTerminalBinding(undefined, title, { operatorDrawer: true, sessionKey }),
+  };
+}
+
+/** Is this the Main shell's binding? */
+export function isMainShellBinding(binding: TerminalPaneBinding | undefined): boolean {
+  return isLocalShellBinding(binding) && binding?.endpoint.endpointId === LOCAL_SHELL_ENDPOINT_PREFIX;
 }
 
 /** Restamp a picker's terminal open input with the project folder's shell endpoint. */

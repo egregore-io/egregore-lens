@@ -191,7 +191,7 @@ it("keeps failed retries paused and resumes exact-lane push reads only after a s
   invoke.mockClear();
   await expect(ui.bootstrapSession("one", one.sessionId, true, one)).resolves.toBeUndefined();
   expect(invoke.mock.calls[0]?.[0]).toBe("status");
-  expect(invoke).toHaveBeenCalledWith("queue_snapshot", { name: "one", ...one });
+  expect(invoke).toHaveBeenCalledWith("queue_snapshot", { name: "one", ...one }, { read: true });
   expect(errors.at(-1)).toBeNull();
   await pushTranscript();
   await pushTranscript();

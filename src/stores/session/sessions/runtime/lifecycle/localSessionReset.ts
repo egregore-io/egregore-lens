@@ -7,7 +7,6 @@ import type {
   ChatHydrationStatus,
   OverseerRuntimeStatus,
   OptimisticUserMessage,
-  PendingMessage,
 } from "../types";
 
 type UpdateToolCalls = (
@@ -21,7 +20,6 @@ export type LocalSessionResetDeps = {
   mountedRef: MutableRefObject<boolean>;
   messagesRef: MutableRefObject<ChatMessage[]>;
   optimisticUserMessagesRef: MutableRefObject<OptimisticUserMessage[]>;
-  pendingRef: MutableRefObject<PendingMessage[]>;
   sessionIdRef: MutableRefObject<string | null>;
   snapshotRef: MutableRefObject<ContextSnapshot | null>;
   staleTurnNotRunningCountRef: MutableRefObject<number>;
@@ -35,7 +33,6 @@ export type LocalSessionResetDeps = {
   setMessages: (value: ChatMessage[]) => void;
   setOptimisticUserMessages: (value: OptimisticUserMessage[]) => void;
   setOverseerStatus: (value: OverseerRuntimeStatus | null) => void;
-  setPending: (value: PendingMessage[]) => void;
   setSessionId: (value: string | null) => void;
   setSessionUiState: (value: SessionUiState | null) => void;
   setSnapshot: (value: ContextSnapshot | null) => void;
@@ -51,7 +48,6 @@ export type LocalSessionResetOptions = {
   clearMessages?: boolean;
   clearOptimisticUserMessages?: boolean;
   clearOverseerStatus?: boolean;
-  clearPending?: boolean;
   clearSessionUiState?: boolean;
   clearSnapshot?: boolean;
   clearStreaming?: boolean;
@@ -102,10 +98,6 @@ export function resetLocalSessionState(
   }
   if (options.clearStreaming) {
     deps.clearStreaming();
-  }
-  if (options.clearPending) {
-    deps.pendingRef.current = [];
-    deps.setPending([]);
   }
   if (options.clearActiveTurn) {
     deps.taskIdRef.current = null;

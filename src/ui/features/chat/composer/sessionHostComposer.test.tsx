@@ -1,0 +1,519 @@
+// @vitest-environment jsdom
+//
+// T-969 (Owner, 2026-12-04): each window or pane that shows a session is the
+// OWNER of that session, not a view of one owned elsewhere. Every session host
+// (main pane, split, right region, pop-out window) wears the full composer:
+// terminal door, context ring, session brief and project picker. A narrow host
+// folds them into More, keeping each one's action and name. Send and Stop
+// never fold.
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { PendingMessage, ProjectMeta } from "@/ports";
+import { SurfaceFrame } from "@/ui/workbench/frame/SurfaceFrame";
+import type { SurfacePlacement } from "@/ui/workbench/frame/surfaceHeader";
+import { createChatPlaneContract } from "@/plugin/chat-plane";
+import {
+  buildChatContract,
+  createUnavailableChatAddOns,
+  type ChatContract,
+} from "@/ui/workbench/contracts";
+import { ChatContractProvider } from "../chatContractContext";
+import { COMPOSER_DOOR_FOLD_MAX_WIDTH, COMPOSER_PROJECT_FOLD_MAX_WIDTH } from "./composerHost";
+
+const state = vi.hoisted(() => ({
+  chat: {
+    sessionId: "sess-1" as string | null,
+    activeSessionMeta: { id: "sess-1", project_id: null as string | null },
+    inFlight: false,
+    overseerStatus: null,
+    pendingMessages: [] as PendingMessage[],
+    removeQueuedMessage: vi.fn(),
+    sendQueuedMessages: vi.fn(async () => {}),
+    snapshot: null,
+    stop: vi.fn(),
+    toolCalls: [],
+    newChat: vi.fn(async () => {}),
+  },
+  runtime: {
+    chat: { respondControl: vi.fn() },
+    providers: { list: vi.fn(async () => ({ groups: [] })) },
+    projects: {
+      list: vi.fn(async (): Promise<{ projects: ProjectMeta[] }> => ({ projects: [] })),
+      // The real wire acknowledgement (projects.set_session_project).
+      setSessionProject: vi.fn(async () => true),
+    },
+  },
+  layout: { openSurface: vi.fn(() => "brief-surface") },
+}));
+
+vi.mock("@/stores/ai/providers", () => ({
+  useProviderPort: () => ({
+    listProviders: vi.fn().mockResolvedValue({ groups: [] }),
+    getSubscriptionUsage: vi.fn().mockResolvedValue({ available: false, buckets: [] }),
+  }),
+}));
+vi.mock("@/runtime", () => ({
+  useLensRuntime: () => state.runtime,
+  useLensRuntimeOptional: () => state.runtime,
+}));
+vi.mock("@/stores/session/sessions", () => ({
+  useChatPort: () => state.chat,
+}));
+vi.mock("@/stores/workbench/layout/layoutStore", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/stores/workbench/layout/layoutStore")>()),
+  useLayoutPortOptional: () => state.layout,
+}));
+vi.mock("@/stores/ai/scaffolds", () => ({
+  useScaffoldPort: () => ({ getScaffold: () => undefined }),
+}));
+vi.mock("@/stores/controlRequests/controlRequests", () => ({
+  useControlRequests: () => [],
+  respondToControlRequest: vi.fn(),
+}));
+vi.mock("@/stores/userActions", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/stores/userActions")>()),
+  surfaceUserActionError: vi.fn(),
+}));
+
+import { AuxiliaryChatBar } from "./AuxiliaryChatBar";
+import { ComposerInput } from "./ComposerInput";
+import { useNativeSessionOwnership } from "@/stores/session/chatPanes/nativeSessionOwnership";
+
+// Every measured element reports the host width; observers can be told a new one.
+let hostWidth = 0;
+const observers = new Set<FakeResizeObserver>();
+class FakeResizeObserver {
+  private readonly targets = new Set<Element>();
+  constructor(private readonly callback: ResizeObserverCallback) {
+    observers.add(this);
+  }
+  observe(target: Element) {
+    this.targets.add(target);
+  }
+  unobserve(target: Element) {
+    this.targets.delete(target);
+  }
+  disconnect() {
+    this.targets.clear();
+    observers.delete(this);
+  }
+  fire() {
+    const entries = [...this.targets].map(
+      (target) => ({ target, contentRect: { width: hostWidth } }) as unknown as ResizeObserverEntry,
+    );
+    if (entries.length) this.callback(entries, this as unknown as ResizeObserver);
+  }
+}
+
+function resizeHostTo(width: number) {
+  hostWidth = width;
+  act(() => {
+    for (const observer of observers) observer.fire();
+  });
+}
+
+const WIDE = 900;
+const NARROW = 360;
+/** Narrow enough to fold only the project (narrow-v4 at 736 px). */
+const MID = COMPOSER_PROJECT_FOLD_MAX_WIDTH;
+
+/** Every kind of pane that can show, and so own, a session. */
+const SESSION_HOSTS: readonly { host: string; placement: SurfacePlacement }[] = [
+  { host: "main pane", placement: "main" },
+  { host: "split", placement: "split" },
+  { host: "right region", placement: "rail" },
+  { host: "pop-out window", placement: "window" },
+];
+
+const openTerminal = vi.fn();
+const projects: ProjectMeta[] = [
+  { id: "proj-egregore", name: "Egregore" } as ProjectMeta,
+  { id: "proj-lens", name: "Lens" } as ProjectMeta,
+];
+
+beforeEach(() => {
+  hostWidth = 0;
+  vi.stubGlobal("ResizeObserver", FakeResizeObserver);
+  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(
+    () =>
+      ({
+        width: hostWidth,
+        height: 40,
+        top: 0,
+        left: 0,
+        right: hostWidth,
+        bottom: 40,
+        x: 0,
+        y: 0,
+        toJSON() {},
+      }) as DOMRect,
+  );
+  state.chat.inFlight = false;
+  state.chat.stop = vi.fn();
+  state.chat.activeSessionMeta = { id: "sess-1", project_id: null };
+  state.runtime.projects.list = vi.fn(async () => ({ projects }));
+  state.runtime.projects.setSessionProject = vi.fn(async () => true);
+  state.layout.openSurface = vi.fn(() => "brief-surface");
+  openTerminal.mockReset();
+});
+
+afterEach(() => {
+  cleanup();
+  observers.clear();
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
+
+/** A session this pane owns: headed terminal, live context, and the Brief and
+ *  project actions of the production native owner for session sess-1. */
+function ownedSessionContract(
+  ownership: ReturnType<typeof useNativeSessionOwnership>,
+  { inFlight = false }: { inFlight?: boolean } = {},
+): ChatContract {
+  const unavailable = createUnavailableChatAddOns("not available");
+  return buildChatContract({
+    core: {
+      identity: { chatId: "owned-session", scope: "primary", sessionId: "sess-1" },
+      transcript: {
+        hydrationStatus: "idle",
+        messages: [],
+        projectionMode: "current_surface",
+        rows: [],
+        snapshot: null,
+        toolCalls: [],
+        viewport: null,
+      },
+      composer: {
+        mode: "stream",
+        readonly: false,
+        submit: vi.fn(),
+        stop: state.chat.stop,
+        terminalDoor: { label: "Open Orbit's terminal", onOpen: openTerminal },
+        ...ownership,
+      },
+      lifecycle: {
+        activeSessionMeta: null,
+        bootError: null,
+        inFlight,
+        ready: true,
+        status: inFlight ? "running" : "ready",
+      },
+    },
+    addOns: {
+      ...unavailable,
+      queue: {
+        available: true,
+        authority: "client",
+        pendingMessages: [],
+        removeQueuedMessage: state.chat.removeQueuedMessage,
+        sendQueuedMessages: state.chat.sendQueuedMessages,
+      },
+      telemetry: {
+        context: { state: "Live", remainingPercent: 64, summary: "72k / 200k tokens used" },
+        usage: { state: "Live", windows: [] },
+      },
+    },
+  } as Parameters<typeof buildChatContract>[0]);
+}
+
+function SessionComposer({ contract }: { contract: ChatContract }) {
+  return (
+    <ChatContractProvider contract={contract}>
+      <AuxiliaryChatBar>
+        <ComposerInput />
+      </AuxiliaryChatBar>
+    </ChatContractProvider>
+  );
+}
+
+/** The pane owns session sess-1 through the production native owner. */
+function NativeOwnedSession({ inFlight }: { inFlight: boolean }) {
+  const ownership = useNativeSessionOwnership({
+    sessionId: "sess-1",
+    projectId: state.chat.activeSessionMeta.project_id,
+  });
+  return <SessionComposer contract={ownedSessionContract(ownership, { inFlight })} />;
+}
+
+function renderSessionHost(
+  placement: SurfacePlacement,
+  width: number,
+  options: { contract?: ChatContract; inFlight?: boolean } = {},
+) {
+  hostWidth = width;
+  return render(
+    <SurfaceFrame
+      frameKey={`session-host-${placement}`}
+      placement={placement}
+      title="Orbit"
+      policy={() => ({ placement, title: "Orbit", handlers: {} })}
+    >
+      {options.contract ? (
+        <SessionComposer contract={options.contract} />
+      ) : (
+        <NativeOwnedSession inFlight={options.inFlight ?? false} />
+      )}
+    </SurfaceFrame>,
+  );
+}
+
+/** The owner opened sess-1's Brief as the rail's inspector tab. */
+function expectSessionBriefOpened() {
+  expect(state.layout.openSurface).toHaveBeenCalledTimes(1);
+  expect(state.layout.openSurface).toHaveBeenCalledWith(
+    expect.objectContaining({
+      presentation: "inspector",
+      regionAffinity: "right",
+      sessionId: "sess-1",
+      params: { contributionId: "session_brief", sessionId: "sess-1" },
+    }),
+  );
+}
+
+const chromeRow = () => document.querySelector(".lens-composer-chrome") as HTMLElement;
+const inBar = () => within(chromeRow());
+const barRing = () => chromeRow().querySelector(".lens-composer-usage-ring");
+
+function openOverflow() {
+  const trigger = inBar().getByRole("button", { name: "More session controls" });
+  fireEvent.pointerDown(trigger, { button: 0, ctrlKey: false });
+  return screen.getByTestId("composer-overflow-menu");
+}
+
+describe("a pane that shows a session owns it: the full composer in every session host", () => {
+  it.each(SESSION_HOSTS)(
+    "a wide $host keeps the terminal door, ring, brief and project picker in its own bar, and each works",
+    async ({ placement }) => {
+      renderSessionHost(placement, WIDE);
+
+      expect(inBar().queryByRole("button", { name: "More session controls" })).toBeNull();
+
+      fireEvent.click(inBar().getByRole("button", { name: "Open Orbit's terminal" }));
+      expect(openTerminal).toHaveBeenCalledTimes(1);
+
+      fireEvent.click(inBar().getByRole("button", { name: "Session brief" }));
+      expectSessionBriefOpened();
+
+      const ring = inBar().getByRole("button", { name: "Context remaining · 64% · Live" });
+      fireEvent.click(ring);
+      expect(screen.getByRole("dialog", { name: "Usage limits and context" })).toBeTruthy();
+      expect(screen.getByTestId("composer-context-summary").textContent).toContain("72k / 200k");
+      fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
+
+      const picker = screen.getByTestId("composer-project-picker");
+      expect(picker.textContent).toContain("No project");
+      fireEvent.pointerDown(picker, { button: 0, ctrlKey: false });
+      fireEvent.click(await screen.findByRole("menuitem", { name: "Lens" }));
+      await waitFor(() =>
+        expect(state.runtime.projects.setSessionProject).toHaveBeenCalledWith("sess-1", {
+          project_id: "proj-lens",
+        }),
+      );
+    },
+  );
+
+  // T-910 story 2 (narrow-v4): a narrow host folds the terminal door and the
+  // project into More; the Brief, the ring and Send stay on the bar.
+  it.each(SESSION_HOSTS)(
+    "a narrow $host folds the terminal door and project into More, keeping Brief and ring",
+    ({ placement }) => {
+      renderSessionHost(placement, NARROW);
+
+      expect(inBar().queryByRole("button", { name: "Open Orbit's terminal" })).toBeNull();
+      expect(screen.queryByTestId("composer-project-picker")).toBeNull();
+      expect(inBar().getByRole("button", { name: "Session brief" })).toBeTruthy();
+      expect(barRing()).not.toBeNull();
+      expect(inBar().getByTestId("composer-overflow-count").textContent).toBe("2");
+
+      const menu = within(openOverflow());
+      expect(menu.getByRole("menuitem", { name: "Open Orbit's terminal" })).toBeTruthy();
+      expect(menu.getByTestId("composer-overflow-project-picker").textContent).toContain("No project");
+      expect(menu.queryByRole("menuitem", { name: "Session brief" })).toBeNull();
+    },
+  );
+
+  it.each(SESSION_HOSTS)(
+    "a mid-width $host folds only the project into More",
+    ({ placement }) => {
+      renderSessionHost(placement, MID);
+
+      expect(inBar().getByRole("button", { name: "Open Orbit's terminal" })).toBeTruthy();
+      expect(screen.queryByTestId("composer-project-picker")).toBeNull();
+      expect(inBar().getByTestId("composer-overflow-count").textContent).toBe("1");
+      const menu = within(openOverflow());
+      expect(menu.queryByRole("menuitem", { name: "Open Orbit's terminal" })).toBeNull();
+      expect(menu.getByTestId("composer-overflow-project-picker")).toBeTruthy();
+    },
+  );
+
+  // Each More entry runs once the menu has closed and released focus.
+  it("the terminal door from More opens the same terminal", async () => {
+    renderSessionHost("main", NARROW);
+    fireEvent.click(within(openOverflow()).getByRole("menuitem", { name: "Open Orbit's terminal" }));
+    await waitFor(() => expect(openTerminal).toHaveBeenCalledTimes(1));
+  });
+
+  it("a narrow host's ring opens the same usage popover, with its Brief action", async () => {
+    renderSessionHost("window", NARROW);
+    fireEvent.click(inBar().getByRole("button", { name: "Context remaining · 64% · Live" }));
+    const popover = await screen.findByRole("dialog", { name: "Usage limits and context" });
+    expect(within(popover).getByTestId("composer-context-summary").textContent).toContain(
+      "72k / 200k tokens used",
+    );
+    fireEvent.click(within(popover).getByTestId("composer-context-open-brief-btn"));
+    expectSessionBriefOpened();
+  });
+
+  it("a narrow host's Brief button opens the pane's own brief", async () => {
+    renderSessionHost("rail", NARROW);
+    fireEvent.click(inBar().getByRole("button", { name: "Session brief" }));
+    expectSessionBriefOpened();
+  });
+
+  it("Commands from More opens the same command menu", async () => {
+    renderSessionHost("main", NARROW);
+    expect(inBar().queryByTestId("composer-slash-button")).toBeNull();
+    fireEvent.click(within(openOverflow()).getByTestId("composer-overflow-commands"));
+    await waitFor(() => expect((screen.getByRole("textbox") as HTMLTextAreaElement).value).toBe("/"));
+  });
+
+  it("the project picker from More opens the same list and scopes the session", async () => {
+    renderSessionHost("split", NARROW);
+    fireEvent.click(within(openOverflow()).getByTestId("composer-overflow-project-picker"));
+    expect(await screen.findByText("Project scope")).toBeTruthy();
+    expect(state.runtime.projects.list).toHaveBeenCalled();
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Egregore" }));
+    await waitFor(() =>
+      expect(state.runtime.projects.setSessionProject).toHaveBeenCalledWith("sess-1", {
+        project_id: "proj-egregore",
+      }),
+    );
+  });
+
+  it("folds and unfolds as the session host itself is resized", () => {
+    renderSessionHost("rail", WIDE);
+    expect(inBar().getByRole("button", { name: "Open Orbit's terminal" })).toBeTruthy();
+
+    resizeHostTo(COMPOSER_PROJECT_FOLD_MAX_WIDTH);
+    expect(inBar().getByRole("button", { name: "Open Orbit's terminal" })).toBeTruthy();
+    expect(screen.queryByTestId("composer-project-picker")).toBeNull();
+    expect(inBar().getByRole("button", { name: "More session controls" })).toBeTruthy();
+
+    resizeHostTo(COMPOSER_DOOR_FOLD_MAX_WIDTH);
+    expect(inBar().queryByRole("button", { name: "Open Orbit's terminal" })).toBeNull();
+    expect(inBar().getByRole("button", { name: "Session brief" })).toBeTruthy();
+    expect(barRing()).not.toBeNull();
+
+    resizeHostTo(COMPOSER_PROJECT_FOLD_MAX_WIDTH + 1);
+    expect(inBar().getByRole("button", { name: "Open Orbit's terminal" })).toBeTruthy();
+    expect(inBar().getByRole("button", { name: "Session brief" })).toBeTruthy();
+    expect(barRing()).not.toBeNull();
+    expect(screen.getByTestId("composer-project-picker")).toBeTruthy();
+    expect(inBar().queryByRole("button", { name: "More session controls" })).toBeNull();
+  });
+
+  it("an unmeasured session host keeps the full bar", () => {
+    renderSessionHost("window", 0);
+    expect(inBar().getByRole("button", { name: "Open Orbit's terminal" })).toBeTruthy();
+    expect(barRing()).not.toBeNull();
+    expect(inBar().queryByRole("button", { name: "More session controls" })).toBeNull();
+  });
+
+  it.each([WIDE, NARROW])("Stop sits beside Send in the bar of a %ipx session host", (width) => {
+    state.chat.inFlight = true;
+    renderSessionHost("rail", width, { inFlight: true });
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "next instruction" } });
+
+    const sendSlot = chromeRow().querySelector(".lens-composer-send-slot") as HTMLElement;
+    const buttons = within(sendSlot).getAllByRole("button");
+    // T-963: Stop first, then the send action for the typed input.
+    expect(buttons).toHaveLength(2);
+    expect(buttons[0]!.getAttribute("aria-label")).toBe("Stop");
+    expect(buttons[1]!.getAttribute("aria-label")).not.toBe("Stop");
+    fireEvent.click(within(sendSlot).getByRole("button", { name: "Stop" }));
+    expect(state.chat.stop).toHaveBeenCalled();
+  });
+
+  // main-v4: terminal door, Brief, ring, then Send.
+  it("the main pane at normal width keeps its bar: door, Brief, ring, then Send", () => {
+    renderSessionHost("main", WIDE);
+    const row = chromeRow();
+    expect(row.getAttribute("data-fold-level")).toBe("0");
+    const order = [
+      row.querySelector('[data-testid="composer-terminal-door"]'),
+      row.querySelector('[data-testid="composer-brief-button"]'),
+      row.querySelector(".lens-composer-usage-ring"),
+      row.querySelector(".lens-composer-send-slot"),
+    ];
+    for (const node of order) expect(node).not.toBeNull();
+    for (let i = 1; i < order.length; i += 1) {
+      expect(
+        order[i - 1]!.compareDocumentPosition(order[i]!) & Node.DOCUMENT_POSITION_FOLLOWING,
+      ).toBeTruthy();
+    }
+    expect(screen.getByTestId("composer-project-picker")).toBeTruthy();
+  });
+});
+
+describe("a pane that shows an agent lane owns its scope row", () => {
+  function laneContract(runtimeOnly = false) {
+    return createChatPlaneContract().buildConversation({
+      identity: { chatId: "agent-lane", scope: "primary" },
+      transcript: { rows: [], messages: [] },
+      composer: {
+        inFlight: false,
+        submit: vi.fn(),
+        ...(runtimeOnly
+          ? { runtimeMode: "headless" as const }
+          : { terminalDoor: { label: "Open Orbit's terminal", onOpen: openTerminal } }),
+        workingDirectory: {
+          status: "reported",
+          project: "Egregore",
+          path: "/home/developer/Projects/egregore-lens",
+          branch: "feat/t969",
+        },
+      },
+      addOns: {
+        telemetry: {
+          context: { state: "Live", remainingPercent: 70 },
+          usage: { state: "Live", windows: [] },
+        },
+      },
+    });
+  }
+
+  // T-910 story 2 (narrow-v4 at 736 px): the working folder folds away with
+  // the project; the branch stays in the scope row. Nothing is dropped: both
+  // are listed in More.
+  it.each(SESSION_HOSTS)("a narrow $host keeps the branch in its scope row and folds project and folder into More", ({ placement }) => {
+    renderSessionHost(placement, NARROW, { contract: laneContract() });
+    const footer = document.querySelector(".lens-composer-scope-bar") as HTMLElement;
+    expect(footer.textContent).toContain("feat/t969");
+    expect(footer.textContent).not.toContain("egregore-lens");
+    expect(footer.textContent).not.toContain("Egregore");
+    const menu = within(openOverflow());
+    expect(menu.getByTestId("composer-overflow-folder").textContent).toContain("egregore-lens");
+    expect(menu.getByTestId("composer-overflow-project-note").textContent).toContain("Egregore");
+  });
+
+  it("a mid-width host folds the folder with the project; a wide host shows all three", () => {
+    const mid = renderSessionHost("main", MID, { contract: laneContract() });
+    let footer = document.querySelector(".lens-composer-scope-bar") as HTMLElement;
+    expect(footer.textContent).not.toContain("egregore-lens");
+    expect(footer.textContent).toContain("feat/t969");
+    mid.unmount();
+    renderSessionHost("main", WIDE, { contract: laneContract() });
+    footer = document.querySelector(".lens-composer-scope-bar") as HTMLElement;
+    expect(footer.textContent).toContain("Egregore");
+    expect(footer.textContent).toContain("egregore-lens");
+    expect(footer.textContent).toContain("feat/t969");
+    expect(screen.queryByTestId("composer-overflow")).toBeNull();
+  });
+
+  it("a narrow lane without a terminal door keeps its runtime mode, in More", () => {
+    renderSessionHost("window", NARROW, { contract: laneContract(true) });
+    expect(chromeRow().querySelector("[data-runtime-mode]")).toBeNull();
+    const menu = within(openOverflow());
+    expect(menu.getByTestId("composer-overflow-runtime-mode").textContent).toContain("Headless");
+  });
+});

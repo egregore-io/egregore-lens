@@ -235,13 +235,22 @@ describe("pane activation reveal", () => {
     expect(harness.layout.state.activeSurfaceId).toBe(filesId);
   });
 
-  it("opens Files in the right rail when the rail never held one", () => {
+  // T-910 (main-v3; replaces "opens Files in the right rail when the rail never held one"):
+  // with no Files tab anywhere, a file click opens the window's one Files tab in the top
+  // (chat) pane of the work area, never floating and never in the rail.
+  it("opens the Files tab in the top (chat) pane when no Files tab is open anywhere", () => {
     const harness = mountActivation();
+    const chatId = harness.layout.state.regions.main.activeSurfaceId!;
     act(() => requestPaneActivation("files", { reveal: true }));
     expect(harness.layout.state.floating).toHaveLength(0);
-    expect(harness.layout.state.regions.right.mode).toBe("open");
-    const ids = surfaceIdsInTree(harness.layout.state.regions.right.tree ?? null);
-    expect(ids.some((id) => harness.layout.state.surfaces[id]?.kind === "files")).toBe(true);
+    expect(harness.layout.state.regions.right.mode).not.toBe("open");
+    const mainIds = surfaceIdsInTree(harness.layout.state.regions.main.tree ?? null);
+    const filesIds = mainIds.filter((id) => harness.layout.state.surfaces[id]?.kind === "files");
+    expect(filesIds).toHaveLength(1);
+    expect(mainIds).toContain(chatId);
+    expect(harness.layout.state.regions.main.activeSurfaceId).toBe(filesIds[0]);
+    act(() => requestPaneActivation("files", { reveal: true }));
+    expect(Object.values(harness.layout.state.surfaces).filter((s) => s.kind === "files")).toHaveLength(1);
   });
 
   it("does not create another Files instance when the rail reopens beside the centered Editor", () => {
@@ -284,10 +293,14 @@ describe("pane activation reveal", () => {
     expect(harness.engine.stores.surfaceState.getState().records[filesId]!.snapshot).toEqual(snapshots.files);
   });
 
+  // T-910: needs rework (same property). The first file click now opens Files in the work
+  // area, so the narrow-rail case is set up with the Files tab already in the rail (where a
+  // user put it); a click there still reveals the stepped-aside rail.
   it("review: an ordinary second file click reopens the same narrow rail after Escape", () => {
     vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
     const harness = mountActivation(true);
     const side = () => harness.view.container.querySelector(".lens-tiled-side:not([hidden])");
+    act(() => { harness.layout.openSurface({ kind: "files", regionAffinity: "right", placement: "tab" }); });
     act(() => setRailShellNarrowForTests(true));
     act(() => openFileInApp("/repo/first.md"));
     expect(side()).not.toBeNull();
@@ -320,7 +333,14 @@ describe("pane activation reveal", () => {
     expect(harness.layout.state.regions.right.activeSurfaceId).toBe(codingPanelsId);
     act(() => openFileInApp("/repo/file.md"));
     expect(harness.layout.state.regions.right.activeSurfaceId).toBe(codingPanelsId);
-    expect(harness.layout.state.floating).toHaveLength(1);
+    // T-910 (main-v3): the Files tab opens in the work area, so it needs no float to
+    // stay out of the exclusive rail (was: a floating Files window).
+    expect(harness.layout.state.floating).toHaveLength(0);
+    expect(
+      surfaceIdsInTree(harness.layout.state.regions.main.tree).some(
+        (id) => harness.layout.state.surfaces[id]?.kind === "files",
+      ),
+    ).toBe(true);
   });
 
   it("review: a first Files click does not dock behind the visible maximized main pane", () => {
@@ -329,7 +349,13 @@ describe("pane activation reveal", () => {
     act(() => harness.layout.maximizeSurface(mainId));
     expect(harness.layout.state.maximized?.surfaceId).toBe(mainId);
     act(() => openFileInApp("/repo/file.md"));
-    expect(harness.layout.state.regions.right.mode).toBe("open");
+    // T-910 (main-v3): the Files tab opens in the top pane (was: the right rail); the
+    // property stands: it is not left hidden behind the maximized pane.
+    expect(
+      surfaceIdsInTree(harness.layout.state.regions.main.tree).some(
+        (id) => harness.layout.state.surfaces[id]?.kind === "files",
+      ),
+    ).toBe(true);
     expect(harness.layout.state.maximized).toBeNull();
   });
 
@@ -344,6 +370,9 @@ describe("pane activation reveal", () => {
     const probe = render(<RequestProbe />);
     const side = () => harness.view.container.querySelector(".lens-tiled-side:not([hidden])");
     try {
+      // T-910: needs rework (same property): the Files tab is set up in the rail, where a
+      // user put it; the first click would otherwise open it in the work area.
+      act(() => { harness.layout.openSurface({ kind: "files", regionAffinity: "right", placement: "tab" }); });
       act(() => setRailShellNarrowForTests(true));
       act(() => openFileInApp("/repo/first.md"));
       const filesId = harness.layout.state.regions.right.activeSurfaceId;

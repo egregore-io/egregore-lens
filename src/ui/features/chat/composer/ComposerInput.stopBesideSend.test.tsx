@@ -37,12 +37,10 @@ function deferred() {
 
 function mount({
   inFlight,
-  slim = false,
   stop = vi.fn(),
   submit = vi.fn(),
 }: {
   inFlight: boolean;
-  slim?: boolean;
   stop?: () => void | Promise<void>;
   submit?: (input: { text: string }) => void | Promise<void>;
 }) {
@@ -58,7 +56,7 @@ function mount({
   });
   render(
     <ChatContractProvider contract={contract}>
-      <ComposerInput slim={slim} />
+      <ComposerInput />
     </ChatContractProvider>,
   );
   return screen.getByRole("textbox") as HTMLTextAreaElement;
@@ -73,12 +71,13 @@ function composerButtons() {
 describe("ComposerInput Stop stays reachable with a draft", () => {
   afterEach(cleanup);
 
-  it.each([false, true])(
-    "shows Stop beside Send while busy with a draft; Stop interrupts once and keeps the draft (slim=%s)",
-    async (slim) => {
+  // T-910 story 2: one composer for every chat (the slim variant retired).
+  it(
+    "shows Stop beside Send while busy with a draft; Stop interrupts once and keeps the draft",
+    async () => {
       const stop = vi.fn().mockResolvedValue(undefined);
       const submit = vi.fn().mockResolvedValue(undefined);
-      const textbox = mount({ inFlight: true, slim, stop, submit });
+      const textbox = mount({ inFlight: true, stop, submit });
 
       fireEvent.change(textbox, { target: { value: "pasted next input" } });
       expect(composerButtons()).toEqual(["Stop", "Send"]);
@@ -143,10 +142,10 @@ describe("ComposerInput Stop stays reachable with a draft", () => {
     );
   });
 
-  it.each([false, true])(
-    "keeps the single Stop control for an empty busy draft (slim=%s)",
-    (slim) => {
-      mount({ inFlight: true, slim });
+  it(
+    "keeps the single Stop control for an empty busy draft",
+    () => {
+      mount({ inFlight: true });
       expect(composerButtons()).toEqual(["Stop"]);
       expect(screen.queryByRole("button", { name: "Send" })).toBeNull();
     },

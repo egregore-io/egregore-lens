@@ -4,8 +4,13 @@ import {
   createIdFactory,
   ensureMainInvariant,
   healLeftRailPanes,
+  isStaticWindowTab,
+  leafTabIds,
   leaves,
+  mainPaneLeaf,
+  moveTabToDefaultPane,
   normalizeLayoutChatBindings,
+  removeUnreferencedSurfaces,
   surfaceIdsInTree,
   type FloatingOverlay,
   type FloatingSnapAnchor,
@@ -15,6 +20,7 @@ import {
   type RegionLayout,
   type SurfaceCompanionOwner,
   type SurfaceInstance,
+  type TileLeaf,
   type TileNode,
   type WorkbenchLayoutState,
   type WorkbenchPane,
@@ -33,7 +39,7 @@ import {
 } from "@/ui/workbench/protocol/contextScopeBinding";
 import { isTerminalPaneBinding } from "@/ui/workbench/protocol/terminalBinding";
 import { registeredSurfaceDefinition } from "@/ui/workbench/protocol/surfaceDefinitions";
-import { localSessionShellKey } from "@/ui/terminal/localShell";
+import { isLocalShellSurface, localSessionShellKey } from "@/ui/terminal/localShell";
 
 // ---------------------------------------------------------------------------
 // Persistence for the surface tiling layout. We persist ONLY structural shape:
@@ -257,6 +263,40 @@ function withoutSessionShellProjections(state: WorkbenchLayoutState): WorkbenchL
   };
 }
 
+/**
+ * T-910 story 3: the bottom Shell drawer is retired; shells are tabs in the work area's
+ * bottom split. A Shell an older build left in the drawer (the bottom dock region) moves
+ * there as a tab, keeping its surface id. One only kept in a closed drawer is dropped.
+ */
+function withDrawerShellsInWorkArea(state: WorkbenchLayoutState): WorkbenchLayoutState {
+  const bottom = state.regions.bottom;
+  const shells = [
+    ...surfaceIdsInTree(bottom.tree),
+    ...surfaceIdsInTree(bottom.previousTree ?? null),
+  ].filter((id) => isLocalShellSurface(state.surfaces[id]));
+  if (shells.length === 0) return state;
+  const taken = new Set<string>(Object.keys(state.surfaces));
+  const collect = (node: TileNode | null | undefined) => {
+    if (!node) return;
+    taken.add(node.id);
+    if (node.type === "split") node.children.forEach(collect);
+  };
+  for (const region of Object.values(state.regions)) {
+    collect(region.tree);
+    collect(region.previousTree);
+  }
+  const nextId = createIdFactory();
+  const ids = (prefix: string) => {
+    let id: string;
+    do { id = nextId(`${prefix}-shell-tab`); } while (taken.has(id));
+    taken.add(id);
+    return id;
+  };
+  let next = state;
+  for (const id of new Set(shells)) next = moveTabToDefaultPane(next, id, ids);
+  return next;
+}
+
 function isTileNode(value: unknown): value is TileNode {
   if (!value || typeof value !== "object") return false;
   const node = value as { type?: unknown };
@@ -370,7 +410,54 @@ export function deserializeLayout(raw: string | null): WorkbenchLayoutState | nu
     }
   }
 
-  return withoutSessionShellProjections(normalizePersistedLayout(candidate as WorkbenchLayoutState));
+  // r2 trims main's restored tabs first; story 3 then drops session Shells and
+  // moves a Shell left in the retired drawer into the work area's bottom split.
+  return withDrawerShellsInWorkArea(
+    withoutSessionShellProjections(
+      keepMainPaneShownAndDeliberateTabs(normalizePersistedLayout(candidate as WorkbenchLayoutState)),
+    ),
+  );
+}
+
+/**
+ * T-910 r2 migration (Owner's 31-tab main pane): before r2 every open added a
+ * tab to main. A restored main pane keeps its shown tab and the tabs that
+ * were deliberately tabbed in (`tabbedIn`); the rest leave the layout. Their
+ * chats stay reachable from the rail; drafts and queues live in memory only,
+ * so a restart carried none of theirs anyway. Other panes keep their tabs.
+ * T-910 r2.3 (item 5): a window's static tab (Files, Browser: one per window,
+ * Owner 2026-12-09) is never pruned, whatever its marks and whichever path
+ * brought it into main.
+ */
+function keepMainPaneShownAndDeliberateTabs(state: WorkbenchLayoutState): WorkbenchLayoutState {
+  const tree = state.regions.main.tree;
+  const leaf = mainPaneLeaf(state);
+  if (!tree || !leaf) return state;
+  const tabs = leafTabIds(leaf);
+  if (tabs.length < 2) return state;
+  const activeId = state.regions.main.activeSurfaceId;
+  const shown = activeId && tabs.includes(activeId) ? activeId : leaf.surfaceId;
+  const kept = tabs.filter((id) =>
+    id === shown || state.surfaces[id]?.tabbedIn === true || isStaticWindowTab(state.surfaces[id]));
+  if (kept.length === tabs.length) return state;
+  const nextTree = replaceTreeLeaf(tree, leaf.id, {
+    ...leaf,
+    surfaceId: shown,
+    tabSurfaceIds: kept.length > 1 ? kept : undefined,
+  });
+  return removeUnreferencedSurfaces({
+    ...state,
+    regions: { ...state.regions, main: { ...state.regions.main, tree: nextTree } },
+  });
+}
+
+function replaceTreeLeaf(node: TileNode, leafId: string, next: TileLeaf): TileNode {
+  if (node.type === "leaf") return node.id === leafId ? next : node;
+  const first = replaceTreeLeaf(node.children[0], leafId, next);
+  const second = replaceTreeLeaf(node.children[1], leafId, next);
+  return first === node.children[0] && second === node.children[1]
+    ? node
+    : { ...node, children: [first, second] };
 }
 
 function normalizePersistedLayout(

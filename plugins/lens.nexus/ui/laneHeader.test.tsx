@@ -111,6 +111,14 @@ describe("the lane's identity and state", () => {
     expect(item(decl, "chat-tools")).toMatchObject({ kind: "center" });
   });
 
+  // T-910 story 2 (main-v4 "Timber ●"): the same state dot is the chat tab's
+  // presence; only it is marked for the tab.
+  it("marks its state dot, and only it, for the chat's tab", () => {
+    const decl = header();
+    expect(item(decl, "state")).toMatchObject({ tab: true });
+    expect(decl.items.filter((entry) => entry.tab).map((entry) => entry.id)).toEqual(["state"]);
+  });
+
   it("keys the header's inbox seat by the tile, so two tiles of one agent each get their own (gate 1 C1)", () => {
     const first = item(header({ inboxSlotKey: "surface-a" }), "chat-tools");
     const second = item(header({ inboxSlotKey: "surface-b" }), "chat-tools");

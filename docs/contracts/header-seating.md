@@ -197,3 +197,14 @@ panel" is removed (one expand per pane: the frame's). Right-region tabs
 carry the frame's right-click menu. The `assertHeaderRightControlsMainSurface`
 gate is replaced by `assertSurfaceHeaderControlsDrawable`, which no longer
 refuses controls outside main.
+
+## Amendment (2026-12-09, T-910 story 1): no app-header seat for main
+
+The app header no longer seats main's row. Every work-area pane draws its
+own tab strip and then its own frame row, alone or split
+([surface-frame.md](./surface-frame.md)). What the title seat and
+`rightZone.contribution` used to draw for main (`HeaderControls`, the C36
+descriptor, app-page controls, `HeaderRightControls`, the chat's Brief
+button) reaches every pane's row through `TileRowExtrasContext`, with the
+same fallback order. The app header keeps its house items, navigation and
+the right rail's tab strip.

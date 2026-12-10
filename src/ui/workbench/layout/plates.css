@@ -277,20 +277,6 @@
   --lens-header-side-closed-width: 0px;
 }
 
-/* Fix 1: the lone main pane's header row sits on the centre plate's top, so
-   it carries the plate's tone: content scrolling underneath is never legible
-   through it. Glass fades it into the transcript over its last few pixels;
-   Matte is solid. */
-.lens-app-shell .lens-app-header .lens-header-main-strip:has(> .lens-header-frame-seat) {
-  background: linear-gradient(to bottom, var(--lens-plate-center) 0, var(--lens-plate-center) 78%, transparent 100%);
-  border-start-start-radius: var(--lens-plate-radius);
-  border-start-end-radius: var(--lens-plate-radius);
-}
-
-:root[data-surface="matte"] .lens-app-shell .lens-app-header .lens-header-main-strip:has(> .lens-header-frame-seat) {
-  background: var(--lens-plate-center);
-}
-
 /* Fix 5: the chat's ⓘ Brief before the corner capsule, washed while the
    Brief is showing ("where you are"). */
 .lens-surface-frame-before-capsule {

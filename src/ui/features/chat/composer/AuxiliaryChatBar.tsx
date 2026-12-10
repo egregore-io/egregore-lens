@@ -28,7 +28,6 @@ import {
   Pencil,
   Send,
   Shield,
-  Square,
   Terminal,
   Trash2,
   X,
@@ -84,9 +83,9 @@ import {
   ComposerStopProvider,
   useComposerStopCoordinator,
 } from "./composerStopContext";
-import { ProjectScopeBar } from "./ProjectScopeBar";
+import { ProjectScopeBar, ProjectScopeChip } from "./ProjectScopeBar";
+import { ComposerHostProvider, useComposerHostValue } from "./composerHost";
 import { ChannelScopeFooter, WorkingDirectoryScopeBar } from "./WorkingDirectoryScopeBar";
-import { useSurfaceFramePlacement } from "@/ui/workbench/frame/surfaceHeader";
 import "./composer.css";
 
 /** T-479: the write-in box on every question card, in place of the harness description. */
@@ -456,6 +455,8 @@ function ContractAuxiliaryChatBar({
   pressGuard,
 }: AuxiliaryChatBarProps & { pressGuard: ControlPressGuard }) {
   const contract = useChatContract();
+  const [hostElement, setHostElement] = useState<HTMLDivElement | null>(null);
+  const composerHost = useComposerHostValue(hostElement);
   const runtimeQueue =
     contract.addOns.queue.available &&
     contract.addOns.queue.authority === "runtime"
@@ -523,73 +524,65 @@ function ContractAuxiliaryChatBar({
 
   return (
     <ComposerStopProvider coordinator={stopCoordinator}>
-      <div className={cn("lens-composer-auxbar", className)}>
-        <ControlRequestActionSection
-          pager={controlPager}
-          pressGuard={pressGuard}
-          onToggleTranscript={onToggleTranscript}
-          transcriptOpen={transcriptOpen}
-        />
-        {actionBand ? (
-          <div className="lens-composer-auxbar-action-band">{actionBand}</div>
-        ) : null}
-        {!controlPager.activeRequest && controlPager.settledNotice ? (
-          <SettledControlRequestRow
-            key={controlPager.settledNotice.key}
-            notice={controlPager.settledNotice}
+      <ComposerHostProvider value={composerHost}>
+        <div ref={setHostElement} className={cn("lens-composer-auxbar", className)}>
+          <ControlRequestActionSection
+            pager={controlPager}
+            pressGuard={pressGuard}
+            onToggleTranscript={onToggleTranscript}
+            transcriptOpen={transcriptOpen}
           />
-        ) : null}
-        {noticeBand ? (
-          <div className="lens-composer-auxbar-notice-band">{noticeBand}</div>
-        ) : null}
-        <AuxQuoteBand chatId={contract.core.identity.chatId} />
-        {runtimeQueue ? (
-          <DurableQueueRows
-            key={contract.core.identity.chatId}
-            queue={runtimeQueue}
-          />
-        ) : null}
-        {showWorkingRow ? (
-          <div
-            className="lens-composer-auxbar-primary lens-composer-auxbar-working u-row u-gap-2"
-            data-testid="auxbar-working-strip"
-          >
-            <span className="lens-aux-working-dot" aria-hidden="true" />
-            <div className="lens-composer-auxbar-toggle">
-              <span className="lens-composer-auxbar-label u-min-w-0 u-truncate">
-                {`Working for ${elapsedLabel}`}
-              </span>
-            </div>
-            {contract.core.composer.stop ? (
-              <div className="lens-composer-auxbar-actions u-row u-shrink-0">
-                <Button
-                  type="button"
-                  onClick={() => void stopCoordinator.requestStop()}
-                  disabled={
-                    contract.core.composer.readonly || stopCoordinator.stopping
-                  }
-                  variant="ghost"
-                  size="xs"
-                  className="lens-composer-auxbar-stop"
-                  title="Stop the running turn"
-                  aria-label="Stop"
-                >
-                  <Square className="lens-composer-icon-sm" />
-                  <span>Stop</span>
-                </Button>
+          {actionBand ? (
+            <div className="lens-composer-auxbar-action-band">{actionBand}</div>
+          ) : null}
+          {!controlPager.activeRequest && controlPager.settledNotice ? (
+            <SettledControlRequestRow
+              key={controlPager.settledNotice.key}
+              notice={controlPager.settledNotice}
+            />
+          ) : null}
+          {noticeBand ? (
+            <div className="lens-composer-auxbar-notice-band">{noticeBand}</div>
+          ) : null}
+          <AuxQuoteBand chatId={contract.core.identity.chatId} />
+          {runtimeQueue ? (
+            <DurableQueueRows
+              key={contract.core.identity.chatId}
+              queue={runtimeQueue}
+            />
+          ) : null}
+          {showWorkingRow ? (
+            <div
+              className="lens-composer-auxbar-primary lens-composer-auxbar-working u-row u-gap-2"
+              data-testid="auxbar-working-strip"
+            >
+              <span className="lens-aux-working-dot" aria-hidden="true" />
+              <div className="lens-composer-auxbar-toggle">
+                <span className="lens-composer-auxbar-label u-min-w-0 u-truncate">
+                  {`Working for ${elapsedLabel}`}
+                </span>
               </div>
-            ) : null}
-          </div>
-        ) : null}
-        {children}
-        {contract.core.composer.workingDirectory ? (
-          <WorkingDirectoryScopeBar
-            directory={contract.core.composer.workingDirectory}
-          />
-        ) : contract.core.composer.channelFooter ? (
-          <ChannelScopeFooter channel={contract.core.composer.channelFooter} />
-        ) : null}
-      </div>
+              {/* T-969: Stop lives beside Send only (T-963); this strip
+                  shows the turn is working. */}
+            </div>
+          ) : null}
+          {children}
+          {contract.core.composer.workingDirectory ? (
+            <WorkingDirectoryScopeBar
+              directory={contract.core.composer.workingDirectory}
+              projectPicker={
+                contract.core.composer.projectScope ? (
+                  <ProjectScopeChip scope={contract.core.composer.projectScope} />
+                ) : undefined
+              }
+            />
+          ) : contract.core.composer.projectScope ? (
+            <ProjectScopeBar />
+          ) : contract.core.composer.channelFooter ? (
+            <ChannelScopeFooter channel={contract.core.composer.channelFooter} />
+          ) : null}
+        </div>
+      </ComposerHostProvider>
     </ComposerStopProvider>
   );
 }
@@ -606,7 +599,8 @@ function SessionAuxiliaryChatBar({
   pressGuard,
 }: AuxiliaryChatBarProps & { pressGuard: ControlPressGuard }) {
   const contract = useChatContract();
-  const placement = useSurfaceFramePlacement();
+  const [hostElement, setHostElement] = useState<HTMLDivElement | null>(null);
+  const composerHost = useComposerHostValue(hostElement);
   const chat = useChatPort();
   const { sessionId } = chat;
   const { inFlight, pendingMessages: pending, toolCalls } = chat;
@@ -667,6 +661,9 @@ function SessionAuxiliaryChatBar({
       pendingMessages: pending,
       cancelQueuedMessage: (id) => chat.removeQueuedMessage(id),
       removeQueuedMessage: (id) => chat.removeQueuedMessage(id),
+      retryQueuedMessage: chat.retryQueuedMessage
+        ? (id) => chat.retryQueuedMessage!(id)
+        : undefined,
       redirectQueuedMessage: (id) => chat.sendQueuedMessages([id]),
       sendQueuedMessages: (ids) =>
         ids !== undefined
@@ -709,133 +706,120 @@ function SessionAuxiliaryChatBar({
 
   return (
     <ComposerStopProvider coordinator={stopCoordinator}>
-      <div className={cn("lens-composer-auxbar", className)}>
-        {showTop ? (
-          <ControlRequestActionSection
-            pager={controlPager}
-            pressGuard={pressGuard}
-            onToggleTranscript={onToggleTranscript}
-            transcriptOpen={transcriptOpen}
-          />
-        ) : null}
-        {actionBand ? (
-          <div className="lens-composer-auxbar-action-band">{actionBand}</div>
-        ) : null}
-        {showTop && !controlPager.activeRequest && controlPager.settledNotice ? (
-          <SettledControlRequestRow
-            key={controlPager.settledNotice.key}
-            notice={controlPager.settledNotice}
-          />
-        ) : null}
-        {noticeBand ? (
-          <div className="lens-composer-auxbar-notice-band">{noticeBand}</div>
-        ) : null}
-        <AuxQuoteBand chatId={contract.core.identity.chatId} />
-        {showTop && (
-          <>
-            {pending.length > 0 && !controlPager.activeRequest ? (
-              <DurableQueueRows
-                key={contract.core.identity.chatId}
-                queue={sessionQueue}
-              />
-            ) : !controlPager.hasVisibleSurface ? (
-              <div className="lens-composer-auxbar-primary u-row u-gap-2">
-                <AuxIcon state={primary!.kind} />
-                <Button
-                  type="button"
-                  onClick={onToggleTranscript}
-                  disabled={!onToggleTranscript}
-                  variant="ghost"
-                  size="sm"
-                  className="lens-composer-auxbar-toggle"
-                  title={primary!.title}
-                >
-                  <span className="lens-composer-auxbar-label u-min-w-0 u-truncate">
-                    {primary!.label}
-                  </span>
-                  {primary!.meta && (
-                    <span className="lens-composer-auxbar-meta">
-                      {primary!.meta}
+      <ComposerHostProvider value={composerHost}>
+        <div ref={setHostElement} className={cn("lens-composer-auxbar", className)}>
+          {showTop ? (
+            <ControlRequestActionSection
+              pager={controlPager}
+              pressGuard={pressGuard}
+              onToggleTranscript={onToggleTranscript}
+              transcriptOpen={transcriptOpen}
+            />
+          ) : null}
+          {actionBand ? (
+            <div className="lens-composer-auxbar-action-band">{actionBand}</div>
+          ) : null}
+          {showTop && !controlPager.activeRequest && controlPager.settledNotice ? (
+            <SettledControlRequestRow
+              key={controlPager.settledNotice.key}
+              notice={controlPager.settledNotice}
+            />
+          ) : null}
+          {noticeBand ? (
+            <div className="lens-composer-auxbar-notice-band">{noticeBand}</div>
+          ) : null}
+          <AuxQuoteBand chatId={contract.core.identity.chatId} />
+          {showTop && (
+            <>
+              {pending.length > 0 && !controlPager.activeRequest ? (
+                <DurableQueueRows
+                  key={contract.core.identity.chatId}
+                  queue={sessionQueue}
+                />
+              ) : !controlPager.hasVisibleSurface ? (
+                <div className="lens-composer-auxbar-primary u-row u-gap-2">
+                  <AuxIcon state={primary!.kind} />
+                  <Button
+                    type="button"
+                    onClick={onToggleTranscript}
+                    disabled={!onToggleTranscript}
+                    variant="ghost"
+                    size="sm"
+                    className="lens-composer-auxbar-toggle"
+                    title={primary!.title}
+                  >
+                    <span className="lens-composer-auxbar-label u-min-w-0 u-truncate">
+                      {primary!.label}
                     </span>
-                  )}
-                </Button>
+                    {primary!.meta && (
+                      <span className="lens-composer-auxbar-meta">
+                        {primary!.meta}
+                      </span>
+                    )}
+                  </Button>
 
-                <div className="lens-composer-auxbar-actions u-row u-shrink-0">
-                  {showWorkingState && inFlight && (
-                    <Button
-                      type="button"
-                      onClick={() => void stopCoordinator.requestStop()}
-                      disabled={
-                        contract.core.composer.readonly ||
-                        stopCoordinator.stopping
-                      }
-                      variant="ghost"
-                      size="xs"
-                      className="lens-composer-auxbar-stop"
-                      title="Stop the running turn"
-                    >
-                      <Square className="lens-composer-icon-sm" />
-                      <span>Stop</span>
-                    </Button>
-                  )}
-                  {canShowDetails && (
-                    <IconButton
-                      type="button"
-                      onClick={() => setDetailsOpen((open) => !open)}
-                      variant="ghost"
-                      size="icon-xs"
-                      className="lens-composer-auxbar-icon-btn"
-                      title={
-                        detailsOpen
-                          ? "Hide auxiliary details"
-                          : "Show auxiliary details"
-                      }
-                      aria-label="Toggle auxiliary details"
-                    >
-                      <MoreHorizontal className="lens-composer-icon" />
-                    </IconButton>
-                  )}
-                  {onToggleTranscript && (
-                    <IconButton
-                      type="button"
-                      onClick={onToggleTranscript}
-                      variant="ghost"
-                      size="icon-xs"
-                      className="lens-composer-auxbar-icon-btn"
-                      title={
-                        transcriptOpen ? "Hide transcript" : "Show transcript"
-                      }
-                      aria-label="Toggle transcript"
-                    >
-                      <ChevronRight
-                        className="lens-composer-icon lens-composer-auxbar-chevron"
-                        data-open={transcriptOpen ? "true" : "false"}
-                      />
-                    </IconButton>
-                  )}
+                  <div className="lens-composer-auxbar-actions u-row u-shrink-0">
+                    {/* T-969: Stop lives beside Send only (T-963). */}
+                    {canShowDetails && (
+                      <IconButton
+                        type="button"
+                        onClick={() => setDetailsOpen((open) => !open)}
+                        variant="ghost"
+                        size="icon-xs"
+                        className="lens-composer-auxbar-icon-btn"
+                        title={
+                          detailsOpen
+                            ? "Hide auxiliary details"
+                            : "Show auxiliary details"
+                        }
+                        aria-label="Toggle auxiliary details"
+                      >
+                        <MoreHorizontal className="lens-composer-icon" />
+                      </IconButton>
+                    )}
+                    {onToggleTranscript && (
+                      <IconButton
+                        type="button"
+                        onClick={onToggleTranscript}
+                        variant="ghost"
+                        size="icon-xs"
+                        className="lens-composer-auxbar-icon-btn"
+                        title={
+                          transcriptOpen ? "Hide transcript" : "Show transcript"
+                        }
+                        aria-label="Toggle transcript"
+                      >
+                        <ChevronRight
+                          className="lens-composer-icon lens-composer-auxbar-chevron"
+                          data-open={transcriptOpen ? "true" : "false"}
+                        />
+                      </IconButton>
+                    )}
+                  </div>
+                </div>
+              ) : null}
+
+              <div
+                className="lens-composer-auxbar-details"
+                data-open={detailsOpen ? "true" : "false"}
+              >
+                <div className="lens-composer-auxbar-details-inner u-min-h-0">
+                  <AuxDetails
+                    files={files}
+                    modifiedFiles={modifiedFiles}
+                    runningTerminals={runningTerminals}
+                  />
                 </div>
               </div>
-            ) : null}
+            </>
+          )}
 
-            <div
-              className="lens-composer-auxbar-details"
-              data-open={detailsOpen ? "true" : "false"}
-            >
-              <div className="lens-composer-auxbar-details-inner u-min-h-0">
-                <AuxDetails
-                  files={files}
-                  modifiedFiles={modifiedFiles}
-                  runningTerminals={runningTerminals}
-                />
-              </div>
-            </div>
-          </>
-        )}
+          {children}
 
-        {children}
-
-        {placement !== "rail" ? <ProjectScopeBar /> : null}
-      </div>
+          {/* T-969: every session host owns its project picker. */}
+          <ProjectScopeBar />
+        </div>
+      </ComposerHostProvider>
     </ComposerStopProvider>
   );
 }
@@ -1021,6 +1005,11 @@ function DurableQueueRows({ queue }: { queue: RuntimeQueueCapability }) {
                 ? () => queue.removeQueuedMessage!(message.id)
                 : undefined
             }
+            onRetry={
+              queue.retryQueuedMessage
+                ? () => queue.retryQueuedMessage!(message.id)
+                : undefined
+            }
             onEdit={
               queue.editQueuedMessage
                 ? (content) =>
@@ -1099,6 +1088,7 @@ function DurableQueueRow({
   redirectMode,
   onCancel,
   onDismiss,
+  onRetry,
   onEdit,
   onRedirect,
   onMove,
@@ -1110,6 +1100,7 @@ function DurableQueueRow({
   redirectMode: "native_steer" | "interrupt_and_send" | "none";
   onCancel?: () => Promise<void> | void;
   onDismiss?: () => Promise<void> | void;
+  onRetry?: () => Promise<void> | void;
   onEdit?: (content: string) => Promise<void> | void;
   onRedirect?: () => Promise<void> | void;
   onMove?: (offset: -1 | 1) => Promise<void> | void;
@@ -1163,7 +1154,9 @@ function DurableQueueRow({
     message.deliveryEvidence === "reconciling"
       ? "Reconnecting"
       : uncertain
-        ? "Unconfirmed"
+        ? isClientQueue
+          ? "Delivery unknown"
+          : "Unconfirmed"
         : message.deliveryEvidence === "dispatching"
           ? message.queueLocation === "agent_tray"
             ? "Sending"
@@ -1203,12 +1196,18 @@ function DurableQueueRow({
   const cancelLabel = isClientQueue
     ? "Remove queued message"
     : "Cancel queued message";
+  // T-969: a client-queue row is the user's own unsent input, not a status
+  // projection. A failed one is held until the user retries or removes it; a
+  // claimed one is mid-send. Neither is ever dismissed on a timer (removing a
+  // held row would also release the rows queued behind it). The timed
+  // dismissal is only for runtime-queue status rows.
+  const autoDismissible = !isClientQueue && state === "failed" && !uncertain;
   useEffect(() => {
     setDismissing(false);
-    if (state !== "failed" || uncertain || !onDismissRef.current) return;
+    if (!autoDismissible || !onDismissRef.current) return;
     const timer = window.setTimeout(() => setDismissing(true), 5_000);
     return () => window.clearTimeout(timer);
-  }, [message.id, state, uncertain]);
+  }, [message.id, autoDismissible]);
   useEffect(() => {
     if (!dismissing || !onDismissRef.current) return;
     const reducedMotion =
@@ -1400,6 +1399,37 @@ function DurableQueueRow({
               variant="ghost"
               size="icon-xs"
               aria-label={cancelLabel}
+            >
+              <Trash2 className="lens-composer-icon-sm" />
+            </IconButton>
+          ) : null}
+        </>
+      ) : isClientQueue && state === "claimed" ? null : isClientQueue &&
+        state === "failed" ? (
+        <>
+          {/* Retry only for a send proven not admitted. A delivery-unknown
+              row may already have run; it offers Remove only. */}
+          {onRetry && !uncertain ? (
+            <Button
+              type="button"
+              disabled={pendingAction !== null}
+              onClick={() => invoke(onRetry, "retry")}
+              variant="ghost"
+              size="xs"
+              title="Queue this message again; it is sent in order once the agent is free"
+            >
+              Retry
+            </Button>
+          ) : null}
+          {onDismiss ? (
+            <IconButton
+              type="button"
+              disabled={pendingAction !== null}
+              onClick={() => invoke(onDismiss, "remove")}
+              variant="ghost"
+              size="icon-xs"
+              aria-label="Remove failed message"
+              title="Remove this message from the queue"
             >
               <Trash2 className="lens-composer-icon-sm" />
             </IconButton>

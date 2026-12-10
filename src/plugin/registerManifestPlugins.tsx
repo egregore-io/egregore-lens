@@ -29,7 +29,7 @@ import {
   unregisterExtension,
 } from "@/stores/extensions/extensionHost";
 import { useNavigation } from "@/stores/workbench/navigation/NavigationProvider";
-import { useLayoutPort } from "@/stores/workbench/layout";
+import { openAsTabInMain, useLayoutPort } from "@/stores/workbench/layout";
 import { getActiveViewSlotLocks } from "@/stores/workbench/layout/viewSlotLocks";
 import { useSettings } from "@/stores/workbench/appChrome";
 import { regionHasExclusiveOccupant } from "@/ui/workbench/protocol/surfaceCardinality";
@@ -783,13 +783,17 @@ export function PluginNavBridge() {
       const detail = pluginNavOpenSurfaceEventDetail(event.detail);
       if (!detail) return;
       markPluginNavOpenSurfaceHandled(event.detail);
-      open(
+      const run = () => open(
         detail.extensionId,
         detail.surfaceId,
         detail.params ?? {},
         detail.placement,
         detail.paneContextBinding,
       );
+      // T-910 r2.1: the plugin's public door for "Open as tab in main": the
+      // same open, run as a deliberate tab-in (one open path).
+      if (detail.placement?.asTab === true) openAsTabInMain(run);
+      else run();
     };
     const onOpenTerminal = (event: Event) => {
       if (!(event instanceof CustomEvent)) return;

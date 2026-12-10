@@ -1,4 +1,4 @@
-import type { CSSProperties, ReactNode } from "react";
+import { useSyncExternalStore, type CSSProperties, type ReactNode } from "react";
 import type { LayoutPort } from "@/ports";
 import type {
   RegionChromeContract,
@@ -12,10 +12,13 @@ import {
   type SurfaceInstance,
   type TileNode,
 } from "@/ui/workbench/protocol";
-import type { SurfacePlacement } from "@/ui/workbench/frame/surfaceHeader";
+import { placementForRegion } from "@/ui/workbench/frame/surfaceFrameLayout";
 
 import { SplitHandle } from "./SplitHandle";
 import { TileFrame } from "./TileFrame";
+import { PaneTabStrip } from "./PaneTabStrip";
+import { leafTabIds, paneShowsTabStrip } from "@/ui/workbench/protocol/paneTabs";
+import { isPaneTabDragActive, subscribePaneTabDrag } from "./paneTabStripModel";
 import "./tiling.css";
 
 export type SurfaceRenderContext = {
@@ -31,10 +34,7 @@ export type RenderSurface = (
   context: SurfaceRenderContext,
 ) => ReactNode;
 
-function leafSurfaceIds(node: Extract<TileNode, { type: "leaf" }>): string[] {
-  if (!node.tabSurfaceIds?.length) return [node.surfaceId];
-  return [...new Set([...node.tabSurfaceIds, node.surfaceId])];
-}
+const leafSurfaceIds = leafTabIds;
 
 function treeContainsSurface(node: TileNode, targetSurfaceId: string): boolean {
   if (isTileLeaf(node)) {
@@ -77,12 +77,14 @@ export function regionContainsSurface(
   return tree !== null && treeContainsSurface(tree, surfaceId);
 }
 
-/** The frame placement of a leaf: main alone, a pane of a split, or a rail tab. */
-function placementFor(regionId: RegionId, isRoot: boolean): SurfacePlacement {
-  if (regionId === "right") return "rail";
-  if (regionId === "main" && isRoot) return "main";
-  return "split";
+/** T-910: the work area's panes (main's leaves) wear a tab strip and take
+ * dropped tabs. Shells are tabs there too (story 3: the Shell drawer is
+ * retired; the bottom dock keeps only Logs and the like). The rail (story 5)
+ * is not a pane yet. */
+export function isWorkAreaRegion(regionId: RegionId): boolean {
+  return regionId === "main";
 }
+
 
 // Recursive renderer for a region's tile tree. It mounts leaves through
 // TileFrame and splits through two panes plus a SplitHandle. All structural
@@ -104,13 +106,14 @@ export function TiledRegion({
   port: LayoutPort;
   renderSurface: RenderSurface;
   activeSurfaceId: string | null;
-  /** The region's root node (a lone leaf in main seats its row in the app header). */
+  /** The region's root node (a lone leaf in the right rail seats its row in the rail strip). */
   isRoot?: boolean;
   /** v23 rail pair: this leaf is the companion (second pane) of that split. */
   companionOf?: string;
   /** @deprecated kept for callers; the frame row always shows identity now. */
   compactChrome?: boolean;
 }) {
+  const tabDragActive = useSyncExternalStore(subscribePaneTabDrag, isPaneTabDragActive, isPaneTabDragActive);
   if (isTileLeaf(node)) {
     const tabSurfaceIds = leafSurfaceIds(node);
     const maximizedSurfaceId = port.state.maximized?.surfaceId;
@@ -126,7 +129,8 @@ export function TiledRegion({
     const surface = port.state.surfaces[visibleSurfaceId];
     if (!surface) return null;
     const isMaximized = port.state.maximized?.surfaceId === surface.id;
-    const placement = placementFor(renderContext.regionId, isRoot);
+    const placement = placementForRegion(renderContext.regionId, isRoot);
+    const workArea = isWorkAreaRegion(renderContext.regionId);
     // Keep the exact same React fiber mounted across Normal <-> Expand <-> Restore
     // so local pane state (unsaved editor drafts, browser guests, Ghostty terminals)
     // is preserved without double-mounting.
@@ -146,11 +150,18 @@ export function TiledRegion({
           regionId={renderContext.regionId}
           placement={placement}
           port={port}
-          // Alone in main, the row is seated in the app header's title slot.
-          // Alone in the right rail (no pair), it is seated at the end of
-          // the rail's tab strip, which is the rail's header (v23 B-074).
+          // A work-area pane draws its own strip and row, alone or not
+          // (T-910: tabs, then the tab's row, then the body; main-v3).
+          // Alone in the right rail (no pair), the row is seated at the end
+          // of the rail's tab strip, which is the rail's header (v23 B-074).
           // Expanded, a rail pane keeps its own row so Restore is on it.
-          seat={placement === "main" || (placement === "rail" && isRoot && !isMaximized) ? "header" : "tile"}
+          seat={placement === "rail" && isRoot && !isMaximized ? "header" : "tile"}
+          tabStrip={
+            workArea && paneShowsTabStrip(port.state, node, tabDragActive) ? (
+              <PaneTabStrip leaf={node} port={port} visibleSurfaceId={surface.id} />
+            ) : undefined
+          }
+          dropLeafId={workArea ? node.id : undefined}
           companionOf={companionOf}
           expanded={isMaximized}
           onFocus={() => port.focusSurface(surface.id)}

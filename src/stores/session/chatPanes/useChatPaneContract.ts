@@ -9,6 +9,7 @@ import {
 import { chatPortToContract } from "@/ui/features/chat/lens-copilot";
 import { useNativeSessionShellFolder } from "@/ui/terminal/useNativeSessionShellFolder";
 import { useEgregoreSessionChatPane } from "./useEgregoreSessionChatPane";
+import { useDraftChatVisit, useNativeSessionOwnership } from "./nativeSessionOwnership";
 
 export function useChatPaneContract(options: {
   pane?: WorkbenchPane;
@@ -24,6 +25,20 @@ export function useChatPaneContract(options: {
     binding: binding?.resolverId === "egregore.session" ? binding : null,
     paneId,
     title: options.pane?.title ?? "Session",
+  });
+  // T-969: the main chat pane owns the chat port's session; its Brief and
+  // project actions act on that session (or, as a draft, on the next one).
+  // A draft has a visit of its own: every reset to a new draft (even from
+  // one sessionless draft to another) starts one, and reports the project
+  // the draft will actually be created under.
+  const draftVisit = useDraftChatVisit();
+  const ownership = useNativeSessionOwnership({
+    sessionId: chat.sessionId ?? null,
+    projectId: chat.activeSessionMeta?.project_id ?? null,
+    // Known only when the main chat's meta is THIS session's.
+    projectKnown: Boolean(chat.sessionId && chat.activeSessionMeta?.id === chat.sessionId),
+    ...(chat.sessionId ? {} : { visit: draftVisit.visit, draftProjectId: draftVisit.projectId }),
+    newChat: chat.newChat,
   });
 
   return useMemo(() => {
@@ -74,6 +89,7 @@ export function useChatPaneContract(options: {
       surfaceId: paneId,
       localSessionFolder,
       retryLocalSessionFolder,
+      ownership,
     });
-  }, [binding, chat, egregoreSessionContract, localSessionFolder, retryLocalSessionFolder, paneId]);
+  }, [binding, chat, egregoreSessionContract, localSessionFolder, retryLocalSessionFolder, ownership, paneId]);
 }

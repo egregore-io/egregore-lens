@@ -46,6 +46,7 @@ export function useActiveSessionSync(deps: Deps) {
     refreshChatFromPactStream,
     runtime: depsRuntime,
     sessionIdRef,
+    sessionQueues,
     setActiveSessionMeta,
     setSessionId,
     setSessionUiState,
@@ -119,7 +120,6 @@ export function useActiveSessionSync(deps: Deps) {
       clearSessionUiState: true,
       clearOverseerStatus: true,
       clearStreaming: true,
-      clearPending: true,
       clearActiveTurn: true,
       inFlight: false,
       mounted: false,
@@ -148,6 +148,8 @@ export function useActiveSessionSync(deps: Deps) {
       forgetRememberedActiveSessionId(eventSessionId);
       removeLocalSessionCaches(eventSessionId);
       coldSessionIdsRef.current.delete(eventSessionId);
+      // T-969: a queue is that session's state; it goes only with the session.
+      sessionQueues?.drop(eventSessionId);
     }
     if (payload?.deleted && payload.was_current) {
       clearDeletedCurrentSessionState(eventSessionId);

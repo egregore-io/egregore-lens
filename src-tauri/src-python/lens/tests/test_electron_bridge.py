@@ -397,3 +397,38 @@ def test_lens_runtime_app_import_does_not_eagerly_import_egregore(tmp_path, rend
         check=False,
     )
     assert proc.returncode == 0, f"stdout={proc.stdout!r} stderr={proc.stderr!r}"
+
+
+def test_invoke_error_carries_a_code_only_from_the_exception_type(monkeypatch) -> None:
+    """T-969: the not_admitted code rides the exact request's response, and
+    only for a SendNotAdmittedError. Ordinary errors (even ones whose text
+    reads like a refusal) carry no code."""
+    from lens.domains.sessions.service import SendNotAdmittedError
+
+    raised: dict[str, BaseException] = {}
+
+    async def fake_dispatch(_command, _args, _app_handle):
+        raise raised["exc"]
+
+    monkeypatch.setattr("lens.runtime.command.dispatch", fake_dispatch)
+    handle = electron_bridge.ElectronAppHandle()
+
+    raised["exc"] = SendNotAdmittedError("a turn is already in flight for this session")
+    refused = _run(electron_bridge._invoke_response(
+        {"id": 7, "command": "sessions.send_message", "args": {}}, handle,
+    ))
+    assert refused == {
+        "type": "response",
+        "id": 7,
+        "ok": False,
+        "error": "sessions.send_message: a turn is already in flight for this session",
+        "code": "not_admitted",
+    }
+
+    raised["exc"] = RuntimeError("not_admitted lens.not_admitted: not_admitted")
+    ordinary = _run(electron_bridge._invoke_response(
+        {"id": 8, "command": "sessions.send_message", "args": {}}, handle,
+    ))
+    assert ordinary["id"] == 8
+    assert ordinary["ok"] is False
+    assert "code" not in ordinary

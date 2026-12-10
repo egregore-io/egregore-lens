@@ -20,6 +20,7 @@ from ..models.devices import (
     RefuseEnrollmentResult,
     RemoteAccessCarrierMode,
     RemoteAccessSettingsResult,
+    OwnerPasskeyRevokeResult,
     RevokeDeviceResult,
     RevokeScope,
     UpdateDeviceGrantsResult,
@@ -195,13 +196,23 @@ class DevicesResource(Resource):
         *,
         scope: RevokeScope = "everywhere",
         reason: str | None = None,
-    ) -> RevokeDeviceResult:
+    ) -> OwnerPasskeyRevokeResult:
         if device_id is not None:
-            return await self.revoke_device(device_id, reason=reason, scope=scope)
+            one = await self.revoke_device(device_id, reason=reason, scope=scope)
+            return OwnerPasskeyRevokeResult.model_validate(
+                {
+                    "ok": one.ok,
+                    "scope": scope,
+                    "revokedDeviceIds": [one.device_id],
+                    "revokedCount": 1,
+                    "revokedSessions": one.revoked_sessions,
+                    "policyRevision": one.policy_revision,
+                }
+            )
         body: dict[str, Any] = {"scope": scope}
         if reason is not None:
             body["reason"] = reason
         payload = await (await self._transport()).post(
             "/api/v1/devices/owner/revoke", body
         )
-        return RevokeDeviceResult.model_validate(payload)
+        return OwnerPasskeyRevokeResult.model_validate(payload)

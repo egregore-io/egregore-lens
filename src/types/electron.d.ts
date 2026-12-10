@@ -8,6 +8,13 @@ export type LensInvokeEnvelope<T = unknown> =
       label?: string;
       timeoutMs?: number;
       message: string;
+    }
+  | {
+      // T-969: the backend's typed pre-admission refusal for this request.
+      __lensInvokeResult: false;
+      code: "NOT_ADMITTED";
+      label?: string;
+      message: string;
     };
 
 export type TerminalRunLanguage = "bash" | "zsh" | "sh" | "shell";
@@ -127,7 +134,7 @@ declare global {
         cwd?: string;
       }): Promise<TerminalShellPreparation>;
       terminalFinishSessionShell?(input: TerminalShellPreparationDecision): Promise<boolean>;
-      /** Run once in the operator's live session Shell drawer; no follow-up input. */
+      /** Run once in the operator's live session Shell tab; no follow-up input. */
       terminalRunBlock?(input: {
         command: string;
         language: TerminalRunLanguage;

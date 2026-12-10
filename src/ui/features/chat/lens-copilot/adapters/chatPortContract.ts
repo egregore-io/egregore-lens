@@ -14,6 +14,11 @@ export function chatPortToContract(
     chatBinding?: ChatContract["core"]["identity"]["chatBinding"];
     localSessionFolder?: string;
     retryLocalSessionFolder?(): void;
+    /** T-969: the pane's own Brief and project actions for this session. */
+    ownership?: Pick<
+      ChatContract["core"]["composer"],
+      "inspectBrief" | "inspectBriefUnavailableReason" | "projectScope"
+    >;
   },
 ): ChatContract {
   return buildChatContract({
@@ -57,6 +62,7 @@ export function chatPortToContract(
         ...(chat.steerMessage ? { steer: chat.steerMessage } : {}),
         sendQueued: chat.sendQueuedMessages,
         stop: chat.stop,
+        ...(options.ownership ?? {}),
       },
       lifecycle: {
         status: chat.status,
@@ -110,6 +116,7 @@ export function chatPortToContract(
         authority: "client",
         pendingMessages: chat.pendingMessages,
         removeQueuedMessage: chat.removeQueuedMessage,
+        retryQueuedMessage: chat.retryQueuedMessage,
         sendQueuedMessages: chat.sendQueuedMessages,
       },
       reasoning: {

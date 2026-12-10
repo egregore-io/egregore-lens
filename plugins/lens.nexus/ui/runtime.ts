@@ -584,6 +584,15 @@ function areTextBodiesOccurrenceCompatible(
   return normSaved.startsWith(normLive) || normLive.startsWith(normSaved);
 }
 
+/** T-910 r2.2: the cleanup coalescing key of one observed lane (a newer
+ * park/stop for the lane supersedes a waiting older one). */
+/** The cleanup lane's coalescing key for one observed lane: the same exact
+ * identity as the lane and the park/stop payload, node included (T-910 r2.3),
+ * so two nodes' cleanups for the same session never supersede each other. */
+export function observerCleanupKey(args: { name: string; agentId?: string; sessionId?: string | null; gateway?: string; node?: string | null }): string {
+  return `observer:${args.gateway ?? ""}\u0000${args.agentId ?? ""}\u0000${args.sessionId ?? ""}\u0000${args.node ?? ""}\u0000${args.name}`;
+}
+
 export class NexusUi {
   readonly store: NexusStore;
   /** Unread marks for the project rail's linked conversations (C35). */
@@ -798,7 +807,8 @@ export class NexusUi {
     this.assertGatewayOnline();
     const epoch = this.store.getSnapshot().sourceEpoch;
     try {
-      const result = await this.ctx.backend.invoke<T>(verb, args);
+      // T-910 r2.1: a view read, counted against the plugin's read share.
+      const result = await this.ctx.backend.invoke<T>(verb, args, { read: true });
       if (this.disposed) throw new Error("Session runtime was disposed during read");
       if (epoch !== this.store.getSnapshot().sourceEpoch)
         throw new Error("Session authentication source changed during read");
@@ -811,7 +821,7 @@ export class NexusUi {
         this.store.reportGatewayFailure(error, gateway, epoch, checkFailedRead ? {
           key: JSON.stringify([verb, sessionId, thread]), sessionId, thread,
           read: async () => {
-            const result = await this.ctx.backend.invoke(verb, args);
+            const result = await this.ctx.backend.invoke(verb, args, { read: true });
             if (verb === "queue_snapshot" && queueSnapshotSessionId(result) !== sessionId)
               throw new Error("Recovered queue does not match the captured runtime session");
           },
@@ -2135,7 +2145,7 @@ export class NexusUi {
           agentId: identity.agentId,
           sessionId: identity.sessionId,
           gateway: identity.gateway,
-        })
+        }, { cleanup: observerCleanupKey({ name: entry.target, ...identity, node: entry.authority?.node }) })
         .catch(() => undefined);
     }
     if (deletedObserverRefs) {
@@ -2151,7 +2161,7 @@ export class NexusUi {
           agentId: identity.agentId,
           sessionId: identity.sessionId,
           gateway: identity.gateway,
-        })
+        }, { cleanup: observerCleanupKey({ name: warm.target, ...identity, node: warm.authority.node }) })
         .catch(() => undefined);
     }
   }
@@ -2530,6 +2540,14 @@ export class NexusUi {
         ...(typeof entry.mountEpoch === "number"
           ? { observerEpoch: entry.mountEpoch }
           : {}),
+      }, {
+        cleanup: observerCleanupKey({
+          name: entry.target,
+          agentId: entry.authority?.agentId,
+          sessionId: entry.sessionId,
+          gateway: entry.gateway,
+          node: entry.authority?.node,
+        }),
       })
       .catch((error) =>
         this.ctx.fail(`nexus.observe_stop(${entry.target})`, error),
@@ -2556,6 +2574,14 @@ export class NexusUi {
           ? { sourceGeneration: this.sessionSourceGeneration }
           : {}),
         observerEpoch: entry.mountEpoch,
+      }, {
+        cleanup: observerCleanupKey({
+          name: entry.target,
+          agentId: entry.authority.agentId,
+          sessionId: entry.sessionId,
+          gateway: entry.gateway,
+          node: entry.authority.node,
+        }),
       })
       .catch(() => undefined);
   }
@@ -2983,7 +3009,7 @@ export class NexusUi {
     mode: ConversationMode,
     target: string | undefined,
     authority?: NexusSessionLaneAuthority,
-    options?: { moveToRegion?: boolean },
+    options?: { moveToRegion?: boolean; asTab?: boolean },
   ): void {
     const trimmedTarget = target?.trim();
     if (!trimmedTarget) return;
@@ -3010,6 +3036,8 @@ export class NexusUi {
         title: conversationTitle(mode, trimmedTarget),
         chatBinding,
         ...(moveToRegion ? { moveToRegion: true } : {}),
+        // T-910 r2.1: "Open as tab in main" through the public nav door.
+        ...(options?.asTab ? { asTab: true } : {}),
       },
       // C16 source context: derived from THIS call's own {mode,target} params.
       // Must NOT read this.lane/this.activeLane()/activeSession even though they
@@ -3384,7 +3412,7 @@ export class NexusUi {
                 ...(viewAs ? { me: viewAs } : {}),
                 limit: 200,
                 ...(gatewayUrl !== undefined ? { expectedGatewayUrl: gatewayUrl } : {}),
-              })
+              }, { read: true })
             ).entries;
       return this.mapHistoryEntries(entries, me, viewAs);
     }
@@ -3746,7 +3774,7 @@ export class NexusUi {
     if (existing && (requestedFor === undefined || existing.viewer === requestedFor)) return existing.promise;
     const request = ++this.keptReadSequence;
     const start = this.sessionStream.getSnapshot(key).revision;
-    const pending: Promise<void> = this.ctx.backend.invoke<NexusTranscriptPageWire | null>("session_transcript_cached", args)
+    const pending: Promise<void> = this.ctx.backend.invoke<NexusTranscriptPageWire | null>("session_transcript_cached", args, { read: true })
       .then(page => {
         const source = this.store.getSnapshot().status;
         // T-967: nor does one settle while a generation awaits proof.
@@ -7410,6 +7438,7 @@ export class NexusUi {
   openAgentSession(
     target: string | undefined,
     authority?: NexusSessionLaneAuthority,
+    options?: { asTab?: boolean },
   ): void {
     if (!target) return;
     const { target: openTarget, exact, isRemote } =
@@ -7423,6 +7452,7 @@ export class NexusUi {
     }
     this.openConversation(openMode, openTarget, exact, {
       moveToRegion: true,
+      ...(options?.asTab ? { asTab: true } : {}),
     });
     if (openMode === "session" && !this.store.getSnapshot().gatewayOffline) {
       this.openAgentBrief(openTarget, exact);
@@ -8365,6 +8395,14 @@ export class NexusUi {
             ...(targetNode ? { node: targetNode } : {}),
             ...(sessionId ? { sessionId } : {}),
             ...(capturedGateway ? { gateway: capturedGateway } : {}),
+          }, {
+            cleanup: observerCleanupKey({
+              name,
+              agentId: durableAgentId,
+              sessionId,
+              gateway: capturedGateway ?? undefined,
+              node: targetNode,
+            }),
           });
         } catch (error) {
           if (!isAgentAlreadyGoneError(error)) {
@@ -8725,7 +8763,7 @@ export class NexusUi {
   ): Promise<readonly ChannelRosterMember[]> {
     const result = await this.ctx.backend.invoke<{
       members?: readonly ChannelRosterMember[];
-    }>("channel_roster", { expectedGatewayUrl: gatewayUrl });
+    }>("channel_roster", { expectedGatewayUrl: gatewayUrl }, { read: true });
     return Array.isArray(result?.members) ? result.members : [];
   }
 
@@ -8733,7 +8771,7 @@ export class NexusUi {
     try {
       const result = await this.ctx.backend.invoke<{
         metadata?: { description?: unknown };
-      }>("thread_metadata", { name });
+      }>("thread_metadata", { name }, { read: true });
       const description = result.metadata?.description;
       return typeof description === "string" ? description : "";
     } catch (error) {
@@ -8966,7 +9004,7 @@ export class NexusUi {
         harness: request.harness,
         ...(request.cwd ? { cwd: request.cwd } : {}),
         ...(request.gatewayUrl ? { expectedGatewayUrl: request.gatewayUrl } : {}),
-      })
+      }, { read: true })
       .then(
         (result) => accept(Array.isArray(result?.skills) ? result.skills : EMPTY_AGENT_SKILLS),
         () => accept(EMPTY_AGENT_SKILLS),
@@ -9027,7 +9065,7 @@ export class NexusUi {
       for (const listener of this.commandCatalogListeners) listener();
     };
     void this.ctx.backend
-      .invoke<NexusCommandCatalog>("commands", args)
+      .invoke<NexusCommandCatalog>("commands", args, { read: true })
       .then(accept, () => accept(null))
       .finally(() => {
         // A retired request's cleanup never touches its replacement.
@@ -9860,7 +9898,7 @@ export class NexusUi {
     fetchPromise = (async () => {
       let catalog: unknown;
       try {
-        catalog = await this.ctx.backend.invoke("models", args);
+        catalog = await this.ctx.backend.invoke("models", args, { read: true });
       } catch (error) {
         if (this.warmModelCatalogFetches.get(warmKey)?.inFlight === fetchPromise) {
           this.warmModelCatalogFetches.delete(warmKey);

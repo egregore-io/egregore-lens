@@ -267,7 +267,9 @@ describe("ticket chip click outside Action Board opens ActionBoardTicketPopup", 
         params: expect.objectContaining({ projectId: "p1", tab: "action-board" }),
       }),
     );
-    expect(layout.state.surfaces[layout.state.regions.right.activeSurfaceId ?? ""]?.params?.taskRef).toBe("T-242");
+    // T-910 (main-v3; was: the ticket in the right rail): the ticket opens as a tab in the
+    // top pane, beside the board.
+    expect(layout.state.surfaces[layout.state.regions.main.activeSurfaceId ?? ""]?.params?.taskRef).toBe("T-242");
   });
 
   it("supports backdrop pointerDown and Close button dismissal, while rail-originated pop-out keeps returning to rail without Go to Action Board", async () => {

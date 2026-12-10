@@ -24,9 +24,10 @@ surface supplies only its INDIVIDUAL items, as data. One row, about 36 px:
 
 - The left rail is not a container and has no frame (it opens surfaces;
   its band order stays under L6).
-- A surface alone in main has its row seated in the app header's title
-  slot (H0's seat). A pane of a split in main draws its own row under the
-  header. The app header's title slot is empty while main is split.
+- Work area (T-910): every pane in main draws, top to bottom, its tab
+  strip (one tab per open thing in the pane), the shown tab's row, then
+  the body, alone or split. The app header has no seat for main; its
+  title slot is empty.
 - v23 rail header: the right rail's tab strip is its header. A lone rail
   pane (no pair, not expanded) has its row seated at the end of the strip,
   without its identity (the tab names it): the pane's items, then the
@@ -156,8 +157,8 @@ useSurfaceHeader({
   confirmation dialogs mounted independently of either menu trigger.
 - Outside any frame the hook does nothing and returns false, so a surface
   may keep its own bar there (tests, standalone embeds).
-- Declarations live in a keyed store (key = surface id) so the app header
-  seat draws the same declaration as the tile. Two mounts of one surface
+- Declarations live in a keyed store (key = surface id) so every seat
+  (pane row, rail strip seat, expand layer) draws the same declaration. Two mounts of one surface
   (the expand layer) publish to one key; the latest wins and retiring one
   never clears the other.
 - Bundled code and plugins import it from
@@ -165,11 +166,13 @@ useSurfaceHeader({
 
 ## Relation to H0 and C36
 
-- The frame row is the H0 title seat's content for a surface alone in
-  main. When the surface declares no identity the existing seat (explicit
-  `HeaderControls`, else the C36 descriptor, else the generated chip) is
-  drawn as the frame's identity, and `HeaderRightControls` among the tools;
-  a declaration replaces both.
+- H0's main title seat now lives in each work-area pane's row (T-910).
+  When the surface declares no identity the shell's row extras
+  (`TileRowExtrasContext`: explicit `HeaderControls`, else the C36
+  descriptor, else the generated chip; app pages get their page controls)
+  are drawn as the frame's identity, and `HeaderRightControls` among the
+  tools; a declaration replaces both. The chat's Brief button sits before
+  the corner capsule of the tab the Brief follows.
 - **The "occupies main" refusal is lifted** (2026-11-25):
   `assertSurfaceHeaderControlsDrawable` replaces
   `assertHeaderRightControlsMainSurface` and refuses only a seat that is

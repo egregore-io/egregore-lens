@@ -387,11 +387,21 @@ export interface PluginContext {
         placement?: "tab" | "split";
         moveToRegion?: boolean;
         regionAffinity?: "main" | "right" | "bottom" | "left";
+        /** T-910 r2.1: "Open as tab in main": a deliberate tab beside main's
+         * one thing instead of in its place. */
+        asTab?: boolean;
       },
       paneContextBinding?: PaneContextBinding,
     ): void;
   };
-  backend: { invoke<T>(verb: string, args?: object): Promise<T> };
+  backend: {
+    /** `read: true` marks a view read and `cleanup` (a coalescing key) an
+     * observer park/stop or unwatch: each shares its own bounded lane of the
+     * bridge and may wait. A read that waits too long is refused; a cleanup
+     * is owed until one send succeeds (T-910 r2.3). Unmarked calls (Stop,
+     * sends, status) go out at once (T-910 r2.1/r2.2). */
+    invoke<T>(verb: string, args?: object, options?: { read?: boolean; cleanup?: boolean | string }): Promise<T>;
+  };
   storage: PluginStorage;
   events: {
     on<E>(stream: EventStream, handler: (event: E) => void): Unsubscribe;

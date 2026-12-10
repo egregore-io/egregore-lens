@@ -61,6 +61,7 @@ from lens_nexus.models import (
     RefuseEnrollmentResult,
     RemoteAccessCarrierMode,
     RemoteAccessSettingsResult,
+    OwnerPasskeyRevokeResult,
     RevokeDeviceResult,
     RevokeScope,
     RuntimeIncarnation,
@@ -2043,6 +2044,7 @@ NexusApproveEnrollmentResult = ApproveEnrollmentResult
 NexusRefuseEnrollmentResult = RefuseEnrollmentResult
 NexusUpdateDeviceGrantsResult = UpdateDeviceGrantsResult
 NexusRevokeDeviceResult = RevokeDeviceResult
+NexusOwnerPasskeyRevokeResult = OwnerPasskeyRevokeResult
 NexusRemoteAccessSettingsResult = RemoteAccessSettingsResult
 NexusOwnerAuthStateResult = OwnerAuthState
 NexusOwnerSignupChallengeResult = OwnerSignupChallengeResult

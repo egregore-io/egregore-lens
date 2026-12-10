@@ -137,25 +137,27 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-describe("ComposerInput slim mode capability gating", () => {
+// T-910 story 2: one composer for every chat; the slim variant retired with
+// the floating window, so its capability gating is held by the one composer.
+describe("ComposerInput capability gating", () => {
   it("does not render ModelChip or ReasoningEffortSelect when profile.available is false", () => {
     const contract = makeContract({ profileAvailable: false });
     const { container } = render(
       <ChatContractProvider contract={contract}>
-        <ComposerInput slim />
+        <ComposerInput />
       </ChatContractProvider>,
     );
 
-    expect(container.querySelector(".lens-composer-slim-row")).not.toBeNull();
+    expect(container.querySelector(".lens-composer-chrome")).not.toBeNull();
     expect(container.querySelector(".lens-composer-model-chip")).toBeNull();
     expect(container.querySelector(".lens-composer-effort")).toBeNull();
   });
 
-  it("renders ModelChip and ReasoningEffortSelect in slim mode when profile.available is true", () => {
+  it("renders ModelChip and ReasoningEffortSelect when profile.available is true", () => {
     const contract = makeContract({ profileAvailable: true });
     const { container } = render(
       <ChatContractProvider contract={contract}>
-        <ComposerInput slim />
+        <ComposerInput />
       </ChatContractProvider>,
     );
 
@@ -163,7 +165,7 @@ describe("ComposerInput slim mode capability gating", () => {
     expect(container.querySelector(".lens-composer-effort")).not.toBeNull();
   });
 
-  it("renders available custom add-ons consistently in slim mode", () => {
+  it("renders available custom add-ons consistently", () => {
     const contract = makeContract({
       presentation: "thread",
       profileAvailable: false,
@@ -182,7 +184,7 @@ describe("ComposerInput slim mode capability gating", () => {
     });
     const { container } = render(
       <ChatContractProvider contract={contract}>
-        <ComposerInput slim />
+        <ComposerInput />
       </ChatContractProvider>,
     );
 

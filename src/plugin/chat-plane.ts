@@ -53,6 +53,8 @@ export type ChatPlaneBuildConversationInput = {
     terminalDoor?: ChatContract["core"]["composer"]["terminalDoor"];
     compactAction?: ChatContract["core"]["composer"]["compactAction"];
     inspectBrief?: ChatContract["core"]["composer"]["inspectBrief"];
+    inspectBriefUnavailableReason?: ChatContract["core"]["composer"]["inspectBriefUnavailableReason"];
+    projectScope?: ChatContract["core"]["composer"]["projectScope"];
     channelFooter?: ChatContract["core"]["composer"]["channelFooter"];
     readonly?: boolean;
     inFlight?: boolean;
@@ -177,6 +179,12 @@ export function createChatPlaneContract(
               : {}),
             ...(input.composer.inspectBrief
               ? { inspectBrief: input.composer.inspectBrief }
+              : {}),
+            ...(input.composer.inspectBriefUnavailableReason
+              ? { inspectBriefUnavailableReason: input.composer.inspectBriefUnavailableReason }
+              : {}),
+            ...(input.composer.projectScope
+              ? { projectScope: input.composer.projectScope }
               : {}),
             ...(input.composer.channelFooter
               ? { channelFooter: input.composer.channelFooter }

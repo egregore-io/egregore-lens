@@ -1,8 +1,7 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, render, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createChatPlaneContract } from "@/plugin/chat-plane";
-import { FloatingChatWindow } from "@/ui/features/chat/FloatingChatWindow";
 import type { SurfaceInstance } from "@/ui/workbench/protocol";
 import type { PluginContext } from "../plugin-api";
 import { NexusUi } from "../runtime";
@@ -80,7 +79,10 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-it("maximized corner FloatingChatWindow renders a multi-line unkeyed Claude Markdown table as a single table in one assistant turn", async () => {
+// T-910 story 1 retired FloatingChatWindow: a chat is a pane tab now, so the
+// conversation is rendered as its tab body is (the frame adds no markup to
+// the transcript). Same property: one table, one assistant turn.
+it("a chat tab renders a multi-line unkeyed Claude Markdown table as a single table in one assistant turn", async () => {
   const savedEvents = [
     savedHookEvent(
       1,
@@ -180,7 +182,7 @@ it("maximized corner FloatingChatWindow renders a multi-line unkeyed Claude Mark
   const Conversation = makeConversation(ui);
 
   const surface: SurfaceInstance = {
-    id: "floating-last-chat:triage",
+    id: "chat-tab:triage",
     kind: "extension",
     extensionId: "lens.nexus",
     extensionSurfaceId: "nexus-conversation",
@@ -192,30 +194,11 @@ it("maximized corner FloatingChatWindow renders a multi-line unkeyed Claude Mark
   };
 
   const { container } = render(
-    <FloatingChatWindow
-      compact
-      initialPlacement="corner"
-      surfaceTarget={{
-        key: "lens.nexus:nexus-conversation:triage",
-        title: "triage",
-        subtitle: "Nexus",
-        surface,
-      }}
-      renderSurface={(s) => (
-        <Conversation params={s.params ?? {}} active={false} updateParams={() => {}} />
-      )}
-      onClose={vi.fn()}
-      onDockRight={vi.fn()}
-      onPromote={vi.fn()}
-    />,
+    <div className="lens-tile-frame-body" data-surface-id={surface.id}>
+      <Conversation params={surface.params ?? {}} active={false} updateParams={() => {}} />
+    </div>,
   );
   await act(async () => {});
-
-  const card = screen.getByTestId("floating-chat-window");
-  expect(card.getAttribute("data-compact")).toBe("true");
-
-  fireEvent.click(screen.getByLabelText("Maximize floating chat"));
-  expect(card.getAttribute("data-maximized")).toBe("true");
 
   await waitFor(() => {
     expect(container.querySelectorAll("table")).toHaveLength(1);

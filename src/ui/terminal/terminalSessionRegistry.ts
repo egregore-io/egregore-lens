@@ -356,7 +356,7 @@ class TerminalConnectionSession {
     const { cols, rows } = this.replayGridSize();
     view.resizeEngine(cols, rows);
     for (const entry of this.replay) {
-      if ("data" in entry) view.write(entry.data);
+      if ("data" in entry) view.writeHistory(entry.data);
       else view.resizeEngine(entry.cols, entry.rows);
     }
   }
@@ -638,7 +638,9 @@ class TerminalConnectionSession {
       // snapshot, and the snapshot must paint onto a grid of that size.
       this.unsubscribeSize =
         connection.onSize?.((size) => this.adoptPtySize(size.cols, size.rows)) ?? null;
-      this.unsubscribeOutput = connection.onOutput((data) => this.broadcast(data));
+      this.unsubscribeOutput = connection.onOutput((data, meta) =>
+        this.broadcast(data, meta?.history === true),
+      );
       this.unsubscribeExit = connection.onExit?.((exit) => {
         if (this.exit) return;
         this.exit = exit;
@@ -678,9 +680,12 @@ class TerminalConnectionSession {
     }
   }
 
-  private broadcast(data: OutputChunk): void {
+  private broadcast(data: OutputChunk, history = false): void {
     if (!this.liveOnly) this.bufferReplay({ data });
-    for (const view of this.views) view.write(data);
+    for (const view of this.views) {
+      if (history) view.writeHistory(data);
+      else view.write(data);
+    }
   }
 
   private bufferReplay(entry: ReplayEntry): void {
@@ -1070,6 +1075,19 @@ class TerminalView {
 
   write(data: OutputChunk): void {
     if (!this.faultQueued) this.engine?.write(data);
+  }
+
+  /** Paint historical output: never let its query replies reach the PTY. */
+  writeHistory(data: OutputChunk): void {
+    if (this.faultQueued || !this.engine) return;
+    const wasReplaying = this.replaying;
+    this.replaying = true;
+    try {
+      if (this.engine.writeHistory) this.engine.writeHistory(data);
+      else this.engine.write(data);
+    } finally {
+      this.replaying = wasReplaying;
+    }
   }
 
   /** Re-size this view's grid to the (endpoint-declared) pty size. Viewport semantics stay. */

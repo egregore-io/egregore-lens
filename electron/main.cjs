@@ -26,6 +26,7 @@ const { installBrowserGuestSecurity } = require("./browserGuestSecurity.cjs");
 const { createTerminalIpc } = require("./terminalIpc.cjs");
 const { installExternalLinkHandler } = require("./externalLinks.cjs");
 const { PendingInvokeRegistry } = require("./pendingInvokes.cjs");
+const { answerInvoke, errorFromBridgeResponse } = require("./invokeErrors.cjs");
 const { installStorageFlush } = require("./storageFlush.cjs");
 const {
   stopChildGracefully,
@@ -214,7 +215,7 @@ class PythonBridge {
     }
     if (message.type === "response") {
       if (message.ok) this.pending.resolve(message.id, message.result);
-      else this.pending.reject(message.id, new Error(message.error || "Python bridge error"));
+      else this.pending.reject(message.id, errorFromBridgeResponse(message));
       return;
     }
     if (message.type === "event") {
@@ -375,23 +376,14 @@ async function createWindow() {
   }
 }
 
-ipcMain.handle("lens:invoke", async (_event, command, args) => {
-  try {
-    const value = await bridge.invoke(command, args || {});
-    return { __lensInvokeResult: true, value };
-  } catch (error) {
-    if (error && error.code === "BACKEND_TIMEOUT") {
-      return {
-        __lensInvokeResult: false,
-        code: "BACKEND_TIMEOUT",
-        label: error.label || command || "Python bridge invoke",
-        timeoutMs: typeof error.timeoutMs === "number" ? error.timeoutMs : bridge.pending.timeoutMs,
-        message: error.message || `${command || "Python bridge invoke"} timed out`,
-      };
-    }
-    throw error;
-  }
-});
+ipcMain.handle("lens:invoke", (_event, command, args) =>
+  answerInvoke(
+    (name, payload) => bridge.invoke(name, payload),
+    command,
+    args,
+    bridge.pending.timeoutMs,
+  ),
+);
 
 ipcMain.handle("lens:window-command", (event, command) => {
   const win = BrowserWindow.fromWebContents(event.sender);

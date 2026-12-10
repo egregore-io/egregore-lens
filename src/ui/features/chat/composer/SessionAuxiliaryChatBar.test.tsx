@@ -400,7 +400,8 @@ describe("SessionAuxiliaryChatBar unified control requests and queue rows", () =
     );
   });
 
-  it("shares one guarded Stop owner across SessionAuxiliaryChatBar and ComposerInput and reports stop rejections", async () => {
+  // T-969: one Stop, beside Send (T-963); the working strip has none.
+  it("guards the one Stop beside Send so repeated clicks interrupt once, and reports stop rejections", async () => {
     let resolveStop: (() => void) | null = null;
     state.chat.inFlight = true;
     state.chat.stop = vi.fn(
@@ -421,15 +422,14 @@ describe("SessionAuxiliaryChatBar unified control requests and queue rows", () =
     const stopButtons = screen.getAllByRole("button", {
       name: "Stop",
     }) as HTMLButtonElement[];
-    expect(stopButtons).toHaveLength(2);
+    expect(stopButtons).toHaveLength(1);
+    expect(stopButtons[0]!.closest(".lens-composer-send-slot")).not.toBeNull();
 
     fireEvent.click(stopButtons[0]!);
-    fireEvent.click(stopButtons[1]!);
+    fireEvent.click(stopButtons[0]!);
 
     expect(state.chat.stop).toHaveBeenCalledTimes(1);
-    for (const button of stopButtons) {
-      expect(button.disabled).toBe(true);
-    }
+    expect(stopButtons[0]!.disabled).toBe(true);
 
     await act(async () => {
       resolveStop?.();

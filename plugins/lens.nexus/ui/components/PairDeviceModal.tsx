@@ -572,6 +572,7 @@ function PairDeviceModalOpen({
         }
         onClose={onClose}
         returnFocusTo={returnFocusTo !== undefined ? returnFocusTo : fallbackReturnFocusRef.current}
+        overlayClassName="nx-modal-overlay"
         panelClassName="nx-modal-panel nx-dev-modal-panel"
         panelProps={{ "data-testid": "pair-device-modal" }}
         footer={footer}

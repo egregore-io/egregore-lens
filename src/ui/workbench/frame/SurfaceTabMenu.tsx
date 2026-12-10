@@ -21,7 +21,7 @@ import { ContextMenu, ContextMenuTrigger } from "@/ui/design/primitives";
 import type { SurfaceInstance } from "@/ui/workbench/protocol";
 import { SurfaceFrameContextMenuContent } from "./SurfaceFrameRow";
 import { surfaceFrameActions, surfaceFrameMenuActions } from "./surfaceFrameActions";
-import { surfaceFramePolicyFor } from "./surfaceFrameLayout";
+import { placementOfTiledSurface, surfaceFramePolicyFor } from "./surfaceFrameLayout";
 import { useSurfaceHeaderDeclaration } from "./surfaceHeader";
 
 const RAIL_TAB_SELECTOR = '[role="tab"][data-pane-tab-id]:not([aria-label="Session"])';
@@ -167,7 +167,7 @@ function isStandaloneTabTargetForContextEvent(
 export function useRailTabKeepOpen(surface: SurfaceInstance | undefined, port: LayoutPort | undefined) {
   const decl = useSurfaceHeaderDeclaration(surface?.id ?? "");
   if (!surface || !port) return null;
-  const input = surfaceFramePolicyFor({ port, surface, placement: "rail", decl });
+  const input = surfaceFramePolicyFor({ port, surface, placement: placementOfTiledSurface(port, surface.id) ?? "rail", decl });
   return surfaceFrameActions(input).find((action) => action.id === "keep-open") ?? null;
 }
 
@@ -179,14 +179,18 @@ function RailSurfaceContextMenuContent({
   port: LayoutPort;
 }) {
   const decl = useSurfaceHeaderDeclaration(surface.id);
-  const input = surfaceFramePolicyFor({ port, surface, placement: "rail", decl });
+  // T-910 r2: the header and the move items read ONE placement, from the
+  // layout (a strip's tab may sit in main, a split or the rail).
+  const placement = placementOfTiledSurface(port, surface.id) ?? "rail";
+  const input = surfaceFramePolicyFor({ port, surface, placement, decl });
   const menuActions = surfaceFrameMenuActions(input);
   return (
     <SurfaceFrameContextMenuContent
       surfaceId={surface.id}
       title={decl?.identity?.title ?? surface.title}
-      placement="rail"
+      placement={placement}
       actions={menuActions}
+      items={decl?.items}
     />
   );
 }

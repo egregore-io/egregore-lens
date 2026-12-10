@@ -1,5 +1,6 @@
 /**
- * Reducer-level tests for the page-eviction guard in focusMainChat.
+ * Reducer-level tests for focusMainChat (T-910: pages are tabs; the chat is
+ * focused where it lives or opened as a tab, never moved or duplicated).
  *
  * These tests use the REAL layoutReducer (not mocked ports) so that the
  * "page surface stays as a tab beside chat" regression is detectable without
@@ -19,6 +20,7 @@ import {
   maximizeSurface,
   moveSurface,
   openSurface,
+  openTab,
   replaceRegionSurface,
   restoreMaximizedSurface,
   restoreRegion,
@@ -58,6 +60,12 @@ function makeRealLayoutPort(initialState: WorkbenchLayoutState): LayoutPort & {
     },
     replaceRegionSurface(regionId, input) {
       const result = replaceRegionSurface(state, regionId, input, ids);
+      state = result.state;
+      return result.surfaceId;
+    },
+    // T-910 r2: the real port's work-area open (placement table, main replaces).
+    openTab(input, options) {
+      const result = openTab(state, input, ids, options);
       state = result.state;
       return result.surfaceId;
     },
@@ -107,7 +115,8 @@ function makeLayoutWithPageInMain(): WorkbenchLayoutState {
   const ids = createIdFactory();
   const base = createDefaultLayout(ids);
   // Open a non-exclusive page surface into main (mirrors openAppPage doing
-  // panes.openContributionPane which calls replaceRegionSurface under the hood).
+  // panes.openContributionPane which calls replaceRegionSurface under the hood;
+  // T-910 r2: the page replaces main's one thing).
   const result = replaceRegionSurface(
     base,
     "main",
@@ -139,24 +148,26 @@ function activeMainSurface(state: WorkbenchLayoutState) {
 // ---------------------------------------------------------------------------
 
 describe("focusMainChatForLayout page-eviction guard", () => {
-  it("navigating to a session when main holds a non-exclusive page evicts the page, leaving only chat", () => {
+  // T-910 (replaces "evicts the page, leaving only chat"): a page is a tab
+  // now; going to the chat focuses the chat's tab and keeps the page's.
+  // T-910 r2 (Owner: "by default tabs don't show on main"): a page opened in
+  // main replaced the root chat; navigating to a session then shows the chat
+  // in the page's place (was: focused a chat tab kept beside the page).
+  it("navigating to a session when main holds a non-exclusive page shows the chat in its place", () => {
     const state = makeLayoutWithPageInMain();
     const layout = makeRealLayoutPort(state);
 
-    // Confirm precondition: main holds a page surface.
-    expect(surfaceKindsInMain(layout.state)).toContain("page");
+    // Confirm precondition: the page is main's one thing.
+    expect(activeMainSurface(layout.state)?.kind).toBe("page");
+    expect(surfaceKindsInMain(layout.state)).toEqual(["page"]);
 
     // Simulate the session realize path: focusMainChat is called.
     focusMainChatForLayout(layout);
 
-    const kindsAfter = surfaceKindsInMain(layout.getState());
-
-    // The page must be gone.
-    expect(kindsAfter).not.toContain("page");
-    // Main must hold exactly one chat surface.
-    expect(kindsAfter).toEqual(["chat"]);
-    // Main is a single leaf (no split/tab remnant of the page).
-    expect(leaves(layout.getState().regions.main.tree).length).toBe(1);
+    const after = layout.getState();
+    expect(surfaceKindsInMain(after)).toEqual(["chat"]);
+    expect(activeMainSurface(after)?.kind).toBe("chat");
+    expect(leaves(after.regions.main.tree).length).toBe(1);
   });
 
   it("navigating to a session when main already holds a chat is unchanged (no eviction)", () => {
@@ -221,19 +232,30 @@ describe("focusMainChatForLayout page-eviction guard", () => {
    * The session realize path (enterView "session") calls focusMainChat regardless
    * of whether it's a forward nav or a Back into a session entry.
    */
-  it("Back/Forward into a session from a page evicts the page (same code path)", () => {
+  // T-910 (replaces "Back/Forward into a session from a page evicts the
+  // page"): same path, same new behaviour; with a session id, its chat tab is
+  // opened beside the page.
+  // T-910 r2: main shows its one thing; the session's chat replaces the page
+  // (was: opened as a tab beside it).
+  it("Back/Forward into a session from a page shows the session's chat in its place (same code path)", () => {
     const state = makeLayoutWithPageInMain();
     const layout = makeRealLayoutPort(state);
 
     // The enterView "session" case calls focusMainChat then loadSession.
     // We test only the focusMainChat side here.
-    focusMainChatForLayout(layout);
+    focusMainChatForLayout(layout, "s-back");
 
-    expect(surfaceKindsInMain(layout.getState())).not.toContain("page");
-    expect(surfaceKindsInMain(layout.getState())).toEqual(["chat"]);
+    const after = layout.getState();
+    expect(surfaceKindsInMain(after)).toEqual(["chat"]);
+    expect(activeMainSurface(after)?.sessionId).toBe("s-back");
+    expect(
+      Object.values(after.surfaces).filter((s) => s.kind === "chat" && s.sessionId === "s-back"),
+    ).toHaveLength(1);
   });
 
-  it("attaches egregore.session chatBinding and moves existing right or floating session chat to main without duplicating", () => {
+  // T-910 (replaces "moves existing right or floating session chat to
+  // main"): one instance per thing; an open chat is focused where it lives.
+  it("attaches egregore.session chatBinding and focuses an existing right or floating session chat where it is, without duplicating", () => {
     const ids = createIdFactory();
     const base = createDefaultLayout(ids);
     const inRight = openSurface(
@@ -246,8 +268,9 @@ describe("focusMainChatForLayout page-eviction guard", () => {
     focusMainChatForLayout(layoutFromRight, "s-42");
 
     const afterRightState = layoutFromRight.getState();
-    expect(surfaceIdsInTree(afterRightState.regions.main.tree)).toContain(inRight.surfaceId);
-    expect(surfaceIdsInTree(afterRightState.regions.right.tree)).not.toContain(inRight.surfaceId);
+    expect(surfaceIdsInTree(afterRightState.regions.right.tree)).toContain(inRight.surfaceId);
+    expect(surfaceIdsInTree(afterRightState.regions.main.tree)).not.toContain(inRight.surfaceId);
+    expect(afterRightState.activeSurfaceId).toBe(inRight.surfaceId);
     expect(afterRightState.surfaces[inRight.surfaceId]?.chatBinding).toEqual({
       resolverId: "egregore.session",
       target: { sessionId: "s-42" },
@@ -256,14 +279,14 @@ describe("focusMainChatForLayout page-eviction guard", () => {
       Object.values(afterRightState.surfaces).filter((s) => s.kind === "chat" && s.sessionId === "s-42"),
     ).toHaveLength(1);
 
-    // Floating case: dock back to main instead of opening a second chat pane.
+    // Floating case: the float is focused, not docked, and no second chat pane opens.
     const floatingState = floatSurface(afterRightState, inRight.surfaceId, ids);
     const layoutFromFloat = makeRealLayoutPort(floatingState);
     focusMainChatForLayout(layoutFromFloat, "s-42");
 
     const afterFloatState = layoutFromFloat.getState();
-    expect(afterFloatState.floating).toEqual([]);
-    expect(surfaceIdsInTree(afterFloatState.regions.main.tree)).toContain(inRight.surfaceId);
+    expect(afterFloatState.floating.map((overlay) => overlay.ref.surfaceId)).toEqual([inRight.surfaceId]);
+    expect(surfaceIdsInTree(afterFloatState.regions.main.tree)).not.toContain(inRight.surfaceId);
     expect(
       Object.values(afterFloatState.surfaces).filter((s) => s.kind === "chat" && s.sessionId === "s-42"),
     ).toHaveLength(1);

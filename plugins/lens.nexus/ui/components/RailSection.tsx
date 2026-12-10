@@ -580,6 +580,13 @@ export function makeRailSection(ui: NexusUi) {
       ui.openAgentSession(target.name, target.authority);
     }, [resolveMemberOpenTarget, ui]);
 
+    // T-910 r2.1: the same open as a deliberate tab beside main's one thing.
+    const handleOpenAgentAsTabInMain = useCallback((member: NexusMember) => {
+      const target = resolveMemberOpenTarget(member);
+      if (!target) return;
+      ui.openAgentSession(target.name, target.authority, { asTab: true });
+    }, [resolveMemberOpenTarget, ui]);
+
     const handleOpenAgentInRail = useCallback((member: NexusMember) => {
       const target = resolveMemberOpenTarget(member);
       if (!target) return;
@@ -921,6 +928,7 @@ export function makeRailSection(ui: NexusUi) {
               : undefined
           }
           onOpenInMain={handleOpenAgentInMain}
+          onOpenAsTabInMain={handleOpenAgentAsTabInMain}
           onOpenInRail={handleOpenAgentInRail}
           onOpenDetails={
             typeof ui.openAgentBrief === "function"
@@ -1212,6 +1220,11 @@ export function makeRailSection(ui: NexusUi) {
               const name = channelMenu.name;
               setChannelMenu(null);
               ui.openConversation("thread", name);
+            }}
+            onOpenAsTabInMain={() => {
+              const name = channelMenu.name;
+              setChannelMenu(null);
+              ui.openConversation("thread", name, undefined, { asTab: true });
             }}
             onOpenInRail={
               typeof ui.openSideChat === "function"
@@ -1548,6 +1561,7 @@ type AgentRowProps = {
   onOpen: (member: NexusMember) => void;
   onOpenBrief?: (member: NexusMember) => void;
   onOpenInMain: (member: NexusMember) => void;
+  onOpenAsTabInMain: (member: NexusMember) => void;
   onOpenInRail: (member: NexusMember) => void;
   onOpenDetails?: (member: NexusMember) => void;
   onSetJobRole?: (member: NexusMember, jobRoleId: string | null) => Promise<void> | void;
@@ -1646,6 +1660,7 @@ function areAgentRowPropsEqual(prev: AgentRowProps, next: AgentRowProps): boolea
     prev.onOpen === next.onOpen &&
     prev.onOpenBrief === next.onOpenBrief &&
     prev.onOpenInMain === next.onOpenInMain &&
+    prev.onOpenAsTabInMain === next.onOpenAsTabInMain &&
     prev.onOpenInRail === next.onOpenInRail &&
     prev.onOpenDetails === next.onOpenDetails &&
     prev.onSetJobRole === next.onSetJobRole &&
@@ -1689,6 +1704,7 @@ const AgentRow = memo(function AgentRow({
   onOpen,
   onOpenBrief,
   onOpenInMain,
+  onOpenAsTabInMain,
   onOpenInRail,
   onOpenDetails,
   onSetJobRole,
@@ -2014,6 +2030,7 @@ const AgentRow = memo(function AgentRow({
             allowRemoteLifecycle={remoteAgent && allowRemoteOwner}
             openMode={remoteOpenMode}
             onOpenInMain={() => onOpenInMain(member)}
+            onOpenAsTabInMain={() => onOpenAsTabInMain(member)}
             onOpenInRail={() => onOpenInRail(member)}
             onOpenDetails={onOpenDetails ? () => onOpenDetails(member) : undefined}
             currentJobRole={member.jobRole}
@@ -2215,6 +2232,7 @@ function ChannelContextMenu({
   menu,
   onDismiss,
   onOpen,
+  onOpenAsTabInMain,
   onOpenInRail,
   onRename,
   onEdit,
@@ -2224,6 +2242,8 @@ function ChannelContextMenu({
   menu: Exclude<ChannelMenu, null>;
   onDismiss: () => void;
   onOpen: () => void;
+  /** T-910 r2.1: the same open as a deliberate tab beside main's one thing. */
+  onOpenAsTabInMain: () => void;
   onOpenInRail?: () => void;
   onRename: () => void;
   onEdit: () => void;
@@ -2286,6 +2306,15 @@ function ChannelContextMenu({
         onClick={onOpen}
       >
         Open channel
+      </button>
+      {/* T-910 r2 (Owner): the same open, tabbed in beside main's one thing. */}
+      <button
+        type="button"
+        className="nx-menu-item nx-menu-item-l"
+        role="menuitem"
+        onClick={onOpenAsTabInMain}
+      >
+        Open as tab in main
       </button>
       {onOpenInRail ? (
         <button

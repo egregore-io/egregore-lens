@@ -19,7 +19,7 @@ import {
 import { isOwnerPeerLink, peerLinksLookupScopeKey, usePeerLinksMap } from "../linksApi";
 import { avatarForMember } from "../store";
 import { HarnessBadge, Presence } from "../shared";
-import { makeSideChat } from "./Conversation";
+import { makeConversation } from "./Conversation";
 import { LaunchAgentForm } from "./LaunchAgentForm";
 
 const nonempty = (value: unknown): value is string => typeof value === "string" && value.trim().length > 0;
@@ -46,7 +46,7 @@ function selectedChat(params: SurfaceRenderProps["params"], gatewayUrl: string |
 export function makeNexusContextPane(ui: NexusUi) {
   return function NexusContextPane(props: SurfaceRenderProps) {
     const snapshot = useNexusSnapshot(ui.store);
-    const SideChat = useMemo(() => makeSideChat(ui), [ui]);
+    const SideChat = useMemo(() => makeConversation(ui), [ui]);
     const gatewayUrl = snapshot.status?.gatewayUrl;
     const selected = selectedChat(props.params, gatewayUrl);
     const [showLaunch, setShowLaunch] = useState(false);

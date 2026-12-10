@@ -21,7 +21,8 @@ type NavDrivenOperation = "to" | "record" | "reconcile";
 type NavExemptionReason =
   | "layout-bootstrap"
   | "marketplace-self-materialize"
-  | "reducer-structural";
+  | "reducer-structural"
+  | "pane-tab-open";
 const NAV_BRAND: unique symbol = Symbol("NavProvenance");
 
 type BrandedNavProvenance = { readonly [NAV_BRAND]: true };
@@ -50,6 +51,15 @@ export const EXEMPT_MARKETPLACE_SELF_MATERIALIZE: NavProvenance = {
 export const EXEMPT_REDUCER_STRUCTURAL: NavProvenance = {
   kind: "exempt",
   reason: "reducer-structural",
+  [NAV_BRAND]: true,
+};
+
+/** A tab opened into a work-area pane (T-910). The layout announces the
+ * main focus change, and navigation records it (reconcile), so history
+ * still follows main. */
+export const EXEMPT_PANE_TAB_OPEN: NavProvenance = {
+  kind: "exempt",
+  reason: "pane-tab-open",
   [NAV_BRAND]: true,
 };
 

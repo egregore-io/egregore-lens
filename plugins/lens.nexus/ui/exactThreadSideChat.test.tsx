@@ -12,7 +12,7 @@ import {
   PROJECT_SIDE_BINDING_MAX_BYTES,
 } from "@/plugin/projectIntegrationSideOpen";
 import { registerChatRowRenderer } from "@/ui/features/chat/rendering/chatRenderRegistry";
-import { makeSideChat } from "./components/Conversation";
+import { makeConversation } from "./components/Conversation";
 import {
   classifySideChatBinding,
   exactThreadParamsAgree,
@@ -167,7 +167,7 @@ describe("exact thread side chat: the conversation on its captured Gateway", () 
   it("reads the thread's history with its captured Gateway", async () => {
     const { ui, invoke } = await harness();
     const opened = exactThreadSideChatTarget(OPS, "project-7");
-    const SideChat = makeSideChat(ui);
+    const SideChat = makeConversation(ui);
     render(<SideChat params={opened.params} chatBinding={opened.chatBinding} active updateParams={() => {}} />);
     await seeHistoryRead(invoke);
 
@@ -179,7 +179,7 @@ describe("exact thread side chat: the conversation on its captured Gateway", () 
   it("posts with the captured Gateway", async () => {
     const { ui, invoke } = await harness();
     const opened = exactThreadSideChatTarget(OPS, "project-7");
-    const SideChat = makeSideChat(ui);
+    const SideChat = makeConversation(ui);
     render(<SideChat params={opened.params} chatBinding={opened.chatBinding} active updateParams={() => {}} />);
     await seeHistoryRead(invoke);
 
@@ -189,19 +189,10 @@ describe("exact thread side chat: the conversation on its captured Gateway", () 
     expect(calls(invoke, "post")[0]).toEqual({ thread: "ops", message: "hello", expectedGatewayUrl: A });
   });
 
-  it("claims no lane, so no name-only thread brief or members scope is reachable from it", async () => {
-    const { ui, invoke } = await harness();
-    const opened = exactThreadSideChatTarget(OPS, "project-7");
-    const SideChat = makeSideChat(ui);
-    render(<SideChat params={opened.params} chatBinding={opened.chatBinding} active updateParams={() => {}} />);
-    await seeHistoryRead(invoke);
-    expect(ui.activeLane()).toBeNull();
-  });
-
   it("renders nothing from another Gateway: no history, no composer; reconnecting reloads", async () => {
     const { ui, invoke, backend } = await harness(B);
     const opened = exactThreadSideChatTarget(OPS, "project-7");
-    const SideChat = makeSideChat(ui);
+    const SideChat = makeConversation(ui);
     render(<SideChat params={opened.params} chatBinding={opened.chatBinding} active updateParams={() => {}} />);
     await act(async () => {});
 
@@ -221,7 +212,7 @@ describe("exact thread side chat: the conversation on its captured Gateway", () 
   it("drops the composer and the rows when the connected Gateway moves away", async () => {
     const { ui, invoke, backend } = await harness();
     const opened = exactThreadSideChatTarget(OPS, "project-7");
-    const SideChat = makeSideChat(ui);
+    const SideChat = makeConversation(ui);
     render(<SideChat params={opened.params} chatBinding={opened.chatBinding} active updateParams={() => {}} />);
     await seeHistoryRead(invoke);
 
@@ -243,7 +234,7 @@ describe("exact thread side chat: the conversation on its captured Gateway", () 
     const { ui, invoke } = await harness();
     const opened = exactThreadSideChatTarget(OPS, "project-7");
     invoke.mockClear();
-    const SideChat = makeSideChat(ui);
+    const SideChat = makeConversation(ui);
     render(
       <SideChat params={{ ...opened.params, ...change }} chatBinding={opened.chatBinding} active updateParams={() => {}} />,
     );
@@ -257,7 +248,7 @@ describe("exact thread side chat: the conversation on its captured Gateway", () 
     const { ui, invoke } = await harness();
     const opened = exactThreadSideChatTarget(OPS, "project-7");
     const updateParams = vi.fn();
-    const SideChat = makeSideChat(ui);
+    const SideChat = makeConversation(ui);
     render(<SideChat params={opened.params} chatBinding={opened.chatBinding} active updateParams={updateParams} />);
     await seeHistoryRead(invoke);
     expect(updateParams).not.toHaveBeenCalled();

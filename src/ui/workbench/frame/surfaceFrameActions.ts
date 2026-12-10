@@ -16,6 +16,7 @@ import {
   PanelBottom,
   PanelLeft,
   PanelRight,
+  PanelTop,
   Pin,
   PictureInPicture2,
   Rows2,
@@ -29,6 +30,8 @@ export type SurfaceFrameActionId =
   | "split-down"
   | "move-to-main"
   | "move-to-right"
+  /** T-910 r2 (Owner): tab in deliberately beside main's one thing. */
+  | "open-as-tab-in-main"
   | "dock-left"
   | "dock-right"
   | "dock-center"
@@ -79,6 +82,7 @@ export type SurfaceFramePolicyInput = Readonly<{
   singleton?: boolean;
   moveToMainReason?: string;
   moveToRightReason?: string;
+  openAsTabInMainReason?: string;
   dockLeftReason?: string;
   dockRightReason?: string;
   dockCenterReason?: string;
@@ -104,16 +108,18 @@ const POLICY: Readonly<Record<SurfacePlacement, Readonly<{
   menu: readonly SurfaceFrameActionId[];
   row: readonly SurfaceFrameActionId[];
 }>>> = {
+  // T-910 r2 (Owner): every tab menu offers both moves, each disabled only
+  // where the tab already is.
   main: {
-    menu: ["expand", "split-right", "split-down", "move-to-right", "pop-out", "copy-link", "close", "close-others"],
+    menu: ["expand", "split-right", "split-down", "move-to-main", "move-to-right", "open-as-tab-in-main", "pop-out", "copy-link", "close", "close-others"],
     row: ["split-right", "expand", "pop-out", "close"],
   },
   split: {
-    menu: ["expand", "split-right", "split-down", "move-to-main", "move-to-right", "pop-out", "copy-link", "close", "close-others"],
+    menu: ["expand", "split-right", "split-down", "move-to-main", "move-to-right", "open-as-tab-in-main", "pop-out", "copy-link", "close", "close-others"],
     row: ["split-right", "expand", "pop-out", "close"],
   },
   rail: {
-    menu: ["expand", "split-right", "split-down", "move-to-main", "pop-out", "copy-link", "keep-open", "close", "close-others"],
+    menu: ["expand", "split-right", "split-down", "move-to-main", "move-to-right", "open-as-tab-in-main", "pop-out", "copy-link", "keep-open", "close", "close-others"],
     row: ["split-right", "expand", "pop-out", "close"],
   },
   overlay: {
@@ -134,6 +140,7 @@ const GROUP: Readonly<Record<SurfaceFrameActionId, SurfaceFrameAction["group"]>>
   "split-down": 1,
   "move-to-main": 1,
   "move-to-right": 1,
+  "open-as-tab-in-main": 1,
   "dock-left": 1,
   "dock-right": 1,
   "dock-center": 1,
@@ -192,6 +199,16 @@ function describe(
           : input.exclusive
             ? "fills the region"
             : input.moveToRightReason,
+      };
+    case "open-as-tab-in-main":
+      return {
+        label: "Open as tab in main",
+        icon: PanelTop,
+        reason: input.locked
+          ? "locked here"
+          : input.exclusive
+            ? "fills the region"
+            : input.openAsTabInMainReason,
       };
     case "dock-left":
       return {

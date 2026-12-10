@@ -235,6 +235,7 @@ from lens_nexus_plugin.bridge_models import (
     NexusRemoteAccessGetArgs,
     NexusRemoteAccessSettingsResult,
     NexusRemoteAccessUpdateArgs,
+    NexusOwnerPasskeyRevokeResult,
     NexusRevokeDeviceResult,
     NexusUpdateDeviceGrantsResult,
     NexusAgentLifecycleReceiptResult,
@@ -1098,6 +1099,7 @@ def _is_link_admin_path(normalized: str) -> bool:
         or normalized == "/api/v1/devices"
         or normalized.startswith("/api/v1/devices/")
         or normalized == "/api/v1/admin/settings/remote-access"
+        or normalized == "/api/v1/admin/settings/agent-memory"
         or normalized == "/api/v1/device-auth/info"
         or normalized == "/api/login"
     )
@@ -1134,7 +1136,7 @@ def _validate_link_admin_request(
     normalized = posixpath.normpath(path)
     if not _is_link_admin_path(normalized):
         raise PluginCommandError(
-            "Gateway link transport restricted to /api/v1/links, /api/v1/devices, and /api/v1/admin/settings/remote-access",
+            "Gateway link transport restricted to /api/v1/links, /api/v1/devices, /api/v1/admin/settings/remote-access, and /api/v1/admin/settings/agent-memory",
             kind="user",
         )
     if outgoing_url is not None:
@@ -1153,7 +1155,7 @@ def _validate_link_admin_request(
         final_norm = posixpath.normpath(outgoing_url.path)
         if not _is_link_admin_path(final_norm):
             raise PluginCommandError(
-                "Gateway link transport restricted to /api/v1/links, /api/v1/devices, and /api/v1/admin/settings/remote-access",
+                "Gateway link transport restricted to /api/v1/links, /api/v1/devices, /api/v1/admin/settings/remote-access, and /api/v1/admin/settings/agent-memory",
                 kind="user",
             )
 
@@ -2116,7 +2118,16 @@ class NexusBackend:
                     raise PluginCommandError("Gateway control HTTP scope changed before dispatch", kind="user")
             async def check_response(response):
                 await self._check_control_scope(scope, bearer)
+                sent_auth = (
+                    response.request.headers.get("authorization")
+                    if response.request is not None
+                    else None
+                )
                 if response.status_code == 401:
+                    if sent_auth != "Bearer " + bearer:
+                        await response.aread()
+                        await self._check_control_scope(scope, bearer)
+                        return
                     self._reject_control_auth(response.status_code)
                     raise PluginCommandError(
                         f"Gateway control request unavailable: HTTP {response.status_code}", kind="user")
@@ -2126,6 +2137,8 @@ class NexusBackend:
                     # the real reason instead of a bare status.
                     await response.aread()
                     await self._check_control_scope(scope, bearer)
+                    if sent_auth != "Bearer " + bearer:
+                        return
                     if (
                         response.request is not None
                         and response.request.url.path.startswith("/api/v1/links")
@@ -3810,6 +3823,7 @@ class NexusBackend:
         nexus_human session cookie — the identity for attributed posts AND
         the Principal command intents require.  wire: nexus.login"""
         self._login_in_progress = getattr(self, "_login_in_progress", 0) + 1
+        login_succeeded = False
         try:
             self._invalidate_session_sources()
             # An explicit login retires unsigned control and link admin authority;
@@ -3863,6 +3877,7 @@ class NexusBackend:
             # Stamp the minting gateway: the pair is only ever presented back to
             # THIS effective URL (readiness + request/WS dispatch are scoped).
             self._host.storage.set("authGatewayUrl", url)
+            login_succeeded = True
             # Canonical human identity echo (Prism m_9e074404 point 1): the
             # authenticated /members roster holds agents only — the human
             # principal is answered by /api/v1/whoami. Read it on the product
@@ -3881,6 +3896,18 @@ class NexusBackend:
             return NexusLoginResult(name=body.name, sourceGeneration=current.sessions.source_generation)
         finally:
             self._login_in_progress = max(0, getattr(self, "_login_in_progress", 1) - 1)
+            if (
+                not login_succeeded
+                and self._login_in_progress == 0
+                and not self._has_explicit_credentials()
+            ):
+                # Rejected explicit login (e.g. 403 signup_disabled or wrong
+                # password) did not install explicit credentials; re-allow
+                # automatic local-operator bootstrap on this machine.
+                self._control_auth_stopped = False
+                self._control_auth_error = None
+                self._link_auth_stopped = False
+                self._link_auth_error = None
 
     async def register(
         self, body: NexusRegisterArgs, app_handle: "AppHandle"
@@ -7106,18 +7133,16 @@ class NexusBackend:
         """Read T-661 per-agent/per-harness memory limits from the connected Gateway.
         wire: nexus.agent_memory_settings_get -> GET /api/v1/admin/settings/agent-memory"""
         self._check_lifecycle_source_fence(body.expected_source_generation)
-        captured_scope: tuple[str, NexusAuth] | None = None
-        if body.expected_gateway_url is not None:
-            _client, gateway, auth = await self._captured_source(
-                body.expected_gateway_url,
-                mismatch="agent memory gateway no longer matches the captured gateway",
+        # /api/v1/admin/settings/* requires admin:*, which the control credential deliberately
+        # lacks; use the admin-scoped link client, as remote-access settings do.
+        client = await self._link_client(body.expected_gateway_url)
+        try:
+            payload = await (await client._transport()).get(
+                "/api/v1/admin/settings/agent-memory"
             )
-            captured_scope = (gateway, auth)
-        payload = await self._get(
-            "/api/v1/admin/settings/agent-memory",
-            captured_scope=captured_scope,
-            expected_source_generation=body.expected_source_generation,
-        )
+        except (NexusError, PluginCommandError) as error:
+            self._raise_link_error(error)
+        self._check_lifecycle_source_fence(body.expected_source_generation)
         return NexusAgentMemorySettingsResult.model_validate(payload)
 
     async def agent_memory_settings_set(
@@ -7126,13 +7151,8 @@ class NexusBackend:
         """Persist T-661 per-agent/per-harness memory limits on the connected Gateway.
         wire: nexus.agent_memory_settings_set -> PUT /api/v1/admin/settings/agent-memory"""
         self._check_lifecycle_source_fence(body.expected_source_generation)
-        captured_scope: tuple[str, NexusAuth] | None = None
-        if body.expected_gateway_url is not None:
-            _client, gateway, auth = await self._captured_source(
-                body.expected_gateway_url,
-                mismatch="agent memory gateway no longer matches the captured gateway",
-            )
-            captured_scope = (gateway, auth)
+        # Admin-scoped link client, as in agent_memory_settings_get.
+        client = await self._link_client(body.expected_gateway_url)
         request_body = {
             "global": body.global_settings.model_dump(by_alias=True),
             "harnesses": {
@@ -7144,12 +7164,13 @@ class NexusBackend:
                 for key, val in body.agents.items()
             },
         }
-        payload = await self._put(
-            "/api/v1/admin/settings/agent-memory",
-            request_body,
-            captured_scope=captured_scope,
-            expected_source_generation=body.expected_source_generation,
-        )
+        try:
+            payload = await (await client._transport()).put(
+                "/api/v1/admin/settings/agent-memory", request_body
+            )
+        except (NexusError, PluginCommandError) as error:
+            self._raise_link_error(error)
+        self._check_lifecycle_source_fence(body.expected_source_generation)
         return NexusAgentMemorySettingsResult.model_validate(payload)
 
     async def agent_lifecycle_submit(
@@ -8378,7 +8399,7 @@ class NexusBackend:
 
     async def owner_passkey_revoke(
         self, body: NexusOwnerPasskeyRevokeArgs, app_handle: "AppHandle"
-    ) -> NexusRevokeDeviceResult:
+    ) -> NexusOwnerPasskeyRevokeResult:
         return await self._run_device_command(
             body.expected_gateway_url,
             lambda devices: devices.revoke_owner_passkey(
@@ -8386,7 +8407,7 @@ class NexusBackend:
                 scope=body.scope,
                 reason=body.reason,
             ),
-            NexusRevokeDeviceResult,
+            NexusOwnerPasskeyRevokeResult,
         )
 
     async def terminal_attach(

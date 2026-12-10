@@ -597,7 +597,7 @@ describe("Lens remote session unlock for Owner peer links", () => {
         expect.objectContaining({
           gatewayUrl: GATEWAY_URL,
           agentId: "a_shared",
-        }),
+        }), { read: true },
       );
       view.unmount();
 

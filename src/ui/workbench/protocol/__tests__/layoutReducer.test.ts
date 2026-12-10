@@ -1330,7 +1330,9 @@ test("reopening an existing extension surface refreshes paneContextBinding", () 
   );
 });
 
-test("moving a background right-rail tab to center tabs into main without splitting and preserves surviving right-rail selection", () => {
+// T-910 r2 (Owner): Move to center replaces main's one thing (was: tabbed in
+// beside it); still no split, and the rail keeps its surviving selection.
+test("moving a background right-rail tab to center replaces main's one thing without splitting and preserves surviving right-rail selection", () => {
   const ids = createIdFactory();
   let state = createDefaultLayout(ids);
   const mainChatId = state.regions.main.activeSurfaceId!;
@@ -1343,7 +1345,8 @@ test("moving a background right-rail tab to center tabs into main without splitt
   assert.equal(findSurfaceRegion(moved, nel.surfaceId), "main");
   assert.equal(moved.regions.main.tree?.type, "leaf");
   assert.equal(moved.regions.main.tree?.surfaceId, nel.surfaceId);
-  assert.deepEqual(surfaceIdsInTree(moved.regions.main.tree), [mainChatId, nel.surfaceId]);
+  assert.deepEqual(surfaceIdsInTree(moved.regions.main.tree), [nel.surfaceId]);
+  assert.equal(moved.surfaces[mainChatId], undefined);
   assert.equal(moved.regions.main.activeSurfaceId, nel.surfaceId);
   assert.equal(findSurfaceRegion(moved, integrator.surfaceId), "right");
   assert.ok(!surfaceIdsInTree(moved.regions.right.tree).includes(nel.surfaceId));
@@ -1354,7 +1357,10 @@ test("moving a background right-rail tab to center tabs into main without splitt
   assert.equal(findSurfaceRegion(movedBack, nel.surfaceId), "right");
   assert.equal(movedBack.regions.right.tree?.type, "leaf");
   assert.equal(movedBack.regions.right.activeSurfaceId, nel.surfaceId);
-  assert.equal(movedBack.regions.main.activeSurfaceId, mainChatId);
+  // Main falls back to a new conversation (the replaced chat left).
+  const fallback = movedBack.regions.main.activeSurfaceId!;
+  assert.notEqual(fallback, nel.surfaceId);
+  assert.equal(movedBack.surfaces[fallback]?.kind, "chat");
 });
 
 test("reopening a moved chatBinding surface with regionAffinity:right refocuses it in main without duplicating", () => {

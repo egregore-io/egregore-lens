@@ -69,10 +69,11 @@ it.each([
         expect(screen.queryByRole("dialog", { name: child.ref })).toBeNull();
         expect(layout.state.regions.right.activeSurfaceId).toBe(before.activeSurfaceId);
       } else {
+        // T-910 (main-v3; was: the right rail opens on the ticket): a plain click opens the
+        // ticket as a tab in the top (chat) pane of the work area.
         await waitFor(() => {
-          const rail = layout.state.regions.right;
-          expect(rail.mode).toBe("open");
-          expect(layout.state.surfaces[rail.activeSurfaceId ?? ""]?.params?.taskRef).toBe(parent.ref);
+          const pane = layout.state.regions.main;
+          expect(layout.state.surfaces[pane.activeSurfaceId ?? ""]?.params?.taskRef).toBe(parent.ref);
         });
         expect(screen.queryByRole("dialog")).toBeNull();
         if (boardRow) expect(document.activeElement).not.toBe(boardRow);

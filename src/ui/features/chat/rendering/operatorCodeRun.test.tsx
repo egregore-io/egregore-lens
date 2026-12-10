@@ -3,8 +3,9 @@ import { act, cleanup, fireEvent, render, screen } from "@testing-library/react"
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { LayoutPort } from "@/ports";
 import { setActiveViewSlotLocks } from "@/stores/workbench/layout";
-import { localShellOpenInput } from "@/ui/terminal/localShell";
-import { closeRegion, createDefaultLayout, createIdFactory, openSurface as openSurfaceOp } from "@/ui/workbench/protocol";
+import { sessionShellOpenInput } from "@/ui/terminal/localShell";
+import { createDefaultLayout, createIdFactory, openTab as openTabOp, replaceRegionSurface } from "@/ui/workbench/protocol";
+import { EXEMPT_PANE_TAB_OPEN } from "@/ui/workbench/contracts/conformanceGate";
 import { ChatTurn } from "../rows/ChatTurn";
 import { AssistantMarkdown } from "./xmlRenderers";
 import {
@@ -25,7 +26,7 @@ const { prepare, finishPreparation, markStarted, runBlock, attach, openSurface, 
   toast: vi.fn(),
   shellCwd: { status: "ready" as "ready" | "pending" | "failed", cwd: "/repo", isCurrent: () => true, retry: vi.fn() },
 }));
-const layout = { openSurface, getState: vi.fn(), focusSurface: vi.fn(), closeSurface: vi.fn() };
+const layout = { openSurface, openTab: vi.fn(), getState: vi.fn(), focusSurface: vi.fn(), closeSurface: vi.fn() };
 vi.mock("@/stores/workbench/layout/layoutStore", async (load) => ({
   ...await load<typeof import("@/stores/workbench/layout/layoutStore")>(),
   useLayoutPortOptional: () => layout,
@@ -35,10 +36,11 @@ vi.mock("@/ui/terminal/useLocalShellCwd", () => ({
   LOCAL_SHELL_CWD_PENDING_REASON: "Finding the project folder…",
   useOperatorShellCwd: () => shellCwd,
 }));
-vi.mock("@/ui/scaffolds/shell/openFloatingShell", async (load) => ({
-  ...await load<typeof import("@/ui/scaffolds/shell/openFloatingShell")>(),
+// T-910 story 3: the session Shell opens as a tab (openSessionShellTab), not a drawer.
+vi.mock("@/ui/terminal/shellTabs", async (load) => ({
+  ...await load<typeof import("@/ui/terminal/shellTabs")>(),
   markOperatorSessionShellStarted: markStarted,
-  openOperatorShellDrawer: openDrawer,
+  openSessionShellTab: openDrawer,
 }));
 vi.mock("@/stores/toasts", () => ({ toast }));
 vi.mock("@/ui/terminal/terminalSessionRegistry", async (load) => ({
@@ -147,21 +149,21 @@ it("admits a closed quoted fence in an ordinary settled assistant row", async ()
   expect(await screen.findByRole("button", { name: "Run" })).toBeTruthy();
 });
 
-function drawerFixture(seat: "available" | "locked" | "exclusive" | "parked exclusive" = "available") {
+// The session's Shell tab, opened in the work area's bottom split as the real open does.
+function drawerFixture(seat: "available" | "takeover" = "available") {
   const ids = createIdFactory();
   const initial = createDefaultLayout(ids);
-  const opened = openSurfaceOp(initial, localShellOpenInput({
-    cwd: "/repo", operatorDrawer: true, sessionKey: SESSION_KEY,
-  }), ids);
-  let current = seat === "exclusive" || seat === "parked exclusive"
-    ? openSurfaceOp(initial, {
-        kind: "shell", title: "Coding Shell", regionAffinity: "bottom", regionClaim: "exclusive",
-        exit: { kind: "deactivate-view", viewId: "coding" },
+  const opened = openTabOp(initial, sessionShellOpenInput(SESSION_KEY, "Shell"), ids);
+  const current0 = seat === "takeover"
+    ? replaceRegionSurface(initial, "main", {
+        kind: "extension", extensionId: "lens.other", extensionSurfaceId: "takeover",
+        surfaceId: "extension:lens.other:takeover:main", title: "Takeover", regionAffinity: "main",
+        regionClaim: "exclusive", navProvenance: EXEMPT_PANE_TAB_OPEN,
+        exit: { kind: "close-surface", surfaceId: "extension:lens.other:takeover:main" },
       }, ids).state
     : initial;
-  if (seat === "parked exclusive") current = closeRegion(current, "bottom");
-  if (seat === "locked") setActiveViewSlotLocks({ bottom: { mode: "locked-closed" } });
-  const port = { getState: () => current } as LayoutPort;
+  let current = current0;
+  const port = { getState: () => current, openTab: vi.fn() } as unknown as LayoutPort;
   openDrawer.mockImplementation(() => {
     current = opened.state;
     return { surfaceId: opened.surfaceId, endpointId: ENDPOINT };
@@ -171,7 +173,7 @@ function drawerFixture(seat: "available" | "locked" | "exclusive" | "parked excl
   return {
     focus,
     surfaceId: opened.surfaceId,
-    hideDrawer() { current = initial; },
+    hideShellTab() { current = initial; },
     run: (isCurrent = () => true, cwd: string | null = "/repo", onNeedsFolder?: () => void) => runOperatorCodeBlock({
       layout: port, command: "echo exact", language: "bash", cwd: cwd ?? undefined, sessionKey: SESSION_KEY,
       focus, isCurrent, prepare, finish: finishPreparation, run: runBlock, onNeedsFolder,
@@ -179,17 +181,17 @@ function drawerFixture(seat: "available" | "locked" | "exclusive" | "parked excl
   };
 }
 
-it.each(["locked", "exclusive", "parked exclusive"] as const)(
-  "does not prepare or run when the drawer is %s",
-  async (seat) => {
-    await drawerFixture(seat).run();
-    expect(prepare).not.toHaveBeenCalled();
-    expect(markStarted).not.toHaveBeenCalled();
-    expect(openDrawer).not.toHaveBeenCalled();
-    expect(runBlock).not.toHaveBeenCalled();
-    expect(toast).toHaveBeenCalledWith({ kind: "error", message: "Could not open this session’s Shell. Check its folder and the bottom drawer." });
-  },
-);
+// T-910 story 3: replaces "does not prepare or run when the drawer is locked / exclusive /
+// parked exclusive". The drawer is retired; a Shell tab opens in the work area, which only a
+// takeover holding it refuses (Coding Mode's bottom Shell and slot locks no longer apply).
+it("does not prepare or run when a takeover holds the work area", async () => {
+  await drawerFixture("takeover").run();
+  expect(prepare).not.toHaveBeenCalled();
+  expect(markStarted).not.toHaveBeenCalled();
+  expect(openDrawer).not.toHaveBeenCalled();
+  expect(runBlock).not.toHaveBeenCalled();
+  expect(toast).toHaveBeenCalledWith({ kind: "error", message: "Could not open this session’s Shell. Check its folder." });
+});
 
 it("accepts and reveals the exact drawer, transfers its focus intent, and submits once without confirmation or Enter", async () => {
   const fixture = drawerFixture();
@@ -252,13 +254,13 @@ it("the native prepare reply cannot reveal or submit a retired Run", async () =>
   expect(fixture.focus.cancel).toHaveBeenCalledOnce();
 });
 
-it("does not submit if the just-opened drawer is no longer the active drawer", async () => {
+it("does not submit if the just-opened Shell tab is no longer the shown, focused tab", async () => {
   const fixture = drawerFixture();
   prepare.mockResolvedValueOnce({ started: false });
   const pending = fixture.run();
   // Let prepare resolve and open the drawer, then hide that drawer before Run.
   await Promise.resolve();
-  fixture.hideDrawer();
+  fixture.hideShellTab();
   await pending;
   expect(runBlock).not.toHaveBeenCalled();
 });
@@ -276,7 +278,7 @@ it.each(["closed", "switched", "replaced"] as const)(
     });
     const pending = fixture.run(() => current);
     await vi.waitFor(() => expect(runBlock).toHaveBeenCalledOnce());
-    if (kind === "closed") fixture.hideDrawer();
+    if (kind === "closed") fixture.hideShellTab();
     if (kind === "switched") current = false;
     if (kind === "replaced") attach.mockReturnValue("replacement-drawer-attach");
     finish({ status: "starting" });
@@ -354,9 +356,7 @@ function renderedChatFixture() {
   const ids = createIdFactory();
   const base = createDefaultLayout(ids);
   const chatFrame = base.activeSurfaceId ?? Object.keys(base.surfaces)[0]!;
-  const openedDrawer = openSurfaceOp(base, localShellOpenInput({
-    cwd: "/repo", operatorDrawer: true, sessionKey: SESSION_KEY,
-  }), ids);
+  const openedDrawer = openTabOp(base, sessionShellOpenInput(SESSION_KEY, "Shell"), ids);
   let current = base;
   layout.getState.mockImplementation(() => current);
   layout.focusSurface.mockImplementation((surfaceId: string) => {

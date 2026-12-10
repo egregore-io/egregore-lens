@@ -65,6 +65,9 @@ export type PendingMessage = {
   readOnly?: boolean;
   /** False when the row is purely observational and not backed by a dismissible queue command. */
   dismissible?: boolean;
+  /** T-969: the client attempt that holds this row for an RPC right now. A
+   * path settles a row only while its own claim is still on it. */
+  claimToken?: string;
 };
 
 export type ChatSessionStatus = "booting" | "ready" | "running" | "error";
@@ -77,6 +80,10 @@ export type ChatInput = {
   /** Set when the text carries answers bound to a source visit (the chat's
    * `sourceKey` when they were written): it may go only to that source. */
   sourceKey?: string;
+  /** T-969: the exact send attempt (host/draft/attempt) this input came from.
+   * A first send carries it into the session-mint events, so only the draft
+   * that made this attempt is handed to the session it mints. */
+  attemptId?: string;
 };
 
 export type ChatMediaAttachment = {
@@ -239,6 +246,8 @@ export type ChatPort = {
     state?: Record<string, unknown>,
   ): void;
   removeQueuedMessage(id: string): void;
+  /** Explicit recovery of a held (failed) queued message: back to queued. */
+  retryQueuedMessage?(id: string): void;
   rewindTo(
     target: number | string,
     options?: Omit<RewindSessionOptions, "session_id">,

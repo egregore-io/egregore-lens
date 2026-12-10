@@ -7,7 +7,7 @@ import { createTestRuntime } from "@/runtime/implementations/testRuntime";
 import { WorkbenchEngineProvider } from "@/stores/workbench/engine";
 import { LayoutStoreProvider, useLayoutPort } from "@/stores/workbench/layout";
 import { SurfaceFrameContext } from "@/ui/workbench/frame/surfaceHeader";
-import { markOperatorSessionShellStarted, openOperatorShellDrawer, hasStartedOperatorShell } from "./openFloatingShell";
+import { markOperatorSessionShellStarted, openSessionShellTab, hasStartedOperatorShell } from "@/ui/terminal/shellTabs";
 import { operatorSessionShellKey, selectedOperatorShellSession, useOperatorShellSelection } from "./operatorSessionSelection";
 
 afterEach(cleanup);
@@ -29,7 +29,9 @@ it("keys only real session identity, not the display name or project, and separa
   expect(operatorSessionShellKey({ ...one, gatewayUrl: "" })).toBeNull();
 });
 
-it("only the selected chat drives the drawer, and switching away and back retires an old approval's selection", () => {
+// T-910 story 3: the session Shell is a tab; the selection names which chat's Shell the
+// header and Run use, and no Shell follows it (replaces "only the selected chat drives the drawer").
+it("only the selected chat is the Shell selection, its own Shell tab keeps it, and switching away and back retires an old approval's selection", () => {
   installLensRuntime(createTestRuntime());
   let layout!: LayoutPort;
   let a!: string, b!: string;
@@ -58,25 +60,30 @@ it("only the selected chat drives the drawer, and switching away and back retire
   });
   const approvalOwner = selectedOperatorShellSession(layout);
   expect(approvalOwner?.sessionKey).toBe(first);
+  let shell = "";
   act(() => {
     markOperatorSessionShellStarted(layout, { sessionKey: first });
-    openOperatorShellDrawer(layout, { sessionKey: first });
+    shell = openSessionShellTab(layout, { sessionKey: first })!.surfaceId;
   });
+  // Using its own Shell tab, the chat that owns that Shell keeps the selection.
+  expect(layout.state.activeSurfaceId).toBe(shell);
   expect(selectedOperatorShellSession(layout)).toBe(approvalOwner);
-  expect(layout.state.regions.bottom.mode).toBe("open");
   act(() => layout.focusSurface(b));
   expect(selectedOperatorShellSession(layout)?.sessionKey).toBe(second);
   expect(hasStartedOperatorShell(layout, second)).toBe(false);
-  expect(layout.state.regions.bottom.tree).toBeNull();
+  // No Shell follows the selection: A's Shell tab stays where it is.
+  expect(layout.state.surfaces[shell]?.terminalBinding?.endpoint.endpointId).toBe(`local-session-shell:${first}`);
   act(() => layout.focusSurface(a));
   expect(selectedOperatorShellSession(layout)?.sessionKey).toBe(first);
   expect(selectedOperatorShellSession(layout)).not.toBe(approvalOwner);
-  const shell = layout.state.regions.bottom.activeSurfaceId!;
   expect(layout.state.surfaces[shell]?.terminalBinding?.endpoint.endpointId).toBe(`local-session-shell:${first}`);
   expect(layout.state.activeSurfaceId).toBe(a);
+  // Its own Shell tab keeps A's selection.
+  act(() => layout.focusSurface(shell));
+  expect(selectedOperatorShellSession(layout)?.sessionKey).toBe(first);
 });
 
-it("follows the main chat when its exact Brief receives focus, but does not let an inspector or background chat take ownership", () => {
+it("follows the main chat when its exact Brief receives focus, but does not let an inspector or background chat take ownership (and no Shell tab follows)", () => {
   installLensRuntime(createTestRuntime());
   const owner = (id: string) => ({
     kind: "linked" as const, gatewayUrl: "http://localhost:1", agentId: `agent-${id}`, sessionId: id,
@@ -85,14 +92,15 @@ it("follows the main chat when its exact Brief receives focus, but does not let 
   const b = operatorSessionShellKey(owner("b"))!;
   const c = operatorSessionShellKey(owner("c"))!;
   let layout!: LayoutPort;
-  let mainId: string, chatRight: string;
+  let mainId: string | undefined, chatRight: string;
   function Chat({ sessionKey }: { sessionKey: string }) {
     useOperatorShellSelection(sessionKey);
     return null;
   }
   function Capture() {
     layout = useLayoutPort();
-    const id = layout.state.regions.main.activeSurfaceId!;
+    // The chat's own frame (a Shell tab opened in the work area is not the chat).
+    const id = mainId ?? layout.state.regions.main.activeSurfaceId!;
     return <>
       <SurfaceFrameContext.Provider value={{ key: id, placement: "main", underAppHeader: false }}>
         <Chat sessionKey={layout.state.surfaces[id]?.params?.sessionId === "b" ? b : a} />
@@ -104,18 +112,19 @@ it("follows the main chat when its exact Brief receives focus, but does not let 
   }
   render(<WorkbenchEngineProvider><LayoutStoreProvider ephemeral><Capture /></LayoutStoreProvider></WorkbenchEngineProvider>);
   const setMain = (id: string) => {
-    mainId = layout.convertSurface(mainId, {
+    mainId = layout.convertSurface(mainId!, {
       kind: "extension", title: id, regionAffinity: "main", presentation: "chat",
       extensionId: "lens.nexus", extensionSurfaceId: "nexus-conversation", params: owner(id),
     });
-    layout.focusSurface(mainId);
+    layout.focusSurface(mainId!);
   };
   const openBrief = (id: string, params = owner(id)) => layout.openSurface({
     kind: "extension", title: `Brief ${id}`, regionAffinity: "right", presentation: "inspector",
     extensionId: "lens.nexus", extensionSurfaceId: "nexus-agent-brief", params,
   });
-  const shownEndpoint = () => layout.getState!().surfaces[layout.getState!().regions.bottom.activeSurfaceId ?? ""]
-    ?.terminalBinding?.endpoint.endpointId;
+  // T-910 story 3: Shell tabs never follow the selection.
+  const shellTabs = () => Object.values(layout.getState!().surfaces)
+    .flatMap((surface) => surface.terminalBinding?.endpoint.endpointId ?? []);
   act(() => {
     mainId = layout.state.regions.main.activeSurfaceId!;
     setMain("a");
@@ -125,20 +134,21 @@ it("follows the main chat when its exact Brief receives focus, but does not let 
   act(() => {
     markOperatorSessionShellStarted(layout, { sessionKey: a });
     markOperatorSessionShellStarted(layout, { sessionKey: b });
-    openOperatorShellDrawer(layout, { sessionKey: a });
+    openSessionShellTab(layout, { sessionKey: a });
+    layout.focusSurface(mainId!);
   });
-  expect(shownEndpoint()).toBe(`local-session-shell:${a}`);
+  expect(shellTabs()).toEqual([`local-session-shell:${a}`]);
   act(() => {
     setMain("b");
     openBrief("b", { ...owner("b"), gatewayUrl: "http://elsewhere:1" });
   });
   expect(selectedOperatorShellSession(layout)).toBeUndefined();
-  expect(shownEndpoint()).toBe(`local-session-shell:${a}`);
+  expect(shellTabs()).toEqual([`local-session-shell:${a}`]);
   act(() => { openBrief("b"); });
   expect(layout.state.activeRegionId).toBe("right");
   expect(selectedOperatorShellSession(layout)?.sessionKey).toBe(b);
   expect(selectedOperatorShellSession(layout)).not.toBe(previous);
-  expect(shownEndpoint()).toBe(`local-session-shell:${b}`);
+  expect(shellTabs()).toEqual([`local-session-shell:${a}`]);
 
   act(() => {
     chatRight = layout.openSurface({ kind: "logs", title: "Independent right chat test seat", regionAffinity: "right" });

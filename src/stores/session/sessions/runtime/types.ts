@@ -91,6 +91,8 @@ export interface WorkspaceActions {
     text: string,
     mode?: SendMode,
     attachments?: ChatMediaAttachment[],
+    /** T-969: the composer attempt this send came from (mint ownership). */
+    options?: { attemptId?: string },
   ) => Promise<void>;
   // Explicit power-user "send now": inject_message("now") routes through
   // RuntimeSession.impose, so an active tool loop sees the message at its
@@ -98,6 +100,8 @@ export interface WorkspaceActions {
   sendNow: (text: string) => Promise<void>;
   // Drop / clear queued items.
   removeQueued: (id: string) => void;
+  // Explicit recovery of a held (failed) queued row.
+  retryQueued: (id: string) => void;
   clearQueued: () => void;
   sendQueuedNow: (ids?: string[]) => Promise<void>;
   inject: (text: string, priority?: "now" | "later") => Promise<void>;

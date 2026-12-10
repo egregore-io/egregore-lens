@@ -175,7 +175,12 @@ test("tabbed right region renders the active tab surface", () => {
   assert.ok(!markup.includes('aria-label="Expand"'));
 });
 
-test("a lone main surface seats its row in the app header (no row in the tile)", () => {
+// T-910 (replaces "a lone main surface seats its row in the app header"):
+// every work-area pane, alone or split, draws its own tab strip and then its
+// row in the tile (main-v3); nothing is seated in the app header any more.
+// T-910 r2 (Owner: "by default tabs don't show on main"): a lone main pane
+// draws its own row in the tile and no tab strip.
+test("a lone main pane draws its own row in the tile, and no tab strip", () => {
   const ids = createIdFactory();
   const state = createDefaultLayout(ids);
   const markup = renderToStaticMarkup(
@@ -187,8 +192,11 @@ test("a lone main surface seats its row in the app header (no row in the tile)",
     />,
   );
 
-  assert.ok(markup.includes('data-frame-seat="header"'));
-  assert.ok(!markup.includes("data-surface-frame-row"));
+  assert.ok(markup.includes('data-frame-seat="tile"'));
+  assert.ok(!markup.includes('data-frame-seat="header"'));
+  assert.ok(!markup.includes("data-pane-tabs="));
+  assert.ok(!markup.includes('role="tablist"'));
+  assert.ok(markup.includes("data-surface-frame-row"));
   assert.ok(markup.includes("New conversation body"));
 });
 

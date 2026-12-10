@@ -115,8 +115,6 @@ export type NexusConversationRow = {
   boundAgent?: boolean;
 };
 
-export type NexusSurfaceRole = "main" | "side";
-
 export type NexusSessionModelProfile = NonNullable<
   NonNullable<
     Parameters<ChatPlaneContract["buildConversation"]>[0]["addOns"]
@@ -241,7 +239,6 @@ export function toChatMessage(
   row: NexusConversationRow,
   mode: ConversationMode = "thread",
   laneOwner?: string,
-  surfaceRole: NexusSurfaceRole = "main",
 ): ChatPlaneMessage {
   if (row.evidence) return {
     id: row.key,
@@ -345,7 +342,6 @@ export function toChatMessage(
             nexus: {
               mode,
               target: laneOwner ?? null,
-              surfaceRole,
               messageId: row.messageId ?? row.key,
               // The producer's own bus id, only when the bus gave one (a row
               // without one keeps the render key above for ordinary quotes).
@@ -460,6 +456,8 @@ export function buildNexusChatContract(options: {
   terminalDoor?: Parameters<ChatPlaneContract["buildConversation"]>[0]["composer"]["terminalDoor"];
   compactAction?: Parameters<ChatPlaneContract["buildConversation"]>[0]["composer"]["compactAction"];
   inspectBrief?: Parameters<ChatPlaneContract["buildConversation"]>[0]["composer"]["inspectBrief"];
+  inspectBriefUnavailableReason?: Parameters<ChatPlaneContract["buildConversation"]>[0]["composer"]["inspectBriefUnavailableReason"];
+  projectScope?: Parameters<ChatPlaneContract["buildConversation"]>[0]["composer"]["projectScope"];
   channelFooter?: Parameters<ChatPlaneContract["buildConversation"]>[0]["composer"]["channelFooter"];
   controlRequests?: ChatControlRequestsAddOnCapability;
   pagination?: {
@@ -468,7 +466,6 @@ export function buildNexusChatContract(options: {
     loadBefore(): Promise<void> | void;
   };
   resolveMessage?: (id: string) => NexusResolvedMessage | null;
-  surfaceRole?: NexusSurfaceRole;
   /** Filled with each Nexus delivery's row key and the drawn row where it
    * arrived (session lanes: deliveries are not drawn; the inbox shows the
    * place). */
@@ -527,7 +524,7 @@ export function buildNexusChatContract(options: {
     const delivery = sessionDelivery(sourceRow, options.mode);
     marks.push({ key: row.key, delivery: delivery !== null, before: rows.length });
     if (delivery) {
-      const message = toChatMessage(row, options.mode, options.target, options.surfaceRole ?? "main");
+      const message = toChatMessage(row, options.mode, options.target);
       // The transcript keeps the turn as it came; it is not drawn.
       messages.push(message);
       // What the person typed after a paste stays theirs, in the conversation.
@@ -546,7 +543,7 @@ export function buildNexusChatContract(options: {
       continue;
     }
     if (hiddenText?.has(sourceRow)) {
-      messages.push(toChatMessage(row, options.mode, options.target, options.surfaceRole));
+      messages.push(toChatMessage(row, options.mode, options.target));
       openGroup = null;
       continue;
     }
@@ -555,7 +552,7 @@ export function buildNexusChatContract(options: {
     const interactive = options.interactive?.rowRoles.get(row.key);
     if (interactive) {
       openGroup = null;
-      const message = toChatMessage(row, options.mode, options.target, options.surfaceRole);
+      const message = toChatMessage(row, options.mode, options.target);
       const isElement = interactive.kind === "element";
       const projected = {
         ...message,
@@ -618,7 +615,6 @@ export function buildNexusChatContract(options: {
         : effectiveRow,
       options.mode,
       options.target,
-      options.surfaceRole ?? "main",
     );
     if (discussion) {
       // Task, decision, and file discussions each carry their own metadata key
@@ -762,6 +758,12 @@ export function buildNexusChatContract(options: {
         : {}),
       ...(options.mode === "session" && options.inspectBrief
         ? { inspectBrief: options.inspectBrief }
+        : {}),
+      ...(options.mode === "session" && options.inspectBriefUnavailableReason
+        ? { inspectBriefUnavailableReason: options.inspectBriefUnavailableReason }
+        : {}),
+      ...(options.mode === "session" && options.projectScope
+        ? { projectScope: options.projectScope }
         : {}),
       ...(options.mode === "thread" && options.channelFooter
         ? { channelFooter: options.channelFooter }

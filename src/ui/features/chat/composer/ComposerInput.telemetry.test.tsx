@@ -294,9 +294,10 @@ describe("ComposerInput context and usage affordance", () => {
     expect(color(".lens-composer-usage-ring:hover")).toBeUndefined();
   });
 
-  it.each([false, true])(
-    "uses supplied context percentage and opens account usage without a profile (slim=%s)",
-    async (slim) => {
+  // T-910 story 2: one composer for every chat (the slim variant retired).
+  it(
+    "uses supplied context percentage and opens account usage without a profile",
+    async () => {
       render(
         <ChatContractProvider
           contract={contract({
@@ -321,7 +322,7 @@ describe("ComposerInput context and usage affordance", () => {
             },
           })}
         >
-          <ComposerInput slim={slim} />
+          <ComposerInput />
         </ChatContractProvider>,
       );
       const ring = screen.getByRole("button", {

@@ -4,7 +4,17 @@ import type { ChatMediaAttachment, SendMode } from "@/runtime/types/chat";
 import { pendingUserMessageId } from "./chat";
 import { armActiveTurn, loadOrInitSessionForTurn } from "./lifecycle";
 import { rememberActiveSessionId } from "./session";
-import { forgetToolCallAnchor, rememberToolCallAnchor } from "./tools";
+import { sessionQueueKey } from "./sessionQueueStore";
+import {
+  deliveryOf,
+  isNotAdmittedRefusal,
+  withDelivery,
+} from "./sendAdmission";
+import {
+  forgetToolCallAnchor,
+  rememberToolCallAnchor,
+  toolCallAnchorKey,
+} from "./tools";
 import { traceWorkspace } from "./trace";
 import { logInteraction } from "@/lib/interactionLog";
 import { logData } from "@/lib/dataLog";
@@ -15,6 +25,59 @@ import type {
 } from "./types";
 
 type Deps = Record<string, any>;
+
+/** dispatch() result when a drained row met a live turn and was not sent. */
+export const DISPATCH_GATED = "gated" as const;
+
+/** A queued row's send was withdrawn before its RPC: the row is gone, edited
+ *  or no longer claimed by this attempt. Nothing was sent. */
+export class QueueRowWithdrawnError extends Error {
+  constructor() {
+    super("The queued message was removed or changed before it was sent.");
+    this.name = "QueueRowWithdrawnError";
+  }
+}
+
+/** Queued messages with images cannot go through the text-only runtime inject;
+ *  they stay queued and are sent whole (with their images) by the drain. */
+export class QueuedAttachmentsNotInjectableError extends Error {
+  constructor() {
+    super(
+      "A queued message with images can't be sent now. It stays queued and is sent with its images when the current turn ends.",
+    );
+    this.name = "QueuedAttachmentsNotInjectableError";
+  }
+}
+
+/** A flush stopped at a held row: nothing behind it is sent out of order. */
+export class QueueHeldError extends Error {
+  constructor() {
+    super(
+      "Queued messages are waiting behind a message that needs attention. Retry or remove it first.",
+    );
+    this.name = "QueueHeldError";
+  }
+}
+
+/** A chat with no session yet cannot hold a queue: follow-ups sent while a
+ *  draft's first send is still creating its session go back to the sender. */
+export class DraftQueueRefusedError extends Error {
+  constructor() {
+    super("This chat is still starting. Send again once it has started.");
+    this.name = "DraftQueueRefusedError";
+  }
+}
+
+// A row the drain may send: still plainly queued, not claimed by an earlier
+// dispatch, not failed/held, not already handed to the runtime.
+function isDrainable(message: PendingMessage | undefined): boolean {
+  if (!message) return false;
+  return (
+    (message.state ?? "queued") === "queued" &&
+    !message.deliveryEvidence &&
+    message.mode !== "redirect"
+  );
+}
 
 export function useSessionTurnActions(deps: Deps) {
   const {
@@ -44,14 +107,13 @@ export function useSessionTurnActions(deps: Deps) {
     partialChatHydrationSessionRef,
     pendingDraftProjectIdRef,
     pendingBranchesRef,
-    pendingRef,
     pending,
     runtime,
     sessionIdRef,
+    sessionQueues,
     setActiveSessionMeta,
     setBootError,
     setInFlight,
-    setPending,
     setReconciledMessages,
     setSessionId,
     setSnapshot,
@@ -59,6 +121,109 @@ export function useSessionTurnActions(deps: Deps) {
     taskIdRef,
     toolCallAnchorsRef,
   } = deps;
+
+  // T-969: the frontend queue is SESSION state, held in the host's session
+  // queue store under the exact session id. The pane reads and writes only the
+  // queue of the session it shows; navigation never clears or moves a queue.
+  // A draft (no session yet) accepts no queue rows.
+  const currentQueueKey = () =>
+    sessionQueueKey(sessionIdRef.current, navigationEpochRef.current);
+  const queueOf = (key: string) => sessionQueues.get(key) as PendingMessage[];
+  const enqueue = (key: string, row: PendingMessage) => {
+    sessionQueues.update(key, (prev: PendingMessage[]) => [...prev, row]);
+  };
+  const patchRow = (
+    key: string,
+    id: string,
+    patch: Partial<PendingMessage> | null,
+  ) => {
+    sessionQueues.update(key, (prev: PendingMessage[]) => {
+      if (!prev.some((message) => message.id === id)) return prev;
+      return patch === null
+        ? prev.filter((message) => message.id !== id)
+        : prev.map((message) =>
+            message.id === id ? { ...message, ...patch } : message,
+          );
+    });
+  };
+  // Back to plain queued: no claim, no evidence, no error.
+  const plainRow = (message: PendingMessage): PendingMessage => {
+    const {
+      state: _state,
+      deliveryEvidence: _evidence,
+      error: _error,
+      claimToken: _claim,
+      ...rest
+    } = message;
+    return rest;
+  };
+  const rowOf = (key: string, id: string) =>
+    queueOf(key).find((message) => message.id === id);
+  // Row ownership. Every async path that acts on a queue row claims it right
+  // before its RPC and re-checks the claim before the RPC and before settling.
+  // A claim is taken only if the row is still in this session's queue, still
+  // the same row the caller chose (content and attachments unchanged), and
+  // still plainly queued (not held, claimed or uncertain).
+  const claimRow = (key: string, chosen: PendingMessage): string | null => {
+    const row = rowOf(key, chosen.id);
+    if (
+      !row ||
+      !isDrainable(row) ||
+      row.content !== chosen.content ||
+      row.attachments !== chosen.attachments
+    ) {
+      return null;
+    }
+    const token = crypto.randomUUID();
+    patchRow(key, row.id, {
+      state: "claimed",
+      deliveryEvidence: "dispatching",
+      claimToken: token,
+    });
+    return token;
+  };
+  const ownsClaim = (key: string, id: string, token: string) =>
+    rowOf(key, id)?.claimToken === token;
+  /** Settle only a row this attempt still owns: removed on a confirmed send,
+   *  held as failed on a refusal, or back to queued when not sent. */
+  const settleClaim = (
+    key: string,
+    id: string,
+    token: string,
+    outcome:
+      | { sent: true }
+      | { unsent: true }
+      // Proven not admitted (no RPC issued, or the backend's pre-admission
+      // refusal): held as failed; Retry is safe.
+      | { refused: string }
+      // Anything else, a lost reply included: delivery unknown. Held, no
+      // Retry, and it keeps holding the rows behind it until removed.
+      | { unknown: string },
+  ) => {
+    if (!ownsClaim(key, id, token)) return;
+    if ("sent" in outcome) {
+      patchRow(key, id, null);
+      return;
+    }
+    sessionQueues.update(key, (prev: PendingMessage[]) =>
+      prev.map((message) => {
+        if (message.id !== id) return message;
+        const plain = plainRow(message);
+        if ("refused" in outcome) {
+          return { ...plain, state: "failed", error: outcome.refused };
+        }
+        if ("unknown" in outcome) {
+          return {
+            ...plain,
+            state: "failed",
+            deliveryEvidence: "ack_pending_uncertain",
+            error: outcome.unknown,
+          };
+        }
+        return plain;
+      }),
+    );
+  };
 
   const addOptimisticUserMessage = useCallback((
     content: string,
@@ -103,8 +268,19 @@ export function useSessionTurnActions(deps: Deps) {
       text: string,
       mode?: SendMode,
       attachments: ChatMediaAttachment[] = [],
-      optimisticOptions: { id?: string; timestamp?: number } = {},
+      optimisticOptions: {
+        id?: string;
+        timestamp?: number;
+        attemptId?: string;
+        drainRow?: boolean;
+        /** Re-checked immediately before the send RPC (queue row ownership). */
+        beforeSend?: () => boolean;
+      } = {},
     ) => {
+      // T-969: the exact composer attempt (host/draft/attempt) this send came
+      // from; carried into the session-mint events so only its own draft is
+      // handed to the session it mints.
+      const attemptId = optimisticOptions.attemptId;
       // RACE GUARD (composer premature-bubble fix): a turn can start natively
       // (stream `running` event, attach-to-live-session hydrate, queue drain)
       // in the window before React commits `inFlight=true`. Closure/state
@@ -118,32 +294,29 @@ export function useSessionTurnActions(deps: Deps) {
       // setInFlight(true) in the same tick, so a queued message here is
       // guaranteed a later drain when that turn's inFlight clears.
       if (inFlightRef.current || acceptActiveTurnEventsRef.current) {
-        const queued: PendingMessage = {
-          id: crypto.randomUUID(),
-          content: text,
-          attachments,
-          timestamp: optimisticOptions.timestamp ?? Date.now(),
-        };
+        const gateKey = currentQueueKey();
         traceWorkspace("send:queued-at-dispatch-gate", {
           sessionId: sessionIdRef.current,
-          pendingCount: pendingRef.current.length,
-          drainOrigin: Boolean(optimisticOptions.id),
+          pendingCount: queueOf(gateKey).length,
+          drainOrigin: Boolean(optimisticOptions.drainRow),
         });
         logData("send", "gate", {
           sessionId: sessionIdRef.current,
           text,
           attachmentCount: attachments.length,
           reason: "turn-active at dispatch entry (pre-render race)",
-          queueDepth: pendingRef.current.length + 1,
+          queueDepth: queueOf(gateKey).length + 1,
         }, { corr: sessionIdRef.current ?? undefined });
-        setPending((prev: PendingMessage[]) => {
-          // Drain-origin re-dispatch goes back to the front to preserve
-          // FIFO order; a fresh user submit appends behind existing queue.
-          const next = optimisticOptions.id
-            ? [queued, ...prev]
-            : [...prev, queued];
-          pendingRef.current = next;
-          return next;
+        // A drained row is still in its session's queue (claimed); the drain
+        // puts it back to queued in place, so FIFO order holds and nothing is
+        // duplicated. A fresh submit appends behind the session's queue.
+        if (optimisticOptions.drainRow) return DISPATCH_GATED;
+        if (!sessionIdRef.current) throw new DraftQueueRefusedError();
+        enqueue(gateKey, {
+          id: crypto.randomUUID(),
+          content: text,
+          attachments,
+          timestamp: optimisticOptions.timestamp ?? Date.now(),
         });
         return;
       }
@@ -151,6 +324,45 @@ export function useSessionTurnActions(deps: Deps) {
       let turnBaseMessageCount = messagesRef.current.length;
       const turnMode = mode ?? apiMode;
       activeTurnModeRef.current = turnMode;
+      // T-969: this attempt's pane visit, captured before the first await.
+      // Every outcome of every await below (success, rejection or throw)
+      // writes pane state (task, anchor, error, running, stream, mount, meta)
+      // only while this attempt is still the pane's foreground one. Once the
+      // user has moved on, the attempt is detached: it is delivered by exact
+      // session id or settles to its own composer draft, never into the pane.
+      const dispatchEpoch = navigationEpochRef.current;
+      let detachedFromPane = false;
+      // Set right before the send RPC: a failure before it proves the message
+      // was never sent; after it, only the backend's refusal marker does.
+      let sendIssued = false;
+      const foreground = () =>
+        !detachedFromPane && navigationEpochRef.current === dispatchEpoch;
+      // Detached delivery: exactly into this attempt's own session, by id. The
+      // exact-session send ensures its agent itself; no binding initAgent, no
+      // publish, no mount, no pane state.
+      const ensureStillOwned = () => {
+        if (optimisticOptions.beforeSend && !optimisticOptions.beforeSend()) {
+          throw new QueueRowWithdrawnError();
+        }
+      };
+      const deliverDetached = async (sessionIdForAttempt: string) => {
+        detachedFromPane = true;
+        ensureStillOwned();
+        sendIssued = true;
+        logInteraction("chat", "send:detached-delivery", {
+          sessionId: sessionIdForAttempt,
+          epoch: dispatchEpoch,
+          currentEpoch: navigationEpochRef.current,
+        });
+        await runtime.chat.sendMessage(
+          text,
+          turnMode,
+          sessionIdForAttempt,
+          dispatchEpoch,
+          navigationClientIdRef.current,
+          attachments,
+        );
+      };
       traceWorkspace("send:dispatch-start", {
         targetSessionId,
         mounted: mountedRef.current,
@@ -208,6 +420,11 @@ export function useSessionTurnActions(deps: Deps) {
             });
             throw e;
           }
+          if (!foreground()) {
+            // Moved on while the branch was being prepared: this pane's send
+            // is abandoned; the composer keeps the text for its own draft.
+            throw new Error("The chat moved on before this message was sent.");
+          }
           targetSessionId = sessionIdRef.current;
           turnBaseMessageCount = messagesRef.current.length;
         }
@@ -226,11 +443,17 @@ export function useSessionTurnActions(deps: Deps) {
             const init = await loadOrInitSessionForTurn({
               targetSessionId,
               dispatchProfile,
-              epoch: navigationEpochRef.current,
+              epoch: dispatchEpoch,
               navigationClientId: navigationClientIdRef.current,
               loadMountedSession,
               initAgent: runtime.chat.initAgent,
             });
+            if (!foreground()) {
+              // Moved on while the session was loading: deliver to it by id,
+              // without mounting it into the pane the user is now on.
+              await deliverDetached(targetSessionId);
+              return;
+            }
             if (wasColdSession) {
               coldSessionIdsRef.current.delete(targetSessionId);
             }
@@ -258,13 +481,22 @@ export function useSessionTurnActions(deps: Deps) {
                 "No provider configured for the active profile. Open Settings and pick a model.",
               );
             }
-            const epoch = navigationEpochRef.current;
+            const epoch = dispatchEpoch;
+            // T-969: the draft this send came from, captured before the await:
+            // its navigation epoch and its pending project.
+            const draftProjectId = pendingDraftProjectIdRef.current;
+            // T-969: mint WITHOUT binding the backend's current session. A
+            // first send can become detached (the user moves on while it is
+            // being created); only a still-foreground attempt binds current,
+            // through its initAgent below.
             const created = await runtime.sessions.create(
               dispatchProfile.bundle.provider,
               dispatchProfile.bundle.scaffolds,
               epoch,
               navigationClientIdRef.current,
-              pendingDraftProjectIdRef.current,
+              draftProjectId,
+              null,
+              false,
             );
             logInteraction("chat", "send:create-session:done", {
               sessionId: created.session_id ?? null,
@@ -272,6 +504,35 @@ export function useSessionTurnActions(deps: Deps) {
               scaffoldCount: created.scaffolds?.length ?? 0,
               profileId: created.profile_id ?? null,
             });
+            if (created.session_id && !foreground()) {
+              // T-969: the user started another conversation while this one was
+              // being created. The session exists and the user did press Send, so
+              // deliver into it, but never retarget the pane: no publish, no
+              // mount, no pane state. Its draft (text and attachments for a
+              // retry) moves to the minted session, not the current pane's draft.
+              const mintedId = created.session_id;
+              window.dispatchEvent(
+                new CustomEvent("lens:draft-session-minted", {
+                  detail: { sessionId: mintedId, detached: true, attemptId },
+                }),
+              );
+              logInteraction("chat", "send:create-session:detached", {
+                sessionId: mintedId,
+                epoch,
+                currentEpoch: navigationEpochRef.current,
+              });
+              if (draftProjectId) {
+                try {
+                  await runtime.projects.setSessionProject(mintedId, {
+                    project_id: draftProjectId,
+                  });
+                } catch (error) {
+                  console.error("set project for detached new chat failed", error);
+                }
+              }
+              await deliverDetached(mintedId);
+              return;
+            }
             adoptSessionProfile(created);
             if (created.session_id) {
               window.dispatchEvent(
@@ -279,6 +540,7 @@ export function useSessionTurnActions(deps: Deps) {
                   detail: {
                     sessionId: created.session_id,
                     outgoingSessionId: targetSessionId,
+                    attemptId,
                   },
                 }),
               );
@@ -292,19 +554,30 @@ export function useSessionTurnActions(deps: Deps) {
               // Do NOT reintroduce runtime.sessions.create in newChat to "fix" this —
               // the race is theoretical, not observed.
               rememberActiveSessionId(created.session_id);
-              if (pendingDraftProjectIdRef.current) {
+              if (draftProjectId) {
                 try {
-                  const meta = await runtime.projects.setSessionProject(
-                    created.session_id,
-                    {
-                      project_id: pendingDraftProjectIdRef.current,
-                    },
+                  // The backend acknowledges with `true`, not session meta:
+                  // record the confirmed project on this session's meta only.
+                  const projectId = draftProjectId;
+                  await runtime.projects.setSessionProject(created.session_id, {
+                    project_id: projectId,
+                  });
+                  setActiveSessionMeta((prev) =>
+                    prev && prev.id === created.session_id
+                      ? { ...prev, project_id: projectId }
+                      : prev,
                   );
-                  setActiveSessionMeta(meta);
                 } catch (error) {
                   console.error("set project for new chat failed", error);
                 }
               }
+            }
+            // T-969: still this attempt's pane? If the user moved on during the
+            // project write, this attempt is detached: it must not bind the
+            // backend's current session.
+            if (targetSessionId && !foreground()) {
+              await deliverDetached(targetSessionId);
+              return;
             }
             logInteraction("chat", "send:init-agent:start", {
               sessionId: targetSessionId ?? null,
@@ -322,6 +595,12 @@ export function useSessionTurnActions(deps: Deps) {
               provider: init.provider || null,
               running: init.running ?? null,
             });
+            // Moved on during init: deliver to this attempt's session without
+            // mounting it into the pane the user is now on.
+            if (targetSessionId && !foreground()) {
+              await deliverDetached(targetSessionId);
+              return;
+            }
             applyMountedInit(init, {
               mountState: "mounted",
               toolCalls: {
@@ -372,10 +651,14 @@ export function useSessionTurnActions(deps: Deps) {
           navigationEpoch: navigationEpochRef.current,
           navigationClientId: navigationClientIdRef.current,
         }, { corr: sessionIdRef.current ?? undefined });
+        // T-969: the attempt's own session, captured through the awaits above
+        // (never whatever the live pane points at when this line runs).
+        ensureStillOwned();
+        sendIssued = true;
         const result = await runtime.chat.sendMessage(
           text,
           turnMode,
-          sessionIdRef.current,
+          targetSessionId ?? sessionIdRef.current,
           navigationEpochRef.current,
           navigationClientIdRef.current,
           attachments,
@@ -393,6 +676,9 @@ export function useSessionTurnActions(deps: Deps) {
           sessionId: sessionIdRef.current,
           taskId: result.task_id,
         });
+        // T-969: the acknowledgement belongs to this attempt; another visit's
+        // active turn (armed since) must not take its task or anchor.
+        if (!foreground()) return;
         if (!acceptActiveTurnEventsRef.current) return;
         taskIdRef.current = result.task_id;
         if (sessionIdRef.current) {
@@ -404,6 +690,19 @@ export function useSessionTurnActions(deps: Deps) {
           );
         }
       } catch (e) {
+        withDelivery(
+          e,
+          !sendIssued || isNotAdmittedRefusal(e) ? "not_admitted" : "unknown",
+        );
+        if (!foreground()) {
+          // Any rejection of this attempt after the user moved on (create,
+          // project write, init, send or an earlier await) belongs to the
+          // attempt, not the pane: no error, running state, stream, task or
+          // anchor change here. The composer restores the text into the draft
+          // that sent it (handed to its minted session when one exists).
+          console.error("send_message failed (attempt no longer foreground)", e);
+          throw e;
+        }
         traceWorkspace("send:dispatch-error", {
           sessionId: sessionIdRef.current,
           error: String(e),
@@ -426,7 +725,8 @@ export function useSessionTurnActions(deps: Deps) {
         setInFlight(false);
         lastTurnActivityAtRef.current = Date.now();
         clearStreaming();
-        setBootError(String(e));
+        // A withdrawn queue row is the user's own removal, not an error.
+        if (!(e instanceof QueueRowWithdrawnError)) setBootError(String(e));
         throw e;
       }
     },
@@ -449,13 +749,15 @@ export function useSessionTurnActions(deps: Deps) {
       text: string,
       mode?: SendMode,
       attachments: ChatMediaAttachment[] = [],
+      sendOptions: { attemptId?: string } = {},
     ) => {
       // Composite ref check instead of closure `inFlight`: refs are updated
       // synchronously at turn-start, closure state lags a render behind.
       if (inFlightRef.current || acceptActiveTurnEventsRef.current) {
+        const queueKey = currentQueueKey();
         traceWorkspace("send:queued-while-in-flight", {
           sessionId: sessionIdRef.current,
-          pendingCount: pendingRef.current.length,
+          pendingCount: queueOf(queueKey).length,
         });
         // GATE boundary: a send arriving mid-turn (e.g. during a tool-call) is
         // queued, not dropped — log it with the full text so the "I sent during
@@ -466,21 +768,19 @@ export function useSessionTurnActions(deps: Deps) {
           text,
           attachmentCount: attachments.length,
           reason: "in-flight (turn/tool-call running)",
-          queueDepth: pendingRef.current.length + 1,
+          queueDepth: queueOf(queueKey).length + 1,
         }, { corr: sessionIdRef.current ?? undefined });
         // Frontend queue — drains one-at-a-time when turn_complete clears
         // inFlight. Native runtime queue/steer is exposed explicitly as
         // `actions.inject` / `actions.sendNow`.
-        const queued: PendingMessage = {
+        // No session yet (a draft's first send is still creating it): there
+        // is no session queue to hold this; it goes back to the sender.
+        if (!sessionIdRef.current) throw new DraftQueueRefusedError();
+        enqueue(queueKey, {
           id: crypto.randomUUID(),
           content: text,
           attachments,
           timestamp: Date.now(),
-        };
-        setPending((prev) => {
-          const next = [...prev, queued];
-          pendingRef.current = next;
-          return next;
         });
         return;
       }
@@ -488,7 +788,7 @@ export function useSessionTurnActions(deps: Deps) {
         sessionId: sessionIdRef.current,
         mounted: mountedRef.current,
       });
-      await dispatch(text, mode, attachments);
+      await dispatch(text, mode, attachments, sendOptions.attemptId ? { attemptId: sendOptions.attemptId } : {});
     },
     [dispatch],
   );
@@ -496,6 +796,11 @@ export function useSessionTurnActions(deps: Deps) {
   const continueSession = useCallback(async () => {
     const targetSessionId = sessionIdRef.current;
     if (!targetSessionId || inFlightRef.current || acceptActiveTurnEventsRef.current) return;
+    // T-969: this continue belongs to the pane visit it started in; every
+    // outcome after an await writes pane state only while that visit stands.
+    const continueEpoch = navigationEpochRef.current;
+    const ownsPane = () =>
+      navigationEpochRef.current === continueEpoch && sessionIdRef.current === targetSessionId;
 
     traceWorkspace("continue:accepted", {
       sessionId: targetSessionId,
@@ -524,8 +829,9 @@ export function useSessionTurnActions(deps: Deps) {
         traceWorkspace("continue:mount-session", { sessionId: targetSessionId });
         const init = await loadMountedSession(
           targetSessionId,
-          navigationEpochRef.current,
+          continueEpoch,
         );
+        if (!ownsPane()) return;
         applyMountedInit(init, {
           reconcile: { preserveExistingOnEmpty: true },
           toolCalls: {
@@ -555,6 +861,7 @@ export function useSessionTurnActions(deps: Deps) {
         sessionId: targetSessionId,
         taskId: result.task_id,
       });
+      if (!ownsPane()) return;
       if (!acceptActiveTurnEventsRef.current) return;
       taskIdRef.current = result.task_id;
       rememberToolCallAnchor(
@@ -569,6 +876,7 @@ export function useSessionTurnActions(deps: Deps) {
         error: String(e),
       });
       console.error("continue_session failed", e);
+      if (!ownsPane()) return;
       acceptActiveTurnEventsRef.current = false;
       forgetToolCallAnchor(toolCallAnchorsRef.current, targetSessionId, null);
       forgetToolCallAnchor(
@@ -607,100 +915,172 @@ export function useSessionTurnActions(deps: Deps) {
   }, [runtime]);
 
   const sendQueuedNow = useCallback(async (ids?: string[]) => {
+    // T-969: the queue of the session this pane shows, captured once; every
+    // outcome settles in THAT session's queue, whatever the pane shows by then.
+    const queueKey = currentQueueKey();
+    const queueSessionId = sessionIdRef.current;
+    // A concrete session only: the backend's inject otherwise falls back to
+    // ITS current session.
+    if (!queueSessionId) return;
     const idSet = ids ? new Set(ids) : null;
-    const selected = pendingRef.current.filter(
-      (message) => idSet == null || idSet.has(message.id),
-    );
-    if (selected.length === 0) return;
+    // In queue order, up to the first row that is not plainly queued: a held
+    // (failed or delivery-unknown) or in-flight row is a barrier. Nothing
+    // behind it is sent out of order, and the held row itself needs its own
+    // explicit decision.
+    const chosen: PendingMessage[] = [];
+    let heldBarrier = false;
+    for (const message of queueOf(queueKey)) {
+      if (!isDrainable(message)) {
+        heldBarrier = message.state === "failed";
+        break;
+      }
+      if (idSet == null || idSet.has(message.id)) chosen.push(message);
+    }
+    if (chosen.length === 0) {
+      if (heldBarrier) throw new QueueHeldError();
+      return;
+    }
 
-    const selectedIds = new Set(selected.map((message) => message.id));
     traceWorkspace("send-queued-now:inject", {
-      sessionId: sessionIdRef.current,
-      count: selected.length,
+      sessionId: queueSessionId,
+      count: chosen.length,
       inFlight: inFlightRef.current,
     });
-    setPending((prev) => {
-      const next = prev.filter((message) => !selectedIds.has(message.id));
-      pendingRef.current = next;
-      return next;
-    });
-
-    for (const message of selected) {
+    for (const message of chosen) {
+      // Re-check before EVERY row's RPC, not once per batch: the user may have
+      // removed or changed it while an earlier row's inject was pending. A
+      // row no longer live as chosen is skipped (and never refused for).
+      const live = rowOf(queueKey, message.id);
+      if (
+        !live ||
+        !isDrainable(live) ||
+        live.content !== message.content ||
+        live.attachments !== message.attachments
+      ) {
+        continue;
+      }
+      // The runtime inject carries text only: a row with images is never sent
+      // as its text alone. It stays queued (a barrier for this flush) and its
+      // session's drain sends it whole.
+      if ((live.attachments?.length ?? 0) > 0) {
+        throw new QueuedAttachmentsNotInjectableError();
+      }
+      // The claim re-checks the same conditions at the moment it is taken.
+      const token = claimRow(queueKey, message);
+      if (!token) continue;
       try {
         logData("send", "inject", {
-          sessionId: sessionIdRef.current,
+          sessionId: queueSessionId,
           priority: "now",
           messageChars: message.content.length,
           pendingId: message.id,
           inFlight: inFlightRef.current,
-        }, { corr: sessionIdRef.current ?? undefined });
-        await runtime.chat.injectMessage(message.content, "now", sessionIdRef.current);
+        }, { corr: queueSessionId });
+        await runtime.chat.injectMessage(message.content, "now", queueSessionId);
+        settleClaim(queueKey, message.id, token, { sent: true });
       } catch (e) {
         console.error("inject_message(now) failed", e);
-        const failedIndex = selected.findIndex((item) => item.id === message.id);
-        const remaining = selected.slice(failedIndex);
-        setPending((prev) => {
-          const next = [...remaining, ...prev];
-          pendingRef.current = next;
-          return next;
-        });
+        // Held, not lost and not retried on its own; the rows behind it stay
+        // queued behind it, so nothing drains past the held row. Retry only
+        // on the backend's proven pre-admission refusal.
+        settleClaim(
+          queueKey,
+          message.id,
+          token,
+          isNotAdmittedRefusal(e) ? { refused: String(e) } : { unknown: String(e) },
+        );
         return;
       }
     }
-  }, [runtime]);
+  }, [runtime, sessionQueues]);
 
   const removeQueued = useCallback((id: string) => {
-    setPending((prev) => {
-      const next = prev.filter((m) => m.id !== id);
-      pendingRef.current = next;
-      return next;
-    });
-  }, []);
+    patchRow(currentQueueKey(), id, null);
+  }, [sessionQueues]);
+
+  /** Explicit recovery of a row proven NOT admitted: back to queued in place,
+   *  so its session's drain sends it in order once the session is idle. A
+   *  delivery-unknown row is never retried (it may already have run). */
+  const retryQueued = useCallback((id: string) => {
+    const key = currentQueueKey();
+    const row = rowOf(key, id);
+    if (!row || row.state !== "failed" || row.deliveryEvidence) return;
+    sessionQueues.update(key, (prev: PendingMessage[]) =>
+      prev.map((message) => (message.id === id ? plainRow(message) : message)),
+    );
+  }, [sessionQueues]);
 
   const clearQueued = useCallback(() => {
-    pendingRef.current = [];
-    setPending([]);
-  }, []);
+    sessionQueues.update(currentQueueKey(), () => []);
+  }, [sessionQueues]);
 
-  // Drain the pending queue when a turn finishes. Each item starts as a
-  // fresh turn — same dispatch path as a manual send.
+  // T-969: drain the queue of the session this pane shows, by that session's
+  // own drain. A row is claimed in place (never removed) while its dispatch is
+  // pending and leaves the queue only on a confirmed send; a failure holds it
+  // in its own session's queue as failed (the drain never retries it on its
+  // own). Nothing drains until this visit has hydrated the session's running
+  // state (`mountedRef`), so a reset `inFlight=false` on return to a running
+  // session never reads as idle.
   useEffect(() => {
-    if (pending.length === 0) return;
+    const key = currentQueueKey();
+    if (!isDrainable(pending[0])) return;
     // Drain on the synchronous refs, not closure state: `inFlight` state can
     // be stale (turn started natively, or completion settled by another hook
-    // instance), so a state dep is NOT a reliable wake-up — verified live: a
-    // queued steer never drained after turn_complete because no dep changed
-    // in this instance. While the queue is non-empty, poll the authoritative
-    // refs until the turn truly ends, then dispatch the head. Draining
-    // shrinks `pending.length`, re-running this effect for the next item;
-    // dispatch re-arms the refs synchronously, re-blocking the poller for
-    // any message queued behind it. No cascade risk: drain calls dispatch
-    // directly (no send() gate), so nothing re-queues mid-cycle.
+    // instance), so poll the authoritative refs until the turn truly ends,
+    // then dispatch the head. Any change to this session's queue re-runs the
+    // effect for the next row.
     const tryDrain = () => {
+      // The pane moved: this queue waits, intact, for its own session.
+      if (currentQueueKey() !== key) return true;
+      if (sessionIdRef.current !== key || !mountedRef.current) return false;
       if (inFlightRef.current || acceptActiveTurnEventsRef.current) return false;
-      const head = pendingRef.current[0];
-      if (!head) return false;
-      // Drain: the gated message reaches the backend now (next available
-      // slot). Closes the send→gate→drain trace and surfaces the wait.
+      const head = queueOf(key)[0];
+      if (!isDrainable(head)) return true;
+      const token = claimRow(key, head);
+      if (!token) return true;
       logData("send", "hydrate", {
-        sessionId: sessionIdRef.current,
+        sessionId: key,
         text: head.content,
         attachmentCount: head.attachments?.length ?? 0,
         waitedMs: Date.now() - head.timestamp,
-        remainingInQueue: pendingRef.current.length - 1,
-      }, { corr: sessionIdRef.current ?? undefined });
-      setPending((prev) => {
-        const next =
-          prev[0]?.id === head.id
-            ? prev.slice(1)
-            : prev.filter((message) => message.id !== head.id);
-        pendingRef.current = next;
-        return next;
-      });
-      void dispatch(head.content, undefined, head.attachments ?? [], {
-        id: pendingUserMessageId(head.id),
-        timestamp: head.timestamp,
-      });
+        remainingInQueue: queueOf(key).length - 1,
+      }, { corr: key });
+      let outcome: Promise<unknown>;
+      try {
+        outcome = Promise.resolve(
+          dispatch(head.content, undefined, head.attachments ?? [], {
+            id: pendingUserMessageId(head.id),
+            timestamp: head.timestamp,
+            drainRow: true,
+            // Re-checked right before the send RPC: the row is still this
+            // session's, unchanged, and still claimed by this drain.
+            beforeSend: () => ownsClaim(key, head.id, token),
+          }),
+        );
+      } catch (error) {
+        outcome = Promise.reject(error);
+      }
+      outcome.then(
+        (result) => {
+          settleClaim(
+            key,
+            head.id,
+            token,
+            result === DISPATCH_GATED ? { unsent: true } : { sent: true },
+          );
+        },
+        (error) => {
+          if (error instanceof QueueRowWithdrawnError) return;
+          settleClaim(
+            key,
+            head.id,
+            token,
+            deliveryOf(error) === "not_admitted"
+              ? { refused: String(error) }
+              : { unknown: String(error) },
+          );
+        },
+      );
       return true;
     };
     if (tryDrain()) return;
@@ -708,7 +1088,7 @@ export function useSessionTurnActions(deps: Deps) {
       if (tryDrain()) window.clearInterval(poll);
     }, 300);
     return () => window.clearInterval(poll);
-  }, [pending.length, dispatch]);
+  }, [pending, dispatch, sessionQueues]);
 
   const inject = useCallback(
     async (text: string, priority: "now" | "later" = "later") => {
@@ -732,8 +1112,18 @@ export function useSessionTurnActions(deps: Deps) {
   const stop = useCallback(async () => {
     const stoppedSessionId = sessionIdRef.current;
     const stoppedTaskId = taskIdRef.current;
+    const stopEpoch = navigationEpochRef.current;
+    // T-969: the anchors the stopped attempt owns, captured at the press. A
+    // later attempt in the same session (A→B→A, then send) installs its own
+    // anchor under the same key; the old Stop reply must not delete it.
+    const stoppedAnchors = stoppedSessionId
+      ? [stoppedTaskId, null].map((taskId) => {
+          const key = toolCallAnchorKey(stoppedSessionId, taskId);
+          return { key, anchor: toolCallAnchorsRef.current.get(key) };
+        })
+      : [];
     try {
-      await runtime.chat.stopSend(sessionIdRef.current);
+      await runtime.chat.stopSend(stoppedSessionId);
     } catch (e) {
       console.error("stop_send failed", e);
     }
@@ -741,13 +1131,24 @@ export function useSessionTurnActions(deps: Deps) {
     // the event we'd be stuck inFlight forever. Clear locally too. The
     // task_id check on incoming turn_complete events guards against any
     // late "ok" arriving for a stopped task.
-    if (stoppedSessionId) {
-      forgetToolCallAnchor(
-        toolCallAnchorsRef.current,
-        stoppedSessionId,
-        stoppedTaskId,
-      );
-      forgetToolCallAnchor(toolCallAnchorsRef.current, stoppedSessionId, null);
+    // Same visit: the anchors under these keys are still the stopped turn's
+    // (its mount may have re-armed them). Another visit: only the exact
+    // anchors captured at the press.
+    const sameVisit =
+      navigationEpochRef.current === stopEpoch &&
+      sessionIdRef.current === stoppedSessionId;
+    for (const { key, anchor } of stoppedAnchors) {
+      const live = toolCallAnchorsRef.current.get(key);
+      if (live && (sameVisit || live === anchor)) {
+        toolCallAnchorsRef.current.delete(key);
+      }
+    }
+    // T-969: the local clear is for the pane visit that pressed Stop only.
+    if (
+      navigationEpochRef.current !== stopEpoch ||
+      sessionIdRef.current !== stoppedSessionId
+    ) {
+      return;
     }
     taskIdRef.current = null;
     acceptActiveTurnEventsRef.current = false;
@@ -763,12 +1164,20 @@ export function useSessionTurnActions(deps: Deps) {
       params: Record<string, unknown> = {},
     ) => {
       const targetSessionId = sessionIdRef.current;
+      // T-969: pane writes after each await only while this visit stands.
+      const scaffoldEpoch = navigationEpochRef.current;
+      // A draft's mount may mint the pane's session; that is still this visit.
+      const ownsPane = () =>
+        navigationEpochRef.current === scaffoldEpoch &&
+        (targetSessionId === null || sessionIdRef.current === targetSessionId);
+      const movedOn = () => new Error("The chat moved on before this action ran.");
       if (!mountedRef.current) {
         if (targetSessionId) {
           const init = await loadMountedSession(
             targetSessionId,
-            navigationEpochRef.current,
+            scaffoldEpoch,
           );
+          if (!ownsPane()) throw movedOn();
           applyMountedInit(init, {
             reconcile: { preserveExistingOnEmpty: true },
             toolCalls: {
@@ -786,9 +1195,10 @@ export function useSessionTurnActions(deps: Deps) {
             activeProfile.bundle.provider,
             activeProfile.bundle.scaffolds,
             targetSessionId,
-            navigationEpochRef.current,
+            scaffoldEpoch,
             navigationClientIdRef.current,
           );
+          if (!ownsPane()) throw movedOn();
           applyMountedInit(init, {
             mountState: "mounted",
             toolCalls: {
@@ -808,7 +1218,7 @@ export function useSessionTurnActions(deps: Deps) {
         params,
         sessionIdRef.current,
       );
-      if (result.snapshot) {
+      if (result.snapshot && ownsPane()) {
         setSnapshot(result.snapshot);
         setReconciledMessages(result.snapshot.messages, {
           preserveExistingOnEmpty: true,
@@ -828,6 +1238,7 @@ export function useSessionTurnActions(deps: Deps) {
     inject,
     invokeScaffoldAction,
     removeQueued,
+    retryQueued,
     send,
     sendNow,
     sendQueuedNow,

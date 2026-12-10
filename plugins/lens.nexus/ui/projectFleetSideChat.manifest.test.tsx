@@ -194,6 +194,18 @@ function registerDashboard() {
   );
 }
 
+/** T-910 r2: open this project's dashboard in main by navigation. */
+async function showDashboard(current: () => Probe) {
+  await act(async () => {
+    current().navigation.to({
+      kind: "extension-surface",
+      extensionId: "lens.projects-test",
+      extensionSurfaceId: "projects-dashboard",
+      params: { projectId: PROJECT },
+    });
+  });
+}
+
 async function mountOnDashboard(children?: ReactNode, links = LINKS) {
   let probe: Probe | null = null;
   const spies = { to: vi.fn(), record: vi.fn() };
@@ -636,11 +648,15 @@ describe("Fleet pick with the real Nexus provider and the real host adapter", ()
     expect(current().layout.state.regions.main.activeSurfaceId).toBe(dashboardId);
     expect(current().navigation.canGoForward).toBe(true);
     act(() => current().navigation.forward());
+    // T-910 r2: Back's dashboard replaced the moved chat in main (its draft
+    // stays in the registry), so Forward reopens the same chat (exact
+    // binding) as main's one thing, still with no right copy.
+    const forwardMain = current().layout.state.regions.main.activeSurfaceId!;
     expect({
-      main: current().layout.state.regions.main.activeSurfaceId,
       right: rightSideChats(current),
-      binding: current().layout.state.surfaces[chatId!]?.chatBinding,
-    }).toEqual({ main: chatId, right: [], binding });
+      binding: current().layout.state.surfaces[forwardMain]?.chatBinding,
+      region: current().layout.state.surfaces[forwardMain]?.regionAffinity,
+    }).toEqual({ right: [], binding, region: "main" });
   });
 
   it("Forward after closing a moved center chat reopens it in center with exact binding", async () => {
@@ -701,13 +717,17 @@ describe("Fleet pick with the real Nexus provider and the real host adapter", ()
     });
     expect(current().layout.state.regions.main.activeSurfaceId).toBe(chatId);
 
-    // Move chat back to the right rail; fallback dashboard becomes main head and reconciles navigation.
+    // Move chat back to the right rail. T-910 r2: Move to center had replaced
+    // the dashboard, so main falls back to a new conversation; show the
+    // dashboard again by navigation (the main head Back leaves).
     await act(async () => {
       current().layout.moveSurface(chatId!, "right");
     });
     await act(async () => {
       await new Promise<void>((resolve) => window.requestAnimationFrame(() => resolve()));
     });
+    expect(current().layout.state.regions.main.activeSurfaceId).not.toBe(chatId);
+    await showDashboard(current);
     expect(current().layout.state.regions.main.activeSurfaceId).toBe(dashboardId);
     expect(rightSideChats(current)).toEqual([chatId]);
 
@@ -719,6 +739,8 @@ describe("Fleet pick with the real Nexus provider and the real host adapter", ()
     expect(current().layout.state.surfaces[chatId!]?.regionAffinity).toBe("main");
     expect(current().layout.state.surfaces[chatId!]?.chatBinding).toEqual(binding);
     expect(rightSideChats(current)).toEqual([]);
+    // T-910 r2: it replaced the dashboard as main's one thing.
+    expect(surfaceIdsInTree(current().layout.state.regions.main.tree)).toEqual([chatId]);
 
     // Forward returns to the dashboard cleanly.
     await act(async () => {
@@ -771,6 +793,13 @@ describe("Fleet pick with the real Nexus provider and the real host adapter", ()
     await act(async () => {
       await new Promise<void>((resolve) => window.requestAnimationFrame(() => resolve()));
     });
+    // T-910 r2: cliProxyId had replaced the dashboard as main's one thing
+    // (was: a tab beside it), so main falls back to a new conversation
+    // (not a history stop). Show the dashboard again by navigation.
+    const centreAfterMove = current().layout.state.regions.main.activeSurfaceId;
+    expect(centreAfterMove).not.toBe(cliProxyId);
+    expect(current().layout.state.surfaces[centreAfterMove!]?.kind).toBe("chat");
+    await showDashboard(current);
     expect(current().layout.state.regions.main.activeSurfaceId).toBe(dashboardId);
     expect(surfaceIdsInTree(current().layout.state.regions.right.tree)).toContain(cliProxyId);
 
@@ -788,6 +817,9 @@ describe("Fleet pick with the real Nexus provider and the real host adapter", ()
     expect(current().layout.state.surfaces[cliProxyId!]?.regionAffinity).toBe("main");
     expect(current().layout.state.surfaces[cliProxyId!]?.params).toEqual({ section: "usage" });
     expect(surfaceIdsInTree(current().layout.state.regions.right.tree)).not.toContain(cliProxyId);
+    // T-910 r2: Back into a rail instance replaces main's one thing (the
+    // dashboard), as any ordinary open does; no tab strip appears.
+    expect(surfaceIdsInTree(current().layout.state.regions.main.tree)).toEqual([cliProxyId]);
 
     // Forward returns to Dashboard.
     await act(async () => {
@@ -807,6 +839,11 @@ describe("Fleet pick with the real Nexus provider and the real host adapter", ()
     await act(async () => {
       await new Promise<void>((resolve) => window.requestAnimationFrame(() => resolve()));
     });
+    // T-910 r2: Back moved CLI Proxy into main beside the dashboard; moved
+    // out again, main shows what is left. Show the dashboard by navigation,
+    // as above, so the next Back has a stop to leave.
+    expect(current().layout.state.regions.main.activeSurfaceId).not.toBe(cliProxyId);
+    await showDashboard(current);
     expect(current().layout.state.regions.main.activeSurfaceId).toBe(dashboardId);
     expect(current().layout.state.regions.right.mode).toBe("closed");
 
@@ -885,6 +922,13 @@ describe("Fleet pick with the real Nexus provider and the real host adapter", ()
       await act(async () => {
         await new Promise<void>((resolve) => window.requestAnimationFrame(() => resolve()));
       });
+      // T-910 r2: cliProxyId had replaced the dashboard as main's one thing
+      // (was: a tab beside it), so main falls back to a new conversation
+      // (not a history stop). Show the dashboard again by navigation.
+      const centreAfterMove = current().layout.state.regions.main.activeSurfaceId;
+      expect(centreAfterMove).not.toBe(cliProxyId);
+      expect(current().layout.state.surfaces[centreAfterMove!]?.kind).toBe("chat");
+      await showDashboard(current);
       expect(current().layout.state.regions.main.activeSurfaceId).toBe(dashboardId);
       expect(current().layout.state.regions.right.activeSurfaceId).toBe(cliProxyId);
 
@@ -1041,6 +1085,13 @@ describe("Fleet pick with the real Nexus provider and the real host adapter", ()
       await act(async () => {
         await new Promise<void>((resolve) => window.requestAnimationFrame(() => resolve()));
       });
+      // T-910 r2: boardId had replaced the dashboard as main's one thing
+      // (was: a tab beside it), so main falls back to a new conversation
+      // (not a history stop). Show the dashboard again by navigation.
+      const centreAfterBoardMove = current().layout.state.regions.main.activeSurfaceId;
+      expect(centreAfterBoardMove).not.toBe(boardId);
+      expect(current().layout.state.surfaces[centreAfterBoardMove!]?.kind).toBe("chat");
+      await showDashboard(current);
       expect(current().layout.state.regions.main.activeSurfaceId).toBe(dashboardId);
       expect(current().layout.state.regions.right.mode).toBe("open");
       expect(current().layout.state.regions.right.activeSurfaceId).toBe(boardId);
@@ -1564,12 +1615,16 @@ describe("Fleet pick with the real Nexus provider and the real host adapter", ()
     expect(nexusChatSurfaces()).toHaveLength(1);
     expect(current().layout.state.activeSurfaceId).toBe(agentSurfaceId);
 
-    // 4. Float (pop-out) Alpha, then trigger Nexus rail open again -> docks into main cleanly with zero duplicates (T-638 + T-639).
+    // 4. Float (pop-out) Alpha, then trigger Nexus rail open again -> zero duplicates (T-638 + T-639).
+    //    T-910 (was: docks into main): the open chat is focused where it lives, in its float.
     act(() => current().layout.floatSurface(agentSurfaceId));
     expect(current().layout.state.floating.map((f) => f.ref.surfaceId)).toContain(agentSurfaceId);
     fireEvent.click(railAgentButton);
     expect(nexusChatSurfaces()).toHaveLength(1);
-    expect(current().layout.state.floating).toEqual([]);
+    expect(current().layout.state.floating.map((f) => f.ref.surfaceId)).toEqual([agentSurfaceId]);
+    // Dock it back into main by hand for the next step.
+    const floatOverlay = current().layout.state.floating.find((f) => f.ref.surfaceId === agentSurfaceId)!;
+    act(() => current().layout.dockFloatingSurface(floatOverlay.id, "main"));
     expect(surfaceIdsInTree(current().layout.state.regions.main.tree)).toContain(agentSurfaceId);
 
     // 5. Float again and dock-right from floating, then trigger Project Fleet + Nexus rail -> STILL one surface.
@@ -1583,9 +1638,10 @@ describe("Fleet pick with the real Nexus provider and the real host adapter", ()
     expect(current().layout.state.activeSurfaceId).toBe(agentSurfaceId);
     act(() => current().layout.focusSurface(dashboardId));
     fireEvent.click(railAgentButton);
+    // T-910 (was: moved back into main): focused where it lives, in the right rail.
     expect(nexusChatSurfaces().map((s) => s.id)).toEqual([agentSurfaceId]);
-    expect(surfaceIdsInTree(current().layout.state.regions.main.tree)).toContain(agentSurfaceId);
-    expect(rightSideChats(current)).toEqual([]);
+    expect(rightSideChats(current)).toEqual([agentSurfaceId]);
+    expect(surfaceIdsInTree(current().layout.state.regions.main.tree)).not.toContain(agentSurfaceId);
 
     // 6. Repeat across Nexus rail -> Project Fleet -> pop-out -> dock-right for channel #ops.
     act(() => current().layout.focusSurface(dashboardId));
@@ -1611,7 +1667,8 @@ describe("Fleet pick with the real Nexus provider and the real host adapter", ()
 
     const opsOverlay = current().layout.state.floating.find((f) => f.ref.surfaceId === opsId)!;
     act(() => current().layout.dockFloatingSurface(opsOverlay.id, "right"));
-    expect(rightSideChats(current)).toEqual([opsId]);
+    // T-910 (was: only #ops in the rail): Alpha stayed in the rail where step 5 focused it.
+    expect(rightSideChats(current).sort()).toEqual([agentSurfaceId, opsId].sort());
     expect(nexusChatSurfaces().map((s) => s.id).sort()).toEqual([agentSurfaceId, opsId].sort());
   });
 

@@ -1,8 +1,9 @@
 /**
  * The ONE frame around a surface, in every placement except the left rail
  * (docs/contracts/surface-frame.md). It provides the frame context the
- * surface declares its header into, draws the row (or leaves it to the app
- * header seat when the surface is alone in main) and the body.
+ * surface declares its header into, draws the row (or leaves it to the right
+ * rail's strip seat when the surface is alone in the rail) and the body.
+ * Work-area panes always draw their own row (T-910).
  */
 import {
   useMemo,
@@ -27,7 +28,7 @@ export type SurfaceFrameProps = Omit<HTMLAttributes<HTMLElement>, "title"> & {
   defaultMark?: ReactNode;
   /** Builds the policy input from the live declaration (handlers, link, keep-open). */
   policy: (decl: ReturnType<typeof useSurfaceHeaderDeclaration>) => SurfaceFramePolicyInput;
-  /** "header": the row is drawn by the app header seat, not here. */
+  /** "header": the row is drawn by the rail strip seat, not here. */
   seat?: "tile" | "header";
   /** True only when the surface body sits directly beneath the floating global
    *  app header without an enclosing frame row or body offset. */
@@ -41,6 +42,14 @@ export type SurfaceFrameProps = Omit<HTMLAttributes<HTMLElement>, "title"> & {
   frameOverlay?: ReactNode;
   /** v23 rail pair: Swap and × on the companion's row, before the capsule. */
   companionControls?: ReactNode;
+  /** T-910: drawn above the row (a work-area pane's tab strip). */
+  beforeRow?: ReactNode;
+  /** Drawn in the row when the surface declares no identity of its own. */
+  identityFallback?: ReactNode;
+  /** Drawn in the row's tools when the surface declares no header. */
+  extraTools?: ReactNode;
+  /** Drawn just before the row's corner capsule (the chat's Brief button). */
+  beforeCapsule?: ReactNode;
   children: ReactNode;
 };
 
@@ -58,6 +67,10 @@ export function SurfaceFrame({
   bodyStyle,
   frameOverlay,
   companionControls,
+  beforeRow,
+  identityFallback,
+  extraTools,
+  beforeCapsule,
   className,
   children,
   ...sectionProps
@@ -80,6 +93,7 @@ export function SurfaceFrame({
         data-frame-seat={seat}
         {...sectionProps}
       >
+        {beforeRow}
         {seat === "tile" ? (
           <SurfaceFrameRow
             surfaceId={frameKey}
@@ -92,6 +106,9 @@ export function SurfaceFrame({
             generalAlwaysVisible={generalAlwaysVisible}
             onTitleDoubleClick={expand ? () => expand.run() : undefined}
             companionControls={companionControls}
+            identityFallback={identityFallback}
+            extraTools={decl ? undefined : extraTools}
+            beforeCapsule={beforeCapsule}
             {...rowProps}
           />
         ) : null}

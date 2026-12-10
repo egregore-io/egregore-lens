@@ -203,7 +203,6 @@ const createBranchFromMessage = useCallback(
       clearActiveTurn: true,
       inFlight: false,
       clearStreaming: true,
-      clearPending: true,
       clearOptimisticUserMessages: true,
     });
     rememberActiveSessionId(branchSessionId);
@@ -670,7 +669,6 @@ const rewindToAction = useCallback(
       clearActiveTurn: true,
       inFlight: false,
       clearStreaming: true,
-      clearPending: true,
       clearOptimisticUserMessages: true,
       clearToolCalls: true,
     });
@@ -725,7 +723,6 @@ const newChat = useCallback((options?: { projectId?: string | null }) => {
   // Session is minted lazily on the first send (see dispatch in useSessionTurnActions).
   resetLocalSessionState(localSessionResetDeps, {
     clearStreaming: true,
-    clearPending: true,
     clearOptimisticUserMessages: true,
     clearToolCalls: true,
     clearViewport: true,
@@ -814,7 +811,6 @@ const loadSessionAction = useCallback(async (id: string) => {
   };
   resetLocalSessionState(localSessionResetDeps, {
     clearStreaming: true,
-    clearPending: true,
     clearOptimisticUserMessages: true,
     clearToolCalls: true,
     clearViewport: true,

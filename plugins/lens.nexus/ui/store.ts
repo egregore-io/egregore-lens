@@ -1519,7 +1519,7 @@ export class NexusStore {
       name,
       ...(limit === undefined ? {} : { limit }),
       ...(expectedGatewayUrl === undefined ? {} : { expectedGatewayUrl }),
-    });
+    }, { read: true });
     return result.entries;
   }
 
@@ -1529,7 +1529,7 @@ export class NexusStore {
     args?: object,
   ): Promise<{ rows: readonly NexusRuntime[]; authoritative: boolean }> {
     try {
-      const payload = await this.ctx.backend.invoke<{ runtimes?: unknown }>("runtimes", args);
+      const payload = await this.ctx.backend.invoke<{ runtimes?: unknown }>("runtimes", args, { read: true });
       if (this.disposed || !payload || !Array.isArray(payload.runtimes)) {
         return { rows: [], authoritative: false };
       }
@@ -1557,7 +1557,8 @@ export class NexusStore {
     args?: object,
   ): Promise<T | null> {
     try {
-      return await this.ctx.backend.invoke<T>(verb, args);
+      // T-910 r2.1: roster reads count against the plugin's read share.
+      return await this.ctx.backend.invoke<T>(verb, args, { read: true });
     } catch (error) {
       if (this.disposed) return null;
       errors[verb] = String(error);

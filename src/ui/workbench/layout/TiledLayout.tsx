@@ -21,6 +21,7 @@ import { RailRegion, type RenderRailPane } from "./RailRegion";
 import { SplitHandle } from "./SplitHandle";
 import { FloatingSurfaceLayer } from "./FloatingSurfaceLayer";
 import { regionContainsSurface, type RenderSurface } from "./TiledRegion";
+import { refusePaneTabDrop } from "./paneTabStripModel";
 import "./tiling.css";
 import "./plates.css";
 
@@ -396,6 +397,12 @@ export function TiledLayout({
             style={{
               flex: spineOnly || leftOverlay ? "0 0 auto" : `0 0 ${left.size * 100}%`,
             }}
+            // T-910: the left rail is navigation, not a pane. A dragged tab
+            // never lands in it: its drag events stop here, before any rail
+            // row's own drop handling, and the drop is refused.
+            onDragOverCapture={refusePaneTabDrop}
+            onDragEnterCapture={refusePaneTabDrop}
+            onDropCapture={refusePaneTabDrop}
           >
             <RailRegion
               contract={railContract}

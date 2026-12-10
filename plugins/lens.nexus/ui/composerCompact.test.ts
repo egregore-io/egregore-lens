@@ -82,8 +82,8 @@ describe("compactLane", () => {
     await compactLane(ui, member.name, member, gatewayUrl, undefined, { pollIntervalMs: 1 });
     expect(invoke.mock.calls).toEqual([
       ["compact", { name: member.name, agentId: member.agentId, sessionId: member.sessionId, expectedGatewayUrl: gatewayUrl, clientCommandId: expect.stringMatching(/^compact_/) }],
-      ["compact_status", { name: member.name, agentId: member.agentId, sessionId: member.sessionId, expectedGatewayUrl: gatewayUrl, clientCommandId: "cc_1" }],
-      ["compact_status", { name: member.name, agentId: member.agentId, sessionId: member.sessionId, expectedGatewayUrl: gatewayUrl, clientCommandId: "cc_1" }],
+      ["compact_status", { name: member.name, agentId: member.agentId, sessionId: member.sessionId, expectedGatewayUrl: gatewayUrl, clientCommandId: "cc_1" }, { read: true }],
+      ["compact_status", { name: member.name, agentId: member.agentId, sessionId: member.sessionId, expectedGatewayUrl: gatewayUrl, clientCommandId: "cc_1" }, { read: true }],
     ]);
   });
 

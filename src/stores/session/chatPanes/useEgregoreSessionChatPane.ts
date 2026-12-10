@@ -34,6 +34,7 @@ import {
   addAguiComponent,
   pinAguiSession,
 } from "@/stores/session/sessions/runtime/aguiComponentStore";
+import { useNativeSessionOwnership } from "./nativeSessionOwnership";
 import { RUNTIME_AGENT_TURN_REFRESH_EVENT } from "@/stores/session/sessions/runtime/turnStatusEvents";
 import { chatRowsToState } from "@/stores/session/sessions/displayShape/chatRowCache";
 import {
@@ -135,34 +136,131 @@ export function useEgregoreSessionChatPane(options: {
     readViewport,
     readViewport,
   );
-  const initialHydration = chatRowsToState(viewport.rows);
-  const [messages, setMessages] = useState<ChatMessage[]>(
-    () => initialHydration.messages,
+  // T-969: the pane's visit, known at render. A new token whenever the pane
+  // starts showing a session (A→B→A is three visits) or the runtime behind it
+  // is replaced (same session id, new runtime), so nothing published for an
+  // earlier visit can render under a later one, not even for one frame.
+  const visitKey = `${sessionId ?? ""}\u0000${agentId ?? ""}`;
+  const renderVisitRef = useRef({ key: visitKey, runtime, token: 0 });
+  if (
+    renderVisitRef.current.key !== visitKey ||
+    renderVisitRef.current.runtime !== runtime
+  ) {
+    renderVisitRef.current = {
+      key: visitKey,
+      runtime,
+      token: renderVisitRef.current.token + 1,
+    };
+  }
+  const visitToken = renderVisitRef.current.token;
+  // T-969: every piece of rendered transcript state is owned by a visit.
+  // The pane renders what was written for THIS visit, or, until something
+  // is, the current visit's own keyed source (the PACT viewport for this
+  // session, agent and runtime) — never the previous visit's rows, tool
+  // calls or error, not even on the first render after a switch.
+  const viewportHydration = useMemo(() => chatRowsToState(viewport.rows), [viewport.rows]);
+  type PaneTranscript = {
+    visit: number;
+    messages: ChatMessage[];
+    toolCalls: ToolCallChip[];
+    bootError: string | null;
+  };
+  const [paneTranscript, setPaneTranscript] = useState<PaneTranscript>(() => ({
+    visit: visitToken,
+    messages: viewportHydration.messages,
+    toolCalls: viewportHydration.toolCalls,
+    bootError: null,
+  }));
+  const ownTranscript = paneTranscript.visit === visitToken ? paneTranscript : null;
+  const messages = ownTranscript ? ownTranscript.messages : viewportHydration.messages;
+  const toolCalls = ownTranscript ? ownTranscript.toolCalls : viewportHydration.toolCalls;
+  const bootError = ownTranscript ? ownTranscript.bootError : null;
+  const viewportBaseRef = useRef({ visit: visitToken, hydration: viewportHydration });
+  viewportBaseRef.current = { visit: visitToken, hydration: viewportHydration };
+  /** Write the transcript of `visit` (the visit its caller captured when it
+   *  began). Refused unless that visit is still the pane's. */
+  const writeTranscript = useCallback(
+    (
+      visit: number,
+      update: (prev: Omit<PaneTranscript, "visit">) => Partial<Omit<PaneTranscript, "visit">>,
+    ) => {
+      if (renderVisitRef.current.token !== visit) return;
+      setPaneTranscript((prev) => {
+        let base: PaneTranscript;
+        if (prev.visit === visit) base = prev;
+        else if (viewportBaseRef.current.visit === visit) {
+          base = {
+            visit,
+            messages: viewportBaseRef.current.hydration.messages,
+            toolCalls: viewportBaseRef.current.hydration.toolCalls,
+            bootError: null,
+          };
+        } else return prev;
+        return { ...base, ...update(base), visit };
+      });
+    },
+    [],
   );
-  const [toolCalls, setToolCalls] = useState<ToolCallChip[]>(
-    () => initialHydration.toolCalls,
+  const setMessagesFor = useCallback(
+    (visit: number, next: ChatMessage[] | ((prev: ChatMessage[]) => ChatMessage[])) =>
+      writeTranscript(visit, (prev) => ({
+        messages: typeof next === "function" ? next(prev.messages) : next,
+      })),
+    [writeTranscript],
   );
-  const [inFlight, setInFlight] = useState(() => initialRunning);
+  const setToolCallsFor = useCallback(
+    (visit: number, next: ToolCallChip[] | ((prev: ToolCallChip[]) => ToolCallChip[])) =>
+      writeTranscript(visit, (prev) => ({
+        toolCalls: typeof next === "function" ? next(prev.toolCalls) : next,
+      })),
+    [writeTranscript],
+  );
+  const setBootErrorFor = useCallback(
+    (visit: number, bootError: string | null) => writeTranscript(visit, () => ({ bootError })),
+    [writeTranscript],
+  );
+  // Running state, owned by a visit the same way: until this visit writes
+  // it, the pane shows this visit's own initial running hint.
+  const [inFlightState, setInFlightTagged] = useState(() => ({
+    visit: visitToken,
+    value: initialRunning,
+  }));
+  const inFlight = inFlightState.visit === visitToken ? inFlightState.value : initialRunning;
   const inFlightRef = useRef(initialRunning);
-  const setInFlightState = useCallback((next: boolean) => {
+  /** Set running state for `visit` (default: the visit current right now,
+   *  for callers already fenced to it). Refused for a retired visit. */
+  const setInFlightState = useCallback((next: boolean, visit?: number) => {
+    const owner = visit ?? renderVisitRef.current.token;
+    if (renderVisitRef.current.token !== owner) return;
     inFlightRef.current = next;
-    setInFlight(next);
+    setInFlightTagged({ visit: owner, value: next });
   }, []);
   const [rosterRead, setRosterRead] = useState<{
-    runtime: typeof runtime;
+    visit: number;
     meta: SessionMeta;
     operatorProject: OperatorProjectWitness;
   } | null>(null);
-  // Retargeting the pane must not briefly give a new session its previous
-  // tenant's project before the roster effect resets.
-  const exactRosterRead = rosterRead && rosterRead.runtime === runtime && rosterRead.meta.id === sessionId
-    ? rosterRead
-    : null;
+  /** Publish a roster read under the visit that STARTED the read (captured by
+   *  the caller when it began), never the visit current when it lands. */
+  const publishRosterRead = useCallback(
+    (read: { meta: SessionMeta; operatorProject: OperatorProjectWitness } | null, visit: number) => {
+      setRosterRead(read ? { ...read, visit } : null);
+    },
+    [],
+  );
+  // T-969: the one current-session metadata view: meta only when it is this
+  // session's AND was published during this visit (the visit carries the
+  // runtime, so retargeting the pane or replacing the runtime never shows the
+  // previous tenant's project, not even for one frame). Project, the context
+  // ring and the lifecycle contract all read this, never the raw state.
+  const exactRosterRead =
+    rosterRead && rosterRead.visit === visitToken && rosterRead.meta.id === sessionId
+      ? rosterRead
+      : null;
   const exactSessionMeta = exactRosterRead?.meta ?? null;
   const { folder: localSessionFolder, retry: retryLocalSessionFolder } = useNativeSessionShellFolder(exactSessionMeta?.id);
   const operatorProject = exactRosterRead?.operatorProject;
   const activeSessionMeta = agentId ? null : exactSessionMeta;
-  const [bootError, setBootError] = useState<string | null>(null);
   const activeSessionIdRef = useRef<string | null>(sessionId);
   activeSessionIdRef.current = sessionId;
   const activeAgentIdRef = useRef<string | null>(agentId);
@@ -188,55 +286,68 @@ export function useEgregoreSessionChatPane(options: {
     ? () => operatorProjectRef.current === operatorProject && ownsVisit(operatorProject.visitEpoch)
     : undefined, [operatorProject, ownsVisit]);
 
+  // T-969: a transcript refresh belongs to the visit whose render created it
+  // (its session, agent and runtime). Called late by an old listener, it
+  // publishes nothing, rows or error, into a later visit.
   const refresh = useCallback(async () => {
     if (!sessionId || !runtime) return null;
-    const epoch = visitEpochRef.current;
+    const refreshVisit = visitToken;
+    const own = () => renderVisitRef.current.token === refreshVisit;
+    if (!own()) return null;
     if (hydrateFromPact && viewportStore && viewportIdentity) {
       try {
         const loaded = await viewportStore.refresh(viewportIdentity);
-        if (!ownsVisit(epoch)) return null;
+        if (!own()) return null;
         const hydrated = chatRowsToState(loaded.snapshot.rows);
-        setMessages(hydrated.messages);
-        setToolCalls(hydrated.toolCalls);
-        setBootError(null);
+        writeTranscript(refreshVisit, () => ({
+          messages: hydrated.messages,
+          toolCalls: hydrated.toolCalls,
+          bootError: null,
+        }));
         return null;
       } catch (error) {
-        if (ownsVisit(epoch)) setBootError(error instanceof Error ? error.message : String(error));
+        if (own()) setBootErrorFor(refreshVisit, error instanceof Error ? error.message : String(error));
         return null;
       }
     }
     if (agentId) {
       if (!hydrateFromPact) {
-        setBootError(null);
+        setBootErrorFor(refreshVisit, null);
         return null;
       }
     }
     try {
       const next = await loadSessionEventChatMessages(sessionId, runtime);
-      if (!ownsVisit(epoch)) return null;
-      setMessages(next);
-      setBootError(null);
+      if (!own()) return null;
+      writeTranscript(refreshVisit, () => ({ messages: next, bootError: null }));
       return null;
     } catch (error) {
-      if (ownsVisit(epoch)) setBootError(error instanceof Error ? error.message : String(error));
+      if (own()) setBootErrorFor(refreshVisit, error instanceof Error ? error.message : String(error));
       return null;
     }
-  }, [agentId, hydrateFromPact, ownsVisit, runtime, sessionId, viewportIdentity, viewportStore]);
+  }, [agentId, hydrateFromPact, runtime, sessionId, setBootErrorFor, viewportIdentity, viewportStore, visitToken, writeTranscript]);
 
+  // T-969: an earlier-page read belongs to the visit whose render created it:
+  // checked before it is requested and again before its rows or its error
+  // are published. A reply for a visit the pane has left publishes nothing.
   const loadBefore = useCallback(async () => {
     if (!viewportStore || !viewportIdentity) return;
-    const epoch = visitEpochRef.current;
+    const loadVisit = visitToken;
+    const own = () => renderVisitRef.current.token === loadVisit;
+    if (!own()) return;
     try {
       const loaded = await viewportStore.loadBefore(viewportIdentity);
-      if (!ownsVisit(epoch)) return;
+      if (!own()) return;
       const hydrated = chatRowsToState(loaded.snapshot.rows);
-      setMessages(hydrated.messages);
-      setToolCalls(hydrated.toolCalls);
-      setBootError(null);
+      writeTranscript(loadVisit, () => ({
+        messages: hydrated.messages,
+        toolCalls: hydrated.toolCalls,
+        bootError: null,
+      }));
     } catch (error) {
-      if (ownsVisit(epoch)) setBootError(error instanceof Error ? error.message : String(error));
+      if (own()) setBootErrorFor(loadVisit, error instanceof Error ? error.message : String(error));
     }
-  }, [ownsVisit, viewportIdentity, viewportStore]);
+  }, [setBootErrorFor, viewportIdentity, viewportStore, visitToken, writeTranscript]);
 
   useEffect(() => {
     visitEpochRef.current += 1;
@@ -245,12 +356,12 @@ export function useEgregoreSessionChatPane(options: {
     lastPublishedRunningRosterSeqRef.current = 0;
     hasAuthoritativeRunningRef.current = false;
     operatorProjectRef.current = null;
-    setRosterRead(null);
-    setInFlightState(initialRunningRef.current);
+    publishRosterRead(null, renderVisitRef.current.token);
+    setInFlightState(initialRunningRef.current, renderVisitRef.current.token);
     return () => {
       visitEpochRef.current += 1;
     };
-  }, [agentId, sessionId, setInFlightState]);
+  }, [agentId, publishRosterRead, runtime, sessionId, setInFlightState]);
 
   useEffect(() => {
     if (hasAuthoritativeRunningRef.current) return;
@@ -258,23 +369,33 @@ export function useEgregoreSessionChatPane(options: {
   }, [initialRunning, setInFlightState]);
 
   useEffect(() => {
+    const effectVisit = renderVisitRef.current.token;
     const cached = readViewport();
     const hydrated = chatRowsToState(cached.rows);
-    setMessages(hydrated.messages);
-    setToolCalls(hydrated.toolCalls);
-    setBootError(null);
+    writeTranscript(effectVisit, () => ({
+      messages: hydrated.messages,
+      toolCalls: hydrated.toolCalls,
+      bootError: null,
+    }));
     void refresh();
-  }, [readViewport, refresh]);
+  }, [readViewport, refresh, writeTranscript]);
 
   useEffect(() => {
     if (!sessionId || !runtime) return;
     let disposed = false;
     const subscriptions: (() => void)[] = [];
     const capturedVisitEpoch = visitEpochRef.current;
+    // T-969: the render visit this subscription was made under (session,
+    // agent AND runtime). An old runtime's callback still firing while the
+    // new runtime takes over carries this token and is refused: it never
+    // handles an event, starts a read, or settles one under the new visit.
+    const subscriptionVisit = renderVisitRef.current.token;
+    const ownsSubscriptionVisit = () => renderVisitRef.current.token === subscriptionVisit;
 
     const syncFromSessionList = () => {
       const listSessions = runtime.sessions?.list;
       if (typeof listSessions !== "function") return;
+      if (!ownsSubscriptionVisit()) return;
       const requestSeq = ++rosterSeqRef.current;
       const capturedLiveEpoch = liveEpochRef.current;
       const projectEpoch = projectEpochRef.current;
@@ -282,6 +403,7 @@ export function useEgregoreSessionChatPane(options: {
         .then((result) => {
           if (
             disposed ||
+            !ownsSubscriptionVisit() ||
             !ownsVisit(capturedVisitEpoch) ||
             projectEpoch !== projectEpochRef.current
           ) {
@@ -303,10 +425,10 @@ export function useEgregoreSessionChatPane(options: {
               ? previous
               : { runtime, visitEpoch: capturedVisitEpoch, projectEpoch, projectId };
             operatorProjectRef.current = operatorProject;
-            setRosterRead({ runtime, meta: matched, operatorProject });
+            publishRosterRead({ meta: matched, operatorProject }, subscriptionVisit);
           } else {
             operatorProjectRef.current = null;
-            setRosterRead(null);
+            publishRosterRead(null, subscriptionVisit);
           }
           if (
             !agentId &&
@@ -314,7 +436,7 @@ export function useEgregoreSessionChatPane(options: {
             typeof matched?.is_running === "boolean"
           ) {
             hasAuthoritativeRunningRef.current = true;
-            setInFlightState(matched.is_running);
+            setInFlightState(matched.is_running, subscriptionVisit);
             if (matched.is_running) {
               lastPublishedRunningRosterSeqRef.current = requestSeq;
             }
@@ -328,6 +450,7 @@ export function useEgregoreSessionChatPane(options: {
     ) => {
       if (
         disposed ||
+        !ownsSubscriptionVisit() ||
         !ownsVisit(capturedVisitEpoch)
       ) {
         return;
@@ -338,7 +461,7 @@ export function useEgregoreSessionChatPane(options: {
       if (!agentId && eventSessionId === sessionId && typeof payload?.running === "boolean") {
         liveEpochRef.current += 1;
         hasAuthoritativeRunningRef.current = true;
-        setInFlightState(payload.running);
+        setInFlightState(payload.running, subscriptionVisit);
       }
       syncFromSessionList();
     };
@@ -362,13 +485,13 @@ export function useEgregoreSessionChatPane(options: {
     // is no raw projects_changed transport channel to subscribe to.
     const onWindowProjectsRefresh = (event: Event) => {
       const payload = (event as CustomEvent<SessionProjectPayload | null | undefined>).detail;
-      if (disposed || !ownsVisit(capturedVisitEpoch) ||
+      if (disposed || !ownsSubscriptionVisit() || !ownsVisit(capturedVisitEpoch) ||
           payload?.session_project_set !== true || payload.session_id !== sessionId) return;
       // A pre-event request can settle before this repaint or the new read.
       // Retire its generation and any already rendered Run proof now.
       projectEpochRef.current += 1;
       operatorProjectRef.current = null;
-      setRosterRead(null);
+      publishRosterRead(null, subscriptionVisit);
       syncFromSessionList();
     };
     window.addEventListener(LENS_PROJECTS_REFRESH_EVENT, onWindowProjectsRefresh);
@@ -393,17 +516,24 @@ export function useEgregoreSessionChatPane(options: {
       window.removeEventListener(LENS_PROJECTS_REFRESH_EVENT, onWindowProjectsRefresh);
       subscriptions.forEach((unsubscribe) => unsubscribe());
     };
-  }, [agentId, ownsVisit, runtime, sessionId, setInFlightState]);
+  }, [agentId, ownsVisit, publishRosterRead, runtime, sessionId, setInFlightState]);
 
   useEffect(() => {
     if (!sessionId) return;
     let disposed = false;
     let unlisten: (() => void) | undefined;
     const capturedVisitEpoch = visitEpochRef.current;
+    // T-969: live rows belong to the render visit this reader was made under.
+    const readerVisit = renderVisitRef.current.token;
+    const live = () =>
+      !disposed &&
+      renderVisitRef.current.token === readerVisit &&
+      visitEpochRef.current === capturedVisitEpoch;
     const baseSink = buildAguiRowSink({
       sessionId,
       upsertLiveResponseSegment: (input) => {
-        setMessages((prev) => {
+        if (!live()) return;
+        setMessagesFor(readerVisit, (prev) => {
           const nextMessage = buildLiveResponseSegmentMessage(
             input,
             prev.find((message) => message.id === `response-segment:${input.displayRef}`),
@@ -418,22 +548,26 @@ export function useEgregoreSessionChatPane(options: {
         });
       },
       liveResponseSegmentRef: (baseDisplayRef) => baseDisplayRef,
-      updateToolCalls: (updater) => setToolCalls((prev) => updater(prev)),
+      updateToolCalls: (updater) => {
+        if (live()) setToolCallsFor(readerVisit, (prev) => updater(prev));
+      },
       addComponent: addAguiComponent,
       refreshFromPact: async () => {
+        if (!live()) return false;
         if (agentId && !hydrateFromPact) return false;
         await refresh();
         return true;
       },
       clearStreaming: () => {
-        setMessages((prev) => withoutLiveResponseSegments(prev));
+        if (live()) setMessagesFor(readerVisit, (prev) => withoutLiveResponseSegments(prev));
       },
       stripLiveRows: () => {
-        setMessages((prev) => withoutLiveResponseSegments(prev));
+        if (live()) setMessagesFor(readerVisit, (prev) => withoutLiveResponseSegments(prev));
       },
       markLiveRowsErrored: () => false,
       appendRunErrorMessage: (message, runId) => {
-        setMessages((prev) => [
+        if (!live()) return;
+        setMessagesFor(readerVisit, (prev) => [
           ...prev,
           {
             id: `run-error:${runId ?? Date.now()}`,
@@ -445,19 +579,19 @@ export function useEgregoreSessionChatPane(options: {
         ]);
       },
       finalizeTurn() {
-        if (disposed || visitEpochRef.current !== capturedVisitEpoch) return;
+        if (!live()) return;
         liveEpochRef.current += 1;
         hasAuthoritativeRunningRef.current = true;
-        setInFlightState(false);
+        setInFlightState(false, readerVisit);
       },
     });
     const sink = {
       ...baseSink,
       onRunStart(runId: string) {
-        if (disposed || visitEpochRef.current !== capturedVisitEpoch) return;
+        if (!live()) return;
         liveEpochRef.current += 1;
         hasAuthoritativeRunningRef.current = true;
-        setInFlightState(true);
+        setInFlightState(true, readerVisit);
         baseSink.onRunStart(runId);
       },
     };
@@ -473,7 +607,7 @@ export function useEgregoreSessionChatPane(options: {
       disposed = true;
       unlisten?.();
     };
-  }, [agentId, hydrateFromPact, refresh, sessionId, setInFlightState]);
+  }, [agentId, hydrateFromPact, refresh, sessionId, setInFlightState, setMessagesFor, setToolCallsFor]);
 
   useEffect(() => {
     if (!sessionId || !agentId) return;
@@ -505,13 +639,16 @@ export function useEgregoreSessionChatPane(options: {
       const originSessionId = sessionId;
       const originAgentId = agentId;
       const originVisitEpoch = visitEpochRef.current;
+      // T-969: the render visit this send started in; its error path may
+      // only undo running state in that same visit.
+      const originVisit = renderVisitRef.current.token;
       const originRosterSeq = rosterSeqRef.current;
       const wasAlreadyRunning = inFlightRef.current;
       let originSubmitEpoch: number | null = null;
       if (!wasAlreadyRunning) {
         originSubmitEpoch = ++liveEpochRef.current;
         hasAuthoritativeRunningRef.current = true;
-        setInFlightState(true);
+        setInFlightState(true, originVisit);
       }
       try {
         await runtime.chat.sendMessage(
@@ -529,11 +666,12 @@ export function useEgregoreSessionChatPane(options: {
           activeSessionIdRef.current === originSessionId &&
           activeAgentIdRef.current === originAgentId &&
           visitEpochRef.current === originVisitEpoch &&
+          renderVisitRef.current.token === originVisit &&
           liveEpochRef.current === originSubmitEpoch &&
           lastPublishedRunningRosterSeqRef.current <= originRosterSeq
         ) {
           liveEpochRef.current += 1;
-          setInFlightState(false);
+          setInFlightState(false, originVisit);
         }
         throw error;
       }
@@ -575,6 +713,34 @@ export function useEgregoreSessionChatPane(options: {
       settledNotice,
     };
   }, [agentId, allControlRequests, runtime, sessionId]);
+
+  // T-969: this pane owns its bound session: its Brief and project actions
+  // act on that session id only, fenced to this visit.
+  const ownership = useNativeSessionOwnership({
+    sessionId,
+    projectId: activeSessionMeta?.project_id ?? null,
+    projectKnown: activeSessionMeta !== null,
+    visit: visitToken,
+  });
+  // T-969: the full composer's session controls, from THIS session only: its
+  // context ring reports only what this session's meta proves (no window
+  // size, so no remaining percent). Nothing is borrowed from the main chat's
+  // telemetry. (A Lens session's shell stays on the pane's Shell button
+  // until terminal tabs land, T-910 story 3; no stand-in door is shown.)
+  const lastInputTokens = activeSessionMeta?.last_input_tokens;
+  const boundTelemetry = useMemo(
+    () => ({
+      context: {
+        state: "Not reported",
+        note: "This session does not report its context window",
+        ...(typeof lastInputTokens === "number" && lastInputTokens > 0
+          ? { summary: `Last turn sent ${lastInputTokens.toLocaleString()} input tokens` }
+          : {}),
+      },
+      usage: { state: "Not reported", windows: [] },
+    }),
+    [lastInputTokens],
+  );
 
   return useMemo(
     () =>
@@ -639,6 +805,7 @@ export function useEgregoreSessionChatPane(options: {
               : null,
             submit,
             stop,
+            ...ownership,
           },
           lifecycle: {
             status:
@@ -666,10 +833,12 @@ export function useEgregoreSessionChatPane(options: {
             available: true,
             kinds: ["image"],
           },
+          ...(sessionId ? { telemetry: boundTelemetry } : {}),
         },
       }),
     [
       activeSessionMeta,
+      boundTelemetry,
       bootError,
       exactSessionMeta,
       exactSessionControlRequests,
@@ -683,6 +852,7 @@ export function useEgregoreSessionChatPane(options: {
       loadBefore,
       options.binding,
       options.paneId,
+      ownership,
       refresh,
       runtime,
       sessionId,

@@ -242,7 +242,7 @@ describe("ChatTurn", () => {
     fireEvent.click(
       screen.getByRole("button", { name: "Open attachment diagram.png" }),
     );
-    expect(requestPaneActivation).toHaveBeenCalledExactlyOnceWith("files", { slot: "right", reveal: true, filesMode: "edit" });
+    expect(requestPaneActivation).toHaveBeenCalledExactlyOnceWith("files", { reveal: true, filesMode: "edit" });
     expect(requestExplorerFileOpen).toHaveBeenCalledExactlyOnceWith(
       "/tmp/session/media/blobs/extensionless-sha", { targetSurfaceId: "rail-editor" },
     );

@@ -6,7 +6,7 @@ import { cloneElement, forwardRef, useCallback, useContext, useRef, useSyncExter
 import { linkActivation } from "@/ui/design/utils/linkActivation";
 import { AgentLaneOpened, InActionBoardHost, ReferenceRailAvailable, useReferenceScope } from "../ReferenceScope";
 import { ProjectFleetLanes, useFleetLane, type FleetIdentity } from "../ProjectFleetLanes";
-import { useLayoutPortOptional } from "@/stores/workbench/layout";
+import { openAsTabInMain, useLayoutPortOptional } from "@/stores/workbench/layout";
 import { useNavigationOptional } from "@/stores/workbench/navigation/NavigationProvider";
 import { lensRuntimeVisitFor, useLensRuntimeOptional } from "@/runtime";
 import { goToSource, openFileInApp, sourceLabel, type SourceTarget } from "./referenceSource";
@@ -135,6 +135,8 @@ export function ReferenceMenu({ source, beforeGoToSource, openChat, overlay, rai
         ) : null}
         {overlay ? <ContextMenuItem onSelect={openOverlayFromMenu}>Open in overlay</ContextMenuItem> : null}
         {rail && context.layout ? <ContextMenuItem onSelect={() => context.layout && openTaskTab(context.layout, rail)}>Open in right rail</ContextMenuItem> : null}
+        {/* T-910 r2 (Owner): the same open, tabbed in beside main's one thing. */}
+        {rail && context.layout ? <ContextMenuItem onSelect={() => { const layout = context.layout; if (layout) openAsTabInMain(() => openTaskTab(layout, rail)); }}>Open as tab in main</ContextMenuItem> : null}
         <ContextMenuSeparator />
         <ContextMenuItem onSelect={() => copy(link)}>Copy link</ContextMenuItem>
         {id ? <ContextMenuItem onSelect={() => copy(id)}>{idLabel}</ContextMenuItem> : null}

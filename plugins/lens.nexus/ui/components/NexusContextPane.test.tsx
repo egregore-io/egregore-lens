@@ -6,7 +6,7 @@ import type { NexusUi } from "../runtime";
 import { makeNexusContextPane } from "./NexusContextPane";
 
 vi.mock("./Conversation", () => ({
-  makeSideChat: () =>
+  makeConversation: () =>
     function MockSideChat(props: { params: Record<string, unknown> }) {
       return (
         <div data-testid="mock-side-chat">

@@ -15,6 +15,8 @@ import {
   cardinalOccupant,
   findLeaf,
   isTileLeaf,
+  leafTabIds,
+  mainPaneLeaf,
   regionHasExclusiveOccupant,
   singletonReturnConflict,
   surfaceIdsInTree,
@@ -32,6 +34,7 @@ type FramePort = Pick<
   | "splitSurface"
   | "pairSurface"
   | "moveSurface"
+  | "moveTab"
   | "maximizeSurface"
   | "restoreMaximizedSurface"
   | "floatSurface"
@@ -56,15 +59,15 @@ function effectiveRegionTree(
   return null;
 }
 
-/** Where a tiled surface is drawn now: main alone, a split pane, or a rail tab. */
+/** Where a tiled surface is drawn now: main alone, a split pane, or a rail
+ *  tab. T-910 r2: the one placement lookup for a surface (the frame hotkeys
+ *  and every tab menu's header and move items read it). */
 export function placementOfTiledSurface(port: Pick<LayoutPort, "state">, surfaceId: string): SurfacePlacement | null {
   const state = port.state;
   for (const regionId of ["main", "right", "bottom"] as const) {
     const tree = effectiveRegionTree(state, regionId, surfaceId);
     if (!tree || !surfaceIdsInTree(tree).includes(surfaceId)) continue;
-    if (regionId === "right") return "rail";
-    if (regionId === "main" && isTileLeaf(tree)) return "main";
-    return "split";
+    return placementForRegion(regionId, isTileLeaf(tree));
   }
   if (state.floating.some((overlay) => overlay.ref.surfaceId === surfaceId)) return "overlay";
   return null;
@@ -96,6 +99,15 @@ export function railSplit(
     placement: "tab",
     regionAffinity: "right",
   });
+}
+
+/** The frame placement of a leaf of `regionId`: main alone, a pane of a
+ *  split, or a rail tab. The one region-to-placement mapping (TiledRegion's
+ *  frames and placementOfTiledSurface use it). */
+export function placementForRegion(regionId: RegionId, isRoot: boolean): SurfacePlacement {
+  if (regionId === "right") return "rail";
+  if (regionId === "main" && isRoot) return "main";
+  return "split";
 }
 
 function regionOf(port: Pick<LayoutPort, "state">, surfaceId: string): Exclude<RegionId, "left"> | null {
@@ -188,6 +200,13 @@ export function surfaceFramePolicyFor({
     : locks.right?.mode === "locked-closed" ? "right rail is closed in this view"
     : regionHasExclusiveOccupant(port.state, "right", surface.id) ? "right rail has an exclusive surface"
     : cardinalOccupant(port.state, "right", surface, surface.id) ? "right rail already has this surface" : undefined;
+  // T-910 r2 (Owner): "Open as tab in main" tabs it in beside main's one
+  // thing (a deliberate tab: main's strip shows).
+  const mainLeaf = mainPaneLeaf(port.state);
+  const openAsTabInMainReason = !port.moveTab || !mainLeaf ? "no main pane"
+    : leafTabIds(mainLeaf).includes(surface.id) ? "already in main"
+    : regionHasExclusiveOccupant(port.state, "main", surface.id) ? "main has an exclusive surface"
+    : regionId !== "main" && cardinalOccupant(port.state, "main", surface, surface.id) ? "main already has this surface" : undefined;
   const dockMainReason = overlay ? dockTargetReason("main", "main") : undefined;
   const dockRightReason = overlay ? dockTargetReason("right", "right rail") : undefined;
   const dockBottomReason = overlay ? dockTargetReason("bottom", "bottom dock") : undefined;
@@ -235,6 +254,13 @@ export function surfaceFramePolicyFor({
       restoreHiddenOwner();
       if (!locked && !moveToRightReason) syncFilesPreviewPlacement("right");
       port.moveSurface(surface.id, "right");
+    },
+    "open-as-tab-in-main": () => {
+      const leaf = mainPaneLeaf(port.state);
+      if (!leaf || !port.moveTab || openAsTabInMainReason) return;
+      restoreHiddenOwner();
+      if (!locked) syncFilesPreviewPlacement("center");
+      port.moveTab(surface.id, { kind: "tab", leafId: leaf.id });
     },
     ...(overlay
       ? {
@@ -299,6 +325,7 @@ export function surfaceFramePolicyFor({
     singleton: surface.cardinality === 1,
     moveToMainReason,
     moveToRightReason,
+    openAsTabInMainReason,
     ...(overlay
       ? {
           dockLeftReason: dockMainReason,

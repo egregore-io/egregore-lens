@@ -46,6 +46,7 @@ import {
   type ChatPaneBinding,
   type RegionId,
   type SurfaceInstance,
+  type SurfaceOpenInput,
   type WorkbenchLayoutState,
 } from "@/ui/workbench/protocol";
 import { getWorkbenchView } from "@/ui/workbench/protocol/views";
@@ -61,6 +62,7 @@ import { resolvePaneContribution } from "@/ui/workbench/protocol";
 import { assertNavHeadMatchesView } from "./navHeadInvariant";
 import { markNavDriven } from "@/ui/workbench/contracts/conformanceGate";
 import { openWorkspaceFilesPane } from "@/ui/workbench/routing/openWorkspaceFilesPane";
+import { notifySurfaceRevealed } from "@/stores/workbench/layout/surfaceReveal";
 
 export type { MarketplaceNavigationState };
 
@@ -87,17 +89,12 @@ const NavigationContext = createContext<Navigation | null>(null);
 
 /**
  * Focus the follow-active main chat surface, opening it if absent.
- * Relocated verbatim from `focusMainChatForNav` in AppHeader.tsx, then
- * extended with a page-eviction guard (Task 6 regression fix):
+ * Relocated verbatim from `focusMainChatForNav` in AppHeader.tsx.
  *
- * - Non-exclusive `kind:"page"` surfaces (Extensions, Agents, etc.) are
- *   opened via `replaceRegionSurface("main", {kind:"page"})` and are NOT
- *   auto-dismissed when the user navigates to a session.  Without eviction,
- *   `openSurface({kind:"chat", placement:"tab"})` adds the chat as a TAB
- *   BESIDE the page instead of replacing it.  We replicate the old
- *   `closePage()` step here so EVERY session-realize path fixes main,
- *   regardless of whether navigation originated from the rail, the command
- *   palette, or browser Back/Forward.
+ * - T-910: pages are tabs. A non-exclusive page in main (Extensions, Agents,
+ *   etc.) stays open as a tab; the chat is focused where it lives, or opened
+ *   as a tab in the main pane. (Before T-910 the page was evicted so the
+ *   chat could take the single main view.)
  *
  * - Exclusive surfaces (full-region takeovers such as the coding-mode view)
  *   own their own exit lifecycle — bail without touching main.
@@ -115,7 +112,11 @@ function clearMaximizeIfCovering(
   }
 }
 
-function focusOrMoveSurfaceToMain(
+/**
+ * One instance per thing (T-910): an open chat is focused where it lives (a
+ * pane, the rail, a float) and its tab flashes; it is never moved or copied.
+ */
+function focusSurfaceWhereItLives(
   layout: ReturnType<typeof useLayoutPort>,
   surface: SurfaceInstance,
 ): void {
@@ -124,26 +125,29 @@ function focusOrMoveSurfaceToMain(
     (overlay) => overlay.ref.surfaceId === surface.id,
   );
   if (floatingOverlay) {
-    layout.dockFloatingSurface(floatingOverlay.id, "main");
+    layout.focusFloatingSurface(floatingOverlay.id);
+    notifySurfaceRevealed(surface.id);
     return;
   }
-  const existingRegion = findSurfaceRegion(layout.state, surface.id);
-  if (existingRegion && existingRegion !== "main") {
-    layout.moveSurface(surface.id, "main");
-    return;
-  }
-  const preservedRegion = (["right", "bottom", "left"] as const).find((id) => {
+  const preservedRegion = (["right", "bottom"] as const).find((id) => {
     const region = layout.state.regions[id];
     return (
       region.mode !== "open" &&
       surfaceIdsInTree(region.previousTree ?? null).includes(surface.id)
     );
   });
-  if (preservedRegion) {
-    layout.moveSurface(surface.id, "main");
-    return;
-  }
+  if (preservedRegion) layout.restoreRegion(preservedRegion);
   layout.focusSurface(surface.id);
+  notifySurfaceRevealed(surface.id);
+}
+
+/** Open a tab in the work area (T-910), or fall back to a main tab open. */
+function openWorkAreaTab(
+  layout: ReturnType<typeof useLayoutPort>,
+  input: SurfaceOpenInput,
+): string {
+  if (layout.openTab) return layout.openTab(input);
+  return layout.openSurface({ ...input, placement: "tab", regionAffinity: "main" });
 }
 
 export function focusMainChatForLayout(
@@ -154,27 +158,14 @@ export function focusMainChatForLayout(
   const sessionBinding = cleanSessionId
     ? egregoreSessionChatBinding(cleanSessionId)
     : undefined;
-  // Guard: inspect the active main surface.
+  // Guard: an exclusive takeover in main owns its own exit — leave it.
+  // (T-910: a non-exclusive page is just another tab now; it is no longer
+  // evicted. The chat is focused or opened as a tab beside it.)
   const mainRegion = layout.state.regions.main;
   const activeSurfaceId = mainRegion?.activeSurfaceId;
   if (activeSurfaceId) {
     const activeSurface = layout.state.surfaces[activeSurfaceId];
-    if (activeSurface?.kind === "page") {
-      if (activeSurface.regionClaim === "exclusive") {
-        // Exclusive takeover owns its own exit — do not touch main.
-        return;
-      }
-      clearMaximizeIfCovering(layout);
-      // Non-exclusive page: evict it by replacing with the target/empty chat.
-      layout.replaceRegionSurface("main", {
-        kind: "chat",
-        navProvenance: markNavDriven("to"),
-        title: cleanSessionId ? "Chat" : "New conversation",
-        ...(cleanSessionId
-          ? { sessionId: cleanSessionId, chatBinding: sessionBinding }
-          : {}),
-      });
-      // After replacement, main now holds the new chat — done.
+    if (activeSurface?.kind === "page" && activeSurface.regionClaim === "exclusive") {
       return;
     }
   }
@@ -188,7 +179,7 @@ export function focusMainChatForLayout(
           (!surface.chatBinding && surface.sessionId === cleanSessionId)),
     );
     if (matchingExisting) {
-      focusOrMoveSurfaceToMain(layout, matchingExisting);
+      focusSurfaceWhereItLives(layout, matchingExisting);
       if (!matchingExisting.chatBinding) {
         layout.openSurface({
           kind: "chat",
@@ -204,7 +195,7 @@ export function focusMainChatForLayout(
       return;
     }
     clearMaximizeIfCovering(layout);
-    layout.openSurface({
+    openWorkAreaTab(layout, {
       kind: "chat",
       navProvenance: markNavDriven("to"),
       placement: "tab",
@@ -224,11 +215,11 @@ export function focusMainChatForLayout(
       !surface.sessionId,
   );
   if (followActiveChat) {
-    focusOrMoveSurfaceToMain(layout, followActiveChat);
+    focusSurfaceWhereItLives(layout, followActiveChat);
     return;
   }
   clearMaximizeIfCovering(layout);
-  layout.openSurface({
+  openWorkAreaTab(layout, {
     kind: "chat",
     navProvenance: markNavDriven("to"),
     placement: "tab",
@@ -371,6 +362,9 @@ function resolvesToFloatingExtensionSurface(
       : undefined;
   const mounted = findMountedExtensionSurface(state, ref, deterministicMainId);
   if (mounted?.placement === "floating") return true;
+  // T-910: an open surface outside main (the rail, the drawer) is focused
+  // where it lives; main does not change, so history does not either.
+  if (mounted?.placement === "tiled" && mounted.regionId !== "main") return true;
   if (!mounted && inputs[0]) {
     const crossRegion = findCrossRegionMatch(state, inputs[0]);
     if (
@@ -383,6 +377,28 @@ function resolvesToFloatingExtensionSurface(
     }
   }
   return false;
+}
+
+/** A session already open outside main is focused there (T-910): main does
+ * not change, so the visit is not recorded in main's history. */
+function resolvesToSessionOutsideMain(
+  state: WorkbenchLayoutState,
+  ref: ViewRef,
+): boolean {
+  if (ref.kind !== "session") return false;
+  const sessionId = ref.sessionId.trim();
+  if (!sessionId) return false;
+  const binding = egregoreSessionChatBinding(sessionId);
+  const surface = Object.values(state.surfaces).find(
+    (candidate) =>
+      candidate.kind === "chat" &&
+      ((candidate.chatBinding && chatPaneBindingEquals(candidate.chatBinding, binding)) ||
+        (!candidate.chatBinding && candidate.sessionId === sessionId)),
+  );
+  if (!surface) return false;
+  if (state.floating.some((overlay) => overlay.ref.surfaceId === surface.id)) return true;
+  const region = findSurfaceRegion(state, surface.id);
+  return region !== null && region !== "main";
 }
 
 function focusMainChat(
@@ -465,49 +481,57 @@ export function NavigationProvider({ children }: { children: ReactNode }) {
             ) {
               layout.restoreMaximizedSurface();
             }
-            if (mounted.placement === "floating") {
+            // A history step (Back/Forward) restores what main showed: the
+            // entry's surface comes back to main. That is a restore of main's
+            // view, not an open, so it does not follow the focus-in-place rule.
+            let restoredToMain = false;
+            if (
+              isHistoryNav &&
+              mounted.placement === "tiled" &&
+              mounted.regionId !== "main" &&
+              wantsMain
+            ) {
+              const canMoveToMain =
+                mounted.surface.closePolicy !== "locked" &&
+                mounted.surface.regionClaim !== "exclusive" &&
+                !regionHasExclusiveOccupant(layout.state, "main", mounted.surface.id) &&
+                !cardinalOccupant(layout.state, "main", mounted.surface, mounted.surface.id);
+              if (canMoveToMain) {
+                layout.moveSurface(mounted.surface.id, "main");
+                if (!refreshesThroughOpen) return mounted.surface.id;
+                restoredToMain = true;
+              }
+            }
+            // One instance per thing (T-910): an open surface is focused
+            // where it lives and its tab flashes; it is not moved into main.
+            if (restoredToMain) {
+              // Falls through to the refreshing open below, now in main.
+            } else if (mounted.placement === "floating") {
               if (!refreshesThroughOpen) {
                 layout.focusFloatingSurface(mounted.overlayId);
+                notifySurfaceRevealed(mounted.surface.id);
                 return mounted.surface.id;
               }
-            } else {
-              if (mounted.regionId !== "main" && wantsMain) {
-                const canMoveToMain =
-                  mounted.surface.closePolicy !== "locked" &&
-                  mounted.surface.regionClaim !== "exclusive" &&
-                  !regionHasExclusiveOccupant(layout.state, "main", mounted.surface.id) &&
-                  !cardinalOccupant(
-                    layout.state,
-                    "main",
-                    mounted.surface,
-                    mounted.surface.id,
-                  );
-                if (canMoveToMain) {
-                  layout.moveSurface(mounted.surface.id, "main");
-                  if (!refreshesThroughOpen) {
-                    return mounted.surface.id;
-                  }
-                } else {
-                  if (
-                    mounted.regionId !== "left" &&
-                    layout.state.regions[mounted.regionId].mode !== "open"
-                  ) {
-                    layout.restoreRegion(mounted.regionId);
-                  }
-                  layout.focusSurface(mounted.surface.id);
-                  return mounted.surface.id;
-                }
-              } else if (!refreshesThroughOpen) {
-                if (
-                  mounted.regionId !== "main" &&
-                  mounted.regionId !== "left" &&
-                  layout.state.regions[mounted.regionId].mode !== "open"
-                ) {
-                  layout.restoreRegion(mounted.regionId);
-                }
-                layout.focusSurface(mounted.surface.id);
-                return mounted.surface.id;
+            } else if (!refreshesThroughOpen || mounted.regionId !== "main") {
+              if (
+                mounted.regionId !== "main" &&
+                mounted.regionId !== "left" &&
+                layout.state.regions[mounted.regionId].mode !== "open"
+              ) {
+                layout.restoreRegion(mounted.regionId);
               }
+              layout.focusSurface(mounted.surface.id);
+              // An open that refreshes through its params still refreshes
+              // them where the surface lives.
+              if (refreshesThroughOpen && inputs[0]?.params) {
+                layout.updateSurfaceParams(
+                  mounted.surface.id,
+                  inputs[0].params,
+                  inputs[0].title ? { title: inputs[0].title } : undefined,
+                );
+              }
+              notifySurfaceRevealed(mounted.surface.id);
+              return mounted.surface.id;
             }
           }
 
@@ -523,7 +547,9 @@ export function NavigationProvider({ children }: { children: ReactNode }) {
               : {}),
             navProvenance: markNavDriven("to"),
           }));
-          const openedId = layout.openSurface(navInputs[0]!);
+          const openedId = wantsMain
+            ? openWorkAreaTab(layout, navInputs[0]!)
+            : layout.openSurface(navInputs[0]!);
           for (const input of navInputs.slice(1)) {
             layout.openSurface(input);
           }
@@ -537,7 +563,7 @@ export function NavigationProvider({ children }: { children: ReactNode }) {
           });
         },
         openTerminalSurface: (entry) => {
-          layout.openSurface({
+          openWorkAreaTab(layout, {
             kind: "terminal",
             regionAffinity: "main",
             placement: "tab",
@@ -776,7 +802,10 @@ export function NavigationProvider({ children }: { children: ReactNode }) {
   const value = useMemo<Navigation>(
     () => ({
       to: (ref) => {
-        if (resolvesToFloatingExtensionSurface(layout.state, ref)) {
+        if (
+          resolvesToFloatingExtensionSurface(layout.state, ref) ||
+          resolvesToSessionOutsideMain(layout.state, ref)
+        ) {
           // Float-only focus/refresh leaves center unchanged — keep it out of center history.
           effects.enterView(ref);
           return;

@@ -567,6 +567,24 @@ export type ChatTranscriptContract = {
   ): void;
 };
 
+/** A Lens project as the composer's project picker offers it. */
+export type ChatProjectChoice = { id: string; name: string };
+
+export type ChatProjectScopeAction = {
+  /** The session's current project. `id` is null when the owner records the
+   * project by name only (Nexus agent metadata). Null means no project. */
+  current: { id: string | null; name: string | null } | null;
+  /** Honest reason the project cannot change from this pane. */
+  disabledReason?: string | null;
+  /** The owner cannot confirm the session's project right now: not read yet
+   *  for this visit, or a write's read-back failed. `current` is then only
+   *  the last value known to have been written (or null), the picker says
+   *  so, and no choice is ever treated as already current. */
+  unconfirmed?: boolean;
+  /** Record the choice for this pane's session; null clears it. */
+  select(project: ChatProjectChoice | null): Promise<void> | void;
+};
+
 export type ChatComposerContract = {
   mode: SendMode;
   draft?: string;
@@ -593,7 +611,12 @@ export type ChatComposerContract = {
   terminalDoor?: {
     label: string;
     disabledReason?: string | null;
-    onOpen(): void;
+    /** "agent" (default): the headed agent's live terminal. "shell" (T-910 story 3):
+     * the session's own Shell tab, opened or jumped to. Only the mark differs. */
+    kind?: "agent" | "shell";
+    /** `trusted`: the operator's own click or key (isTrusted), for doors that start a
+     * session Shell only on operator input (T-975). */
+    onOpen(input?: { trusted: boolean }): void;
   };
   /** v23 A-049: direct Compact action inside the Context ring popover that
    * preserves the composer draft and attachments. */
@@ -602,8 +625,18 @@ export type ChatComposerContract = {
     disabledReason?: string | null;
     run(): Promise<void> | void;
   };
-  /** v23 A-050: direct Open Brief action inside the Context ring popover. */
+  /** v23 A-050: direct Open Brief action inside the Context ring popover.
+   * T-969: also the pane's own Brief control beside the ring. The session
+   * owner opens THIS session's Brief in the window's rail (beside the pane
+   * when the pane is itself in the rail), whatever the pane's placement. */
   inspectBrief?: () => void;
+  /** T-969: why this session's Brief cannot open from its pane (for example
+   * a peer lane whose Brief lives on its own machine). Drawn as a disabled
+   * Brief control; ignored when inspectBrief is supplied. */
+  inspectBriefUnavailableReason?: string;
+  /** T-969: this pane's own project scope. The picker lists Lens projects and
+   * the session owner records the choice for ITS session only. */
+  projectScope?: ChatProjectScopeAction;
   /** v23 A-171: quiet channel scope description rendered under a channel composer. */
   channelFooter?: {
     name: string;
@@ -778,6 +811,8 @@ export type ChatQueueAddOnCapability = {
   sequence?: number;
   pendingMessages: PendingMessage[];
   removeQueuedMessage?(id: string): Promise<void> | void;
+  /** Client queue: explicit recovery of a held (failed) row. */
+  retryQueuedMessage?(id: string): Promise<void> | void;
   sendQueuedMessages?(ids?: string[]): Promise<void> | void;
   cancelQueuedMessage?(
     id: string,

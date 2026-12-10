@@ -55,6 +55,26 @@ Inputs: the call site (plugin ctx vs native module) + the target id/wire.
 - **Command bind** (`ctx.commands.bind(id)` plugin; `host.commands.register`
   native): id MUST be manifest-declared (plugin, already gated) OR a registered
   built-in palette id.
+- **Deliberate tab-in** (T-910 r2.1/r2.2; `ctx.nav.openSurface(id, params,
+  { asTab: true })` plugin side; `openAsTabInMain(open)` native side): the
+  SAME open runs as a deliberate tab beside main's one thing. A plugin never
+  reaches the layout store for it; `check:ui-architecture` rejects a
+  `@/stores/workbench/layout` import under `plugins/` (laneHeader's
+  pre-existing read is grandfathered).
+- **Backend admission** (T-910 r2.1/r2.2/r2.3; `ctx.backend.invoke(verb, args,
+  options)`; the same `createPluginBackendInvoke` seam for every plugin):
+  `{ read: true }` shares a read lane (24 in flight, FIFO; a read that waits
+  35 s is refused, never sent). `{ cleanup: key | true }` shares a cleanup
+  lane (16 in flight, never behind reads) and is an obligation: it is never
+  refused for waiting, and a send that fails or is refused stays owed and is
+  retried (1 s backoff doubling to 30 s) until one send succeeds. Owed
+  cleanup coalesces to one entry per key (without a string key, the verb and
+  its arguments): a newer cleanup of the key supersedes a waiting or
+  retrying older one, which settles undefined. Unmarked calls (Stop, sends,
+  status) are admitted at once. A plugin's reads plus cleanup hold at most 40
+  of the bridge's 96 pending invokes, so Stop always has room. The owner of a
+  backend watch starts a new watch only after its owed unwatches (the
+  backend's watch registries hold 64 entries).
 
 ### The plugin-vs-native split (pinned, not implicit)
 
@@ -82,6 +102,20 @@ Inputs: the call site (plugin ctx vs native module) + the target id/wire.
   the one prod bare call (`tauriCommands.ts:394`) is either namespaced or
   registered `builtin-exempt`. (Joint with C4 wire-naming; C4 owns the global
   `<domain>.*` hard gate, L8 owns the native-vs-plugin symmetry.)
+- **I6 deliberate-tab-door (T-910 r2.2)**: `ctx.nav.openSurface` with
+  `asTab` and native `openAsTabInMain` produce the same layout (main gains the
+  thing as a deliberate tab; an existing instance, floating or in another
+  pane, joins as a tab). Tests: `openInRail.manifest.test.tsx`,
+  `openAsTabInMain.test.tsx`; gate: `check:ui-architecture`.
+- **I7 admission-lanes (T-910 r2.2/r2.3)**: with the read and cleanup lanes
+  full (24 + 16 held), an interrupt is admitted and dispatched at once;
+  pending cleanup coalesces per key; a read that waits 35 s is refused; a
+  cleanup is never dropped before it is sent (waiting is not refused, a
+  failed or refused send is retried) and a new watch does not start ahead
+  of an owed unwatch. Tests:
+  `src/plugin/runtime/__tests__/backendInvoke.test.ts`,
+  `plugins/lens.nexus/ui/bridgeLoad.test.tsx`,
+  `plugins/lens.nexus/ui/ownedCleanup.test.tsx`.
 - **I4 builtin-exemptions-enumerated**: every built-in that does what a plugin
   cannot (opens a surface without manifest declaration, binds a palette command
   without manifest, calls a bare wire) appears in a `builtinDoors` registry with

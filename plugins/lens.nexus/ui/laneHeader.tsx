@@ -32,7 +32,7 @@ import { Identicon } from "@/ui/design/primitives";
 import { ModalDialog } from "@/ui/design/patterns/frames";
 import { registerModalEscapeDismissal } from "@/ui/workbench/overlays/escapeCoordinator";
 import { useLayoutPortOptional } from "@/stores/workbench/layout";
-import { isOperatorShellDrawerOpen } from "@/ui/scaffolds/shell/openFloatingShell";
+import { isShellTabOpen } from "@/ui/terminal/shellTabs";
 import { openChatOperatorShell, operatorSessionShellKey } from "@/ui/scaffolds/shell/operatorSessionSelection";
 import { PresentationMarkView } from "@/ui/workbench/chrome/header/PresentationMark";
 import {
@@ -296,6 +296,8 @@ export function buildLaneHeader({
     label: state.label,
     display: "icon",
     tone: state.tone,
+    // T-910 story 2 (main-v4 "Timber ●"): the chat tab shows this same dot.
+    tab: true,
     icon: state.id === "held" ? <SquareTerminal aria-hidden="true" /> : <StateDot />,
   });
   if (
@@ -539,7 +541,7 @@ function useAgentLaneHeader(ui: NexusUi, params: LaneParams, binding: SurfaceRen
     let cancelled = false;
     void ui.ctx.backend.invoke<{ runtimes: NexusRuntime[] }>("agent_runtimes", {
       agentId: liveAuthority.agentId, expectedGatewayUrl: liveAuthority.gatewayUrl,
-    }).then(result => {
+    }, { read: true }).then(result => {
       if (cancelled) return;
       const rows = result.runtimes.filter(row => row.agentId === liveAuthority.agentId && row.runtimeId === liveAuthority.sessionId);
       setRestRead({ owner: liveAuthority, runtime: selectRuntime(rows) });
@@ -664,7 +666,7 @@ function useAgentLaneHeader(ui: NexusUi, params: LaneParams, binding: SurfaceRen
     sessionId: authority.sessionId,
     node: authority.node,
   });
-  const shellOpen = Boolean(layout && shellKey && isOperatorShellDrawerOpen(layout, { sessionKey: shellKey }));
+  const shellOpen = Boolean(layout && shellKey && isShellTabOpen(layout, { sessionKey: shellKey }));
   const frameKey = useSurfaceFrameKey();
   const shellWaiting = !layout || !shellKey || !frameKey;
   const onOpenShell = useCallback(() => {

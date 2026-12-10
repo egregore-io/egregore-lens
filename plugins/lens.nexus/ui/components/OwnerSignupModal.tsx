@@ -251,6 +251,7 @@ export function OwnerSignupModal({
         title={title}
         onClose={onClose}
         returnFocusTo={returnFocusTo !== undefined ? returnFocusTo : fallbackReturnFocusRef.current}
+        overlayClassName="nx-modal-overlay"
         panelClassName="nx-modal-panel nx-dev-modal-panel nx-su-dlg"
         panelProps={{ "data-testid": "owner-signup-modal" }}
         footer={footer}

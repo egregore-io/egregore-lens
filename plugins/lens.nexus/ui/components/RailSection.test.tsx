@@ -470,6 +470,11 @@ describe("NexusRailSection launch affordance", () => {
     fireEvent.click(channelMore);
     const channelMenu = screen.getByRole("menu");
     expect(channelMenu.contains(document.activeElement)).toBe(true);
+    // T-910 r2: "Open as tab in main" follows "Open channel".
+    fireEvent.keyDown(channelMenu, { key: "ArrowDown" });
+    expect(document.activeElement).toBe(
+      screen.getByRole("menuitem", { name: "Open as tab in main" }),
+    );
     fireEvent.keyDown(channelMenu, { key: "ArrowDown" });
     expect(document.activeElement).toBe(
       screen.getByRole("menuitem", { name: "Open in right rail" }),

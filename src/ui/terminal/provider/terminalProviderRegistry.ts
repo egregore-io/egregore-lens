@@ -12,12 +12,19 @@ export type TerminalExit = Readonly<{ exitCode: number | null; signal: number | 
  * Output may arrive chunked (the local Electron/Tauri event bridge caps payload size), so
  * consumers must treat each `onOutput` call as a fragment, not a full frame.
  */
+/** Provenance of an output fragment. `history` marks replayed scrollback, not live output. */
+export type TerminalOutputMeta = { history?: boolean };
+
 export type TerminalConnection = {
   /** Fresh connections supply a current screen. Live-only streams cannot be cached or restarted. */
   replayStrategy?: "fresh-connection" | "live-only";
   /** Exact native attachment for a session-owned operator Shell only. */
   operatorShellAttachId?: string;
-  onOutput(listener: (data: string | Uint8Array) => void): () => void;
+  /**
+   * `meta.history` marks replayed scrollback: it is painted, but terminal query replies it
+   * provokes are never written back to the live endpoint.
+   */
+  onOutput(listener: (data: string | Uint8Array, meta?: TerminalOutputMeta) => void): () => void;
   /**
    * The endpoint's AUTHORITATIVE pty size, declared by the owning side (the nexus daemon
    * sends it on attach, before the screen snapshot). Optional — legacy providers never fire

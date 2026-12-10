@@ -323,10 +323,12 @@ async def test_owner_auth_signup_revoke_and_relay_consent_bridge_commands():
         if request.url.path == "/api/v1/devices/owner/revoke":
             return httpx.Response(
                 200,
+                # The Gateway's real reply (routes.ts owner/revoke), not a single device.
                 json={
                     "ok": True,
-                    "deviceId": "owner",
-                    "status": "revoked",
+                    "scope": "everywhere",
+                    "revokedDeviceIds": ["dev_owner_1"],
+                    "revokedCount": 1,
                     "revokedSessions": 2,
                     "policyRevision": 6,
                 },

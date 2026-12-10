@@ -3267,11 +3267,13 @@ export async function resetProjectManagerToAuto(
   return normaliseProjectManagerWriteResult(raw, project_id);
 }
 
+/** Associates a session with a project. The backend acknowledges with `true`
+ *  (and emits `projects_changed`); it returns no session meta. */
 export async function setSessionProject(
   session_id: string,
   options: { project_id?: string | null; project_name?: string | null },
-): Promise<SessionMeta> {
-  return invokeBackend<SessionMeta>("projects.set_session_project", {
+): Promise<boolean> {
+  return invokeBackend<boolean>("projects.set_session_project", {
     session_id,
     project_id: options.project_id ?? null,
     project_name: options.project_name ?? null,

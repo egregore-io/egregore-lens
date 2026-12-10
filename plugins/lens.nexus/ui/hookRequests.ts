@@ -274,7 +274,7 @@ export class HookRequestStore {
         if (this.watches.get(key) !== watch) return;
         watch.started = true;
         try {
-          await this.ctx.backend.invoke("hook_requests_watch", { watchId: watch.id, ...lane });
+          await this.ctx.backend.invoke("hook_requests_watch", { watchId: watch.id, ...lane }, { read: true });
         } catch {
           if (this.watches.get(key) === watch) this.stop(watch);
         } finally {
@@ -290,8 +290,11 @@ export class HookRequestStore {
     );
   }
 
+  /** T-910 r2.3: the unwatch is an obligation the invoke seam keeps until it
+   *  is sent (retried, never refused for waiting); it stays in
+   *  pendingUnwatches until then, so a new watch starts only after it. */
   private unwatch(watchId: string): Promise<void> {
-    const done = Promise.resolve(this.ctx.backend.invoke("hook_requests_unwatch", { watchId }))
+    const done = Promise.resolve(this.ctx.backend.invoke("hook_requests_unwatch", { watchId }, { cleanup: `hook_requests_unwatch:${watchId}` }))
       .then(() => undefined)
       .catch(() => undefined)
       .finally(() => {

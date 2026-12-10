@@ -12,7 +12,6 @@
 import {
   useCallback,
   useEffect,
-  useLayoutEffect,
   useRef,
   useState,
   type HTMLAttributes,
@@ -46,6 +45,7 @@ import type {
 } from "./surfaceHeader";
 import { placementLabel, surfaceFramePolicy, type SurfaceFrameAction } from "./surfaceFrameActions";
 import "./surfaceFrame.css";
+import { useWidthFoldLevel } from "./widthFoldLevel";
 
 export type FoldLevel = 0 | 1 | 2 | 3 | 4;
 
@@ -59,19 +59,6 @@ export function foldLevelForWidth(width: number): FoldLevel {
   return 0;
 }
 
-function useFoldLevel(ref: React.RefObject<HTMLElement | null>): FoldLevel {
-  const [level, setLevel] = useState<FoldLevel>(0);
-  useLayoutEffect(() => {
-    const el = ref.current;
-    if (!el || typeof ResizeObserver === "undefined") return undefined;
-    const measure = () => setLevel(foldLevelForWidth(el.getBoundingClientRect().width));
-    measure();
-    const observer = new ResizeObserver(measure);
-    observer.observe(el);
-    return () => observer.disconnect();
-  }, [ref]);
-  return level;
-}
 
 /** Items still in the row at this fold level, and those moved into ⋯. */
 export function splitFoldedItems(
@@ -90,7 +77,8 @@ export function splitFoldedItems(
   return { shown, folded };
 }
 
-function ItemView({ item, compact }: { item: SurfaceHeaderItem; compact: boolean }) {
+/** One declared header item, as the row draws it (the pane tab reuses it). */
+export function ItemView({ item, compact }: { item: SurfaceHeaderItem; compact: boolean }) {
   const iconOnly = item.display === "icon" || (compact && item.icon !== undefined);
   const title = item.disabled ? `${item.label}: ${item.disabled}` : item.label;
   const common = {
@@ -305,14 +293,19 @@ export function SurfaceFrameContextMenuContent({
   title,
   placement,
   actions,
+  items = [],
 }: {
   surfaceId: string;
   title: string;
   placement: SurfacePlacement;
   actions: readonly SurfaceFrameAction[];
+  /** The surface's own header items marked `tabMenu` (plain actions only). */
+  items?: readonly SurfaceHeaderItem[];
 }) {
+  const tabMenuItems = items.filter((item) =>
+    item.tabMenu && item.onSelect && item.menuContent === undefined && !item.options);
   return (
-    <FrameMenuContent surfaceId={surfaceId} kind="context" title={title} placement={placement} folded={[]} actions={actions} />
+    <FrameMenuContent surfaceId={surfaceId} kind="context" title={title} placement={placement} folded={tabMenuItems} actions={actions} />
   );
 }
 
@@ -421,8 +414,8 @@ export function SurfaceFrameRow({
   className,
   ...rowProps
 }: SurfaceFrameRowProps) {
-  const rowRef = useRef<HTMLElement | null>(null);
-  const level = useFoldLevel(rowRef);
+  const [rowElement, setRowElement] = useState<HTMLElement | null>(null);
+  const level = useWidthFoldLevel(rowElement, foldLevelForWidth);
   const [menuOpen, setMenuOpen] = useState(false);
   const identity = decl?.identity;
   const title = identity?.title ?? frameTitle;
@@ -551,7 +544,7 @@ export function SurfaceFrameRow({
 
   return (
     <header
-      ref={rowRef}
+      ref={setRowElement}
       className={cn("lens-surface-frame-row", className)}
       data-surface-frame-row={placement}
       data-frame-shortcut-owner={surfaceId}

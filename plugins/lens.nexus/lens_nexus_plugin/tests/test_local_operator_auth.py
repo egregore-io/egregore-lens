@@ -792,3 +792,345 @@ def test_link_admin_transport_restricts_route_traversal_and_method_before_attach
         ]
 
     asyncio.run(exercise())
+
+
+def test_agent_memory_settings_use_the_admin_scoped_link_credential_not_control(setup):
+    """Owner, Lens 7.2 + Nexus 7.3: 'Memory & restarts' showed 'HTTP 403: missing required scope:
+    admin:*'. The Gateway gates /api/v1/admin/settings/* on admin:*, and the control credential
+    deliberately excludes it. Memory settings must ride the existing admin-scoped LinkAdminAuth
+    (as remote-access settings already do), never widen the control credential."""
+    from lens_nexus_plugin.bridge_models import (
+        NexusAgentMemorySettingsGetArgs,
+        NexusAgentMemorySettingsSetArgs,
+        NexusGlobalMemorySettings,
+    )
+
+    settings = {
+        "defaults": {"memoryHigh": "2G", "memoryMax": "3G", "harnesses": {}},
+        "global": {"memoryHigh": "2G", "memoryMax": "3G"},
+        "harnesses": {},
+        "agents": {},
+        "applyPolicy": "next_natural_restart",
+    }
+    admin_calls = []
+
+    def handler(request):
+        path = request.url.path
+        # T-1108 Part B: credentials are minted at POST /api/v1/auth/tokens with the daemon's
+        # operator token (the open /api/v1/auth/operator-token route is gone).
+        if path == "/api/v1/auth/tokens" and json.loads(request.content)["scopes"] == ["admin:*"]:
+            setup.requests.append(request)
+            assert request.headers.get("x-nexus-operator-token") == "nx_op_test"
+            return httpx.Response(201, json=token(
+                scopes=["admin:*"], tokenId="link-id", familyId="link-family",
+                accessToken="link-admin-access", refreshToken="link-admin-refresh"))
+        if path == "/api/v1/admin/settings/agent-memory":
+            bearer = request.headers.get("Authorization")
+            admin_calls.append((request.method, bearer))
+            if bearer != "Bearer link-admin-access":
+                return httpx.Response(403, json={"error": {
+                    "code": "forbidden", "message": "missing required scope: admin:*"}})
+            if request.method == "PUT":
+                body = json.loads(request.content)
+                return httpx.Response(200, json={**settings, "global": body["global"]})
+            return httpx.Response(200, json=settings)
+        return setup.handler(request)
+
+    setup.install(handler)
+
+    async def exercise():
+        await setup.backend._nexus()
+        got = await setup.backend.agent_memory_settings_get(
+            NexusAgentMemorySettingsGetArgs(expectedGatewayUrl=GATEWAY), None)
+        assert got.global_settings.memory_max == "3G"
+        saved = await setup.backend.agent_memory_settings_set(
+            NexusAgentMemorySettingsSetArgs(
+                expectedGatewayUrl=GATEWAY,
+                **{"global": NexusGlobalMemorySettings(memoryHigh="2.5G", memoryMax="4G"),
+                   "harnesses": {}, "agents": {}}),
+            None)
+        assert saved.global_settings.memory_max == "4G"
+
+    asyncio.run(exercise())
+    assert admin_calls == [("GET", "Bearer link-admin-access"), ("PUT", "Bearer link-admin-access")]
+    # The control credential stays without admin:*.
+    assert "admin:*" not in local_operator_auth.CONTROL_SCOPES
+
+
+def test_anonymous_dm_history_401_and_inbox_times_never_lock_out_local_operator(setup, tmp_path):
+    """Batch 8 regression: inbox_times -> dm_history(me=owner) issues an anonymous GET.
+    On Part B Gateway (no unsigned loopback fallback), that anonymous GET returns 401.
+    An anonymous request never presented the control bearer, so its 401 MUST NOT
+    reject _control_auth, bump source generation, or latch _control_auth_stopped."""
+    from lens.plugin import PluginCommandError
+    from lens_nexus_plugin.bridge_models import NexusInboxTimesArgs
+
+    setup.backend._host.storage_dir = tmp_path
+    seen: list[tuple[str, str, str | None]] = []
+
+    def handler(request):
+        path = request.url.path
+        auth_header = request.headers.get("Authorization")
+        seen.append((request.method, path, auth_header))
+        if path == "/api/v1/dms/triage/history":
+            if auth_header != "Bearer control-access":
+                return httpx.Response(
+                    401,
+                    json={"error": {"code": "unauthorized", "message": "not logged in"}},
+                )
+            return httpx.Response(200, json={"entries": []})
+        if path == "/api/v1/history":
+            if auth_header != "Bearer control-access":
+                return httpx.Response(
+                    401,
+                    json={"error": {"code": "unauthorized", "message": "not logged in"}},
+                )
+            return httpx.Response(200, json={"entries": []})
+        if path == "/api/v1/messages/m_dm_1":
+            if auth_header != "Bearer control-access":
+                return httpx.Response(
+                    401,
+                    json={"error": {"code": "unauthorized", "message": "not logged in"}},
+                )
+            return httpx.Response(
+                200,
+                json={
+                    "id": "m_dm_1",
+                    "from": "triage",
+                    "to": "Operator",
+                    "content": "hi",
+                    "createdAt": 1_700_000_000_000,
+                },
+            )
+        if path == "/api/v1/messages/m_dm_missing":
+            return httpx.Response(404, json={"error": {"code": "not_found", "message": "missing"}})
+        if path == "/api/v1/members":
+            if auth_header != "Bearer control-access":
+                return httpx.Response(
+                    401,
+                    json={"error": {"code": "unauthorized", "message": "not logged in"}},
+                )
+            return httpx.Response(200, json={"members": []})
+        return setup.handler(request)
+
+    setup.install(handler)
+
+    async def exercise():
+        initial = await setup.backend.status(NexusEmptyArgs(), None)
+        assert initial.write_authenticated is True
+        assert setup.backend._control_auth_stopped is False
+
+        # Reproduces the live batch 8 lockout ~3s after Lens launch:
+        # m_dm_missing 404s on exact read and forces inbox_times down the
+        # client.messages.dm_history(name, me=body.owner) -> anonymous=True path.
+        dated = await setup.backend.inbox_times(
+            NexusInboxTimesArgs(
+                expectedGatewayUrl=GATEWAY,
+                owner="Operator",
+                items=[
+                    {"id": "m_dm_1", "sender": "triage"},
+                    {"id": "m_dm_missing", "sender": "triage"},
+                ],
+            ),
+            None,
+        )
+        assert dated.times == {"m_dm_1": 1_700_000_000_000}
+        assert ("GET", "/api/v1/dms/triage/history", None) in seen
+        assert setup.backend._control_auth_stopped is False
+        assert setup.backend._write_authenticated(GATEWAY) is True
+
+        # Direct anonymous _get 401 must also raise a normal HTTP error without killing control auth.
+        with pytest.raises(PluginCommandError) as exc_info:
+            await setup.backend._get(
+                "/api/v1/dms/triage/history",
+                params={"me": "Operator"},
+                anonymous=True,
+            )
+        assert "Gateway control request unavailable" not in str(exc_info.value)
+        assert setup.backend._control_auth_stopped is False
+        assert setup.backend._write_authenticated(GATEWAY) is True
+
+        # Subsequent authenticated reads continue on the same minted control bearer.
+        members = await setup.backend._get("/api/v1/members")
+        assert members == {"members": []}
+
+    asyncio.run(exercise())
+    assert ("GET", "/api/v1/dms/triage/history", None) in seen
+    assert ("GET", "/api/v1/members", "Bearer control-access") in seen
+    assert [r.url.path for r in setup.requests].count("/api/v1/auth/tokens") == 1
+
+
+def test_failed_password_login_restores_local_operator_control_and_link_auth(setup):
+    """Batch 8 regression: attempting password login when signup_disabled (403) or
+    rejected (401) must NOT leave _control_auth_stopped / _link_auth_stopped latched
+    True on this machine when no explicit credentials were stored."""
+    from lens.plugin import PluginCommandError
+    from lens_nexus_plugin.bridge_models import (
+        NexusLinksListArgs,
+        NexusLoginArgs,
+        NexusOwnerAuthStateArgs,
+    )
+
+    def handler(request):
+        path = request.url.path
+        auth_header = request.headers.get("Authorization")
+        if path == "/api/login" and request.method == "POST":
+            return httpx.Response(
+                403,
+                json={"error": {"code": "signup_disabled", "message": "Passkey sign-up required"}},
+            )
+        if path == "/api/v1/auth/tokens":
+            payload = json.loads(request.content)
+            if payload["scopes"] == ["admin:*"]:
+                return httpx.Response(
+                    201,
+                    json=token(
+                        scopes=["admin:*"],
+                        tokenId="link-id",
+                        familyId="link-family",
+                        accessToken="link-admin-access",
+                        refreshToken="link-admin-refresh",
+                    ),
+                )
+            return httpx.Response(201, json=token())
+        if path == "/api/v1/messages/m_dm_missing":
+            return httpx.Response(404, json={"error": {"code": "not_found", "message": "missing"}})
+        if path == "/api/v1/members":
+            if auth_header != "Bearer control-access":
+                return httpx.Response(401, json={"error": {"code": "unauthorized", "message": "not logged in"}})
+            return httpx.Response(200, json={"members": []})
+        if path == "/api/v1/links":
+            if auth_header != "Bearer link-admin-access":
+                return httpx.Response(401, json={"error": {"code": "unauthorized", "message": "not logged in"}})
+            return httpx.Response(200, json={"node": "workstation", "links": []})
+        if path == "/api/v1/device-auth/info":
+            if auth_header != "Bearer link-admin-access":
+                return httpx.Response(401, json={"error": {"code": "unauthorized", "message": "not logged in"}})
+            return httpx.Response(
+                200,
+                json={
+                    "nodeId": "node-local-1",
+                    "keyEpoch": 1,
+                    "ownerEnrolled": False,
+                    "ownerName": None,
+                    "webAuthnRpId": None,
+                    "remoteAccessEnabled": True,
+                },
+            )
+        return setup.handler(request)
+
+    setup.install(handler)
+
+    async def exercise():
+        initial = await setup.backend.status(NexusEmptyArgs(), None)
+        assert initial.write_authenticated is True
+        links_before = await setup.backend.links_list(
+            NexusLinksListArgs(expectedGatewayUrl=GATEWAY), None
+        )
+        assert links_before.node == "workstation"
+
+        with pytest.raises(PluginCommandError, match="403"):
+            await setup.backend.login(NexusLoginArgs(name="Operator", password="pw"), None)
+
+        assert not setup.backend._has_explicit_credentials()
+        assert setup.backend._control_auth_stopped is False
+        assert setup.backend._link_auth_stopped is False
+
+        # Local automatic sign-in + Devices/Owner admin routes both work again immediately.
+        after_status = await setup.backend.status(NexusEmptyArgs(), None)
+        assert after_status.write_authenticated is True
+        members = await setup.backend._get("/api/v1/members")
+        assert members == {"members": []}
+        links_after = await setup.backend.links_list(
+            NexusLinksListArgs(expectedGatewayUrl=GATEWAY), None
+        )
+        assert links_after.node == "workstation"
+        owner_state = await setup.backend.owner_auth_state(
+            NexusOwnerAuthStateArgs(expectedGatewayUrl=GATEWAY), None
+        )
+        assert owner_state.owner_enrolled is False
+
+    asyncio.run(exercise())
+
+
+def test_anonymous_get_keeps_trust_env_false_and_post_body_scope_check(setup, monkeypatch):
+    """Timber H1 + legacy post-body scope check: anonymous _get under local-operator auth
+    must still build AsyncClient with trust_env=False and follow_redirects=False (never
+    honoring ambient proxy/TLS env vars), must still enforce post-body scope ownership on
+    anonymous 200 responses, and must not reject _control_auth on anonymous 401."""
+    from lens.plugin import PluginCommandError
+
+    client_kwargs: list[dict] = []
+
+    class _SwitchingStream(httpx.AsyncByteStream):
+        def __init__(self, on_read):
+            self._on_read = on_read
+
+        async def __aiter__(self):
+            self._on_read()
+            yield b'{"entries": []}'
+
+        async def aclose(self):
+            return None
+
+    mode = ["401"]
+
+    def handler(request):
+        if request.url.path == "/api/v1/dms/triage/history":
+            assert request.headers.get("Authorization") is None
+            if mode[0] == "401":
+                return httpx.Response(
+                    401,
+                    json={"error": {"code": "unauthorized", "message": "not logged in"}},
+                )
+            return httpx.Response(
+                200,
+                headers={"content-type": "application/json"},
+                stream=_SwitchingStream(lambda: setup.selected.__setitem__(0, "http://localhost:19998")),
+            )
+        return setup.handler(request)
+
+    setup.install(handler)
+    # Re-wrap the installed transport-bound AsyncClient factory so we observe exact kwargs.
+    installed_client = httpx.AsyncClient
+
+    def _spy_client(*args, **kwargs):
+        client_kwargs.append({
+            "trust_env": kwargs.get("trust_env", True),
+            "follow_redirects": kwargs.get("follow_redirects", False),
+            "has_hooks": bool(kwargs.get("event_hooks")),
+        })
+        return installed_client(*args, **kwargs)
+
+    monkeypatch.setattr(httpx, "AsyncClient", _spy_client)
+
+    async def exercise():
+        st = await setup.backend.status(NexusEmptyArgs(), None)
+        assert st.write_authenticated is True
+        client_kwargs.clear()
+
+        # 1. Anonymous 401 must use trust_env=False, follow_redirects=False, and keep control auth alive.
+        with pytest.raises(PluginCommandError):
+            await setup.backend._get(
+                "/api/v1/dms/triage/history",
+                params={"me": "Operator"},
+                anonymous=True,
+            )
+        assert len(client_kwargs) == 1
+        assert client_kwargs[0]["trust_env"] is False
+        assert client_kwargs[0]["follow_redirects"] is False
+        assert setup.backend._control_auth_stopped is False
+        assert setup.backend._write_authenticated(GATEWAY) is True
+
+        # 2. Legacy anonymous 200 must still fail closed if gateway source changes mid-body.
+        mode[0] = "200-switch"
+        with pytest.raises(PluginCommandError, match="scope changed"):
+            await setup.backend._get(
+                "/api/v1/dms/triage/history",
+                params={"me": "triage"},
+                anonymous=True,
+            )
+
+    asyncio.run(exercise())
+
+

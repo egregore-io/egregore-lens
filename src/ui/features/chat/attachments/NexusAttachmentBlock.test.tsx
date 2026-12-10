@@ -46,7 +46,7 @@ describe("NexusAttachmentCards", () => {
 
     fireEvent.click(screen.getByRole("link", { name: "Open attachment image.png" }));
 
-    expect(requestPaneActivation).toHaveBeenCalledExactlyOnceWith("files", { slot: "right", reveal: true, filesMode: "edit" });
+    expect(requestPaneActivation).toHaveBeenCalledExactlyOnceWith("files", { reveal: true, filesMode: "edit" });
     expect(requestExplorerFileOpen).toHaveBeenCalledExactlyOnceWith(
       "/tmp/egregore-lens/attachments/image.png", { targetSurfaceId: "rail-editor" },
     );

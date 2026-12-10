@@ -1,5 +1,6 @@
 import {
   isOptionalRegion,
+  surfaceOpenInputFromInstance,
   TILING_REGION_IDS,
   type FloatingDockTarget,
   type FloatingOverlay,
@@ -46,8 +47,19 @@ import {
   assertExclusiveInputHasExit,
   assertNavProvenance,
   EXEMPT_LAYOUT_BOOTSTRAP,
+  EXEMPT_PANE_TAB_OPEN,
   EXEMPT_REDUCER_STRUCTURAL,
 } from "../contracts/conformanceGate";
+import {
+  findLeafById,
+  leafHoldingSurface,
+  leafTabIds,
+  treeLeaves,
+  resolvePaneTarget,
+  type PaneEdge,
+  type PaneTarget,
+  type TabDropTarget,
+} from "./paneTabs";
 import { buildRegionVacancyContract } from "../contracts/buildRegionVacancyContract";
 import { defaultDetachableForSurface } from "../surfaces/surfacePaneIds";
 import {
@@ -99,9 +111,7 @@ export type OpenResult = {
 // --- Tree primitives -------------------------------------------------------
 
 export function leaves(node: TileNode | null): TileLeaf[] {
-  if (!node) return [];
-  if (node.type === "leaf") return [node];
-  return [...leaves(node.children[0]), ...leaves(node.children[1])];
+  return treeLeaves(node);
 }
 
 function leafHasSurface(leaf: TileLeaf, surfaceId: string): boolean {
@@ -112,9 +122,7 @@ function leafHasSurface(leaf: TileLeaf, surfaceId: string): boolean {
 }
 
 function leafSurfaceIds(leaf: TileLeaf): string[] {
-  if (!leaf.tabSurfaceIds?.length) return [leaf.surfaceId];
-  const ids = [...leaf.tabSurfaceIds, leaf.surfaceId];
-  return [...new Set(ids)];
+  return leafTabIds(leaf);
 }
 
 function insertTabAt(
@@ -811,6 +819,14 @@ function matchingSurface(
       if (
         input.extensionSurfaceId &&
         surface.extensionSurfaceId !== input.extensionSurfaceId
+      ) {
+        continue;
+      }
+      // An app page is its contribution (T-910: pages are tabs now, so two
+      // different pages can be open side by side; one kind is not one page).
+      if (
+        input.kind === "page" &&
+        !sameDurableValue(surface.params?.contributionId, input.params?.contributionId)
       ) {
         continue;
       }
@@ -1577,7 +1593,30 @@ function focusExistingSurface(
   };
 }
 
+/**
+ * Open `input` as THE content of a region. In the work area (main) only a
+ * takeover replaces the whole region (an exclusive claim, or a region held
+ * by one); every other open is a tab (`openTab`), so the panes and tabs
+ * already open stay (T-910 story 1).
+ */
 export function replaceRegionSurface(
+  state: WorkbenchLayoutState,
+  regionId: Exclude<RegionId, "left">,
+  input: SurfaceOpenInput,
+  ids: IdFactory,
+): OpenResult {
+  if (
+    regionId === "main" &&
+    input.regionClaim !== "exclusive" &&
+    !regionHoldsExclusiveSurface(state.surfaces, state.regions.main.tree)
+  ) {
+    const result = openTab(state, input, ids, { requireNavProvenance: true });
+    return { state: result.state, surfaceId: result.surfaceId };
+  }
+  return replaceWholeRegionSurface(state, regionId, input, ids);
+}
+
+function replaceWholeRegionSurface(
   state: WorkbenchLayoutState,
   regionId: Exclude<RegionId, "left">,
   input: SurfaceOpenInput,
@@ -2368,9 +2407,11 @@ export function moveSurface(
     }
   }
 
-  // Re-home the surface affinity and attach to target.
+  // Re-home the surface affinity and attach to target. A move is not a
+  // deliberate tab-in (T-910 r2): the mark is dropped.
+  const { tabbedIn: _wasTabbedIn, ...unmarked } = surface;
   const movedSurface: SurfaceInstance = {
-    ...surface,
+    ...unmarked,
     regionAffinity: targetRegion,
     ...(unlockingBoundChatOutOfMain
       ? { closePolicy: defaultClosePolicy(targetRegion, false) }
@@ -2385,9 +2426,40 @@ export function moveSurface(
   }
   const existingTargetTree = target.tree ? closeLeaf(target.tree, surfaceId) : null;
   const movedLeaf: TileLeaf = { id: ids("leaf"), type: "leaf", surfaceId };
+  // T-910 r2 (Owner): moving into main (Move to center, Back to a rail
+  // instance) is an ordinary open: the placement table decides, so it
+  // replaces main's one thing. "Open as tab in main" is the way to tab in.
+  const mainResolution =
+    targetRegion === "main" && existingTargetTree && !targetSurfaceId
+      ? resolvePaneTarget(
+          { ...next, regions: { ...next.regions, main: { ...target, tree: existingTargetTree } } },
+          surfaceOpenInputFromInstance(movedSurface),
+          { target: "main" },
+        )
+      : null;
   let targetTree: TileNode;
   if (!existingTargetTree) {
     targetTree = movedLeaf;
+  } else if (mainResolution?.kind === "replace") {
+    const replaced = replaceOneThingInLeafById(existingTargetTree, mainResolution.leafId, surfaceId, next.surfaces);
+    targetTree = replaced.tree;
+    if (replaced.appended) {
+      next = { ...next, surfaces: markDeliberateTabIn(next.surfaces, existingTargetTree, mainResolution.leafId, surfaceId) };
+    } else if (replaced.inheritsMark) {
+      next = { ...next, surfaces: { ...next.surfaces, [surfaceId]: { ...movedSurface, tabbedIn: true } } };
+    }
+  } else if (mainResolution?.kind === "tab") {
+    targetTree = activateSurfaceInTree(
+      insertTabIntoLeafById(existingTargetTree, mainResolution.leafId, surfaceId),
+      surfaceId,
+    );
+    // T-910 r2.1 (item 4): the static Files tab joins main the same way
+    // whichever path brings it: marked (and main's base with it), so the next
+    // ordinary open does not replace it.
+    next = {
+      ...next,
+      surfaces: markDeliberateTabIn(next.surfaces, existingTargetTree, mainResolution.leafId, surfaceId),
+    };
   } else {
     const anchor =
       (targetSurfaceId && findLeaf(existingTargetTree, targetSurfaceId)
@@ -2678,6 +2750,72 @@ function surfaceMatchesOpenInput(
       input,
     ) !== null
   );
+}
+
+/** T-910 r2.3: another tab of `leafId` (main) that is the same thing as
+ *  `surface`, by surfaceMatchesOpenInput, else null. */
+export function sameThingInLeaf(
+  state: WorkbenchLayoutState,
+  leafId: string,
+  surface: SurfaceInstance,
+): string | null {
+  const leaf = state.regions.main.tree ? findLeafById(state.regions.main.tree, leafId) : null;
+  if (!leaf) return null;
+  const probe = normalizeSurfaceOpenInput(surfaceOpenInputFromInstance(surface));
+  for (const id of leafTabIds(leaf)) {
+    const other = state.surfaces[id];
+    if (id !== surface.id && other && surfaceMatchesOpenInput(other, probe)) return id;
+  }
+  return null;
+}
+
+export type OpenTabLocation =
+  | { placement: "tiled"; surface: SurfaceInstance; regionId: RegionId }
+  | { placement: "parked"; surface: SurfaceInstance; regionId: RegionId }
+  | { placement: "floating"; surface: SurfaceInstance; overlayId: string };
+
+/**
+ * One instance per thing (T-910 story 1): where the open thing this open
+ * asks for already lives, by the same match every open uses
+ * (surfaceMatchesOpenInput: chat binding, session, terminal endpoint,
+ * extension view, page, dedupe params, cardinality). The work area (main) is
+ * searched first, then the bottom, right and left regions, then floats (a
+ * history restore, ignoreFloatingMatch, skips floats), then the trees a
+ * closed region keeps.
+ */
+export function findOpenTab(
+  state: WorkbenchLayoutState,
+  rawInput: SurfaceOpenInput,
+): OpenTabLocation | null {
+  // Compare like with like: surfaces hold normalized bindings (a native
+  // chat's session id becomes its egregore.session binding).
+  const input = normalizeSurfaceOpenInput(rawInput);
+  const matches = (surfaceId: string) => {
+    const surface = state.surfaces[surfaceId];
+    return surface && surfaceMatchesOpenInput(surface, input) ? surface : null;
+  };
+  const order = ["main", "bottom", "right", "left"] as const;
+  for (const regionId of order) {
+    for (const id of surfaceIdsInTree(state.regions[regionId]?.tree ?? null)) {
+      const surface = matches(id);
+      if (surface) return { placement: "tiled", surface, regionId };
+    }
+  }
+  if (!input.ignoreFloatingMatch) {
+    for (const overlay of state.floating) {
+      const surface = matches(overlay.ref.surfaceId);
+      if (surface) return { placement: "floating", surface, overlayId: overlay.id };
+    }
+  }
+  for (const regionId of order) {
+    const region = state.regions[regionId];
+    if (!region || region.mode === "open") continue;
+    for (const id of surfaceIdsInTree(region.previousTree ?? null)) {
+      const surface = matches(id);
+      if (surface) return { placement: "parked", surface, regionId };
+    }
+  }
+  return null;
 }
 
 /**
@@ -3812,4 +3950,442 @@ export function healLeftRailPanes(
     leftPanes: markActiveLeftPanes(surviving, nextActive),
     activeLeftPaneId: nextActive,
   });
+}
+
+// --- Panes and tabs (T-910 story 1) -----------------------------------------
+
+export type OpenTabOptions = {
+  /** Where the tab goes; absent, the kind's default (paneTabs DEFAULT_PANE_TARGET). */
+  target?: PaneTarget;
+  /** The surface the open came from (its pane is "the current pane"). */
+  from?: string | null;
+  /** T-910 r2: "Open as tab in main": a tab beside main's one thing, not in
+   * its place (a deliberate tab-in; main's strip shows). */
+  asTab?: boolean;
+  /** Keep the navigation gate: an open with no navigation provenance fails
+   * (the `replaceRegionSurface("main")` door). Otherwise the tab open is its
+   * own exemption and the layout announces the main focus for history. */
+  requireNavProvenance?: boolean;
+};
+
+export type OpenTabResult = OpenResult & {
+  /** True when the open found the thing already open and focused it. */
+  jumped: boolean;
+};
+
+function splitLeafById(
+  tree: TileNode,
+  leafId: string,
+  edge: PaneEdge,
+  newLeaf: TileLeaf,
+  splitId: string,
+): TileNode {
+  const leaf = findLeafById(tree, leafId);
+  if (!leaf) return tree;
+  const direction: TileDirection = edge === "left" || edge === "right" ? "row" : "column";
+  const before = edge === "left" || edge === "top";
+  const split: TileSplit = {
+    id: splitId,
+    type: "split",
+    direction,
+    children: before ? [newLeaf, leaf] : [leaf, newLeaf],
+    sizes: [0.5, 0.5],
+  };
+  return replaceNodeById(tree, leafId, split);
+}
+
+function replaceLeafById(tree: TileNode, leafId: string, next: TileLeaf): TileNode {
+  return replaceNodeById(tree, leafId, next);
+}
+
+/**
+ * T-910 r2.1 (item 6, Owner: Timber plus 13 tabbed-in agents came back without
+ * Timber): a deliberate tab-in to a pane makes the pane's shown base part of
+ * the set the user built, so a restore keeps it too. Only the shown base is
+ * marked: an old non-deliberate pile still prunes to it. One helper for every
+ * deliberate path (openTab "as tab"/named pane/Files, moveTab, moveSurface).
+ */
+function markDeliberateTabIn(
+  surfaces: WorkbenchLayoutState["surfaces"],
+  tree: TileNode | null | undefined,
+  leafId: string,
+  incomingId: string,
+): WorkbenchLayoutState["surfaces"] {
+  const leaf = tree ? findLeafById(tree, leafId) : null;
+  const next = { ...surfaces };
+  const mark = (id: string) => {
+    const surface = next[id];
+    if (surface && surface.tabbedIn !== true) next[id] = { ...surface, tabbedIn: true };
+  };
+  mark(incomingId);
+  if (leaf && leaf.surfaceId !== incomingId) mark(leaf.surfaceId);
+  return next;
+}
+
+/**
+ * T-910 r2: put `surfaceId` in the place of the pane's one thing.
+ * r2.1: that is the tab being shown (an ordinary open navigates what you
+ * see), except the window's static Files tab, which is never replaced: with
+ * Files shown, the first other tab is. The newcomer takes over that slot's
+ * deliberate mark, so a deliberately built set keeps its size across a
+ * restore. With no other tab, it joins as a tab (r2.2: an append is a
+ * tab-in, so the newcomer and the pane's base are marked and survive a
+ * restore together; see `appended`).
+ */
+function replaceOneThingInLeafById(
+  tree: TileNode,
+  leafId: string,
+  surfaceId: string,
+  surfaces: WorkbenchLayoutState["surfaces"],
+): { tree: TileNode; inheritsMark: boolean; appended: boolean } {
+  const leaf = findLeafById(tree, leafId);
+  if (!leaf) return { tree, inheritsMark: false, appended: false };
+  const tabs = leafTabIds(leaf);
+  const replaceable = (id: string) => surfaces[id]?.kind !== "files";
+  const target = replaceable(leaf.surfaceId) ? leaf.surfaceId : tabs.find(replaceable);
+  const next = target ? tabs.map((id) => (id === target ? surfaceId : id)) : [...tabs, surfaceId];
+  return {
+    tree: replaceLeafById(tree, leafId, {
+      ...leaf,
+      surfaceId,
+      tabSurfaceIds: next.length > 1 ? next : undefined,
+    }),
+    inheritsMark: Boolean(target && surfaces[target]?.tabbedIn),
+    appended: !target,
+  };
+}
+
+/**
+ * Open a tab in the work area. One instance per thing: when the thing is
+ * already open anywhere (tabIdentity), its tab is focused where it lives
+ * (`jumped`). Otherwise the tab lands in the pane the kind's default (or the
+ * opener's `target`) names, splitting the current pane when that pane does
+ * not exist yet. A takeover (exclusive claim) still replaces the region.
+ */
+export function openTab(
+  state: WorkbenchLayoutState,
+  rawInput: SurfaceOpenInput,
+  ids: IdFactory,
+  options: OpenTabOptions = {},
+): OpenTabResult {
+  const input = enforceSurfaceOpenInputPolicy(
+    normalizeSurfaceOpenInput({ ...rawInput, regionAffinity: "main", placement: "tab" }),
+  );
+  if (
+    input.companionOf &&
+    !regionShowsExtensionSurface(state, "main", input.companionOf)
+  ) {
+    return { state, surfaceId: "", jumped: false };
+  }
+  if (
+    input.regionClaim === "exclusive" ||
+    regionHoldsExclusiveSurface(state.surfaces, state.regions.main.tree)
+  ) {
+    return { ...replaceWholeRegionSurface(state, "main", input, ids), jumped: false };
+  }
+
+  const open = findOpenTab(state, input);
+  // A registered one-per-region surface already in the work area is the
+  // same seat too (the layout's cardinality contract, as openSurface keeps it).
+  const cardinal = open ? null : cardinalOccupant(state, "main", input);
+  const existing = open
+    ? {
+        regionId: open.placement === "floating" ? open.surface.regionAffinity : open.regionId,
+        surface: open.surface,
+      }
+    : cardinal
+      ? { regionId: "main" as RegionId, surface: cardinal }
+      : findCrossRegionMatch(state, input);
+  if (existing) {
+    let next = state;
+    if (next.maximized && next.maximized.surfaceId !== existing.surface.id) {
+      next = clearMaximizedState(next);
+    }
+    // Like any open (C8), a jump refreshes the per-open bindings this open
+    // carries; a visibility-only reveal focuses the tab instead of opening.
+    const focused = focusExistingSurface(next, existing.regionId, existing.surface, input, ids);
+    return { ...focused, jumped: true };
+  }
+
+  const resolution = resolvePaneTarget(state, input, options);
+  const main = cloneRegion(state.regions.main);
+  if (!resolution || !main.tree) {
+    const opened = openSurface(state, input, ids);
+    return { ...opened, jumped: false };
+  }
+  const resolved = avoidSurfaceIdCollision(input, state.surfaces, ids);
+  const surface = materializeSurface(
+    {
+      ...resolved.input,
+      navProvenance:
+        resolved.input.navProvenance ??
+        (options.requireNavProvenance ? undefined : EXEMPT_PANE_TAB_OPEN),
+    },
+    "main",
+    ids,
+    false,
+    resolved.remappedFromSurfaceId,
+  );
+  const newLeaf = (): TileLeaf => ({ id: ids("leaf"), type: "leaf", surfaceId: surface.id });
+  // T-910 r2: an opener that named a pane tabs in deliberately (kept across
+  // a restore); a plain open into main replaces its shown thing.
+  if (resolution.kind === "tab") surface.tabbedIn = true;
+  const replaced =
+    resolution.kind === "replace"
+      ? replaceOneThingInLeafById(main.tree, resolution.leafId, surface.id, state.surfaces)
+      : null;
+  // r2.1: taking a deliberate slot keeps the set's size across a restore.
+  if (replaced?.inheritsMark) surface.tabbedIn = true;
+  const tree: TileNode =
+    resolution.kind === "tab"
+      ? insertTabIntoLeafById(main.tree, resolution.leafId, surface.id)
+      : replaced
+        ? replaced.tree
+      : resolution.kind === "split"
+        ? splitLeafById(main.tree, resolution.leafId, resolution.edge, newLeaf(), ids("split"))
+        : {
+            // main-v3: the bottom split spans the whole work area.
+            id: ids("split"),
+            type: "split",
+            direction: "column",
+            children: [main.tree, newLeaf()],
+            sizes: [0.62, 0.38],
+          };
+  let next = withRegion(state, "main", {
+    ...main,
+    mode: "open",
+    tree,
+    activeSurfaceId: surface.id,
+  });
+  next = {
+    ...next,
+    surfaces:
+      resolution.kind === "tab" || (resolution.kind === "replace" && replaced?.appended)
+        ? markDeliberateTabIn({ ...next.surfaces, [surface.id]: surface }, main.tree, resolution.leafId, surface.id)
+        : { ...next.surfaces, [surface.id]: surface },
+    activeRegionId: "main",
+    activeSurfaceId: surface.id,
+  };
+  if (next.maximized) next = clearMaximizedState(next);
+  next = ensureMainInvariant(next, ids);
+  // The replaced thing leaves the layout; its draft and queue stay in their
+  // registries (keyed by the chat), so reopening it restores them.
+  if (resolution.kind === "replace") next = removeUnreferencedSurfaces(next);
+  return { state: clearOrphanMaximized(next), surfaceId: surface.id, jumped: false };
+}
+
+/**
+ * Move an open tab to a work-area pane: onto a pane's strip (at `index`), or
+ * onto a pane's edge (a new pane that way). The tab keeps its surface id, so
+ * everything keyed by it (draft, scroll, editor state) comes along. A tab
+ * leaving the rail or the drawer is taken out of there. Takeovers, the
+ * Brief's companions and locked tabs from outside main do not move.
+ */
+export function moveTab(
+  state: WorkbenchLayoutState,
+  surfaceId: string,
+  target: TabDropTarget,
+  ids: IdFactory,
+): WorkbenchLayoutState {
+  const surface = state.surfaces[surfaceId];
+  if (!surface) return state;
+  if (surface.regionClaim === "exclusive" || surface.companionOf) return state;
+  if (surface.presentation === "inspector") return state;
+  const sourceRegionId = findSurfaceRegion(state, surfaceId);
+  // T-910 r2.1 (item 5): a floating window is a source too; the same
+  // instance (id, state) leaves its overlay and joins the pane.
+  const floatingSource =
+    !sourceRegionId && state.floating.some((overlay) => overlay.ref.surfaceId === surfaceId);
+  if ((!sourceRegionId && !floatingSource) || sourceRegionId === "left") return state;
+  if (surface.closePolicy === "locked" && sourceRegionId !== "main") return state;
+  const main = state.regions.main;
+  if (!main.tree || !findLeafById(main.tree, target.leafId)) return state;
+  if (regionHasExclusiveOccupant(state, "main", surfaceId)) return state;
+
+  const sourceLeaf =
+    sourceRegionId === "main" ? leafHoldingSurface(main.tree, surfaceId) : null;
+
+  // T-910 r2.3 (item 6): a pane never holds two tabs of the same thing (the
+  // one identity match every open uses). Dropped onto a pane that already
+  // shows it, the moved tab closes (its chat's draft is retained by the
+  // draft registry when it unmounts) and the pane's own tab is focused.
+  if (target.kind === "tab" && sourceLeaf?.id !== target.leafId) {
+    const twin = sameThingInLeaf(state, target.leafId, surface);
+    if (twin) {
+      const overlay = state.floating.find((item) => item.ref.surfaceId === surfaceId);
+      const closed = overlay
+        ? closeFloatingSurface(state, overlay.id, ids)
+        : closeSurface(state, surfaceId, ids);
+      return focusSurface(closed, twin);
+    }
+  }
+
+  // Reorder inside one pane.
+  if (target.kind === "tab" && sourceLeaf && sourceLeaf.id === target.leafId) {
+    const tabs = leafTabIds(sourceLeaf);
+    const from = tabs.indexOf(surfaceId);
+    const rest = tabs.filter((id) => id !== surfaceId);
+    let at = target.index ?? tabs.length;
+    if (at > from) at -= 1;
+    at = Math.max(0, Math.min(at, rest.length));
+    const order = [...rest.slice(0, at), surfaceId, ...rest.slice(at)];
+    const tree = replaceLeafById(main.tree, sourceLeaf.id, {
+      ...sourceLeaf,
+      surfaceId,
+      tabSurfaceIds: order.length > 1 ? order : undefined,
+    });
+    // T-910 r2: placed on its strip by hand: a deliberate tab (r2.1: and
+    // the pane's base with it).
+    const marked = { ...state, surfaces: markDeliberateTabIn(state.surfaces, main.tree, sourceLeaf.id, surfaceId) };
+    return focusSurface(withRegion(marked, "main", { ...cloneRegion(main), tree }), surfaceId);
+  }
+  // A pane's only tab cannot be split off that same pane.
+  if (
+    target.kind === "split" &&
+    sourceLeaf &&
+    sourceLeaf.id === target.leafId &&
+    leafTabIds(sourceLeaf).length < 2
+  ) {
+    return state;
+  }
+
+  // Take the tab out of where it is (a floating one leaves its overlay below).
+  let next: WorkbenchLayoutState = state;
+  if (sourceRegionId) {
+    const source = cloneRegion(state.regions[sourceRegionId]);
+    const sourceTree = source.tree ? closeLeaf(source.tree, surfaceId) : null;
+    if (sourceTree === null && isOptionalRegion(sourceRegionId)) {
+      next = withRegion(next, sourceRegionId, {
+        ...source,
+        mode: "closed",
+        tree: null,
+        previousTree: null,
+        activeSurfaceId: null,
+      });
+    } else {
+      next = withRegion(next, sourceRegionId, {
+        ...source,
+        tree: sourceTree,
+        activeSurfaceId: survivingSelection(sourceTree, source.activeSurfaceId),
+      });
+    }
+  }
+  next = {
+    ...next,
+    floating: next.floating.filter((overlay) => overlay.ref.surfaceId !== surfaceId),
+  };
+
+  // Put it in the target pane.
+  const targetRegion = cloneRegion(next.regions.main);
+  const targetTree = targetRegion.tree;
+  if (!targetTree || !findLeafById(targetTree, target.leafId)) return state;
+  const tree =
+    target.kind === "tab"
+      ? insertTabIntoLeafById(targetTree, target.leafId, surfaceId, target.index)
+      : splitLeafById(
+          targetTree,
+          target.leafId,
+          target.edge,
+          { id: ids("leaf"), type: "leaf", surfaceId },
+          ids("split"),
+        );
+  next = withRegion(next, "main", {
+    ...targetRegion,
+    mode: "open",
+    tree,
+    activeSurfaceId: surfaceId,
+  });
+  // T-910 r2.1: a drop on a strip marks the pane's base as deliberate too.
+  const baseMarked =
+    target.kind === "tab" ? markDeliberateTabIn(next.surfaces, targetTree, target.leafId, surfaceId) : next.surfaces;
+  next = {
+    ...next,
+    surfaces: {
+      ...baseMarked,
+      [surfaceId]: {
+        ...surface,
+        regionAffinity: "main",
+        ...(sourceRegionId !== "main" && surface.closePolicy !== "locked"
+          ? { closePolicy: defaultClosePolicy("main", false) }
+          : {}),
+        // T-910 r2: dropped onto a pane's strip (or after a dwell): a
+        // deliberate tab-in, kept across a restore.
+        ...(target.kind === "tab" ? { tabbedIn: true } : {}),
+      },
+    },
+    activeRegionId: "main",
+    activeSurfaceId: surfaceId,
+  };
+  if (
+    next.maximized &&
+    (next.maximized.surfaceId === surfaceId || next.maximized.regionId === "main")
+  ) {
+    next = clearMaximizedState(next);
+  }
+  next = purgeSurfaceFromPreservedTrees(next, surfaceId);
+  next = ensureMainInvariant(next, ids);
+  return clearOrphanMaximized(removeUnreferencedSurfaces(next));
+}
+
+/**
+ * Put an open tab in its kind's default pane (paneTabs DEFAULT_PANE_TARGET), keeping its
+ * surface id and so its state (T-910 story 3: a Shell left in the retired bottom drawer
+ * moves to the work area's bottom split). When the work area has no bottom split yet, one
+ * is made spanning the work area, as an open would. A tab only parked in a closed region's
+ * kept tree is dropped from there (that region is not shown). Focus is not moved.
+ */
+export function moveTabToDefaultPane(
+  state: WorkbenchLayoutState,
+  surfaceId: string,
+  ids: IdFactory,
+): WorkbenchLayoutState {
+  const surface = state.surfaces[surfaceId];
+  const mainTree = state.regions.main.tree;
+  if (!surface || !mainTree) return state;
+  if (!findSurfaceRegion(state, surfaceId)) {
+    return purgeSurfaceFromPreservedTrees(state, surfaceId);
+  }
+  const resolution = resolvePaneTarget(state, surface, {});
+  // T-910 r2: a kind whose default is main replaces main's one thing; moving an
+  // open tab there is not this helper's job (it re-homes bottom-split kinds).
+  if (!resolution || resolution.kind === "replace") return state;
+  let next: WorkbenchLayoutState;
+  if (resolution.kind === "tab") {
+    next = moveTab(state, surfaceId, { kind: "tab", leafId: resolution.leafId }, ids);
+  } else if (resolution.kind === "split") {
+    next = moveTab(state, surfaceId, resolution, ids);
+  } else {
+    // Into the first pane, then out of it into a new bottom split spanning the work area.
+    const first = treeLeaves(mainTree)[0];
+    if (!first) return state;
+    next = moveTab(state, surfaceId, { kind: "tab", leafId: first.id }, ids);
+    const tree = next.regions.main.tree;
+    const rest = tree ? closeLeaf(tree, surfaceId) : null;
+    if (next === state || !rest) return state;
+    next = withRegion(next, "main", {
+      ...cloneRegion(next.regions.main),
+      tree: {
+        id: ids("split"),
+        type: "split",
+        direction: "column",
+        children: [rest, { id: ids("leaf"), type: "leaf", surfaceId }],
+        sizes: [0.62, 0.38],
+      },
+    });
+  }
+  if (next === state) return state;
+  // Keep what was focused before the move, unless the moved tab was it.
+  const previous = state.activeSurfaceId;
+  if (
+    previous !== surfaceId &&
+    state.surfaces[previous] &&
+    findSurfaceRegion(next, previous) === state.activeRegionId
+  ) {
+    next = { ...next, activeRegionId: state.activeRegionId, activeSurfaceId: previous };
+    const previousMain = state.regions.main.activeSurfaceId;
+    if (previousMain && findSurfaceRegion(next, previousMain) === "main") {
+      next = withRegion(next, "main", { ...cloneRegion(next.regions.main), activeSurfaceId: previousMain });
+    }
+  }
+  return next;
 }

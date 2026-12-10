@@ -93,6 +93,8 @@ export const SURFACE_REHYDRATION_FIELDS = {
   ownsHeader: persisted(false, isBoolean),
   presentation: persisted(false, isStringLiteral(["chat", "view"])),
   detachable: derivedFromSurfaceKind(isBoolean),
+  // T-910 r2: a deliberate tab-in, kept across a restore (older builds ignore it).
+  tabbedIn: persisted(false, isBoolean),
   remappedFromSurfaceId: persisted(false, isString),
 } satisfies Record<keyof SurfaceInstance, RehydrationPolicy>;
 

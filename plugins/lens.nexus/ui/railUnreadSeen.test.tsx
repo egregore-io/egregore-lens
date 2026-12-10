@@ -8,7 +8,7 @@ import { act, cleanup, render } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createChatPlaneContract } from "@/plugin/chat-plane";
 import { registerChatRowRenderer } from "@/ui/features/chat/rendering/chatRenderRegistry";
-import { makeSideChat } from "./components/Conversation";
+import { makeConversation } from "./components/Conversation";
 import { NexusUi } from "./runtime";
 import type { PluginContext } from "./plugin-api";
 import { exactAgentSideChatTarget, exactThreadSideChatTarget } from "./exactAgentSideChat";
@@ -91,7 +91,7 @@ async function wait(ms = 500) {
 
 function openThread(ui: NexusUi) {
   const target = exactThreadSideChatTarget({ gatewayUrl: GATEWAY, thread: "Nexus" }, "project-7");
-  const SideChat = makeSideChat(ui);
+  const SideChat = makeConversation(ui);
   return render(<SideChat params={target.params} chatBinding={target.chatBinding} active updateParams={() => {}} />);
 }
 
@@ -143,7 +143,7 @@ it("records nothing when the operator is not proved", async () => {
 it("records the saved-history head an agent's chat has shown", async () => {
   const { ui, invoke } = await harness({ head: { root_id: "root_1", revision: 7 } });
   const target = exactAgentSideChatTarget({ gatewayUrl: GATEWAY, agentId: "a_alpha", sessionId: "s_1" }, "alpha", "project-7");
-  const SideChat = makeSideChat(ui);
+  const SideChat = makeConversation(ui);
   render(<SideChat params={target.params} chatBinding={target.chatBinding} active updateParams={() => {}} />);
   await wait();
   expect(seen(invoke)).toEqual([
@@ -154,7 +154,7 @@ it("records the saved-history head an agent's chat has shown", async () => {
 it("records the saved-history head when the operator leaves a live agent chat", async () => {
   const { ui, invoke } = await harness({ head: { root_id: "root_1", revision: 7 } });
   const target = exactAgentSideChatTarget({ gatewayUrl: GATEWAY, agentId: "a_alpha", sessionId: "s_1" }, "alpha", "project-7");
-  const SideChat = makeSideChat(ui);
+  const SideChat = makeConversation(ui);
   const view = render(<SideChat params={target.params} chatBinding={target.chatBinding} active updateParams={() => {}} />);
   await vi.waitFor(() => expect(seen(invoke)).toHaveLength(1), { timeout: 3_000 });
   view.unmount();
@@ -167,7 +167,7 @@ it("records the saved-history head when the operator leaves a live agent chat", 
 it("records nothing for an agent's chat that has shown no saved history", async () => {
   const { ui, invoke } = await harness();
   const target = exactAgentSideChatTarget({ gatewayUrl: GATEWAY, agentId: "a_alpha", sessionId: "s_1" }, "alpha", "project-7");
-  const SideChat = makeSideChat(ui);
+  const SideChat = makeConversation(ui);
   render(<SideChat params={target.params} chatBinding={target.chatBinding} active updateParams={() => {}} />);
   await wait();
   expect(seen(invoke)).toEqual([]);

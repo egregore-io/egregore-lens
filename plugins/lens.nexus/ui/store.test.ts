@@ -99,7 +99,7 @@ describe("NexusStore.refresh", () => {
     const snapshot = store.getSnapshot();
     const invoke = ctx.backend.invoke as ReturnType<typeof vi.fn>;
     expect(invoke.mock.calls.filter(([verb]) => verb === "runtimes")).toEqual([
-      ["runtimes", { expectedGatewayUrl: "http://g" }],
+      ["runtimes", { expectedGatewayUrl: "http://g" }, { read: true }],
     ]);
     expect(snapshot.runtimes).toHaveLength(512);
     expect(snapshot.runtimes[0]).toEqual(rows[0]);

@@ -6,7 +6,7 @@ import type { NexusUi } from "../runtime";
 import { agentLifecycleTargetKey } from "../agentLifecycle";
 import type { AgentMemorySettingsResponse } from "../memorySettingsApi";
 import { makeDashboard } from "./Dashboard";
-import { NexusSettingsView } from "./NexusSettingsView";
+import { NexusSettingsView, normalizeNexusSettingsSection } from "./NexusSettingsView";
 import { AgentMemoryModal } from "./AgentMemoryModal";
 
 afterEach(cleanup);
@@ -572,5 +572,33 @@ describe("Iteration 8 — Nexus Dashboard, Nexus Settings & Agent Memory modal",
     expect(screen.queryByRole("button", { name: "Background control" })).toBeNull();
     screen.getByRole("button", { name: "Background control", hidden: true }).focus();
     expect(dialog.contains(document.activeElement)).toBe(true);
+  });
+});
+
+describe("Nexus settings section routing", () => {
+  // Owner, Lens 7.2: a 'Pair' click landed on Memory & restarts because any section the view
+  // does not know fell back to memory. Only a missing section defaults to memory; an unknown
+  // one shows a plain "not available" page instead of silently opening a different section.
+  it("defaults only a missing section to memory and never maps an unknown one onto it", () => {
+    expect(normalizeNexusSettingsSection(undefined)).toBe("memory");
+    expect(normalizeNexusSettingsSection("memory")).toBe("memory");
+    expect(normalizeNexusSettingsSection("devices")).toBe("devices");
+    expect(normalizeNexusSettingsSection("gateway")).toBe("gateway");
+    for (const raw of ["pair", "pairing", "remote-access", "Devices", 7]) {
+      expect(normalizeNexusSettingsSection(raw), String(raw)).toBe("unavailable");
+    }
+  });
+
+  it("renders an unknown settings section as not available, not as Memory & restarts", async () => {
+    const { ui } = makeUi(makeSnapshot());
+    const Dashboard = makeDashboard(ui);
+    render(
+      <Dashboard params={{ view: "settings", section: "pair" }} active updateParams={vi.fn()} />,
+    );
+    expect(await screen.findByTestId("nexus-settings-unavailable")).toBeTruthy();
+    expect(screen.queryByTestId("nexus-settings-memory")).toBeNull();
+    expect(screen.getByText("This settings page isn't available yet.")).toBeTruthy();
+    // The section list stays usable: Devices is one click away.
+    fireEvent.click(screen.getByRole("button", { name: "Devices & remote access" }));
   });
 });

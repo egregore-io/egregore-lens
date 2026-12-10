@@ -242,7 +242,7 @@ describe("Iteration 3 header centered seat and floating Shell (A-020..A-031, B-1
   });
 });
 
-describe("Iteration 3 composer controls, compact rail, and channel footer (A-032..A-055, A-171)", () => {
+describe("Iteration 3 composer controls and channel footer (A-032..A-054, A-171)", () => {
   it("supports dedicated /, Context popover Compact (draft-preserving) + Open Brief, Monitor door, and project/folder/branch scope", () => {
     const runCompact = vi.fn();
     const inspectBrief = vi.fn();
@@ -328,50 +328,9 @@ describe("Iteration 3 composer controls, compact rail, and channel footer (A-032
     expect(footer.textContent).toContain("feat/lens-redesign-i3");
   });
 
-  it("renders compact rail composer omitting monitor door, context ring, and project label (A-055)", () => {
-    const contract = createChatPlaneContract().buildConversation({
-      identity: { chatId: "agent-rail", scope: "primary" },
-      transcript: { rows: [], messages: [] },
-      composer: {
-        inFlight: false,
-        submit: vi.fn(),
-        terminalDoor: { label: "Open triage's terminal", onOpen: vi.fn() },
-        workingDirectory: {
-          status: "reported",
-          project: "Egregore",
-          path: "/home/developer/Projects/egregore-lens",
-        },
-      },
-      addOns: {
-        telemetry: {
-          context: { state: "Live", remainingPercent: 70 },
-          usage: { state: "Live", windows: [] },
-        },
-      },
-    });
-
-    render(
-      <SurfaceFrame
-        frameKey="rail-composer"
-        placement="rail"
-        title="triage"
-        policy={() => ({ placement: "rail", title: "triage", handlers: {} })}
-      >
-        <ChatContractProvider contract={contract}>
-          <AuxiliaryChatBar>
-            <ComposerInput />
-          </AuxiliaryChatBar>
-        </ChatContractProvider>
-      </SurfaceFrame>,
-    );
-
-    expect(screen.queryByTestId("composer-terminal-door")).toBeNull();
-    expect(document.querySelector(".lens-composer-usage-ring")).toBeNull();
-    const footer = document.querySelector(".lens-composer-scope-bar") as HTMLElement;
-    expect(footer).not.toBeNull();
-    expect(footer.textContent).toContain("egregore-lens");
-    expect(footer.textContent).not.toContain("Egregore");
-  });
+  // Retired (T-969 / T-910 story 2): the A-055 compact rail composer is gone;
+  // every chat composer is the full composer wherever it sits, covered by
+  // src/ui/features/chat/composer/sessionHostComposer.test.tsx.
 
   it("renders channel scope footer with member count (A-171)", () => {
     const contract = createChatPlaneContract().buildConversation({

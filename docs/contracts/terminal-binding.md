@@ -67,9 +67,9 @@ type TerminalPaneBinding = Readonly<{ endpoint: TerminalEndpointRef }>;
   `surfaceOpenInputFromInstance`, `surfaceToPane`, split/float/dock movement,
   and plugin render props. It must not affect chat routing, context scope,
   picker provenance, or capability.
-- The session-scoped operator Shell drawer is a transient projection of a
-  running window-owned PTY. Its layout view is not persisted or restored;
-  other terminal pane bindings retain the normal C18 persistence rules.
+- A session's Shell tab is a transient projection of a running window-owned
+  PTY. Its layout view is not persisted or restored; other terminal pane
+  bindings (the Main shell included) retain the normal C18 persistence rules.
 
 ## 3. Navigation law
 
@@ -180,14 +180,19 @@ The Nexus provider uses:
 
 ### Run a chat block in the operator terminal (T-975, local slice)
 
-The operator's Shell lives in the workbench's bottom drawer. An exact agent
-session gets its own user Shell on the first explicit Shell or Run click. The endpoint is keyed by its
-runtime session ID, namespaced by its source (Gateway, node and agent when
-linked), never by the project folder or chat pane. The drawer shows that
-session ID on hover. Switching sessions switches the drawer's Shell view;
-it does not start a Shell for the new session, write to or stop the previous
-Shell, or add a tab. A focused Brief for the exact main chat does not
-replace that chat as the drawer's owner; a focused right-rail chat can.
+A terminal is a tab (T-910 story 3). An exact agent session gets its own user
+Shell tab ("Timber · Shell") on the first explicit Shell or Run click, opened by
+the ordinary tab open into the work area's bottom split; opening it again jumps
+to its tab. The window also has one Main shell tab, not tied to a session (the
+folderless local endpoint). The session endpoint is keyed by its runtime session
+ID, namespaced by its source (Gateway, node and agent when linked), never by the
+project folder or chat pane. The tab shows that session ID on hover. No Shell tab
+follows the selected chat: selecting another chat does not start a Shell for it,
+or write to, hide or stop another. Closing a Shell tab closes the view only (the
+PTY keeps running and its session reopens it); "End shell" in the tab's menu stops
+it. While its own Shell tab is in use, the chat that owns it stays the Shell
+selection; a focused Brief for the exact main chat does not replace that chat as
+the selection's owner; a focused right-rail chat can.
 Run never spawns a command-only
 terminal or targets the agent's terminal, the Gateway, or a foreground PTY job.
 
@@ -204,21 +209,21 @@ terminal or targets the agent's terminal, the Gateway, or a foreground PTY job.
   verified project folder first; only a known projectless session or a
   project with no linked folder can fall back to the verified local session
   directory. A failed or retired read never grants home. No remote path is
-  used as a local session directory. Check the drawer seat before native preparation;
-  refuse an already-locked or exclusively owned bottom drawer.
+  used as a local session directory. Check that a Shell tab can open before native
+  preparation; refuse while a takeover holds the work area.
 - Show **Run** only for a settled assistant message's explicitly shell-tagged
   code block in the chat surface. Markdown is data; it cannot declare a Run
   action, grant authority, or execute on render, stream, or replay.
 - A trusted click is the only confirmation; there is no dialog or second
   Enter. The originating chat's selection and source are checked before
-  submission. The qualified L1 workbench document needs a live drawer
-  attachment for the exact, active, mounted drawer. During cold startup
-  native returns without retaining a command; only the current drawer visit
+  submission. The qualified L1 workbench document needs a live attachment
+  for the exact Shell tab that is shown and focused. During cold startup
+  native returns without retaining a command; only the current tab visit
   can retry, and never on a replacement attachment. Closing or switching
-  drawers cannot submit a waiting command or stop its PTY. A changed prompt,
+  tabs cannot submit a waiting command or stop its PTY. A changed prompt,
   unfinished input or foreground job refuses.
 - Explicit Shell or Run may transfer keyboard focus once to the exact
-  mounted drawer. If the user moves focus first, a late mount must leave
+  mounted Shell tab. If the user moves focus first, a late mount must leave
   that newer focus alone. Passive reattachment never inherits the intent.
 - The managed Zsh drawer integrates through the top-level line editor via a
   private socket, not terminal output strings or raw PTY paste. It submits

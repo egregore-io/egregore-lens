@@ -909,7 +909,7 @@ describe("rail agent details-only hover peek & context menu", () => {
     expect(peek.textContent).not.toContain("secret-project");
     expect(peek.textContent).not.toContain("local-subagent");
     expect(peek.textContent).not.toContain("Offline");
-    expect(invoke).not.toHaveBeenCalledWith("runtime_watch", expect.anything());
+    expect(invoke).not.toHaveBeenCalledWith("runtime_watch", expect.anything(), { read: true });
   });
 
   it("shows quiet Job role and separate Auth role in Details Peek, allows inline reassignment, and live-updates on Settings rename", async () => {

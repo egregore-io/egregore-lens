@@ -427,7 +427,7 @@ describe("chat-switch recovery, observe_stop epoch fence, and unrecorded-reply p
     await vi.advanceTimersByTimeAsync(61_000);
     expect(invoke).toHaveBeenCalledWith(
       "observe_stop",
-      expect.objectContaining({ name: "beta", sessionId: authB.sessionId }),
+      expect.objectContaining({ name: "beta", sessionId: authB.sessionId }), { cleanup: expect.anything() },
     );
 
     bReceivedWhileAway = true;

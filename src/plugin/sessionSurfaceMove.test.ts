@@ -155,13 +155,16 @@ function allSurfaceIdsForSpecialist(state: WorkbenchLayoutState): string[] {
 }
 
 describe("openOrMoveBoundChatSurface", () => {
-  it("moves an open right-rail agent session into main and back to right with zero duplicates", () => {
+  // T-910 (replaces "moves an open right-rail agent session into main"):
+  // Owner's rule, clicking an agent opens its main session, focused if already
+  // open. An open session is focused where it lives, never moved or copied.
+  it("focuses an open right-rail agent session where it is (no move), and an explicit rail open moves a main one back, with zero duplicates", () => {
     const layout = makeLayoutHarness();
     const sideId = layout.openSurface(sideChatInput);
     expect(findSurfaceRegion(layout.state, sideId)).toBe("right");
 
-    // Open in main -> REAL move from right to main.
-    const movedToMain = openOrMoveBoundChatSurface({
+    // Open in main -> the open tab is focused in the rail, params refreshed.
+    const focused = openOrMoveBoundChatSurface({
       layout,
       extensionId: "lens.nexus",
       targetRegion: "main",
@@ -169,12 +172,18 @@ describe("openOrMoveBoundChatSurface", () => {
       chatBinding: binding,
       title: "alpha-renamed",
     });
-    expect(movedToMain).toBe("moved");
-    expect(findSurfaceRegion(layout.state, sideId)).toBe("main");
-    expect(layout.state.regions.main.activeSurfaceId).toBe(sideId);
-    expect(surfaceIdsInTree(layout.state.regions.right.tree)).not.toContain(sideId);
+    expect(focused).toBe("moved");
+    expect(findSurfaceRegion(layout.state, sideId)).toBe("right");
+    expect(layout.state.regions.right.activeSurfaceId).toBe(sideId);
+    expect(layout.state.activeSurfaceId).toBe(sideId);
+    expect(surfaceIdsInTree(layout.state.regions.main.tree)).not.toContain(sideId);
     expect(layout.state.surfaces[sideId]?.title).toBe("alpha-renamed");
     expect(allSurfaceIdsForSpecialist(layout.state)).toEqual([sideId]);
+
+    // The user drags it into main (a tab move), then an explicit rail open
+    // moves it back.
+    layout.moveSurface(sideId, "main");
+    expect(findSurfaceRegion(layout.state, sideId)).toBe("main");
 
     // Open in rail -> REAL move back from main to right.
     const movedToRail = openOrMoveBoundChatSurface({
@@ -858,7 +867,10 @@ describe("openOrMoveBoundChatSurface", () => {
   });
 
   it.each(["unbound-conversation", "bound-side-chat"] as const)(
-    "records Back/Forward navigation history when docking a floating %s into main through PluginNavBridge (regression P2)",
+    // T-910: a floating BOUND chat is the same thing already open, so it is
+    // focused where it floats (not docked; main and history unchanged). The
+    // unbound legacy conversation still docks into main and records history.
+    "opening a floating %s through PluginNavBridge: unbound docks into main and records Back/Forward (T-638 R4 P2); bound is focused in its float (T-910)",
     async (variant) => {
       const nextAnimationFrame = () =>
         new Promise<void>((resolve) => {
@@ -1016,6 +1028,17 @@ describe("openOrMoveBoundChatSurface", () => {
         });
 
         const afterDock = layout.getState!();
+        if (variant === "bound-side-chat") {
+          // Replaces the docking assertions for the bound chat (T-910).
+          expect(afterDock.floating.map((f) => f.ref.surfaceId)).toEqual([poppedChatId]);
+          expect(afterDock.activeSurfaceId).toBe(poppedChatId);
+          expect(afterDock.regions.main.activeSurfaceId).toBe(dashboardId);
+          expect(afterDock.surfaces[poppedChatId]?.title).toBe(updatedTitle);
+          expect(afterDock.surfaces[poppedChatId]?.params).toMatchObject(updatedParams);
+          expect(allSurfaceIdsForSpecialist(afterDock)).toEqual([poppedChatId]);
+          expect(navigation.canGoBack).toBe(false);
+          return;
+        }
         expect(afterDock.floating).toHaveLength(0);
         expect(findSurfaceRegion(afterDock, poppedChatId)).toBe("main");
         expect(afterDock.regions.main.activeSurfaceId).toBe(poppedChatId);

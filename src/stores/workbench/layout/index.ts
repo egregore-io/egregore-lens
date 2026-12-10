@@ -25,3 +25,4 @@ export {
   contextScopeSnapshotFromLayoutState,
   useContextScopeSnapshot,
 } from "./contextScopeSnapshot";
+export { openAsTabInMain } from "./deliberateMainTab";

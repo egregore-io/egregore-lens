@@ -339,6 +339,41 @@ describe("right-rail tab context menu targeting", () => {
     expect(surfaceIdsInTree(state.regions.main.tree)).not.toContain(idsByName.Von);
   });
 
+  // T-910 r2 (Owner, 134eb14b3): the menu's header and its move items read the
+  // tab's placement from ONE lookup (the layout), and every tab menu has
+  // both "Move to center" and "Move to right rail".
+  it("a tab in the right rail: the header says right rail, Move to center is enabled, Move to right rail is disabled", async () => {
+    const { current, idsByName } = mountRightRailTabs(["Von", "nel"]);
+    fireEvent.contextMenu(screen.getByRole("tab", { name: /nel/i }));
+    const menu = await screen.findByRole("menu");
+    expect(menu.textContent).toMatch(/nel\s*·\s*in the right rail/i);
+    const toCenter = menu.querySelector<HTMLElement>('[data-frame-action="move-to-main"]')!;
+    const toRail = menu.querySelector<HTMLElement>('[data-frame-action="move-to-right"]')!;
+    expect(toCenter.getAttribute("data-frame-enabled")).toBe("true");
+    expect(toRail).not.toBeNull();
+    expect(toRail.getAttribute("data-frame-enabled")).toBe("false");
+    expect(toRail.textContent).toContain("Move to right rail");
+    expect(surfaceIdsInTree(current().state.regions.right.tree)).toContain(idsByName.nel);
+  });
+
+  // T-910 r2 (Owner, item 4): a tab elsewhere tabs into main deliberately,
+  // beside main's one thing, from its own menu.
+  it("a tab in the right rail: Open as tab in main adds it beside main's one thing", async () => {
+    const { current, idsByName } = mountRightRailTabs(["Von", "nel"]);
+    const mainBefore = current().state.regions.main.activeSurfaceId!;
+    fireEvent.contextMenu(screen.getByRole("tab", { name: /nel/i }));
+    const menu = await screen.findByRole("menu");
+    const asTab = menu.querySelector<HTMLElement>('[data-frame-action="open-as-tab-in-main"]');
+    expect(asTab).not.toBeNull();
+    expect(asTab!.getAttribute("data-frame-enabled")).toBe("true");
+    expect(asTab!.textContent).toContain("Open as tab in main");
+    fireEvent.click(asTab!);
+    const state = current().state;
+    expect(surfaceIdsInTree(state.regions.right.tree)).not.toContain(idsByName.nel);
+    expect(surfaceIdsInTree(state.regions.main.tree)).toEqual([mainBefore, idsByName.nel]);
+    expect(state.surfaces[idsByName.nel!]?.tabbedIn).toBe(true);
+  });
+
   it("never opens a menu for a clipped/scrolled-off tab, mismatched elementFromPoint, Session, +, or empty strip", () => {
     const names = ["Von", "Orbit", "nel", "ivory", "rover"] as const;
     mountRightRailTabs(names);

@@ -1,6 +1,7 @@
 // T-638: Real move (no duplicate panes) when explicitly opening a bound agent
 // session in main or in the right rail.
 import type { LayoutPort } from "@/ports/layout/LayoutPort";
+import { notifySurfaceRevealed } from "@/stores/workbench/layout/surfaceReveal";
 import { getActiveViewSlotLocks } from "@/stores/workbench/layout/viewSlotLocks";
 import {
   chatPaneBindingEquals,
@@ -37,7 +38,8 @@ type SessionMoveLayout = Pick<
   | "restoreRegion"
   | "restoreMaximizedSurface"
   | "dockFloatingSurface"
->;
+> &
+  Partial<Pick<LayoutPort, "focusFloatingSurface">>;
 
 const NEXUS_EXTENSION_ID = "lens.nexus";
 const NEXUS_HOME_SURFACE_ID = "nexus";
@@ -433,6 +435,45 @@ function moveLocatedSurfaceToRegion(args: {
 }
 
 /**
+ * One instance per thing (T-910; Owner: clicking an agent opens its main
+ * session, focused if already open): an already-open chat is focused where it
+ * lives, its params refreshed and its tab flashed. Nothing moves.
+ */
+function focusLocatedSurface(args: {
+  layout: SessionMoveLayout;
+  readState: () => WorkbenchLayoutState;
+  initialState: WorkbenchLayoutState;
+  primary: LocatedSurface;
+  params: Record<string, unknown>;
+  updateOptions: { title?: string };
+}): SessionSurfaceMoveOutcome {
+  const { layout, readState, initialState, primary, params, updateOptions } = args;
+  if (
+    initialState.maximized &&
+    initialState.maximized.surfaceId !== primary.surface.id
+  ) {
+    layout.restoreMaximizedSurface();
+  }
+  if (primary.placement === "floating") {
+    if (layout.focusFloatingSurface) layout.focusFloatingSurface(primary.overlayId);
+    else layout.dockFloatingSurface(primary.overlayId, "main");
+  } else {
+    if (
+      primary.regionId !== "main" &&
+      primary.regionId !== "left" &&
+      readState().regions[primary.regionId].mode !== "open"
+    ) {
+      layout.restoreRegion(primary.regionId);
+    }
+    layout.focusSurface(primary.surface.id);
+  }
+  layout.updateSurfaceParams(primary.surface.id, params, updateOptions);
+  if (primary.placement !== "floating") layout.focusSurface(primary.surface.id);
+  notifySurfaceRevealed(primary.surface.id);
+  return "moved";
+}
+
+/**
  * Moves an already-open session surface (main, right rail, bottom, or floating)
  * into `targetRegion` without leaving duplicate tabs. Verifies destination
  * admission synchronously against committed state before any param/close/focus
@@ -489,12 +530,11 @@ export function openOrMoveBoundChatSurface(args: {
 
   if (targetRegion === "main") {
     if (bound.length > 0) {
-      return moveLocatedSurfaceToRegion({
+      return focusLocatedSurface({
         layout,
         readState,
         initialState,
         primary: pickPrimary(bound, "main"),
-        targetRegion: "main",
         params,
         updateOptions,
       });

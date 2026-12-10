@@ -242,8 +242,10 @@ describe("Projects page Fleet selection with a generic provider returning a main
     expect(main.extensionSurfaceId).toBe("conversation");
     expect(main.params).toMatchObject({ mode: "session", target: "triage", agentId: "a_triage" });
     expect(state.activeSurfaceId).toBe(main.id);
-    // The dashboard is still a (hidden) tab of the main region behind the chat.
-    expect(regionKinds(current, "main")).toContain("projects-dashboard");
+    // T-910 r2 (Owner: "by default tabs don't show on main"): the chat replaced
+    // the dashboard as main's one thing (was: the dashboard stayed a hidden
+    // tab behind it).
+    expect(regionKinds(current, "main")).toEqual(["conversation"]);
     expect(state.regions.right.mode).toBe("closed");
     expect(regionKinds(current, "right")).toEqual([]);
     // The ⓘ is offered for the main conversation but nothing is selected.

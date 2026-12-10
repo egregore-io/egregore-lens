@@ -21,7 +21,7 @@ import { useSessionStore } from "@/stores/session/sessions";
 import { useLensRuntime, type SessionToolInfo } from "@/runtime";
 import { scaffoldDisplayName } from "@/ui/features/chat/scaffoldNames";
 import { useLayoutPort } from "@/stores/workbench/layout";
-import { isOperatorShellDrawerOpen, openOperatorShellDrawer } from "@/ui/scaffolds/shell/openFloatingShell";
+import { isShellTabOpen, openMainShellTab } from "@/ui/terminal/shellTabs";
 import { openChatOperatorShell, selectedOperatorShellSession } from "@/ui/scaffolds/shell/operatorSessionSelection";
 import { LOCAL_SHELL_CWD_PENDING_REASON, useLocalShellCwd } from "@/ui/terminal/useLocalShellCwd";
 import { requestNoteOpen } from "@/stores/workbench/notes";
@@ -34,9 +34,10 @@ export function HeaderBuiltInScaffoldsPill({ hidden = false }: { hidden?: boolea
   // T-970: wait for the project folder; home only when there is none.
   const shellCwd = useLocalShellCwd();
   const sessionKey = selectedOperatorShellSession(layout)?.sessionKey;
+  // The selected chat's own Shell tab, else the window's Main shell (T-910 story 3).
   const shellOpen = sessionKey
-    ? isOperatorShellDrawerOpen(layout, { sessionKey })
-    : shellCwd.status === "ready" && isOperatorShellDrawerOpen(layout, { cwd: shellCwd.cwd });
+    ? isShellTabOpen(layout, { sessionKey })
+    : isShellTabOpen(layout);
   const shellWaiting = !sessionKey && shellCwd.status === "pending";
   const openShell = (event: MouseEvent<HTMLButtonElement>) => {
     const current = selectedOperatorShellSession(layout);
@@ -45,7 +46,7 @@ export function HeaderBuiltInScaffoldsPill({ hidden = false }: { hidden?: boolea
       return;
     }
     if (shellCwd.status === "pending") return;
-    openOperatorShellDrawer(layout, { cwd: shellCwd.cwd });
+    openMainShellTab(layout, { cwd: shellCwd.cwd });
   };
 
   if (hidden) return null;

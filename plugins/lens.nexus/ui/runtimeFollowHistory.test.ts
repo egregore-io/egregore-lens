@@ -121,8 +121,8 @@ it("reads real saved context for an unopened exact lane without starting an obse
     gateway,
     expectedGatewayUrl: gateway,
     limit: 32,
-  });
-  expect(invoke).not.toHaveBeenCalledWith("observe_tail", expect.anything());
+  }, { read: true });
+  expect(invoke).not.toHaveBeenCalledWith("observe_tail", expect.anything(), { read: true });
 });
 
 it("omits saved steps known to follow the offer", async () => {

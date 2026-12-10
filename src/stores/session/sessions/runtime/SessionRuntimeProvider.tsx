@@ -89,6 +89,11 @@ import type {
   ToolCallAnchor,
   WorkspaceContextValue,
 } from "./types";
+import {
+  createSessionQueueStore,
+  sessionQueueKey,
+  type SessionQueueStore,
+} from "./sessionQueueStore";
 import type {
   AuxiliaryChatBubble,
   ChatMessage,
@@ -193,7 +198,16 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
     streamingOpaqueReasoning,
     streamingOpaqueReasoningStartedAtRef,
   } = useSessionStreamingBuffers();
-  const [pending, setPending] = useState<PendingMessage[]>([]);
+  // T-969: one session-owned queue store for this host, keyed by exact
+  // session id (or draft visit). Navigation never clears or moves a queue.
+  const [, setQueueVersion] = useState(0);
+  const sessionQueuesRef = useRef<SessionQueueStore | null>(null);
+  if (!sessionQueuesRef.current) {
+    sessionQueuesRef.current = createSessionQueueStore(() =>
+      setQueueVersion((version) => version + 1),
+    );
+  }
+  const sessionQueues = sessionQueuesRef.current;
   const [optimisticUserMessages, setOptimisticUserMessages] = useState<
     OptimisticUserMessage[]
   >([]);
@@ -311,7 +325,7 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
   const chatProjectionModeRef = useRef<ChatProjectionMode>(chatProjectionMode);
   const activeTurnModeRef = useRef<SendMode>("call");
   const messagesRef = useRef(messages);
-  const pendingRef = useRef(pending);
+  const pendingRef = useRef<PendingMessage[]>([]);
   const snapshotRef = useRef(snapshot);
   const acceptActiveTurnEventsRef = useRef(false);
   const toolCallAnchorsRef = useRef(new Map<string, ToolCallAnchor>());
@@ -335,6 +349,11 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
     navigationClientIdRef,
     navigationEpochRef,
   } = useSessionNavigationRuntime(runtime);
+  // The pane shows (and edits) only the queue of the session it shows.
+  const pending = sessionQueues.get(
+    sessionQueueKey(sessionId, navigationEpochRef.current),
+  );
+  pendingRef.current = pending;
   const partialChatHydrationSessionRef = useRef<string | null>(null);
   const activeTurnOutputStartedRef = useRef(false);
   const liveResponseSegmentsBySessionRef = useRef(
@@ -495,7 +514,6 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
       messagesRef,
       mountedRef,
       optimisticUserMessagesRef,
-      pendingRef,
       sessionIdRef,
       snapshotRef,
       staleTurnNotRunningCountRef,
@@ -509,7 +527,6 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
       setMessages,
       setOptimisticUserMessages,
       setOverseerStatus,
-      setPending,
       setSessionId,
       setSessionUiState,
       setSnapshot,
@@ -559,10 +576,6 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
       pruneResolvedOptimisticMessages(messages, prev),
     );
   }, [messages]);
-
-  useEffect(() => {
-    pendingRef.current = pending;
-  }, [pending]);
 
   useEffect(() => {
     snapshotRef.current = snapshot;
@@ -1254,6 +1267,7 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
     partialChatHydrationSessionRef,
     refreshChatFromPactStream,
     sessionIdRef,
+    sessionQueues,
     setActiveSessionMeta,
     setSessionId,
     setSessionUiState,
@@ -1269,6 +1283,7 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
     inject,
     invokeScaffoldAction,
     removeQueued,
+    retryQueued,
     send,
     sendNow,
     sendQueuedNow,
@@ -1302,12 +1317,11 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
     pendingBranchesRef,
     pending,
     pendingDraftProjectIdRef,
-    pendingRef,
     sessionIdRef,
+    sessionQueues,
     setActiveSessionMeta,
     setBootError,
     setInFlight,
-    setPending,
     setOptimisticUserMessages,
     setReconciledMessages,
     setSessionId,
@@ -1434,6 +1448,7 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
         send,
         sendNow,
         removeQueued,
+        retryQueued,
         clearQueued,
         sendQueuedNow,
         inject,
@@ -1484,6 +1499,7 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
       send,
       sendNow,
       removeQueued,
+      retryQueued,
       clearQueued,
       sendQueuedNow,
       inject,

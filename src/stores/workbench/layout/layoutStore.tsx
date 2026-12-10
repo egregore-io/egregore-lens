@@ -1,4 +1,4 @@
-import { notifySurfaceOpenRequested } from "./surfaceReveal";
+import { notifySurfaceOpenRequested, notifySurfaceRevealed } from "./surfaceReveal";
 import {
   createContext,
   useCallback,
@@ -36,6 +36,11 @@ import {
   openRegion as openRegionOp,
   pinLeftRailPane as pinLeftRailPaneOp,
   replaceRegionSurface as replaceRegionSurfaceOp,
+  openTab as openTabOp,
+  moveTab as moveTabOp,
+  sameThingInLeaf,
+  type OpenTabOptions,
+  type TabDropTarget,
   openSurface as openSurfaceOp,
   pairSurfaces as pairSurfacesOp,
   resizeRegion as resizeRegionOp,
@@ -96,7 +101,12 @@ import {
   markSurfaceSuspended,
   retireSuspendedFilesSurface,
 } from "@/stores/workbench/explorer/previewPlacement";
-import { surfaceIdsInTree, type SurfaceInstance } from "@/ui/workbench/protocol";
+import { leafTabIds, mainPaneLeaf, surfaceIdsInTree, type SurfaceInstance } from "@/ui/workbench/protocol";
+import {
+  deliberateMainTabActive,
+  noteDeliberateMainTabTarget,
+  onDeliberateMainTab,
+} from "./deliberateMainTab";
 
 const PERSIST_DEBOUNCE_MS = 250;
 const SESSION_LAYOUT_PERSIST_DEBOUNCE_MS = 140;
@@ -420,6 +430,7 @@ export function LayoutStoreProvider({
       const before = stateRef.current;
       const next = commitSync(focusSurfaceOp(before, surfaceId));
       dispatchMainSurfaceFocused(before, next, surfaceId);
+      noteDeliberateMainTabTarget(surfaceId);
     },
     [commitSync],
   );
@@ -467,16 +478,75 @@ export function LayoutStoreProvider({
         "layout",
         `replaceRegionSurface region=${regionId} kind=${input.kind}`,
       );
+      const before = stateRef.current;
       const result = replaceRegionSurfaceOp(
-        stateRef.current,
+        before,
         regionId,
         input,
         layoutIds,
       );
       commitSync(result.state);
+      // In the work area this is a tab open (T-910): an open that found the
+      // thing already open is a jump to its tab.
+      if (
+        regionId === "main" &&
+        result.surfaceId &&
+        before.surfaces[result.surfaceId] &&
+        input.regionClaim !== "exclusive"
+      ) {
+        notifySurfaceRevealed(result.surfaceId);
+      }
       return result.surfaceId;
     },
     [commitSync],
+  );
+
+  const openTab = useCallback(
+    (input: SurfaceOpenInput, requested?: OpenTabOptions) => {
+      // T-910 r2: inside "Open as tab in main" the same open tabs in.
+      const options = deliberateMainTabActive() ? { ...requested, asTab: true } : requested;
+      uiDebug("layout", `openTab kind=${input.kind} target=${options?.target ?? "default"}${options?.asTab ? " as-tab" : ""}`);
+      const before = stateRef.current;
+      const result = openTabOp(before, input, layoutIds, options);
+      const next = commitSync(result.state);
+      if (result.surfaceId) {
+        noteDeliberateMainTabTarget(result.surfaceId);
+        dispatchMainSurfaceFocused(before, next, result.surfaceId, { allowNewSurface: true });
+        notifySurfaceOpenRequested({ surfaceId: result.surfaceId });
+        if (result.jumped) notifySurfaceRevealed(result.surfaceId);
+      }
+      return result.surfaceId;
+    },
+    [commitSync],
+  );
+
+  const moveTab = useCallback(
+    (surfaceId: string, target: TabDropTarget) => {
+      uiDebug("layout", `moveTab ${surfaceId} -> ${target.kind}:${target.leafId}`);
+      const before = stateRef.current;
+      // T-910 r2.3: dropped onto a pane that already holds the same thing,
+      // the pane's own tab is focused and flashes; the duplicate closes.
+      const moved = before.surfaces[surfaceId];
+      const twin = target.kind === "tab" && moved ? sameThingInLeaf(before, target.leafId, moved) : null;
+      const next = commitSync(moveTabOp(before, surfaceId, target, layoutIds));
+      const shown = twin && !next.surfaces[surfaceId] ? twin : surfaceId;
+      dispatchMainSurfaceFocused(before, next, shown, { allowNewSurface: true });
+      if (shown !== surfaceId) notifySurfaceRevealed(shown);
+    },
+    [commitSync],
+  );
+
+  // T-910 r2: "Open as tab in main" of a thing already open elsewhere: the
+  // open focused it where it lives; move it into main's pane as a tab.
+  useEffect(
+    () =>
+      onDeliberateMainTab((surfaceId) => {
+        const state = stateRef.current;
+        const leaf = mainPaneLeaf(state);
+        if (!leaf || !state.surfaces[surfaceId] || leafTabIds(leaf).includes(surfaceId)) return;
+        moveTab(surfaceId, { kind: "tab", leafId: leaf.id });
+      }),
+    [moveTab],
   );
 
   const convertSurface = useCallback(
@@ -977,6 +1047,8 @@ export function LayoutStoreProvider({
       updateSurfaceParams,
       convertSurface,
       replaceRegionSurface,
+      openTab,
+      moveTab,
       splitSurface,
       pairSurface,
       swapSplitCompanion,
@@ -1015,6 +1087,8 @@ export function LayoutStoreProvider({
       updateSurfaceParams,
       convertSurface,
       replaceRegionSurface,
+      openTab,
+      moveTab,
       splitSurface,
       pairSurface,
       swapSplitCompanion,

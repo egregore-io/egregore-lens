@@ -1,7 +1,10 @@
 // @vitest-environment jsdom
-// C36 through the real H0 header: a main extension surface's descriptor fills
-// the title pill; the right-region tab of the same surface kind keeps its
-// instance title; nothing reaches the layout.
+// C36 through the real header and the work-area pane: a main extension
+// surface's descriptor fills its pane's row identity; the right-region tab of
+// the same surface kind keeps its instance title; nothing reaches the layout.
+// T-910: the lone main pane's row used to be seated in the app header's title
+// pill; every pane now draws its own row (main-v3), and the row extras
+// (WorkbenchTileRowExtras) carry the contribution's header controls to it.
 import { act, cleanup, render, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ComponentType, ReactNode } from "react";
@@ -25,6 +28,8 @@ import { WorkbenchEngineProvider } from "@/stores/workbench/engine";
 import { createTestRuntime, LensRuntimeProvider } from "@/runtime";
 import { markNavDriven } from "@/ui/workbench/contracts/conformanceGate";
 import { AppHeader } from "./AppHeader";
+import { TiledLayout } from "@/ui/workbench/layout";
+import { WorkbenchTileRowExtras } from "./WorkbenchTileRowExtras";
 
 type Probe = {
   layout: ReturnType<typeof useLayoutPort>;
@@ -53,6 +58,7 @@ function Shell({ children, onProbe }: { children: ReactNode; onProbe: (probe: Pr
                 <NavigationProvider>
                   <ProbeReader />
                   {children}
+                  <WorkArea />
                 </NavigationProvider>
               </SettingsProvider>
             </LayoutStoreProvider>
@@ -63,12 +69,22 @@ function Shell({ children, onProbe }: { children: ReactNode; onProbe: (probe: Pr
   );
 }
 
+/** The work area under the header: the real tiled layout with the row extras. */
+function WorkArea() {
+  const layout = useLayoutPort();
+  return (
+    <WorkbenchTileRowExtras>
+      <TiledLayout port={layout} renderSurface={(surface) => <div>{surface.title} body</div>} />
+    </WorkbenchTileRowExtras>
+  );
+}
+
 const Icon: ComponentType<{ className?: string }> = ({ className }) => (
   <svg data-icon="ext-logo" className={className} />
 );
 
 describe("C36 descriptor through AppHeader", () => {
-  it("fills the main title pill, leaves the right tab and the layout alone", async () => {
+  it("fills the main pane's row identity, leaves the right tab and the layout alone", async () => {
     const factory: SurfaceHeaderFactory = (instance) => {
       const descriptor = Object.freeze({
         title: `live:${instance.params.target}`,
@@ -125,7 +141,10 @@ describe("C36 descriptor through AppHeader", () => {
       current().layout.openSurface(input!);
     });
 
-    const pill = () => view.container.querySelector(".lens-header-title-pill") as HTMLElement;
+    const pill = () =>
+      view.container.querySelector(
+        "[data-pane-leaf] [data-surface-frame-row] [data-frame-identity]",
+      ) as HTMLElement;
     await waitFor(() =>
       expect(pill().querySelector('[data-surface-header="title"]')?.textContent).toBe("live:bravo"),
     );
@@ -316,8 +335,11 @@ describe("C36 descriptor through AppHeader", () => {
   });
 });
 
-describe("a split main keeps its panes' row buttons pressable", () => {
-  it("makes the header band over a split main no window-drag area; a lone main keeps it", async () => {
+describe("the header band over the work area never takes presses meant for the panes", () => {
+  // T-910 replaces "a lone main keeps it [the drag area]": a lone main pane
+  // now draws its own tab strip and row under the band too (main-v3), so the
+  // band is no window-drag area whether main is split or not.
+  it("makes the header band over main no window-drag area, alone and split", async () => {
     const extension = registerBundledExtension(
       { id: "lens.t883.split", name: "T883", description: "d", status: "installed", Icon },
       (host) => {
@@ -349,8 +371,9 @@ describe("a split main keeps its panes' row buttons pressable", () => {
     });
     let firstId = "";
     act(() => { firstId = probe!.layout.openSurface({ ...first!, navProvenance: markNavDriven("to") }); });
-    // Alone in main the row is seated in the header: the band stays a drag area.
-    await waitFor(() => expect(strip().hasAttribute("data-no-drag")).toBe(false));
+    await waitFor(() => expect(probe!.layout.state.regions.main.activeSurfaceId).toBe(firstId));
+    expect(strip().hasAttribute("data-no-drag")).toBe(true);
+    expect(view.container.querySelector(".lens-header-frame-seat")).toBeNull();
     const [second] = buildExtensionSurfaceOpenInputs({
       extensionId: extension.id,
       surfaceId: "chat",
@@ -358,8 +381,6 @@ describe("a split main keeps its panes' row buttons pressable", () => {
       regionAffinity: "main",
     });
     act(() => { probe!.layout.splitSurface(firstId, "row", { ...second!, regionAffinity: "main" }); });
-    // Split, each pane's own row sits under the band: it must not be a drag
-    // region (Electron takes presses in one before the page sees them).
     await waitFor(() => expect(strip().getAttribute("data-main-split")).toBe("true"));
     expect(strip().hasAttribute("data-no-drag")).toBe(true);
   });

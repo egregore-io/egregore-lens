@@ -635,10 +635,6 @@ describe("drag/resize/floating-chat perf invariants", () => {
         resolve(repoRoot, "src/ui/features/chat/composer/composer.css"),
         "utf8",
       );
-      const chatShellCss = readFileSync(
-        resolve(repoRoot, "src/ui/features/chat/chat-shell.css"),
-        "utf8",
-      );
 
       // Verify layer order places lens-features after base & components
       const layerDecl = layerOrderCss.match(/^@layer\s+([^;]+);/m)?.[1] ?? "";
@@ -660,21 +656,22 @@ describe("drag/resize/floating-chat perf invariants", () => {
       expect(composerBaseBlur).toBeGreaterThan(composerLayerStart);
       expect(composerOverride).toBeGreaterThan(composerBaseBlur);
       expect(composerCss.slice(composerOverride)).toContain("backdrop-filter: none;");
+      // T-910 story 1 retired FloatingChatWindow and its chat-shell.css rules;
+      // the composer overrides above are what remains to drop while dragging.
+    });
 
-      // chat-shell.css must place drag-active backdrop-filter: none inside @layer lens-features AFTER .lens-floating-chat-window
-      const chatShellLayerStart = chatShellCss.indexOf("@layer lens-features");
-      const chatShellLayerEnd = chatShellCss.indexOf("\n}\n\n\n.lens-aux-lane-surface");
-      const chatShellWindowRule = chatShellCss.indexOf(".lens-floating-chat-window {");
-      const chatShellOverride = chatShellCss.indexOf(
-        'html[data-lens-panel-drag-active="true"] .lens-floating-chat-window',
-      );
-      expect(chatShellLayerStart).toBeGreaterThan(-1);
-      expect(chatShellWindowRule).toBeGreaterThan(chatShellLayerStart);
-      expect(chatShellOverride).toBeGreaterThan(chatShellWindowRule);
-      expect(chatShellOverride).toBeLessThan(chatShellLayerEnd);
-      expect(chatShellCss.slice(chatShellOverride, chatShellLayerEnd)).toContain(
-        "backdrop-filter: none;",
-      );
+    // T-910 story 2: the floating composer and transcript retired with
+    // FloatingChatWindow (story 1); no stylesheet keeps rules for them.
+    it("keeps no rules for the retired floating composer or transcript", () => {
+      for (const file of [
+        "src/app/styles/chat.css",
+        "src/app/styles/markdown-and-transcript.css",
+        "src/ui/features/chat/composer/composer.css",
+      ]) {
+        const css = readFileSync(resolve(repoRoot, file), "utf8");
+        expect(css, file).not.toContain(".lens-floating-composer");
+        expect(css, file).not.toContain(".lens-floating-transcript");
+      }
     });
 
     it("computed backdrop-filter drops to none during active drag and restores after drag ends", () => {
@@ -698,11 +695,6 @@ describe("drag/resize/floating-chat perf invariants", () => {
         ${layerOrderCss}
         ${chatCss}
         ${patternsCss}
-        @layer base {
-          .lens-floating-chat-window {
-            backdrop-filter: blur(12px);
-          }
-        }
         ${composerCss}
         ${chatShellCss}
       `;
@@ -738,55 +730,41 @@ describe("drag/resize/floating-chat perf invariants", () => {
       styleEl.textContent = flattenedCss;
       document.head.appendChild(styleEl);
 
+      // T-910 story 2: every chat composer is the docked composer in its
+      // auxbar (the floating composer retired with FloatingChatWindow).
       const auxbar = document.createElement("div");
       auxbar.className = "lens-composer-auxbar";
-      const floatingComposer = document.createElement("div");
-      floatingComposer.className = "lens-floating-composer";
       const dockedComposer = document.createElement("div");
       dockedComposer.className = "lens-docked-composer";
-      const floatingChat = document.createElement("div");
-      floatingChat.className = "lens-floating-chat-window";
-      document.body.append(auxbar, floatingComposer, dockedComposer, floatingChat);
+      document.body.append(auxbar, dockedComposer);
 
       try {
         expect(getComputedStyle(auxbar).backdropFilter).toBe("blur(24px)");
-        expect(getComputedStyle(floatingComposer).backdropFilter).toBe("blur(16px)");
         expect(getComputedStyle(dockedComposer).backdropFilter).toBe("blur(16px)");
-        expect(getComputedStyle(floatingChat).backdropFilter).toBe("blur(12px)");
 
         // Start panel drag -> all drop backdrop-filter to none
         setPanelDragActive(true, "vertical");
         expect(getComputedStyle(auxbar).backdropFilter).toBe("none");
-        expect(getComputedStyle(floatingComposer).backdropFilter).toBe("none");
         expect(getComputedStyle(dockedComposer).backdropFilter).toBe("none");
-        expect(getComputedStyle(floatingChat).backdropFilter).toBe("none");
 
         // End panel drag -> restores original blur
         setPanelDragActive(false, "vertical");
         expect(getComputedStyle(auxbar).backdropFilter).toBe("blur(24px)");
-        expect(getComputedStyle(floatingComposer).backdropFilter).toBe("blur(16px)");
         expect(getComputedStyle(dockedComposer).backdropFilter).toBe("blur(16px)");
-        expect(getComputedStyle(floatingChat).backdropFilter).toBe("blur(12px)");
 
         // Start floating drag -> all drop backdrop-filter to none
         setFloatingDragActive(true);
         expect(getComputedStyle(auxbar).backdropFilter).toBe("none");
-        expect(getComputedStyle(floatingComposer).backdropFilter).toBe("none");
         expect(getComputedStyle(dockedComposer).backdropFilter).toBe("none");
-        expect(getComputedStyle(floatingChat).backdropFilter).toBe("none");
 
         // End floating drag -> restores original blur
         setFloatingDragActive(false);
         expect(getComputedStyle(auxbar).backdropFilter).toBe("blur(24px)");
-        expect(getComputedStyle(floatingComposer).backdropFilter).toBe("blur(16px)");
         expect(getComputedStyle(dockedComposer).backdropFilter).toBe("blur(16px)");
-        expect(getComputedStyle(floatingChat).backdropFilter).toBe("blur(12px)");
       } finally {
         styleEl.remove();
         auxbar.remove();
-        floatingComposer.remove();
         dockedComposer.remove();
-        floatingChat.remove();
       }
     });
   });

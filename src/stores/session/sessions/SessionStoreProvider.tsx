@@ -93,11 +93,17 @@ export function useChatPort(): ChatPort {
       ready: session.ready,
       rememberViewport: session.actions.rememberSurfaceViewport,
       removeQueuedMessage: session.actions.removeQueued,
+      retryQueuedMessage: session.actions.retryQueued,
       rewindTo: session.actions.rewindTo,
       rows: session.stream,
       sendQueuedMessages: session.actions.sendQueuedNow,
       sendMessage: (input: ChatInput) =>
-        session.actions.send(input.text, input.mode, input.attachments),
+        session.actions.send(
+          input.text,
+          input.mode,
+          input.attachments,
+          input.attemptId ? { attemptId: input.attemptId } : undefined,
+        ),
       steerMessage: async (input: ChatInput) => {
         const text = input.text.trim();
         if ((input.attachments?.length ?? 0) > 0) {
@@ -136,6 +142,7 @@ export function useChatPort(): ChatPort {
       session.actions.newChat,
       session.actions.rememberSurfaceViewport,
       session.actions.removeQueued,
+      session.actions.retryQueued,
       session.actions.rewindTo,
       session.actions.refreshContext,
       session.actions.refreshProfiles,

@@ -1098,3 +1098,176 @@ def test_new_session_bind_as_current_false_does_not_update_current(
     assert bg_session_id != user_session_id
     # The user's session must still be current.
     assert svc._test_store.get("current_session_id") == user_session_id
+
+
+# ---------------------------------------------------------------------------
+# T-969: a detached first send never moves the backend's current session
+# ---------------------------------------------------------------------------
+
+def test_detached_first_send_delivers_by_id_and_leaves_current_session_alone(
+    svc: SessionsService, tmp_path: Path, monkeypatch
+) -> None:
+    """The frontend's first-send paths, on the real service commands.
+
+    Foreground: new_session(bind_as_current=False) then init_agent(session_id)
+    binds the minted session. Detached (the user moved on to B while A was
+    being created): new_session(bind_as_current=False) then
+    send_message(session_id=A) only. send_message ensures A's agent itself and
+    runs the turn for A; current_session_id stays B throughout.
+    """
+    from lens.schemas import InitArgs, SendArgs
+    from lens.runtime.egregore_adapter import runtime_registry as rr
+
+    sessions_root = tmp_path / "sessions"
+    sessions_root.mkdir()
+    monkeypatch.setattr("lens.domains.sessions.session_admin.SESSIONS_ROOT", sessions_root)
+    monkeypatch.setattr("lens.domains.sessions.session_admin._write_session_ui_title", lambda *a, **k: None)
+    monkeypatch.setattr("lens.runtime.egregore_adapter.bus_relay.attach", lambda *a, **k: None)
+    monkeypatch.setattr(
+        "lens.runtime.egregore_adapter.stream_bridge.attach_agent_stream_bridge",
+        lambda *a, **k: None,
+    )
+    ensured: list[str] = []
+    turns: list[dict[str, Any]] = []
+
+    class _Turns:
+        async def run(self, content, emit, **kwargs):
+            turns.append({"content": content, "session_id": kwargs.get("session_id")})
+
+    class _Agent:
+        agent_id = "agent"
+        provider = "anthropic:claude"
+        scaffold_types: list[str] = []
+        turns = _Turns()
+
+    def _ensure(session_id, _store):
+        ensured.append(session_id)
+        return _Agent()
+
+    monkeypatch.setattr("lens.domains.sessions.agent_boot.ensure_session_agent", _ensure)
+    rr.reset()
+    handle = _AppHandle()
+
+    async def scenario():
+        # A's first send: a non-binding mint (the user is still on A's draft).
+        a = await svc.new_session(InitArgs(provider="anthropic:claude", bind_as_current=False), handle)
+        assert svc._test_store.get("current_session_id") is None
+        # The user moves on and B's first send runs in the foreground: its
+        # non-binding mint, then its binding init.
+        b = await svc.new_session(InitArgs(provider="anthropic:claude", bind_as_current=False), handle)
+        await svc.init_agent(InitArgs(provider="anthropic:claude", session_id=b.session_id), handle)
+        assert svc._test_store.get("current_session_id") == b.session_id
+        # A settles late and is detached: exact-session send only.
+        await svc.send_message(SendArgs(session_id=a.session_id, content="late A"), handle)
+        await asyncio.sleep(0)
+        await asyncio.sleep(0)
+        return a.session_id, b.session_id
+
+    a_id, b_id = _run(scenario())
+    assert a_id != b_id
+    # B's active slot is unchanged by A's late delivery.
+    assert svc._test_store.get("current_session_id") == b_id
+    # A's message went to A only, and its agent was ensured by the send itself.
+    assert [turn["session_id"] for turn in turns] == [a_id]
+    assert ensured[-1] == a_id
+
+    # Why the detached path must not call init_agent: it binds.
+    _run(svc.init_agent(InitArgs(provider="anthropic:claude", session_id=a_id), handle))
+    assert svc._test_store.get("current_session_id") == a_id
+
+
+# ---------------------------------------------------------------------------
+# T-969: a refusal before admission is provable; anything later is not
+# ---------------------------------------------------------------------------
+
+def test_send_and_inject_refusals_before_admission_are_typed_not_admitted(
+    svc: SessionsService, monkeypatch
+) -> None:
+    """Only a failure raised before any turn or runtime queue entry exists is a
+    SendNotAdmittedError (its type carries the not_admitted code the renderer
+    offers Retry on). A failure inside the runtime enqueue itself is not."""
+    from lens.domains.sessions.service import SendNotAdmittedError
+    from lens.runtime.egregore_adapter import runtime_registry as rr
+    from lens.schemas import InjectMessageArgs, SendArgs
+
+    monkeypatch.setattr("lens.runtime.egregore_adapter.bus_relay.attach", lambda *a, **k: None)
+    monkeypatch.setattr(
+        "lens.runtime.egregore_adapter.stream_bridge.attach_agent_stream_bridge",
+        lambda *a, **k: None,
+    )
+    turns: list[Any] = []
+
+    class _Turns:
+        async def run(self, content, emit, **kwargs):
+            turns.append(content)
+
+    class _Agent:
+        agent_id = "agent"
+        turns = _Turns()
+
+    ensure_fails = {"value": False}
+
+    def _ensure(session_id, _store):
+        if ensure_fails["value"]:
+            raise RuntimeError("profile has no provider")
+        return _Agent()
+
+    monkeypatch.setattr("lens.domains.sessions.agent_boot.ensure_session_agent", _ensure)
+    rr.reset()
+    handle = _AppHandle()
+
+    async def busy_send() -> BaseException:
+        blocker = asyncio.create_task(asyncio.sleep(10))
+        rr.set_active_task("sess-a", blocker)
+        try:
+            await svc.send_message(SendArgs(session_id="sess-a", content="q1"), handle)
+        except BaseException as exc:  # noqa: BLE001
+            return exc
+        finally:
+            blocker.cancel()
+            rr.clear_active_task("sess-a")
+        raise AssertionError("a busy session must refuse")
+
+    refused = _run(busy_send())
+    assert isinstance(refused, SendNotAdmittedError)
+    assert str(refused).startswith("a turn is already in flight")
+    assert type(refused).lens_error_code == "not_admitted"
+    assert turns == []
+
+    ensure_fails["value"] = True
+    with pytest.raises(SendNotAdmittedError):
+        _run(svc.send_message(SendArgs(session_id="sess-a", content="q1"), handle))
+    with pytest.raises(SendNotAdmittedError):
+        _run(svc.inject_message(InjectMessageArgs(text="q1", priority="now", session_id="sess-a"), handle))
+    ensure_fails["value"] = False
+    assert turns == []
+
+    # No session at all: refused, nothing sent anywhere.
+    with pytest.raises(SendNotAdmittedError):
+        _run(svc.inject_message(InjectMessageArgs(text="q1", priority="now"), handle))
+
+    # The runtime has no live session to enqueue into: refused.
+    async def _no_live(*_a, **_k) -> bool:
+        return False
+
+    monkeypatch.setattr(
+        "lens.runtime.egregore_adapter.agent_factory.enqueue_runtime_message", _no_live
+    )
+    with pytest.raises(SendNotAdmittedError):
+        _run(svc.inject_message(InjectMessageArgs(text="q1", priority="now", session_id="sess-a"), handle))
+
+    # The enqueue itself failed: no proof either way, so no marker.
+    async def _enqueue_breaks(*_a, **_k) -> bool:
+        raise RuntimeError("runner lost mid-impose")
+
+    monkeypatch.setattr(
+        "lens.runtime.egregore_adapter.agent_factory.enqueue_runtime_message", _enqueue_breaks
+    )
+    with pytest.raises(RuntimeError) as unknown:
+        _run(svc.inject_message(InjectMessageArgs(text="q1", priority="now", session_id="sess-a"), handle))
+    assert not isinstance(unknown.value, SendNotAdmittedError)
+    assert getattr(type(unknown.value), "lens_error_code", None) is None
+
+    # An admitted send returns its task id; a later failure is the turn's own.
+    result = _run(svc.send_message(SendArgs(session_id="sess-b", content="ok"), handle))
+    assert result.task_id

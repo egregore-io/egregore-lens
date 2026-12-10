@@ -10,15 +10,19 @@ contextBridge.exposeInMainWorld("lensElectron", {
   invokeEnvelope(command, args) {
     return ipcRenderer.invoke("lens:invoke", command, args || {});
   },
+  // Plain invoke: the value, or a rejection. EVERY failure envelope rejects
+  // (BACKEND_TIMEOUT, NOT_ADMITTED and any later code); it is never fulfilled
+  // as if it were a result. A rejection crossing contextBridge keeps only its
+  // message, so plain invoke carries no typed evidence: callers that need the
+  // code (invokeBackend) use invokeEnvelope and type it in the renderer world.
   async invoke(command, args) {
     const response = await ipcRenderer.invoke("lens:invoke", command, args || {});
-    if (
-      response &&
-      typeof response === "object" &&
-      response.__lensInvokeResult === false &&
-      response.code === "BACKEND_TIMEOUT"
-    ) {
-      throw new Error(response.message);
+    if (response && typeof response === "object" && response.__lensInvokeResult === false) {
+      throw new Error(
+        typeof response.message === "string" && response.message
+          ? response.message
+          : `${command} failed`,
+      );
     }
     if (response && typeof response === "object" && response.__lensInvokeResult === true) {
       return response.value;

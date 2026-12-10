@@ -523,14 +523,6 @@
     }
   }
 
-  .lens-floating-transcript,
-  .lens-floating-composer {
-    border-color: color-mix(in srgb, var(--lens-border-subtle) 92%, transparent);
-    background: color-mix(in srgb, var(--lens-surface-raised) 94%, transparent);
-    box-shadow: var(--lens-shadow-elevated);
-    backdrop-filter: blur(16px);
-  }
-
   .lens-raw-code {
     scrollbar-gutter: stable;
   }

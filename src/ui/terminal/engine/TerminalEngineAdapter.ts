@@ -38,6 +38,13 @@ export type TerminalFitResult = {
 
 export type TerminalEngineAdapter = {
   write(data: string | Uint8Array): void;
+  /**
+   * Paint HISTORICAL output (replayed scrollback): parsed and rendered like `write`, but any
+   * protocol reply the bytes provoke (cursor-position reports, device attributes, ...) is
+   * discarded instead of reaching `onData`, including replies drained later by a deferred
+   * paint. Replies belong to the live program, never to a repaint of its past output.
+   */
+  writeHistory?(data: string | Uint8Array): void;
   resize(cols: number, rows: number): void;
   /** Measure the fitted grid dimensions for `size` without mutating the engine's grid. */
   measureFit?(size: TerminalViewportSize): TerminalFitResult | null;

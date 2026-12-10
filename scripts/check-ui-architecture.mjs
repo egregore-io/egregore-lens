@@ -104,6 +104,16 @@ const checks = [
     ],
   },
   {
+    // Prime Law (T-910 r2.1, Timber's source review): a plugin drives core
+    // layout only through its ctx door (ctx.nav), never the layout store. The
+    // extension-host rule above scans only src/ui/extensions, so plugins/ was
+    // not covered.
+    name: "plugins must not drive the workbench layout store (use ctx.nav)",
+    root: "plugins",
+    skipTests: true,
+    deny: [/["']@\/stores\/workbench\/layout["']/],
+  },
+  {
     // C42: No raw CodeMirror/Lezer/codemirror-vim imports in plugin UI or @lens/plugin barrel.
     name: "plugins must not import CodeMirror, Lezer, or codemirror-vim directly",
     root: "plugins",
@@ -128,7 +138,10 @@ const failures = [];
 //     for all new code;
 //   - an entry whose violation no longer occurs fails the check until the
 //     entry is deleted — the list only shrinks, never silently grows stale.
-const GRANDFATHERED_VIOLATIONS = new Set([]);
+const GRANDFATHERED_VIOLATIONS = new Set([
+  // Pre-existing (134eb14b3): the lane header reads the layout port.
+  "plugins must not drive the workbench layout store (use ctx.nav): plugins/lens.nexus/ui/laneHeader.tsx matches /[\"']@\\/stores\\/workbench\\/layout[\"']/",
+]);
 const grandfatheredHits = new Set();
 const warnings = [];
 

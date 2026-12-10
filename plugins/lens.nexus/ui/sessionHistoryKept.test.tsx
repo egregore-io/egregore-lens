@@ -522,6 +522,7 @@ it("keeps recently opened exact session observers warm (LRU bounded, flushed on 
     expect(invoke.mock.calls.filter(([verb]) => verb === "observe_stop")).toContainEqual([
       "observe_stop",
       expect.objectContaining({ name: "agent-1", agentId: "a_1", sessionId: "s_1" }),
+      { cleanup: expect.any(String) },
     ]);
 
     // Switching Gateway flushes all remaining warm observers immediately.
@@ -559,6 +560,7 @@ it("the last release publishes exact parking to the observer backend before warm
     expect(invoke.mock.calls).toContainEqual([
       "observe_park",
       expect.objectContaining({ name: target, agentId: authority.agentId, sessionId: authority.sessionId }),
+      { cleanup: expect.any(String) },
     ]);
   } finally {
     ui.dispose();

@@ -46,9 +46,10 @@ function deferred() {
 describe("ComposerInput submit boundary", () => {
   afterEach(cleanup);
 
-  it.each([false, true])(
-    "keeps the busy Send slot locked until acceptance (slim=%s)",
-    async (slim) => {
+  // T-910 story 2: one composer for every chat (the slim variant retired).
+  it(
+    "keeps the busy Send slot locked until acceptance",
+    async () => {
       const pending = deferred();
       const submit = vi.fn(() => pending.promise);
       const stop = vi.fn();
@@ -59,7 +60,7 @@ describe("ComposerInput submit boundary", () => {
       });
       render(
         <ChatContractProvider contract={contract}>
-          <ComposerInput slim={slim} />
+          <ComposerInput />
         </ChatContractProvider>,
       );
       const textbox = screen.getByRole("textbox");

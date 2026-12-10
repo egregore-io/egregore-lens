@@ -568,6 +568,7 @@ export function AgentContextMenuContent({
   allowRemoteLifecycle = false,
   openMode,
   onOpenInMain,
+  onOpenAsTabInMain,
   onOpenInRail,
   onOpenDetails,
   currentJobRole,
@@ -590,6 +591,8 @@ export function AgentContextMenuContent({
   allowRemoteLifecycle?: boolean;
   openMode?: "session" | "dm";
   onOpenInMain?: () => void;
+  /** T-910 r2.1: "Open as tab in main" (the same open, as a deliberate tab). */
+  onOpenAsTabInMain?: () => void;
   onOpenInRail?: () => void;
   onOpenDetails?: () => void;
   currentJobRole?: string | null;
@@ -625,6 +628,13 @@ export function AgentContextMenuContent({
           {opensAsDm ? "Open DM in main" : "Open agent session in main"}
         </ContextMenuItem>
       ) : null}
+      {onOpenAsTabInMain ? (
+        // T-910 r2 (Owner): the same open, tabbed in beside main's one thing
+        // (r2.1: through the plugin's public nav door).
+        <ContextMenuItem onSelect={onOpenAsTabInMain}>
+          Open as tab in main
+        </ContextMenuItem>
+      ) : null}
       {onOpenInRail ? (
         <ContextMenuItem onSelect={onOpenInRail}>
           {opensAsDm ? "Open DM in rail" : "Open agent session in rail"}
@@ -633,7 +643,7 @@ export function AgentContextMenuContent({
       {onOpenDetails ? (
         <ContextMenuItem onSelect={onOpenDetails}>Details</ContextMenuItem>
       ) : null}
-      {onOpenInMain || onOpenInRail || onOpenDetails ? (
+      {onOpenInMain || onOpenAsTabInMain || onOpenInRail || onOpenDetails ? (
         <ContextMenuSeparator />
       ) : null}
       {!remote && onSetJobRole ? (

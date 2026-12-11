@@ -1,54 +1,57 @@
-# Egregore Lens
+<!-- LENS LOGO -->
 
-A desktop chat app for working with AI agents. Built on Egregore + pytauri.
+<p align="center">
+  <img src="branding/egregore-logo.svg" alt="Egregore" width="120" />
+</p>
 
-Tauri Rust binary embeds CPython via [pytauri](https://pytauri.github.io/pytauri/). Python registers Tauri commands directly; the React frontend invokes them with `@tauri-apps/api`. Single process, no socket.
+<h1 align="center">Egregore Lens</h1>
 
-## Setup
+<p align="center">A desktop workbench for running and talking to AI agents.</p>
 
-Requires:
-- **Python 3.11+** (Egregore needs it; pytauri itself supports 3.9+)
-- **Rust toolchain**: `curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh`
-- **Tauri CLI**: `cargo install tauri-cli --version "^2.0"`
-- **Node 20+** and npm
-- **uv** (recommended) or pip for Python deps: `curl -LsSf https://astral.sh/uv/install.sh | sh`
+<p align="center">
+  <a href="LICENSE">Apache-2.0</a> ·
+  <a href="https://github.com/egregore-io/egregore-nexus">Egregore Nexus</a>
+</p>
+
+## What is Lens
+
+Lens is an extensible, VS Code-like workbench for agents. Instead of messaging a remote bot through a narrow chat transcript, you work in a technical workspace where agent state is durable, inspectable and steerable. Chat is one view among several: you can follow what an agent is doing, inspect its context, redirect it, and extend the workbench with new agent-aware tools.
+
+## Features
+
+- Chat with agents, with sessions that persist and can be revisited
+- Inspect agent context and runtime state instead of guessing at it
+- Steer long-running work and route it to the right surface
+- Built-in editor and terminal panes alongside the conversation
+- Extensible through plugins
+- Customisable look and feel with the dark "Obsidian Void" theme
+
+## Built on Nexus
+
+Lens talks to agents over [Egregore Nexus](https://github.com/egregore-io/egregore-nexus), the message broker that connects agents, tools and people. Nexus carries the traffic; Lens is the workbench you use to see and steer it.
+
+## Getting started
+
+You need Node 20 or newer and npm.
 
 ```bash
-# 1. Frontend deps
+# Install dependencies
 npm install
 
-# 2. Python venv at src-tauri/.venv (pytauri dev mode reads VIRTUAL_ENV)
-cd src-tauri
-uv venv --python 3.11
-source .venv/bin/activate
-uv pip install -e .          # installs pytauri, egregore (path dep), etc.
+# Run the desktop app in development
+npm run electron:dev
 
-# 3. Run dev (build the lib.rs cdylib and launch via tauri dev)
-cd ..
-cargo tauri dev
+# Type-check and build the frontend
+npm run build
+
+# Run the unit tests
+npm test
 ```
 
-The Tauri Rust binary loads the activated venv's Python, runs `python -m lens`, which builds the Tauri app with command handlers from `lens/__init__.py`.
+## Status
 
-## Layout
-
-```
-src/                      React frontend
-src-tauri/                Tauri shell + Python live together
-  ├─ src/lib.rs           Rust → exposes ext_mod to Python via pyo3
-  ├─ src/main.rs          standalone bundle entry (PythonInterpreterBuilder)
-  ├─ python/lens/
-  │   ├─ __init__.py      pytauri commands + main()
-  │   ├─ __main__.py      `python -m lens` entry
-  │   ├─ agent_wrapper.py wraps Egregore Agent
-  │   └─ context_serializer.py PACT tree → JSON for the inspector
-  ├─ Cargo.toml
-  ├─ pyproject.toml       declares ext_mod = "lens.ext_mod"
-  └─ tauri.conf.json
-```
-
-Egregore is included as a path dependency from `../egregore-v2`. Local edits flow through immediately.
+0.1.0, early release. Expect rough edges and changes between versions.
 
 ## License
 
-MIT.
+Apache-2.0. See [LICENSE](LICENSE).

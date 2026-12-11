@@ -1,6 +1,5 @@
 <p align="center"><img src="branding/lens-logo/lens-lockup.svg" alt="Egregore Lens" width="360"></p>
 
-<h1 align="center">Egregore Lens</h1>
 
 <p align="center">A desktop workbench for running and talking to AI agents.</p>
 

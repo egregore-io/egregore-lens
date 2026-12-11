@@ -1,4 +1,4 @@
-<!-- LENS LOGO -->
+<p align="center"><img src="branding/lens-logo/lens-lockup.svg" alt="Egregore Lens" width="360"></p>
 
 <p align="center">
   <img src="branding/egregore-logo.svg" alt="Egregore" width="120" />

@@ -51,7 +51,9 @@ import {
   EXEMPT_REDUCER_STRUCTURAL,
 } from "../contracts/conformanceGate";
 import {
+  defaultPaneTargetFor,
   findLeafById,
+  isStaticWindowTab,
   leafHoldingSurface,
   leafTabIds,
   treeLeaves,
@@ -79,6 +81,7 @@ import {
   assertRegionHasCapacity,
   cardinalOccupant,
   regionHasExclusiveOccupant,
+  rightRailRefusesDefaultOpen,
   singletonReturnConflict,
   surfaceDefinitionKey,
 } from "./surfaceCardinality";
@@ -2775,6 +2778,32 @@ export type OpenTabLocation =
   | { placement: "floating"; surface: SurfaceInstance; overlayId: string };
 
 /**
+ * T-910 railfix r4: the ONE reveal of the window's existing Files or Browser
+ * tab when it sits in, or is parked in, a right rail that refuses default
+ * opens (`rightRailRefusesDefaultOpen`: closed in the view, or held by a
+ * takeover). The same instance floats (no copy), the rail stays closed, and a
+ * maximize held by another surface is restored so the float is not covered.
+ * Both routes use it: the reducer's openTab and the pane door
+ * (paneActivation). Null when it does not apply.
+ */
+export function revealRefusedRailSurface(
+  state: WorkbenchLayoutState,
+  location: OpenTabLocation,
+  rightLockedClosed: boolean,
+  ids: IdFactory,
+): WorkbenchLayoutState | null {
+  if (location.placement === "floating" || location.regionId !== "right") return null;
+  if (!isStaticWindowTab(location.surface)) return null;
+  if (!rightRailRefusesDefaultOpen(state, rightLockedClosed, location.surface.id)) return null;
+  const visible =
+    state.maximized && state.maximized.surfaceId !== location.surface.id
+      ? clearOrphanMaximized(clearMaximizedState(state))
+      : state;
+  const floated = floatSurface(visible, location.surface.id, ids);
+  return floated === visible ? null : floated;
+}
+
+/**
  * One instance per thing (T-910 story 1): where the open thing this open
  * asks for already lives, by the same match every open uses
  * (surfaceMatchesOpenInput: chat binding, session, terminal endpoint,
@@ -3962,6 +3991,12 @@ export type OpenTabOptions = {
   /** T-910 r2: "Open as tab in main": a tab beside main's one thing, not in
    * its place (a deliberate tab-in; main's strip shows). */
   asTab?: boolean;
+  /** T-910 railfix r3: the view keeps the right rail closed (its slot lock).
+   * The layout store fills it; with a rail default it floats the tab. */
+  rightRailLockedClosed?: boolean;
+  /** T-910 railfix r5: visibility-only reveal from the pane door; preserves
+   * existing per-open bindings when floating a parked rail tab. */
+  revealOnly?: boolean;
   /** Keep the navigation gate: an open with no navigation provenance fails
    * (the `replaceRegionSurface("main")` door). Otherwise the tab open is its
    * own exemption and the layout announces the main focus for history. */
@@ -4077,14 +4112,28 @@ export function openTab(
   ) {
     return { state, surfaceId: "", jumped: false };
   }
+  // r4: a kind whose default is the right rail (Files, Browser) never takes
+  // over Center, so a Center takeover does not route it into main: it is found
+  // where it lives, revealed, or opened in (or floated beside) the rail below.
+  const railDefault = !options.target && defaultPaneTargetFor(input) === "rail";
   if (
     input.regionClaim === "exclusive" ||
-    regionHoldsExclusiveSurface(state.surfaces, state.regions.main.tree)
+    (!railDefault && regionHoldsExclusiveSurface(state.surfaces, state.regions.main.tree))
   ) {
     return { ...replaceWholeRegionSurface(state, "main", input, ids), jumped: false };
   }
 
   const open = findOpenTab(state, input);
+  // r4: the window's Files or Browser tab already in (or parked in) a right
+  // rail the view keeps closed or a takeover holds is revealed the one way
+  // the pane door reveals it: the same instance floats, the rail stays closed.
+  const floated = open ? revealRefusedRailSurface(state, open, options.rightRailLockedClosed === true, ids) : null;
+  if (floated) {
+    // r5: a direct openTab refreshes per-open fields (C8) like focusExistingSurface;
+    // a visibility-only pane-door reveal (revealOnly) keeps the parked tab's bindings.
+    const refreshed = options.revealOnly ? floated : refreshOpenedSurface(floated, open!.surface.id, input);
+    return { state: refreshed, surfaceId: open!.surface.id, jumped: true };
+  }
   // A registered one-per-region surface already in the work area is the
   // same seat too (the layout's cardinality contract, as openSurface keeps it).
   const cardinal = open ? null : cardinalOccupant(state, "main", input);
@@ -4108,6 +4157,22 @@ export function openTab(
   }
 
   const resolution = resolvePaneTarget(state, input, options);
+  // T-910 railfix: a kind whose default is the right rail (the static Files
+  // and Browser tabs) opens there, as an ordinary rail open.
+  if (resolution?.kind === "rail") {
+    // r3: a rail closed in the view or held by a takeover keeps its owner;
+    // the tab floats (the same check as the pane door).
+    const railInput: SurfaceOpenInput = { ...rawInput, regionAffinity: "right", placement: "tab" };
+    const opened = rightRailRefusesDefaultOpen(state, options.rightRailLockedClosed === true)
+      ? openFloatingSurface(state, { ...railInput, closePolicy: "close-leaf" }, ids)
+      : openSurface(state, railInput, ids);
+    // r2: like every openTab, the opened tab is not left behind a maximized pane.
+    const visible =
+      opened.state.maximized && opened.state.maximized.surfaceId !== opened.surfaceId
+        ? clearOrphanMaximized(clearMaximizedState(opened.state))
+        : opened.state;
+    return { state: visible, surfaceId: opened.surfaceId, jumped: false };
+  }
   const main = cloneRegion(state.regions.main);
   if (!resolution || !main.tree) {
     const opened = openSurface(state, input, ids);
@@ -4348,7 +4413,8 @@ export function moveTabToDefaultPane(
   const resolution = resolvePaneTarget(state, surface, {});
   // T-910 r2: a kind whose default is main replaces main's one thing; moving an
   // open tab there is not this helper's job (it re-homes bottom-split kinds).
-  if (!resolution || resolution.kind === "replace") return state;
+  // A rail default (Files, Browser) is not this helper's job either.
+  if (!resolution || resolution.kind === "replace" || resolution.kind === "rail") return state;
   let next: WorkbenchLayoutState;
   if (resolution.kind === "tab") {
     next = moveTab(state, surfaceId, { kind: "tab", leafId: resolution.leafId }, ids);

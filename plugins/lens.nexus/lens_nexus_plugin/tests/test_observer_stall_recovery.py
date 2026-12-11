@@ -412,3 +412,282 @@ def test_delayed_observe_stop_cannot_kill_reopened_chat_reader(tmp_path):
     assert reopened.stopped is True
     assert key not in backend._observers._readers
 
+
+def test_resolve_client_snapshot_token_rotation_updates_observers_and_fleet_headers(
+    monkeypatch, tmp_path
+):
+    """T-1202 reopened: when _resolve_client_snapshot() triggers a 14.5m local-operator
+    bearer rotation (without _nexus() running first), active ObserveReaders and
+    TopicEventReader (_fleet) must receive the rotated Authorization header too."""
+    monkeypatch.delenv("LENS_NEXUS_BEARER", raising=False)
+    monkeypatch.delenv("LENS_NEXUS_GATEWAY_URL", raising=False)
+    monkeypatch.setattr(backend_module, "_legacy_config_path", lambda: tmp_path / "absent.json")
+    monkeypatch.setattr(recording_auth, "_MINT_ATTEMPTS", deque())
+    monkeypatch.setattr(local_operator_auth, "_CONTROL_MINT_ATTEMPTS", deque())
+    monkeypatch.setattr(local_operator_auth, "_LINK_ADMIN_MINT_ATTEMPTS", deque())
+
+    clock = [1_000_000]
+    values: dict[str, object] = {}
+    backend = backend_module.NexusBackend(
+        SimpleNamespace(
+            storage=SimpleNamespace(
+                get=lambda key, *_args: values.get(key),
+                set=lambda key, val: values.__setitem__(key, val)
+                if val is not None
+                else values.pop(key, None),
+            )
+        )
+    )
+    backend._control_auth._now_ms = lambda: clock[0]
+
+    async def resolve():
+        return (GATEWAY, "storage")
+
+    monkeypatch.setattr(backend, "_resolve_gateway", resolve)
+
+    from lens_nexus_plugin import daemon_ipc
+
+    async def _fake_ipc(**_kwargs):
+        return daemon_ipc.DaemonOperatorToken(
+            token="nx_op_test", daemon_boot_id="boot-test", name="operator", project="test-project"
+        )
+
+    monkeypatch.setattr(daemon_ipc, "fetch_operator_token", _fake_ipc)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if path == "/api/v1/auth/tokens":
+            return httpx.Response(
+                201,
+                json={
+                    "tokenId": "tok-1",
+                    "familyId": "fam-1",
+                    "accessToken": "access-token-1",
+                    "refreshToken": "refresh-token-1",
+                    "expiresAt": clock[0] + 900_000,
+                    "refreshExpiresAt": 1_000_000 + 3_600_000,
+                    "scopes": SCOPES,
+                },
+            )
+        if path == "/api/v1/auth/tokens/refresh":
+            return httpx.Response(
+                201,
+                json={
+                    "tokenId": "tok-2",
+                    "familyId": "fam-1",
+                    "accessToken": "access-token-2",
+                    "refreshToken": "refresh-token-2",
+                    "expiresAt": clock[0] + 900_000,
+                    "refreshExpiresAt": 1_000_000 + 3_600_000,
+                    "scopes": SCOPES,
+                },
+            )
+        return httpx.Response(200, json={"ok": True})
+
+    monkeypatch.setattr(
+        httpx,
+        "AsyncClient",
+        lambda **kwargs: REAL_CLIENT(**{**kwargs, "transport": httpx.MockTransport(handler)}),
+    )
+
+    class _FakeFleetReader:
+        def __init__(self, base_url, headers, topics, emit):
+            self.base_url = base_url
+            self._headers = dict(headers)
+            self.topics = topics
+            self.stopped = False
+
+        def update_headers(self, headers):
+            self._headers = dict(headers)
+
+        def stop(self):
+            self.stopped = True
+
+    monkeypatch.setattr(backend_module, "TopicEventReader", _FakeFleetReader)
+
+    class _FakeObserver:
+        def __init__(self):
+            self.stopped = False
+            self._base_url = GATEWAY
+            self._headers = {"Authorization": "Bearer access-token-1"}
+            self._source_active = threading.Event()
+            self._source_active.set()
+
+        def update_headers(self, headers):
+            self._headers = dict(headers)
+
+        def stop(self):
+            self.stopped = True
+
+    fake_observer = _FakeObserver()
+
+    async def exercise():
+        url, headers, bearer, _scope, _gen = await backend._resolve_client_snapshot()
+        assert bearer == "access-token-1"
+        assert headers.get("Authorization") == "Bearer access-token-1"
+        backend._ensure_fleet_reader(url, SimpleNamespace(emit=lambda *a, **kw: None))
+        backend._observers._readers[("local", GATEWAY, "s_orbit")] = fake_observer
+
+        clock[0] += 875_000
+        _url2, headers2, bearer2, _scope2, _gen2 = await backend._resolve_client_snapshot()
+        assert bearer2 == "access-token-2"
+        assert headers2.get("Authorization") == "Bearer access-token-2"
+
+    asyncio.run(exercise())
+
+    assert fake_observer.stopped is False
+    assert fake_observer._headers.get("Authorization") == "Bearer access-token-2"
+    assert backend._fleet._headers.get("Authorization") == "Bearer access-token-2"
+
+
+@pytest.mark.parametrize(
+    ("elapsed", "read_on_ephemeral_loop"),
+    [
+        pytest.param(0, False, id="rejected-before-expiry"),
+        pytest.param(900_001, False, id="expired-idle"),
+        pytest.param(0, True, id="after-fleet-read-loop-closes"),
+    ],
+)
+def test_observer_auth_error_forces_local_operator_refresh_and_fences_stale_generation(
+    monkeypatch, tmp_path, elapsed, read_on_ephemeral_loop
+):
+    """When an active ObserveReader drops with fatal auth error before or after
+    access expiry (while its refresh family remains valid), NexusBackend must
+    force-refresh the local-operator bearer and push the rotated header to
+    active readers and fleet, while ignoring stale source generations."""
+    monkeypatch.delenv("LENS_NEXUS_BEARER", raising=False)
+    monkeypatch.delenv("LENS_NEXUS_GATEWAY_URL", raising=False)
+    monkeypatch.setattr(backend_module, "_legacy_config_path", lambda: tmp_path / "absent.json")
+    monkeypatch.setattr(recording_auth, "_MINT_ATTEMPTS", deque())
+    monkeypatch.setattr(local_operator_auth, "_CONTROL_MINT_ATTEMPTS", deque())
+    monkeypatch.setattr(local_operator_auth, "_LINK_ADMIN_MINT_ATTEMPTS", deque())
+
+    clock = [1_000_000]
+    refresh_calls = [0]
+    values: dict[str, object] = {}
+    backend = backend_module.NexusBackend(
+        SimpleNamespace(
+            storage=SimpleNamespace(
+                get=lambda key, *_args: values.get(key),
+                set=lambda key, val: values.__setitem__(key, val)
+                if val is not None
+                else values.pop(key, None),
+            )
+        )
+    )
+    backend._control_auth._now_ms = lambda: clock[0]
+
+    async def resolve():
+        return (GATEWAY, "storage")
+
+    monkeypatch.setattr(backend, "_resolve_gateway", resolve)
+
+    from lens_nexus_plugin import daemon_ipc
+
+    async def _fake_ipc(**_kwargs):
+        return daemon_ipc.DaemonOperatorToken(
+            token="nx_op_test", daemon_boot_id="boot-test", name="operator", project="test-project"
+        )
+
+    monkeypatch.setattr(daemon_ipc, "fetch_operator_token", _fake_ipc)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if path == "/api/v1/auth/tokens":
+            return httpx.Response(
+                201,
+                json={
+                    "tokenId": "tok-1",
+                    "familyId": "fam-1",
+                    "accessToken": "access-token-1",
+                    "refreshToken": "refresh-token-1",
+                    "expiresAt": clock[0] + 900_000,
+                    "refreshExpiresAt": 1_000_000 + 3_600_000,
+                    "scopes": SCOPES,
+                },
+            )
+        if path == "/api/v1/auth/tokens/refresh":
+            refresh_calls[0] += 1
+            return httpx.Response(
+                201,
+                json={
+                    "tokenId": f"tok-{refresh_calls[0] + 1}",
+                    "familyId": "fam-1",
+                    "accessToken": f"access-token-{refresh_calls[0] + 1}",
+                    "refreshToken": f"refresh-token-{refresh_calls[0] + 1}",
+                    "expiresAt": clock[0] + 900_000,
+                    "refreshExpiresAt": 1_000_000 + 3_600_000,
+                    "scopes": SCOPES,
+                },
+            )
+        return httpx.Response(200, json={"ok": True})
+
+    monkeypatch.setattr(
+        httpx,
+        "AsyncClient",
+        lambda **kwargs: REAL_CLIENT(**{**kwargs, "transport": httpx.MockTransport(handler)}),
+    )
+
+    class _FakeObserver:
+        def __init__(self):
+            self._base_url = GATEWAY
+            self._headers = {"Authorization": "Bearer access-token-1"}
+
+        def update_headers(self, headers):
+            self._headers = dict(headers)
+
+        def stop(self):
+            pass
+
+    fake_observer = _FakeObserver()
+
+    async def exercise():
+        await backend._resolve_client_snapshot()
+        gen = backend._session_source_generation
+        backend._observers._readers[("local", GATEWAY, "s_orbit")] = fake_observer
+
+        # Stale generation is ignored and does not trigger refresh.
+        await backend._refresh_local_operator_auth_after_reject(
+            GATEWAY, "access-token-1", "stale-gen"
+        )
+        assert refresh_calls[0] == 0
+
+        # No REST snapshot renews the bearer while the operator is idle.
+        clock[0] += elapsed
+        if read_on_ephemeral_loop:
+            # Like TopicEventReader, this thread resolves a current snapshot on
+            # an asyncio.run loop that then closes independently of the backend.
+            await asyncio.to_thread(asyncio.run, backend._resolve_client_snapshot())
+            finished = asyncio.Event()
+            worker = backend._refresh_local_operator_auth_after_reject
+
+            async def refresh(*args):
+                try:
+                    await worker(*args)
+                finally:
+                    finished.set()
+
+            monkeypatch.setattr(backend, "_refresh_local_operator_auth_after_reject", refresh)
+            backend._schedule_local_operator_auth_refresh(GATEWAY, "access-token-1", gen)
+            assert backend._control_auth_refresh_inflight, (
+                "Current-source observer auth drop did not schedule recovery"
+            )
+            await asyncio.wait_for(finished.wait(), 2)
+        else:
+            await backend._refresh_local_operator_auth_after_reject(
+                GATEWAY, "access-token-1", gen
+            )
+        assert refresh_calls[0] == 1
+        assert fake_observer._headers.get("Authorization") == "Bearer access-token-2"
+
+        # A second reader reporting the already-rotated old bearer does NOT refresh again;
+        # it just receives the current rotated headers.
+        fake_observer._headers = {"Authorization": "Bearer access-token-1"}
+        await backend._refresh_local_operator_auth_after_reject(
+            GATEWAY, "access-token-1", gen
+        )
+        assert refresh_calls[0] == 1
+        assert fake_observer._headers.get("Authorization") == "Bearer access-token-2"
+
+    asyncio.run(exercise())
+

@@ -83,6 +83,10 @@
     color: color-mix(in srgb, var(--lens-danger) 90%, var(--lens-text-primary));
   }
 
+  .lens-chat-user-delivery-status:is([data-delivery-status="sent"], [data-delivery-status="delivered"], [data-delivery-status="unconfirmed"]) .lens-chat-user-delivery-label {
+    color: var(--lens-text-secondary);
+  }
+
   .lens-chat-user-resend-btn {
     border: 1px solid color-mix(in srgb, var(--lens-border-default) 75%, transparent);
     border-radius: var(--lens-radius-sm);

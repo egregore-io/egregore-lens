@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 
 vi.mock("@/runtime/lanes/laneChannel", () => ({ subscribeLane: vi.fn() }));
 
-import { NEXUS_FLEET_LANES, NEXUS_TRANSCRIPTS_LANE, routeNexusLaneGap, subscribeNexusLanes } from "./nexusLanes";
+import { NEXUS_FLEET_LANES, NEXUS_TRANSCRIPTS_LANE, routeNexusLaneGap, routeRosterChanged, subscribeNexusLanes } from "./nexusLanes";
 
 const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
 
@@ -64,5 +64,25 @@ describe("Nexus plugin lanes", () => {
     for (const lane of NEXUS_FLEET_LANES) routeNexusLaneGap(lane, { refreshFleet, resyncTranscripts });
     expect(refreshFleet).toHaveBeenCalledTimes(3);
     expect(resyncTranscripts).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("roster change stream", () => {
+  it("roster and runtime changes re-read the fleet; peer-link changes tell the links view", () => {
+    const refreshFleet = vi.fn();
+    const peerLinksChanged = vi.fn();
+    expect(routeRosterChanged({ kind: "roster_changed", keys: ["runtimes"] }, { refreshFleet, peerLinksChanged })).toBe(true);
+    expect([refreshFleet.mock.calls.length, peerLinksChanged.mock.calls.length]).toEqual([1, 0]);
+    routeRosterChanged({ kind: "roster_changed", keys: ["peer-links"] }, { refreshFleet, peerLinksChanged });
+    expect([refreshFleet.mock.calls.length, peerLinksChanged.mock.calls.length]).toEqual([1, 1]);
+    expect(routeRosterChanged({ kind: "loops_changed" }, { refreshFleet, peerLinksChanged })).toBe(false);
+  });
+
+  it("a gap on the link lane also re-reads peer links", () => {
+    const actions = { refreshFleet: vi.fn(), resyncTranscripts: vi.fn(), peerLinksChanged: vi.fn() };
+    routeNexusLaneGap("lens.nexus/link", actions);
+    routeNexusLaneGap("lens.nexus/agents", actions);
+    expect(actions.peerLinksChanged).toHaveBeenCalledTimes(1);
+    expect(actions.refreshFleet).toHaveBeenCalledTimes(2);
   });
 });

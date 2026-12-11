@@ -188,7 +188,9 @@ describe("main's base item survives once a tab is tabbed in deliberately", () =>
     let state = createDefaultLayout(ids);
     const a = openTab(state, page("A"), ids);
     state = a.state;
-    const files = openTab(state, { kind: "files", title: "Editor" }, ids);
+    // T-910 railfix: Files defaults to the rail; brought into main by name it joins as
+    // a tab (was: the default open).
+    const files = openTab(state, { kind: "files", title: "Editor" }, ids, { target: "main" });
     state = files.state;
     expect(restoredMain(state)).toEqual([a.surfaceId, files.surfaceId]);
   });

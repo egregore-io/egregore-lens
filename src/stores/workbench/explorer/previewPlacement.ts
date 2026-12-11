@@ -553,15 +553,14 @@ export function resolveActiveChatSide(layoutState: WorkbenchLayoutState): ChatSi
   );
   const mainHasChat = treeContainsChat(layoutState, main.tree);
 
+  const rightActiveIsChat = isChatSurface(
+    layoutState.surfaces[right.activeSurfaceId ?? ""],
+  );
   if (rightHasChat && (layoutState.activeRegionId === "right" || !mainActiveIsChat)) {
-    if (layoutState.activeRegionId === "right" || !mainHasChat) {
+    if ((layoutState.activeRegionId === "right" && rightActiveIsChat) || !mainHasChat) {
       return "right";
     }
-    if (
-      right.activeSurfaceId &&
-      isChatSurface(layoutState.surfaces[right.activeSurfaceId]) &&
-      !mainActiveIsChat
-    ) {
+    if (rightActiveIsChat && !mainActiveIsChat) {
       return "right";
     }
   }
@@ -894,8 +893,12 @@ export function applyPreviewPlacementToLayout(
       : mode;
 
   if (overlay) {
-    port.dockFloatingSurface(overlay.id, desiredSide);
-    return desiredSide;
+    // Auto fallback off the right rail adds a tab in main rather than splitting main.
+    port.dockFloatingSurface(
+      overlay.id,
+      mode === "auto" && desiredSide === "left" ? "main" : desiredSide,
+    );
+    return mode === "auto" && desiredSide === "left" ? "center" : desiredSide;
   }
 
   if (desiredSide === "right") {
@@ -911,7 +914,16 @@ export function applyPreviewPlacementToLayout(
     return "right";
   }
 
-  // desiredSide === "left"
+  // Automatic fallback off the right rail must never create a split in main:
+  // add Files as a focused tab in main instead (explicit `mode === "left"` still splits left).
+  if (mode === "auto") {
+    if (currentFilesPlacement(port.state, filesSurfaceId) !== "center") {
+      port.snapSurface(filesSurfaceId, "main");
+    }
+    return "center";
+  }
+
+  // Explicit desiredSide === "left"
   if (!isFilesDockedLeft(port.state, filesSurfaceId)) {
     port.snapSurface(filesSurfaceId, "left");
   }
@@ -967,15 +979,15 @@ export function usePreviewPlacement(surfaceId?: string | null) {
     }
     const prevChatSide = lastAutoChatSideRef.current;
     lastAutoChatSideRef.current = activeChatSide;
-    // Skip re-docking on initial mount unless chat already switched sides or
-    // files is on the same side as chat.
+    // Never yank Files out of its opened/moved region on mount; only re-dock
+    // when the active chat actually switches sides while mounted.
+    if (prevChatSide === null || prevChatSide === activeChatSide) return;
     const desiredSide = resolvePreviewSide("auto", activeChatSide);
     const alreadyAligned =
       desiredSide === "right"
         ? isFilesDockedRight(layout.state, targetId)
-        : isFilesDockedLeft(layout.state, targetId);
+        : currentFilesPlacement(layout.state, targetId) === "center";
     if (alreadyAligned) return;
-    if (prevChatSide !== null && prevChatSide === activeChatSide) return;
     applyPreviewPlacementToLayout(layout, targetId, "auto");
   }, [activeChatSide, layout, mode, surfaceId]);
 

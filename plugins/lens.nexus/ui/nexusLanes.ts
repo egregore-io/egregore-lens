@@ -49,11 +49,28 @@ export function subscribeNexusLanes(lanes: PluginLanes, handlers: NexusLaneHandl
 }
 
 /** nel B1 N2: a transcripts gap re-reads the observed sessions' transcripts;
- * a gap on any other Nexus lane refreshes the fleet from the Gateway. */
+ * a gap on any other Nexus lane refreshes the fleet from the Gateway. A link
+ * gap may also have dropped a peer-links change (T-1170 audit B7). */
 export function routeNexusLaneGap(
   lane: string,
-  actions: { refreshFleet(): void; resyncTranscripts(): void },
+  actions: { refreshFleet(): void; resyncTranscripts(): void; peerLinksChanged?(): void },
 ): void {
   if (lane === NEXUS_TRANSCRIPTS_LANE) actions.resyncTranscripts();
   else actions.refreshFleet();
+  if (lane === "lens.nexus/link") actions.peerLinksChanged?.();
+}
+
+/** T-1170 audit B7: the Gateway's roster change stream (members/events).
+ * Roster or runtime changes re-read the fleet; peer-link changes tell the
+ * peer-links view. Returns false for any other event. */
+export function routeRosterChanged(
+  event: unknown,
+  actions: { refreshFleet(): void; peerLinksChanged(): void },
+): boolean {
+  const payload = event as { kind?: unknown; keys?: unknown } | null;
+  if (!payload || payload.kind !== "roster_changed") return false;
+  const keys = Array.isArray(payload.keys) ? payload.keys : [];
+  if (keys.includes("fleet-roster") || keys.includes("runtimes")) actions.refreshFleet();
+  if (keys.includes("peer-links")) actions.peerLinksChanged();
+  return true;
 }

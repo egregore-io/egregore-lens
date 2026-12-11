@@ -26,7 +26,10 @@ export type PaneTarget =
   /** A tab in the pane below the current one (split if none). Never a default. */
   | "below"
   /** A tab in the current pane. */
-  | "current";
+  | "current"
+  /** The right rail (outside the work area): the window's static Files and
+   * Browser tabs live there by default (T-910 railfix, Owner 2026-12-10). */
+  | "rail";
 
 /** The kinds the default-placement table knows. */
 export type TabPlacementKind =
@@ -40,20 +43,23 @@ export type TabPlacementKind =
   | "other";
 
 /**
- * Default placement per kind, as the approved main-v3 mock-up draws it (Owner,
- * 2026-12-09): the top pane holds the chat and takes the Files tab, tickets,
- * pages and plugin views as tabs in its strip; terminals and the Browser tab
- * go into the bottom split. Nothing opens to the right by default. The ONE
- * table: change a default here. An opener may still name its own target.
+ * Default placement per kind. From the approved main-v3 mock-up (Owner,
+ * 2026-12-09): the top pane holds the chat and takes tickets, pages and plugin
+ * views as tabs in its strip; terminals go into the bottom split. Owner's
+ * ruling of 2026-12-10 (T-910 railfix) overrides main-v3 for the window's two
+ * static tabs: the Files tab (a chat file link, any file open) and the Browser
+ * open in the right rail, as they did before T-910. The ONE table: change a
+ * default here. An opener may still name its own target ("Open as tab in
+ * main", Move to center).
  */
 export const DEFAULT_PANE_TARGET: Readonly<Record<TabPlacementKind, PaneTarget>> = {
   chat: "main",
-  file: "main",
+  file: "rail",
   ticket: "main",
   page: "main",
   plugin: "main",
   terminal: "bottom",
-  browser: "bottom",
+  browser: "rail",
   other: "current",
 };
 
@@ -205,7 +211,9 @@ export type PaneTargetResolution =
   | { kind: "replace"; leafId: string }
   | { kind: "split"; leafId: string; edge: PaneEdge }
   /** A new bottom split under the whole work area (main-v3's shell row). */
-  | { kind: "split-root"; edge: "bottom" };
+  | { kind: "split-root"; edge: "bottom" }
+  /** Not the work area: the right rail (T-910 railfix). */
+  | { kind: "rail" };
 
 export type PaneEdge = "left" | "right" | "top" | "bottom";
 
@@ -246,6 +254,8 @@ export function resolvePaneTarget(
   const current = currentPaneLeaf(state, options.from);
   if (!current) return null;
   switch (target) {
+    case "rail":
+      return { kind: "rail" };
     case "current":
       return { kind: "tab", leafId: current.id };
     case "main": {

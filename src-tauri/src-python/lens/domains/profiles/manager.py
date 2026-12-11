@@ -18,7 +18,7 @@ import time
 import uuid
 from typing import TYPE_CHECKING
 
-from lens.bridge_events import emit_change
+from lens.bus.core_events import publish_core
 from lens.domains.profiles.bootstrap import ProfileBootstrap
 from lens.domains.profiles.constants import DEFAULT_PROFILE_ID
 from lens.domains.profiles.normalize import (
@@ -145,7 +145,7 @@ class ProfileManager(CommandService):
         profile["name"] = body.name
         profile["updated_at"] = int(time.time() * 1000)
         self._store.write_profile(body.profile_id, profile)
-        emit_change(app_handle, "profiles_changed", {"id": body.profile_id})
+        publish_core("lens.core/settings", "profile.changed", {"key": str(body.profile_id), "id": body.profile_id}, by="lens.profiles")
         return profile_to_meta(profile)
 
     @register_command
@@ -193,7 +193,7 @@ class ProfileManager(CommandService):
                 live.update(agent_settings)
             agent.settings.update(live)
 
-        emit_change(app_handle, "profiles_changed", {"id": profile_id, "session_id": session_id})
+        publish_core("lens.core/settings", "profile.changed", {"key": str(profile_id), "id": profile_id, "session_id": session_id}, by="lens.profiles")
         scaffolds = [
             s if isinstance(s, str) else str(s.get("type") or s.get("id") or s)
             for s in (bundle.get("scaffolds") or [])
@@ -230,7 +230,7 @@ class ProfileManager(CommandService):
         if deleted:
             if (self._read_active_profile_id() or "") == profile_id:
                 self._write_active_profile_id(self._most_recent_profile_id() or "")
-            emit_change(app_handle, "profiles_changed", {"id": profile_id, "deleted": True})
+            publish_core("lens.core/settings", "profile.changed", {"key": str(profile_id), "id": profile_id, "deleted": True}, by="lens.profiles")
         return deleted
 
     @register_command
@@ -281,7 +281,7 @@ class ProfileManager(CommandService):
         }
         bundle = normalise_profile_bundle(profile_id, payload, self._store.read_scaffold_profile)
         self._store.write_profile(profile_id, bundle)
-        emit_change(app_handle, "profiles_changed", {"id": profile_id})
+        publish_core("lens.core/settings", "profile.changed", {"key": str(profile_id), "id": profile_id}, by="lens.profiles")
         return profile_to_meta(bundle)
 
     @register_command
@@ -317,7 +317,7 @@ class ProfileManager(CommandService):
         bundle["updated_at"] = now
         bundle = normalise_profile_bundle(profile_id, bundle, self._store.read_scaffold_profile)
         self._store.write_profile(profile_id, bundle)
-        emit_change(app_handle, "profiles_changed", {"id": profile_id})
+        publish_core("lens.core/settings", "profile.changed", {"key": str(profile_id), "id": profile_id}, by="lens.profiles")
         return profile_to_meta(bundle)
 
     @register_command
@@ -361,7 +361,7 @@ class ProfileManager(CommandService):
         }
         bundle = normalise_profile_bundle("current", payload, self._store.read_scaffold_profile)
         self._store.write_current_profile(bundle)
-        emit_change(app_handle, "profiles_changed", {"id": "current"})
+        publish_core("lens.core/settings", "profile.changed", {"key": "current", "id": "current"}, by="lens.profiles")
 
         profile_id, matched, is_saved = current_profile_identity(
             bundle,

@@ -157,10 +157,12 @@ function SourceSection(props: BlockProps) {
 export function SourceMappedMarkdown({
   markdown,
   documentPath,
+  workspaceRoot,
   webLinkTarget = "external",
 }: {
   markdown: string;
   documentPath?: string | null;
+  workspaceRoot?: string | null;
   webLinkTarget?: MarkdownWebLinkTarget;
 }) {
   const spans = useMemo(() => markdownSourceSpans(linkifyBareLocalFilePaths(markdown, { provenance: true })), [markdown]);
@@ -171,6 +173,7 @@ export function SourceMappedMarkdown({
         <StreamdownMarkdown
           content={markdown}
           documentPath={documentPath}
+          workspaceRoot={workspaceRoot}
           webLinkTarget={webLinkTarget}
           parseIncompleteMarkdown={false}
           BlockComponent={SourceSection}

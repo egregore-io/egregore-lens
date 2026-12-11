@@ -35,6 +35,7 @@ import {
   PREVIEW_PLACEMENT_STORAGE_KEY,
   applyPreviewPlacementToLayout,
   currentFilesPlacement,
+  findFilesSurfaceId,
   getPreviewPlacement,
   isFilesDockedLeft,
   isFilesDockedRight,
@@ -1125,20 +1126,15 @@ describe("previewPlacement (Auto / Left / Right / Pinned)", () => {
       </LensRuntimeProvider>,
     );
 
-    // 1. Open file via openFileInApp, Pop out -> real floating window with ONE SurfaceFrame, 8 resize handles, and Floating ▾ button.
+    // 1. Open file via openFileInApp (right rail), Pop out -> real floating window with ONE SurfaceFrame, 8 resize handles, and Floating ▾ button.
     act(() => {
       openFileInApp(deck.path);
     });
-    // T-910 (main-v3): a file click opens the Files tab in the top (chat)
-    // pane of the work area (was: the right rail, Owner 2026-12-02); Pop out floats it.
-    await waitFor(() =>
-      expect(
-        surfaceIdsInTree(port.state.regions.main.tree).some((id) => port.state.surfaces[id]?.kind === "files"),
-      ).toBe(true),
-    );
+    // A file click opens in the right rail (Owner, 2026-12-02; T-910 railfix 2026-12-10 restores it after story 1 sent it to main); Pop out floats it.
+    await waitFor(() => expect(port.state.regions.right.mode).toBe("open"));
     expect(port.state.floating).toHaveLength(0);
-    const paneFilesId = surfaceIdsInTree(port.state.regions.main.tree).find((id) => port.state.surfaces[id]?.kind === "files")!;
-    act(() => port.floatSurface!(paneFilesId));
+    const railFilesId = surfaceIdsInTree(port.state.regions.right.tree).find((id) => port.state.surfaces[id]?.kind === "files")!;
+    act(() => port.floatSurface!(railFilesId));
     await waitFor(() => expect(port.state.floating).toHaveLength(1));
     const filesId = port.state.floating[0]!.ref.surfaceId;
     expect(isFilesFloating(port.state, filesId)).toBe(true);
@@ -1288,16 +1284,11 @@ describe("previewPlacement (Auto / Left / Right / Pinned)", () => {
     act(() => {
       openFileInApp(deck.path);
     });
-    // T-910 (main-v3): a file click opens the Files tab in the top (chat)
-    // pane of the work area (was: the right rail, Owner 2026-12-02); Pop out floats it.
-    await waitFor(() =>
-      expect(
-        surfaceIdsInTree(port.state.regions.main.tree).some((id) => port.state.surfaces[id]?.kind === "files"),
-      ).toBe(true),
-    );
+    // A file click opens in the right rail (Owner, 2026-12-02; T-910 railfix 2026-12-10 restores it after story 1 sent it to main); Pop out floats it.
+    await waitFor(() => expect(port.state.regions.right.mode).toBe("open"));
     expect(port.state.floating).toHaveLength(0);
-    const paneFilesId = surfaceIdsInTree(port.state.regions.main.tree).find((id) => port.state.surfaces[id]?.kind === "files")!;
-    act(() => port.floatSurface!(paneFilesId));
+    const railFilesId = surfaceIdsInTree(port.state.regions.right.tree).find((id) => port.state.surfaces[id]?.kind === "files")!;
+    act(() => port.floatSurface!(railFilesId));
     await waitFor(() => expect(port.state.floating).toHaveLength(1));
     const filesId = port.state.floating[0]!.ref.surfaceId;
 
@@ -1764,5 +1755,103 @@ describe("previewPlacement (Auto / Left / Right / Pinned)", () => {
     fireEvent.click(screen.getByRole("button", { name: "Save file" }));
     await waitFor(() => expect(onSaveText).toHaveBeenCalledTimes(2));
     void resolveFirstSave;
+  });
+
+  it("opening a file link with an agent chat in the right rail never splits main and stays tabbed; moving back to right stays put", async () => {
+    const deck = deckFile("/docs/t910-r6-notes.md");
+    mockExplorerPort.readFile.mockResolvedValue(deck);
+    registerPaneContribution({
+      id: "files",
+      title: "Files",
+      kind: "native",
+      cardinality: 1,
+      instanceState: filesSurfaceState,
+      Render: () => null,
+    });
+
+    function FilesHarness({ surface }: { surface: SurfaceInstance }) {
+      usePreviewPlacement(surface.id);
+      return <div data-testid="files-pane">{surface.title}</div>;
+    }
+
+    let port!: LayoutPort;
+    function WorkbenchHost() {
+      port = useLayoutPort();
+      usePaneActivationEvents();
+      return (
+        <TiledLayout
+          port={port}
+          renderSurface={(surface) =>
+            surface.kind === "files" ? (
+              <FilesHarness surface={surface} />
+            ) : (
+              <div data-testid="chat-pane">{surface.title}</div>
+            )
+          }
+        />
+      );
+    }
+
+    render(
+      <LensRuntimeProvider runtime={createTestRuntime()}>
+        <WorkbenchEngineProvider>
+          <WindowStoreProvider>
+            <LayoutStoreProvider ephemeral>
+              <WorkbenchHost />
+            </LayoutStoreProvider>
+          </WindowStoreProvider>
+        </WorkbenchEngineProvider>
+      </LensRuntimeProvider>,
+    );
+
+    expect(getPreviewPlacement()).toBe("auto");
+
+    // 1. Open an agent chat (Bravo) in the right rail while main holds Triage's chat.
+    const mainChatId = port.state.regions.main.activeSurfaceId!;
+    let rightChatId = "";
+    act(() => {
+      rightChatId = port.openSurface({
+        kind: "chat",
+        title: "Bravo",
+        sessionId: "s_bravo",
+        regionAffinity: "right",
+        closePolicy: "close-leaf",
+      });
+      port.focusSurface(mainChatId);
+    });
+    expect(findSurfaceRegion(port.state, rightChatId)).toBe("right");
+    expect(port.state.regions.main.tree?.type).toBe("leaf");
+
+    // 2. Click a file link from main chat: opens as a focused tab in the right rail, NEVER splitting main!
+    act(() => {
+      openFileInApp(deck.path);
+    });
+    await waitFor(() => {
+      const filesId = findFilesSurfaceId(port.state);
+      expect(filesId).toBeTruthy();
+    });
+    const filesId = findFilesSurfaceId(port.state)!;
+    expect(findSurfaceRegion(port.state, filesId)).toBe("right");
+    expect(port.state.activeSurfaceId).toBe(filesId);
+    expect(port.state.regions.main.tree?.type).toBe("leaf");
+
+    // 3. If auto placement falls back off the right rail when a chat holds it, it MUST add a tab
+    //    in main and focus it — NEVER creating a horizontal split in main.
+    act(() => {
+      port.focusSurface(rightChatId);
+    });
+    act(() => {
+      applyPreviewPlacementToLayout(port, filesId, "auto");
+    });
+    expect(findSurfaceRegion(port.state, filesId)).toBe("main");
+    expect(port.state.activeSurfaceId).toBe(filesId);
+    expect(port.state.regions.main.tree?.type).toBe("leaf");
+
+    // 4. Moving Files back to the right rail must stay in the right rail (never auto-snapping back to a left split).
+    act(() => {
+      port.moveSurface(filesId, "right");
+    });
+    await waitFor(() => expect(findSurfaceRegion(port.state, filesId)).toBe("right"));
+    expect(port.state.regions.main.tree?.type).toBe("leaf");
   });
 });

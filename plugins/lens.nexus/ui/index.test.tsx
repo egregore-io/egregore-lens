@@ -3772,13 +3772,17 @@ describe("conversation", () => {
     },
   );
 
-  it("withholds an accepted canonical row until the queue starts without fabricating one", async () => {
+  it.each(["claude", "agy", "codex"].flatMap((harness) => ["idle", "busy"].map((activity) => ({ harness, activity }))))(
+    "keeps the session send in one transcript bubble before ACK and through confirmation ($harness, $activity)", async ({ harness, activity }) => {
     let acceptPrompt!: (value: unknown) => void;
     const prompt = new Promise<unknown>((resolve) => {
       acceptPrompt = resolve;
     });
     const responses: Record<string, unknown> = {
       ...CONNECTED,
+      members: { members: CONNECTED.members.members.map((member) => member.name === "harbor"
+        ? { ...member, agent: harness }
+        : member) },
       observe_tail: {
         events: [],
         live: true,
@@ -3802,17 +3806,36 @@ describe("conversation", () => {
     const input = await screen.findByPlaceholderText(
       "Prompt session — injects a turn into harbor's session… · / for commands",
     );
+    if (activity === "busy") {
+      await act(async () => emitEvent("session-stream", exactIntegratorStreamMutation({
+        op: "turn_active", turnActive: true,
+      })));
+    }
     fireEvent.change(input, { target: { value: "carry on" } });
     fireEvent.click(screen.getByRole("button", { name: "Send" }));
 
-    await screen.findByTestId("durable-command-queue");
-    expect(document.querySelectorAll(".lens-chat-user-text")).toHaveLength(0);
+    const bubble = document.querySelector(".lens-chat-user-text");
+    expect(bubble?.textContent).toBe("carry on");
+    expect(screen.getByText("Sent")).not.toBeNull();
+    const expectSameBubble = () => {
+      const displayed = document.querySelectorAll(".lens-chat-user-text");
+      expect(displayed).toHaveLength(1);
+      expect(displayed[0]).toBe(bubble);
+    };
     const promptCall = invoke.mock.calls.find(([verb]) => verb === "prompt");
     const clientMessageId = (promptCall?.[1] as { clientMessageId: string })
       .clientMessageId;
+    emitEvent("session-stream", exactIntegratorStreamMutation({
+      op: "upsert", row: { id: "reply", role: "agent", from: "harbor", when: Date.now() + 1,
+        text: "streaming independently", settled: false },
+    }));
+    const independentReply = await screen.findByText("streaming independently");
+    const independentTurn = independentReply.closest(".lens-chat-turn-assistant");
+    expect(independentTurn).not.toBeNull();
+    expect(bubble?.compareDocumentPosition(independentReply)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
 
-    // The live gateway can echo the operator row as soon as it accepts the
-    // durable command. Queue state still wins until execution actually starts.
+    // Gateway can echo a message before execution starts. It must not replace
+    // the optimistic DOM node or create a duplicate.
     emitEvent(
       "session-stream",
       exactIntegratorStreamMutation({
@@ -3828,7 +3851,7 @@ describe("conversation", () => {
         },
       }),
     );
-    expect(document.querySelectorAll(".lens-chat-user-text")).toHaveLength(0);
+    expectSameBubble();
 
     const transition = (
       state: "queued" | "claimed" | "started",
@@ -3858,20 +3881,16 @@ describe("conversation", () => {
 
     transition("queued", 1);
     await screen.findByLabelText("Queue state: Queued");
-    expect(document.querySelectorAll(".lens-chat-user-text")).toHaveLength(0);
+    expectSameBubble();
 
     transition("claimed", 2);
     await screen.findByLabelText("Queue state: Queued");
     expect(screen.queryByText(/\bclaimed\b/iu)).toBeNull();
-    expect(document.querySelectorAll(".lens-chat-user-text")).toHaveLength(0);
+    expectSameBubble();
 
     transition("started", 3);
     await screen.findByLabelText("Queue state: Dispatching");
-    await waitFor(() => {
-      expect(document.querySelector(".lens-chat-user-text")?.textContent).toBe(
-        "carry on",
-      );
-    });
+    expectSameBubble();
 
     emitEvent(
       "session-stream",
@@ -3903,9 +3922,7 @@ describe("conversation", () => {
       },
     });
 
-    await waitFor(() => {
-      expect(document.querySelectorAll(".lens-chat-user-text")).toHaveLength(1);
-    });
+    await waitFor(expectSameBubble);
 
     emitEvent(
       "session-stream",
@@ -3928,7 +3945,60 @@ describe("conversation", () => {
     await waitFor(() =>
       expect(screen.queryByTestId("durable-command-queue")).toBeNull(),
     );
+    expectSameBubble();
+    expect(screen.getByText("Sent")).not.toBeNull();
+    expect(screen.queryByText("Delivered")).toBeNull();
+
+    emitEvent("session-stream", exactIntegratorStreamMutation({
+      op: "upsert",
+      row: {
+        id: "recording-user-input", role: "operator", from: null, when: Date.now() + 100,
+        text: "carry on", evidence: {
+          binding: { gateway: "http://g", agentId: "a1", sessionId: "s_475" },
+          recordingId: "recording", nativeVersion: { fileIdentity: "file", branchId: "branch", revision: 1 },
+          entry: { revision: 1, ordinal: 1, branch_id: "branch", record: {
+            schema: "nexus.recording.hook.v1", payload: { event: { document: {
+              kind: "user_input", data: { clientMessageId, text: "carry on" },
+            } } },
+          } }, kind: "user_input", label: "Harness input",
+        },
+      },
+    }));
+    await screen.findByText("Delivered");
+    expectSameBubble();
+    expect(screen.getByText("streaming independently").closest(".lens-chat-turn-assistant")).toBe(independentTurn);
+  });
+
+  it("retries a proved session rejection inside the same outgoing row without sending the newer draft", async () => {
+    const prompt = vi.fn().mockImplementationOnce((args) => ({
+      disposition: "rejected_before_submission", sessionId: "s_475", clientMessageId: args.clientMessageId,
+      error: "Runtime not ready",
+    })).mockImplementationOnce((args) => ({
+      disposition: "acknowledged", sessionId: "s_475", sourceGeneration: "fixture-source", clientMessageId: args.clientMessageId,
+      receipt: { commandId: "retry-command", sessionId: "s_475", clientMessageId: args.clientMessageId,
+        state: "queued", revision: 1, seq: 1 },
+    }));
+    const { ctx, bound } = fakeCtx({ responses: { ...CONNECTED, prompt,
+      observe_tail: { events: [], live: true, sourceGeneration: "fixture-source" },
+    }, identity: { name: "Operator" } });
+    plugin.activate(ctx);
+    const Conversation = bound.surfaces.get("nexus-conversation")!;
+    render(<Conversation params={{ mode: "session", target: "harbor", view: "chat" }} updateParams={() => {}} active />);
+    const input = await screen.findByPlaceholderText(/Prompt session.*hugo/u);
+    fireEvent.change(input, { target: { value: "original message" } });
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    const retry = await screen.findByRole("button", { name: "Retry" });
+    const bubble = document.querySelector(".lens-chat-user-text");
+    expect(bubble?.textContent).toBe("original message");
+    await waitFor(() => expect(input).toHaveProperty("value", ""));
+    fireEvent.change(input, { target: { value: "next draft stays" } });
+    fireEvent.click(retry);
+    await waitFor(() => expect(prompt).toHaveBeenCalledTimes(2));
+    expect(prompt.mock.calls[1]?.[0]).toMatchObject({ message: "original message", sessionId: "s_475" });
+    expect(prompt.mock.calls[1]?.[0].clientMessageId).not.toBe(prompt.mock.calls[0]?.[0].clientMessageId);
+    expect(input).toHaveProperty("value", "next draft stays");
     expect(document.querySelectorAll(".lens-chat-user-text")).toHaveLength(1);
+    expect(document.querySelector(".lens-chat-user-text")).toBe(bubble);
   });
 
   it("shows the native queue until the matching input is delivered", async () => {

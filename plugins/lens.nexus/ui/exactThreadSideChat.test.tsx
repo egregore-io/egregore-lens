@@ -186,7 +186,9 @@ describe("exact thread side chat: the conversation on its captured Gateway", () 
     fireEvent.change(await screen.findByPlaceholderText("Message # ops…"), { target: { value: "hello" } });
     fireEvent.click(screen.getByRole("button", { name: "Send" }));
     await waitFor(() => expect(calls(invoke, "post")).toHaveLength(1));
-    expect(calls(invoke, "post")[0]).toEqual({ thread: "ops", message: "hello", expectedGatewayUrl: A });
+    expect(calls(invoke, "post")[0]).toEqual({
+      thread: "ops", message: "hello", expectedGatewayUrl: A, clientMessageId: expect.any(String),
+    });
   });
 
   it("renders nothing from another Gateway: no history, no composer; reconnecting reloads", async () => {

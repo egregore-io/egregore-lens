@@ -73,6 +73,37 @@ describe("createNexusTerminalProvider", () => {
     expect(invoke).toHaveBeenCalledTimes(1);
   });
 
+  it("remote terminal exit is visible and stops accepting input for that attachment", async () => {
+    let handler: ((e: unknown) => void) | undefined;
+    const invoke = vi.fn(async (verb: string) =>
+      verb === "terminal_attach" ? { attachId: "remote-terminal" } : { ok: true },
+    );
+    const off = vi.fn();
+    const provider = createNexusTerminalProvider({
+      backend: { invoke },
+      events: { on: (_stream, receive) => { handler = receive; return off; } },
+    } as NexusTerminalDeps);
+    const conn = await provider.connect({
+      providerId: "lens.plugins.nexus.terminal",
+      endpointId: 'session:["http://127.0.0.1:8795","a_remote","s_remote","laptop"]',
+    });
+    try {
+      const onExit = vi.fn();
+      conn.onOutput(vi.fn());
+      conn.onSize?.(vi.fn());
+      conn.onExit?.(onExit);
+      await conn.start?.();
+      handler?.({ attachId: "another-terminal", seq: 1, kind: "exit" });
+      expect(onExit).not.toHaveBeenCalled();
+      handler?.({ attachId: "remote-terminal", seq: 1, kind: "exit" });
+      await conn.write("operator input");
+      expect.soft(onExit).toHaveBeenCalledTimes(1);
+      expect.soft(invoke).not.toHaveBeenCalledWith("terminal_input", expect.anything());
+    } finally {
+      await conn.close();
+    }
+  });
+
   it("surfaces the daemon-declared pty size via onSize, buffered for late subscribers", async () => {
     const invoke = vi.fn(async (verb: string) =>
       verb === "terminal_attach" ? { attachId: "a1" } : {},

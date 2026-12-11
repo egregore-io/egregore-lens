@@ -32,7 +32,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from lens.appspace import AGENTS_ROOT
-from lens.bridge_events import emit_change
+from lens.bus.core_events import publish_core
 from lens.domains.profiles.normalize import normalise_profile_bundle
 from lens.domains.profiles.settings import profile_agent_settings
 from lens.domains.profiles.store import ProfileStore
@@ -299,7 +299,7 @@ class AgentsService(CommandService):
         agent_id = _agent_slug(body.id or body.name)
         data = _normalise_agent_definition(self._agents_root, agent_id, body.model_dump())
         _write_agent(self._agents_root, agent_id, data)
-        emit_change(app_handle, "agents_changed", {"id": agent_id})
+        publish_core("lens.core/settings", "agent.changed", {"key": str(agent_id), "id": agent_id}, by="lens.agents")
         return _agent_to_meta(data)
 
     @register_command
@@ -309,5 +309,5 @@ class AgentsService(CommandService):
         if not path.exists():
             return False
         path.unlink(missing_ok=True)
-        emit_change(app_handle, "agents_changed", {"id": body.agent_id, "deleted": True})
+        publish_core("lens.core/settings", "agent.changed", {"key": str(body.agent_id), "id": body.agent_id, "deleted": True}, by="lens.agents")
         return True

@@ -477,7 +477,9 @@ def _action_board_and_project_manager_work(tmp_path: Path, monkeypatch: pytest.M
 
     monkeypatch.setattr(helpers_mod, "LENS_DATA_HOME", tmp_path / "data-home")
     for module in ("crud", "action_items", "project_manager"):
-        monkeypatch.setattr(f"lens.domains.projects.{module}.emit_change", lambda *a, **k: None)
+        # action_items no longer imports emit_change (T-1170 audit D9).
+        monkeypatch.setattr(f"lens.domains.projects.{module}.emit_change", lambda *a, **k: None,
+                            raising=module != "action_items")
 
     def run(coro: Any) -> Any:
         loop = asyncio.new_event_loop()

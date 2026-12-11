@@ -40,6 +40,10 @@ import type { NexusComposerWorkingDirectory } from "./composerWorkingDirectory";
 import type { NexusSessionRuntimeMode } from "./sessionRuntimeMode";
 import { NEXUS_SIGNAL_KIND } from "./signalTile";
 import { NEXUS_HARNESS_NOTICE_KIND } from "./harnessNotice";
+import {
+  NEXUS_SYSTEM_NOTICE_KIND,
+  parseInjectedSystemNotice,
+} from "./injectedSystemNotice";
 import { NEXUS_COMPACTION_KIND } from "./components/CompactionTranscriptMarker";
 import {
   NEXUS_SLASH_COMMAND_KIND,
@@ -83,6 +87,9 @@ export type NexusConversationRow = {
    * with Resend. */
   deliveryStatus?: "not_delivered";
   deliveryReason?: string | null;
+  outgoingStatus?: "sent" | "delivered" | "unconfirmed" | "failed";
+  outgoingReason?: string;
+  outgoingRetryable?: boolean;
   /** T-1021: operator prompt proved interrupted by Stop via owned, current, accepted errorReason="interrupted". */
   interrupted?: boolean;
   author: string;
@@ -288,6 +295,14 @@ export function toChatMessage(
           lastAt: row.replies.lastAt,
         }
       : null;
+  const outgoing = row.mine && row.outgoingStatus
+    ? {
+        outgoingStatus: row.outgoingStatus,
+        outgoingRowId: row.key,
+        ...(row.outgoingReason ? { outgoingReason: row.outgoingReason } : {}),
+        ...(row.outgoingRetryable === true ? { outgoingRetryable: true } : {}),
+      }
+    : {};
   return {
     id: row.key,
     role: row.mine ? "user" : "assistant",
@@ -298,6 +313,7 @@ export function toChatMessage(
       mode === "session"
         ? {
             source: "nexus",
+            ...outgoing,
             laneOwner: laneOwner ?? null,
             ...(row.projection ? { projection: row.projection } : {}),
             ...(row.markdownSettled === true ? { markdownSettled: true } : {}),
@@ -338,6 +354,7 @@ export function toChatMessage(
                     .join(" · "),
             },
             source: "nexus",
+            ...outgoing,
             ...(row.projection ? { projection: row.projection } : {}),
             nexus: {
               mode,
@@ -443,6 +460,7 @@ export function buildNexusChatContract(options: {
   /** Explicit mid-turn injection when supported by the target harness.
    * Availability never makes ordinary session Send choose strict steer. */
   onSteer?: (text: string) => Promise<void>;
+  retryOutgoing?: (rowId: string) => Promise<void> | void;
   /** Stop the active turn without replacement input (visible session Stop).
    * Agent-session mode only — thread/DM never wire it. */
   onStop?: () => Promise<void>;
@@ -532,12 +550,30 @@ export function buildNexusChatContract(options: {
       if (typed) {
         beforeVisibleRow(row);
         openGroup = null;
+        const harnessNotice = parseHarnessNotice(typed);
+        const hasOperatorProvenance = Boolean(row.clientMessageId?.trim());
+        const systemNotice =
+          harnessNotice || hasOperatorProvenance
+            ? null
+            : parseInjectedSystemNotice(typed);
         rows.push({
           ...message,
           id: `${row.key}:typed`,
           content: typed,
           kind: "message" as const,
-          ...(parseHarnessNotice(typed) ? { renderKind: NEXUS_HARNESS_NOTICE_KIND } : {}),
+          ...(harnessNotice
+            ? { renderKind: NEXUS_HARNESS_NOTICE_KIND }
+            : systemNotice
+              ? {
+                  role: "system" as const,
+                  renderKind: NEXUS_SYSTEM_NOTICE_KIND,
+                  metadata: {
+                    ...message.metadata,
+                    systemNoticeSender: systemNotice.sender,
+                    systemNoticeKind: systemNotice.kind,
+                  },
+                }
+              : {}),
         });
       }
       continue;
@@ -651,6 +687,15 @@ export function buildNexusChatContract(options: {
     // agent's own text) stays whole as typed. Input rows that are wholly one
     // supported harness notice get the notice tile (presentation only, never
     // authority).
+    const systemNotice =
+      options.mode === "session" &&
+      effectiveRow.mine &&
+      !effectiveRow.clientMessageId?.trim() &&
+      !effectiveRow.evidence &&
+      !effectiveRow.channel &&
+      !parseHarnessNotice(effectiveRow.body)
+        ? parseInjectedSystemNotice(effectiveRow.body)
+        : null;
     const renderKind =
       effectiveRow.evidence
         ? NEXUS_RECORDING_EVIDENCE_KIND
@@ -664,12 +709,28 @@ export function buildNexusChatContract(options: {
                 ? NEXUS_CHANNEL_MESSAGE_KIND
                 : effectiveRow.mine && parseHarnessNotice(effectiveRow.body)
                   ? NEXUS_HARNESS_NOTICE_KIND
-                  : null;
+                  : systemNotice
+                    ? NEXUS_SYSTEM_NOTICE_KIND
+                    : null;
+    const rowMetadata =
+      systemNotice || options.readOnly
+        ? {
+            ...message.metadata,
+            ...(systemNotice
+              ? {
+                  systemNoticeSender: systemNotice.sender,
+                  systemNoticeKind: systemNotice.kind,
+                }
+              : {}),
+            ...(options.readOnly ? { readOnly: true } : {}),
+          }
+        : undefined;
     rows.push({
       ...message,
+      ...(systemNotice ? { role: "system" as const } : {}),
       kind: "message" as const,
       ...(renderKind ? { renderKind } : {}),
-      ...(options.readOnly ? { metadata: { ...message.metadata, readOnly: true } } : {}),
+      ...(rowMetadata ? { metadata: rowMetadata } : {}),
     });
   }
   if (options.landings) {
@@ -739,6 +800,7 @@ export function buildNexusChatContract(options: {
         options.placeholderOverride ??
         composerPlaceholder(options.mode, options.target, options.inFlight),
       inFlight: options.inFlight,
+      ...(options.retryOutgoing ? { retryOutgoing: options.retryOutgoing } : {}),
       // Until exact daemon auto admission is supported, Send always uses the
       // existing boundary prompt. Redirect capability is explicit-only.
       ...(options.mode === "session"

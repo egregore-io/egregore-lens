@@ -130,7 +130,10 @@ from lens_nexus_plugin.channel_history import (
 from lens_nexus_plugin.loop_commands import LoopCommands
 from lens_nexus_plugin import lane_history
 from lens_nexus_plugin import read_marks as rail_marks
-from lens_nexus_plugin.recording_auth import LocalOperatorUnavailable, RecordingAuth, RecordingAuthError, RecordingAuthScope
+from lens_nexus_plugin.recording_auth import LocalOperatorUnavailable, RecordingAuth, RecordingAuthError, RecordingAuthScope, TransientAuthError
+
+_CONTROL_AUTH_RETRY_BASE_S = 1.0
+_CONTROL_AUTH_RETRY_MAX_S = 30.0
 from lens_nexus_plugin.local_operator_auth import LinkAdminAuth, LocalOperatorAuth
 
 _RECOVERY_READ_BUDGET_S = 8.0
@@ -356,6 +359,8 @@ def _member_has_nature(member: NexusMember, nature: str) -> bool:
 
 _TIMEOUT_S = 5.0
 _LAUNCH_TIMEOUT_S = 15.0
+_REMOTE_PEER_RPC_TIMEOUT_S = 20.0
+_REMOTE_COMPACT_TIMEOUT_S = _REMOTE_PEER_RPC_TIMEOUT_S
 _COMMAND_POLL_INTERVAL_S = 0.05
 _STEER_TIMEOUT_S = 35.0
 _SESSION_COMMAND_TIMEOUT_S = 15.0
@@ -923,13 +928,10 @@ def _hrana_value(value: object) -> object | None:
 #: Frontend `ctx.events.on("terminal", ...)` receives payloads emitted here.
 TERMINAL_EVENT = "nexus:terminal"
 
-#: Frontend `ctx.events.on("fleet", ...)` receives EVERY subscribed reserved
-#: `sys.*` developer event verbatim (the generic bus lane — Owner 2026-07-10:
-#: "a proper bus, Lens just consumes"). Consumers route by `kind`; today the
-#: subscription list is `_BUS_TOPICS`, and adding a topic is a one-line append.
+#: Every subscribed reserved `sys.*` developer event is routed onto the
+#: plugin's bus lanes (T-1170 B1, lanes.py). The subscription list is
+#: `_BUS_TOPICS`; adding a topic is a one-line append.
 from lens_nexus_plugin.lanes import route_fleet_event, route_session_mutation
-
-FLEET_EVENT = "nexus:fleet"
 
 #: Bounded, target-scoped live conversation mutations. Durable recording
 #: progress is read through Gateway history; live projection is separate.
@@ -1060,6 +1062,17 @@ class _IntegrationTransport:
             **generation_kwargs,
         )
 
+    def _effective_dispatch_guard(self) -> Callable[[], None] | None:
+        if self._expected_source_generation is None and self._dispatch_guard is None:
+            return None
+
+        def _guard() -> None:
+            self._check_source_generation("before dispatch")
+            if self._dispatch_guard is not None:
+                self._dispatch_guard()
+
+        return _guard
+
     async def post(
         self,
         path: str,
@@ -1067,26 +1080,41 @@ class _IntegrationTransport:
         *,
         headers: dict[str, str] | None = None,
         expected_status: int | tuple[int, ...] | None = None,
+        timeout_s: float | None = None,
     ) -> Any:
         await self._check_control_auth()
+        self._check_source_generation("before dispatch")
+        effective_timeout = (
+            timeout_s
+            if timeout_s is not None
+            else (_REMOTE_PEER_RPC_TIMEOUT_S if payload.get("node") else None)
+        )
         return await self._backend._post_json(
             path,
             payload,
+            timeout_s=effective_timeout,
             headers=headers,
             expected_status=expected_status,
-            dispatch_guard=self._dispatch_guard,
+            dispatch_guard=self._effective_dispatch_guard(),
             **self._scope_kwargs(),
         )
 
     async def patch(self, path: str, payload: dict[str, Any]) -> Any:
         await self._check_control_auth()
+        self._check_source_generation("before dispatch")
         return await self._backend._patch_json(path, payload, **self._scope_kwargs())
 
     async def delete(
         self, path: str, *, params: dict[str, Any] | None = None
     ) -> Any:
         await self._check_control_auth()
-        return await self._backend._delete_json(path, params, **self._scope_kwargs())
+        self._check_source_generation("before dispatch")
+        return await self._backend._delete_json(
+            path,
+            params,
+            dispatch_guard=self._effective_dispatch_guard(),
+            **self._scope_kwargs(),
+        )
 
 
 _LINK_ADMIN_ALLOWED_METHODS = frozenset({"GET", "POST", "PUT", "PATCH", "DELETE"})
@@ -1386,6 +1414,14 @@ class NexusBackend:
         self._control_scope = None
         self._control_auth_error = None
         self._control_auth_stopped = False
+        self._control_auth_loop: asyncio.AbstractEventLoop | None = None
+        self._control_auth_refresh_inflight = False
+        self._control_auth_refresh_lock = threading.Lock()
+        self._last_control_bearer: tuple[RecordingAuthScope, str] | None = None
+        self._observers.set_on_auth_error(self._schedule_local_operator_auth_refresh)
+        self._control_auth_retry_failures = 0
+        self._control_auth_retry_after = 0.0
+        self._control_auth_retry_epoch = 0
         self._link_auth = LinkAdminAuth(
             login_in_progress=lambda: getattr(self, "_login_in_progress", 0) > 0
         )
@@ -1424,6 +1460,8 @@ class NexusBackend:
             self._control_scope = None
             self._control_auth_error = None
             self._control_auth_stopped = False
+            self._last_control_bearer = None
+            self._reset_control_auth_retry()
         if retire_control and hasattr(self, "_link_auth"):
             self._link_auth.invalidate()
             self._link_scope = None
@@ -1433,6 +1471,21 @@ class NexusBackend:
             self._last_gateway_selection = None
             self._session_source_generation = uuid.uuid4().hex
         self._observers.invalidate_source(self._session_source_generation)
+
+    def _push_local_operator_stream_headers(self, url: str, bearer: str) -> None:
+        """Push rotated local-operator bearer headers to active stream readers."""
+        headers = self._fleet_headers_for(bearer, None)
+        self._observers.refresh_headers(url, headers)
+        if (
+            self._fleet is not None
+            and self._fleet.base_url.rstrip("/") == url.rstrip("/")
+        ):
+            updater = getattr(self._fleet, "update_headers", None)
+            if callable(updater):
+                updater(headers)
+            elif hasattr(self._fleet, "_headers"):
+                self._fleet._headers = dict(headers)
+            self._fleet_headers = dict(headers)
 
     def _rotate_local_operator_clients(self, url: str, bearer: str) -> None:
         """Rotate short-lived local-operator bearer credentials on the same
@@ -1450,18 +1503,83 @@ class NexusBackend:
         self._portable_clients = {}
         self._portable_scope = None
         self._clear_http_pool()
-        headers = self._fleet_headers_for(bearer, None)
-        self._observers.refresh_headers(url, headers)
+        self._push_local_operator_stream_headers(url, bearer)
+
+    def _schedule_local_operator_auth_refresh(
+        self,
+        base_url: str,
+        rejected_bearer: str | None,
+        source_generation: str,
+    ) -> None:
+        """Schedule a deduplicated local-operator bearer refresh after a fatal WS auth drop."""
         if (
-            self._fleet is not None
-            and self._fleet.base_url.rstrip("/") == url.rstrip("/")
+            not rejected_bearer
+            or source_generation != self._session_source_generation
+            or self._has_explicit_credentials()
+            or self._control_auth_stopped
         ):
-            updater = getattr(self._fleet, "update_headers", None)
-            if callable(updater):
-                updater(headers)
-            elif hasattr(self._fleet, "_headers"):
-                self._fleet._headers = dict(headers)
-            self._fleet_headers = dict(headers)
+            return
+        scope = self._control_scope
+        if scope is None or scope.gateway.rstrip("/") != base_url.rstrip("/"):
+            return
+        loop = getattr(self, "_control_auth_loop", None)
+        if loop is None or loop.is_closed():
+            return
+        with self._control_auth_refresh_lock:
+            if self._control_auth_refresh_inflight:
+                return
+            self._control_auth_refresh_inflight = True
+        try:
+            asyncio.run_coroutine_threadsafe(
+                self._refresh_local_operator_auth_after_reject(
+                    base_url, rejected_bearer, source_generation
+                ),
+                loop,
+            )
+        except RuntimeError:
+            with self._control_auth_refresh_lock:
+                self._control_auth_refresh_inflight = False
+
+    async def _refresh_local_operator_auth_after_reject(
+        self,
+        base_url: str,
+        rejected_bearer: str,
+        source_generation: str,
+    ) -> None:
+        try:
+            if (
+                source_generation != self._session_source_generation
+                or self._has_explicit_credentials()
+                or self._control_auth_stopped
+            ):
+                return
+            scope = self._control_scope
+            if scope is None or scope.gateway.rstrip("/") != base_url.rstrip("/"):
+                return
+            current_scope = await self._recording_auth_scope()
+            if (
+                current_scope != scope
+                or source_generation != self._session_source_generation
+                or self._has_explicit_credentials()
+            ):
+                return
+            current_bearer = self._control_auth.bearer(scope)
+            if current_bearer:
+                if current_bearer != rejected_bearer:
+                    self._push_local_operator_stream_headers(scope.gateway, current_bearer)
+                    return
+            else:
+                last = getattr(self, "_last_control_bearer", None)
+                if last is None or last[0] != scope or last[1] != rejected_bearer:
+                    return
+            await self._ensure_local_operator_auth(
+                (scope.gateway, scope.source), force_refresh=True
+            )
+        except Exception:  # noqa: BLE001 — background observer recovery must not crash loop
+            logger.debug("background local-operator auth refresh failed", exc_info=True)
+        finally:
+            with self._control_auth_refresh_lock:
+                self._control_auth_refresh_inflight = False
 
     def close(self) -> None:
         """Cancel all pending compact timers/bookkeeping and stop observers."""
@@ -1513,7 +1631,10 @@ class NexusBackend:
         return client
 
     async def _source_client(
-        self, expected_gateway_url: str | None
+        self,
+        expected_gateway_url: str | None,
+        *,
+        expected_source_generation: str | None = None,
     ) -> Nexus:
         """One resolution per route. Omitted selector: the legacy ambient
         client, unchanged. With a selector: compare it once against the one
@@ -1523,8 +1644,17 @@ class NexusBackend:
         re-checks currency after its body is read. Nothing is subscribed,
         read or written before the comparison."""
         if expected_gateway_url is None:
-            return await self._nexus()
-        client, _gateway, _auth = await self._captured_source(expected_gateway_url)
+            portable = await self._nexus()
+            if (
+                expected_source_generation is not None
+                and expected_source_generation != self._session_source_generation
+            ):
+                raise PluginCommandError("Gateway source generation changed before dispatch", kind="stale")
+            return portable
+        client, _gateway, _auth = await self._captured_source(
+            expected_gateway_url,
+            expected_source_generation=expected_source_generation,
+        )
         return client
 
     async def _captured_source(
@@ -1658,6 +1788,18 @@ class NexusBackend:
             self._route_fleet(url, event)
 
         self._fleet = TopicEventReader(url, dict(headers), desired_topics, emit)
+        set_fleet_auth_error = getattr(self._fleet, "set_on_auth_error", None)
+        if callable(set_fleet_auth_error):
+            def on_fleet_auth_error(rejected_bearer: str | None) -> None:
+                if (
+                    getattr(self, "_fleet_reader_token", None) is not reader_token
+                    or self._session_source_generation != source_generation
+                ):
+                    return
+                self._schedule_local_operator_auth_refresh(
+                    url, rejected_bearer, source_generation
+                )
+            set_fleet_auth_error(on_fleet_auth_error)
         self._fleet_headers = dict(headers)
 
     async def _maybe_ingest_bus_ticket_update(
@@ -1892,13 +2034,31 @@ class NexusBackend:
                 return True
         return False
 
-    async def _ensure_local_operator_auth(self, expected_source: tuple[str, str] | None = None) -> None:
+    def _reset_control_auth_retry(self) -> None:
+        self._control_auth_retry_failures = 0
+        self._control_auth_retry_after = 0.0
+        self._control_auth_retry_epoch = getattr(self, "_control_auth_retry_epoch", 0) + 1
+
+    async def _ensure_local_operator_auth(
+        self,
+        expected_source: tuple[str, str] | None = None,
+        *,
+        force_refresh: bool = False,
+    ) -> None:
+        existing_loop = getattr(self, "_control_auth_loop", None)
+        if existing_loop is None or existing_loop.is_closed() or not existing_loop.is_running():
+            try:
+                self._control_auth_loop = asyncio.get_running_loop()
+            except RuntimeError:
+                pass
         if self._has_explicit_credentials():
             if self._control_scope is not None:
                 self._control_auth.invalidate()
                 self._control_scope = None
                 self._control_auth_error = None
                 self._control_auth_stopped = False
+                self._last_control_bearer = None
+                self._reset_control_auth_retry()
             return
         scope = await self._recording_auth_scope()
         if expected_source is not None and expected_source != (scope.gateway, scope.source):
@@ -1911,23 +2071,79 @@ class NexusBackend:
         self._control_scope = scope
         if self._control_auth_stopped:
             return
+        retry_after = getattr(self, "_control_auth_retry_after", 0.0)
+        if retry_after > 0.0 and self._control_auth._monotonic() < retry_after:
+            return
+        last = getattr(self, "_last_control_bearer", None)
+        prev_bearer = (
+            last[1]
+            if last is not None and last[0] == scope
+            else self._control_auth.bearer(scope)
+        )
         async def is_current():
             return not self._has_explicit_credentials() and scope == await self._recording_auth_scope()
+        attempt_epoch = getattr(self, "_control_auth_retry_epoch", 0)
         try:
-            await self._control_auth.acquire(scope, is_current)
+            await self._control_auth.acquire(
+                scope, is_current, force_refresh=force_refresh
+            )
         except asyncio.CancelledError:
             # A refresh secret may already have left the process. Cancellation
             # cannot authorize a new unsigned family, nor retire a newer owner.
             if await is_current():
                 self._control_auth_stopped = True
+                self._reset_control_auth_retry()
                 self._control_auth_error = "Gateway control authentication cancelled; sign in again"
+                logger.warning("local-operator control auth cancelled; stopping retries")
             raise
         except RecordingAuthError as error:
             if not await is_current():
                 raise
+            detail = str(error).replace("recording", "control")
+            if isinstance(error, (LocalOperatorUnavailable, TransientAuthError)):
+                if getattr(self, "_control_auth_retry_epoch", 0) != attempt_epoch:
+                    return
+                self._control_auth_retry_epoch = attempt_epoch + 1
+                failures = getattr(self, "_control_auth_retry_failures", 0) + 1
+                delay = min(
+                    _CONTROL_AUTH_RETRY_BASE_S * (2 ** min(failures - 1, 30)),
+                    _CONTROL_AUTH_RETRY_MAX_S,
+                )
+                self._control_auth_retry_failures = failures
+                self._control_auth_retry_after = self._control_auth._monotonic() + delay
+                self._control_auth_error = (
+                    None if isinstance(error, LocalOperatorUnavailable) else detail
+                )
+                logger.warning(
+                    "local-operator control auth bootstrap failed (attempt %d, retry in %.1fs): %s",
+                    failures,
+                    delay,
+                    detail,
+                )
+                return
             self._control_auth_stopped = True
-            self._control_auth_error = (None if isinstance(error, LocalOperatorUnavailable)
-                                        else str(error).replace("recording", "control"))
+            self._reset_control_auth_retry()
+            self._control_auth_error = detail
+            logger.warning("local-operator control auth stopped: %s", detail)
+            return
+        if getattr(self, "_control_auth_retry_failures", 0) > 0:
+            logger.info(
+                "local-operator control auth recovered after %d transient failure(s)",
+                self._control_auth_retry_failures,
+            )
+        self._reset_control_auth_retry()
+        self._control_auth_error = None
+        new_bearer = self._control_auth.bearer(scope)
+        if new_bearer and await is_current():
+            current_last = getattr(self, "_last_control_bearer", None)
+            rotated_from = (
+                current_last[1]
+                if current_last is not None and current_last[0] == scope
+                else prev_bearer
+            )
+            self._last_control_bearer = (scope, new_bearer)
+            if rotated_from and rotated_from != new_bearer:
+                self._rotate_local_operator_clients(scope.gateway, new_bearer)
 
     async def _check_control_scope(self, scope: RecordingAuthScope, bearer: str) -> None:
         if (self._has_explicit_credentials() or scope != self._control_scope
@@ -1937,9 +2153,12 @@ class NexusBackend:
 
     def _reject_control_auth(self, status: int) -> None:
         self._control_auth.invalidate()
+        self._last_control_bearer = None
         self._invalidate_session_sources(retire_control=False)
         self._control_auth_stopped = True
+        self._reset_control_auth_retry()
         self._control_auth_error = f"Gateway control authentication unavailable: HTTP {status}"
+        logger.warning("local-operator control auth rejected: HTTP %s", status)
 
     def _reject_link_auth(self, status: int) -> None:
         self._link_auth.invalidate()
@@ -3905,6 +4124,7 @@ class NexusBackend:
                 # password) did not install explicit credentials; re-allow
                 # automatic local-operator bootstrap on this machine.
                 self._control_auth_stopped = False
+                self._reset_control_auth_retry()
                 self._control_auth_error = None
                 self._link_auth_stopped = False
                 self._link_auth_error = None
@@ -3999,7 +4219,7 @@ class NexusBackend:
 
     async def post(
         self, body: NexusPostArgs, app_handle: "AppHandle"
-    ) -> NexusOkResult:
+    ) -> NexusOkResult | NexusDmAgentResult:
         """Post to a thread as the operator.  wire: nexus.post
 
         Live route (re-pinned 2026-07-03, felix probe): POST /api/v1/messages
@@ -4007,9 +4227,32 @@ class NexusBackend:
         parked contract was never deployed. With `expectedGatewayUrl` the post
         is fenced to that Gateway (`_source_client`); an uncertain outcome is
         reported, never retried."""
-        client = await self._source_client(body.expected_gateway_url)
-        await client.messages.post(body.thread, body.message)
-        return NexusOkResult()
+        if body.client_message_id is None:
+            client = await self._source_client(body.expected_gateway_url)
+            await client.messages.post(body.thread, body.message)
+            return NexusOkResult()
+        if body.expected_gateway_url is None or getattr(self, "_login_in_progress", 0) > 0:
+            return _dm_refused("Channel source could not be verified; nothing was sent")
+        try:
+            client, _, _ = await self._captured_source(
+                body.expected_gateway_url,
+                expected_source_generation=body.expected_source_generation,
+            )
+        except (PluginCommandError, NexusError):
+            return _dm_refused("Channel source could not be verified; nothing was sent")
+        try:
+            sent = await client.messages.post_with_receipt(
+                body.thread, body.message, client_message_id=body.client_message_id,
+                idempotency_key=f"lens-post:{body.client_message_id}",
+                expected_thread_id=body.expected_thread_id,
+            )
+        except (PluginCommandError, NexusUpstreamError) as error:
+            return _dm_outcome_for_error(error)
+        except NexusAuthError:
+            return _dm_refused("Sign in to send; nothing was sent")
+        except NexusError:
+            return NexusDmAgentResult(status="unknown", reason="Nexus did not confirm the post; it may have been sent.")
+        return NexusDmAgentResult(status="accepted", messageId=sent.message_id)
 
     async def session_artifacts(
         self, body: NexusSessionArtifactsArgs, app_handle: "AppHandle"
@@ -4378,7 +4621,14 @@ class NexusBackend:
     ) -> NexusConfigureModelResult:
         """Configure one captured native session; never retry an uncertain mutation."""
         generation = self._session_source_generation
-        client = await self._source_client(body.expected_gateway_url)
+        client = await self._source_client(
+            body.expected_gateway_url,
+            expected_source_generation=generation,
+        )
+        if generation != self._session_source_generation:
+            raise PluginCommandError(
+                "Gateway source generation changed before mode switch", kind="stale"
+            )
         bound = client.sessions.bind(
             agent_id=body.agent_id,
             session_id=body.session_id,
@@ -4405,7 +4655,14 @@ class NexusBackend:
     ) -> NexusConfigureModelResult:
         """Set one exact-session option such as effort or mode; never retry."""
         generation = self._session_source_generation
-        client = await self._source_client(body.expected_gateway_url)
+        client = await self._source_client(
+            body.expected_gateway_url,
+            expected_source_generation=generation,
+        )
+        if generation != self._session_source_generation:
+            raise PluginCommandError(
+                "Gateway source generation changed before mode switch", kind="stale"
+            )
         bound = client.sessions.bind(
             agent_id=body.agent_id,
             session_id=body.session_id,
@@ -4541,7 +4798,14 @@ class NexusBackend:
     ) -> NexusSwitchSessionModeResult:
         """Switch a live session between headed and headless transport modes."""
         generation = self._session_source_generation
-        client = await self._source_client(body.expected_gateway_url)
+        client = await self._source_client(
+            body.expected_gateway_url,
+            expected_source_generation=generation,
+        )
+        if generation != self._session_source_generation:
+            raise PluginCommandError(
+                "Gateway source generation changed before mode switch", kind="stale"
+            )
         gateway = client.configured_gateway
         if not isinstance(gateway, str) or not gateway:
             raise PluginCommandError(
@@ -4558,6 +4822,17 @@ class NexusBackend:
             result = await bound.switch_mode(body.mode)
         except (PluginCommandError, NexusUpstreamError) as error:
             status = getattr(error, "status_code", None)
+            error_code = getattr(error, "error_code", None)
+            if body.node and (
+                status == 504
+                or error_code == "peer_timeout"
+                or isinstance(getattr(error, "__cause__", None), httpx.ReadTimeout)
+            ):
+                raise PluginCommandError(
+                    "Timed out waiting for peer mode switch acknowledgement; "
+                    "the mode switch may still have been dispatched on the remote session.",
+                    kind="upstream",
+                ) from error
             if status is None and isinstance(error, PluginCommandError):
                 raise
             kind = (
@@ -6397,6 +6672,130 @@ class NexusBackend:
         norm_node = self._normalize_compact_node(body_node)
         captured_generation = self._session_source_generation
         client_command_id = body.client_command_id or uuid.uuid4().hex
+        if norm_node:
+            def _record_remote_disp(state: str, error: str | None = None, *, only_if_absent: bool = False) -> None:
+                self._record_compact_disposition(
+                    client_command_id,
+                    state=state,
+                    generation=captured_generation,
+                    agent_id=body.agent_id,
+                    session_id=body.session_id,
+                    expected_gateway_url=body.expected_gateway_url,
+                    expected_node=norm_node,
+                    error=error,
+                    only_if_absent=only_if_absent,
+                )
+
+            try:
+                if body.expected_gateway_url is not None:
+                    _client, gateway, auth = await self._captured_source(
+                        body.expected_gateway_url,
+                        expected_source_generation=captured_generation,
+                    )
+                    captured_scope: tuple[str, NexusAuth] | None = (gateway, auth)
+                else:
+                    portable = await self._nexus()
+                    gateway = portable.configured_gateway
+                    if not isinstance(gateway, str) or not gateway:
+                        raise PluginCommandError(
+                            "Nexus gateway is not configured for this session", kind="upstream"
+                        )
+                    scope = getattr(self, "_portable_scope", None)
+                    captured_scope = (
+                        (gateway, NexusAuth(bearer=scope[1], human_cookie=scope[2], csrf_token=scope[3], gateway=gateway))
+                        if scope and scope[0] == gateway
+                        else None
+                    )
+                self._require_portable_session_write_auth(gateway)
+
+                def _guard_source_generation() -> None:
+                    if captured_generation != self._session_source_generation:
+                        raise PluginCommandError(
+                            "Gateway source generation changed before compact dispatch",
+                            kind="stale",
+                        )
+
+                _guard_source_generation()
+            except Exception as err:
+                _record_remote_disp("unsubmitted", error=str(err), only_if_absent=True)
+                raise
+
+            payload: dict[str, Any] = {
+                "agentId": body.agent_id,
+                "expectedSessionId": body.session_id,
+                "node": norm_node,
+                **({"name": body.name} if body.name else {}),
+            }
+            try:
+                data = await self._post_json(
+                    "/api/conversation/compact",
+                    payload,
+                    timeout_s=_REMOTE_COMPACT_TIMEOUT_S,
+                    expected_status=(200, 201),
+                    captured_scope=captured_scope,
+                    dispatch_guard=_guard_source_generation,
+                )
+            except PluginCommandError as err:
+                status_code = getattr(err, "status_code", None)
+                error_code = str(getattr(err, "error_code", None) or "").strip().lower()
+                error_msg = str(getattr(err, "error_message", None) or err).lower()
+                is_peer_timeout = (
+                    isinstance(err.__cause__, httpx.ReadTimeout)
+                    or status_code == 504
+                    or error_code == "peer_timeout"
+                )
+                if is_peer_timeout:
+                    detail = (
+                        "Timed out waiting for peer compact acknowledgement; "
+                        "compaction may still have been dispatched on the remote session."
+                    )
+                    _record_remote_disp("uncertain", error=detail)
+                    raise PluginCommandError(detail, kind="upstream") from (err.__cause__ or err)
+                is_unconfirmed_reply = (
+                    error_code in ("binding_mismatch", "peer_response_invalid", "upstream_timeout")
+                    or "unconfirmed" in error_msg
+                    or "may still have been dispatched" in error_msg
+                    or "missing authoritative binding headers" in error_msg
+                )
+                is_proved_pre_dispatch_refusal = (
+                    isinstance(status_code, int)
+                    and 400 <= status_code < 500
+                    and status_code != 408
+                    and not is_unconfirmed_reply
+                )
+                if is_proved_pre_dispatch_refusal:
+                    _record_remote_disp("refused", error=str(err))
+                elif getattr(err, "kind", None) == "stale":
+                    _record_remote_disp("unsubmitted", error=str(err), only_if_absent=True)
+                else:
+                    _record_remote_disp("uncertain", error=str(err))
+                raise
+            if captured_generation != self._session_source_generation:
+                detail = "Gateway source generation changed during compact"
+                _record_remote_disp("uncertain", error=detail)
+                raise PluginCommandError(detail, kind="stale")
+            if not isinstance(data, dict) or data.get("ok") is not True:
+                detail = "nexus remote compact did not return an accepted receipt"
+                _record_remote_disp("refused", error=detail)
+                raise PluginCommandError(detail, kind="upstream")
+            inner = data.get("result")
+            if isinstance(inner, dict):
+                returned_sid = inner.get("sessionId")
+                if isinstance(returned_sid, str) and returned_sid and returned_sid != body.session_id:
+                    detail = f"nexus remote compact session mismatch: expected {body.session_id}, got {returned_sid}"
+                    _record_remote_disp("uncertain", error=detail)
+                    raise PluginCommandError(detail, kind="upstream")
+                if inner.get("started") is False:
+                    detail = "nexus remote compact was not started on the peer session"
+                    _record_remote_disp("refused", error=detail)
+                    raise PluginCommandError(detail, kind="upstream")
+            _record_remote_disp("done")
+            return NexusCompactResult(
+                ok=True,
+                status="done",
+                clientCommandId=client_command_id,
+                timeoutMs=int(_REMOTE_COMPACT_TIMEOUT_S * 1000),
+            )
         try:
             reader = await self._session_reader(
                 body.name or body.agent_id,
@@ -6595,6 +6994,33 @@ class NexusBackend:
         ):
             raise PluginCommandError(
                 "Lens switched operator before compact completed", kind="stale"
+            )
+        if norm_node is not None and disp_pre is not None:
+            remote_timeout_ms = int(_REMOTE_COMPACT_TIMEOUT_S * 1000)
+            state = disp_pre.get("state")
+            if state == "done":
+                return NexusCompactResult(
+                    ok=True,
+                    status="done",
+                    clientCommandId=body.client_command_id,
+                    timeoutMs=remote_timeout_ms,
+                )
+            if state in ("unsubmitted", "refused"):
+                return NexusCompactResult(
+                    ok=False,
+                    status="refused",
+                    clientCommandId=body.client_command_id,
+                    timeoutMs=remote_timeout_ms,
+                    error=disp_pre.get("error")
+                    or f"nexus command /compact was not dispatched for {target}",
+                )
+            return NexusCompactResult(
+                ok=False,
+                status="uncertain",
+                clientCommandId=body.client_command_id,
+                timeoutMs=remote_timeout_ms,
+                error=disp_pre.get("error")
+                or f"Timed out waiting for peer compact acknowledgement for {target}",
             )
         reader = await self._session_reader(
             target,
@@ -8419,6 +8845,10 @@ class NexusBackend:
         def emit(payload: dict) -> None:
             app_handle.emit(TERMINAL_EVENT, payload)
 
+        def retire(aid: str, instance: object) -> None:
+            if self._terminals.get(aid) is instance:
+                self._terminals.pop(aid, None)
+
         if body.node:
             gateway, headers, protocols, _b, _c, _csrf = await self._gateway_ws_auth(
                 body.expected_gateway_url
@@ -8441,6 +8871,7 @@ class NexusBackend:
                     session_id=body.session_id,
                     emit=emit,
                     attach_id=attach_id,
+                    on_exit=retire,
                 )
             except RemoteTerminalHandshakeError as error:
                 kind = (

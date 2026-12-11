@@ -114,6 +114,14 @@ export class UsageStore {
     });
     if (changed) throw new Error(changedMessage);
   };
+  renameAccount = async (provider: UsageProvider, slot: number, label: string | null) => {
+    await this.update(api => {
+      if (typeof api.renameAccount !== "function") {
+        throw new Error("Account renaming is unavailable.");
+      }
+      return api.renameAccount(provider, slot, label);
+    });
+  };
   private async requestFirstReading() {
     // An earlier in-flight check may have started before this login existed.
     if (this.pending) await this.pending;

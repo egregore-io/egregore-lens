@@ -6394,3 +6394,307 @@ def test_command_attempt_callback_fires_before_send_and_external_state_survives_
     late_attempted: list[str] = []
     reader2.register_command_attempt_callback("cid-already", late_attempted.append)
     assert late_attempted == ["cid-already"]
+
+
+def test_evicted_degraded_reader_recreation_restores_queue_authority_on_fresh_snapshot(
+    monkeypatch,
+) -> None:
+    """T-1202 reopened: if a lane emits queue_authority(available=False) and its
+    parked ObserveReader is later evicted, recreating a fresh ObserveReader on
+    the same lane must emit queue_authority(available=True) once the replacement
+    reader hydrates with a healthy queue.snapshot."""
+    monkeypatch.setattr(ObserveReader, "_run", lambda self: None)
+    registry = ObserveRegistry(max_readers=1)
+    mutations: list[dict] = []
+    registry.set_on_mutation(mutations.append)
+
+    base_url = "http://127.0.0.1:4100"
+    reader1 = registry.ensure(
+        base_url,
+        {"Authorization": "Bearer tok-1"},
+        "Orbit",
+        expected_session_id="s_orbit",
+        expected_agent_id="a_orbit",
+        acquire_active=True,
+        mount_epoch=1,
+    )
+    snap1 = {**_queue_snapshot_frame(1), "target": "Orbit", "sessionId": "s_orbit"}
+    _feed(reader1, snap1)
+    _feed(
+        reader1,
+        {
+            "t": "queue.err",
+            "error": "invalid bearer token",
+            "phase": "events",
+            "fatal": False,
+        },
+    )
+    target_auth_updates = [
+        m for m in mutations if m.get("op") == "queue_authority" and m.get("session") == "Orbit"
+    ]
+    assert [m["available"] for m in target_auth_updates] == [False]
+
+    # Park Orbit and open another chat so ObserveRegistry evicts reader1.
+    assert registry.park(
+        "Orbit",
+        expected_session_id="s_orbit",
+        expected_agent_id="a_orbit",
+        base_url=base_url,
+    )
+    registry.ensure(
+        base_url,
+        {"Authorization": "Bearer tok-2"},
+        "Bravo",
+        expected_session_id="s_bravo",
+        expected_agent_id="a_bravo",
+        acquire_active=True,
+        mount_epoch=1,
+    )
+    assert reader1._stop.is_set()
+
+    # Reopen Orbit on a healthy Gateway: fresh ObserveReader receives only queue.snapshot.
+    reader2 = registry.ensure(
+        base_url,
+        {"Authorization": "Bearer tok-2"},
+        "Orbit",
+        expected_session_id="s_orbit",
+        expected_agent_id="a_orbit",
+        acquire_active=True,
+        mount_epoch=2,
+    )
+    assert reader2 is not reader1
+    snap2 = {**_queue_snapshot_frame(2), "target": "Orbit", "sessionId": "s_orbit"}
+    _feed(reader2, snap2)
+
+    target_auth_updates = [
+        m for m in mutations if m.get("op") == "queue_authority" and m.get("session") == "Orbit"
+    ]
+    assert [m["available"] for m in target_auth_updates] == [False, True]
+
+    # Negative control: if a replacement reader fails pre-hydration, it must still raise
+    # and must NOT emit available=True.
+    _feed(
+        reader2,
+        {
+            "t": "queue.err",
+            "error": "upstream unavailable",
+            "phase": "events",
+            "fatal": False,
+        },
+    )
+    assert registry.park(
+        "Orbit",
+        expected_session_id="s_orbit",
+        expected_agent_id="a_orbit",
+        base_url=base_url,
+    )
+    registry.ensure(
+        base_url,
+        {"Authorization": "Bearer tok-2"},
+        "triage",
+        expected_session_id="s_triage",
+        expected_agent_id="a_triage",
+        acquire_active=True,
+        mount_epoch=1,
+    )
+    reader3 = registry.ensure(
+        base_url,
+        {"Authorization": "Bearer tok-2"},
+        "Orbit",
+        expected_session_id="s_orbit",
+        expected_agent_id="a_orbit",
+        acquire_active=True,
+        mount_epoch=3,
+    )
+    with pytest.raises(RuntimeError, match="observe subscribe rejected"):
+        _feed(reader3, {"t": "queue.err", "error": "invalid bearer token", "phase": "events", "fatal": True})
+    target_auth_updates_after = [
+        m for m in mutations if m.get("op") == "queue_authority" and m.get("session") == "Orbit"
+    ]
+    assert [m["available"] for m in target_auth_updates_after] == [False, True, False]
+
+
+def test_replaced_leased_reader_cannot_degrade_healthy_queue(monkeypatch) -> None:
+    monkeypatch.setattr(ObserveReader, "_run", lambda self: None)
+    registry = ObserveRegistry(max_readers=2)
+    mutations: list[dict] = []
+    registry.set_on_mutation(mutations.append)
+    lane = {
+        "expected_session_id": "s_orbit",
+        "expected_agent_id": "a_orbit",
+        "acquire_active": True,
+    }
+    gateway = "http://127.0.0.1:4199"
+    original = registry.ensure(gateway, {}, "Orbit", mount_epoch=1, **lane)
+    _feed(original, {**_queue_snapshot_frame(1), "target": "Orbit", "sessionId": "s_orbit"})
+
+    with original.lease():
+        assert registry.stop_reader(original)
+        replacement = registry.ensure(gateway, {}, "Orbit", mount_epoch=2, **lane)
+        assert replacement is not original
+        _feed(replacement, {**_queue_snapshot_frame(2), "target": "Orbit", "sessionId": "s_orbit"})
+        _feed(original, {"t": "queue.err", "phase": "events",
+                         "error": "upstream unavailable", "fatal": False})
+        _feed(replacement, {**_queue_snapshot_frame(3), "target": "Orbit", "sessionId": "s_orbit"})
+
+    availability = [m["available"] for m in mutations if m.get("op") == "queue_authority"]
+    assert availability == []
+
+
+def test_observe_reader_fatal_auth_drop_invokes_auth_refresh_before_reconnect(
+    monkeypatch,
+) -> None:
+    """When an active ObserveReader drops due to fatal auth rejection (queue.err
+    fatal:true invalid bearer token or WS 401 handshake), it must invoke its
+    on_auth_error callback with the rejected bearer so the next reconnect uses
+    the rotated bearer even when no unrelated HTTP call ran."""
+    monkeypatch.setattr(ObserveReader, "_run", lambda self: None)
+    monkeypatch.setattr(observe, "_BACKOFF_BASE_S", 0.01)
+    monkeypatch.setattr(observe, "_RECORDING_RETRY_S", 0.01)
+
+    seen_auth_headers: list[str | None] = []
+    refreshed_tokens: list[str | None] = []
+    sockets = [
+        _ScriptedSocket(
+            [
+                _queue_snapshot_frame(1),
+                {
+                    "t": "queue.err",
+                    "error": "invalid bearer token",
+                    "phase": "events",
+                    "fatal": True,
+                },
+            ]
+        ),
+        _ScriptedSocket([_queue_snapshot_frame(2), {"t": "pong"}]),
+    ]
+
+    reader_holder: list[ObserveReader] = []
+
+    def on_serve2(frames_remaining: int) -> None:
+        if frames_remaining == 1 and reader_holder:
+            reader_holder[0]._stop.set()
+
+    sockets[1].on_serve = on_serve2
+
+    class _MultiConnect:
+        def __init__(self, socket):
+            self._socket = socket
+
+        async def __aenter__(self):
+            return self._socket
+
+        async def __aexit__(self, _exc_type, _exc, _tb):
+            return False
+
+    class _MultiSession:
+        def __init__(self, headers=None, **_kwargs):
+            seen_auth_headers.append((headers or {}).get("Authorization"))
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, _exc_type, _exc, _tb):
+            return False
+
+        def ws_connect(self, _url, **_kwargs):
+            return _MultiConnect(sockets.pop(0))
+
+    monkeypatch.setattr(observe.aiohttp, "ClientSession", _MultiSession)
+
+    def on_auth_error(rejected_bearer: str | None) -> None:
+        refreshed_tokens.append(rejected_bearer)
+        if reader_holder:
+            reader_holder[0].update_headers({"Authorization": "Bearer tok-2"})
+
+    reader = ObserveReader(
+        "http://localhost:19999",
+        {"Authorization": "Bearer tok-1"},
+        "osprey",
+        on_auth_error=on_auth_error,
+    )
+    reader_holder.append(reader)
+
+    asyncio.run(asyncio.wait_for(reader._run_live_connections(), timeout=2))
+
+    assert refreshed_tokens == ["tok-1"]
+    assert seen_auth_headers == ["Bearer tok-1", "Bearer tok-2"]
+
+
+def test_observe_reader_ws_401_invokes_auth_refresh_and_403_does_not(
+    monkeypatch,
+) -> None:
+    """WS 401 handshake invokes on_auth_error with the connect-time bearer so
+    reconnect rotates; WS 403 handshake is a permission refusal and must NOT
+    invoke on_auth_error."""
+    monkeypatch.setattr(ObserveReader, "_run", lambda self: None)
+    monkeypatch.setattr(observe, "_BACKOFF_BASE_S", 0.01)
+    monkeypatch.setattr(observe, "_RECORDING_RETRY_S", 0.01)
+
+    seen_auth_headers: list[str | None] = []
+    refreshed_tokens: list[str | None] = []
+    reader_holder: list[ObserveReader] = []
+
+    req_info = observe.aiohttp.RequestInfo(
+        url=observe.aiohttp.client.URL("http://localhost:19999/api/agui/ws"),
+        method="GET",
+        headers={},
+        real_url=observe.aiohttp.client.URL("http://localhost:19999/api/agui/ws"),
+    )
+    outcomes: list[object] = [
+        observe.aiohttp.WSServerHandshakeError(req_info, (), status=403, message="Forbidden"),
+        observe.aiohttp.WSServerHandshakeError(req_info, (), status=401, message="Unauthorized"),
+        _ScriptedSocket([_queue_snapshot_frame(1), {"t": "pong"}]),
+    ]
+
+    def on_serve_final(frames_remaining: int) -> None:
+        if frames_remaining == 1 and reader_holder:
+            reader_holder[0]._stop.set()
+
+    outcomes[2].on_serve = on_serve_final
+
+    class _Connect:
+        def __init__(self, outcome):
+            self._outcome = outcome
+
+        async def __aenter__(self):
+            if isinstance(self._outcome, Exception):
+                raise self._outcome
+            return self._outcome
+
+        async def __aexit__(self, _exc_type, _exc, _tb):
+            return False
+
+    class _Session:
+        def __init__(self, headers=None, **_kwargs):
+            seen_auth_headers.append((headers or {}).get("Authorization"))
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, _exc_type, _exc, _tb):
+            return False
+
+        def ws_connect(self, _url, **_kwargs):
+            return _Connect(outcomes.pop(0))
+
+    monkeypatch.setattr(observe.aiohttp, "ClientSession", _Session)
+
+    def on_auth_error(rejected_bearer: str | None) -> None:
+        refreshed_tokens.append(rejected_bearer)
+        if reader_holder:
+            reader_holder[0].update_headers({"Authorization": "Bearer tok-2"})
+
+    reader = ObserveReader(
+        "http://localhost:19999",
+        {"Authorization": "Bearer tok-1"},
+        "osprey",
+        on_auth_error=on_auth_error,
+    )
+    reader_holder.append(reader)
+
+    asyncio.run(asyncio.wait_for(reader._run_live_connections(), timeout=2))
+
+    # 403 did not trigger refresh; 401 did, and the 3rd attempt connected with tok-2.
+    assert refreshed_tokens == ["tok-1"]
+    assert seen_auth_headers == ["Bearer tok-1", "Bearer tok-1", "Bearer tok-2"]

@@ -1,6 +1,13 @@
 /** Typed client + React hooks for Gateway two-node peer links (`/api/v1/links`). */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { createChangeSignal } from "./changeSignal";
+
+/** T-1170 audit B7: the Gateway pushed a peer-links change (members/events,
+ * routed onto lens.nexus/link). Views waiting for a link re-read on it. */
+const peerLinksChanged = createChangeSignal();
+export const notifyPeerLinksChanged = (): void => peerLinksChanged.notify();
+export const subscribePeerLinksChanged = (listener: () => void): (() => void) => peerLinksChanged.subscribe(listener);
 
 export type PeerLinkDirection = "inbound" | "outbound";
 export type PeerLinkMode = "owner" | "talk";

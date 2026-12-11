@@ -51,19 +51,10 @@ export function openWorkspaceFilesPane(
   } : {};
   if (pickerId && state.surfaces[pickerId]?.kind !== "picker") return;
   const pane = findWorkspaceFilesPane(state, target);
-  // T-910: with no seat asked for and no editor open yet, the editor opens as
-  // a tab in the work area (the pane right of the current one, the default
-  // for a file). A takeover holding main keeps today's rail seat.
-  if (!pane && !target && !pickerId && layout.openTab && !regionHasExclusiveOccupant(state, "main")) {
-    if (state.maximized) layout.restoreMaximizedSurface();
-    const id = layout.openTab({
-      kind: FILES_SURFACE_ID,
-      title: FILES_SURFACE_TITLE,
-      ...input,
-      ...modeInput,
-    });
-    return id || undefined;
-  }
+  // T-910 railfix (Owner, 2026-12-10): with no seat asked for, the window's one
+  // Files tab is focused where it already is (Center after "Open as tab in
+  // main", a rail, a float), else opened in the right rail. Never in Center by
+  // default (paneTabs DEFAULT_PANE_TARGET.file = "rail").
   const destination = target ?? pane?.seat ?? "right";
   const requestedSeat = target ?? (!pane ? destination : undefined);
   if (requestedSeat && workspaceFilesSeatUnavailable(state, requestedSeat)) {

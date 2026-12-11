@@ -55,6 +55,12 @@ def route_fleet_event(lanes: Any, gateway: str, event: dict[str, Any]) -> None:
     try:
         if kind == "loops_changed":
             lanes.set_now(LANE_AGENTS, "loops.changed", "loops", event)
+        elif kind == "roster_changed":
+            # T-1170 audit B7: the Gateway's members/events stream.
+            where = event.get("gatewayUrl") or gateway
+            lanes.set_now(LANE_AGENTS, "roster.changed", f"roster|{where}", event)
+            if "peer-links" in (event.get("keys") or ()):
+                lanes.set_now(LANE_LINK, "peer-links.changed", f"peer-links|{where}", event)
         elif kind == "gateway_connection":
             lanes.set_now(LANE_LINK, "gateway.connection", f"connection|{event.get('gatewayUrl') or gateway}", event)
         elif kind == "gateway_push_capability":

@@ -116,6 +116,8 @@ class UsageMonitor:
                 db.execute("ALTER TABLE profiles ADD COLUMN last_attempt INTEGER DEFAULT 0")
             if "native_allowed" not in columns:
                 db.execute("ALTER TABLE profiles ADD COLUMN native_allowed INTEGER DEFAULT 1")
+            if "label" not in columns:
+                db.execute("ALTER TABLE profiles ADD COLUMN label TEXT")
             db.execute("""CREATE TABLE IF NOT EXISTS reset_requests (
                 request_id TEXT PRIMARY KEY, slot INTEGER NOT NULL, owner TEXT NOT NULL, outcome TEXT NOT NULL)""")
 
@@ -377,7 +379,7 @@ class UsageMonitor:
             rows = db.execute("SELECT * FROM profiles WHERE NOT retired ORDER BY rowid").fetchall()
             settings = db.execute("SELECT warn,alert FROM settings").fetchone()
         accounts = [UsageAccount(**json.loads(row["reading"]), provider=row["provider"], slot=row["slot"],
-                    account_version=row["owner"], connected=row["owner"] is not None,
+                    label=row["label"], account_version=row["owner"], connected=row["owner"] is not None,
                     enabled=bool(row["enabled"]), stale=bool(row["stale"]), next_check_at=row["next_at"] or None,
                     history=json.loads(row["history"])) for row in rows]
         return UsageDashboard(accounts=accounts, **dict(settings))
@@ -386,6 +388,22 @@ class UsageMonitor:
         with self.transaction() as db:
             if not db.execute("""UPDATE profiles SET enabled=?, revision=revision+1
                 WHERE provider=? AND slot=? AND NOT retired""", (enabled, provider, slot)).rowcount:
+                raise ValueError("Unknown usage profile.")
+
+    def rename_profile(self, provider, slot, label):
+        clean = None
+        if label is not None:
+            stripped = label.strip()
+            if stripped:
+                if len(stripped) > 64:
+                    raise ValueError("Account label must be 64 characters or fewer.")
+                if any(ord(ch) < 32 or ord(ch) == 127 for ch in stripped):
+                    raise ValueError("Account label cannot contain control characters.")
+                clean = stripped
+        with self.transaction() as db:
+            # Label-only edits never touch `revision`, which fences in-flight quota polls.
+            if not db.execute("""UPDATE profiles SET label=?
+                WHERE provider=? AND slot=? AND NOT retired""", (clean, provider, slot)).rowcount:
                 raise ValueError("Unknown usage profile.")
 
     def set_thresholds(self, warn, alert):
@@ -417,9 +435,9 @@ class UsageMonitor:
             db.execute("DELETE FROM vault.credentials WHERE provider=? AND slot=?", profile)
             self._retire_login(db, profile)
             if slot == 1:
-                db.execute("UPDATE profiles SET owner=NULL,native_allowed=0 WHERE provider=? AND slot=?", profile)
+                db.execute("UPDATE profiles SET owner=NULL,native_allowed=0,label=NULL WHERE provider=? AND slot=?", profile)
             else:
-                db.execute("UPDATE profiles SET retired=1,enabled=0,owner=NULL WHERE provider=? AND slot=?", profile)
+                db.execute("UPDATE profiles SET retired=1,enabled=0,owner=NULL,label=NULL WHERE provider=? AND slot=?", profile)
 
     @contextmanager
     def active_account(self, provider, slot):

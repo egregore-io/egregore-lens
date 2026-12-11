@@ -27,7 +27,8 @@ import {
 import { makeChannelIntroTurn, NEXUS_CHANNEL_INTRO_KIND } from "./channelIntro";
 import { makeNexusSignalTurn, NEXUS_SIGNAL_KIND } from "./signalTile";
 import { openChatFileInRail } from "@/ui/workbench/routing/openChatFile";
-import { HarnessNoticeTurn, NEXUS_HARNESS_NOTICE_KIND } from "./harnessNotice";
+import { HarnessNoticeTurn, NEXUS_HARNESS_NOTICE_KIND, SystemNoticeTurn } from "./harnessNotice";
+import { NEXUS_SYSTEM_NOTICE_KIND } from "./injectedSystemNotice";
 import {
   CompactionTranscriptMarker,
   NEXUS_COMPACTION_KIND,
@@ -68,6 +69,7 @@ let unregisterChannelMessage: (() => void) | null = null;
 let unregisterChannelIntro: (() => void) | null = null;
 let unregisterSignalTile: (() => void) | null = null;
 let unregisterHarnessNotice: (() => void) | null = null;
+let unregisterSystemNotice: (() => void) | null = null;
 let unregisterCompactionMarker: (() => void) | null = null;
 let unregisterSlashCommandMarker: (() => void) | null = null;
 let unregisterRecordingEvidence: (() => void) | null = null;
@@ -183,6 +185,11 @@ const plugin: LensPlugin = {
     unregisterHarnessNotice = registerChatRowRenderer(
       NEXUS_HARNESS_NOTICE_KIND,
       HarnessNoticeTurn,
+    );
+    unregisterSystemNotice?.();
+    unregisterSystemNotice = registerChatRowRenderer(
+      NEXUS_SYSTEM_NOTICE_KIND,
+      SystemNoticeTurn,
     );
     unregisterCompactionMarker?.();
     unregisterCompactionMarker = registerChatRowRenderer(
@@ -394,6 +401,8 @@ const plugin: LensPlugin = {
     unregisterSignalTile = null;
     unregisterHarnessNotice?.();
     unregisterHarnessNotice = null;
+    unregisterSystemNotice?.();
+    unregisterSystemNotice = null;
     unregisterCompactionMarker?.();
     unregisterCompactionMarker = null;
     unregisterSlashCommandMarker?.();

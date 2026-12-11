@@ -46,6 +46,11 @@ export type CompactRequestOutcome =
   | { kind: "uncertain"; clientCommandId: string; reason: string }
   | { kind: "failed"; reason: string };
 
+/** True when a compact call lost its peer acknowledgement after dispatch so resending is unsafe. */
+export function isUnconfirmedCompactReason(reason: string): boolean {
+  return /\bmay still have been dispatched\b/i.test(reason);
+}
+
 export type ComposerCompactRequest = {
   id: string;
   text: string;
@@ -135,27 +140,45 @@ export async function compactLane(
     options?.node?.trim().toLowerCase() ||
     member?.node?.trim().toLowerCase() ||
     null;
-  const requireCapturedBinding = () => {
+  const initialSnap = ui.store.getSnapshot();
+  const capturedSourceEpoch = initialSnap.sourceEpoch ?? 0;
+  const capturedSourceGeneration = initialSnap.status?.sourceGeneration?.trim() || "";
+  const requireCapturedBinding = (allowTransientPeerAbsence = false) => {
     if (isCompactCancelled(ui, options)) {
       throw new Error("Compact cancelled after the lane or runtime was disposed");
     }
     const current = ui.store.getSnapshot();
+    const loginPending = Boolean(ui.isSessionLoginPending?.());
+    const rosterRefreshing =
+      !allowTransientPeerAbsence &&
+      current.rosterEpoch !== undefined &&
+      current.rosterEpoch !== current.sourceEpoch;
+    const sameSource =
+      !loginPending &&
+      !rosterRefreshing &&
+      (current.sourceEpoch ?? 0) === capturedSourceEpoch &&
+      (current.status?.sourceGeneration?.trim() || "") === capturedSourceGeneration;
     const matches = current.members.filter(
       (candidate) =>
         candidate.name === name &&
         (candidate.node?.trim().toLowerCase() || null) === node,
     );
+    const bindingMatched =
+      (matches.length === 1 &&
+        matches[0].agentId === agentId &&
+        matches[0].sessionId === sessionId) ||
+      (allowTransientPeerAbsence && Boolean(node) && matches.length === 0);
     if (
+      !sameSource ||
       current.gatewayOffline || current.status?.connected === false || !capturedGateway ||
       capturedGateway !== current.status?.gatewayUrl ||
       !agentId?.trim() || !sessionId?.trim() ||
-      matches.length !== 1 ||
-      matches[0].agentId !== agentId || matches[0].sessionId !== sessionId
+      !bindingMatched
     ) {
       throw new Error("Compact requires the uniquely resolved displayed session binding");
     }
   };
-  let reservedAuthority: { gatewayUrl: string; agentId: string; sessionId: string } | null = null;
+  let reservedAuthority: { gatewayUrl: string; agentId: string; sessionId: string; node?: string } | null = null;
   let reservedClientCommandId: string | null = null;
   const releaseMyReservation = (failureReason?: string) => {
     if (reservedAuthority && reservedClientCommandId) {
@@ -170,6 +193,7 @@ export async function compactLane(
       agentId: string | null | undefined;
       sessionId: string | null | undefined;
       expectedGatewayUrl: string | null | undefined;
+      node?: string;
     },
     fallbackClientCommandId: string,
   ): Promise<void> => {
@@ -181,21 +205,21 @@ export async function compactLane(
           ? reply.clientCommandId
           : fallbackClientCommandId;
       await waitCompactPollDelay(pollIntervalMs, options?.signal);
-      requireCapturedBinding();
+      requireCapturedBinding(true);
       try {
         reply = await ui.ctx.backend.invoke<CompactInvokeResult>(
           "compact_status",
           { ...args, clientCommandId: currentId }, { read: true },
         );
       } catch (pollError) {
-        requireCapturedBinding();
+        requireCapturedBinding(true);
         throw new CompactUncertainError(
           currentId,
           cleanCompactErrorMessage(pollError) ||
             "Compaction status could not be confirmed; wait before trying again.",
         );
       }
-      requireCapturedBinding();
+      requireCapturedBinding(true);
     }
     if (reply && typeof reply === "object") {
       const correlatedId =
@@ -233,6 +257,7 @@ export async function compactLane(
         const existing = ui.reserveCompactAttempt(authority, {
           clientCommandId,
           reason: "Compaction is in progress; wait before trying again.",
+          ...(node ? { awaitNativeCompletion: true } : {}),
           ...(options?.replacePreDispatchId
             ? { replacePreDispatchId: options.replacePreDispatchId }
             : {}),
@@ -265,10 +290,14 @@ export async function compactLane(
         ...args,
         clientCommandId,
       });
-      requireCapturedBinding();
+      requireCapturedBinding(true);
     } catch (submitError) {
-      requireCapturedBinding();
       if (submitError instanceof CompactUncertainError) throw submitError;
+      const submitReason = cleanCompactErrorMessage(submitError);
+      if (isUnconfirmedCompactReason(submitReason)) {
+        throw new CompactUncertainError(clientCommandId, submitReason);
+      }
+      requireCapturedBinding(true);
       let recovery: CompactInvokeResult | void;
       try {
         recovery = await ui.ctx.backend.invoke<CompactInvokeResult>(
@@ -276,29 +305,39 @@ export async function compactLane(
           { ...args, clientCommandId }, { read: true },
         );
       } catch (recoveryError) {
-        requireCapturedBinding();
+        requireCapturedBinding(true);
         throw new CompactUncertainError(
           clientCommandId,
           cleanCompactErrorMessage(recoveryError) ||
-            cleanCompactErrorMessage(submitError) ||
+            submitReason ||
             "Compaction status could not be confirmed; wait before trying again.",
         );
       }
-      requireCapturedBinding();
+      requireCapturedBinding(true);
       if (recovery && typeof recovery === "object" && recovery.status === "refused") {
         const reason =
           cleanCompactErrorMessage(recovery.error) ||
-          cleanCompactErrorMessage(submitError) ||
+          submitReason ||
           "Could not compact.";
         releaseMyReservation(reason);
         throw new Error(reason);
       }
       await pollUntilSettled(recovery, args, clientCommandId);
-      releaseMyReservation();
+      if (node && reservedAuthority && reservedClientCommandId && typeof ui.acceptCompactStartReceipt === "function") {
+        ui.acceptCompactStartReceipt(reservedAuthority, reservedClientCommandId);
+        reservedClientCommandId = null;
+      } else {
+        releaseMyReservation();
+      }
       return;
     }
     await pollUntilSettled(reply, args, clientCommandId);
-    releaseMyReservation();
+    if (node && reservedAuthority && reservedClientCommandId && typeof ui.acceptCompactStartReceipt === "function") {
+      ui.acceptCompactStartReceipt(reservedAuthority, reservedClientCommandId);
+      reservedClientCommandId = null;
+    } else {
+      releaseMyReservation();
+    }
   } catch (error) {
     if (
       error instanceof CompactUncertainError &&
@@ -316,7 +355,7 @@ export async function compactLane(
           );
         } else if (reservedClientCommandId === null && typeof ui.reserveCompactAttempt !== "function") {
           ui.reserveUncertainCompact?.(
-            { gatewayUrl: capturedGateway, agentId, sessionId },
+            { gatewayUrl: capturedGateway, agentId, sessionId, ...(node ? { node } : {}) },
             {
               clientCommandId: error.clientCommandId,
               reason: error.message,

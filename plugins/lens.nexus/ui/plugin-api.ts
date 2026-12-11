@@ -350,7 +350,7 @@ export type ProjectIntegrationBinding = {
 };
 
 export type EventStream =
-  "session" | "turn" | "nav" | "fleet" | "terminal" | "pact" | "session-stream" | "runtime-snapshot" | "hook-requests";
+  "session" | "turn" | "nav" | "terminal" | "session-stream" | "runtime-snapshot" | "hook-requests";
 
 export interface PluginStorage {
   has(key: string): boolean;

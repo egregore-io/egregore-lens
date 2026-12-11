@@ -30,22 +30,12 @@ const defaultListen: PluginEventListener = <T>(
 /** Backend emits terminal frames here (see lens_nexus/backend.py TERMINAL_EVENT). */
 const TERMINAL_EVENT = "nexus:terminal";
 
-/** Backend emits reserved sys.* developer events (agent lifecycle / fleet
- * status) here (see lens_nexus/backend.py FLEET_EVENT). */
-const FLEET_EVENT = "nexus:fleet";
-
-/** Backend emits one `{session}` payload per PACT recorder commit here (see
- * lens_nexus/backend.py PACT_EVENT) — the artifact-feed refetch signal. */
-const PACT_EVENT = "nexus:pact";
-
 /** Backend emits bounded, target-scoped Nexus conversation mutations here. */
 const SESSION_STREAM_EVENT = "nexus:session-stream";
 
 /** stream name -> the native event the backend emits it on. Only wired streams. */
 const STREAM_EVENT: Partial<Record<EventStreamName, string>> = {
   terminal: TERMINAL_EVENT,
-  fleet: FLEET_EVENT,
-  pact: PACT_EVENT,
   "session-stream": SESSION_STREAM_EVENT,
   "hook-requests": "nexus:hook-requests",
   "runtime-snapshot": "lens:runtime-snapshot",
@@ -54,8 +44,6 @@ const STREAM_EVENT: Partial<Record<EventStreamName, string>> = {
 /** stream name -> the capability that must be declared to subscribe it. */
 const STREAM_CAPABILITY: Partial<Record<EventStreamName, string>> = {
   terminal: "events:terminal",
-  fleet: "events:fleet",
-  pact: "events:pact",
   "session-stream": "events:session-stream",
   "hook-requests": "events:hook-requests",
   "runtime-snapshot": "events:runtime-snapshot",

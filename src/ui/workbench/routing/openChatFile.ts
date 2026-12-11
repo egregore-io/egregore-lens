@@ -28,8 +28,8 @@ export function chatRowSourceAgent(role: string, metadata: Record<string, unknow
 }
 
 /** Open a file in the window's one Files tab (T-1019's shared Editor): focused
- * where it already is, else opened as a tab in the top (chat) pane (T-910,
- * main-v3). The open addresses that exact Editor surface. */
+ * where it already is (where the user put it), else opened in the right rail
+ * (T-910 railfix, Owner 2026-12-10). The open addresses that exact Editor surface. */
 export function openChatFileInRail(
   path: string,
   options?: { commentThreadRef?: string; sourceAgent?: string | null },

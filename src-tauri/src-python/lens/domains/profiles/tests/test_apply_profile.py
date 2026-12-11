@@ -62,7 +62,7 @@ class _FakeAgent:
 
 @pytest.fixture(autouse=True)
 def _quiet(monkeypatch):
-    monkeypatch.setattr("lens.domains.profiles.manager.emit_change", lambda *a, **k: None)
+    monkeypatch.setattr("lens.domains.profiles.manager.publish_core", lambda *a, **k: None)
     monkeypatch.setattr("lens.domains.profiles.manager.normalise_profile_bundle", lambda pid, data, reader: data)
 
 

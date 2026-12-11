@@ -930,7 +930,7 @@ export class NexusStore {
   }
 
   /** The generic bus lane: every subscribed reserved `sys.*` developer event
-   * arrives here verbatim (bridged by the backend as `ctx.events.on("fleet")`);
+   * arrives here verbatim (on the lens.nexus/agents lane, T-1170 B1);
    * this router keys on `kind`. Today: `agent_lifecycle` (sys.fleet.status) —
    * `status` patches the matching member's presence in place; `spawned`/
    * `removed` change the roster's shape, so they trigger ONE re-read —

@@ -256,6 +256,96 @@ afterEach(() => {
 });
 
 describe("Owner remote parity & terminal attach", () => {
+  it.each([
+    { scenario: "same-ID peer disconnect", peerSessionId: "s_shared", localLost: false },
+    { scenario: "distinct-ID peer disconnect", peerSessionId: "s_peer", localLost: false },
+    { scenario: "local binding loss", peerSessionId: "s_peer", localLost: true },
+  ])("keeps the native tray scoped to the local runtime after $scenario", async ({ peerSessionId, localLost }) => {
+    let disconnected = false;
+    const local = {
+      agentId: "a_shared",
+      sessionId: "s_shared",
+      gatewayUrl: GATEWAY_URL,
+    };
+    const localRuntime: NexusRuntime = {
+      agentId: local.agentId,
+      runtimeId: local.sessionId,
+      harness: "claude",
+      transport: "pty",
+      presence: "online",
+      active: true,
+    };
+    const h = makeHarness({
+      extraInvoke: (verb) => {
+        const localOffline = disconnected && localLost;
+        const peerUnreachable = disconnected && !localLost;
+        if (verb === "members") {
+          return { members: [
+            { ...LOCAL_MEMBER, presence: localOffline ? "offline" : "online" },
+            { ...OWNER_REMOTE_MEMBER, sessionId: peerSessionId, presence: peerUnreachable ? "unreachable" : "online" },
+          ] };
+        }
+        if (verb === "runtimes") {
+          // Fleet excludes stopped locals but retains unreachable peer rows with active=false.
+          return { runtimes: [
+            ...(localOffline ? [] : [localRuntime]),
+            { ...OWNER_REMOTE_RUNTIME, runtimeId: peerSessionId,
+              presence: peerUnreachable ? "unreachable" : "online", active: !peerUnreachable },
+          ] };
+        }
+        if (verb === "queue_snapshot") {
+          return {
+            target: LOCAL_MEMBER.name,
+            sessionId: local.sessionId,
+            sourceGeneration: "gen-1",
+            seq: 1,
+            revision: 1,
+            commands: [],
+            nativeQueue: {
+              sessionId: local.sessionId,
+              revision: 1,
+              trayObservable: true,
+              trayCount: 1,
+              trayMessageCount: 1,
+              trayCapacity: 16,
+              autoSendNowThreshold: 10,
+              sendNowAvailable: true,
+              sending: false,
+              tray: [{ index: 0, preview: "local queued input", truncated: false,
+                sendNow: false, origin: "terminal", messageCount: 1 }],
+              overflowCount: 0,
+              overflow: [],
+            },
+          };
+        }
+        return undefined;
+      },
+    });
+    try {
+      await h.ui.store.refresh();
+      const key = h.ui.sessionLaneKey(LOCAL_MEMBER.name, local);
+      await h.ui.refreshQueueProjection(LOCAL_MEMBER.name, local, 1);
+      const queued = h.ui.sessionStream.getSnapshot(key).nativeQueue;
+      expect(queued?.tray[0]?.preview).toBe("local queued input");
+
+      disconnected = true;
+      await h.ui.store.refresh();
+      const observed = h.ui.store.getSnapshot();
+      if (localLost) {
+        expect(observed.members.find((m) => m.name === LOCAL_MEMBER.name)?.presence).toBe("offline");
+        expect(h.ui.sessionStream.getSnapshot(key).nativeQueue).toBeNull();
+      } else {
+        expect(observed.runtimes.find((row) => row.node === "laptop")).toMatchObject({
+          presence: "unreachable", active: false, runtimeId: peerSessionId,
+        });
+        expect(observed.members.find((m) => m.name === LOCAL_MEMBER.name)?.presence).toBe("online");
+        expect(h.ui.sessionStream.getSnapshot(key).nativeQueue).toEqual(queued);
+      }
+    } finally {
+      h.ui.dispose();
+    }
+  });
+
   it("unlocks compact and steer for Owner remote sessions with node, while strictly blocking Talk links", async () => {
     const h = makeHarness();
     try {
@@ -577,6 +667,128 @@ describe("Owner remote parity & terminal attach", () => {
         h2.ui.dispose();
       }
     } finally {
+      h.ui.dispose();
+    }
+  });
+
+  it("waits for the killed Owner peer to go offline when the first refresh is stale", async () => {
+    let killAccepted = false;
+    let postKillReads = 0;
+    const h = makeHarness({
+      members: [OWNER_REMOTE_MEMBER],
+      links: [OWNER_LINK],
+      runtimes: [],
+      extraInvoke(verb) {
+        if (verb === "kill_agent") {
+          killAccepted = true;
+          return { ok: true };
+        }
+        if (verb === "members" && killAccepted) {
+          return {
+            members: [{
+              ...OWNER_REMOTE_MEMBER,
+              presence: ++postKillReads === 1 ? "online" : "offline",
+            }],
+          };
+        }
+      },
+    });
+    try {
+      await h.ui.store.refresh();
+      await waitFor(() => expect(h.ui.isOwnerRemoteNode("laptop")).toBe(true));
+
+      await h.ui.killAgent(OWNER_REMOTE_MEMBER.agentId!, { node: "laptop" });
+
+      expect(h.invoke).toHaveBeenCalledWith("kill_agent", {
+        name: OWNER_REMOTE_MEMBER.agentId,
+        node: "laptop",
+      });
+      expect(h.ui.store.getSnapshot().members).toEqual([
+        expect.objectContaining({ ...OWNER_REMOTE_MEMBER, presence: "offline" }),
+      ]);
+      expect(postKillReads).toBe(2);
+    } finally {
+      h.ui.dispose();
+    }
+  });
+
+  it("cleans up only the deleted Owner peer lane when local agent and session IDs match", async () => {
+    let deleted = false;
+    const h = makeHarness({
+      extraInvoke(verb, args) {
+        if (verb === "models" && args?.name === LOCAL_MEMBER.name) {
+          return {
+            agentId: LOCAL_MEMBER.agentId,
+            sessionId: LOCAL_MEMBER.sessionId,
+            runtimeId: "runtime-local-bravo",
+            adapterGeneration: "adapter-local-bravo",
+            catalogRevision: "catalog-local-bravo",
+            availability: "selectable",
+            models: [{ id: "local-model", displayName: "Local model" }],
+          };
+        }
+        if (verb === "delete_agent") {
+          deleted = true;
+          return { ok: true };
+        }
+        if (verb === "members" && deleted) return { members: [LOCAL_MEMBER, TALK_REMOTE_ALICE] };
+      },
+    });
+    const local = { gatewayUrl: GATEWAY_URL, agentId: "a_shared", sessionId: "s_shared" };
+    const peer = { ...local, node: "laptop" };
+    const localKey = h.ui.sessionLaneKey(LOCAL_MEMBER.name, local);
+    const peerKey = h.ui.sessionLaneKey(OWNER_REMOTE_MEMBER.name, peer);
+    const release: Array<() => void> = [];
+    try {
+      await h.ui.store.refresh();
+      await waitFor(() => expect(h.ui.isOwnerRemoteNode(peer.node)).toBe(true));
+      h.ui.openAgentSession(LOCAL_MEMBER.name, local);
+      const activeBefore = h.ui.activeLane();
+      expect(activeBefore).toMatchObject({ mode: "session", target: LOCAL_MEMBER.name, ...local });
+      const { catalog: localCatalog } = await h.ui.refreshSessionModelCatalog(LOCAL_MEMBER.name, local);
+      expect(localCatalog?.catalogRevision).toBe("catalog-local-bravo");
+      // Reading model state registers the peer binding just as mounting its pane does.
+      expect.soft(h.ui.sessionModelSnapshot(OWNER_REMOTE_MEMBER.name, peer).catalog).toBeNull();
+      h.openSurface.mockClear();
+      release.push(
+        h.ui.retainSessionObserver(LOCAL_MEMBER.name, local.sessionId, local),
+        h.ui.retainSessionObserver(OWNER_REMOTE_MEMBER.name, peer.sessionId, peer),
+      );
+      h.ui.sessionStream.seed(localKey, [{ id: "local-row", role: "agent", when: 1, text: "Local chat" }], true);
+      h.ui.sessionStream.seed(peerKey, [{ id: "peer-row", role: "agent", when: 2, text: "Peer chat" }], true);
+      expect(h.ui.isSessionLaneObserved(localKey)).toBe(true);
+      expect(h.ui.isSessionLaneObserved(peerKey)).toBe(true);
+
+      const before = h.ui.store.getSnapshot();
+      await h.ui.deleteAgentConfirmed(peer.agentId, OWNER_REMOTE_MEMBER.name, {
+        ...peer,
+        sourceEpoch: before.sourceEpoch ?? 0,
+        rosterEpoch: before.rosterEpoch ?? null,
+        sourceGeneration: before.status?.sourceGeneration ?? null,
+      });
+
+      expect(h.invoke.mock.calls.filter(([verb]) => verb === "observe_stop")).toEqual([
+        [
+          "observe_stop",
+          {
+            name: OWNER_REMOTE_MEMBER.name,
+            gateway: peer.gatewayUrl,
+            agentId: peer.agentId,
+            sessionId: peer.sessionId,
+            node: peer.node,
+          },
+          expect.objectContaining({ cleanup: expect.any(String) }),
+        ],
+      ]);
+      expect(h.ui.isSessionLaneObserved(peerKey)).toBe(false);
+      expect(h.ui.sessionStream.getSnapshot(peerKey).rows.size).toBe(0);
+      expect.soft(h.ui.activeLane()).toEqual(activeBefore);
+      expect.soft(h.openSurface).not.toHaveBeenCalled();
+      expect.soft(h.ui.isSessionLaneObserved(localKey)).toBe(true);
+      expect.soft(h.ui.sessionStream.getSnapshot(localKey).rows.get("local-row")?.text).toBe("Local chat");
+      expect.soft(h.ui.sessionModelSnapshot(LOCAL_MEMBER.name, local).catalog).toEqual(localCatalog);
+    } finally {
+      for (const dispose of release) dispose();
       h.ui.dispose();
     }
   });

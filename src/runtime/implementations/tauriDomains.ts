@@ -9,7 +9,7 @@ import {
   invokeBackendWithDevFallback,
   PROFILE_COMMAND_TIMEOUT_MS,
 } from "../transports/nativeBackend";
-import { nativeListen as tauriListen } from "../transports/nativeEvents";
+import { CHANNEL_WINDOW_EVENTS, listenWindowEvent } from "../lanes/coreLanes";
 import type {
   InitResult,
   StoredCallMode,
@@ -27,13 +27,15 @@ export type LensChannel =
   | "agent_settings_changed"
   | "display_shape_updated";
 
+/** Listen for one kind of change. Changes arrive on bus lanes (or the agui
+ * bridge for sessions and projects) and become window events; this listens to
+ * the window event for `channel` (T-1170 audit D4). Nothing emits these names
+ * as raw native channels any more. */
 export async function subscribe<T = unknown>(
-  channel: LensChannel | string,
+  channel: LensChannel,
   handler: (payload: T) => void,
 ): Promise<UnlistenFn> {
-  return tauriListen<T>(channel, (event) => {
-    handler(event.payload);
-  });
+  return listenWindowEvent<T>(CHANNEL_WINDOW_EVENTS[channel], handler);
 }
 
 // ----- Sessions ------------------------------------------------------------

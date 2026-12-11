@@ -1342,6 +1342,7 @@ export function FileViewer({
             contents={displayedFile.contents}
             contentHash={displayedFile.content_hash}
             documentPath={displayedFile.path}
+            projectRoot={projectRoot}
             comments={
               !versionPreview && fileComments?.path === displayedFile.path ? fileComments : null
             }
@@ -2210,11 +2211,13 @@ function MarkdownFilePreview({
   contents,
   contentHash,
   documentPath,
+  projectRoot,
   comments,
 }: {
   contents: string;
   contentHash?: string | null;
   documentPath: string;
+  projectRoot: string | null;
   comments?: FileReaderComments | null;
 }) {
   if (comments) {
@@ -2232,6 +2235,7 @@ function MarkdownFilePreview({
         <SourceMappedMarkdown
           markdown={contents}
           documentPath={documentPath}
+          workspaceRoot={projectRoot}
           webLinkTarget="external"
         />
       </FileCommentMarks>
@@ -2242,6 +2246,7 @@ function MarkdownFilePreview({
       <StreamdownMarkdown
         content={contents}
         documentPath={documentPath}
+        workspaceRoot={projectRoot}
         webLinkTarget="external"
         plugins={{ math: katexMathPlugin }}
       />

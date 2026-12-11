@@ -10,6 +10,7 @@ from lens.bus.registry import CORE_PLUGIN_ID
 
 _OBJ = {"type": "object"}
 _STR = {"type": "string", "maxLength": 256}
+_KEYED = {"type": "object", "properties": {"key": _STR}, "required": ["key"]}
 
 CORE_LANES = [
     {
@@ -28,8 +29,27 @@ CORE_LANES = [
         },
     },
     {
+        # Saved settings: profiles, agents, scaffold profiles and configs, and
+        # a live session's instructions and agent settings. Each notice carries
+        # the record's id as "key" plus the fields the old change notice had;
+        # windows re-read (T-1170 audit D4).
         "name": "settings", "kind": "event", "key": "key",
-        "types": {"setting.changed": {"type": "object", "properties": {"key": _STR}, "required": ["key"]}},
+        "types": {
+            "setting.changed": _KEYED,
+            "profile.changed": _KEYED,
+            "agent.changed": _KEYED,
+            "scaffold_profile.changed": _KEYED,
+            "scaffold_configs.changed": _KEYED,
+            "instructions.changed": _KEYED,
+            "agent_settings.changed": _KEYED,
+        },
+    },
+    {
+        # Per-session notices, keyed by session (the sessions lane D1 extends).
+        "name": "sessions", "kind": "event", "key": "session_id",
+        "types": {
+            "display_shape.updated": {"type": "object", "properties": {"session_id": _STR}, "required": ["session_id"]},
+        },
     },
     {
         "name": "sync", "kind": "now",

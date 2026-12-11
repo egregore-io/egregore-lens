@@ -14,7 +14,7 @@ import time
 import uuid
 from copy import deepcopy
 from collections import OrderedDict, deque
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from contextlib import contextmanager
 from typing import Any
 from urllib.parse import parse_qs, urlencode, urlsplit
@@ -60,9 +60,36 @@ logger = logging.getLogger(__name__)
 
 _BUFFER_SIZE = 300
 _MAX_OBSERVE_READERS = max(1, int(os.getenv("LENS_NEXUS_MAX_OBSERVERS", "8")))
+_MAX_DEGRADED_QUEUE_LANES = 512
 _BACKOFF_BASE_S = 0.75
 _BACKOFF_MAX_S = 10.0
 _HEARTBEAT_S = 15.0
+#: T-1170 audit B7: the Gateway's roster change stream (SSE) and its keys.
+MEMBER_EVENTS_PATH = "/api/v1/members/events"
+MEMBER_EVENT_KEYS = ("fleet-roster", "runtimes", "peer-links")
+#: The Gateway sends a keepalive every 20 s; three missed means the stream is dead.
+_MEMBER_EVENTS_READ_TIMEOUT_S = 60.0
+
+
+async def _sse_json_frames(content: Any):
+    """Yield each SSE event's JSON ``data`` (comments and keepalives skipped)."""
+    data: list[str] = []
+    async for raw in content:
+        line = raw.decode("utf-8", "replace").rstrip("\r\n")
+        if not line:
+            if data:
+                try:
+                    frame = json.loads("\n".join(data))
+                except ValueError:
+                    frame = None
+                data = []
+                if isinstance(frame, dict):
+                    yield frame
+            continue
+        if line.startswith(":"):
+            continue
+        if line.startswith("data:"):
+            data.append(line[5:].lstrip(" "))
 # A cursor-less reader serves both the visible transcript and the recorder.
 # Keep a useful newest window without asking sqld for the old unbounded
 # 100-turn default; later reconnects resume strictly after the durable cursor.
@@ -72,6 +99,36 @@ _SEEN_EVENT_LIMIT = 2048
 
 class _ResumeCursorRejectedError(RuntimeError):
     """Gateway rejected the persisted resume cursor on this socket."""
+
+
+class _FatalAuthError(RuntimeError):
+    """Fatal WS/queue authentication failure warranting credential refresh."""
+
+
+def _extract_bearer_token(headers: Mapping[str, str] | None) -> str | None:
+    if not headers:
+        return None
+    for key, value in headers.items():
+        if isinstance(key, str) and key.lower() == "authorization" and isinstance(value, str):
+            parts = value.strip().split(None, 1)
+            if len(parts) == 2 and parts[0].lower() == "bearer" and parts[1].strip():
+                return parts[1].strip()
+    return None
+
+
+def _is_fatal_auth_error_text(error_text: str) -> bool:
+    lower = error_text.strip().lower()
+    if not lower:
+        return False
+    return (
+        "invalid bearer" in lower
+        or ("bearer token" in lower and ("invalid" in lower or "expired" in lower or "revoked" in lower))
+        or "unauthorized" in lower
+        or "not logged in" in lower
+        or "authentication required" in lower
+        or "http 401" in lower
+        or "status 401" in lower
+    )
 # Slack for frames of one boot that arrive slightly out of order; a re-emitted
 # old input sits hundreds or thousands below what the reader already showed.
 _REPLAY_WINDOW = 64
@@ -518,6 +575,8 @@ class ObserveReader:
         initial_last_stream_id: str | None = None,
         expected_node: str | None = None,
         initial_unfinished_tools: Sequence[dict[str, Any]] | None = None,
+        initial_queue_authority_ok: bool = True,
+        on_auth_error: Callable[[str | None], None] | None = None,
     ):
         self._base_url = base_url
         self._headers = headers
@@ -532,6 +591,8 @@ class ObserveReader:
         self.expected_node = expected_node.strip().lower() if isinstance(expected_node, str) and expected_node.strip() else None
         self.observed_session_id: str | None = None
         self._on_mutation = on_mutation
+        self._on_auth_error = on_auth_error
+        self._last_connect_bearer: str | None = None
         # Recording checkpoints and visible high-water are independent.
         # Capture the recorder's confirmed opaque checkpoint for each connect;
         # never seed display dedupe with a legacy, boot-unqualified sidecar ID.
@@ -683,7 +744,7 @@ class ObserveReader:
         self._accepted_native_observation_owner: str | None = None
         self._native_queue_send_now_seq: tuple[str, str | None, int] | None = None
         self._provenance_count = 0
-        self._queue_authority_ok = True
+        self._queue_authority_ok = bool(initial_queue_authority_ok)
         # True when the current degradation came from a typed queue.err
         # (peer advertised phase/fatal). Bravo's correction (via Prism,
         # m_012345671ed1b38cd01f4b1196cc5231): typed degradation is only
@@ -1112,6 +1173,18 @@ class ObserveReader:
 
     def set_on_mutation(self, callback) -> None:
         self._on_mutation = callback
+
+    def set_on_auth_error(self, callback: Callable[[str | None], None] | None) -> None:
+        self._on_auth_error = callback
+
+    def _notify_auth_error(self, rejected_bearer: str | None) -> None:
+        callback = getattr(self, "_on_auth_error", None)
+        if callback is None:
+            return
+        try:
+            callback(rejected_bearer)
+        except Exception:  # noqa: BLE001 — auth recovery hook must not kill reconnect loop
+            logger.exception("nexus observe auth-error callback failed for %s", self.name)
 
     def _emit_mutation(self, mutation: dict[str, Any]) -> None:
         callback = getattr(self, "_on_mutation", None)
@@ -2310,6 +2383,22 @@ class ObserveReader:
                     self.name, err,
                 )
                 continue
+            except aiohttp.WSServerHandshakeError as err:
+                self.live = False
+                logger.warning(
+                    "observe websocket for %s dropped: %s (retry in %.0fs)",
+                    self.name, err, backoff,
+                )
+                if err.status == 401 and not self._stop.is_set():
+                    self._notify_auth_error(getattr(self, "_last_connect_bearer", None))
+            except _FatalAuthError as err:
+                self.live = False
+                logger.warning(
+                    "observe websocket for %s dropped: %s (retry in %.0fs)",
+                    self.name, err, backoff,
+                )
+                if not self._stop.is_set():
+                    self._notify_auth_error(getattr(self, "_last_connect_bearer", None))
             except (aiohttp.ClientError, OSError, RuntimeError) as err:
                 self.live = False
                 logger.warning(
@@ -2376,7 +2465,9 @@ class ObserveReader:
         query = parse_qs(urlsplit(url).query)
         self._ws_sent_after_id = "after" in query or "afterId" in query
         try:
-            async with aiohttp.ClientSession(headers=self._headers) as session:
+            connect_headers = dict(self._headers)
+            self._last_connect_bearer = _extract_bearer_token(connect_headers)
+            async with aiohttp.ClientSession(headers=connect_headers) as session:
                 async with session.ws_connect(
                     url,
                     heartbeat=_HEARTBEAT_S,
@@ -3792,12 +3883,17 @@ class ObserveReader:
                 )
                 fatal = (not self._queue_hydrated) or event.get("fatal") is True
                 if fatal:
+                    exc_cls = (
+                        _FatalAuthError
+                        if _is_fatal_auth_error_text(error_text)
+                        else RuntimeError
+                    )
                     if phase == "subscribe" or not self._queue_hydrated:
-                        raise RuntimeError(
+                        raise exc_cls(
                             f"observe subscribe rejected for {self.name}: "
                             f"{error_text}"
                         )
-                    raise RuntimeError(
+                    raise exc_cls(
                         f"observe queue lane failed for {self.name}"
                         f"{f' ({phase})' if phase else ''}: {error_text}"
                     )
@@ -7837,6 +7933,8 @@ class ObserveRegistry:
         )
         self._recorder = recorder
         self._on_mutation = None
+        self._on_auth_error = None
+        self._degraded_queue_lanes: OrderedDict[tuple[str, str, str, str], None] = OrderedDict()
         self._lock = threading.Lock()
         self.source_generation = uuid.uuid4().hex
 
@@ -7880,6 +7978,7 @@ class ObserveRegistry:
             self.source_generation = source_generation
             readers = list(self._readers.values())
             self._readers.clear()
+            self._degraded_queue_lanes.clear()
         for reader in readers:
             self._invalidate_reader(reader)
             release = getattr(reader, "release_buffers", None)
@@ -7914,13 +8013,41 @@ class ObserveRegistry:
             active.clear()
         reader.stop()
 
-    def _source_callback(self, active, generation):
+    def _source_callback(
+        self,
+        active,
+        generation,
+        lane_key_box: list[tuple[str, str, str, str]] | None = None,
+        owner_box: list[Any] | None = None,
+    ):
         def notify(payload):
-            if not active.is_set() or generation != self.source_generation:
-                return
-            callback = self._on_mutation
+            with self._lock:
+                if not active.is_set() or generation != self.source_generation:
+                    return
+                if lane_key_box is not None and payload.get("op") == "queue_authority":
+                    lane_key = lane_key_box[0]
+                    if owner_box is not None and self._readers.get(lane_key) is not owner_box[0]:
+                        return
+                    available = payload.get("available")
+                    if available is False:
+                        self._degraded_queue_lanes[lane_key] = None
+                        self._degraded_queue_lanes.move_to_end(lane_key)
+                        while len(self._degraded_queue_lanes) > _MAX_DEGRADED_QUEUE_LANES:
+                            self._degraded_queue_lanes.popitem(last=False)
+                    elif available is True:
+                        self._degraded_queue_lanes.pop(lane_key, None)
+                callback = self._on_mutation
             if callback is not None:
                 callback({**payload, "sourceGeneration": generation})
+        return notify
+
+    def _source_auth_error_callback(self, active, generation, base_url: str):
+        def notify(rejected_bearer: str | None) -> None:
+            if not active.is_set() or generation != self.source_generation:
+                return
+            callback = self._on_auth_error
+            if callback is not None:
+                callback(base_url, rejected_bearer, generation)
         return notify
 
     def lookup(
@@ -8004,11 +8131,35 @@ class ObserveRegistry:
     def set_on_mutation(self, callback) -> None:
         with self._lock:
             self._on_mutation = callback
+            reader_items = list(self._readers.items())
+        for key, reader in reader_items:
+            active = getattr(reader, "_source_active", None)
+            if active is not None:
+                key_box = getattr(reader, "_registry_lane_key_box", None)
+                if key_box is None:
+                    key_box = [key]
+                    reader._registry_lane_key_box = key_box
+                owner_box = getattr(reader, "_registry_owner_box", None)
+                if owner_box is None:
+                    owner_box = [reader]
+                    reader._registry_owner_box = owner_box
+                reader.set_on_mutation(
+                    self._source_callback(active, reader.source_generation, key_box, owner_box)
+                )
+
+    def set_on_auth_error(self, callback) -> None:
+        with self._lock:
+            self._on_auth_error = callback
             readers = list(self._readers.values())
         for reader in readers:
             active = getattr(reader, "_source_active", None)
-            if active is not None:
-                reader.set_on_mutation(self._source_callback(active, reader.source_generation))
+            setter = getattr(reader, "set_on_auth_error", None)
+            if active is not None and callable(setter):
+                setter(
+                    self._source_auth_error_callback(
+                        active, reader.source_generation, getattr(reader, "_base_url", "")
+                    )
+                )
 
     def ensure(
         self,
@@ -8095,15 +8246,23 @@ class ObserveRegistry:
             active = threading.Event()
             active.set()
             generation = self.source_generation
+            lane_key_box = [key]
+            owner_box: list[Any] = [None]
             reader_kwargs: dict[str, Any] = {
                 # Name-only observers remain display/control lanes. They must
                 # not latch a recording failure for a later exact-bound lane.
                 "recorder": self._recorder if exact else None,
-                "on_mutation": self._source_callback(active, generation),
+                "on_mutation": self._source_callback(active, generation, lane_key_box, owner_box),
                 "expected_session_id": expected_session_id,
                 "expected_agent_id": expected_agent_id,
                 "protocols": tuple(protocols),
             }
+            if key in self._degraded_queue_lanes:
+                reader_kwargs["initial_queue_authority_ok"] = False
+            if self._on_auth_error is not None:
+                reader_kwargs["on_auth_error"] = self._source_auth_error_callback(
+                    active, generation, base_url
+                )
             if initial_last_stream_id is not None:
                 reader_kwargs["initial_last_stream_id"] = initial_last_stream_id
             if expected_node is not None:
@@ -8116,8 +8275,11 @@ class ObserveRegistry:
                 name,
                 **reader_kwargs,
             )
+            owner_box[0] = reader
             reader._source_active = active
             reader.source_generation = generation
+            reader._registry_lane_key_box = lane_key_box
+            reader._registry_owner_box = owner_box
             if acquire_active:
                 mark_active = getattr(reader, "mark_active", None)
                 if callable(mark_active):
@@ -8358,11 +8520,19 @@ class ObserveRegistry:
                         f"observer rename collision for {current}"
                     )
                 self._readers[next_key] = reader
+                key_box = getattr(reader, "_registry_lane_key_box", None)
+                if isinstance(key_box, list) and key_box:
+                    key_box[0] = next_key
+                if key in self._degraded_queue_lanes:
+                    self._degraded_queue_lanes.pop(key, None)
+                    self._degraded_queue_lanes[next_key] = None
+                    self._degraded_queue_lanes.move_to_end(next_key)
 
     def stop_all(self) -> None:
         with self._lock:
             readers = list(self._readers.values())
             self._readers.clear()
+            self._degraded_queue_lanes.clear()
         for reader in readers:
             self._invalidate_reader(reader)
             release = getattr(reader, "release_buffers", None)
@@ -8523,6 +8693,8 @@ class TopicEventReader:
         self._loop_lock = threading.Lock()
         self._loop: asyncio.AbstractEventLoop | None = None
         self._stop_async: asyncio.Event | None = None
+        self._on_auth_error: Callable[[str | None], None] | None = None
+        self._last_connect_bearer: str | None = None
         self.live = False
         # True between RUN_STARTED and RUN_FINISHED/RUN_ERROR — the agent is
         # mid-turn. Drives the composer's Queue/Steer fork (core generic).
@@ -8536,11 +8708,35 @@ class TopicEventReader:
         self._thread = threading.Thread(
             target=self._run, daemon=True, name="nexus-topic-events",
         )
+        self._member_headers_waiter: tuple[asyncio.AbstractEventLoop, asyncio.Event] | None = None
+        self._member_seen_ready = False
         self._thread.start()
 
     def update_headers(self, headers: dict[str, str]) -> None:
-        """Update WS auth headers in place so reconnects use the rotated token."""
-        self._headers = dict(headers)
+        """Rotate reconnect credentials and wake a refused member stream."""
+        with self._loop_lock:
+            if self._headers == headers:
+                return
+            self._headers = dict(headers)
+            waiter = self._member_headers_waiter
+        if waiter is not None:
+            loop, changed = waiter
+            try:
+                loop.call_soon_threadsafe(changed.set)
+            except RuntimeError:  # the old socket loop already finished
+                pass
+
+    def set_on_auth_error(self, callback: Callable[[str | None], None] | None) -> None:
+        self._on_auth_error = callback
+
+    def _notify_auth_error(self, rejected_bearer: str | None) -> None:
+        callback = getattr(self, "_on_auth_error", None)
+        if callback is None:
+            return
+        try:
+            callback(rejected_bearer)
+        except Exception:  # noqa: BLE001 — auth recovery hook must not kill reconnect loop
+            logger.exception("topic event auth-error callback failed")
 
     def stop(self) -> None:
         self._stop.set()
@@ -8559,6 +8755,16 @@ class TopicEventReader:
             try:
                 asyncio.run(self._run_ws_once())
                 backoff = _BACKOFF_BASE_S
+            except aiohttp.WSServerHandshakeError as err:
+                self.live = False
+                if self._stop.is_set():
+                    return
+                logger.warning(
+                    "topic event websocket dropped: %s (retry in %.0fs)",
+                    err, backoff,
+                )
+                if err.status == 401:
+                    self._notify_auth_error(getattr(self, "_last_connect_bearer", None))
             except (aiohttp.ClientError, OSError, RuntimeError) as err:
                 self.live = False
                 if self._stop.is_set():
@@ -8582,6 +8788,8 @@ class TopicEventReader:
                 stop_async.set()
         runner = asyncio.create_task(self._connect_and_consume())
         stopper = asyncio.create_task(stop_async.wait())
+        # T-1170 audit B7: the roster change stream lives and dies with this socket.
+        members = asyncio.create_task(self._consume_member_events())
         try:
             done, _pending = await asyncio.wait(
                 {runner, stopper}, return_when=asyncio.FIRST_COMPLETED
@@ -8597,10 +8805,10 @@ class TopicEventReader:
                 runner.cancel()
                 await asyncio.gather(runner, return_exceptions=True)
         finally:
-            for task in (runner, stopper):
+            for task in (runner, stopper, members):
                 if not task.done():
                     task.cancel()
-            await asyncio.gather(runner, stopper, return_exceptions=True)
+            await asyncio.gather(runner, stopper, members, return_exceptions=True)
             with self._loop_lock:
                 if self._loop is loop:
                     self._loop = None
@@ -8616,12 +8824,81 @@ class TopicEventReader:
                 except Exception:  # noqa: BLE001 — preserve the connection failure
                     logger.exception("topic connection-loss emit failed")
 
+    async def _consume_member_events(self) -> None:
+        """Consume roster changes alongside the topic socket, with one lifecycle.
+
+        A ready after any member/WS reconnect requests a fresh read. Unsupported
+        endpoints stop; refused credentials wait for rotation without retrying
+        the same token or disturbing healthy topic subscriptions.
+        """
+        url = self.base_url.rstrip("/") + MEMBER_EVENTS_PATH
+        backoff = _BACKOFF_BASE_S
+        changed = asyncio.Event()
+        waiter = (asyncio.get_running_loop(), changed)
+        with self._loop_lock:
+            self._member_headers_waiter = waiter
+        timeout = aiohttp.ClientTimeout(total=None, sock_connect=10, sock_read=_MEMBER_EVENTS_READ_TIMEOUT_S)
+        try:
+            while True:
+                with self._loop_lock:
+                    request_headers = dict(self._headers)
+                refused_auth = False
+                try:
+                    async with aiohttp.ClientSession(headers=request_headers, timeout=timeout) as session:
+                        async with session.get(url, headers={"Accept": "text/event-stream"}) as resp:
+                            if resp.status in (404, 405):
+                                logger.info("roster change stream unavailable on %s (HTTP %s); roster reads stay on demand",
+                                            self.base_url, resp.status)
+                                return
+                            if resp.status in (401, 403):
+                                refused_auth = True
+                                logger.info("roster change stream refused on %s (HTTP %s); waiting for changed credentials",
+                                            self.base_url, resp.status)
+                            else:
+                                resp.raise_for_status()
+                                async for frame in _sse_json_frames(resp.content):
+                                    kind = frame.get("type")
+                                    if kind == "roster.ready":
+                                        backoff = _BACKOFF_BASE_S
+                                        if self._member_seen_ready:
+                                            await self._emit({"kind": "roster_changed", "keys": list(MEMBER_EVENT_KEYS),
+                                                              "gatewayUrl": self.base_url, "resync": True})
+                                        self._member_seen_ready = True
+                                    elif kind == "roster.changed":
+                                        keys = [k for k in frame.get("keys") or [] if isinstance(k, str)]
+                                        if keys:
+                                            await self._emit({"kind": "roster_changed", "keys": keys,
+                                                              "gatewayUrl": self.base_url})
+                except asyncio.CancelledError:
+                    raise
+                except (aiohttp.ClientError, OSError, asyncio.TimeoutError, ValueError) as err:
+                    logger.info("roster change stream dropped on %s: %s (retry in %.1fs)", self.base_url, err, backoff)
+                if refused_auth:
+                    # Check and clear under the writer's lock: rotation during
+                    # the request or immediately before waiting is not lost.
+                    while True:
+                        with self._loop_lock:
+                            if self._headers != request_headers:
+                                break
+                            changed.clear()
+                        await changed.wait()
+                    backoff = _BACKOFF_BASE_S
+                    continue
+                await asyncio.sleep(backoff)
+                backoff = min(backoff * 2, _BACKOFF_MAX_S)
+        finally:
+            with self._loop_lock:
+                if self._member_headers_waiter is waiter:
+                    self._member_headers_waiter = None
+
     async def _connect_and_consume(self) -> None:
         url = self._ws_url()
         retry_tasks: dict[str, asyncio.Task[None]] = {}
         retry_backoff: dict[str, float] = {}
         refused_topics: set[str] = set()
-        async with aiohttp.ClientSession(headers=self._headers) as session:
+        connect_headers = dict(self._headers)
+        self._last_connect_bearer = _extract_bearer_token(connect_headers)
+        async with aiohttp.ClientSession(headers=connect_headers) as session:
             async with session.ws_connect(url, heartbeat=_HEARTBEAT_S) as ws:
                 self._ws = ws
                 self._retry_tasks = retry_tasks

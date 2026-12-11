@@ -132,6 +132,9 @@ function makeUi(options: {
   savedEvents?: NexusStreamRow[];
   liveEvents?: NexusStreamRow[];
   queueCommands?: unknown[];
+  losePromptReplyFor?: string;
+  holdPromptReply?: { message: string; until: Promise<void> };
+  refusePromptFor?: string;
 } = {}) {
   const sentPrompts: Array<Record<string, unknown>> = [];
   const invoke = vi.fn(async (verb: string, args: Record<string, unknown> = {}) => {
@@ -173,16 +176,31 @@ function makeUi(options: {
     }
     if (verb === "send_prompt" || verb === "send" || verb === "prompt") {
       sentPrompts.push({ verb, ...args });
+      const order = sentPrompts.length;
+      const hold = options.holdPromptReply;
+      if (hold && hold.message === args.message) await hold.until;
+      if (options.losePromptReplyFor === args.message) throw new Error("reply lost after dispatch");
+      if (options.refusePromptFor === args.message) {
+        return {
+          disposition: "rejected_before_submission",
+          clientMessageId: args.clientMessageId,
+          sessionId: AGENT_IDS.sessionId,
+          error: "Older retry refused",
+        };
+      }
       return {
         ok: true,
         accepted: true,
+        disposition: "acknowledged",
+        clientMessageId: args.clientMessageId,
+        sessionId: AGENT_IDS.sessionId,
         receipt: {
-          commandId: `cmd_resent_${sentPrompts.length}`,
+          commandId: `cmd_resent_${order}`,
           clientMessageId: args.clientMessageId,
           sessionId: AGENT_IDS.sessionId,
           state: "queued",
           revision: 1,
-          seq: 25600 + sentPrompts.length,
+          seq: 25600 + order,
         },
       };
     }
@@ -626,5 +644,283 @@ describe("a sent bubble shows delivered only once the harness accepts it", () =>
       expect(screen.getByText(/Not delivered/i)).toBeTruthy();
       expect(screen.getByRole("button", { name: /Resend/i })).toBeTruthy();
     });
+  });
+
+  it("sending a new message after Stop auto-resends the interrupted message first and clears Not delivered + Resend", async () => {
+    const interruptedCid = "lens:nexus:triage:t1275:stopped1";
+    const savedEvents = [
+      savedHookEvent(
+        59001,
+        {
+          kind: "user_input",
+          data: {
+            text: "laright checking",
+            clientMessageId: interruptedCid,
+          },
+        },
+        1765200050000,
+      ),
+      savedHookEvent(
+        59002,
+        {
+          kind: "turn_end",
+          data: {
+            reason: "interrupted",
+            clientMessageId: interruptedCid,
+          },
+        },
+        1765200051000,
+      ),
+    ];
+
+    const { ui, sentPrompts } = makeUi({ savedEvents });
+    await ui.store.refresh();
+
+    const Conversation = makeConversation(ui);
+    render(
+      <Conversation
+        params={{ mode: "session", target: "triage", ...AUTHORITY }}
+        active
+        close={() => {}}
+        updateParams={() => {}}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText("laright checking")).toBeTruthy();
+      expect(screen.getByText(/Not delivered/i)).toBeTruthy();
+      expect(screen.getByRole("button", { name: /Resend/i })).toBeTruthy();
+    });
+
+    // User types a follow-up message and sends instead of clicking manual Resend.
+    const textbox = screen.getByRole("textbox");
+    fireEvent.change(textbox, { target: { value: "there?" } });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    });
+
+    await waitFor(() => {
+      expect(sentPrompts).toHaveLength(2);
+    });
+    expect(sentPrompts[0]?.message).toBe("laright checking");
+    expect(sentPrompts[0]?.clientMessageId).not.toBe(interruptedCid);
+    expect(sentPrompts[1]?.message).toBe("there?");
+
+    // Interrupted bubble must no longer show "Not delivered" / manual "Resend".
+    await waitFor(() => {
+      expect(screen.queryByText(/Not delivered/i)).toBeNull();
+      expect(screen.queryByRole("button", { name: /Resend/i })).toBeNull();
+    });
+  });
+
+  it.each([false, true])("a fresh send does not wait for an interrupted prompt retry reply (refused: %s)", async (refused) => {
+    const interruptedCid = "lens:nexus:triage:t1275:stopped1";
+    const savedEvents = [
+      savedHookEvent(
+        59001,
+        {
+          kind: "user_input",
+          data: {
+            text: "laright checking",
+            clientMessageId: interruptedCid,
+          },
+        },
+        1765200050000,
+      ),
+      savedHookEvent(
+        59002,
+        {
+          kind: "turn_end",
+          data: {
+            reason: "interrupted",
+            clientMessageId: interruptedCid,
+          },
+        },
+        1765200051000,
+      ),
+    ];
+
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    const { ui, sentPrompts } = makeUi({
+      savedEvents, holdPromptReply: { message: "laright checking", until: held },
+      ...(refused ? { refusePromptFor: "laright checking" } : {}),
+    });
+    await ui.store.refresh();
+
+    const Conversation = makeConversation(ui);
+    render(
+      <Conversation
+        params={{ mode: "session", target: "triage", ...AUTHORITY }}
+        active
+        close={() => {}}
+        updateParams={() => {}}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText("laright checking")).toBeTruthy();
+      expect(screen.getByText(/Not delivered/i)).toBeTruthy();
+      expect(screen.getByRole("button", { name: /Resend/i })).toBeTruthy();
+    });
+
+    // User types a follow-up message and sends instead of clicking manual Resend.
+    const textbox = screen.getByRole("textbox");
+    fireEvent.change(textbox, { target: { value: "there?" } });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    });
+
+    let bubble: HTMLElement;
+    try {
+      bubble = screen.getByText("there?", { selector: ".lens-chat-user-text" });
+      expect(sentPrompts.map(({ message }) => message)).toEqual(["laright checking", "there?"]);
+      expect((textbox as HTMLTextAreaElement).value).toBe("");
+    } finally {
+      await act(async () => release());
+    }
+    expect(sentPrompts.map(({ message }) => message)).toEqual(["laright checking", "there?"]);
+    expect(screen.getByText("there?", { selector: ".lens-chat-user-text" })).toBe(bubble);
+    expect((textbox as HTMLTextAreaElement).value).toBe("");
+    if (refused) {
+      const original = ui.sessionConversationRows("triage", ui.identityName(), AUTHORITY)
+        .find((row) => row.clientMessageId === interruptedCid);
+      expect(original?.deliveryStatus).toBe("not_delivered");
+    }
+  });
+
+  it("a lost resend reply must not erase the original interrupted status", async () => {
+    const interruptedCid = "lens:nexus:triage:t1275:stopped1";
+    const savedEvents = [
+      savedHookEvent(
+        59001,
+        {
+          kind: "user_input",
+          data: {
+            text: "laright checking",
+            clientMessageId: interruptedCid,
+          },
+        },
+        1765200050000,
+      ),
+      savedHookEvent(
+        59002,
+        {
+          kind: "turn_end",
+          data: {
+            reason: "interrupted",
+            clientMessageId: interruptedCid,
+          },
+        },
+        1765200051000,
+      ),
+    ];
+
+    const { ui, sentPrompts } = makeUi({ savedEvents, losePromptReplyFor: "laright checking" });
+    await ui.store.refresh();
+
+    const Conversation = makeConversation(ui);
+    render(
+      <Conversation
+        params={{ mode: "session", target: "triage", ...AUTHORITY }}
+        active
+        close={() => {}}
+        updateParams={() => {}}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText("laright checking")).toBeTruthy();
+      expect(screen.getByText(/Not delivered/i)).toBeTruthy();
+      expect(screen.getByRole("button", { name: /Resend/i })).toBeTruthy();
+    });
+
+    // User types a follow-up message and sends instead of clicking manual Resend.
+    const textbox = screen.getByRole("textbox");
+    fireEvent.change(textbox, { target: { value: "there?" } });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    });
+
+    await waitFor(() => {
+      expect(sentPrompts).toHaveLength(2);
+    });
+    expect(sentPrompts[0]?.message).toBe("laright checking");
+    expect(sentPrompts[0]?.clientMessageId).not.toBe(interruptedCid);
+    expect(sentPrompts[1]?.message).toBe("there?");
+
+    // The resend ran through recovery, but the receipt was lost. Only its own
+    // queue row may become uncertain; the previously interrupted original
+    // must not silently turn into a delivered-looking bubble.
+    const original = ui.sessionConversationRows("triage", ui.identityName(), AUTHORITY)
+      .find((row) => row.clientMessageId === interruptedCid);
+    expect(original).toBeDefined();
+    expect(original?.deliveryStatus).toBe("not_delivered");
+  });
+
+  it("control: an older interrupted message before an assistant reply is not auto-resent on a later send", async () => {
+    const oldInterruptedCid = "lens:nexus:triage:t1275:old1";
+    const savedEvents = [
+      savedHookEvent(
+        59101,
+        {
+          kind: "user_input",
+          data: {
+            text: "old stopped message",
+            clientMessageId: oldInterruptedCid,
+          },
+        },
+        1765200060000,
+      ),
+      savedHookEvent(
+        59102,
+        {
+          kind: "turn_end",
+          data: {
+            reason: "interrupted",
+            clientMessageId: oldInterruptedCid,
+          },
+        },
+        1765200061000,
+      ),
+      savedHookEvent(
+        59103,
+        {
+          kind: "text",
+          data: {
+            text: "assistant already moved on",
+          },
+        },
+        1765200062000,
+      ),
+    ];
+
+    const { ui, sentPrompts } = makeUi({ savedEvents });
+    await ui.store.refresh();
+
+    const Conversation = makeConversation(ui);
+    render(
+      <Conversation
+        params={{ mode: "session", target: "triage", ...AUTHORITY }}
+        active
+        close={() => {}}
+        updateParams={() => {}}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText("assistant already moved on")).toBeTruthy();
+    });
+
+    const textbox = screen.getByRole("textbox");
+    fireEvent.change(textbox, { target: { value: "fresh topic" } });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    });
+
+    await waitFor(() => {
+      expect(sentPrompts).toHaveLength(1);
+    });
+    expect(sentPrompts[0]?.message).toBe("fresh topic");
   });
 });

@@ -23,6 +23,7 @@ import {
   formatPeerLinkError,
   formatRelativeSeen,
   formatTimeLeft,
+  subscribePeerLinksChanged,
   usePeerLinks,
   type PeerInvite,
   type PeerInviteCreateResult,
@@ -85,8 +86,6 @@ function isInviteActive(invite: PeerInvite, now = Date.now()): boolean {
   return !invite.revokedAt && !invite.consumedAt && invite.expiresAt > now;
 }
 
-/** T-1002: while an invite waits to be used, re-read links so the new machine appears. */
-const PENDING_INVITE_REFRESH_MS = 3_000;
 /** After an invite is used, look for its exact link this long before showing Used unnamed. */
 const USED_INVITE_RECONCILE_MS = 60_000;
 
@@ -221,10 +220,9 @@ export function PeerLinksView({
     () => (scopeReady ? links : []),
     [scopeReady, links],
   );
-  const visibleInvites = useMemo(
-    () => (scopeReady ? invites.filter((invite) => isInviteActive(invite)) : []),
-    [scopeReady, invites],
-  );
+  const visibleInvites = scopeReady
+    ? invites.filter((invite) => isInviteActive(invite))
+    : [];
   // The created invite's own receipt (read from the invite list), and the link its redemption
   // created. The Gateway redeems in one transaction: it stamps the receipt with the admitted
   // local node label and consumedAt, and inserts that inbound link with createdAt = consumedAt.
@@ -250,41 +248,68 @@ export function PeerLinksView({
   }
   const usedLookupExpired = createdUsed && usedSeenRef.current !== null &&
     Date.now() - usedSeenRef.current.at > USED_INVITE_RECONCILE_MS;
-  // Unchanged polls do not re-render; each poll re-renders once so the time-based bounds above
+  // Unchanged reads do not re-render; each read re-renders once so the time-based bounds above
   // (the used lookup and an unread receipt's expiry) are re-evaluated for this invite alone.
   const [, setPollRender] = useState(0);
   const resultOpen = Boolean(
     scopeReady && createdInvite && modal?.kind === "add" && modal.tab === "create");
   // An unread receipt (the invite list can fail independently of links) is bounded by the
-  // invite's own expiry; it never keeps a background loop alive by itself.
+  // invite's own expiry; it never keeps the view listening by itself.
   const resultUnfinished = resultOpen && !witnessedLink && !usedLookupExpired &&
     (createdReceipt
       ? createdUsed || isInviteActive(createdReceipt)
       : Boolean(createdInvite && createdInvite.invite.expiresAt > Date.now()));
-  const shouldPoll = scopeReady && (visibleInvites.length > 0 || resultUnfinished);
+  const awaitingLink = scopeReady && (visibleInvites.length > 0 || resultUnfinished);
   useEffect(() => {
-    if (!shouldPoll) return;
-    // One background read at a time: the next starts only after the previous settles, so a
-    // slow read is never superseded by the next tick.
+    if (!awaitingLink) return;
+    // T-1170 audit B7: while an invite waits, re-read when the Gateway pushes a peer-links
+    // change (members/events, routed onto lens.nexus/link), not on a timer. One read at a
+    // time: a change that arrives mid-read re-reads once after it settles.
     let stopped = false;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const tick = async () => {
+    let reading = false;
+    let again = false;
+    const read = async () => {
       if (stopped) return;
+      if (reading) {
+        again = true;
+        return;
+      }
+      reading = true;
       try {
         await refresh();
       } catch {
-        // usePeerLinks surfaces its own read errors; keep polling while still needed.
+        // usePeerLinks surfaces its own read errors; the next change reads again.
       }
+      reading = false;
       if (stopped) return;
       setPollRender((n) => n + 1);
-      timer = setTimeout(() => void tick(), PENDING_INVITE_REFRESH_MS);
+      if (again) {
+        again = false;
+        void read();
+      }
     };
-    timer = setTimeout(() => void tick(), PENDING_INVITE_REFRESH_MS);
+    const unsubscribe = subscribePeerLinksChanged(() => void read());
     return () => {
       stopped = true;
-      if (timer) clearTimeout(timer);
+      unsubscribe();
     };
-  }, [shouldPoll, refresh]);
+  }, [awaitingLink, refresh]);
+  // The time bounds (the used-link lookup, the invites' and the receipt's expiry) are re-checked
+  // once at the next one: a single timer, never a read.
+  const now = Date.now();
+  const deadlines = [
+    ...visibleInvites.map((invite) => invite.expiresAt),
+    resultOpen && createdUsed && usedSeenRef.current && !usedLookupExpired
+      ? usedSeenRef.current.at + USED_INVITE_RECONCILE_MS + 1 : Number.NaN,
+    resultUnfinished && !createdUsed
+      ? (createdReceipt ? createdReceipt.expiresAt : createdInvite?.invite.expiresAt ?? Number.NaN) : Number.NaN,
+  ].filter((at) => Number.isFinite(at) && at > now);
+  const nextDeadline = deadlines.length > 0 ? Math.min(...deadlines) : null;
+  useEffect(() => {
+    if (nextDeadline === null) return;
+    const timer = setTimeout(() => setPollRender((n) => n + 1), Math.max(0, nextDeadline - Date.now()) + 1);
+    return () => clearTimeout(timer);
+  }, [nextDeadline]);
   const visibleLocalNode = scopeReady ? localNode : null;
   const visibleLocalOwnerName = scopeReady ? localOwnerName : null;
   const visibleLocalFingerprint = scopeReady ? localFingerprint : null;

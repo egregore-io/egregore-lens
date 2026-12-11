@@ -53,6 +53,7 @@ def env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     monkeypatch.setattr(
         "lens.domains.projects.action_items.emit_change",
         lambda _handle, name, payload: recorded.append((name, payload)),
+        raising=False,  # action_items no longer imports emit_change (T-1170 audit D9)
     )
     return {"home": tmp_path, "db": db_path, "events": recorded}
 

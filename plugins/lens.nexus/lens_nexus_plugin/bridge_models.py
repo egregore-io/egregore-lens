@@ -224,6 +224,8 @@ class NexusHistoryArgs(_Camel):
 
 class NexusHistoryEntry(_Camel):
     message_id: str | None = Field(default=None, alias="messageId")
+    client_message_id: str | None = Field(default=None, alias="clientMessageId", exclude_if=lambda value: value is None)
+    from_self: bool | None = Field(default=None, alias="fromSelf", exclude_if=lambda value: value is None)
     from_: str = Field(alias="from")
     when: int
     summary: str | None = None
@@ -765,6 +767,9 @@ class NexusThreadHistoryCachedArgs(NexusHistoryArgs, _GatewaySelectorArgs):
 class NexusPostArgs(_GatewaySelectorArgs):
     thread: str
     message: str
+    client_message_id: StrictStr | None = Field(default=None, alias="clientMessageId", pattern=r"^[A-Za-z0-9._:-]{1,128}$")
+    expected_thread_id: StrictStr | None = Field(default=None, alias="expectedThreadId", min_length=1)
+    expected_source_generation: StrictStr | None = Field(default=None, alias="expectedSourceGeneration", min_length=1)
 
 
 # DM routes. Answers to an agent's list items in a direct chat are bound to the

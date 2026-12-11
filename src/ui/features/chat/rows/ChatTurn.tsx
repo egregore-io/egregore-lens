@@ -199,12 +199,17 @@ function ChatTurnImpl({
   }
   const author = chatItemAuthorFromMetadata(metadata);
   if (role === "user") {
+    const outgoing = metadata?.outgoingStatus;
+    const outgoingStatus = outgoing === "sent" || outgoing === "delivered" ||
+      outgoing === "unconfirmed" || outgoing === "failed" ? outgoing : undefined;
     const deliveryStatus =
       metadata?.deliveryStatus === "not_delivered" ? "not_delivered" : undefined;
-    const deliveryReason =
-      typeof metadata?.deliveryReason === "string" &&
-      metadata.deliveryReason.trim()
-        ? metadata.deliveryReason.trim()
+    const reason = deliveryStatus ? metadata?.deliveryReason : metadata?.outgoingReason;
+    const deliveryReason = typeof reason === "string" ? reason.trim() || undefined : undefined;
+    const retryId = typeof metadata?.outgoingRowId === "string" ? metadata.outgoingRowId : null;
+    const retryAction = !deliveryStatus && outgoingStatus === "failed" &&
+      metadata?.outgoingRetryable === true && retryId && rowActions.retryOutgoing
+        ? () => Promise.resolve(rowActions.retryOutgoing!(retryId))
         : undefined;
     const resendAction =
       deliveryStatus === "not_delivered" && rowActions.resendMessage
@@ -222,12 +227,14 @@ function ChatTurnImpl({
           peerConversationCopy={isPeerConversationCopy}
           deliveryStatus={deliveryStatus}
           deliveryReason={deliveryReason}
+          outgoingStatus={outgoingStatus}
           rewindDisabled={rewindDisabled}
           rewindDisabledReason={rewindDisabledReason}
           onQuote={quoteAction}
           onCopy={() => copyTextToClipboard(content)}
           onEdit={editAction}
-          onResend={resendAction}
+          onResend={retryAction ?? resendAction}
+          retryInPlace={Boolean(retryAction)}
         />
       </ChatMessageItem>
     );
@@ -424,10 +431,12 @@ function UserBubble({
   peerConversationCopy = false,
   deliveryStatus,
   deliveryReason,
+  outgoingStatus,
   onQuote,
   onCopy,
   onEdit,
   onResend,
+  retryInPlace = false,
 }: {
   content: string;
   reply?: ParsedChatReply | null;
@@ -440,11 +449,18 @@ function UserBubble({
   peerConversationCopy?: boolean;
   deliveryStatus?: "not_delivered";
   deliveryReason?: string;
+  outgoingStatus?: "sent" | "delivered" | "unconfirmed" | "failed";
   onQuote?: (event: MouseEvent<HTMLElement>) => void;
   onCopy?: () => Promise<void>;
   onEdit?: () => Promise<void>;
   onResend?: () => Promise<void>;
+  retryInPlace?: boolean;
 }) {
+  const status = deliveryStatus ?? outgoingStatus;
+  const statusLabel = status === "not_delivered" || status === "failed" ? "Not delivered"
+    : status === "unconfirmed" ? "Delivery unconfirmed"
+    : status === "delivered" ? "Delivered"
+    : "Sent";
   const [resending, setResending] = useState(false);
   const [resendError, setResendError] = useState<string | null>(null);
   const handleResend = onResend
@@ -483,17 +499,17 @@ function UserBubble({
         peerConversationCopy ? "lens-chat-turn-peer-context" : ""
       }`}
     >
-      {deliveryStatus === "not_delivered" ? (
-        <div className="lens-chat-user-column">
-          {bubble}
+      <div className="lens-chat-user-column">
+        {bubble}
+        {status ? (
           <div
             className="lens-chat-user-delivery-status"
-            data-delivery-status="not_delivered"
+            data-delivery-status={status}
             role="status"
             title={deliveryReason}
           >
             <span className="lens-chat-user-delivery-label">
-              Not delivered
+              {statusLabel}
               {deliveryReason ? ` · ${deliveryReason}` : ""}
             </span>
             {handleResend ? (
@@ -503,19 +519,17 @@ function UserBubble({
                 disabled={resending}
                 onClick={() => void handleResend()}
               >
-                {resending ? "Resending…" : "Resend"}
+                {resending ? (retryInPlace ? "Retrying…" : "Resending…") : (retryInPlace ? "Retry" : "Resend")}
               </button>
             ) : null}
           </div>
-          {resendError ? (
-            <div className="lens-chat-user-delivery-error" role="alert">
-              {resendError}
-            </div>
-          ) : null}
-        </div>
-      ) : (
-        bubble
-      )}
+        ) : null}
+        {resendError ? (
+          <div className="lens-chat-user-delivery-error" role="alert">
+            {resendError}
+          </div>
+        ) : null}
+      </div>
       <div className="lens-chat-user-actions">
         <TurnActionRow
           timestamp={timestamp}

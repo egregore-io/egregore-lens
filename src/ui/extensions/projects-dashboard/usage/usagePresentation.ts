@@ -113,7 +113,14 @@ export function weeklyWarning(a: UsageAccount, usage: UsageData, now: number) {
   return weekly.resets_at === null && now - a.observed_at > 300 ? null : weekly;
 }
 
+export function accountDisplayLabel(a: Pick<UsageAccount, "slot" | "label">): string {
+  const custom = a.label?.trim();
+  return custom || `Account ${a.slot}`;
+}
+
 export function localLabel(a: UsageAccount, usage: UsageData) {
+  const custom = a.label?.trim();
+  if (custom) return custom;
   return usage.accounts.some(other => other.provider === a.provider && other.slot !== a.slot)
     ? "Account " + a.slot : "Account";
 }

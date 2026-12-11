@@ -89,6 +89,12 @@ export interface DisplayShapeUpdatedPayload {
   reused: boolean;
 }
 
+// A delivery gap invalidates mounted projections, not a backend revision.
+export type DisplayShapeUpdatedNotice = DisplayShapeUpdatedPayload | {
+  resync: true;
+  reason: string;
+};
+
 // --- Render-side shapes -----------------------------------------------------
 //
 // Render state splits into a committed broker shape (skeleton + hydrated PACT

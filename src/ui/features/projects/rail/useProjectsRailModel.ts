@@ -53,6 +53,8 @@ import { useNavigation } from "@/stores/workbench/navigation/NavigationProvider"
 import { appPageViewRef } from "@/stores/workbench/navigation/appPageViewRef";
 import { markNavDriven } from "@/ui/workbench/contracts/conformanceGate";
 import { openWorkspaceFilesPane } from "@/ui/workbench/routing/openWorkspaceFilesPane";
+import { requestPaneActivation } from "@/ui/workbench/routing/paneActivation";
+import { BROWSER_SURFACE_ID } from "@/ui/features/browser/browserSurface";
 import type { WorkbenchPane } from "@/ui/workbench/protocol";
 
 const DELETE_UNDO_WINDOW_MS = 5000;
@@ -604,11 +606,9 @@ export function useProjectsRailModel() {
     openWorkspaceFilesPane(layout, { mode: "browse", floatIfRightUnavailable: true });
   }, [layout]);
   const openBrowserSurface = useCallback(() => {
-    // T-910: the rail opens a work-area tab (or focuses the open one).
-    if (layout.openTab) {
-      layout.openTab({ kind: "browser", title: "Browser" });
-      return;
-    }
+    // T-910 railfix (Owner, 2026-12-10): the one Browser tab is focused where
+    // it lives, else opened in the right rail, through the pane door.
+    if (requestPaneActivation(BROWSER_SURFACE_ID, { reveal: true })) return;
     layout.openSurface({
       kind: "browser",
       title: "Browser",

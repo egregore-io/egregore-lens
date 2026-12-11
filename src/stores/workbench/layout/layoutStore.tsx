@@ -504,7 +504,12 @@ export function LayoutStoreProvider({
   const openTab = useCallback(
     (input: SurfaceOpenInput, requested?: OpenTabOptions) => {
       // T-910 r2: inside "Open as tab in main" the same open tabs in.
-      const options = deliberateMainTabActive() ? { ...requested, asTab: true } : requested;
+      const options: OpenTabOptions = {
+        ...requested,
+        ...(deliberateMainTabActive() ? { asTab: true } : {}),
+        // T-910 railfix r3: a rail default floats when the view keeps Right closed.
+        rightRailLockedClosed: getActiveViewSlotLocks().right?.mode === "locked-closed",
+      };
       uiDebug("layout", `openTab kind=${input.kind} target=${options?.target ?? "default"}${options?.asTab ? " as-tab" : ""}`);
       const before = stateRef.current;
       const result = openTabOp(before, input, layoutIds, options);

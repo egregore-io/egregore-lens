@@ -32,7 +32,7 @@ export function useUsage() {
   const view = useSyncExternalStore(store.subscribe, store.snapshot);
   return { ...view, refresh: store.refresh, setEnabled: store.setEnabled,
     setThresholds: store.setThresholds,
-    addAccount: store.addAccount, removeAccount: store.removeAccount,
+    addAccount: store.addAccount, removeAccount: store.removeAccount, renameAccount: store.renameAccount,
     beginSignIn: store.beginSignIn, completeSignIn: store.completeSignIn, cancelSignIn: store.cancelSignIn,
     connectKey: store.connectKey, redeemReset: store.redeemReset,
     listActiveAgents: store.listActiveAgents };

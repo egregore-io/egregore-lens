@@ -10,6 +10,7 @@ import {
   type OverlayRenderProps,
 } from "@/ui/extensions/host";
 import {
+  accountDisplayLabel,
   authLabels,
   cliManagerView,
   profiles,
@@ -273,7 +274,7 @@ export function UsageQuickViewModal({
                   return (
                     <li className="lens-usage-quick-account" key={account.slot} data-account-state={state}>
                       <div className="lens-usage-quick-identity">
-                        <strong>Account {account.slot}</strong>
+                        <strong>{accountDisplayLabel(account)}</strong>
                         {state === "signed-in" && <span>{authLabels.ok}</span>}
                         {state === "connected" && <span>Connected</span>}
                         {state === "expired" && <span>{authLabels.expired}</span>}

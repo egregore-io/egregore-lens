@@ -993,11 +993,11 @@ export function ComposerInput({
       {attachmentError}
     </div>
   ) : null;
-  // Stop stays reachable for the whole active turn: alone in the send slot
-  // while the box is empty, beside Send once the user has typed or pasted
-  // the next input, and even while a newly sent follow-up submit is in flight (T-963).
-  const showStop = !onSubmit && inFlight;
-  const stopButton = showStop ? (
+  // Single button in the send slot (T-1277): Stop while working with an empty box,
+  // switching to Send once there is draft content (and staying on disabled Send while
+  // a submit is settling so a double-click cannot accidentally trigger Stop).
+  const showStop = !onSubmit && inFlight && !submitting && !hasDraftContent;
+  const sendButton = showStop ? (
     <IconButton
       type="button"
       title="Stop the running turn"
@@ -1010,47 +1010,39 @@ export function ComposerInput({
     >
       <Square className="lens-composer-icon-sm" />
     </IconButton>
-  ) : null;
-  const submitButton =
-    showStop && !hasDraftContent ? null : (
-      <IconButton
-        type="button"
-        title={
-          inFlight && !submitByDefault
-            ? steer
-              ? interruptAndSend
-                ? "Interrupt & send (Enter) · Queue (Ctrl/Cmd+Shift+Enter)"
-                : "Steer (Enter) · Queue (Ctrl/Cmd+Shift+Enter)"
-              : busySendBlocked
-                ? "Wait for current turn to finish"
-                : "Queue after the current turn"
-            : submitLabel
-        }
-        aria-label={
-          inFlight && !submitByDefault
-            ? steer
-              ? interruptAndSend
-                ? "Interrupt & send message"
-                : "Steer message"
-              : busySendBlocked
-                ? "Wait for current turn to finish"
-                : "Queue message"
-            : submitLabel
-        }
-        variant="primary"
-        size="icon-sm"
-        onClick={() => void submit()}
-        disabled={submitDisabled}
-        className="lens-composer-action lens-composer-send"
-      >
-        <ArrowUp className="lens-composer-icon" />
-      </IconButton>
-    );
-  const sendButton = (
-    <>
-      {stopButton}
-      {submitButton}
-    </>
+  ) : (
+    <IconButton
+      type="button"
+      title={
+        inFlight && !submitByDefault
+          ? steer
+            ? interruptAndSend
+              ? "Interrupt & send (Enter) · Queue (Ctrl/Cmd+Shift+Enter)"
+              : "Steer (Enter) · Queue (Ctrl/Cmd+Shift+Enter)"
+            : busySendBlocked
+              ? "Wait for current turn to finish"
+              : "Queue after the current turn"
+          : submitLabel
+      }
+      aria-label={
+        inFlight && !submitByDefault
+          ? steer
+            ? interruptAndSend
+              ? "Interrupt & send message"
+              : "Steer message"
+            : busySendBlocked
+              ? "Wait for current turn to finish"
+              : "Queue message"
+          : submitLabel
+      }
+      variant="primary"
+      size="icon-sm"
+      onClick={() => void submit()}
+      disabled={submitDisabled}
+      className="lens-composer-action lens-composer-send"
+    >
+      <ArrowUp className="lens-composer-icon" />
+    </IconButton>
   );
 
   const [modelMenuOpen, setModelMenuOpen] = useState(false);
@@ -2982,7 +2974,7 @@ function TelemetryUsageRing() {
         : vendorAccounts
             .map(
               (account) =>
-                `Account ${account.slot}: ${formatFallbackAccountFreshness(account, quotaReadFailed, nowMs)}`,
+                `${account.label?.trim() || `Account ${account.slot}`}: ${formatFallbackAccountFreshness(account, quotaReadFailed, nowMs)}`,
             )
             .join(" · ")
       : [usage.state, usage.note].filter(Boolean).join(" · ");
@@ -3073,12 +3065,12 @@ function TelemetryUsageRing() {
                     <UsageEvidenceTooltip
                       key={`${account.provider}:${account.slot}`}
                       detail={accountFreshnessTitle}
-                      descriptionPrefix={`Account ${account.slot}`}
+                      descriptionPrefix={account.label?.trim() || `Account ${account.slot}`}
                     >
                       <div className="lens-composer-usage-account u-stack">
                         {showAccountHeader && (
                           <div className="lens-composer-usage-account-head">
-                            <span>Account {account.slot}</span>
+                            <span>{account.label?.trim() || `Account ${account.slot}`}</span>
                             {accountStale && (
                               <span className="lens-composer-muted">Last known</span>
                             )}

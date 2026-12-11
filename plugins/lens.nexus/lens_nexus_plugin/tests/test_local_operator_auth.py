@@ -85,6 +85,36 @@ def test_fresh_local_status_and_actual_post_use_separate_control_token(setup):
     assert not setup.values
 
 
+@pytest.mark.parametrize("reply, expected", [(200, "accepted"), (403, "refused"), (503, "unknown")])
+def test_channel_post_captures_exact_source_and_classifies_receipt(setup, reply, expected):
+    def handler(request):
+        if request.url.path == "/api/v1/messages":
+            setup.requests.append(request)
+            assert json.loads(request.content) == {
+                "to": {"verb": "post", "thread": "test-thread"}, "body": "hello",
+                "expectedThreadId": "thread-fixture", "clientMessageId": "client-fixture",
+                "idempotencyKey": "lens-post:client-fixture",
+            }
+            return httpx.Response(reply, json={"messageId": "m_canonical"} if reply == 200 else {"error": "fixture"})
+        return setup.handler(request)
+
+    setup.install(handler)
+
+    async def exercise():
+        backend = setup.backend
+        await backend._nexus()
+        args = NexusPostArgs(thread="test-thread", message="hello", clientMessageId="client-fixture",
+                             expectedThreadId="thread-fixture", expectedGatewayUrl=GATEWAY,
+                             expectedSourceGeneration=backend._session_source_generation)
+        result = await backend.post(args, None)
+        assert result.status == expected
+        assert result.message_id == ("m_canonical" if reply == 200 else None)
+        assert (await backend.post(args.model_copy(update={"expected_source_generation": "stale"}), None)).status == "refused"
+        assert [r.url.path for r in setup.requests].count("/api/v1/messages") == 1
+
+    asyncio.run(exercise())
+
+
 def test_agent_launch_uses_minted_and_rotated_control_bearers(setup):
     clock = [1_000_000]
     setup.backend._control_auth._now_ms = lambda: clock[0]
@@ -1132,5 +1162,286 @@ def test_anonymous_get_keeps_trust_env_false_and_post_body_scope_check(setup, mo
             )
 
     asyncio.run(exercise())
+
+
+def test_transient_daemon_ipc_unavailable_retries_after_backoff_and_recovers_write_auth(
+    setup, monkeypatch, caplog
+):
+    """T-1245: If the first local-operator bearer fetch fails because daemon IPC
+    is transiently unavailable on startup, Lens must log the cause, back off,
+    and recover write credentials automatically on a later call instead of
+    permanently setting _control_auth_stopped until restart."""
+    import logging
+    from lens_nexus_plugin import daemon_ipc
+
+    mono = [100.0]
+    setup.backend._control_auth._monotonic = lambda: mono[0]
+
+    ipc_calls = [0]
+    ready = [False]
+
+    async def _flaky_ipc(**_kwargs):
+        ipc_calls[0] += 1
+        if not ready[0]:
+            raise daemon_ipc.DaemonIpcUnavailable("Local Nexus daemon IPC endpoint is unavailable")
+        return daemon_ipc.DaemonOperatorToken(
+            token="nx_op_test",
+            daemon_boot_id="boot-test",
+            name=LOGIN["name"],
+            project=LOGIN["project"],
+        )
+
+    monkeypatch.setattr(daemon_ipc, "fetch_operator_token", _flaky_ipc)
+
+    async def exercise():
+        with caplog.at_level(logging.WARNING, logger="lens_nexus_plugin.backend"):
+            first = await setup.backend.status(NexusEmptyArgs(), None)
+        assert first.connected is True
+        assert first.write_authenticated is False
+        assert first.error is None
+        assert setup.backend._control_auth_stopped is False
+        assert ipc_calls[0] == 1
+        assert any("local-operator" in rec.getMessage().lower() for rec in caplog.records)
+
+        # Immediately inside backoff window: does not hammer daemon IPC.
+        ready[0] = True
+        within = await setup.backend.status(NexusEmptyArgs(), None)
+        assert within.write_authenticated is False
+        assert ipc_calls[0] == 1
+
+        # After backoff expires: retries automatically and restores full write auth.
+        mono[0] += 5.0
+        recovered = await setup.backend.status(NexusEmptyArgs(), None)
+        assert recovered.connected is True
+        assert recovered.write_authenticated is True
+        assert recovered.local_operator_name == LOGIN["name"]
+        assert recovered.error is None
+        await setup.backend.post(NexusPostArgs(thread="test-thread", message="after-recovery"), None)
+
+    asyncio.run(exercise())
+    assert ipc_calls[0] == 2
+    assert [r.url.path for r in setup.requests].count("/api/v1/auth/tokens") == 1
+    assert any(
+        r.url.path == "/api/v1/messages" and r.headers.get("authorization") == "Bearer control-access"
+        for r in setup.requests
+    )
+
+
+@pytest.mark.parametrize("failure_kind", ["connect-error", "http-503"])
+def test_transient_initial_mint_failure_retries_after_backoff_while_403_and_refresh_stay_stopped(
+    setup, caplog, failure_kind
+):
+    """T-1245: Transient transport/503 failure during initial control token mint
+    (no refresh family consumed) must log and retry with backoff rather than
+    permanently bricking writes; explicit 403 policy denial and failed refresh
+    must still stop permanently."""
+    import logging
+
+    mono = [100.0]
+    clock = [1_000_000]
+    setup.backend._control_auth._monotonic = lambda: mono[0]
+    setup.backend._control_auth._now_ms = lambda: clock[0]
+
+    mint_calls = [0]
+    fail_first = [True]
+
+    def handler(request):
+        if request.url.path == "/api/v1/auth/tokens":
+            setup.requests.append(request)
+            mint_calls[0] += 1
+            if fail_first[0]:
+                fail_first[0] = False
+                if failure_kind == "connect-error":
+                    raise httpx.ConnectError("gateway starting")
+                return httpx.Response(503, json={"error": "secret-boot-detail"})
+            return httpx.Response(201, json=token(clock[0]))
+        return setup.handler(request)
+
+    setup.install(handler)
+
+    async def exercise():
+        with caplog.at_level(logging.WARNING, logger="lens_nexus_plugin.backend"):
+            first = await setup.backend.status(NexusEmptyArgs(), None)
+        assert first.connected is True
+        assert first.write_authenticated is False
+        assert setup.backend._control_auth_stopped is False
+        assert mint_calls[0] == 1
+        assert "secret-boot-detail" not in (first.error or "")
+        assert any("local-operator" in rec.getMessage().lower() for rec in caplog.records)
+
+        # Inside backoff window: no second mint attempt yet.
+        within = await setup.backend.status(NexusEmptyArgs(), None)
+        assert within.write_authenticated is False
+        assert mint_calls[0] == 1
+
+        # After backoff expires: retries, succeeds, clears error, and allows writes.
+        mono[0] += 5.0
+        recovered = await setup.backend.status(NexusEmptyArgs(), None)
+        assert recovered.connected is True
+        assert recovered.write_authenticated is True
+        assert recovered.error is None
+        await setup.backend.post(NexusPostArgs(thread="test-thread", message="recovered"), None)
+
+    asyncio.run(exercise())
+    assert mint_calls[0] == 2
+    assert any(
+        r.url.path == "/api/v1/messages" and r.headers.get("authorization") == "Bearer control-access"
+        for r in setup.requests
+    )
+
+
+def test_exponential_backoff_caps_and_permanent_denials_never_retry_after_clock_advance(
+    setup, monkeypatch
+):
+    """Verify exponential backoff progression (1s -> 2s -> 4s ... capped at 30s) on
+    repeated transient daemon-IPC outages, and verify explicit 403 denial stays
+    permanently stopped even after advancing monotonic time past max backoff."""
+    from lens_nexus_plugin import daemon_ipc
+
+    mono = [100.0]
+    setup.backend._control_auth._monotonic = lambda: mono[0]
+
+    ipc_calls = [0]
+
+    async def _down_ipc(**_kwargs):
+        ipc_calls[0] += 1
+        raise daemon_ipc.DaemonIpcUnavailable("Local Nexus daemon IPC endpoint is unavailable")
+
+    monkeypatch.setattr(daemon_ipc, "fetch_operator_token", _down_ipc)
+
+    async def exercise_backoff():
+        # Attempt 1 -> 1.0s backoff
+        await setup.backend.status(NexusEmptyArgs(), None)
+        assert ipc_calls[0] == 1
+        mono[0] += 0.9
+        await setup.backend.status(NexusEmptyArgs(), None)
+        assert ipc_calls[0] == 1
+        # Attempt 2 at +1.0s -> 2.0s backoff
+        mono[0] += 0.2
+        await setup.backend.status(NexusEmptyArgs(), None)
+        assert ipc_calls[0] == 2
+        mono[0] += 1.5
+        await setup.backend.status(NexusEmptyArgs(), None)
+        assert ipc_calls[0] == 2
+        # Attempt 3 at +2.0s -> 4.0s backoff
+        mono[0] += 0.6
+        await setup.backend.status(NexusEmptyArgs(), None)
+        assert ipc_calls[0] == 3
+
+    asyncio.run(exercise_backoff())
+
+    # Negative control: explicit 403 policy denial must stop permanently even after +120s.
+    setup.backend._invalidate_session_sources()
+    async def _ok_ipc(**_kwargs):
+        return daemon_ipc.DaemonOperatorToken(
+            token="nx_op_test", daemon_boot_id="boot-test", name=LOGIN["name"], project=LOGIN["project"]
+        )
+    monkeypatch.setattr(daemon_ipc, "fetch_operator_token", _ok_ipc)
+    mint_403 = [0]
+
+    def deny_handler(request):
+        if request.url.path == "/api/v1/auth/tokens":
+            mint_403[0] += 1
+            return httpx.Response(403, json={"error": "denied"})
+        return setup.handler(request)
+
+    setup.install(deny_handler)
+
+    async def exercise_403():
+        await setup.backend.status(NexusEmptyArgs(), None)
+        assert setup.backend._control_auth_stopped is True
+        mono[0] += 120.0
+        await setup.backend.status(NexusEmptyArgs(), None)
+        assert setup.backend._control_auth_stopped is True
+
+    asyncio.run(exercise_403())
+    assert mint_403[0] == 1
+
+
+def test_one_failed_bootstrap_shared_by_three_status_calls_backs_off_once(
+    setup, monkeypatch
+):
+    from lens_nexus_plugin import daemon_ipc
+
+    mono = [100.0]
+    setup.backend._control_auth._monotonic = lambda: mono[0]
+    ipc_calls = []
+
+    async def exercise():
+        held = asyncio.Event()
+        release = asyncio.Event()
+
+        async def _ipc(**_kwargs):
+            ipc_calls.append(mono[0])
+            if len(ipc_calls) == 1:
+                held.set()
+                await release.wait()
+                raise daemon_ipc.DaemonIpcUnavailable("Local Nexus daemon IPC endpoint is unavailable")
+            return daemon_ipc.DaemonOperatorToken(
+                token="nx_op_test", daemon_boot_id="boot-test", name=LOGIN["name"], project=LOGIN["project"]
+            )
+
+        monkeypatch.setattr(daemon_ipc, "fetch_operator_token", _ipc)
+        waiters = asyncio.gather(
+            *(setup.backend.status(NexusEmptyArgs(), None) for _ in range(3))
+        )
+        try:
+            await asyncio.wait_for(held.wait(), 1)
+        finally:
+            release.set()
+        statuses = await waiters
+        assert not any(status.write_authenticated for status in statuses)
+        assert ipc_calls == [100.0]
+
+        mono[0] = 100.9
+        still_waiting = await setup.backend.status(NexusEmptyArgs(), None)
+        assert not still_waiting.write_authenticated
+        assert ipc_calls == [100.0]
+
+        mono[0] = 101.1
+        recovered = await setup.backend.status(NexusEmptyArgs(), None)
+        assert recovered.write_authenticated, f"First backoff exceeded 1s: IPC attempts {ipc_calls}"
+        assert ipc_calls == [100.0, 101.1]
+
+    asyncio.run(exercise())
+
+
+def test_capped_backoff_survives_overnight_daemon_outage(setup, monkeypatch, caplog):
+    import logging
+    from lens_nexus_plugin import daemon_ipc
+
+    mono = [100.0]
+    setup.backend._control_auth._monotonic = lambda: mono[0]
+    ready = [False]
+    ipc_calls = []
+
+    async def _ipc(**_kwargs):
+        ipc_calls.append(mono[0])
+        if not ready[0]:
+            raise daemon_ipc.DaemonIpcUnavailable("Local Nexus daemon IPC endpoint is unavailable")
+        return daemon_ipc.DaemonOperatorToken(
+            token="nx_op_test", daemon_boot_id="boot-test", name=LOGIN["name"], project=LOGIN["project"]
+        )
+
+    monkeypatch.setattr(daemon_ipc, "fetch_operator_token", _ipc)
+
+    async def exercise():
+        with caplog.at_level(logging.CRITICAL, logger="lens_nexus_plugin.backend"):
+            # Simulate a status poll just beyond the cap for about nine hours.
+            for _ in range(1025):
+                status = await setup.backend.status(NexusEmptyArgs(), None)
+                assert status.connected and not status.write_authenticated
+                mono[0] += 31.0
+        assert len(ipc_calls) == 1025
+        assert not any(r.method == "POST" for r in setup.requests)
+
+        ready[0] = True
+        recovered = await setup.backend.status(NexusEmptyArgs(), None)
+        assert recovered.connected and recovered.write_authenticated
+        assert len(ipc_calls) == 1026
+
+    asyncio.run(exercise())
+
+
 
 

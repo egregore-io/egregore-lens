@@ -49,6 +49,7 @@ import {
   exactThreadParamsAgree,
 } from "../exactAgentSideChat";
 import { useNexusSnapshot } from "../hooks";
+import { channelOutgoingRows } from "../channelOutgoingRows";
 import { isThreadsCurrentForAuthority, type NexusSnapshot } from "../store";
 import {
   isLivePresence,
@@ -68,6 +69,9 @@ import {
 import { EMPTY_SESSION_MODEL_SNAPSHOT, nativeSwitchSettled } from "../sessionModelState";
 import { AgentBrief } from "../agentBrief";
 import { useRuntimeSnapshot } from "../useRuntimeSnapshot";
+import { createRuntimeReportState } from "../runtimeReportState";
+import type { RuntimeSnapshotRow } from "../runtimeSnapshot";
+import type { RuntimeSnapshotState } from "../runtimeSnapshotState";
 import { normalizeGatewayUrl } from "../runtimeSnapshotState";
 import { buildComposerTelemetry } from "../telemetryBrief";
 import { usePermissionControls, type LateAnswerOffer } from "../permissionControls";
@@ -1387,9 +1391,80 @@ function makeLiveConversation(ui: NexusUi) {
         ui.agentLifecycle?.retireRuntimeWatchWitness(lifecycleWatchWitnessId);
       };
     }, [lifecycleWatchWitnessId, ui]);
+    const telemetryFleetRuntime = useMemo(() => {
+      if (
+        mode !== "session" ||
+        !runtimeAuthorityValid ||
+        !sessionAuthority ||
+        !expectedRuntimeGateway ||
+        sessionUnretained
+      ) {
+        return null;
+      }
+      const matched = findExactRuntimeForMember(snapshot.runtimes, {
+        agentId: sessionAuthority.agentId,
+        sessionId: sessionAuthority.sessionId,
+        name: target,
+        remote: Boolean(sessionAuthority.node),
+        node: sessionAuthority.node ?? null,
+      });
+      if (
+        !matched ||
+        matched.agentId !== sessionAuthority.agentId ||
+        matched.runtimeId !== sessionAuthority.sessionId
+      ) {
+        return null;
+      }
+      return matched;
+    }, [
+      expectedRuntimeGateway,
+      mode,
+      runtimeAuthorityValid,
+      sessionAuthority,
+      sessionUnretained,
+      snapshot.runtimes,
+      target,
+    ]);
+    const telemetrySnapshot = useMemo<RuntimeSnapshotState | undefined>(() => {
+      if (runtimeSnapshot?.phase === "ready" && runtimeSnapshot.runtime) {
+        return runtimeSnapshot;
+      }
+      if (
+        telemetryFleetRuntime &&
+        sessionAuthority &&
+        expectedRuntimeGateway &&
+        (runtimeSnapshot === undefined ||
+          runtimeSnapshot.phase === "awaitingSnapshot" ||
+          (isRemoteSession && runtimeSnapshot.phase === "unavailable"))
+      ) {
+        const binding = {
+          gatewayUrl: expectedRuntimeGateway,
+          agentId: sessionAuthority.agentId,
+          runtimeId: sessionAuthority.sessionId,
+        };
+        const row = telemetryFleetRuntime as unknown as RuntimeSnapshotRow;
+        return {
+          phase: "ready",
+          generation: 0,
+          sequence: 0,
+          subscriptionId: "fleet",
+          runtime: row,
+          runtimes: [row],
+          report: createRuntimeReportState(binding),
+          closed: false,
+        };
+      }
+      return runtimeSnapshot;
+    }, [
+      expectedRuntimeGateway,
+      isRemoteSession,
+      runtimeSnapshot,
+      sessionAuthority,
+      telemetryFleetRuntime,
+    ]);
     const composerTelemetry = useMemo(() => mode === "session"
-      ? buildComposerTelemetry(runtimeSnapshot, status?.connected === true)
-      : undefined, [mode, runtimeSnapshot, status?.connected]);
+      ? buildComposerTelemetry(telemetrySnapshot, status?.connected === true)
+      : undefined, [mode, telemetrySnapshot, status?.connected]);
     const laneTerminalDoor = useLaneTerminalDoor();
     const composerWorkingDirectory = useMemo(() => {
       if (mode !== "session") return undefined;
@@ -1722,6 +1797,27 @@ function makeLiveConversation(ui: NexusUi) {
       (threadCommittedDeleted ||
         threadReplaced ||
         (isThreadsCurrentForAuthority(snapshot) && thread === null));
+    const channelOutgoing = channelOutgoingRows(ui);
+    const channelOutgoingVersion = useSyncExternalStore(channelOutgoing.subscribe, channelOutgoing.snapshot, channelOutgoing.snapshot);
+    const outgoingGeneration = snapshot.status?.sourceGeneration?.trim() || undefined;
+    const outgoingScope = laneGateway && !threadDeleted
+      ? JSON.stringify([laneGateway, target, capturedThreadId, snapshot.sourceEpoch, outgoingGeneration])
+      : null;
+    const channelSourceIsCurrent = () => {
+      const live = ui.store.getSnapshot();
+      const currentThread = live.threads.find((candidate) => candidate.name === target);
+      return Boolean(outgoingScope && laneGateway && live.status?.gatewayUrl === laneGateway &&
+        live.status.connected && live.status.writeAuthenticated && !live.gatewayOffline &&
+        !ui.store.replacingPublishedAuthority && live.sourceEpoch === snapshot.sourceEpoch &&
+        (live.status.sourceGeneration?.trim() || undefined) === outgoingGeneration &&
+        (!capturedThreadId || (
+          !ui.isThreadIncarnationDeleted?.(laneGateway, capturedThreadId) &&
+          (!currentThread?.threadId || currentThread.threadId === capturedThreadId)
+        )) && (!isThreadsCurrentForAuthority(live) || currentThread));
+    };
+    useEffect(() => {
+      if (outgoingScope && rows) channelOutgoing.observe(outgoingScope, rows);
+    }, [channelOutgoing, outgoingScope, rows]);
     const runtimeSessionId =
       mode === "session" && !linkedSourceBlocked
         ? ui.sessionForAgent(target, sessionAuthority)
@@ -1947,10 +2043,11 @@ function makeLiveConversation(ui: NexusUi) {
           agentId: catalogAgentId,
           sessionId: catalogSessionId,
           gatewayUrl: catalogGateway,
+          ...(sessionAuthority?.node ? { node: sessionAuthority.node } : {}),
         },
         { reuseWarm: !revisionChanged },
       ).catch(() => {});
-    }, [catalogAgentId, catalogGateway, catalogSessionId, linkedSourceBlocked, modelReportPhase, modelReportRevision, runtimeSessionId, sessionUnretained, target, ui]);
+    }, [catalogAgentId, catalogGateway, catalogSessionId, linkedSourceBlocked, modelReportPhase, modelReportRevision, runtimeSessionId, sessionAuthority?.node, sessionUnretained, target, ui]);
     // A bounded read-only confirmation pass. Reconnect/telemetry also refresh
     // the catalog; no timer ever resubmits a model mutation.
     const nativeSwitchId = !nativeSwitchSettled(sessionModelSnapshot.nativeSwitch?.status) ? sessionModelSnapshot.nativeSwitch?.id : undefined;
@@ -2003,13 +2100,20 @@ function makeLiveConversation(ui: NexusUi) {
               : 0)
           : (snapshot.conversationRevisions[`${mode}:${target}`] ?? 0);
     const seenConversationRevisions = useRef(new Map<string, number>());
-    const queueProjection = useMemo(
-      () =>
-        mode === "session" && !linkedSourceBlocked
-          ? ui.queueProjection(target, sessionAuthority)
-          : null,
-      [linkedSourceBlocked, mode, sessionAuthority, streamSnapshot, target, ui],
+    const outgoingRevision = useSyncExternalStore(
+      ui.sessionOutgoing?.subscribe ?? NO_DELETED_SUB,
+      ui.sessionOutgoing?.getRevision ?? NO_DELETED_VERSION,
     );
+    const queueProjection = useMemo(() => {
+      if (mode !== "session" || linkedSourceBlocked) return null;
+      const projection = ui.queueProjection(target, sessionAuthority);
+      return {
+        ...projection,
+        messages: projection.messages.filter((message) => !ui.sessionOutgoing?.replacesQueueRow(
+          sessionLaneKey, message.clientMessageId, message.state,
+        )),
+      };
+    }, [linkedSourceBlocked, mode, outgoingRevision, sessionAuthority, sessionLaneKey, streamSnapshot, target, ui]);
     const retryConfiguredPrompt = useCallback(async () => {
       if (
         mode !== "session" ||
@@ -2619,7 +2723,7 @@ function makeLiveConversation(ui: NexusUi) {
       const canonicalRows =
         mode === "session"
           ? ui.sessionConversationRows(target, operator, sessionAuthority)
-          : (rows ?? []);
+          : channelOutgoing.rows(outgoingScope, rows ?? []);
       const filtered = canonicalRows.filter((row) => {
         if (!row.mine || row.deliveryStatus === "not_delivered") return true;
         const rowMessageId = row.messageId?.trim() || null;
@@ -2641,6 +2745,9 @@ function makeLiveConversation(ui: NexusUi) {
       return stabilized;
     }, [
       laneMember,
+      channelOutgoing,
+      channelOutgoingVersion,
+      outgoingScope,
       mode,
       operator,
       rows,
@@ -2937,10 +3044,10 @@ function makeLiveConversation(ui: NexusUi) {
           runtimeSnapshot.runtime.presence === "offline"),
     );
     useEffect(() => {
-      if (exactRuntimeStopped && sessionAuthority?.sessionId) {
+      if (exactRuntimeStopped && sessionAuthority?.sessionId && !sessionAuthority.node) {
         ui.sessionStream.revokeNativeQueueForSession(sessionAuthority.sessionId);
       }
-    }, [exactRuntimeStopped, sessionAuthority?.sessionId, ui]);
+    }, [exactRuntimeStopped, sessionAuthority?.node, sessionAuthority?.sessionId, ui]);
     const queueSendNowGateway = sessionAuthority?.gatewayUrl ?? currentVisit.gateway;
     const queueSendNowBlocked = mode === "session"
       ? (sendNowDisabledReason({
@@ -2977,7 +3084,21 @@ function makeLiveConversation(ui: NexusUi) {
           target: displayTarget,
           ...(contractIdentity ? { identity: contractIdentity } : {}),
           operatorName: operator,
-          rows: filterActiveCompactionTranscriptRows(provedRows),
+          rows: filterActiveCompactionTranscriptRows(
+            mode === "session" && !linkedSourceBlocked && !sessionUnretained && !viewAs
+              ? ui.sessionOutgoing?.project(
+                sessionLaneKey, provedRows, operator, streamSnapshot.resolvedInterruptedReplacements,
+              ) ?? provedRows
+              : provedRows,
+          ),
+          ...(outgoingScope ? {
+            retryOutgoing: (rowId: string) => channelOutgoing.retry(outgoingScope, rowId, rows ?? []),
+          } : mode === "session" && !viewAs && ui.sessionOutgoing ? {
+            retryOutgoing: async (rowId: string) => {
+              requireSendReady();
+              await ui.retrySessionOutgoing(target, rowId, sessionAuthority);
+            },
+          } : {}),
           ...(threadDeleted || remoteUnreachable ? { readOnly: true } : {}),
           ...(remoteUnreachable
             ? {
@@ -3356,6 +3477,16 @@ function makeLiveConversation(ui: NexusUi) {
             }
             const answersGateway =
               answersSource !== undefined && rowsSourceRef.current ? rowsSourceRef.current.gateway : null;
+            if (mode === "thread" && outgoingScope && laneGateway) {
+              if (answersGateway && answersGateway !== laneGateway) {
+                throw new Error("This channel's source changed; nothing was sent");
+              }
+              return channelOutgoing.start(outgoingScope, transcriptRows.at(-1)?.key ?? null, operator, text, channelSourceIsCurrent,
+                (nonce, settle) => ui.send("thread", target, text, {
+                  gatewayUrl: laneGateway,
+                  threadAttempt: { clientMessageId: nonce, expectedThreadId: capturedThreadId, sourceGeneration: outgoingGeneration, settle },
+                }));
+            }
             const usesPrompt =
               mode === "session" &&
               ui.sessionTextUsesPrompt(target, text, sessionAuthority);
@@ -3364,21 +3495,114 @@ function makeLiveConversation(ui: NexusUi) {
               : null;
             const frozen =
               clientMessageId && sessionModelSnapshot.desired
-                ? ui.freezeSessionModelPrompt(
-                    target,
-                    {
-                      clientMessageId,
-                      text,
-                    },
-                    sessionAuthority,
-                  )
+                ? ui.freezeSessionModelPrompt(target, { clientMessageId, text }, sessionAuthority)
                 : null;
             if (clientMessageId && sessionModelSnapshot.desired && !frozen) {
-              throw new Error(
-                "The selected model no longer matches this exact session catalog.",
+              throw new Error("The selected model no longer matches this exact session catalog.");
+            }
+            // T-1275: if the user types and sends again after Stop interrupted a trailing
+            // operator message (before any assistant reply), start its retry first.
+            // Its acknowledgement is independent of the fresh prompt.
+            const deferredSameTextResolvedIds: string[] = [];
+            if (clientMessageId && answersSource === undefined) {
+              const currentRows = ui.sessionConversationRows(
+                target,
+                ui.identityName(),
+                sessionAuthority,
               );
+              const trailingInterrupted: Array<(typeof currentRows)[number]> = [];
+              for (let i = currentRows.length - 1; i >= 0; i -= 1) {
+                const candidate = currentRows[i]!;
+                if (!candidate.mine || candidate.tool || candidate.channel || candidate.evidence) {
+                  break;
+                }
+                const isInterrupted =
+                  candidate.deliveryStatus === "not_delivered" &&
+                  (candidate.interrupted === true ||
+                    candidate.deliveryReason === "Interrupted before reply");
+                if (isInterrupted && candidate.body.trim()) {
+                  trailingInterrupted.push(candidate);
+                }
+              }
+              trailingInterrupted.reverse();
+              // A same-text replacement still uses the original row.
+              for (let i = currentRows.length - 1; i >= 0; i -= 1) {
+                const candidate = currentRows[i]!;
+                if (!candidate.mine || candidate.tool || candidate.channel || candidate.evidence) continue;
+                const isInterrupted = candidate.deliveryStatus === "not_delivered" &&
+                  (candidate.interrupted === true || candidate.deliveryReason === "Interrupted before reply");
+                if (!isInterrupted || candidate.body.trim() !== text.trim()) continue;
+                const rowIds = [candidate.clientMessageId, candidate.messageId]
+                  .filter((id): id is string => typeof id === "string" && Boolean(id.trim()));
+                if (rowIds.length && !ui.hasPendingInterruptedResend(target, rowIds, sessionAuthority)) {
+                  deferredSameTextResolvedIds.push(...rowIds);
+                  break;
+                }
+              }
+              const resendSourceEpoch = ui.store.getSnapshot().sourceEpoch;
+              const resendSessionId = ui.memberForAgent(target, sessionAuthority)?.sessionId;
+              for (const interruptedRow of trailingInterrupted) {
+                const rowIds = [
+                  interruptedRow.clientMessageId,
+                  interruptedRow.messageId,
+                ].filter((id): id is string => typeof id === "string" && Boolean(id.trim()));
+                if (ui.hasPendingInterruptedResend(target, rowIds, sessionAuthority)) {
+                  continue;
+                }
+                if (interruptedRow.body.trim() === text.trim()) {
+                  continue;
+                }
+                const resendClientMessageId = ui.createSessionMessageId(target);
+                ui.registerInterruptedPromptReplacement(
+                  target,
+                  rowIds,
+                  resendClientMessageId,
+                  sessionAuthority,
+                );
+                ui.markQueueSaving(
+                  target,
+                  interruptedRow.body,
+                  resendClientMessageId,
+                  sessionAuthority,
+                );
+                void ui.send(mode, target, interruptedRow.body, {
+                  clientMessageId: resendClientMessageId,
+                  reuseInterruptedRow: true,
+                  ...(sessionAuthority ? { sessionAuthority } : {}),
+                }).catch((error) => {
+                  // A late refusal belongs only to this retry, never to the new
+                  // draft or another source/runtime with the same target name.
+                  if (ui.store.getSnapshot().sourceEpoch !== resendSourceEpoch ||
+                      ui.memberForAgent(target, sessionAuthority)?.sessionId !== resendSessionId ||
+                      ui.sessionLaneKey(target, sessionAuthority) !== sessionLaneKey) return;
+                  ui.clearInterruptedPromptReplacement(
+                    target,
+                    resendClientMessageId,
+                    sessionAuthority,
+                  );
+                  ui.markQueueFailed(
+                    target,
+                    interruptedRow.body,
+                    resendClientMessageId,
+                    error,
+                    sessionAuthority,
+                  );
+                  ui.ctx.fail(`nexus.resend_interrupted(${target})`, error);
+                });
+              }
+            }
+            if (liveKey !== undefined && liveSourceKey() !== liveKey) {
+              throw new Error("This conversation's source changed before sending; nothing was sent.");
             }
             if (clientMessageId) {
+              if (deferredSameTextResolvedIds.length > 0) {
+                ui.registerInterruptedPromptReplacement(
+                  target,
+                  deferredSameTextResolvedIds,
+                  clientMessageId,
+                  sessionAuthority,
+                );
+              }
               ui.markQueueSaving(
                 target,
                 text,
@@ -3394,6 +3618,7 @@ function makeLiveConversation(ui: NexusUi) {
                 clientMessageId
                   ? {
                       clientMessageId,
+                      ...(deferredSameTextResolvedIds.length ? { reuseInterruptedRow: true } : {}),
                       ...(frozen ? { modelPrompt: frozen } : {}),
                       ...(sessionAuthority ? { sessionAuthority } : {}),
                     }
@@ -3418,6 +3643,11 @@ function makeLiveConversation(ui: NexusUi) {
               );
             } catch (error) {
               if (clientMessageId) {
+                ui.clearInterruptedPromptReplacement(
+                  target,
+                  clientMessageId,
+                  sessionAuthority,
+                );
                 ui.markQueueFailed(
                   target,
                   text,
@@ -3449,6 +3679,7 @@ function makeLiveConversation(ui: NexusUi) {
         mode,
         claudeSession,
         streamSnapshot.turnActive,
+        streamSnapshot.resolvedInterruptedReplacements,
         contractIdentity,
         target,
         operator,
@@ -3458,6 +3689,11 @@ function makeLiveConversation(ui: NexusUi) {
         interactive,
         thread,
         queueProjection,
+        outgoingRevision,
+        linkedSourceBlocked,
+        sessionUnretained,
+        sessionLaneKey,
+        viewAs,
         queueSendNowBlocked,
         queueSendNowGateway,
         sessionAuthority,
@@ -3481,6 +3717,11 @@ function makeLiveConversation(ui: NexusUi) {
         remoteUnreachable,
         remoteUnreachableNode,
         laneGateway,
+        capturedThreadId,
+        channelOutgoing,
+        outgoingGeneration,
+        outgoingScope,
+        rows,
         laneSnapshot?.hasBefore,
         laneSnapshot?.loadingBefore,
         laneSnapshot?.state,
@@ -4738,6 +4979,9 @@ function sameConversationRow(
     a.clientMessageId !== b.clientMessageId ||
     a.deliveryStatus !== b.deliveryStatus ||
     a.deliveryReason !== b.deliveryReason ||
+    a.outgoingStatus !== b.outgoingStatus ||
+    a.outgoingReason !== b.outgoingReason ||
+    a.outgoingRetryable !== b.outgoingRetryable ||
     a.author !== b.author ||
     a.authorKind !== b.authorKind ||
     a.sessionId !== b.sessionId ||

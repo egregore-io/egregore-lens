@@ -1,5 +1,6 @@
 import type { NexusSnapshot } from "./store";
 import { useCallback, useEffect, useRef, useState } from "react";
+import { createChangeSignal } from "./changeSignal";
 
 export type LoopScheduler = "systemd" | "in-process";
 export type LoopKind = "reminder" | "script" | "watcher";
@@ -48,19 +49,16 @@ function isLoopsList(value: unknown): value is LoopsList {
   );
 }
 
-const loopsChangedListeners = new Set<() => void>();
+const loopsChanged = createChangeSignal();
 const loopsScopeCache = new Map<string, { data: LoopsList; globalData: LoopsList | null }>();
 
 /** Push signal from the Nexus plugin backend when local jobs/loops change (T-1159). */
 export function notifyLoopsChanged(): void {
-  for (const listener of [...loopsChangedListeners]) listener();
+  loopsChanged.notify();
 }
 
 export function subscribeLoopsChanged(listener: () => void): () => void {
-  loopsChangedListeners.add(listener);
-  return () => {
-    loopsChangedListeners.delete(listener);
-  };
+  return loopsChanged.subscribe(listener);
 }
 
 export function resetLoopsCacheForTest(): void {

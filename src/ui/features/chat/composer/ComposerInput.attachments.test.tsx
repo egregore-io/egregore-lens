@@ -1459,8 +1459,8 @@ describe("ComposerInput steer fork", () => {
     fireEvent.change(screen.getByRole("textbox"), {
       target: { value: "look at X instead" },
     });
-    // T-963: Stop stays reachable beside the send action while a draft waits.
-    expect(screen.getByRole("button", { name: "Stop" })).toBeTruthy();
+    // T-1277: single button switches from Stop to Send/Steer once text is entered.
+    expect(screen.queryByRole("button", { name: "Stop" })).toBeNull();
     expect(
       screen.queryByRole("group", { name: "Staged message delivery" }),
     ).toBeNull();

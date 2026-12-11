@@ -4,7 +4,7 @@
 // grants, and the inviter sees the other machine appear without a manual refresh.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { clearPeerLinksCache, type PeerLink } from "../linksApi";
+import { clearPeerLinksCache, notifyPeerLinksChanged, type PeerLink } from "../linksApi";
 import type { NexusUi } from "../runtime";
 import type { NexusSnapshot } from "../store";
 import { PeerLinksView } from "./PeerLinksView";
@@ -75,6 +75,16 @@ function setup() {
   };
   const ui = { store, openConversation: vi.fn(), ctx: { backend: { invoke } } } as unknown as NexusUi;
   return { ui, invoke, state };
+}
+
+// T-1170 audit B7: the view re-reads when the Gateway pushes a peer-links change
+// (members/events -> lens.nexus/link -> notifyPeerLinksChanged), not on a 3 s timer.
+async function pushPeerLinksChange() {
+  await act(async () => {
+    notifyPeerLinksChanged();
+    await Promise.resolve();
+    await Promise.resolve();
+  });
 }
 
 describe("Talk invites from Lens", () => {
@@ -158,9 +168,7 @@ describe("Talk invites from Lens", () => {
     state.consumed = true;
     state.links = [talkLink("box")];
     const listsBefore = invoke.mock.calls.filter(([verb]) => verb === "links_list").length;
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(3_500);
-    });
+    await pushPeerLinksChange();
     await waitFor(() => expect(screen.getByTestId("nexus-links-invite-used")).toBeTruthy());
     expect(invoke.mock.calls.filter(([verb]) => verb === "links_list").length).toBeGreaterThan(listsBefore);
     fireEvent.click(screen.getByText("Done"));
@@ -228,7 +236,7 @@ describe("Talk invites from Lens", () => {
     expect(help).toContain("pop-os");
   });
 
-  it("serializes background reads: a read held past two ticks still publishes Used and the machine, without overlap", async () => {
+  it("serializes background reads: changes pushed during a held read re-read once after it, without overlap", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     const { ui, invoke, state } = setup();
     const base = invoke.getMockImplementation()!;
@@ -258,13 +266,15 @@ describe("Talk invites from Lens", () => {
     state.consumed = true;
     state.links = [talkLink("box")];
     holdNext = true;
-    await act(async () => { await vi.advanceTimersByTimeAsync(3_200); });
+    await pushPeerLinksChange();
     expect(hold).not.toBeNull();
     const callsWhileHeld = invoke.mock.calls.filter(([verb]) => verb === "links_list").length;
-    await act(async () => { await vi.advanceTimersByTimeAsync(7_000); });
+    await pushPeerLinksChange();
+    await pushPeerLinksChange();
     expect(invoke.mock.calls.filter(([verb]) => verb === "links_list").length).toBe(callsWhileHeld);
     await act(async () => { hold!(); await Promise.resolve(); });
     await waitFor(() => expect(screen.getByTestId("nexus-links-invite-used").textContent).toContain("box"));
+    await waitFor(() => expect(invoke.mock.calls.filter(([verb]) => verb === "links_list").length).toBe(callsWhileHeld + 1));
     expect(maxInFlight).toBe(1);
   });
 
@@ -277,10 +287,11 @@ describe("Talk invites from Lens", () => {
     fireEvent.click(screen.getByTestId("nexus-links-create-submit"));
     await waitFor(() => expect(screen.getByTestId("nexus-links-invite-code")).toBeTruthy());
     state.consumed = true;
-    await act(async () => { await vi.advanceTimersByTimeAsync(3_500); });
+    await pushPeerLinksChange();
     await waitFor(() => expect(screen.getByTestId("nexus-links-invite-used")).toBeTruthy());
     fireEvent.click(screen.getByText("Done"));
     const settled = invoke.mock.calls.filter(([verb]) => verb === "links_list").length;
+    await pushPeerLinksChange();
     await act(async () => { await vi.advanceTimersByTimeAsync(12_000); });
     expect(invoke.mock.calls.filter(([verb]) => verb === "links_list").length).toBe(settled);
   });
@@ -297,20 +308,20 @@ describe("Talk invites from Lens", () => {
     // Used, but the list holds only an unrelated, newer Talk link (another invite's machine).
     state.consumed = true;
     state.links = [talkLink("aaa-other", REDEEMED_AT + 7)];
-    await act(async () => { await vi.advanceTimersByTimeAsync(3_500); });
+    await pushPeerLinksChange();
     await waitFor(() => expect(screen.getByTestId("nexus-links-invite-used")).toBeTruthy());
     expect(screen.getByTestId("nexus-links-invite-used").textContent).not.toContain("aaa-other");
     expect(screen.getByTestId("nexus-links-invite-used").textContent).toContain("Waiting");
 
     // A link with the admitted label but another creation time is a re-created link, not this one.
     state.links = [talkLink("aaa-other", REDEEMED_AT + 7), talkLink("box", REDEEMED_AT + 9_000)];
-    await act(async () => { await vi.advanceTimersByTimeAsync(3_500); });
+    await pushPeerLinksChange();
     expect(screen.getByTestId("nexus-links-invite-used").textContent).not.toContain("box");
     expect(screen.getByTestId("nexus-links-invite-used").textContent).toContain("Waiting");
 
     // Both rows, the unrelated one sorted first: only the exact redemption is named.
     state.links = [talkLink("aaa-other", REDEEMED_AT + 7), talkLink("box", REDEEMED_AT)];
-    await act(async () => { await vi.advanceTimersByTimeAsync(3_500); });
+    await pushPeerLinksChange();
     await waitFor(() => expect(screen.getByTestId("nexus-links-invite-used").textContent).toContain("box"));
     expect(screen.getByTestId("nexus-links-invite-used").textContent).not.toContain("aaa-other");
   });
@@ -324,20 +335,23 @@ describe("Talk invites from Lens", () => {
     fireEvent.click(screen.getByTestId("nexus-links-create-submit"));
     await waitFor(() => expect(screen.getByTestId("nexus-links-invite-code")).toBeTruthy());
     state.consumed = true; // the exact link was removed before Lens saw it
-    // Polls run every ~3 s; the first poll after the 60 s lookup ends it. Advance poll by poll:
-    // one long act() would hold React's updates until it ends.
-    for (let step = 0; step < 24; step += 1) {
-      await act(async () => { await vi.advanceTimersByTimeAsync(3_000); });
+    await pushPeerLinksChange();
+    await waitFor(() => expect(screen.getByTestId("nexus-links-invite-used").textContent).toContain("Waiting"));
+    // No more changes arrive: the 60 s lookup ends at its own deadline, without a read.
+    const beforeDeadline = invoke.mock.calls.filter(([verb]) => verb === "links_list").length;
+    for (let step = 0; step < 7; step += 1) {
+      await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
     }
     const used = screen.getByTestId("nexus-links-invite-used").textContent ?? "";
     expect(used).toContain("Used.");
     expect(used).not.toContain("Waiting");
     const settled = invoke.mock.calls.filter(([verb]) => verb === "links_list").length;
-    await act(async () => { await vi.advanceTimersByTimeAsync(12_000); });
+    expect(settled).toBe(beforeDeadline);
+    await pushPeerLinksChange();
     expect(invoke.mock.calls.filter(([verb]) => verb === "links_list").length).toBe(settled);
   });
 
-  it("times out one used invite's lookup without stopping polls another active invite needs", async () => {
+  it("times out one used invite's lookup without stopping the reads another active invite needs", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     const { ui, invoke } = setup();
     const expiresAt = Date.now() + 60 * 60_000;
@@ -367,26 +381,25 @@ describe("Talk invites from Lens", () => {
     await waitFor(() => expect(screen.getByTestId("nexus-links-invite-code")).toBeTruthy());
 
     live.aUsed = true; // A's exact link never appears (removed)
-    for (let step = 0; step < 24; step += 1) {
-      await act(async () => { await vi.advanceTimersByTimeAsync(3_000); });
+    await pushPeerLinksChange();
+    for (let step = 0; step < 7; step += 1) {
+      await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
     }
     const used = screen.getByTestId("nexus-links-invite-used").textContent ?? "";
     expect(used).toContain("Used.");
     expect(used).not.toContain("Waiting");
 
-    // B is still active: polling continues, and B's machine appears once B is redeemed.
+    // B is still active: the view keeps listening, and B's machine appears once B is redeemed.
     live.bUsed = true;
     live.links = [talkLink("beta", REDEEMED_AT + 100_000)];
     const before = invoke.mock.calls.filter(([verb]) => verb === "links_list").length;
-    for (let step = 0; step < 2; step += 1) {
-      await act(async () => { await vi.advanceTimersByTimeAsync(3_000); });
-    }
+    await pushPeerLinksChange();
     expect(invoke.mock.calls.filter(([verb]) => verb === "links_list").length).toBeGreaterThan(before);
     fireEvent.click(screen.getByText("Done"));
     await waitFor(() => expect(screen.getByTestId("nexus-link-card-beta")).toBeTruthy());
   });
 
-  it("an unreadable invite list keeps the open result polling only until the invite expires", async () => {
+  it("an unreadable invite list keeps the open result listening only until the invite expires", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     const { ui, invoke } = setup();
     const expiresAt = Date.now() + 20_000;
@@ -406,13 +419,53 @@ describe("Talk invites from Lens", () => {
     fireEvent.click(screen.getByTestId("nexus-links-open-add"));
     fireEvent.click(screen.getByTestId("nexus-links-create-submit"));
     await waitFor(() => expect(screen.getByTestId("nexus-links-invite-code")).toBeTruthy());
-    for (let step = 0; step < 10; step += 1) {
-      await act(async () => { await vi.advanceTimersByTimeAsync(3_000); });
+    const beforePush = invoke.mock.calls.filter(([verb]) => verb === "links_list").length;
+    await pushPeerLinksChange();
+    await waitFor(() => expect(invoke.mock.calls.filter(([verb]) => verb === "links_list").length).toBe(beforePush + 1));
+    for (let step = 0; step < 3; step += 1) {
+      await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
     }
     const settled = invoke.mock.calls.filter(([verb]) => verb === "links_list").length;
-    for (let step = 0; step < 4; step += 1) {
-      await act(async () => { await vi.advanceTimersByTimeAsync(3_000); });
+    expect(settled).toBe(beforePush + 1);          // the expiry passed without a read
+    await pushPeerLinksChange();
+    expect(invoke.mock.calls.filter(([verb]) => verb === "links_list").length).toBe(settled);
+  });
+
+  it("never re-reads on a timer while an invite waits: only a pushed change reads", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const { ui, invoke } = setup();
+    render(<PeerLinksView ui={ui} onBack={vi.fn()} />);
+    await waitFor(() => expect(screen.getByTestId("nexus-links-open-add")).toBeTruthy());
+    fireEvent.click(screen.getByTestId("nexus-links-open-add"));
+    fireEvent.click(screen.getByTestId("nexus-links-create-submit"));
+    await waitFor(() => expect(screen.getByTestId("nexus-links-invite-code")).toBeTruthy());
+    const settled = invoke.mock.calls.filter(([verb]) => verb === "links_list").length;
+    for (let step = 0; step < 3; step += 1) {
+      await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
     }
     expect(invoke.mock.calls.filter(([verb]) => verb === "links_list").length).toBe(settled);
+    await pushPeerLinksChange();
+    await waitFor(() => expect(invoke.mock.calls.filter(([verb]) => verb === "links_list").length).toBe(settled + 1));
+  });
+
+  it("removes an existing active invite at expiry and stops listening without a network read", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const { ui, invoke } = setup();
+    render(<PeerLinksView ui={ui} onBack={vi.fn()} />);
+    await waitFor(() => expect(screen.getByTestId("nexus-link-invite-inv_talk")).toBeTruthy());
+
+    // An invite loaded on mount keeps the view listening without opening its result.
+    const beforePush = invoke.mock.calls.filter(([verb]) => verb === "links_list").length;
+    await pushPeerLinksChange();
+    expect(invoke.mock.calls.filter(([verb]) => verb === "links_list").length).toBe(beforePush + 1);
+    const settled = invoke.mock.calls.length;
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(15 * 60_000 + 1); });
+    expect(invoke.mock.calls.length).toBe(settled);
+    expect.soft(screen.queryByTestId("nexus-link-invite-inv_talk")).toBeNull();
+    expect.soft(screen.queryByTestId("nexus-links-empty")).not.toBeNull();
+
+    await pushPeerLinksChange();
+    expect(invoke.mock.calls.length).toBe(settled);
   });
 });

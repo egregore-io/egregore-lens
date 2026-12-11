@@ -44,7 +44,7 @@ def store(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setattr(appspace_mod, "CACHE_ROOT", tmp_path / "cache")
     monkeypatch.setattr(helpers_mod, "LENS_DATA_HOME", tmp_path)
     monkeypatch.setattr("lens.domains.projects.crud.emit_change", lambda *a, **k: None)
-    monkeypatch.setattr("lens.domains.projects.action_items.emit_change", lambda *a, **k: None)
+    monkeypatch.setattr("lens.domains.projects.action_items.emit_change", lambda *a, **k: None, raising=False)
     monkeypatch.setattr("lens.domains.projects.action_columns.emit_change", lambda *a, **k: None, raising=False)
     return db_path
 

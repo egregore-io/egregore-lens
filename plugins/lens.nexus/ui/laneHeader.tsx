@@ -561,13 +561,13 @@ function useAgentLaneHeader(ui: NexusUi, params: LaneParams, binding: SurfaceRen
           headerViewerKey,
         )?.runtime ?? null)
       : null;
-  const remoteFleetRuntime =
-    liveAuthority && isRemoteLane && allowRemoteTerminal && !sessionUnretained
+  const exactFleetRuntime =
+    liveAuthority && allowRemoteTerminal && !sessionUnretained && !snapshot.gatewayOffline
       ? findExactRuntimeForMember(snapshot.runtimes, {
           agentId: liveAuthority.agentId,
           sessionId: liveAuthority.sessionId,
           name: liveMember?.name ?? target,
-          remote: true,
+          remote: isRemoteLane,
           node: memberNode ?? remoteNodeOf(liveMember) ?? null,
         })
       : null;
@@ -575,11 +575,11 @@ function useAgentLaneHeader(ui: NexusUi, params: LaneParams, binding: SurfaceRen
     ? runtimeSnapshot.phase === "ready"
       ? (runtimeSnapshot.runtime ?? null)
       : runtimeSnapshot.phase === "awaitingSnapshot"
-        ? cachedHeaderRuntime
+        ? (cachedHeaderRuntime ?? exactFleetRuntime)
         : null
     : restRead && restRead.owner === liveAuthority
       ? restRead.runtime
-      : remoteFleetRuntime;
+      : exactFleetRuntime;
   // Only a last-proved exact lane supplies terminal presentation. Its daemon
   // connection is independent of Gateway status (including C6 stale-PID loss).
   // Every new attach still revalidates the local agent/session at the daemon.

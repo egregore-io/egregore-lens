@@ -1,0 +1,168 @@
+// @vitest-environment jsdom
+/**
+ * T-1170 audit step 1, defect 1 (D4): profile, agent, scaffold, instruction,
+ * agent-setting and display-shape changes arrive on Lens core's lanes
+ * (lens.core/settings, lens.core/sessions) and become the window events that
+ * `subscribe(channel)` / `useSubscribe(channel)` listen to. Before, those
+ * listeners waited on raw native channels nothing emitted, so the pages never
+ * refreshed.
+ */
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { createElement, type ReactNode } from "react";
+import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
+import { LensRuntimeProvider } from "../LensRuntimeProvider";
+import { createTestRuntime } from "../implementations/testRuntime";
+import { onDisplayShapeUpdated } from "../implementations/tauriCommands";
+import { useDisplayWindow } from "@/stores/session/sessions/displayShape/useDisplayWindow";
+
+const subscribeLane = vi.fn();
+vi.mock("./laneChannel", () => ({ subscribeLane: (...args: unknown[]) => subscribeLane(...args) }));
+
+import { CHANNEL_WINDOW_EVENTS, SESSIONS_LANE, SETTINGS_LANE, subscribeCoreNoticeLanes } from "./coreLanes";
+
+const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+type Handler = (event: { type: string; payload: unknown; seq: number }) => void;
+
+describe("core notice lanes -> window events", () => {
+  afterEach(() => {
+    cleanup();
+    subscribeLane.mockReset();
+  });
+
+  it("maps every settings and session notice onto its channel's window event, as Lens core, and closes", async () => {
+    const handlers: Record<string, Handler> = {};
+    const gaps: Record<string, (reason: string) => void> = {};
+    const close = vi.fn();
+    subscribeLane.mockImplementation(async (lane: string, handler: Handler, options: { pluginId: string; onGap: (r: string) => void }) => {
+      expect(options.pluginId).toBe("lens.core");
+      handlers[lane] = handler;
+      gaps[lane] = options.onGap;
+      return { channelId: lane, ack: { ok: true }, close };
+    });
+    const seen: Array<[string, unknown]> = [];
+    const names = Object.values(CHANNEL_WINDOW_EVENTS);
+    const listeners = names.map((name) => {
+      const fn = (event: Event) => seen.push([name, (event as CustomEvent).detail]);
+      window.addEventListener(name, fn);
+      return [name, fn] as const;
+    });
+    try {
+      const stop = subscribeCoreNoticeLanes();
+      await flush();
+      expect(Object.keys(handlers).sort()).toEqual([SESSIONS_LANE, SETTINGS_LANE].sort());
+      handlers[SETTINGS_LANE]({ type: "profile.changed", seq: 1, payload: { key: "p1", id: "p1" } });
+      handlers[SETTINGS_LANE]({ type: "agent.changed", seq: 2, payload: { key: "bot", id: "bot", deleted: true } });
+      handlers[SETTINGS_LANE]({ type: "scaffold_profile.changed", seq: 3, payload: { key: "s" } });
+      handlers[SETTINGS_LANE]({ type: "scaffold_configs.changed", seq: 4, payload: { key: "s" } });
+      handlers[SETTINGS_LANE]({ type: "instructions.changed", seq: 5, payload: { key: "s1" } });
+      handlers[SETTINGS_LANE]({ type: "agent_settings.changed", seq: 6, payload: { key: "s1" } });
+      handlers[SESSIONS_LANE]({ type: "display_shape.updated", seq: 1, payload: { session_id: "s9", shape_revision: "r2" } });
+      expect(seen).toEqual([
+        [CHANNEL_WINDOW_EVENTS.profiles_changed, { key: "p1", id: "p1" }],
+        [CHANNEL_WINDOW_EVENTS.agents_changed, { key: "bot", id: "bot", deleted: true }],
+        [CHANNEL_WINDOW_EVENTS.scaffold_profiles_changed, { key: "s" }],
+        [CHANNEL_WINDOW_EVENTS.scaffold_configs_changed, { key: "s" }],
+        [CHANNEL_WINDOW_EVENTS.instructions_changed, { key: "s1" }],
+        [CHANNEL_WINDOW_EVENTS.agent_settings_changed, { key: "s1" }],
+        [CHANNEL_WINDOW_EVENTS.display_shape_updated, { session_id: "s9", shape_revision: "r2" }],
+      ]);
+      seen.length = 0;
+      gaps[SETTINGS_LANE]("evicted");
+      expect(seen.map(([name]) => name).sort()).toEqual([
+        CHANNEL_WINDOW_EVENTS.agent_settings_changed,
+        CHANNEL_WINDOW_EVENTS.agents_changed,
+        CHANNEL_WINDOW_EVENTS.instructions_changed,
+        CHANNEL_WINDOW_EVENTS.profiles_changed,
+        CHANNEL_WINDOW_EVENTS.scaffold_configs_changed,
+        CHANNEL_WINDOW_EVENTS.scaffold_profiles_changed,
+      ].sort());
+      expect(seen.every(([, detail]) => (detail as { resync?: boolean }).resync === true)).toBe(true);
+      stop();
+      expect(close).toHaveBeenCalledTimes(2);
+    } finally {
+      for (const [name, fn] of listeners) window.removeEventListener(name, fn);
+    }
+  });
+
+  it("reuses the existing refresh events for sessions, projects and the board", () => {
+    expect(CHANNEL_WINDOW_EVENTS.sessions_changed).toBe("lens:sessions-refresh");
+    expect(CHANNEL_WINDOW_EVENTS.projects_changed).toBe("lens:projects-refresh");
+    expect(CHANNEL_WINDOW_EVENTS.action_items_changed).toBe("lens:action-items-refresh");
+  });
+
+  it("refreshes a mounted display window on a sessions-lane gap without losing exact-session routing", async () => {
+    const handlers: Record<string, Handler> = {};
+    const gaps: Record<string, (reason: string) => void> = {};
+    subscribeLane.mockImplementation(async (lane: string, handler: Handler, options: { onGap: (reason: string) => void }) => {
+      handlers[lane] = handler;
+      gaps[lane] = options.onGap;
+      return { channelId: lane, ack: { ok: true }, close: vi.fn() };
+    });
+    let revision = "r1";
+    const getWindow = vi.fn(async (sessionId: string) => ({
+      session_id: sessionId,
+      shape_revision: revision,
+      pact_head_id: `head-${revision}`,
+      rows: [{ row_id: `row-${revision}`, row_kind: "message", order_key: "1", depth: 0, collapsed: 0 }],
+      visible_start_order_key: "1",
+      visible_end_order_key: "1",
+      padded_start_order_key: "1",
+      padded_end_order_key: "1",
+      pact_viewport_selector: "",
+      layout_measurements: {},
+      total_rows: 1,
+      has_before: false,
+      has_after: false,
+    }));
+    const base = createTestRuntime();
+    const runtime = createTestRuntime({
+      display: { ...base.display, indexDisplayShape: vi.fn().mockResolvedValue({}), getWindow },
+      events: { ...base.events, onDisplayShapeUpdated },
+    });
+    const wrapper = ({ children }: { children: ReactNode }) =>
+      createElement(LensRuntimeProvider, { runtime, children });
+    const stop = subscribeCoreNoticeLanes();
+    try {
+      const { result, unmount } = renderHook(() => useDisplayWindow("s9", { hydrate: false }), { wrapper });
+      await waitFor(() => expect(result.current.shapeRevision).toBe("r1"));
+
+      revision = "r2";
+      await act(async () => {
+        handlers[SESSIONS_LANE]({ type: "display_shape.updated", seq: 1, payload: { session_id: "other", shape_revision: revision } });
+        handlers[SESSIONS_LANE]({ type: "display_shape.updated", seq: 2, payload: { shape_revision: revision } });
+      });
+      expect(getWindow).toHaveBeenCalledTimes(1);
+      expect(result.current.shapeRevision).toBe("r1");
+
+      await act(async () => {
+        handlers[SESSIONS_LANE]({ type: "display_shape.updated", seq: 3, payload: { session_id: "s9", shape_revision: revision } });
+      });
+      await waitFor(() => expect(result.current.shapeRevision).toBe("r2"));
+      expect(getWindow).toHaveBeenCalledTimes(2);
+
+      revision = "r3";
+      await act(async () => { gaps[SETTINGS_LANE]("evicted"); });
+      expect(getWindow).toHaveBeenCalledTimes(2);
+      // The bridge emits { resync: true, reason }, with no session_id.
+      await act(async () => { gaps[SESSIONS_LANE]("evicted"); });
+      await waitFor(() => expect(result.current.shapeRevision).toBe("r3"));
+      expect(result.current.rows.map((row) => row.rowId)).toEqual(["row-r3"]);
+      expect(getWindow).toHaveBeenCalledTimes(3);
+      expect(getWindow.mock.calls.map(([sessionId]) => sessionId)).toEqual(["s9", "s9", "s9"]);
+
+      unmount();
+      await act(async () => { gaps[SESSIONS_LANE]("evicted"); });
+      expect(getWindow).toHaveBeenCalledTimes(3);
+    } finally {
+      stop();
+    }
+  });
+
+  it("a host without the lane door (tests, previews) is a no-op", async () => {
+    subscribeLane.mockRejectedValue(new Error("no backend"));
+    const stop = subscribeCoreNoticeLanes();
+    await flush();
+    expect(() => stop()).not.toThrow();
+  });
+});

@@ -4,6 +4,7 @@
 // into the bottom split, created if absent; nothing opens to the right.
 import { describe, expect, it } from "vitest";
 import {
+  closeRegion,
   createDefaultLayout,
   createIdFactory,
   findOpenTab,
@@ -15,6 +16,7 @@ import {
   openTab,
   replaceRegionSurface,
   restoreRegion,
+  surfaceIdsInTree,
   type IdFactory,
 } from "../layoutReducer";
 import {
@@ -67,18 +69,39 @@ function mainTree(state: WorkbenchLayoutState) {
 }
 
 describe("the default placement table (main-v3)", () => {
-  it("puts chat, files, tickets, pages and plugin views in the top pane; terminals and the browser in the bottom split; nothing right", () => {
+  // T-910 railfix (Owner, 2026-12-10; replaces "puts chat, files, tickets, pages and plugin
+  // views in the top pane; terminals and the browser in the bottom split; nothing right"):
+  // the window's static Files and Browser tabs default to the right rail.
+  it("puts chat, tickets, pages and plugin views in the top pane; terminals in the bottom split; Files and the Browser in the right rail; nothing to the right pane", () => {
     expect(DEFAULT_PANE_TARGET).toEqual({
       chat: "main",
-      file: "main",
+      file: "rail",
       ticket: "main",
       page: "main",
       plugin: "main",
       terminal: "bottom",
-      browser: "bottom",
+      browser: "rail",
       other: "current",
     });
     expect(Object.values(DEFAULT_PANE_TARGET)).not.toContain("right");
+  });
+
+  it("railfix: an untargeted Files or Browser open lands in the right rail, never in the work area", () => {
+    let { state, ids } = mk();
+    const mainBefore = mainTree(state);
+    const files = openTab(state, { kind: "files", title: "Editor" }, ids);
+    state = files.state;
+    const browser = openTab(state, { kind: "browser", title: "Browser" }, ids);
+    state = browser.state;
+    expect(mainTree(state)).toEqual(mainBefore);
+    const rail = surfaceIdsInTree(state.regions.right.tree);
+    expect(rail).toEqual(expect.arrayContaining([files.surfaceId, browser.surfaceId]));
+    expect(state.regions.right.mode).toBe("open");
+    // A second open is the same tab (one instance per thing), still in the rail.
+    const again = openTab(state, { kind: "files", title: "Editor" }, ids);
+    expect(again.jumped).toBe(true);
+    expect(again.surfaceId).toBe(files.surfaceId);
+    expect(Object.values(again.state.surfaces).filter((surface) => surface.kind === "files")).toHaveLength(1);
   });
 
   // T-910 r2 (Owner: "by default tabs don't show on main"): a chat, a ticket
@@ -92,7 +115,9 @@ describe("the default placement table (main-v3)", () => {
     state = chat.state;
     expect(leafTabIds(treeLeaves(mainTree(state))[0]!)).toEqual([chat.surfaceId]);
     expect(state.surfaces[rootChat]).toBeUndefined();
-    const files = openTab(state, { kind: "files", title: "Editor" }, ids);
+    // T-910 railfix: Files defaults to the rail; brought into main by name (as "Open as
+    // tab in main" does), it joins as a tab and stays (was: the default open).
+    const files = openTab(state, { kind: "files", title: "Editor" }, ids, { target: "main" });
     state = files.state;
     const task = openTab(state, ticket("T-1010"), ids);
     state = task.state;
@@ -126,7 +151,9 @@ describe("the default placement table (main-v3)", () => {
     const before = mainTree(state);
     expect(before.type).toBe("split");
 
-    const browser = openTab(state, { kind: "browser", title: "Browser" }, ids);
+    // T-910 railfix: the Browser defaults to the rail; named to the bottom split it
+    // makes the same work-area-wide split (was: the default open).
+    const browser = openTab(state, { kind: "browser", title: "Browser" }, ids, { target: "bottom" });
     state = browser.state;
     const root = mainTree(state) as TileSplit;
     expect(root.type).toBe("split");
@@ -207,6 +234,25 @@ describe("one instance per thing", () => {
     const again = openTab(floated, nexusChat("plank"), ids);
     expect(again).toMatchObject({ jumped: true, surfaceId: chat.surfaceId });
     expect(again.state.floating.map((overlay) => overlay.ref.surfaceId)).toContain(chat.surfaceId);
+  });
+
+  it("refreshes the caller context when a direct Files open floats the parked instance", () => {
+    const { state, ids } = mk();
+    const firstScope = { mode: "fixed", target: { kind: "egregore.session", id: "session-1" } } as const;
+    const nextScope = { mode: "fixed", target: { kind: "egregore.session", id: "session-2" } } as const;
+    const files = openTab(state, {
+      kind: "files", title: "Files", contextScopeBinding: firstScope, params: { filesMode: "browse" },
+    }, ids);
+    const parked = closeRegion(files.state, "right");
+    const result = openTab(parked, {
+      kind: "files", title: "Editor", contextScopeBinding: nextScope, params: { filesMode: "edit" },
+    }, ids, { rightRailLockedClosed: true });
+    expect(result.surfaceId).toBe(files.surfaceId);
+    expect(result.state.regions.right.mode).toBe("closed");
+    expect(result.state.floating.map(({ ref }) => ref.surfaceId)).toContain(files.surfaceId);
+    expect(result.state.surfaces[files.surfaceId]).toMatchObject({
+      title: "Editor", contextScopeBinding: nextScope, params: { filesMode: "edit" },
+    });
   });
 
   it("a jump refreshes the per-open bindings like any open (C8): the opener owns the context it passes", () => {

@@ -93,6 +93,22 @@ export function regionHasExclusiveOccupant(
   );
 }
 
+/**
+ * T-910 railfix r3: the ONE check for a default (untargeted) open of the
+ * window's Files or Browser tab into the right rail. A rail the view keeps
+ * closed, or one held by a takeover (an exclusive claim, e.g. the Coding
+ * view's Changes and Tasks), keeps its owner: the tab floats instead, as the
+ * Files route does (openWorkspaceFilesPane's seat check). The pane door
+ * (paneActivation) and the reducer's openTab "rail" route both ask this.
+ */
+export function rightRailRefusesDefaultOpen(
+  state: WorkbenchLayoutState,
+  rightLockedClosed: boolean,
+  excludingSurfaceId?: string,
+): boolean {
+  return rightLockedClosed || regionHasExclusiveOccupant(state, "right", excludingSurfaceId);
+}
+
 export function assertRegionHasCapacity(
   state: WorkbenchLayoutState,
   regionId: RegionId,

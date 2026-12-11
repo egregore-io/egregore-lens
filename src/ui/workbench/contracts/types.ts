@@ -652,6 +652,8 @@ export type ChatComposerContract = {
    * per-backend — absent means the backend can't steer and the UI must not
    * offer it. (Owner 2026-07-11: hooks/steer are Lens-core generics.) */
   steer?(input: ChatInput): Promise<void> | void;
+  /** Retry a proved failed outgoing row in place; the source owns its exact identity and admission. */
+  retryOutgoing?(rowId: string): Promise<void> | void;
   /** Honest adapter semantics for the immediate active-turn action. */
   redirectMode?: "native_steer" | "interrupt_and_send" | "none";
   sendQueued?(ids?: string[]): Promise<void> | void;

@@ -66,7 +66,7 @@ export function UsageStripEditor() {
       {keys.length ? (
         <ol aria-label="Shown on the strip">
           {keys.map((key, index) => {
-            const label = usageStripAccountLabel(key);
+            const label = usageStripAccountLabel(key, accounts);
             return (
               <li key={key} ref={(element) => {
                 if (element) rows.current.set(key, element);
@@ -96,7 +96,7 @@ export function UsageStripEditor() {
       {available.length ? (
         <ul aria-label="Available accounts">
           {available.map((key) => {
-            const label = usageStripAccountLabel(key);
+            const label = usageStripAccountLabel(key, accounts);
             return (
               <li key={key}>
                 <span>{label}</span>

@@ -40,6 +40,24 @@ class MessagesResource(Resource):
         )
         return Ok()
 
+    async def post_with_receipt(
+        self, thread: str, body: str, *, client_message_id: str,
+        idempotency_key: str, expected_thread_id: str | None = None,
+    ) -> MessageSent:
+        """One correlated channel post; its durable ID still comes from Nexus."""
+        transport = await self._transport()
+        payload: dict[str, Any] = {
+            "to": {"verb": "post", "thread": thread}, "body": body, "clientMessageId": client_message_id,
+            "idempotencyKey": idempotency_key,
+        }
+        if expected_thread_id is not None:
+            payload["expectedThreadId"] = expected_thread_id
+        answer = await transport.post("/api/v1/messages", payload)
+        message_id = answer.get("messageId") if isinstance(answer, dict) else None
+        if not isinstance(message_id, str) or not message_id.strip():
+            raise NexusProtocolError("the Gateway acknowledged the post without a message id")
+        return MessageSent.model_validate(answer)
+
     async def dm(self, name: str, body: str) -> Ok:
         transport = await self._transport()
         await transport.post(

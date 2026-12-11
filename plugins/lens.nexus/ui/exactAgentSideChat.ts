@@ -114,6 +114,7 @@ export function exactAgentSideChatBinding(
   name: string,
 ): ChatPaneBinding {
   const node = identity.node?.trim().toLowerCase() || undefined;
+  const agentId = identity.agentId.trim();
   return {
     resolverId: NEXUS_CONVERSATION_RESOLVER_ID,
     target: {
@@ -126,7 +127,7 @@ export function exactAgentSideChatBinding(
     bindingRef: {
       subject: {
         kind: NEXUS_AGENT_BINDING_KIND,
-        id: node ? `${identity.agentId}@${node}` : identity.agentId,
+        id: node && !agentId.includes("@") ? `${agentId}@${node}` : agentId,
         label: name,
       },
       title: name,

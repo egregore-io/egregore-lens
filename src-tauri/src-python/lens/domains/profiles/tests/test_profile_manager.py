@@ -74,7 +74,7 @@ def test_get_current_ref_deferred_to_p6(tmp_path):
 
 
 def test_rename_persists(tmp_path, monkeypatch):
-    monkeypatch.setattr("lens.domains.profiles.manager.emit_change", lambda *a, **k: None)
+    monkeypatch.setattr("lens.domains.profiles.manager.publish_core", lambda *a, **k: None)
     store = ProfileStore.for_root(tmp_path)
     svc = ProfileManager(store=store)
     _seed(store, "p1", "Old Name")

@@ -1,7 +1,12 @@
-import { type ComponentProps, type ComponentType, createElement, useCallback, useDeferredValue, useMemo, useSyncExternalStore } from "react";
+import { type ComponentProps, type ComponentType, createElement, useCallback, useContext, useDeferredValue, useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import type { Root } from "hast";
 import { visit } from "unist-util-visit";
 import { defaultRehypePlugins, defaultRemarkPlugins, Streamdown } from "streamdown";
+import { useLensRuntimeOptional } from "@/runtime";
+import {
+  resolveMarkdownImageTarget,
+  WORKSPACE_IMAGE_SENTINEL_PREFIX,
+} from "./markdownWorkspaceImages";
 import { ReferenceBudget, useReferenceSlot } from "@/ui/features/references/ReferenceBudget";
 import { ReferenceAnchor } from "@/ui/features/references/ReferenceLink";
 import { useReferenceScope } from "@/ui/features/references/ReferenceScope";
@@ -156,8 +161,10 @@ export type StreamdownMarkdownProps = {
   htmlAsText?: boolean | "allow-br";
   /** Relative destinations have no document base on this surface. */
   relativeLinksAsText?: boolean;
-  /** Absolute path of the Markdown file being previewed, for resolving relative file links. */
+  /** Absolute path of the Markdown file being previewed, for resolving relative file links and images. */
   documentPath?: string | null;
+  /** Workspace/repo root confining relative images inside the previewed Markdown file. */
+  workspaceRoot?: string | null;
   /** Where http(s) links open on click ("in-app" for chat, "external" for Markdown file preview). */
   webLinkTarget?: MarkdownWebLinkTarget;
 };
@@ -177,17 +184,44 @@ function plainRelativeLinks() {
   });
 }
 
-function rehypeResolveDocumentLinks(options?: { documentPath?: string | null }) {
+function rehypeResolveDocumentLinks(options?: {
+  documentPath?: string | null;
+  workspaceRoot?: string | null;
+}) {
   const documentPath = options?.documentPath;
+  const workspaceRoot = options?.workspaceRoot ?? null;
   return (tree: Root) => {
     if (!documentPath || !documentPath.startsWith("/")) return;
     visit(tree, "element", (node) => {
-      if (node.tagName !== "a") return;
-      const href = node.properties?.href;
-      if (typeof href !== "string") return;
-      const resolved = resolveDocumentRelativeHref(href, documentPath);
-      if (resolved) {
-        node.properties.href = resolved;
+      if (node.tagName === "a") {
+        const href = node.properties?.href;
+        if (typeof href !== "string") return;
+        const resolved = resolveDocumentRelativeHref(href, documentPath);
+        if (resolved) {
+          node.properties.href = resolved;
+        }
+        return;
+      }
+      if (node.tagName === "img") {
+        const props = node.properties ?? (node.properties = {});
+        // Strip any author-supplied internal marker attributes before resolving `src`.
+        delete props.dataLensWorkspaceImage;
+        delete props.dataLensWorkspaceRoot;
+        delete props["data-lens-workspace-image"];
+        delete props["data-lens-workspace-root"];
+        const src = props.src;
+        if (typeof src !== "string") return;
+        const decision = resolveMarkdownImageTarget(src, documentPath, workspaceRoot);
+        if (decision.kind === "https") {
+          props.src = decision.url;
+        } else if (decision.kind === "workspace") {
+          props.dataLensWorkspaceImage = decision.resolvedPath;
+          props.dataLensWorkspaceRoot = decision.root;
+          props.src = `${WORKSPACE_IMAGE_SENTINEL_PREFIX}${encodeURIComponent(decision.resolvedPath)}`;
+        } else {
+          // Force rehype-harden to render `[Image blocked: <alt>]` for any disallowed scheme/escape.
+          props.src = "javascript:blocked";
+        }
       }
     });
   };
@@ -218,6 +252,7 @@ function sanitizeWithTrailingPunct(): RehypePlugins[number] {
         ...schema.attributes,
         a: [...(schema.attributes?.a ?? []), "dataLensGeneratedPunct"],
         code: [...(schema.attributes?.code ?? []), "dataLensShellFence"],
+        img: [...(schema.attributes?.img ?? []), "dataLensWorkspaceImage", "dataLensWorkspaceRoot"],
       },
     },
   ] as RehypePlugins[number];
@@ -268,8 +303,92 @@ const REMEND_OPTIONS = {
   ],
 } satisfies ComponentProps<typeof Streamdown>["remend"];
 
+type ImageProps = ComponentProps<"img"> & {
+  node?: unknown;
+  "data-lens-workspace-image"?: string;
+  "data-lens-workspace-root"?: string;
+};
+
+function WorkspaceAwareImage({
+  node: _ignoredNode,
+  "data-lens-workspace-image": workspaceImagePath,
+  "data-lens-workspace-root": workspaceImageRoot,
+  src,
+  alt,
+  ...rest
+}: ImageProps) {
+  void _ignoredNode;
+  const linkOptions = useContext(MarkdownLinkOptionsContext);
+  const runtime = useLensRuntimeOptional();
+  const artifacts = runtime?.artifacts ?? null;
+  const isWorkspaceImage = Boolean(
+    linkOptions.documentPath &&
+      workspaceImagePath &&
+      workspaceImageRoot &&
+      typeof src === "string" &&
+      src.startsWith(WORKSPACE_IMAGE_SENTINEL_PREFIX),
+  );
+  const [state, setState] = useState<{
+    key: string;
+    status: "resolved" | "blocked";
+    url?: string;
+  } | null>(null);
+  const requestKey = isWorkspaceImage ? `${workspaceImageRoot}\0${workspaceImagePath}` : "";
+
+  useEffect(() => {
+    if (!isWorkspaceImage || !workspaceImagePath || !workspaceImageRoot) return;
+    if (!artifacts?.artifactUrlForPath) {
+      setState({ key: requestKey, status: "blocked" });
+      return;
+    }
+    let cancelled = false;
+    void (async () => {
+      try {
+        if (artifacts.registerArtifactRoot) {
+          await artifacts.registerArtifactRoot("project", workspaceImageRoot, {
+            mode: "images",
+          });
+        }
+        const resolvedUrl = await artifacts.artifactUrlForPath(
+          "project",
+          workspaceImagePath,
+          workspaceImageRoot,
+          { mode: "images" },
+        );
+        if (cancelled) return;
+        setState({ key: requestKey, status: "resolved", url: resolvedUrl });
+      } catch {
+        if (cancelled) return;
+        setState({ key: requestKey, status: "blocked" });
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [artifacts, isWorkspaceImage, requestKey, workspaceImagePath, workspaceImageRoot]);
+
+  if (!isWorkspaceImage) {
+    return <img {...rest} src={src} alt={alt} />;
+  }
+
+  if (!state || state.key !== requestKey) {
+    return null;
+  }
+
+  if (state.status === "blocked" || !state.url) {
+    return (
+      <span className="inline-block bg-gray-200 dark:bg-gray-700 text-gray-600 dark:text-gray-400 px-3 py-1 rounded text-sm">
+        [Image blocked: {alt || "No description"}]
+      </span>
+    );
+  }
+
+  return <img {...rest} src={state.url} alt={alt} />;
+}
+
 const DEFAULT_MD_COMPONENTS: AssistantMarkdownComponents = {
   a: ReferenceAwareLink,
+  img: WorkspaceAwareImage,
   code: ChatCodeBlock,
   table: ChatMarkdownTable,
   inlineCode({ children, className, node, ...props }) {
@@ -301,6 +420,7 @@ export default function StreamdownMarkdown({
   htmlAsText,
   relativeLinksAsText,
   documentPath,
+  workspaceRoot,
   webLinkTarget,
 }: StreamdownMarkdownProps) {
   const rehypePlugins = useMemo<RehypePlugins>(() => {
@@ -308,7 +428,10 @@ export default function StreamdownMarkdown({
       return htmlAsText ? PLAIN_LINKS_HTML_AS_TEXT_REHYPE : PLAIN_LINKS_REHYPE;
     }
     if (documentPath && documentPath.startsWith("/")) {
-      const resolvePlugin: RehypePlugins[number] = [rehypeResolveDocumentLinks, { documentPath }];
+      const resolvePlugin: RehypePlugins[number] = [
+        rehypeResolveDocumentLinks,
+        { documentPath, workspaceRoot: workspaceRoot ?? null },
+      ];
       return htmlAsText
         ? [resolvePlugin, ...HTML_AS_TEXT_REHYPE]
         : [
@@ -320,7 +443,7 @@ export default function StreamdownMarkdown({
           ];
     }
     return htmlAsText ? HTML_AS_TEXT_REHYPE : DEFAULT_REHYPE_PLUGINS;
-  }, [documentPath, htmlAsText, relativeLinksAsText]);
+  }, [documentPath, htmlAsText, relativeLinksAsText, workspaceRoot]);
   const linkOptions = useMemo(
     () => ({
       documentPath: documentPath ?? null,
@@ -364,7 +487,7 @@ export default function StreamdownMarkdown({
       <OperatorShellFence.Provider value={runScope}>
       <MarkdownLinkOptionsContext.Provider value={linkOptions}>
       <Streamdown
-        key={`${kindsRevision}:${runNonce ?? ""}:${documentPath ?? ""}`}
+        key={`${kindsRevision}:${runNonce ?? ""}:${documentPath ?? ""}:${workspaceRoot ?? ""}`}
         components={merged}
         controls={false}
         plugins={plugins}

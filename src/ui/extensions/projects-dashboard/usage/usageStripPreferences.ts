@@ -71,7 +71,14 @@ export function resolvedUsageStripKeys(
   return preference ?? orderedUsageAccounts(accounts).filter((account) => account.enabled).map(usageStripAccountKey);
 }
 
-export function usageStripAccountLabel(key: UsageStripAccountKey): string {
-  const [provider, slot] = key.split(":") as [UsageProvider, string];
-  return `${provider === "agy" ? "Antigravity" : profiles[provider].name} · Account ${slot}`;
+export function usageStripAccountLabel(
+  key: UsageStripAccountKey,
+  accounts?: readonly UsageAccount[],
+): string {
+  const [provider, slotStr] = key.split(":") as [UsageProvider, string];
+  const slot = Number(slotStr);
+  const match = accounts?.find((a) => a.provider === provider && a.slot === slot);
+  const custom = match?.label?.trim();
+  const suffix = custom || `Account ${slotStr}`;
+  return `${provider === "agy" ? "Antigravity" : profiles[provider].name} · ${suffix}`;
 }

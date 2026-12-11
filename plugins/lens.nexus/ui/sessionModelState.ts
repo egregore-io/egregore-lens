@@ -1185,7 +1185,10 @@ function optionalStringFields(
 }
 
 function bindingKey(binding: SessionModelBinding): string {
-  return JSON.stringify([binding.gateway, binding.agentId, binding.sessionId]);
+  const node = binding.node?.trim().toLowerCase();
+  return node
+    ? JSON.stringify([binding.gateway, binding.agentId, binding.sessionId, node])
+    : JSON.stringify([binding.gateway, binding.agentId, binding.sessionId]);
 }
 
 function pendingKey(

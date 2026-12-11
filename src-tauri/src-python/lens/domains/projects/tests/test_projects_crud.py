@@ -49,6 +49,7 @@ def _wire_db(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(
         "lens.domains.projects.action_items.emit_change",
         lambda *a, **k: None,
+        raising=False,  # action_items no longer imports emit_change (T-1170 audit D9)
     )
 
 

@@ -17,7 +17,7 @@ deleted as soon as it is delivered. History stays in each plugin's own tables.
   default and 1 MB at most. A plugin may publish only on lanes whose `publish`
   admits it (`"self"`, `"user"`, or a plugin id). A `"host"` type is written by
   the host alone. Lens core declares `lens.core/app`, `plugins`, `settings`,
-  `sync` and `bus` in `lens/bus/core_lanes.py`.
+  `sessions`, `sync` and `bus` in `lens/bus/core_lanes.py`.
 - **I2 — Using a lane is a dependency.** A plugin subscribes only to lanes it
   lists in `laneUses` (`{ lane, delivery?: "live" | "required" }`) and to its
   own lanes. The lane's owner does not consent. A listed lane that no loaded
@@ -33,7 +33,8 @@ deleted as soon as it is delivered. History stays in each plugin's own tables.
   events until they ack them, for at most **24 h**. After that they are marked
   `expired` and resync from the tables. Disabling or uninstalling a plugin
   releases what it held at once. `now` lanes keep only the latest value per
-  key, in memory.
+  key, in memory. A display-shape gap refreshes each mounted session's own
+  projection; an ordinary revision notice refreshes only its exact session.
 - **I5 — Cap and alarm.** The undelivered total is capped at **64 MB**.
   Reaching the cap expires the subscriber furthest behind. An alarm is raised
   when more than **16 MB** is undelivered, or when a running `required`

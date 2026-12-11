@@ -18,6 +18,8 @@ class ThreadsPage(WireModel):
 
 class HistoryEntry(WireModel):
     message_id: str | None = Field(default=None, alias="messageId")
+    client_message_id: str | None = Field(default=None, alias="clientMessageId", exclude_if=lambda value: value is None)
+    from_self: bool | None = Field(default=None, alias="fromSelf", exclude_if=lambda value: value is None)
     from_: str = Field(alias="from")
     when: int
     summary: str | None = None

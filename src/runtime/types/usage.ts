@@ -28,6 +28,7 @@ export interface UsageWindow {
 export interface UsageAccount {
   provider: UsageProvider;
   slot: number;
+  label?: string | null;
   enabled: boolean;
   connected: boolean;
   account_version: string | null;
@@ -110,6 +111,7 @@ export interface UsageTransport {
   setThresholds(warn: number, alert: number): Promise<UsageDashboard>;
   addAccount(provider: UsageProvider): Promise<{slot: number; dashboard: UsageDashboard}>;
   removeAccount(provider: UsageProvider, slot: number, accountVersion: string | null): Promise<UsageDashboard>;
+  renameAccount?(provider: UsageProvider, slot: number, label: string | null): Promise<UsageDashboard>;
   beginSignIn(provider: OAuthProvider, slot: number): Promise<SignInAttempt>;
   completeSignIn(provider: OAuthProvider, slot: number, loginId: string): Promise<SignInPollStatus>;
   cancelSignIn(provider: OAuthProvider, slot: number, loginId: string): Promise<{status: "cancelled"; in_flight?: boolean}>;

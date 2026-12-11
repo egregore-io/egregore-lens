@@ -5,7 +5,7 @@
 //
 //   notice   := task | agent | queued | <system-reminder attrs?> (tasks | agent) rclose
 //   tasks    := (text | task)*            at least one task
-//   task     := <task-notification attrs?> (ws | child)* </task-notification>
+//   task     := <task-notification attrs?> (ws | text | child)* </task-notification>
 //   child    := <name attrs?/> | <name attrs?> opaque </name>
 //   agent    := LEAD-A ws ENVELOPE ws PARAGRAPH         (standalone turn)
 //   queued   := ENVELOPE                                (the whole row; a peer
@@ -238,7 +238,20 @@ function readTask(reader: Reader, pos: number): { task: HarnessTask; end: number
       };
     }
     const child = reader.open(cursor);
-    if (!child) fail();
+    if (!child) {
+      // T-1227: allow bare free text between child tags inside <task-notification>
+      // (e.g. Claude Code's caveat line after <artifact-content-authored-by-others/>),
+      // keeping it as a note child instead of dropping it. Stray/unmatched tags at
+      // cursor still fail so malformed notices stay ordinary rows.
+      const nextTag = reader.nextTagLike(cursor, reader.text.length);
+      if (nextTag === cursor || nextTag >= reader.text.length) fail();
+      const body = reader.text.slice(cursor, nextTag).trim();
+      if (body) {
+        children.push({ name: "note", attrs: "", body });
+      }
+      cursor = nextTag;
+      continue;
+    }
     if (child.selfClosing) {
       children.push({ name: child.name, attrs: child.attrs, body: "" });
       cursor = child.end;

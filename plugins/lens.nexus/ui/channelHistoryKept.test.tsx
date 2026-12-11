@@ -5,10 +5,12 @@
 // restart, and only for the Gateway it was kept under. Harness as in
 // referenceRowsGateway.test.tsx: fake backend invoke, real NexusUi, real
 // makeConversation.
-import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createChatPlaneContract } from "@/plugin/chat-plane";
+import { registerChatRowRenderer } from "@/ui/features/chat/rendering/chatRenderRegistry";
 import { makeConversation } from "./components/Conversation";
+import { ChannelMessageTurn, NEXUS_CHANNEL_MESSAGE_KIND } from "./channelMessage";
 import { NexusUi } from "./runtime";
 import type { PluginContext } from "./plugin-api";
 
@@ -22,6 +24,7 @@ const disposers: Array<() => void> = [];
 
 beforeEach(() => {
   vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
+  disposers.push(registerChatRowRenderer(NEXUS_CHANNEL_MESSAGE_KIND, ChannelMessageTurn));
 });
 afterEach(() => {
   cleanup();
@@ -29,7 +32,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-type Entry = { messageId: string; from: string; when: number; summary: null; body: string };
+type Entry = { messageId: string; from: string; when: number; summary: null; body: string; clientMessageId?: string; fromSelf?: boolean };
 const msg = (id: string, when: number, body: string): Entry => ({ messageId: id, from: "triage", when, summary: null, body });
 
 function harness(options: { gateway?: string; kept?: Record<string, Entry[]>; upstream?: Record<string, Entry[]> } = {}) {
@@ -38,6 +41,7 @@ function harness(options: { gateway?: string; kept?: Record<string, Entry[]>; up
   const upstream = options.upstream ?? { [A]: [msg("m_1", 1000, "first message")], [B]: [msg("m_b", 1000, "only on B")] };
   const calls = { sync: [] as Array<Record<string, unknown>>, whole: 0, cached: 0 };
   const held: Array<() => void> = [];
+  const posts: Array<{ args: Record<string, unknown>; resolve: (value: unknown) => void }> = [];
   const invoke = vi.fn(async (verb: string, args: Record<string, unknown> = {}) => {
     if (verb === "status") {
       return { configured: true, connected: true, writeAuthenticated: true, gatewayUrl: backend.gateway, recordingMode: "gateway" };
@@ -45,6 +49,7 @@ function harness(options: { gateway?: string; kept?: Record<string, Entry[]>; up
     if (verb === "members") return { members: [{ name: "triage", agentId: "a_t", sessionId: "s_t", agent: "claude", presence: "online" }] };
     if (verb === "threads") return { threads: [{ name: "Nexus", members: ["triage"], lastAt: 1 }] };
     if (verb === "channel_roster") return { members: [{ name: "triage", kind: "agent" }] };
+    if (verb === "post") return new Promise((resolve) => posts.push({ args, resolve }));
     if (verb === "thread_history_cached") {
       calls.cached += 1;
       return { entries: kept[String(args.expectedGatewayUrl)] ?? [] };
@@ -78,7 +83,7 @@ function harness(options: { gateway?: string; kept?: Record<string, Entry[]>; up
   } as unknown as PluginContext;
   const ui = new NexusUi(ctx);
   disposers.push(() => ui.dispose());
-  return { ui, backend, upstream, calls, held };
+  return { ui, backend, upstream, calls, held, posts };
 }
 
 // act() runs effects after its callback: the pane's 16 ms coalescing timer
@@ -94,6 +99,88 @@ const push = async (ui: NexusUi, times = 1) => {
 };
 
 describe("a channel kept by Lens", () => {
+  it("paints a send before the post answers and keeps the same row on push-before-ACK", async () => {
+    const { ui, upstream, posts } = harness();
+    await ui.store.refresh();
+    const Conversation = makeConversation(ui);
+    render(<Conversation params={{ mode: "thread", target: "Nexus" }} active updateParams={() => {}} />);
+    await screen.findByText("first message");
+
+    const text = "posted while the Gateway is still waiting";
+    const composer = screen.getByRole("textbox");
+    fireEvent.change(composer, { target: { value: text } });
+    await act(async () => fireEvent.keyDown(composer, { key: "Enter" }));
+    expect(posts).toHaveLength(1);
+    const row = screen.getByText(text).closest<HTMLElement>(".lens-copilot__turn")!;
+    expect(within(row).getByRole("status").textContent).toBe("Sent");
+    const paragraph = await waitFor(() => {
+      const visible = screen.getByText(text);
+      expect(visible.tagName).toBe("P");
+      return visible;
+    });
+    const clientMessageId = posts[0].args.clientMessageId;
+    expect(typeof clientMessageId).toBe("string");
+
+    upstream[A] = [...upstream[A]!, {
+      ...msg("m_canonical", 2000, text),
+      fromSelf: true,
+      clientMessageId: String(clientMessageId),
+    }];
+    await push(ui);
+    expect(screen.getAllByText(text)).toHaveLength(1);
+    expect(screen.getByText(text)).toBe(paragraph);
+    expect(screen.getByText(text).closest(".lens-copilot__turn")).toBe(row);
+    expect(within(row).getByRole("status").textContent).toBe("Delivered");
+
+    await act(async () => posts[0].resolve({ messageId: "m_canonical" }));
+    expect(screen.getAllByText(text)).toHaveLength(1);
+    expect(screen.getByText(text).closest(".lens-copilot__turn")).toBe(row);
+  });
+
+  it("retries a proved refusal in the same row, but never retries an ambiguous outcome", async () => {
+    const { ui, posts } = harness();
+    await ui.store.refresh();
+    const Conversation = makeConversation(ui);
+    render(<Conversation params={{ mode: "thread", target: "Nexus" }} active updateParams={() => {}} />);
+    await screen.findByText("first message");
+    const text = "retry stays in this row";
+    const composer = screen.getByRole("textbox");
+    fireEvent.change(composer, { target: { value: text } });
+    await act(async () => fireEvent.keyDown(composer, { key: "Enter" }));
+    const row = screen.getByText(text).closest<HTMLElement>(".lens-copilot__turn")!;
+
+    await act(async () => posts[0].resolve({ status: "refused", reason: "Channel temporarily unavailable" }));
+    expect(within(row).getByRole("status").textContent).toContain("Not delivered");
+    await act(async () => fireEvent.click(within(row).getByRole("button", { name: "Retry" })));
+    expect(posts).toHaveLength(2);
+    expect(posts[1].args.clientMessageId).toBe(posts[0].args.clientMessageId);
+    expect(screen.getByText(text).closest(".lens-copilot__turn")).toBe(row);
+
+    await act(async () => posts[1].resolve({ status: "unknown" }));
+    expect(within(row).getByRole("status").textContent).toContain("Unconfirmed");
+    expect(within(row).queryByRole("button", { name: "Retry" })).toBeNull();
+  });
+
+  it("does not mistake identical incoming text for the outgoing delivery", async () => {
+    const { ui, upstream, posts } = harness();
+    await ui.store.refresh();
+    const Conversation = makeConversation(ui);
+    render(<Conversation params={{ mode: "thread", target: "Nexus" }} active updateParams={() => {}} />);
+    await screen.findByText("first message");
+    const text = "identical content";
+    const composer = screen.getByRole("textbox");
+    fireEvent.change(composer, { target: { value: text } });
+    await act(async () => fireEvent.keyDown(composer, { key: "Enter" }));
+    const outgoing = screen.getByText(text).closest<HTMLElement>(".lens-copilot__turn")!;
+    upstream[A] = [...upstream[A]!, {
+      ...msg("m_other_sender", 2000, text), fromSelf: false,
+      clientMessageId: String(posts[0].args.clientMessageId),
+    }];
+    await push(ui);
+    expect(screen.getAllByText(text)).toHaveLength(2);
+    expect(within(outgoing).getByRole("status").textContent).toBe("Sent");
+  });
+
   it("appends a pushed message without reloading the window or remounting shown rows", async () => {
     const { ui, upstream, calls } = harness();
     await ui.store.refresh();

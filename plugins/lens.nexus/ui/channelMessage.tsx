@@ -53,6 +53,14 @@ export function ChannelMessageTurn({
   role,
 }: SpecialChatRowRendererProps) {
   const readOnly = metadata?.readOnly === true;
+  const rowActions = useContext(ChatRowActionsContext);
+  const outgoingStatus = role === "user" ? metadata?.outgoingStatus : undefined;
+  const outgoingRowId = typeof metadata?.outgoingRowId === "string" ? metadata.outgoingRowId : null;
+  const outgoingLabel = outgoingStatus === "sent" ? "Sent"
+    : outgoingStatus === "delivered" ? "Delivered"
+      : outgoingStatus === "unconfirmed" ? "Unconfirmed"
+        : outgoingStatus === "failed" ? "Not delivered" : null;
+  const outgoingReason = typeof metadata?.outgoingReason === "string" ? metadata.outgoingReason : undefined;
   const author = chatItemAuthorFromMetadata(metadata);
   // v23 A-171: at rest channel rows show avatar, name, and time only; kind,
   // harness, and session id live in the agent hover card.
@@ -126,6 +134,18 @@ export function ChannelMessageTurn({
           </div>
         ) : null}
         <NexusAttachmentCards attachments={attachmentRefs} />
+        {outgoingLabel ? (
+          <div className="lens-chat-user-delivery-status" data-delivery-status={outgoingStatus} role="status" title={outgoingReason}>
+            <span className="lens-chat-user-delivery-label">
+              {outgoingLabel}{outgoingReason ? ` · ${outgoingReason}` : ""}
+            </span>
+            {!readOnly && outgoingStatus === "failed" && metadata?.outgoingRetryable === true && outgoingRowId && rowActions.retryOutgoing ? (
+              <button type="button" className="lens-chat-user-resend-btn" onClick={() => void rowActions.retryOutgoing?.(outgoingRowId)}>
+                Retry
+              </button>
+            ) : null}
+          </div>
+        ) : null}
       </ChatMessageItem>
     </div>
   );

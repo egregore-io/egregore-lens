@@ -14,9 +14,7 @@ export type EventStreamName =
   | "session"
   | "nav"
   | "turn"
-  | "fleet"
   | "terminal"
-  | "pact"
   | "session-stream"
   | "hook-requests"
   | "runtime-snapshot";

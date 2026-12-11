@@ -805,6 +805,14 @@ export type NexusSessionStreamState = {
   queueCommands: ReadonlyMap<string, NexusQueueCommand>;
   /** T-1021: clientMessageIds proved interrupted by Stop via owned, current, accepted queue cancellations. */
   interruptedPrompts: ReadonlySet<string>;
+  /** T-1275: interrupted prompt IDs already auto-resent/resolved by exact positive acceptance. */
+  resolvedInterruptedPrompts: ReadonlySet<string>;
+  /** T-1021: accepted replacement clientMessageId -> original interrupted prompt IDs (for single-row dedupe). */
+  resolvedInterruptedReplacements: ReadonlyMap<string, readonly string[]>;
+  /** T-1275: in-flight/uncertain replacement clientMessageId -> original interrupted prompt IDs.
+   * Kept separate from resolvedInterruptedPrompts so uncertain sends neither clear Not delivered
+   * nor trigger duplicate fresh-ID replays. */
+  pendingInterruptedResends: ReadonlyMap<string, readonly string[]>;
   /** Live TUI tray + Nexus FIFO overflow state from T-1095/T-1120. */
   nativeQueue: NexusNativeQueueState | null;
   /** Exact native input observed for retained queue commands, keyed by client message ID. */
@@ -847,6 +855,9 @@ const EMPTY: NexusSessionStreamState = {
   redirectMode: "none",
   queueCommands: new Map(),
   interruptedPrompts: new Set(),
+  resolvedInterruptedPrompts: new Set(),
+  resolvedInterruptedReplacements: new Map(),
+  pendingInterruptedResends: new Map(),
   nativeQueue: null,
   nativeSubmissions: new Map(),
   queueRevision: 0,
@@ -1139,6 +1150,9 @@ export class NexusSessionStreamStore {
         ...current,
         queueCommands,
         interruptedPrompts: EMPTY.interruptedPrompts,
+        resolvedInterruptedPrompts: EMPTY.resolvedInterruptedPrompts,
+        resolvedInterruptedReplacements: EMPTY.resolvedInterruptedReplacements,
+        pendingInterruptedResends: EMPTY.pendingInterruptedResends,
         nativeQueue: null,
         inputResults: new Map(
           [...current.inputResults].map(([id, value]) => [
@@ -1192,6 +1206,9 @@ export class NexusSessionStreamStore {
         liveSavedCeilings: EMPTY.liveSavedCeilings,
         openRowIds: EMPTY.openRowIds,
         interruptedPrompts: EMPTY.interruptedPrompts,
+        resolvedInterruptedPrompts: EMPTY.resolvedInterruptedPrompts,
+        resolvedInterruptedReplacements: EMPTY.resolvedInterruptedReplacements,
+        pendingInterruptedResends: EMPTY.pendingInterruptedResends,
         seenSourceEvents: EMPTY.seenSourceEvents, beforeCursor: null, afterCursor: null,
         pactRootId: null, pactRevision: null, hasBefore: false, hasAfter: false,
         followingHistory: false, loadingBefore: false,
@@ -1530,6 +1547,100 @@ export class NexusSessionStreamStore {
     this.dismissedQueueCommands.set(session, dismissed);
     // Visibility is local; bounded command facts still gate canonical input.
     this.commit(session, this.currentState(session));
+  }
+
+  /** T-1275: link an in-flight replacement prompt to the original Stop-interrupted prompt IDs. */
+  registerInterruptedPromptReplacement(
+    session: string,
+    originalIds: readonly string[],
+    replacementClientMessageId: string,
+  ): void {
+    const cleanOriginals = originalIds.map((id) => id.trim()).filter(Boolean);
+    const replacement = replacementClientMessageId.trim();
+    if (!cleanOriginals.length || !replacement) return;
+    const current = this.currentState(session);
+    const nextPending = new Map(current.pendingInterruptedResends);
+    nextPending.set(replacement, cleanOriginals);
+    this.commit(session, {
+      ...current,
+      pendingInterruptedResends: nextPending,
+    });
+  }
+
+  /** T-1275: true while any of the original interrupted prompt IDs already has an in-flight or uncertain replacement. */
+  hasPendingInterruptedResend(
+    session: string,
+    originalIds: readonly string[],
+  ): boolean {
+    const current = this.currentState(session);
+    if (!current.pendingInterruptedResends.size) return false;
+    const wanted = new Set(originalIds.map((id) => id.trim()).filter(Boolean));
+    if (!wanted.size) return false;
+    for (const originals of current.pendingInterruptedResends.values()) {
+      if (originals.some((id) => wanted.has(id))) return true;
+    }
+    return false;
+  }
+
+  /** T-1275: resolve original interrupted prompt IDs once their exact replacement is positively accepted. */
+  confirmInterruptedPromptReplacement(
+    session: string,
+    replacementClientMessageId: string,
+  ): void {
+    const replacement = replacementClientMessageId.trim();
+    if (!replacement) return;
+    const current = this.currentState(session);
+    const originals = current.pendingInterruptedResends.get(replacement);
+    if (!originals?.length) return;
+    const nextPending = new Map(current.pendingInterruptedResends);
+    nextPending.delete(replacement);
+    const nextResolved = new Set(current.resolvedInterruptedPrompts);
+    for (const id of originals) nextResolved.add(id);
+    const nextReplacements = new Map(current.resolvedInterruptedReplacements);
+    nextReplacements.set(replacement, originals);
+    this.commit(session, {
+      ...current,
+      pendingInterruptedResends: nextPending,
+      resolvedInterruptedPrompts: nextResolved,
+      resolvedInterruptedReplacements: nextReplacements,
+    });
+  }
+
+  /** T-1275: clear a pending replacement link when dispatch is rejected/failed without resolving the original. */
+  clearInterruptedPromptReplacement(
+    session: string,
+    replacementClientMessageId: string,
+  ): void {
+    const replacement = replacementClientMessageId.trim();
+    if (!replacement) return;
+    const current = this.currentState(session);
+    if (!current.pendingInterruptedResends.has(replacement)) return;
+    const nextPending = new Map(current.pendingInterruptedResends);
+    nextPending.delete(replacement);
+    this.commit(session, {
+      ...current,
+      pendingInterruptedResends: nextPending,
+    });
+  }
+
+  /** T-1275: mark Stop-interrupted prompt IDs resolved once auto-resent on the next send. */
+  resolveInterruptedPrompts(session: string, ids: readonly string[]): void {
+    const clean = ids.map((id) => id.trim()).filter(Boolean);
+    if (!clean.length) return;
+    const current = this.currentState(session);
+    let changed = false;
+    const next = new Set(current.resolvedInterruptedPrompts);
+    for (const id of clean) {
+      if (!next.has(id)) {
+        next.add(id);
+        changed = true;
+      }
+    }
+    if (!changed) return;
+    this.commit(session, {
+      ...current,
+      resolvedInterruptedPrompts: next,
+    });
   }
 
   isQueueCommandDismissed(session: string, commandId: string): boolean {
@@ -2888,8 +2999,6 @@ export class NexusSessionStreamStore {
         replaceMembership ? (mutation.queueRevision ?? 0) : 0,
       );
       let queueSequence = Math.max(current.queueSequence, sequence);
-      const targetSessionId =
-        mutation.runtimeSessionId ?? current.runtimeSessionId ?? null;
       const shouldRetainExisting = (
         id: string,
         command: NexusQueueCommand,
@@ -2897,27 +3006,14 @@ export class NexusSessionStreamStore {
         matchedByIncoming: boolean,
       ): boolean => {
         const commandSequence = command.sequence ?? 0;
-        const nativeSubmitted = isNativeSubmitted(
-          command,
-          current.nativeSubmissions,
-        );
-        const isCompletedNativeQueued =
-          command.state === "completed" && command.nativeQueued === true;
+        const isCompleted = command.state === "completed";
         const dismissed = this.isQueueCommandDismissed(mutation.session, id);
-        const retainNativeQueued =
-          isCompletedNativeQueued &&
-          !matchedByIncoming &&
-          !nativeSubmitted &&
-          !dismissed &&
-          command.correlationOwned !== false &&
-          Boolean(command.clientMessageId) &&
-          (command.sessionId ?? null) === targetSessionId;
         return (
           commandSequence > (snapshotCommand?.sequence ?? sequence) ||
           (commandSequence === 0 &&
-            queueEvidenceSequence(ordering, command) === 0) ||
-          retainNativeQueued ||
-          (!isCompletedNativeQueued && !matchedByIncoming && dismissed)
+            queueEvidenceSequence(ordering, command) === 0 &&
+            !isCompleted) ||
+          (!isCompleted && !matchedByIncoming && dismissed)
         );
       };
       // Check if replaceMembership keeps current.queueCommands structurally identical
@@ -3719,11 +3815,18 @@ export class NexusSessionStreamStore {
         mutation.correlationCurrent === true,
       );
       trimQueueCommands(queueCommands, current.nativeSubmissions);
+      const reconciledResends = reconcilePendingInterruptedResends(
+        current.pendingInterruptedResends,
+        current.resolvedInterruptedPrompts,
+        current.resolvedInterruptedReplacements,
+        [updated],
+      );
       this.commit(mutation.session, {
         ...current,
         seenSourceEvents,
         queueCommands,
         interruptedPrompts,
+        ...reconciledResends,
         queueRevision,
         queueSequence: nextQueueSequence,
         redirectMode: nextRedirectMode,
@@ -5405,6 +5508,62 @@ function orderRowsByIds(
     if (!ordered.has(id)) ordered.set(id, row);
   }
   return ordered;
+}
+
+function reconcilePendingInterruptedResends(
+  pending: ReadonlyMap<string, readonly string[]>,
+  resolved: ReadonlySet<string>,
+  replacements: ReadonlyMap<string, readonly string[]>,
+  commands: Iterable<NexusQueueCommand>,
+): {
+  pendingInterruptedResends: ReadonlyMap<string, readonly string[]>;
+  resolvedInterruptedPrompts: ReadonlySet<string>;
+  resolvedInterruptedReplacements: ReadonlyMap<string, readonly string[]>;
+} {
+  if (!pending.size) {
+    return {
+      pendingInterruptedResends: pending,
+      resolvedInterruptedPrompts: resolved,
+      resolvedInterruptedReplacements: replacements,
+    };
+  }
+  let nextPending: Map<string, readonly string[]> | null = null;
+  let nextResolved: Set<string> | null = null;
+  let nextReplacements: Map<string, readonly string[]> | null = null;
+  for (const command of commands) {
+    const cid = command.clientMessageId?.trim();
+    if (!cid || !command.correlationOwned) continue;
+    const originals = (nextPending ?? pending).get(cid);
+    if (!originals?.length) continue;
+    if (
+      command.deliveryEvidence === "ack_pending_uncertain" ||
+      command.deliveryEvidence === "terminal_uncertain" ||
+      command.deliveryEvidence === "reconciling"
+    ) {
+      continue;
+    }
+    if (
+      command.state === "queued" ||
+      command.state === "claimed" ||
+      command.state === "started" ||
+      command.state === "completed"
+    ) {
+      if (!nextPending) nextPending = new Map(pending);
+      nextPending.delete(cid);
+      if (!nextResolved) nextResolved = new Set(resolved);
+      for (const id of originals) nextResolved.add(id);
+      if (!nextReplacements) nextReplacements = new Map(replacements);
+      nextReplacements.set(cid, originals);
+    } else if (command.state === "failed" || command.state === "cancelled") {
+      if (!nextPending) nextPending = new Map(pending);
+      nextPending.delete(cid);
+    }
+  }
+  return {
+    pendingInterruptedResends: nextPending ?? pending,
+    resolvedInterruptedPrompts: nextResolved ?? resolved,
+    resolvedInterruptedReplacements: nextReplacements ?? replacements,
+  };
 }
 
 export function rowIdentity(row: NexusStreamRow): string {

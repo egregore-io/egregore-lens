@@ -39,7 +39,7 @@ def _write_profile(store: ProfileStore, profile_id: str, updated_at: int) -> Non
 @pytest.fixture(autouse=True)
 def _quiet(monkeypatch):
     monkeypatch.setattr(
-        "lens.domains.profiles.manager.emit_change",
+        "lens.domains.profiles.manager.publish_core",
         lambda *a, **k: None,
     )
     monkeypatch.setattr(

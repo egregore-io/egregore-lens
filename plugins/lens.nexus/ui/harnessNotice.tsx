@@ -15,6 +15,7 @@ import {
   type HarnessTask,
   type NoticeChild,
 } from "./harnessNoticeParser";
+import { parseInjectedSystemNotice } from "./injectedSystemNotice";
 import { SignalTileShell } from "./signalTileShell";
 
 export const NEXUS_HARNESS_NOTICE_KIND = "nexus_harness_notice";
@@ -237,6 +238,49 @@ export function HarnessNoticeTurn({ content, layoutWidth, timestamp }: SpecialCh
           />
         );
       })}
+    </div>
+  );
+}
+
+export function SystemNoticeTurn({
+  content,
+  layoutWidth,
+  timestamp,
+}: SpecialChatRowRendererProps) {
+  const notice = parseInjectedSystemNotice(content);
+  if (!notice) {
+    return (
+      <div className="nx-signal-turn u-stack u-min-w-0" data-testid="nexus-system-notice">
+        <AssistantMarkdown content={content} layoutWidth={layoutWidth} />
+      </div>
+    );
+  }
+  const when = noticeTime(timestamp);
+  return (
+    <div className="nx-signal-turn u-stack u-min-w-0" data-testid="nexus-system-notice">
+      <SignalTileShell
+        tone={notice.kind === "agent" ? "dm" : "post"}
+        glyph={notice.kind === "agent" ? "◈" : "◉"}
+        tag={notice.kind}
+        toggleLabel={`${notice.kind === "agent" ? "Agent" : "System"} notice from ${notice.sender}`}
+        summary={
+          <>
+            <StatusBadge
+              className="u-min-w-0 lens-tool-envelope-sent"
+              title={`sender ${notice.sender}`}
+            >
+              <span className="u-truncate">{notice.sender}</span>
+            </StatusBadge>
+            <span className="u-min-w-0 u-truncate">{notice.summary}</span>
+            {when ? <span className="u-shrink-0 nx-signal-chan">{when}</span> : null}
+          </>
+        }
+        body={() => (
+          <div className="nx-signal-preview">
+            <AssistantMarkdown content={notice.body} layoutWidth={layoutWidth} />
+          </div>
+        )}
+      />
     </div>
   );
 }

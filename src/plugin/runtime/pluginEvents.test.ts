@@ -51,48 +51,19 @@ describe("createPluginEvents", () => {
   });
 });
 
-describe("createPluginEvents fleet stream", () => {
-  it("on('fleet') listens to nexus:fleet and delivers the payload", async () => {
-    const handlers = new Map<string, (e: unknown) => void>();
-    listen.mockImplementation(async (event, handler) => {
-      handlers.set(event as string, handler as (e: unknown) => void);
-      return () => {};
-    });
-    const events = createPluginEvents(["events:fleet"])!;
-    const received: unknown[] = [];
-    events.on("fleet", (e) => received.push(e));
-    await Promise.resolve();
-    handlers.get("nexus:fleet")?.({
-      kind: "agent_lifecycle",
-      lifecycle: "status",
-    });
-    expect(received).toEqual([{ kind: "agent_lifecycle", lifecycle: "status" }]);
+describe("retired fleet and pact streams", () => {
+  // The backend stopped emitting nexus:fleet (T-1170 B1 moved it to the
+  // lens.nexus/agents lane) and never emitted nexus:pact, so both streams were
+  // dead wiring. events:fleet stays a capability (the agent-inventory seat).
+  it("declaring events:fleet or events:pact alone wires no event stream", () => {
+    expect(createPluginEvents(["events:fleet", "events:pact"])).toBeUndefined();
   });
 
-  it("gates fleet behind its own capability", () => {
-    const events = createPluginEvents(["events:terminal"])!;
-    expect(() => events.on("fleet", () => {})).toThrow(/events:fleet/);
-  });
-});
-
-describe("createPluginEvents pact stream", () => {
-  it("on('pact') listens to nexus:pact and delivers the commit payload", async () => {
-    const handlers = new Map<string, (e: unknown) => void>();
-    listen.mockImplementation(async (event, handler) => {
-      handlers.set(event as string, handler as (e: unknown) => void);
-      return () => {};
-    });
-    const events = createPluginEvents(["events:pact"])!;
-    const received: unknown[] = [];
-    events.on("pact", (e) => received.push(e));
-    await Promise.resolve();
-    handlers.get("nexus:pact")?.({ session: "cody" });
-    expect(received).toEqual([{ session: "cody" }]);
-  });
-
-  it("gates pact behind its own capability", () => {
-    const events = createPluginEvents(["events:fleet"])!;
-    expect(() => events.on("pact", () => {})).toThrow(/events:pact/);
+  it("on('fleet') and on('pact') are not available even when declared", () => {
+    const events = createPluginEvents(["events:terminal", "events:fleet", "events:pact"])!;
+    expect(() => events.on("fleet" as never, () => {})).toThrow(/not available/);
+    expect(() => events.on("pact" as never, () => {})).toThrow(/not available/);
+    expect(listen).not.toHaveBeenCalledWith("nexus:fleet", expect.anything());
   });
 });
 
@@ -124,7 +95,7 @@ describe("runtime snapshot event readiness", () => {
     let registered!: (stop: () => void) => void;
     const stop = vi.fn();
     listen.mockImplementation(() => new Promise(resolve => { registered = resolve; }));
-    expect(createPluginEvents(["events:fleet"])!.on.bind(null, "runtime-snapshot" as never, () => {})).toThrow();
+    expect(createPluginEvents(["events:terminal"])!.on.bind(null, "runtime-snapshot" as never, () => {})).toThrow();
     const events = createPluginEvents(["events:runtime-snapshot"]);
     expect(events).toBeDefined();
     const cancel = events!.on("runtime-snapshot" as never, () => {}) as (() => void) & { ready: Promise<void> };

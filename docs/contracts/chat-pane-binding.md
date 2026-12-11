@@ -338,6 +338,31 @@ its text and client message ID match the request dispatched on that lane.
 Saved history also treats a keyed `cleared` as terminal and ignores a later
 `ended` for that operation.
 
+## Outgoing delivery on the owning row (T-606)
+
+For a channel post, Lens mounts a renderer-only outgoing row on the exact
+Gateway, channel incarnation and source visit before the write settles. The
+Gateway keeps the canonical ID and echoes the opaque client nonce only in the
+authenticated author's history. That echo can arrive before the write receipt;
+either order uses the same row key and position, and only the canonical echo
+marks delivery. The renderer's placement record is never a history anchor or
+an entry in the kept copy. A proved refusal can retry the same row with the
+same idempotency key; an ambiguous result is shown as unconfirmed without a
+retry. A replaced source or channel cannot inherit the send.
+
+An owning adapter may show a locally submitted user message immediately as a
+presentation row. Queue receipts and delivery confirmations only change its
+status; the adapter keeps the same visual row identity and placement. This
+projection is not a canonical transcript entry or a queue mutation. The
+renderer supports `sent`, `delivered`, `unconfirmed`, and `failed` on that row;
+`sent` here means a local submission, not producer-confirmed delivery. Only
+the owning adapter supplies its recorded delivery proof.
+
+`retryOutgoing(rowId)` is offered only for a proved, retryable failure with a
+stable presentation row ID. The source must recheck its exact lane, operation,
+and current viewer before admitting it. An unconfirmed outcome never opens a
+fresh send. The retry keeps the row and must not consume the current draft.
+
 ## Composer event routing
 
 `lens:composer-set-draft` and `lens:composer-focus` route to one exact owning,

@@ -68,28 +68,40 @@ function composerButtons() {
   ).map((button) => button.getAttribute("aria-label"));
 }
 
-describe("ComposerInput Stop stays reachable with a draft", () => {
+describe("ComposerInput single Stop/Send button switches with draft", () => {
   afterEach(cleanup);
 
-  // T-910 story 2: one composer for every chat (the slim variant retired).
+  // T-1277: one button in the send slot — Stop while working with an empty box,
+  // Send once there is text, switching back to Stop when cleared.
   it(
-    "shows Stop beside Send while busy with a draft; Stop interrupts once and keeps the draft",
+    "switches a single button between Stop (empty) and Send (with text) while busy, never rendering both",
     async () => {
       const stop = vi.fn().mockResolvedValue(undefined);
       const submit = vi.fn().mockResolvedValue(undefined);
       const textbox = mount({ inFlight: true, stop, submit });
 
+      // Empty busy composer shows only Stop.
+      expect(composerButtons()).toEqual(["Stop"]);
+
+      // Typing text switches the single button to Send (no second button).
       fireEvent.change(textbox, { target: { value: "pasted next input" } });
-      expect(composerButtons()).toEqual(["Stop", "Send"]);
+      expect(composerButtons()).toEqual(["Send"]);
+      expect(screen.queryByRole("button", { name: "Stop" })).toBeNull();
+
+      // Clearing the draft switches the single button back to Stop.
+      fireEvent.change(textbox, { target: { value: "" } });
+      expect(composerButtons()).toEqual(["Stop"]);
+      expect(screen.queryByRole("button", { name: "Send" })).toBeNull();
 
       await act(async () => {
         fireEvent.click(screen.getByRole("button", { name: "Stop" }));
       });
       expect(stop).toHaveBeenCalledOnce();
       expect(submit).not.toHaveBeenCalled();
-      expect(textbox.value).toBe("pasted next input");
-      expect(composerButtons()).toEqual(["Stop", "Send"]);
 
+      // Typing again switches back to Send and submits once.
+      fireEvent.change(textbox, { target: { value: "pasted next input" } });
+      expect(composerButtons()).toEqual(["Send"]);
       await act(async () => {
         fireEvent.click(screen.getByRole("button", { name: "Send" }));
       });
@@ -98,15 +110,17 @@ describe("ComposerInput Stop stays reachable with a draft", () => {
       });
       expect(stop).toHaveBeenCalledOnce();
       expect(textbox.value).toBe("");
+      expect(composerButtons()).toEqual(["Stop"]);
     },
   );
 
-  it("Enter with Stop beside Send still submits through the prompt path once", async () => {
+  it("Enter with a draft while busy still submits through the prompt path once", async () => {
     const stop = vi.fn();
     const submit = vi.fn().mockResolvedValue(undefined);
     const textbox = mount({ inFlight: true, stop, submit });
 
     fireEvent.change(textbox, { target: { value: "queue this" } });
+    expect(composerButtons()).toEqual(["Send"]);
     await act(async () => {
       fireEvent.keyDown(textbox, { key: "Enter" });
     });
@@ -120,12 +134,15 @@ describe("ComposerInput Stop stays reachable with a draft", () => {
     const submit = vi.fn();
     const textbox = mount({ inFlight: true, stop, submit });
 
-    fireEvent.change(textbox, { target: { value: "wait for the stop" } });
     const stopButton = screen.getByRole("button", { name: "Stop" });
     fireEvent.click(stopButton);
     fireEvent.click(stopButton);
     expect(stop).toHaveBeenCalledOnce();
     expect(stopButton).toHaveProperty("disabled", true);
+
+    // Typing while stop is in flight switches to a disabled Send and blocks Enter.
+    fireEvent.change(textbox, { target: { value: "wait for the stop" } });
+    expect(composerButtons()).toEqual(["Send"]);
     expect(screen.getByRole("button", { name: "Send" })).toHaveProperty(
       "disabled",
       true,
@@ -135,7 +152,6 @@ describe("ComposerInput Stop stays reachable with a draft", () => {
     expect(textbox.value).toBe("wait for the stop");
 
     await act(async () => pending.resolve());
-    expect(stopButton).toHaveProperty("disabled", false);
     expect(screen.getByRole("button", { name: "Send" })).toHaveProperty(
       "disabled",
       false,
@@ -161,23 +177,28 @@ describe("ComposerInput Stop stays reachable with a draft", () => {
     },
   );
 
-  it("regression RED: Stop stays visible and fires immediately while a pasted/sent message submit is still in flight", async () => {
+  it("keeps Send locked while follow-up submit settles, then returns to Stop once settled", async () => {
     const pendingSubmit = deferred();
     const stop = vi.fn().mockResolvedValue(undefined);
     const submit = vi.fn(() => pendingSubmit.promise);
     const textbox = mount({ inFlight: true, stop, submit });
 
     fireEvent.change(textbox, { target: { value: "pasted follow-up" } });
+    expect(composerButtons()).toEqual(["Send"]);
     fireEvent.click(screen.getByRole("button", { name: "Send" }));
     expect(submit).toHaveBeenCalledOnce();
 
-    // While submit is still pending, Stop MUST remain reachable and act immediately.
-    const stopButton = screen.getByRole("button", { name: "Stop" });
-    await act(async () => {
-      fireEvent.click(stopButton);
-    });
-    expect(stop).toHaveBeenCalledOnce();
+    // While submit is settling, keep single disabled Send so a double-click cannot hit Stop.
+    expect(composerButtons()).toEqual(["Send"]);
+    expect(screen.getByRole("button", { name: "Send" })).toHaveProperty("disabled", true);
 
     await act(async () => pendingSubmit.resolve());
+
+    // Once settled and box is empty while still working, Stop returns and fires immediately.
+    expect(composerButtons()).toEqual(["Stop"]);
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Stop" }));
+    });
+    expect(stop).toHaveBeenCalledOnce();
   });
 });

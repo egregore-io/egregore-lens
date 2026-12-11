@@ -183,15 +183,17 @@ export function ChatPanel({
   );
   const chatQuotes = useChatQuotes({ contract, focusComposer, focusItem, revealRow });
   const submitMessage = contract.core.composer.submit;
+  const retryOutgoing = contract.core.composer.retryOutgoing;
   const rowActionsValue = useMemo(
     () =>
       composer != null && !contract.core.composer.readonly
         ? {
             ...chatQuotes.rowActions,
             resendMessage: (text: string) => submitMessage({ text }),
+            ...(retryOutgoing ? { retryOutgoing } : {}),
           }
         : INERT_CHAT_ROW_ACTIONS,
-    [chatQuotes.rowActions, composer, contract.core.composer.readonly, submitMessage],
+    [chatQuotes.rowActions, composer, contract.core.composer.readonly, retryOutgoing, submitMessage],
   );
   const auxQuoteSlot = useChatAuxQuoteSlotState({
     chatId: contract.core.identity.chatId,

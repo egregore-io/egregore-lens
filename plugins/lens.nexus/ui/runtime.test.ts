@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { PluginContext } from "./plugin-api";
 import { NexusUi } from "./runtime";
 import { nexusPaneContextFromParams } from "./nexusPaneContext";
+import { assertPaneContextCompatible } from "@/ui/workbench/protocol/paneContextBinding";
 import {
   SESSION_QUEUE_COMMAND_LIMIT,
   SESSION_STREAM_ROW_LIMIT,
@@ -658,6 +659,11 @@ describe("NexusUi session runtime contract", () => {
       const ui = new NexusUi(ctx);
       try {
         await ui.store.refresh();
+        const lane = ui.sessionLaneKey(target, authority);
+        ui.beginSessionOutgoing(target, delivered.text, delivered.clientMessageId!, authority);
+        ui.beginSessionOutgoing(target, stillWaiting.text, stillWaiting.clientMessageId!, authority);
+        expect(ui.sessionOutgoing.project(lane, [], "operator").map((row) => row.outgoingStatus))
+          .toEqual(["sent", "sent"]);
         await ui.bootstrapSession(target, authority.sessionId, true, authority);
         await ui.reconcileNativeQueued(target, authority);
         const reconcileCalls = invoke.mock.calls.filter(([verb]) => verb === "reconcile_native_queued");
@@ -672,6 +678,10 @@ describe("NexusUi session runtime contract", () => {
         );
         expect(ui.queueProjection(target, authority).messages.map(({ commandId }) => commandId))
           .toEqual([stillWaiting.commandId]);
+        // Proof was fetched from the recording outside any loaded page, not
+        // from a live echo or the durable command's queue completion.
+        expect(ui.sessionOutgoing.project(lane, [], "operator").map((row) => row.outgoingStatus))
+          .toEqual(["delivered", "sent"]);
       } finally {
         ui.dispose();
       }
@@ -8060,6 +8070,43 @@ describe("NexusUi session runtime contract", () => {
       nexusPaneContextFromParams(params),
     );
     expect(ui.activeLane()).toEqual(params);
+  });
+
+  it("opens a remote peer agent tab with paneContextBinding compatible with chatBinding", () => {
+    const { ctx } = fakeCtx({
+      status: {
+        configured: true,
+        connected: true,
+        gatewayUrl: "http://127.0.0.1:4100",
+      },
+    });
+    const ui = new NexusUi(ctx);
+
+    ui.openConversation("session", "BuildboxCodex@remote-builder", {
+      agentId: "a_af48001a",
+      sessionId: "s_af48001a",
+      node: "remote-builder",
+      gatewayUrl: "http://127.0.0.1:4100",
+    });
+
+    const openSurface = ctx.nav.openSurface as ReturnType<typeof vi.fn>;
+    expect(openSurface).toHaveBeenCalledTimes(1);
+    const [, params, options, paneContextBinding] = openSurface.mock.calls[0];
+    expect(params).toMatchObject({
+      mode: "session",
+      target: "BuildboxCodex@remote-builder",
+      agentId: "a_af48001a",
+      sessionId: "s_af48001a",
+      node: "remote-builder",
+    });
+    expect(options.chatBinding.bindingRef.subject.id).toBe("a_af48001a@remote-builder");
+    expect(() =>
+      assertPaneContextCompatible({
+        paneContextBinding,
+        chatBinding: options.chatBinding,
+      }),
+    ).not.toThrow();
+    expect(paneContextBinding.subject.id).toBe("a_af48001a@remote-builder");
   });
 
   it("ignores whitespace-only target and omits empty/whitespace gatewayUrl in session mode", () => {

@@ -40,6 +40,7 @@ export type ChatRowActionsContextValue = {
   replyToRow(rowId: string, fallback?: Partial<ChatMessageReplyTarget>): void;
   quoteRow(rowId: string): void;
   resendMessage?: (text: string) => Promise<void> | void;
+  retryOutgoing?: (rowId: string) => Promise<void> | void;
   activeReply: ChatMessageReplyTarget | null;
   clearReply(): void;
 };

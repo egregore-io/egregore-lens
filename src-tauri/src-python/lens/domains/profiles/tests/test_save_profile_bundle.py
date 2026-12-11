@@ -32,7 +32,7 @@ class _SaveStore:
 
 @pytest.fixture(autouse=True)
 def _quiet(monkeypatch):
-    monkeypatch.setattr("lens.domains.profiles.manager.emit_change", lambda *a, **k: None)
+    monkeypatch.setattr("lens.domains.profiles.manager.publish_core", lambda *a, **k: None)
 
 
 def test_save_profile_bundle_current_ref_raises():

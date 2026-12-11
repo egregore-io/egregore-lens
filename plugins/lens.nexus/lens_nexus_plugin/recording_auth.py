@@ -36,6 +36,10 @@ class LocalOperatorUnavailable(RecordingAuthError):
     """The selected Gateway does not attest an unsigned local operator."""
 
 
+class TransientAuthError(RecordingAuthError):
+    """Transient transport or 5xx failure during initial auth bootstrap."""
+
+
 @dataclass(frozen=True)
 class RecordingAuthScope:
     gateway: str
@@ -132,12 +136,18 @@ class ScopedAuth:
         if not current or epoch is not self._epoch:
             raise RecordingAuthError("Gateway history scope changed; discard stale authentication")
 
-    async def acquire(self, scope: RecordingAuthScope, is_current: Callable[[], Awaitable[bool]]) -> RecordingCredential:
+    async def acquire(
+        self,
+        scope: RecordingAuthScope,
+        is_current: Callable[[], Awaitable[bool]],
+        *,
+        force_refresh: bool = False,
+    ) -> RecordingCredential:
         _validate_scope(scope)
         epoch = self._epoch
         await self._current(epoch, is_current)
         cached = self._cache.get(scope)
-        if cached and cached.expires_at - self._now_ms() > 30_000:
+        if not force_refresh and cached and cached.expires_at - self._now_ms() > 30_000:
             return cached
         pending = self._pending.get(scope)
         if pending is None:
@@ -191,7 +201,9 @@ class ScopedAuth:
                         await response.aclose()
         except RecordingAuthError:
             raise
-        except (httpx.HTTPError, TimeoutError, ValueError, UnicodeError):
+        except (httpx.HTTPError, TimeoutError):
+            raise TransientAuthError("Gateway recording authentication unavailable: invalid or failed response") from None
+        except (ValueError, UnicodeError):
             raise RecordingAuthError("Gateway recording authentication unavailable: invalid or failed response") from None
 
     def _credential(self, value: dict, previous: RecordingCredential | None) -> RecordingCredential:
@@ -221,8 +233,11 @@ class ScopedAuth:
         if previous and previous.refresh_expires_at > self._now_ms():
             # Consume before awaiting dispatch: cancellation or ambiguous failure
             # cannot replay this refresh token or mint again inside this call.
-            value = await self._request(scope, epoch, is_current, "POST", "/api/v1/auth/tokens/refresh",
-                                        payload={"refreshToken": previous.refresh_token})
+            try:
+                value = await self._request(scope, epoch, is_current, "POST", "/api/v1/auth/tokens/refresh",
+                                            payload={"refreshToken": previous.refresh_token})
+            except TransientAuthError as error:
+                raise RecordingAuthError(str(error)) from None
             result = self._credential(value, previous)
         else:
             payload = {"scopes": list(self._scopes), "ttlMs": ACCESS_TTL_MS, "refreshTtlMs": REFRESH_TTL_MS}
@@ -231,13 +246,18 @@ class ScopedAuth:
                 headers = {"cookie": f"nexus_human={scope.cookie}; nexus_csrf={scope.csrf}", "x-nexus-csrf": scope.csrf}
             elif scope.bearer:
                 headers = {"authorization": "Bearer " + scope.bearer}
-            if headers:
-                value = await self._request(scope, epoch, is_current, "POST", "/api/v1/auth/tokens",
-                                            payload=payload, headers=headers, mint=True)
-            else:
-                value, local_identity = await self._acquire_via_daemon_ipc(
-                    scope, epoch, is_current, payload, daemon_ipc
-                )
+            try:
+                if headers:
+                    value = await self._request(scope, epoch, is_current, "POST", "/api/v1/auth/tokens",
+                                                payload=payload, headers=headers, mint=True)
+                else:
+                    value, local_identity = await self._acquire_via_daemon_ipc(
+                        scope, epoch, is_current, payload, daemon_ipc
+                    )
+            except AuthHTTPError as error:
+                if error.status in (502, 503, 504):
+                    raise TransientAuthError(str(error)) from None
+                raise
             result = self._credential(value, None)
         await self._current(epoch, is_current)
         result = replace(result, local_identity=local_identity)
@@ -249,9 +269,9 @@ class ScopedAuth:
             await self._current(epoch, is_current)
             try:
                 op = await daemon_ipc.fetch_operator_token(force_refresh=force_refresh)
-            except daemon_ipc.DaemonIpcUnavailable:
+            except daemon_ipc.DaemonIpcUnavailable as err:
                 raise LocalOperatorUnavailable(
-                    "Gateway recording unavailable: local daemon IPC operator proof unavailable"
+                    f"Gateway recording unavailable: {err}"
                 ) from None
             await self._current(epoch, is_current)
             if (not _identity_text(getattr(op, "name", None))

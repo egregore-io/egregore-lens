@@ -201,13 +201,10 @@ def _load_one(
 def _core_plugin_event(lane_bus: "LaneBus | None", event_type: str, payload: dict) -> None:
     if lane_bus is None:
         return
-    try:
-        from lens.bus.envelope import actor
-        from lens.bus.registry import CORE_PLUGIN_ID
+    from lens.bus.core_events import publish_core
 
-        lane_bus.publish(CORE_PLUGIN_ID, "lens.core/plugins", event_type, payload, actor=actor("system", "lens.loader"))
-    except Exception:  # the bus never takes plugin loading down
-        logger.exception("lens.core/plugins %s event failed", event_type)
+    # The bus never takes plugin loading down: publish_core logs, never raises.
+    publish_core("lens.core/plugins", event_type, payload, by="lens.loader", lane_bus=lane_bus)
 
 
 def _lanes_failed(lane_bus: "LaneBus | None", manifest: PluginManifest | None, error: str) -> None:

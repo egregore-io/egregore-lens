@@ -58,7 +58,7 @@ def _wire(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, running: dict[str,
     monkeypatch.setattr(helpers_mod, "LENS_DATA_HOME", tmp_path)
 
     monkeypatch.setattr("lens.domains.projects.crud.emit_change", lambda *a, **k: None)
-    monkeypatch.setattr("lens.domains.projects.action_items.emit_change", lambda *a, **k: None)
+    monkeypatch.setattr("lens.domains.projects.action_items.emit_change", lambda *a, **k: None, raising=False)
 
     # Fake the runtime: only sessions in ``running`` have an active task.
     running = running or {}

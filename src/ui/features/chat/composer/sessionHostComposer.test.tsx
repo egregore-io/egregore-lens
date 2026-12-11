@@ -419,19 +419,21 @@ describe("a pane that shows a session owns it: the full composer in every sessio
     expect(inBar().queryByRole("button", { name: "More session controls" })).toBeNull();
   });
 
-  it.each([WIDE, NARROW])("Stop sits beside Send in the bar of a %ipx session host", (width) => {
+  it.each([WIDE, NARROW])("single button switches between Stop (empty) and Send (with text) in a %ipx session host", (width) => {
     state.chat.inFlight = true;
     renderSessionHost("rail", width, { inFlight: true });
-    fireEvent.change(screen.getByRole("textbox"), { target: { value: "next instruction" } });
 
     const sendSlot = chromeRow().querySelector(".lens-composer-send-slot") as HTMLElement;
-    const buttons = within(sendSlot).getAllByRole("button");
-    // T-963: Stop first, then the send action for the typed input.
-    expect(buttons).toHaveLength(2);
-    expect(buttons[0]!.getAttribute("aria-label")).toBe("Stop");
-    expect(buttons[1]!.getAttribute("aria-label")).not.toBe("Stop");
-    fireEvent.click(within(sendSlot).getByRole("button", { name: "Stop" }));
+    const emptyButtons = within(sendSlot).getAllByRole("button");
+    expect(emptyButtons).toHaveLength(1);
+    expect(emptyButtons[0]!.getAttribute("aria-label")).toBe("Stop");
+    fireEvent.click(emptyButtons[0]!);
     expect(state.chat.stop).toHaveBeenCalled();
+
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "next instruction" } });
+    const draftButtons = within(sendSlot).getAllByRole("button");
+    expect(draftButtons).toHaveLength(1);
+    expect(draftButtons[0]!.getAttribute("aria-label")).not.toBe("Stop");
   });
 
   // main-v4: terminal door, Brief, ring, then Send.

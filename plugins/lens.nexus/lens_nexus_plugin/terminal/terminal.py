@@ -503,6 +503,7 @@ class RemoteTerminalAttach(_DeferredReader):
         http_session: object,
         ws: object,
         emit: EmitFn,
+        on_exit: Callable[[str, "RemoteTerminalAttach"], None] | None = None,
     ) -> None:
         super().__init__()
         self.attach_id = attach_id
@@ -510,6 +511,8 @@ class RemoteTerminalAttach(_DeferredReader):
         self._http_session = http_session
         self._ws = ws
         self._emit = emit
+        self._on_exit = on_exit
+        self._exit_emitted = False
         self._seq = 0
 
     @classmethod
@@ -522,6 +525,7 @@ class RemoteTerminalAttach(_DeferredReader):
         session_id: str,
         emit: EmitFn,
         attach_id: str,
+        on_exit: Callable[[str, "RemoteTerminalAttach"], None] | None = None,
     ) -> "RemoteTerminalAttach":
         import aiohttp
 
@@ -542,29 +546,44 @@ class RemoteTerminalAttach(_DeferredReader):
         except Exception:
             await http_session.close()
             raise
-        return cls(attach_id, session_id, http_session, ws, emit)
+        return cls(attach_id, session_id, http_session, ws, emit, on_exit=on_exit)
 
     def _next(self, event: dict) -> None:
         self._seq += 1
         self._emit({"attachId": self.attach_id, "seq": self._seq, **event})
 
+    def _emit_exit_once(self, exit_event: dict) -> None:
+        if self._exit_emitted:
+            return
+        self._exit_emitted = True
+        self._retire()
+        if self._on_exit is not None:
+            try:
+                self._on_exit(self.attach_id, self)
+            except Exception:  # noqa: BLE001
+                pass
+        self._next(exit_event)
+
     async def _close_transport(self) -> None:
         ws = self._ws
-        if ws is not None:
-            try:
-                await ws.close()
-            except Exception:  # noqa: BLE001
-                pass
         http_session = self._http_session
-        if http_session is not None:
-            try:
-                await http_session.close()
-            except Exception:  # noqa: BLE001
-                pass
+        try:
+            if ws is not None:
+                try:
+                    await ws.close()
+                except Exception:  # noqa: BLE001
+                    pass
+        finally:
+            if http_session is not None:
+                try:
+                    await http_session.close()
+                except Exception:  # noqa: BLE001
+                    pass
 
     async def _read_loop(self) -> None:
         import aiohttp
 
+        exit_event: dict = {"kind": "exit"}
         try:
             while True:
                 msg = await self._ws.receive()
@@ -573,6 +592,8 @@ class RemoteTerminalAttach(_DeferredReader):
                     aiohttp.WSMsgType.CLOSING,
                     aiohttp.WSMsgType.CLOSED,
                 ):
+                    if not self._initial_output.is_set():
+                        self._read_failed("Remote terminal closed before initial output.")
                     break
                 if msg.type == aiohttp.WSMsgType.ERROR:
                     err_msg = "Remote terminal websocket error."
@@ -595,7 +616,6 @@ class RemoteTerminalAttach(_DeferredReader):
                     cols, rows = frame.get("cols"), frame.get("rows")
                     if _valid_terminal_dim(cols) and _valid_terminal_dim(rows):
                         self._next({"kind": "resize", "cols": cols, "rows": rows})
-                    self._output_ready()
                 elif kind == "output":
                     chunk = frame.get("chunk")
                     if isinstance(chunk, str) and chunk:
@@ -607,7 +627,7 @@ class RemoteTerminalAttach(_DeferredReader):
                                     "chunk": base64.b64encode(raw).decode("ascii"),
                                 }
                             )
-                        self._output_ready()
+                            self._output_ready()
                 elif kind == "resize":
                     cols, rows = frame.get("cols"), frame.get("rows")
                     if _valid_terminal_dim(cols) and _valid_terminal_dim(rows):
@@ -617,6 +637,14 @@ class RemoteTerminalAttach(_DeferredReader):
                     self._read_failed(message)
                     self._next({"kind": "error", "message": message})
                 elif kind == "exit":
+                    exit_code = frame.get("code")
+                    if exit_code is None:
+                        exit_code = frame.get("exitCode")
+                    sig = frame.get("signal")
+                    if isinstance(exit_code, int) and not isinstance(exit_code, bool):
+                        exit_event["exitCode"] = exit_code
+                    if isinstance(sig, int) and not isinstance(sig, bool):
+                        exit_event["signal"] = sig
                     if not self._initial_output.is_set():
                         exit_message = frame.get("message")
                         self._read_failed(
@@ -631,9 +659,14 @@ class RemoteTerminalAttach(_DeferredReader):
             self._read_failed(str(err))
             self._next({"kind": "error", "message": str(err)})
         finally:
-            self._retire()
-            await self._close_transport()
-            self._next({"kind": "exit"})
+            # Emit exit and retire backend registration synchronously before
+            # awaiting transport close so a caller cancelling on start failure
+            # cannot swallow the matching exit event, while guaranteeing physical
+            # transport close even if the exit notifier raises.
+            try:
+                self._emit_exit_once(exit_event)
+            finally:
+                await self._close_transport()
 
     async def write_input(self, data: bytes) -> None:
         if self._closed or self._ws is None or getattr(self._ws, "closed", False):
@@ -650,7 +683,11 @@ class RemoteTerminalAttach(_DeferredReader):
         await self._ws.send_json({"t": "resize", "cols": cols, "rows": rows})
 
     async def _close(self) -> None:
-        if self._ws is not None and not getattr(self._ws, "closed", False):
+        if (
+            not self._exit_emitted
+            and self._ws is not None
+            and not getattr(self._ws, "closed", False)
+        ):
             try:
                 await asyncio.wait_for(self._ws.send_json({"t": "detach"}), timeout=0.5)
             except Exception:  # noqa: BLE001

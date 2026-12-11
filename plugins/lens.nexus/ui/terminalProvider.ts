@@ -13,6 +13,7 @@ import type { Unsubscribe } from "./plugin-api";
 import { reportLaneAttention } from "./laneAttention";
 import type {
   TerminalConnection,
+  TerminalExit,
   TerminalProvider,
 } from "@/ui/terminal/provider/terminalProviderRegistry";
 import type { TerminalEndpointRef } from "@/ui/workbench/protocol/terminalBinding";
@@ -30,6 +31,8 @@ type TerminalOutputEvent = {
   message?: string;
   cols?: number;
   rows?: number;
+  exitCode?: number | null;
+  signal?: number | null;
 };
 
 /** The daemon's dedicated Output frame pairs an OSC title with the same OSC
@@ -59,12 +62,15 @@ export function createNexusTerminalProvider(
       // Notice frames can arrive before IPC returns the new attach id. Keep
       // only the current boolean evidence, never another terminal's content.
       const initialHolds = new Set<string>();
+      const initialExits = new Map<string, TerminalExit>();
 
       const outputListeners = new Set<(data: Uint8Array) => void>();
       const sizeListeners = new Set<(size: { cols: number; rows: number }) => void>();
+      const exitListeners = new Set<(exit: TerminalExit) => void>();
       // The daemon declares the pty's authoritative size on attach (before the screen
       // snapshot). Buffer the latest so a listener subscribing after the frame still sees it.
       let declaredSize: { cols: number; rows: number } | null = null;
+      let exited: TerminalExit | null = null;
       let releaseHold: (() => void) | undefined;
       const setHeld = (held: boolean) => {
         if (held) {
@@ -74,7 +80,24 @@ export function createNexusTerminalProvider(
           releaseHold = undefined;
         }
       };
-      const off = deps.events.on("terminal", (raw) => {
+      const toTerminalExit = (event: TerminalOutputEvent): TerminalExit => ({
+        exitCode: typeof event.exitCode === "number" ? event.exitCode : null,
+        signal: typeof event.signal === "number" ? event.signal : null,
+      });
+      let off: Unsubscribe = () => undefined;
+      const markExited = (exit: TerminalExit) => {
+        if (closed) return;
+        closed = true;
+        exited = exit;
+        setHeld(false);
+        const pending = [...exitListeners];
+        outputListeners.clear();
+        sizeListeners.clear();
+        exitListeners.clear();
+        off();
+        for (const listener of pending) listener(exit);
+      };
+      off = deps.events.on("terminal", (raw) => {
         if (closed) return;
         const event = raw as TerminalOutputEvent;
         if (attachId !== undefined && event.attachId !== attachId) return;
@@ -82,6 +105,7 @@ export function createNexusTerminalProvider(
         if (attachId === undefined) {
           if (held === true) initialHolds.add(event.attachId);
           if (held === false) initialHolds.delete(event.attachId);
+          if (event.kind === "exit") initialExits.set(event.attachId, toTerminalExit(event));
           return;
         }
         if (held !== undefined) setHeld(held);
@@ -95,14 +119,23 @@ export function createNexusTerminalProvider(
         ) {
           declaredSize = { cols: event.cols, rows: event.rows };
           for (const listener of sizeListeners) listener(declaredSize);
+        } else if (event.kind === "exit") {
+          markExited(toTerminalExit(event));
         }
       });
 
       try {
         if (off?.ready) await off.ready;
         ({ attachId } = await attachWithManifestRetry(deps, args));
-        setHeld(initialHolds.has(attachId));
-        initialHolds.clear();
+        const earlyExit = initialExits.get(attachId);
+        initialExits.clear();
+        if (earlyExit) {
+          initialHolds.clear();
+          markExited(earlyExit);
+        } else {
+          setHeld(initialHolds.has(attachId));
+          initialHolds.clear();
+        }
       } catch (error) {
         closed = true;
         off();
@@ -134,6 +167,15 @@ export function createNexusTerminalProvider(
           if (declaredSize) listener(declaredSize);
           return () => sizeListeners.delete(listener);
         },
+        onExit(listener) {
+          if (exited) {
+            listener(exited);
+            return () => undefined;
+          }
+          if (closed) return () => undefined;
+          exitListeners.add(listener);
+          return () => exitListeners.delete(listener);
+        },
         write(data: string) {
           if (closed) return;
           void deps.backend.invoke("terminal_input", {
@@ -151,6 +193,7 @@ export function createNexusTerminalProvider(
           setHeld(false);
           outputListeners.clear();
           sizeListeners.clear();
+          exitListeners.clear();
           off();
           void deps.backend.invoke("terminal_detach", { attachId });
         },

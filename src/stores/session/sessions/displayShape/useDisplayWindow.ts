@@ -151,7 +151,9 @@ export function useDisplayWindow(
     let unlisten: (() => void) | undefined;
     let disposed = false;
     runtime.events.onDisplayShapeUpdated((payload) => {
-      if (payload.session_id === sessionId) refresh();
+      if ("resync" in payload) {
+        if (payload.resync === true) refresh();
+      } else if (payload.session_id === sessionId) refresh();
     }).then((fn) => {
       if (disposed) fn();
       else unlisten = fn;

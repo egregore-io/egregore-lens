@@ -82,6 +82,26 @@ from the REGISTERED surface — the compliant shape this contract makes law).
   `SurfaceOpenInput` field; `tabbedIn` is stamped by the reducer
   (`markDeliberateTabIn`). Tests: `layoutRollback.test.ts`,
   `openInRail.manifest.test.tsx`, `openAsTabInMain.test.tsx`.
+  Default placement (no target named) is the one table, paneTabs
+  `DEFAULT_PANE_TARGET`. Owner's ruling of 2026-12-10 (T-910 railfix)
+  overrides main-v3 for the window's two static tabs: the Files tab (a chat
+  file link or chip, any untargeted file open) and the Browser open in the
+  right rail (`"rail"`), focused where they already are if the user put them
+  elsewhere. Center is reached only by a named placement ("Open as tab in
+  main", Move to center). Chat, tickets, pages and plugin views keep main;
+  terminals keep the bottom split. r2: an admitted open into the rail
+  restores a maximize (Focus) held by another surface, so the opened surface
+  is visible; a rail closed in the view or held by a takeover keeps its owner
+  and the Files or Browser tab floats (r3: one check,
+  `rightRailRefusesDefaultOpen`, for the pane door and the direct openTab
+  route; a Files or Browser tab parked in such a rail floats as the same
+  instance through one reveal, `revealRefusedRailSurface`, used by openTab
+  and the pane door alike). A rail-default kind never takes over Center: a
+  Center takeover leaves openTab's rail route in charge. r5: a direct openTab
+  that floats a parked rail tab refreshes its per-open fields like any open
+  (C8), while a visibility-only pane-door reveal (`revealOnly`) preserves the
+  parked tab's bindings. Test:
+  `filesBrowserRightRail.test.tsx`.
 
 ## 4. Silent-violation mode this kills
 

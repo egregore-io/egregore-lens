@@ -20,7 +20,7 @@ import type {
 } from "@/lib/sessionEvents";
 import type {
   DisplayShapeRevisionResult,
-  DisplayShapeUpdatedPayload,
+  DisplayShapeUpdatedNotice,
   DisplayWindowAnchor,
   DisplayWindowDirection,
   DisplayWindowResult,
@@ -35,6 +35,7 @@ import {
   invokeBackendWithDevFallback,
 } from "../transports/nativeBackend";
 import { nativeListen as tauriListen } from "../transports/nativeEvents";
+import { CHANNEL_WINDOW_EVENTS, listenWindowEvent } from "../lanes/coreLanes";
 import type {
   AppliedFileRestoreResult,
   FileVersionReadResult,
@@ -1480,13 +1481,11 @@ export async function recordLayoutMeasurements(
   });
 }
 
-// Emitted after the broker writes a display-shape revision in the background.
+// A display-shape revision was written (lens.core/sessions, T-1170 audit D4).
 export async function onDisplayShapeUpdated(
-  handler: (payload: DisplayShapeUpdatedPayload) => void,
+  handler: (payload: DisplayShapeUpdatedNotice) => void,
 ): Promise<UnlistenFn> {
-  return tauriListen<DisplayShapeUpdatedPayload>("display_shape_updated", (event) => {
-    handler(event.payload);
-  });
+  return listenWindowEvent<DisplayShapeUpdatedNotice>(CHANNEL_WINDOW_EVENTS.display_shape_updated, handler);
 }
 
 // Snapshot pushed mid-turn (e.g. after each tool call) so scaffold panels

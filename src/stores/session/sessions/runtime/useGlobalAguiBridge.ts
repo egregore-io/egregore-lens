@@ -3,6 +3,7 @@ import { listenGlobalAguiChannel } from "@/runtime/agui/channels";
 import { decodeAguiFrame } from "@/runtime/agui/types";
 import { decodeRuntimeEvent } from "@/runtime/agui/runtimeEvents";
 import { subscribeBoardLane } from "@/runtime/lanes/boardLane";
+import { subscribeCoreNoticeLanes } from "@/runtime/lanes/coreLanes";
 import {
   ingestControlRequest,
   ingestControlResolved,
@@ -52,6 +53,8 @@ export function useGlobalAguiBridge(): void {
   // T-1170 B3: board and ticket/decision discussion changes arrive on the bus
   // lane lens.action-board/items and feed the same refresh events below.
   useEffect(() => subscribeBoardLane(), []);
+  // T-1170 audit D4: profile, agent, scaffold and display-shape notices.
+  useEffect(() => subscribeCoreNoticeLanes(), []);
   useEffect(() => {
     let cancelled = false;
     let unlisten: (() => void) | undefined;

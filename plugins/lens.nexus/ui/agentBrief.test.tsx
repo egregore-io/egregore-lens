@@ -31,7 +31,7 @@ describe("AgentBrief", () => {
     const { ui, invoke } = await fakeUi({ artifactResponses: [new Error("Artifact groups unavailable: Gateway resource is not defined")] });
     const subscribe = ui.ctx.events.on.bind(ui.ctx.events);
     const on = vi.spyOn(ui.ctx.events, "on").mockImplementation((stream, handler) => {
-      if (stream === "pact") throw new Error("events:pact capability is not declared");
+      if ((stream as string) === "pact") throw new Error("events:pact capability is not declared");
       return subscribe(stream, handler);
     });
     render(<AgentBrief ui={ui} name="harbor" />);
@@ -39,7 +39,7 @@ describe("AgentBrief", () => {
       "nexus.session_artifacts(harbor)", expect.objectContaining({ message: expect.stringContaining("Artifact groups unavailable") }),
     ));
     expect(invoke).toHaveBeenCalledWith("session_artifacts", { name: "harbor", limit: 200 }, { read: true });
-    expect(on.mock.calls.some(([stream]) => stream === "pact")).toBe(false);
+    expect(on.mock.calls.some(([stream]) => (stream as string) === "pact")).toBe(false);
     ui.dispose();
   });
   // T-910 story 2: one conversation wherever it sits (the "side" role retired).

@@ -20,8 +20,9 @@ import { FILES_SURFACE_ID, type WorkspaceFilesMode } from "@/ui/features/files/f
 import { BROWSER_SURFACE_ID } from "@/ui/features/browser/browserSurface";
 import { MOCKUPS_SURFACE_ID } from "@/ui/features/mockups/mockupsSurface";
 import { openWorkspaceFilesPane } from "./openWorkspaceFilesPane";
-import { regionHasExclusiveOccupant } from "@/ui/workbench/protocol/surfaceCardinality";
 import { findOpenTab } from "@/ui/workbench/protocol/layoutReducer";
+import { rightRailRefusesDefaultOpen } from "@/ui/workbench/protocol/surfaceCardinality";
+import { getActiveViewSlotLocks } from "@/stores/workbench/layout/viewSlotLocks";
 
 const ACTIVATE_PANE_EVENT = "lens:activate-pane";
 const SURFACE_PARAMS_UPDATE_EVENT = "lens:surface-params-update";
@@ -136,24 +137,49 @@ export function usePaneActivationEvents(): void {
         }));
         return;
       }
-      // T-910: a browser with no seat asked for is a work-area tab: focused
-      // where it already is, else opened in the bottom split (main-v3
-      // placement, DEFAULT_PANE_TARGET.browser), created if absent.
-      if (
-        surfaceKind === "browser" &&
-        !explicitSlot &&
-        !exclusive &&
-        tiledLayout.openTab &&
-        !regionHasExclusiveOccupant(tiledLayout.state, "main")
-      ) {
-        if (tiledLayout.state.maximized) tiledLayout.restoreMaximizedSurface();
-        // Revealing is visibility-only: the one Browser tab, wherever it is,
-        // is focused without refreshing its bindings or pages.
-        const existingBrowser =
-          event.detail?.reveal === true
-            ? findOpenTab(tiledLayout.state, { kind: "browser" })
-            : null;
-        if (existingBrowser) {
+      // T-910 railfix (Owner, 2026-12-10): a Browser open with no seat asked for
+      // focuses the window's one Browser tab wherever it lives (Center after
+      // "Open as tab in main" or Move to center, a rail, a float; C8 I5). With
+      // none open it goes to its contribution's seat, the right rail
+      // (DEFAULT_PANE_TARGET.browser = "rail"), as before T-910 story 1; a rail
+      // that is closed in the view or held by a takeover keeps its owner and the
+      // Browser floats, as Files does.
+      if (surfaceKind === "browser" && !explicitSlot && !exclusive) {
+        const existingBrowser = findOpenTab(tiledLayout.state, { kind: "browser" });
+        const railRefuses = rightRailRefusesDefaultOpen(
+          tiledLayout.state,
+          getActiveViewSlotLocks().right?.mode === "locked-closed",
+          existingBrowser?.surface.id,
+        );
+        // r3/r4: the one Browser parked in (or shown in) a rail the view keeps
+        // closed or a takeover holds is revealed through the layout's openTab,
+        // which floats the same instance (layoutReducer
+        // revealRefusedRailSurface): one reveal for the pane door and the
+        // direct openTab route, so the two cannot diverge.
+        if (
+          existingBrowser &&
+          existingBrowser.placement !== "floating" &&
+          existingBrowser.regionId === "right" &&
+          railRefuses &&
+          tiledLayout.openTab
+        ) {
+          const revealOnly = event.detail?.reveal === true;
+          resolveSurface(
+            tiledLayout.openTab(
+              { kind: "browser", ...(!revealOnly && paneInput.title ? { title: paneInput.title } : {}) },
+              revealOnly ? { revealOnly: true } : undefined,
+            ) || undefined,
+          );
+          return;
+        }
+        // An ordinary (non-reveal) open of the rail's own Browser keeps the
+        // rail path below, which refreshes its per-open bindings.
+        const railOwnBrowser =
+          existingBrowser !== null &&
+          existingBrowser.placement !== "floating" &&
+          existingBrowser.regionId === "right";
+        if (existingBrowser && (event.detail?.reveal === true || !railOwnBrowser)) {
+          restoreMaximizeHiding(existingBrowser.surface.id, tiledLayout);
           if (existingBrowser.placement === "floating") {
             tiledLayout.focusFloatingSurface(existingBrowser.overlayId);
           } else {
@@ -167,13 +193,17 @@ export function usePaneActivationEvents(): void {
           resolveSurface(existingBrowser.surface.id);
           return;
         }
-        resolveSurface(
-          tiledLayout.openTab({
-            kind: "browser",
-            ...(paneInput.title ? { title: paneInput.title } : {}),
-          }) || undefined,
-        );
-        return;
+        if (paneInput.slot === "right" && railRefuses) {
+          resolveSurface(
+            tiledLayout.openFloatingSurface({
+              kind: "browser",
+              title: paneInput.title,
+              regionAffinity: "right",
+              closePolicy: "close-leaf",
+            }) || undefined,
+          );
+          return;
+        }
       }
       if (
         surfaceKind &&
@@ -196,14 +226,7 @@ export function usePaneActivationEvents(): void {
             targetRegion.tree ?? targetRegion.previousTree ?? null,
           ).find((id) => tiledLayout.state.surfaces[id]?.kind === surfaceKind);
           if (existingId) {
-            // An admitted reveal must clear a conflicting maximized pane so the
-            // target seat is actually visible, while leaving same-seat maximize intact.
-            if (
-              tiledLayout.state.maximized &&
-              tiledLayout.state.maximized.surfaceId !== existingId
-            ) {
-              tiledLayout.restoreMaximizedSurface();
-            }
+            restoreMaximizeHiding(existingId, tiledLayout);
             // Revealing is visibility-only: generic openSurface refreshes
             // per-open context bindings and can reset the Files tab state.
             revealSlot(paneInput.slot, tiledLayout);
@@ -213,10 +236,15 @@ export function usePaneActivationEvents(): void {
             return;
           }
         }
-        // Admitted Files opens must not stay hidden behind a conflicting maximized pane.
-        if (surfaceKind === "files" && tiledLayout.state.maximized) {
-          tiledLayout.restoreMaximizedSurface();
-        }
+        // An admitted open into a rail must not stay hidden behind a maximized
+        // pane (T-910 railfix r2: the Browser too, not only Files); reopening the
+        // rail's own maximized surface keeps it.
+        restoreMaximizeHiding(
+          surfaceIdsInTree(targetRegion.tree ?? null).find(
+            (id) => tiledLayout.state.surfaces[id]?.kind === surfaceKind,
+          ) ?? null,
+          tiledLayout,
+        );
         // `exclusive` rides the surface region-claim contract: the surface
         // owns the whole panel instead of joining the tab stack.
         // Pin the surfaceId so the close-surface exit has a stable target.
@@ -304,6 +332,19 @@ function findLeftPane(panes: readonly WorkbenchPane[], paneId?: string) {
       (pane) => pane.id === paneId || paneContributionIdForPane(pane) === paneId,
     ) ?? null
   );
+}
+
+/**
+ * The one rule for an admitted open or reveal (T-910 railfix r2): a maximized
+ * (Focus) pane that is not the surface being opened covers it, so the maximize
+ * is restored. Reopening the maximized surface itself keeps it maximized.
+ */
+function restoreMaximizeHiding(
+  openedSurfaceId: string | null,
+  tiledLayout: ReturnType<typeof useLayoutPort>,
+) {
+  const maximized = tiledLayout.state.maximized;
+  if (maximized && maximized.surfaceId !== openedSurfaceId) tiledLayout.restoreMaximizedSurface();
 }
 
 function revealSlot(

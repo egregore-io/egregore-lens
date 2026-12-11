@@ -17,7 +17,7 @@ import type { LensChannel } from "@/runtime/types/events";
 import type { UnlistenFn } from "@tauri-apps/api/event";
 
 export function useSubscribe<T = unknown>(
-  channel: LensChannel | string,
+  channel: LensChannel,
   handler: (payload: T) => void,
 ): void {
   const runtime = useLensRuntime();

@@ -127,12 +127,14 @@ describe("story 3: Shell tabs", () => {
     expect(isShellTabOpen(port())).toBe(true);
   });
 
-  it("puts the session Shell, the Main shell and the Browser in one bottom strip (main-v4)", () => {
+  // T-910 railfix (Owner, 2026-12-10): the Browser now defaults to the right rail, so it
+  // joins the Shells' bottom strip only when named there (was: its default open).
+  it("puts the session Shell, the Main shell and a Browser named to the bottom in one bottom strip (main-v4)", () => {
     const port = mountLayout();
     act(() => {
       started(port(), architect, "Timber · Shell");
       openMainShellTab(port(), { cwd: "/repo" });
-      port().openTab!({ kind: "browser", title: "Browser" });
+      port().openTab!({ kind: "browser", title: "Browser" }, { target: "bottom" });
     });
     expect(bottomTabs(port())).toEqual(["Timber · Shell", MAIN_SHELL_TITLE, "Browser"]);
   });

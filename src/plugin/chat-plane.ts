@@ -62,6 +62,7 @@ export type ChatPlaneBuildConversationInput = {
     submit(input: ChatInput): Promise<void> | void;
     defaultSubmitMode?: "submit" | "steer";
     steer?(input: ChatInput): Promise<void> | void;
+    retryOutgoing?(rowId: string): Promise<void> | void;
     stop?(): Promise<void> | void;
     redirectMode?: "native_steer" | "interrupt_and_send" | "none";
   };
@@ -194,6 +195,7 @@ export function createChatPlaneContract(
               ? { defaultSubmitMode: input.composer.defaultSubmitMode }
               : {}),
             ...(steer ? { steer } : {}),
+            ...(input.composer.retryOutgoing ? { retryOutgoing: input.composer.retryOutgoing } : {}),
             ...(input.composer.redirectMode
               ? { redirectMode: input.composer.redirectMode }
               : {}),

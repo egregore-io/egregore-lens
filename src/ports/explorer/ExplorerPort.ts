@@ -136,7 +136,7 @@ export interface ContextExplorerPort {
     handler: (payload: TurnCompletePayload) => void,
   ): Promise<ContextExplorerUnsubscribe>;
   subscribe<T = unknown>(
-    channel: LensChannel | string,
+    channel: LensChannel,
     handler: (payload: T) => void,
   ): Promise<ContextExplorerUnsubscribe>;
 }

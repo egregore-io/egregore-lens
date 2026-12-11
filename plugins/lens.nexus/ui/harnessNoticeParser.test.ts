@@ -6,9 +6,11 @@ import {
   AGENT_TRAIL,
   AGENT_SHAPE_A,
   AGENT_SHAPE_B,
+  ARTIFACT_CAVEAT,
   ATTACHMENTS,
   reminder,
   TASK,
+  TASK_WITH_ARTIFACT_CAVEAT,
   WRAPPED_TASK,
 } from "./harnessNoticeFixtures";
 import {
@@ -43,6 +45,23 @@ describe("harness notice grammar — supported notices", () => {
     ]);
     expect(task.children[5]).toMatchObject({ name: "note", attrs: 'kind="hint"' });
     expect(task.result).toContain("<b>bold</b>");
+  });
+
+  it("tolerates bare text between children inside task-notification and keeps it without dropping", () => {
+    const notice = parseHarnessNotice(TASK_WITH_ARTIFACT_CAVEAT);
+    expect(notice).not.toBeNull();
+    expect(notice!.items).toHaveLength(1);
+    const [task] = notice!.items;
+    if (task?.kind !== "task") throw new Error("expected a task");
+    expect(task.title).toBe('Agent "ACP branch: carry cap fix, classify failures" finished');
+    expect(task.status).toBe("completed");
+    expect(task.result).toContain("LAST-LINE-SENTINEL");
+    expect(task.children.some((c) => c.name === "artifact-content-authored-by-others")).toBe(true);
+    expect(task.children.some((c) => c.body === ARTIFACT_CAVEAT)).toBe(true);
+    // Also works when wrapped in <system-reminder>.
+    const wrapped = parseHarnessNotice(reminder(TASK_WITH_ARTIFACT_CAVEAT));
+    expect(wrapped).not.toBeNull();
+    expect(wrapped!.items).toHaveLength(1);
   });
 
   it("reads tasks in a reminder with its text as context", () => {

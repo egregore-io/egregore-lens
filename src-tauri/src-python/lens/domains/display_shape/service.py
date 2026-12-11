@@ -15,7 +15,7 @@ import logging
 from typing import TYPE_CHECKING, Any
 
 from lens.appspace import CACHE_ROOT, SESSIONS_ROOT
-from lens.bridge_events import emit_change
+from lens.bus.core_events import publish_core
 from lens.context_artifact_reader import lens_ui_projection_from_artifacts
 from lens.display_shape_projection import (
     build_display_shape_rows,
@@ -82,9 +82,9 @@ class DisplayShapeService(CommandService):
         session_id = self._session_id(body.session_id)
         summary = self._index_for_session(session_id, force=body.force)
         if not summary["reused"] or body.force:
-            emit_change(
-                app_handle,
-                "display_shape_updated",
+            publish_core(
+                "lens.core/sessions",
+                "display_shape.updated",
                 {
                     "session_id": session_id,
                     "shape_revision": summary["shape_revision"],
@@ -92,6 +92,7 @@ class DisplayShapeService(CommandService):
                     "row_count": summary["row_count"],
                     "reused": summary["reused"],
                 },
+                by="lens.display_shape",
             )
         return DisplayShapeRevisionResult(
             session_id=session_id,

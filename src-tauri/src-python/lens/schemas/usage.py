@@ -79,6 +79,7 @@ class UsageAccount(QuotaReading):
     connected: bool = False
     provider: UsageProvider
     slot: int
+    label: str | None = None
     enabled: bool
     stale: bool
     next_check_at: int | None
@@ -107,6 +108,12 @@ class UsageEnabled(BaseModel):
     provider: UsageProvider
     slot: int = Field(default=1, ge=1, le=2**31 - 1)
     enabled: StrictBool
+
+
+class UsageRenameAccount(BaseModel):
+    provider: UsageProvider
+    slot: int = Field(ge=1, le=2**31 - 1)
+    label: str | None = None
 
 
 class UsageAddProfile(BaseModel):

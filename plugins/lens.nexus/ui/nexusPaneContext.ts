@@ -17,6 +17,7 @@ export function nexusPaneContextFromParams(params: {
   mode?: unknown;
   target?: unknown;
   agentId?: unknown;
+  node?: unknown;
   threadId?: unknown;
 }): PaneContextBinding | undefined {
   const mode = typeof params.mode === "string" ? params.mode : undefined;
@@ -25,12 +26,21 @@ export function nexusPaneContextFromParams(params: {
   if (!mode || !target) return undefined;
   const kind = KIND_BY_MODE[mode];
   if (!kind) return undefined;
-  const id =
+  const agentId =
     mode === "session" && typeof params.agentId === "string" && params.agentId.trim()
       ? params.agentId.trim()
-      : mode === "thread" && typeof params.threadId === "string" && params.threadId.trim()
-        ? params.threadId.trim()
-        : target;
+      : undefined;
+  const node =
+    typeof params.node === "string" && params.node.trim()
+      ? params.node.trim().toLowerCase()
+      : undefined;
+  const id = agentId
+    ? node && !agentId.includes("@")
+      ? `${agentId}@${node}`
+      : agentId
+    : mode === "thread" && typeof params.threadId === "string" && params.threadId.trim()
+      ? params.threadId.trim()
+      : target;
   return {
     subject: { kind, id, label: target },
     purpose: "lens.auxiliary",

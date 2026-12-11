@@ -299,6 +299,16 @@ def test_backend_remote_node_forwarding_for_lifecycle_spawn_steer_and_compact(mo
             return httpx.Response(200, json={"name": "bravo@laptop", "sessionId": "s_new"})
         if path == "/api/v1/agents/a_rem" and request.method == "DELETE":
             return httpx.Response(200, json={"status": "deleted"})
+        if path == "/api/conversation/compact" and request.method == "POST":
+            return httpx.Response(
+                201,
+                headers={
+                    "x-nexus-agent-id": "a_rem",
+                    "x-nexus-session-id": "s_rem",
+                    "x-nexus-runtime-id": "rt_rem",
+                },
+                json={"ok": True, "result": {"started": True, "sessionId": "s_rem"}},
+            )
         return httpx.Response(404, json={"error": {"code": "not_found"}})
 
     backend = _make_backend(monkeypatch, handler)
@@ -418,7 +428,23 @@ def test_backend_remote_node_forwarding_for_lifecycle_spawn_steer_and_compact(mo
         )
     )
     assert compact_res.ok is True
-    assert all(call.get("expected_node") == "laptop" for call in reader_calls)
+    assert reader_calls == [
+        {
+            "name": "bravo@laptop",
+            "session_id": "s_rem",
+            "agent_id": "a_rem",
+            "expected_gateway_url": GATEWAY,
+            "expected_node": "laptop",
+        }
+    ]
+    post_compact = [x for x in seen if x[1] == "/api/conversation/compact" and x[0] == "POST"]
+    assert len(post_compact) == 1
+    assert post_compact[0][3] == {
+        "agentId": "a_rem",
+        "expectedSessionId": "s_rem",
+        "node": "laptop",
+        "name": "bravo@laptop",
+    }
 
 
 def test_backend_remote_terminal_attach_ws_bridge_and_clean_close(monkeypatch):
@@ -560,6 +586,183 @@ def test_backend_remote_terminal_attach_ws_bridge_and_clean_close(monkeypatch):
     ]
     assert fake_ws.closed is True
     assert fake_session.closed is True
+
+
+def test_remote_terminal_start_waits_for_first_nonempty_screen(monkeypatch):
+    backend = _make_backend(monkeypatch)
+    app = _AppHandle()
+
+    async def exercise():
+        frames = asyncio.Queue()
+        awaiting_screen = asyncio.Event()
+
+        def push_frame(**frame):
+            frames.put_nowait(
+                SimpleNamespace(type=aiohttp.WSMsgType.TEXT, data=json.dumps(frame))
+            )
+
+        class FakeSocket:
+            closed = False
+
+            async def receive(self):
+                if frames.empty():
+                    awaiting_screen.set()
+                return await frames.get()
+
+            async def send_json(self, payload):
+                assert payload == {"t": "detach"}
+
+            async def close(self):
+                self.closed = True
+
+        socket = FakeSocket()
+
+        class FakeSession:
+            async def ws_connect(self, _url, **_kwargs):
+                return socket
+
+            async def close(self):
+                pass
+
+        monkeypatch.setattr(aiohttp, "ClientSession", lambda **_kwargs: FakeSession())
+        push_frame(t="hello", sessionId="s_rem")
+        push_frame(t="resize", seq=1, cols=100, rows=30)
+        push_frame(t="output", seq=2, chunk="")
+
+        attached = await backend.terminal_attach(
+            NexusTerminalAttachArgs(
+                expectedGatewayUrl=GATEWAY, agentId="a_rem", sessionId="s_rem", node="laptop"
+            ),
+            app,
+        )
+        assert not app.events
+        started = asyncio.create_task(
+            backend.terminal_start(NexusTerminalStartArgs(attachId=attached.attach_id), app)
+        )
+        try:
+            await asyncio.wait_for(awaiting_screen.wait(), timeout=1)
+            done, _ = await asyncio.wait({started}, timeout=0.05)
+            assert not done, "Hello, size, and an empty output frame do not prove screen readiness"
+
+            screen = base64.b64encode(b"current screen\r\n").decode("ascii")
+            push_frame(t="output", seq=3, chunk=screen)
+            assert (await asyncio.wait_for(started, timeout=1)).ok is True
+            assert [
+                payload["chunk"]
+                for event, payload in app.events
+                if event == TERMINAL_EVENT
+                and payload["attachId"] == attached.attach_id
+                and payload["kind"] == "output"
+            ] == [screen]
+        finally:
+            await backend.terminal_detach(NexusTerminalDetachArgs(attachId=attached.attach_id), app)
+            await asyncio.gather(started, return_exceptions=True)
+
+    _run(exercise())
+
+
+@pytest.mark.parametrize(
+    "case", ["early-exit", "exit-code", "retirement", "exit-notifier-failure"]
+)
+def test_remote_terminal_gateway_exit_lifecycle(monkeypatch, case):
+    backend = _make_backend(monkeypatch)
+
+    async def exercise():
+        frames = asyncio.Queue()
+        exited = asyncio.Event()
+
+        def push_frame(**frame):
+            frames.put_nowait(
+                SimpleNamespace(type=aiohttp.WSMsgType.TEXT, data=json.dumps(frame))
+            )
+
+        class AppHandle(_AppHandle):
+            def emit(self, event, payload):
+                if event == TERMINAL_EVENT and payload.get("kind") == "exit":
+                    exited.set()
+                    if case == "exit-notifier-failure":
+                        raise RuntimeError("terminal event transport unavailable")
+                super().emit(event, payload)
+
+        class FakeSocket:
+            closed = False
+
+            async def receive(self):
+                return await frames.get()
+
+            async def send_json(self, payload):
+                assert payload == {"t": "detach"}
+
+            async def close(self):
+                if not self.closed:
+                    self.closed = True
+                    if case == "early-exit":
+                        # Like aiohttp, close marks the socket closed before waiting
+                        # for the peer's acknowledgement.
+                        await asyncio.sleep(0.05)
+
+        class FakeSession:
+            closed = False
+
+            async def ws_connect(self, _url, **_kwargs):
+                return socket
+
+            async def close(self):
+                self.closed = True
+
+        app = AppHandle()
+        socket = FakeSocket()
+        session = FakeSession()
+        monkeypatch.setattr(aiohttp, "ClientSession", lambda **_kwargs: session)
+        attached = await backend.terminal_attach(
+            NexusTerminalAttachArgs(
+                expectedGatewayUrl=GATEWAY, agentId="a_rem", sessionId="s_rem", node="laptop"
+            ),
+            app,
+        )
+        start = NexusTerminalStartArgs(attachId=attached.attach_id)
+        try:
+            if case == "early-exit":
+                push_frame(t="exit", code=1, message="remote shell exited")
+                with pytest.raises(PluginCommandError, match="remote shell exited"):
+                    await backend.terminal_start(start, app)
+                assert any(
+                    event == TERMINAL_EVENT
+                    and payload.get("kind") == "exit"
+                    and payload.get("attachId") == attached.attach_id
+                    for event, payload in app.events
+                ), "start failure must not swallow the matching exit event"
+                return
+
+            push_frame(t="output", chunk=base64.b64encode(b"screen").decode("ascii"))
+            assert (await backend.terminal_start(start, app)).ok is True
+            reader = backend._terminals[attached.attach_id]._task
+            push_frame(t="exit", code=1, message="remote shell exited")
+            await asyncio.wait_for(exited.wait(), timeout=1)
+
+            if case == "exit-code":
+                assert [
+                    payload.get("exitCode")
+                    for event, payload in app.events
+                    if event == TERMINAL_EVENT
+                    and payload.get("kind") == "exit"
+                    and payload.get("attachId") == attached.attach_id
+                ] == [1]
+            elif case == "retirement":
+                assert attached.attach_id not in backend._terminals
+            else:
+                assert reader is not None
+                # Observe reader completion, regardless of whether it reports the
+                # failed notification, before any explicit detach can hide a leak.
+                await asyncio.wait_for(
+                    asyncio.gather(reader, return_exceptions=True), timeout=1
+                )
+                assert (socket.closed, session.closed) == (True, True)
+                assert attached.attach_id not in backend._terminals
+        finally:
+            await backend.terminal_detach(NexusTerminalDetachArgs(attachId=attached.attach_id), app)
+
+    _run(exercise())
 
 
 def test_backend_remote_terminal_ws_error_exit_and_403_refusal(monkeypatch):

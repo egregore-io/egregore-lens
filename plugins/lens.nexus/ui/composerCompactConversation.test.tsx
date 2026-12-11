@@ -8,6 +8,7 @@ import {
   NEXUS_COMPACTION_KIND,
 } from "./components/CompactionTranscriptMarker";
 import { makeConversation } from "./components/Conversation";
+import { compactLane } from "./composerCompact";
 import type { PluginContext } from "./plugin-api";
 import { NexusUi, type NexusCommandCatalog } from "./runtime";
 import { COMPACTION_STALE_TIMEOUT_MS, type NexusSessionStreamMutation } from "./sessionStreamStore";
@@ -242,16 +243,22 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-async function mountLane({ harness = "claude", transport = "pty", compactError, compactAck, compactPoll, lateCatalog = false, acknowledgePrompt = true, runtimeStream = false }: {
+async function mountLane({ harness = "claude", transport = "pty", compactError, compactAck, compactPoll, onCompactAccepted, lateCatalog = false, acknowledgePrompt = true, runtimeStream = false, ownerNode, loginAck }: {
   compactAck?: Promise<void>;
   compactPoll?: (verb: "compact" | "compact_status", args?: Record<string, unknown>) => Promise<unknown> | unknown;
+  onCompactAccepted?: () => void;
   harness?: string;
   transport?: string;
   compactError?: string;
   lateCatalog?: boolean;
   acknowledgePrompt?: boolean;
   runtimeStream?: boolean;
+  ownerNode?: string;
+  loginAck?: Promise<void>;
 } = {}) {
+  const target = ownerNode ? `one@${ownerNode}` : "one";
+  const laneAuthority = ownerNode ? { ...authority, node: ownerNode } : authority;
+  const locality = ownerNode ? { remote: true, node: ownerNode } : {};
   const catalog: NexusCommandCatalog = {
     harness,
     catalogVersion: "test-v1",
@@ -265,26 +272,45 @@ async function mountLane({ harness = "claude", transport = "pty", compactError, 
     releaseCatalog = () => resolve(catalog);
   });
   let connectedGateway = gateway;
+  let sourceGeneration: string | undefined;
+  let localOperatorName: string | undefined;
   let compactFailure = compactError;
   const refusedByCid = new Map<string, string>();
+  let memberPublished = true;
   let currentRuntimes: Array<Record<string, unknown>> = [
-    { agentId: ids.agentId, runtimeId: ids.sessionId, active: true, harness, transport, presence: "online" },
+    { agentId: ids.agentId, runtimeId: ids.sessionId, active: true, harness, transport, presence: "online", ...locality },
   ];
   let onStream: ((mutation: NexusSessionStreamMutation) => void) | undefined;
   const runtimeSnapshotListeners = new Set<(event: unknown) => void>();
   const invoke = vi.fn(async (verb: string, args?: Record<string, unknown>) => {
     switch (verb) {
-      case "status": return { configured: true, connected: true, gatewayUrl: connectedGateway, writeAuthenticated: true, recordingMode: "gateway" };
-      case "members": return { members: [{ name: "one", ...ids, agent: harness, presence: "online" }] };
+      case "status": return {
+        configured: true,
+        connected: true,
+        gatewayUrl: connectedGateway,
+        writeAuthenticated: true,
+        recordingMode: "gateway",
+        sourceGeneration,
+        ...(localOperatorName ? { localOperatorName } : {}),
+      };
+      case "members": return { members: memberPublished ? [{ name: target, ...ids, agent: harness, presence: "online", ...locality }] : [] };
       case "runtimes": return { runtimes: currentRuntimes };
       case "threads": return { threads: [] };
+      case "links_list": return { node: "desktop", links: ownerNode ? [{
+        node: ownerNode, direction: "outbound", mode: "owner", generation: 1,
+        status: "connected", rosterSynced: true, rosterRevision: 1,
+        remoteAgentCount: 1, createdAt: 1000, updatedAt: 2000,
+      }] : [] };
       case "observe_tail": return { events: [], turnActive: false };
       case "session_transcript": return { events: [] };
-      case "queue_snapshot": return { target: "one", sessionId: ids.sessionId, commands: [], seq: 0, revision: 0 };
+      case "queue_snapshot": return { target, sessionId: ids.sessionId, commands: [], seq: 0, revision: 0 };
       case "commands": return lateCatalog ? deferredCatalog : catalog;
       case "runtime_watch":
       case "runtime_unwatch":
         return { ok: true };
+      case "login":
+        await loginAck;
+        throw new Error("Fixture sign-in refused");
       case "compact": {
         if (compactPoll) return await compactPoll("compact", args);
         if (compactAck) await compactAck;
@@ -295,6 +321,7 @@ async function mountLane({ harness = "claude", transport = "pty", compactError, 
           if (cid) refusedByCid.set(cid, error);
           throw new Error(error);
         }
+        onCompactAccepted?.();
         return { ok: true };
       }
       case "compact_status": {
@@ -338,17 +365,18 @@ async function mountLane({ harness = "claude", transport = "pty", compactError, 
   const ui = new NexusUi(ctx);
   disposers.push(() => ui.dispose());
   await ui.store.refresh();
+  if (ownerNode) await waitFor(() => expect(ui.isOwnerRemoteNode(ownerNode)).toBe(true));
   const Conversation = makeConversation(ui);
-  const view = () => render(<Conversation active params={{ mode: "session", target: "one", ...authority }} updateParams={() => {}} />);
+  const view = () => render(<Conversation active params={{ mode: "session", target, ...laneAuthority }} updateParams={() => {}} />);
   const handle = view();
   await act(async () => {});
   const input = screen.getByRole<HTMLTextAreaElement>("textbox");
   const calls = (verb: string) => invoke.mock.calls.filter(([name]) => name === verb).map(([, args]) => args);
-  const key = ui.sessionLaneKey("one", authority);
+  const key = ui.sessionLaneKey(target, laneAuthority);
   const apply = (mutation: Omit<Parameters<typeof ui.sessionStream.apply>[0], "session" | "laneKey">) =>
-    act(() => ui.sessionStream.apply({ ...mutation, session: "one", laneKey: key }));
+    act(() => ui.sessionStream.apply({ ...mutation, session: target, laneKey: key }));
   const emit = (mutation: Omit<NexusSessionStreamMutation, "session" | "laneKey">) =>
-    onStream?.({ ...mutation, session: "one", gateway, agentId: ids.agentId, runtimeSessionId: ids.sessionId });
+    onStream?.({ ...mutation, session: target, gateway, agentId: ids.agentId, runtimeSessionId: ids.sessionId });
   const emitRuntime = (event: unknown) =>
     act(() => {
       for (const listener of runtimeSnapshotListeners) listener(event);
@@ -368,7 +396,17 @@ async function mountLane({ harness = "claude", transport = "pty", compactError, 
     connectedGateway = nextGateway;
     await ui.store.refresh();
   });
-  return { ui, key, input, calls, apply, emit, emitRuntime, setRuntimes, type, send, releaseCatalog, switchGateway, handle, view };
+  const switchSource = (nextGeneration: string, nextOperator?: string) => act(async () => {
+    sourceGeneration = nextGeneration;
+    if (nextOperator !== undefined) localOperatorName = nextOperator;
+    ui.store.noteAuthorityChange();
+    await ui.store.refresh();
+  });
+  const setMemberPublished = (published: boolean) => act(async () => {
+    memberPublished = published;
+    await ui.store.refresh();
+  });
+  return { ui, key, input, calls, apply, emit, emitRuntime, setRuntimes, type, send, releaseCatalog, switchGateway, switchSource, setMemberPublished, handle, view };
 }
 
 it("replacing the pane cannot arm the same lane twice before one turn end", async () => {
@@ -676,6 +714,324 @@ it("stops compact_status polling immediately when the runtime disposes", async (
   disposedLane.ui.dispose();
   await new Promise((resolve) => setTimeout(resolve, 350));
   expect(abortedPolls).toBe(0);
+});
+
+it("an unconfirmed Owner-peer compact must not offer a second dispatch", async () => {
+  const reason = "Timed out waiting for peer compact acknowledgement; compaction may still have been dispatched on the remote session.";
+  let release!: () => void;
+  const compactAck = new Promise<void>((resolve) => { release = resolve; });
+  const { calls, send } = await mountLane({ compactError: reason, compactAck, ownerNode: "compact-peer" });
+  const peerSelectors = { ...selectors, name: "one@compact-peer", node: "compact-peer" };
+  send("/compact");
+  await waitFor(() => expect(calls("compact")).toEqual([expect.objectContaining(peerSelectors)]));
+  await act(async () => { release(); await compactAck; });
+
+  // The request came back with delivery unknown, not a proof it never ran.
+  const retry = screen.queryByRole("button", { name: "Send it again" });
+  expect.soft(retry, "a lost peer acknowledgement is not safe to resend").toBeNull();
+  if (retry) fireEvent.click(retry);
+  await act(async () => {});
+  expect(calls("compact")).toEqual([expect.objectContaining(peerSelectors)]);
+});
+
+it("retyping Compact cannot issue a fresh request while the peer outcome is unknown", async () => {
+  const reason = "Timed out waiting for peer compact acknowledgement; compaction may still have been dispatched on the remote session.";
+  const { calls, send } = await mountLane({ compactError: reason, ownerNode: "compact-peer" });
+  const peerSelectors = { ...selectors, name: "one@compact-peer", node: "compact-peer" };
+  send("/compact");
+  await screen.findByText("Compact status unconfirmed");
+  expect(screen.queryByRole("button", { name: "Send it again" })).toBeNull();
+  expect(calls("compact")).toEqual([expect.objectContaining(peerSelectors)]);
+
+  // No source, binding, or native compaction evidence changed after the lost reply.
+  await act(async () => { send("/compact"); });
+  expect(calls("compact")).toEqual([expect.objectContaining(peerSelectors)]);
+});
+
+it("an in-flight Owner-peer Brief Compact prevents a second composer dispatch", async () => {
+  const reason = "Timed out waiting for peer compact acknowledgement; compaction may still have been dispatched on the remote session.";
+  let release!: () => void;
+  const compactAck = new Promise<void>((resolve) => { release = resolve; });
+  const { ui, calls, send } = await mountLane({ compactError: reason, compactAck, ownerNode: "compact-peer" });
+  const peerSelectors = { ...selectors, name: "one@compact-peer", node: "compact-peer" };
+  let brief!: Promise<unknown>;
+  act(() => {
+    // Agent Brief calls compactLane directly, without the composer's onDispatch callback.
+    brief = compactLane(ui, peerSelectors.name, { ...ids, node: peerSelectors.node }, gateway)
+      .catch((error: unknown) => error);
+  });
+  try {
+    await waitFor(() => expect(calls("compact")).toEqual([expect.objectContaining(peerSelectors)]));
+    await act(async () => { send("/compact"); });
+    expect(calls("compact")).toEqual([expect.objectContaining(peerSelectors)]);
+  } finally {
+    await act(async () => { release(); await brief; });
+  }
+});
+
+it("a late Brief Compact timeout cannot recreate a retired source's reservation", async () => {
+  const reason = "Timed out waiting for peer compact acknowledgement; compaction may still have been dispatched on the remote session.";
+  let release!: () => void;
+  const compactAck = new Promise<void>((resolve) => { release = resolve; });
+  const { ui, key, calls, switchSource } = await mountLane({ compactError: reason, compactAck, ownerNode: "compact-peer" });
+  const peerSelectors = { ...selectors, name: "one@compact-peer", node: "compact-peer" };
+  const beforeEpoch = ui.store.getSnapshot().sourceEpoch ?? 0;
+  let brief!: Promise<unknown>;
+  let reply: unknown;
+  act(() => {
+    brief = compactLane(ui, peerSelectors.name, { ...ids, node: peerSelectors.node }, gateway)
+      .catch((error: unknown) => error);
+  });
+  try {
+    await waitFor(() => expect(calls("compact")).toEqual([expect.objectContaining(peerSelectors)]));
+    await switchSource("gen-2", "operator-next");
+    expect(ui.store.getSnapshot().sourceEpoch).toBeGreaterThan(beforeEpoch);
+    expect(ui.store.getSnapshot().status).toMatchObject({ gatewayUrl: gateway, sourceGeneration: "gen-2" });
+    expect(ui.store.getSnapshot().members).toContainEqual(expect.objectContaining({
+      name: peerSelectors.name, node: peerSelectors.node, ...ids,
+    }));
+    expect(ui.composerCompactRequest(key)).toBeNull();
+  } finally {
+    await act(async () => { release(); reply = await brief; });
+  }
+  expect(reply).toMatchObject({ message: reason });
+  expect(ui.composerCompactRequest(key)).toBeNull();
+});
+
+it.each(["Brief", "composer"] as const)(
+  "review rebase: a started-only Owner-peer receipt does not let %s resubmit Brief Compact",
+  async (secondEntry) => {
+    const node = "compact-peer";
+    const peerSelectors = { ...selectors, name: "one@compact-peer", node };
+    const { ui, send, calls } = await mountLane({
+      ownerNode: node,
+      // Peer REST only attests started:true. The rebased backend exposes that
+      // receipt as RPC done before it sees any native terminal event.
+      compactPoll: (_verb, args) => ({
+        ok: true, status: "done", clientCommandId: args?.clientCommandId, timeoutMs: 20_000,
+      }),
+    });
+
+    const fromBrief = () => compactLane(ui, peerSelectors.name, { ...ids, node }, gateway);
+    await act(async () => { await fromBrief(); });
+    expect(calls("compact")).toEqual([expect.objectContaining(peerSelectors)]);
+
+    // No compaction stream event or authority change since the first receipt.
+    await act(async () => {
+      if (secondEntry === "composer") send("/compact");
+      else await fromBrief().catch(() => {});
+    });
+    expect(calls("compact")).toEqual([expect.objectContaining(peerSelectors)]);
+  },
+);
+
+it("review rebase: accepted Brief peer compact ignores unrelated auto compaction and releases only on its own post-dispatch manual completion", async () => {
+  const node = "compact-peer";
+  const peerSelectors = { ...selectors, name: "one@compact-peer", node };
+  const { ui, apply, calls } = await mountLane({
+    ownerNode: node,
+    compactPoll: (_verb, args) => ({
+      ok: true, status: "done", clientCommandId: args?.clientCommandId, timeoutMs: 20_000,
+    }),
+  });
+
+  const fromBrief = () => compactLane(ui, peerSelectors.name, { ...ids, node }, gateway);
+  await act(async () => { await fromBrief(); });
+  expect(calls("compact")).toHaveLength(1);
+
+  // Unrelated automatic compaction must NOT release the Brief reservation.
+  apply({ op: "compaction_state", state: "active", compaction: { ...manualEpisode, operationId: "auto-1", trigger: "auto", phase: "started" } });
+  apply({ op: "compaction_state", state: "completed", compaction: { ...manualEpisode, operationId: "auto-1", trigger: "auto", phase: "ended" } });
+  await act(async () => { await fromBrief().catch(() => {}); });
+  expect(calls("compact")).toHaveLength(1);
+
+  // Matching post-dispatch manual compaction binds and releases on ended.
+  apply({ op: "compaction_state", state: "active", compaction: { ...manualEpisode, operationId: "man-1", phase: "started" } });
+  await act(async () => { await fromBrief().catch(() => {}); });
+  expect(calls("compact")).toHaveLength(1);
+  apply({ op: "compaction_state", state: "completed", compaction: { ...manualEpisode, operationId: "man-1", phase: "ended" } });
+
+  // Once the owned manual episode completes, a subsequent Brief Compact is admitted.
+  await act(async () => { await fromBrief(); });
+  expect(calls("compact")).toHaveLength(2);
+});
+
+it("completed Owner-peer Codex Brief Compact does not strand the lane", async () => {
+  const node = "compact-peer";
+  const { ui, apply, calls } = await mountLane({
+    ownerNode: node,
+    harness: "codex",
+    transport: "app_server",
+    compactPoll: (_verb, args) => ({
+      ok: true, status: "done", clientCommandId: args?.clientCommandId, timeoutMs: 20_000,
+    }),
+  });
+  const fromBrief = () => compactLane(ui, "one@compact-peer", { ...ids, node }, gateway);
+  await act(async () => { await fromBrief(); });
+  expect(calls("compact")).toHaveLength(1);
+  await act(async () => { await fromBrief().catch(() => {}); });
+  expect(calls("compact")).toHaveLength(1);
+
+  // The Codex App Server emits paired contextCompaction events without a trigger.
+  const operation = { operationId: "codex-item-fixture", source: "codex" };
+  apply({ op: "compaction_state", state: "active",
+    compaction: { ...operation, phase: "started" }, compactionReceiveSequence: 1 });
+  apply({ op: "compaction_state", state: "completed",
+    compaction: { ...operation, phase: "ended" }, compactionReceiveSequence: 2 });
+
+  await act(async () => { await fromBrief().catch(() => {}); });
+  expect(calls("compact")).toHaveLength(2);
+});
+
+it.each(["accepted", "lost"] as const)(
+  "an independent manual compaction does not unlock the lane with a %s Brief reply",
+  async (reply) => {
+    const node = "compact-peer";
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    const { ui, apply, calls } = await mountLane({
+      ownerNode: node,
+      compactPoll: async (verb, args) => {
+        if (verb === "compact") await held;
+        if (reply === "lost" && verb === "compact") {
+          throw new Error("Compaction may still have been dispatched on the remote session.");
+        }
+        return { ok: true, status: "done", clientCommandId: args?.clientCommandId };
+      },
+    });
+    const fromBrief = () => compactLane(ui, "one@compact-peer", { ...ids, node }, gateway);
+    let first!: Promise<unknown>;
+    act(() => { first = fromBrief().catch((error: unknown) => error); });
+    const independent = { ...manualEpisode, operationId: "independent-operator-compact" };
+    try {
+      await waitFor(() => expect(calls("compact")).toHaveLength(1));
+      // The unrelated manual compaction begins before the fixture admits the
+      // held REST request; it cannot witness that request's native completion.
+      apply({ op: "compaction_state", state: "active",
+        compaction: { ...independent, phase: "started" }, compactionReceiveSequence: 1 });
+      if (reply === "accepted") {
+        apply({ op: "compaction_state", state: "completed",
+          compaction: { ...independent, phase: "ended" }, compactionReceiveSequence: 2 });
+      }
+    } finally {
+      await act(async () => { release(); await first; });
+    }
+    if (reply === "lost") {
+      apply({ op: "compaction_state", state: "completed",
+        compaction: { ...independent, phase: "ended" }, compactionReceiveSequence: 2 });
+    }
+
+    await act(async () => { await fromBrief().catch(() => {}); });
+    expect(calls("compact")).toHaveLength(1);
+  },
+);
+
+it("a Brief Compact cannot dispatch while same-Gateway sign-in is pending", async () => {
+  let releaseLogin!: () => void;
+  const loginAck = new Promise<void>((resolve) => { releaseLogin = resolve; });
+  const { calls, key, ui } = await mountLane({ loginAck });
+  let login!: Promise<string | null>;
+  act(() => { login = ui.completeFirstBoot("operator", "fixture-password"); });
+  try {
+    expect(calls("login")).toHaveLength(1);
+    expect(ui.store.getSnapshot().status).toMatchObject({ gatewayUrl: gateway, connected: true });
+    expect(ui.store.getSnapshot().rosterEpoch).not.toBe(ui.store.getSnapshot().sourceEpoch);
+    // The last displayed Brief has the same old selectors while the replacement sign-in is pending.
+    await act(async () => {
+      await compactLane(ui, selectors.name, ids, gateway).catch(() => {});
+    });
+    expect.soft(calls("compact")).toHaveLength(0);
+    expect.soft(ui.composerCompactRequest(key)).toBeNull();
+  } finally {
+    await act(async () => { releaseLogin(); await login; await ui.store.refresh(); });
+  }
+  expect(ui.store.getSnapshot().rosterEpoch).toBe(ui.store.getSnapshot().sourceEpoch);
+  expect.soft(ui.composerCompactRequest(key), "failed sign-in must not strand a requested Compact").toBeNull();
+  const before = calls("compact").length;
+  await act(async () => { await compactLane(ui, selectors.name, ids, gateway).catch(() => {}); });
+  expect(calls("compact")).toHaveLength(before + 1);
+});
+
+it("a proved Compact refusal cannot leave the same-source lane reserved after the peer is shared again", async () => {
+  let release!: () => void;
+  const compactAck = new Promise<void>((resolve) => { release = resolve; });
+  const { calls, ui, setMemberPublished } = await mountLane({
+    ownerNode: "compact-peer",
+    compactAck,
+    compactError: "Compact refused before dispatch",
+  });
+  const target = "one@compact-peer";
+  const peerAuthority = { ...authority, node: "compact-peer" };
+  const peerSelectors = { ...selectors, name: target, node: peerAuthority.node };
+  const epoch = ui.store.getSnapshot().sourceEpoch;
+  let result: ReturnType<NexusUi["runComposerCompact"]> = null;
+  act(() => {
+    result = ui.runComposerCompact(target, peerAuthority, {}, "full", {
+      text: "/compact", draftKey: -1, draftRevision: -1,
+    });
+  });
+  try {
+    await waitFor(() => expect(calls("compact")).toEqual([expect.objectContaining(peerSelectors)]));
+    // The home peer can omit a running agent from its roster without changing this Gateway source.
+    await setMemberPublished(false);
+    expect(ui.store.getSnapshot().sourceEpoch).toBe(epoch);
+    expect(ui.store.getSnapshot().members).toEqual([]);
+  } finally {
+    await act(async () => { release(); await result; });
+  }
+
+  await setMemberPublished(true);
+  expect(ui.store.getSnapshot().sourceEpoch).toBe(epoch);
+  expect(ui.store.getSnapshot().members).toContainEqual(expect.objectContaining({
+    name: target, node: peerAuthority.node, ...ids,
+  }));
+  await act(async () => {
+    await ui.runComposerCompact(target, peerAuthority, {}, "full", {
+      text: "/compact", draftKey: -1, draftRevision: -1,
+    });
+  });
+  expect(calls("compact")).toEqual([
+    expect.objectContaining(peerSelectors),
+    expect.objectContaining(peerSelectors),
+  ]);
+});
+
+it("an accepted Compact must not become retryable while its peer is temporarily unshared", async () => {
+  let release!: () => void;
+  const compactAck = new Promise<void>((resolve) => { release = resolve; });
+  const onCompactAccepted = vi.fn();
+  const { calls, key, ui, setMemberPublished } = await mountLane({
+    ownerNode: "compact-peer", compactAck, onCompactAccepted,
+  });
+  const target = "one@compact-peer";
+  const peerAuthority = { ...authority, node: "compact-peer" };
+  const peerSelectors = { ...selectors, name: target, node: peerAuthority.node };
+  const epoch = ui.store.getSnapshot().sourceEpoch;
+  const submit = () => ui.runComposerCompact(target, peerAuthority, {}, "full", {
+    text: "/compact", draftKey: -1, draftRevision: -1,
+  });
+  let result: ReturnType<NexusUi["runComposerCompact"]> = null;
+  act(() => { result = submit(); });
+  try {
+    await waitFor(() => expect(calls("compact")).toEqual([expect.objectContaining(peerSelectors)]));
+    await setMemberPublished(false);
+    expect(ui.store.getSnapshot().sourceEpoch).toBe(epoch);
+    expect(ui.store.getSnapshot().members).toEqual([]);
+  } finally {
+    await act(async () => { release(); await result; });
+  }
+  expect(onCompactAccepted).toHaveBeenCalledTimes(1);
+  expect(ui.store.getSnapshot().members).toEqual([]);
+
+  await setMemberPublished(true);
+  expect(ui.store.getSnapshot().sourceEpoch).toBe(epoch);
+  expect(ui.store.getSnapshot().members).toContainEqual(expect.objectContaining({
+    name: target, node: peerAuthority.node, ...ids,
+  }));
+  // Same exact authority, with no native completion observation to release the request.
+  expect.soft(ui.composerCompactRequest(key)?.outcome.kind).not.toBe("failed");
+  await act(async () => { await submit(); });
+  expect(calls("compact")).toEqual([expect.objectContaining(peerSelectors)]);
 });
 
 it.each([undefined, -32011])("shows a headed note's terminal failure (%s) before any episode", async (errorCode) => {

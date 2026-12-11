@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Gauge, KeyRound, Plus, Route, Trash2, Users } from "lucide-react";
+import { Gauge, KeyRound, Pencil, Plus, Route, Trash2, Users } from "lucide-react";
 import { Button } from "@/ui/design/primitives";
 import { useNavigation, type ExtensionSurfaceRenderProps } from "@/ui/extensions/host";
 import { parseActiveProviderAgentsResult, useUsage, type ActiveProviderAgent, type UsageProvider } from "@/ports/usage/UsagePort";
@@ -38,6 +38,7 @@ function VendorAccounts({ provider, usage, now }: {provider: UsageProvider; usag
   const accounts = usage.accounts.filter(a => a.provider === provider);
   const login = useAccountLogin(provider, usage);
   const [remove, setRemove] = useState<{slot: number; version: string | null} | null>(null);
+  const [renaming, setRenaming] = useState<{slot: number; draft: string} | null>(null);
   const [agentCheck, setAgentCheck] = useState<AgentCheckState>({ status: "idle" });
   const [acknowledgeUnknown, setAcknowledgeUnknown] = useState(false);
   const [preflightAgents, setPreflightAgents] = useState<ActiveProviderAgent[]>([]);
@@ -105,9 +106,37 @@ function VendorAccounts({ provider, usage, now }: {provider: UsageProvider; usag
         <div className="usage-who"><strong>{localLabel(a, usage)}</strong><p>{a.plan && <b>{a.plan} · </b>}{source}</p></div>
         <span className="usage-auth" data-state={a.auth_state}><KeyRound />{readingStatus(a, usage.readFailed)}</span>
         <Seen a={a} now={now} /><AccountSwitch account={a} usage={usage} />
+        <button type="button" className="usage-icon" aria-label={`Rename ${name} account ${a.slot}`}
+          disabled={login.busy || busy} onClick={() => { setError(""); setRenaming({ slot: a.slot, draft: a.label ?? "" }); }}><Pencil /></button>
         {(a.connected || a.slot > 1) && <button type="button" className="usage-icon" aria-label={`Remove ${name} account ${a.slot}`}
           disabled={login.busy || busy} onClick={() => startRemove(a.slot, a.account_version, a.connected)}><Trash2 /></button>}
       </div>
+      {renaming?.slot === a.slot && <form className="usage-flex" onSubmit={async e => {
+        e.preventDefault();
+        if (busy || typeof usage.renameAccount !== "function") return;
+        const nextLabel = renaming.draft.trim() || null;
+        setBusy(true); setError("");
+        try {
+          await usage.renameAccount(provider, a.slot, nextLabel);
+          setRenaming(null);
+        } catch (err) {
+          setError(err instanceof Error ? err.message : String(err));
+        } finally {
+          setBusy(false);
+        }
+      }}>
+        <input
+          type="text"
+          aria-label="Account label"
+          maxLength={64}
+          placeholder={`Account ${a.slot}`}
+          value={renaming.draft}
+          disabled={busy}
+          onChange={e => setRenaming({ slot: a.slot, draft: e.target.value })}
+        />
+        <Button type="submit" size="xs" disabled={busy}>Save</Button>
+        <Button type="button" size="xs" variant="ghost" disabled={busy} onClick={() => setRenaming(null)}>Cancel</Button>
+      </form>}
       {(a.auth_state === "expired" || a.auth_state === "no_access" || (a.connected && a.auth_state === "not_seen")) && <Button size="xs" variant="outline" disabled={login.busy || busy}
         onClick={e => void login.start(e.currentTarget, a)}><KeyRound />Log in again</Button>}
       {remove?.slot === a.slot && remove.version === a.account_version && <div className="usage-removal">

@@ -24,7 +24,6 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from typing import Any, TYPE_CHECKING
 
-from lens.bridge_events import emit_change
 from lens.domains.projects import board_lane
 from lens.domains.projects.action_board_rules import ID_MAX, has_control_character, single_line_text
 from lens.domains.comments import lifecycle

@@ -9,9 +9,9 @@ commands (in `scaffold_profiles`, Phase 4) join in their phases.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
-from lens.bridge_events import emit_change
+from lens.bus.core_events import publish_core
 from lens.domains.profiles.store import ProfileStore
 from lens.domains.scaffolds import profiles as _profiles
 from lens.domains.scaffolds import registry
@@ -205,7 +205,7 @@ class ScaffoldsService(CommandService):
         if data is None:
             raise RuntimeError(f"scaffold profile not found: {body.profile_id}")
         _profiles._set_active_scaffold_profile_id(store, body.profile_id)
-        emit_change(app_handle, "scaffold_profiles_changed", {"id": body.profile_id})
+        publish_core("lens.core/settings", "scaffold_profile.changed", {"key": str(body.profile_id), "id": body.profile_id}, by="lens.scaffolds")
         return await _profiles.get_active_scaffold_profile(app_handle, store)
 
     @register_command
@@ -248,7 +248,7 @@ class ScaffoldsService(CommandService):
         bundle["scaffold_configs"] = dict(body.configs or {})
         bundle["updated_at"] = int(time.time() * 1000)
         store.write_scaffold_profile(active.id, bundle)
-        emit_change(app_handle, "scaffold_configs_changed", {"profile_id": active.id})
+        publish_core("lens.core/settings", "scaffold_configs.changed", {"key": str(active.id), "profile_id": active.id}, by="lens.scaffolds")
         return ScaffoldConfigsResult(configs=bundle["scaffold_configs"])
 
     @register_command
@@ -287,6 +287,7 @@ class ScaffoldsService(CommandService):
         """
         agent = self._live_agent()
         agent.settings.update({"instructions": body.content})
+        self._publish_live_setting("instructions.changed")
         return InstructionsResult(content=body.content, path="<session-live>/instructions")
 
     @register_command
@@ -302,6 +303,7 @@ class ScaffoldsService(CommandService):
         settings_view = agent.settings.update(dict(body.updates or {}))
         mutable_fields = ["max_tool_hops", "max_tool_executions", "max_output_tokens", "temperature"]
         applied = {k: settings_view[k] for k in mutable_fields if k in settings_view}
+        self._publish_live_setting("agent_settings.changed", fields=sorted(applied))
         return AgentSettingsResult(settings=applied, mutable_fields=mutable_fields)
 
     # ------------------------------------------------------------------
@@ -321,6 +323,14 @@ class ScaffoldsService(CommandService):
     def _profile_store(self) -> ProfileStore:
         """Return the live ProfileStore bound to the running appspace."""
         return ProfileStore()
+
+    def _publish_live_setting(self, event_type: str, **extra: Any) -> None:
+        """A live session's instructions or agent settings changed: windows
+        showing that session's profile re-read (T-1170 audit D4)."""
+        session_id = self.store.get("current_session_id")
+        if session_id:
+            publish_core("lens.core/settings", event_type,
+                         {"key": str(session_id), "session_id": str(session_id), **extra}, by="lens.scaffolds")
 
     def _live_agent(self) -> "LensAgent":
         """Return the running agent for the current session, or raise if none is booted."""

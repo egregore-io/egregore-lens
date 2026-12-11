@@ -210,13 +210,23 @@ fact keyed by stable identity.
   the authenticated source revokes previously installed caller correlations,
   not just delayed callbacks. Retained queue facts remain inspectable but may
   not hide or settle a new caller's same-client-ID submission.
-- **I15 — Queue is not transcript.** `saving`, `queued`, and `claimed` commands
-  render only in the queue projection. Queue state never synthesizes a chat
-  row, including historical `started`/`completed` ledger entries. Human
-  transcript rows come only from canonical WebStream/PACT facts keyed by stable
-  `clientMessageId`; a canonical row received before execution is withheld
-  until `started`. `failed` and `cancelled` commands never render as sent chat
-  bubbles. A queue receipt is durable acceptance, not delivery. `claimed`
+- **I15 — Queue is not transcript.** Queue state never synthesizes a chat
+  row, including historical `started`/`completed` ledger entries. Canonical
+  human transcript rows come from WebStream/PACT facts keyed by stable
+  `clientMessageId`; without an exact local submission, a canonical row
+  received before execution is withheld until `started`. T-606 separately
+  projects an exact-lane local Sent bubble from the operator's own submit,
+  without writing to canonical history or marking a turn active. Its key and
+  position are kept when the canonical echo arrives. Only the matching
+  committed harness input (same Gateway, agent, session, client ID and text)
+  marks the bubble Delivered. Queue and ambiguous receipt status may decorate
+  the same bubble; no fresh send is available to retry an uncertain result.
+  When a later fresh Send triggers a retry of an older Stop-interrupted prompt,
+  Lens invokes the older retry first but dispatches the fresh prompt without
+  awaiting its receipt. A late refusal applies only to the older retry on
+  its original source; runtime admission and execution order remain Nexus-owned.
+  Failed
+  and cancelled commands never become delivered bubbles. `claimed`
   remains an internal runtime lease state and is presented as **Queued**;
   `started` is **Dispatching**, not native acceptance. Only `completed` may be
   presented as **Sent** in the queue affordance, with the adapter's documented

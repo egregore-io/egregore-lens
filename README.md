@@ -1,9 +1,5 @@
 <p align="center"><img src="branding/lens-logo/lens-lockup.svg" alt="Egregore Lens" width="360"></p>
 
-<p align="center">
-  <img src="branding/egregore-logo.svg" alt="Egregore" width="120" />
-</p>
-
 <h1 align="center">Egregore Lens</h1>
 
 <p align="center">A desktop workbench for running and talking to AI agents.</p>
@@ -15,7 +11,7 @@
 
 ## What is Lens
 
-Lens is an extensible, VS Code-like workbench for agents. Instead of messaging a remote bot through a narrow chat transcript, you work in a technical workspace where agent state is durable, inspectable and steerable. Chat is one view among several: you can follow what an agent is doing, inspect its context, redirect it, and extend the workbench with new agent-aware tools.
+Lens is an extensible workbench for agents. Instead of messaging a remote bot through a narrow chat transcript, you work in a technical workspace where agent state is durable, inspectable and steerable. Chat is one view among several: you can follow what an agent is doing, inspect its context, redirect it, and extend the workbench with new agent-aware tools.
 
 ## Features
 

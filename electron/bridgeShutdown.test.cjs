@@ -112,6 +112,10 @@ test("main.cjs PythonBridge permanently blocks renderer invoke restarts and iden
   let readyCallback = null;
   let quitCalls = 0;
   const spawnedChildren = [];
+  const published = [];
+  const lines = new EventEmitter();
+  let mobile;
+  let mobileClosed = 0;
 
   class FakeChild extends EventEmitter {
     constructor() {
@@ -126,7 +130,9 @@ test("main.cjs PythonBridge permanently blocks renderer invoke restarts and iden
         end() {
           this.writableEnded = true;
         },
-        write(_data, _enc, cb) {
+        write(data, _enc, cb) {
+          const { id, command } = JSON.parse(data);
+          lines.emit("line", JSON.stringify({ type: "response", id, ok: true, result: command }));
           if (cb) cb(null);
         },
       };
@@ -142,7 +148,7 @@ test("main.cjs PythonBridge permanently blocks renderer invoke restarts and iden
       return [];
     }
     constructor() {
-      this.webContents = { on() {} };
+      this.webContents = new EventEmitter();
     }
     loadURL() {
       return Promise.resolve();
@@ -158,6 +164,7 @@ test("main.cjs PythonBridge permanently blocks renderer invoke restarts and iden
 
   const electron = {
     app: {
+      getPath: () => __dirname,
       whenReady: () => ({
         then(cb) {
           readyCallback = cb;
@@ -183,6 +190,13 @@ test("main.cjs PythonBridge permanently blocks renderer invoke restarts and iden
   };
 
   const inert = {
+    "./mockupHost.cjs": { installMockupHost: () => ({}) },
+    "./mobileServer.cjs": {
+      startMobileServer(options) {
+        mobile = options;
+        return { publish: (...args) => published.push(args), close: () => mobileClosed++ };
+      },
+    },
     "./artifactServer.cjs": { createArtifactServerRegistry: () => ({ stopAll() {} }) },
     "./browserGuestHost.cjs": { createBrowserGuestHost: () => ({}) },
     "./browserGuestSecurity.cjs": { installBrowserGuestSecurity() {} },
@@ -195,7 +209,7 @@ test("main.cjs PythonBridge permanently blocks renderer invoke restarts and iden
         return child;
       },
     },
-    "node:readline": { createInterface: () => ({ on() {} }) },
+    "node:readline": { createInterface: () => lines },
   };
 
   vm.runInNewContext(
@@ -210,7 +224,7 @@ test("main.cjs PythonBridge permanently blocks renderer invoke restarts and iden
       clearTimeout,
       console: { ...console, error() {} },
       process: {
-        env: { NODE_ENV: "development" },
+        env: { NODE_ENV: "development", LENS_MOBILE_ENABLED: "1" },
         argv: [],
         platform: process.platform,
         stdout: { write() {} },
@@ -221,7 +235,12 @@ test("main.cjs PythonBridge permanently blocks renderer invoke restarts and iden
   );
 
   readyCallback();
-  await Promise.resolve();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(await mobile.invoke("workspace.ping", {}), "workspace.ping");
+  const desktop = await ipcHandlers.get("lens:invoke")({}, "workspace.ping", {});
+  assert.equal(desktop.value, "workspace.ping");
+  lines.emit("line", JSON.stringify({ type: "event", event: "agui", payload: "one" }));
+  assert.deepEqual(published, [["agui", "one"]]);
   assert.equal(spawnedChildren.length, 1);
   const firstChild = spawnedChildren[0];
 
@@ -232,11 +251,14 @@ test("main.cjs PythonBridge permanently blocks renderer invoke restarts and iden
   };
 
   const firstQuit = emitBeforeQuit();
+  assert.equal(mobileClosed, 1);
   assert.equal(firstQuit.prevented, true);
   assert.deepEqual(firstChild.signals, ["SIGTERM"]);
 
   // Second quit while first child is still draining MUST also be deferred.
   const secondQuit = emitBeforeQuit();
+  assert.equal(mobileClosed, 1);
+  await assert.rejects(() => mobile.invoke("workspace.ping", {}), /shutting down/i);
   assert.equal(secondQuit.prevented, true);
 
   // Renderer IPC invoke during graceful drain MUST NOT spawn a replacement bridge.

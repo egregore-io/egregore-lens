@@ -22,6 +22,7 @@ import {
 } from "./actionBoardModel";
 import { boardIntentCurrent, captureBoardIntent, isDone, itemKind, type BoardIntent } from "./actionBoardColumns";
 import { ActionStatusChip, Pill, PriorityGlyph, StatusRing } from "./ActionBoardShared";
+import { usePhoneBoard } from "./usePhoneBoard";
 import { ActionItemBlockedChip } from "./ActionBoardBlockedMark";
 import { useSurfaceHeader } from "@/ui/workbench/frame/surfaceHeader";
 import { TicketFrameControls, ticketHeaderDeclaration } from "./actionBoardTicketHeader";
@@ -104,6 +105,7 @@ export function TaskMetaLine({
 }) {
   const type = typeMark(item);
   const ownerId = item.assignee.id;
+  const phoneDetail = usePhoneBoard() && metadata != null;
   const ownerFace = (
     <>
       <TaskOwnerMark id={ownerId} />
@@ -159,9 +161,12 @@ export function TaskMetaLine({
     ownerChoices,
     age: { label: age, title: ageTitle },
   }) : null);
+  const field = (label: string, value: ReactNode) => phoneDetail
+    ? <div className="lens-board-mobile-field"><span>{label}</span>{value}</div>
+    : value;
   return (
     <div className="lens-task-meta" role="group" aria-label="Task details">
-      {showStatus ? (
+      {showStatus ? field("Status",
         <ActionStatusChip status={status} scope={item.egregoreProjectId} target={item.id} disabled={busy} onChange={onStatusChange} onMoveToIdeas={onMoveToIdeas} ring />
       ) : null}
       <ActionItemBlockedChip item={item} />
@@ -171,11 +176,12 @@ export function TaskMetaLine({
           <span className="lens-task-chip-word">{type.label}</span>
         </span>
       ) : null}
-      {!framed && <span className="lens-task-chip" title={`${PRIORITY_LABEL[item.priority]} priority`}>
+      {!framed && phoneDetail && field("Assignee", ownerPicker)}
+      {!framed && field("Priority", <span className="lens-task-chip" title={`${PRIORITY_LABEL[item.priority]} priority`}>
         <PriorityGlyph priority={item.priority} />
         <span className="lens-task-chip-word">{PRIORITY_LABEL[item.priority]}</span>
-      </span>}
-      {!framed && ownerPicker}
+      </span>)}
+      {!framed && !phoneDetail && ownerPicker}
       {metadata}
       <span className="lens-task-meta-tail">
         {!framed && <span className="lens-task-chip" title={ageTitle}>

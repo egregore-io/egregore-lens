@@ -14,8 +14,10 @@ import { cn } from "@/lib/utils";
 import { useRuntimeCommentsPort } from "@/ports/comments/runtimeCommentsPort";
 import { Identicon } from "@/ui/design/primitives";
 import { formatRelativeTime } from "@/ui/design/utils/relativeTime";
+import { usePhoneLayout } from "@/ui/design/utils/phonePeek";
 import { ticketStage, ticketStatusLabel } from "./ticketStatus";
 import { TaskDescription } from "@/ui/extensions/action-board/ActionBoardTaskOpen";
+import { descriptionPreviewText } from "@/ui/extensions/action-board/taskDescriptionText";
 import { PriorityGlyph } from "@/ui/extensions/action-board/ActionBoardShared";
 import { PRIORITY_LABEL } from "@/ui/extensions/action-board/actionBoardModel";
 import { updateKindSpec } from "@/ui/extensions/action-board/ActionBoardLatestUpdateMark";
@@ -108,6 +110,7 @@ export default function PeekCard(props: CardProps) {
         actions={props.actions}
         expanded={props.expanded}
         onExpand={props.onExpand}
+        onClose={props.onClose}
         channelFrame={props.channelFrame}
       />
     );
@@ -333,6 +336,7 @@ function TicketLatestUpdate({ task }: { task: PersistedActionItem }) {
 }
 
 function TicketPeek({ alias, ...props }: CardProps & { alias: string }) {
+  const phone = usePhoneLayout();
   const state = useAliasData(alias, "task");
   if (!state || state.status === "loading") return <Loading />;
   if (state.status === "missing") {
@@ -350,7 +354,26 @@ function TicketPeek({ alias, ...props }: CardProps & { alias: string }) {
   if (state.status !== "ready" || state.data.kind !== "task") {
     return <Plain {...props} lead={<TicketMark status={null} />} title={alias} />;
   }
-  return <TicketBody {...props} alias={alias} task={state.data.task} />;
+  const task = state.data.task;
+  if (phone) {
+    const go = props.actions.openMain ?? props.actions.open;
+    return <PeekShell head={
+      <div className="lens-peek-row">
+        <span className="lens-peek-lead"><TicketMark status={task.status} scope={task.egregoreProjectId ?? ""} /></span>
+        <div className="lens-peek-main">
+          <div className="lens-peek-l1">
+            <span className="lens-peek-scope">{task.ref || alias}</span>
+            <span className={`lens-peek-state ${STAGE_CLASS[ticketStage(task)] ?? ""}`}>{ticketStatusLabel(task)}</span>
+          </div>
+          <div className="lens-peek-title lens-peek-title-clamp">{task.title}</div>
+        </div>
+      </div>
+    } foot={go && <button type="button" className="lens-phone-sheet-primary"
+      onClick={() => { props.onClose?.(); go(); }}>Open ticket</button>}>
+      {task.description?.trim() && <p className="lens-peek-note">{descriptionPreviewText(task.description.slice(0, 800)).slice(0, 400)}</p>}
+    </PeekShell>;
+  }
+  return <TicketBody {...props} alias={alias} task={task} />;
 }
 
 function TicketBody({ alias, task, ...props }: CardProps & { alias: string; task: PersistedActionItem }) {
@@ -753,6 +776,7 @@ function FilePeekCard({
   unavailable?: boolean;
 }) {
   // A permission or a user gesture belongs to this visit, even for a small text preview.
+  const phone = usePhoneLayout();
   const runtime = useLensRuntimeOptional();
   const [reply, setReply] = useState<{ path: string; expanded: boolean; state: ReferenceDataState<FilePeek> } | null>(null);
   const [copiedPath, setCopiedPath] = useState(false);
@@ -823,10 +847,10 @@ function FilePeekCard({
             props.actions.open?.();
           }}
         >
-          Open in app
+          {phone ? "Open file" : "Open in app"}
         </button>
       ) : null}
-      {canOpenExternal ? (
+      {!phone && canOpenExternal ? (
         <button
           type="button"
           className="lens-peek-btn"
@@ -836,14 +860,14 @@ function FilePeekCard({
           <span>Open external</span>
         </button>
       ) : null}
-      <button
+      {!phone && <button
         type="button"
         className="lens-peek-btn"
         onClick={handleCopyPath}
       >
         {copiedPath ? <Check aria-hidden="true" /> : <Copy aria-hidden="true" />}
         <span>{copiedPath ? "Copied" : "Copy path"}</span>
-      </button>
+      </button>}
     </div>
   );
   return (
@@ -854,17 +878,17 @@ function FilePeekCard({
           <div className="lens-peek-l1">
             <span className="lens-peek-who">{name}</span>
             {line ? <span className="lens-peek-scope">:{line}</span> : null}
-            {size ? <span className="lens-peek-when">{size}</span> : null}
+            {!phone && size ? <span className="lens-peek-when">{size}</span> : null}
           </div>
           <div className="lens-peek-path" title={path}><bdi>{folder}</bdi></div>
-          {language ? (
+          {!phone && language ? (
             <div className="lens-peek-meta" data-testid="file-peek-meta">
               <span>{language}</span>
             </div>
           ) : null}
         </div>
       </div>
-    } foot={<>{fileActions}<Foot {...props} actions={{ ...props.actions, open: undefined }} /></>}>
+    } foot={<>{fileActions}{!phone && <Foot {...props} actions={{ ...props.actions, open: undefined }} />}</>}>
       {currentReply?.expanded !== expanded ? <Loading /> : data
         ? <FileBody data={data} path={path} line={line} />
         : <div className="lens-peek-note">Preview unavailable.</div>}

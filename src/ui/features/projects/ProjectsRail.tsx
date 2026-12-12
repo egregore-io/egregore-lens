@@ -1,3 +1,4 @@
+import { usePhonePage } from "@/lib/phoneHistory";
 import {
   PROJECTS_CENTER_TITLE,
   projectsDashboardViewRef,
@@ -6,6 +7,7 @@ import type { DashboardPlace } from "@/ui/extensions/projects-dashboard/projects
 import { useNavigationOptional } from "@/stores/workbench/navigation/NavigationProvider";
 import { ProjectsNeedsBadge } from "@/ui/extensions/projects-dashboard/ProjectsNeedsBadge";
 import { useEffect, useState, useSyncExternalStore } from "react";
+import { createPortal } from "react-dom";
 import {
   listFooterRailSections,
   listInlineRailSections,
@@ -29,6 +31,7 @@ import {
   Check,
   ChevronDown,
   ClipboardList,
+  LayoutGrid,
   FilePenLine,
   FolderKanban,
   FolderOpen,
@@ -44,9 +47,11 @@ import {
   Terminal,
 } from "lucide-react";
 import { PromptDialog } from "@/ui/design/patterns";
+import { usePhoneLayout } from "@/ui/design/utils/phonePeek";
 import { useLayoutPort } from "@/stores/workbench/layout";
-import { requestNarrowRightRailHide } from "@/stores/workbench/layout/narrowRightRail";
-import { EDITOR_SURFACE_TITLE, readWorkspaceFilesMode } from "@/ui/features/files/filesSurface";
+import { requestNarrowRightRailHide, useNarrowRightRailStashed } from "@/stores/workbench/layout/narrowRightRail";
+import { revealPhoneFiles } from "@/ui/workbench/routing/openWorkspaceFilesPane";
+import { FILES_IN_CENTER_TITLE } from "@/ui/features/files/filesSurface";
 import {
   resolveRegionExit,
   type RegionExitPorts,
@@ -164,6 +169,15 @@ export function ProjectsRail({
   // T-33: every project's links and sources (a session in several projects).
   const linkIndex = useProjectLinkIndex(rail.projects, rail.sessions);
   const shell = useRailShell();
+  const phone = usePhoneLayout();
+  const [phoneChats, setPhoneChats] = useState(false);
+  usePhonePage("panel", phone ? shell.peek ? phoneChats ? "chats" : "more" : "" : null, key => {
+    setPhoneChats(key === "chats");
+    setRailShellMode(key ? "expanded" : "spine");
+  });
+  useEffect(() => {
+    if (!shell.peek) setPhoneChats(false);
+  }, [shell.peek]);
   // Subscribe to extension registry mutations so enabling/disabling a plugin
   // (e.g. lens.cli-manager or lens.nexus) updates destinations & footer live.
   useSyncExternalStore(
@@ -202,8 +216,14 @@ export function ProjectsRail({
     rail.activePaneContributionId === "extensions";
   const chatActive =
     activeMainSurface?.kind === "chat" || nexusConversationActive;
-  const editorActive =
-    activeMainSurface?.kind === "files" && readWorkspaceFilesMode(activeMainSurface) === "edit";
+  // One Files pane (T-1019 files-v5a): the center shortcut is active whenever
+  // that pane is the main surface, whichever sub-tab it shows.
+  const editorActive = activeMainSurface?.kind === "files";
+  const rightStashed = useNarrowRightRailStashed();
+  const right = layout.state.regions.right;
+  const phoneSurfaceId = layout.state.floating?.find(o => o.ref.surfaceId === layout.state.activeSurfaceId)?.ref.surfaceId
+    ?? (!rightStashed && right?.mode === "open" && right.tree ? right.activeSurfaceId : activeMainSurfaceId);
+  const phoneFilesActive = !!phoneSurfaceId && layout.state.surfaces[phoneSurfaceId]?.kind === "files";
 
   const projectsShortcut = rail.surfaces.find(
     (entry) =>
@@ -673,6 +693,29 @@ export function ProjectsRail({
         currentProjectId: rail.activeProjectRailScope?.project.id ?? null,
       }}
     >
+    {document.documentElement.dataset.lensMobile && createPortal(
+      <nav className="lens-phone-nav" aria-label="Workspace" data-narrow-rail-control="">
+        <button aria-current={(shell.peek ? phoneChats : !phoneFilesActive && (chatActive || nexusActive)) ? "page" : undefined}
+          onClick={() => {
+            requestNarrowRightRailHide();
+            setPhoneChats(true);
+            setRailShellMode("expanded");
+          }}>
+          <MessageSquare />Chats
+        </button>
+        {actionBoardAvailable && <button aria-current={!shell.peek && !phoneFilesActive && actionBoardActive ? "page" : undefined}
+          onClick={() => { requestNarrowRightRailHide(); openActionBoard(); }}>
+          <ClipboardList />Board
+        </button>}
+        <button aria-current={!shell.peek && phoneFilesActive ? "page" : undefined} onClick={() => revealPhoneFiles(layout)}>
+          <FolderOpen />Files
+        </button>
+        <button aria-expanded={!!shell.peek && !phoneChats} onClick={() => {
+          requestNarrowRightRailHide();
+          setPhoneChats(false);
+          setRailShellMode("expanded");
+        }}><LayoutGrid />More</button>
+      </nav>, document.body)}
     <div
       className="lens-projects-rail lens-rail-root lens-rail-shell"
       data-rail-mode={shell.mode}
@@ -682,7 +725,7 @@ export function ProjectsRail({
           shell={shell}
           pinned={rail.pinnedSurfaces}
           activeDestination={activeSpineDestination}
-          editor={editorPinned ? { active: editorActive, open: openEditor } : undefined}
+          editor={!phone && editorPinned ? { active: editorActive, open: openEditor } : undefined}
           ready={rail.ready}
           projects={{
             entry: projectsShortcut,
@@ -757,7 +800,7 @@ export function ProjectsRail({
           onExpand={collapseStep}
         />
       ) : (
-        <aside className="lens-rail-merged" data-testid="merged-rail">
+        <aside className="lens-rail-merged" data-testid="merged-rail" data-phone-chats={phoneChats || undefined}>
           {/* Header: Project switcher + Search (Ctrl+K) + Collapse (Ctrl+B) */}
           <div className="lens-rl-head">
             <DropdownMenu>
@@ -897,7 +940,7 @@ export function ProjectsRail({
               />
               <span className="lens-rl-row-txt">Chat</span>
             </button>
-            <ContextMenu>
+            {!phone && <ContextMenu>
               <ContextMenuTrigger asChild>
                 <button
                   type="button"
@@ -906,7 +949,7 @@ export function ProjectsRail({
                   onClick={openEditor}
                 >
                   <FilePenLine className="lens-rail-icon-sm" aria-hidden="true" />
-                  <span className="lens-rl-row-txt">{EDITOR_SURFACE_TITLE}</span>
+                  <span className="lens-rl-row-txt">{FILES_IN_CENTER_TITLE}</span>
                 </button>
               </ContextMenuTrigger>
               <ContextMenuContent>
@@ -914,7 +957,7 @@ export function ProjectsRail({
                   {editorPinned ? "Unpin from collapsed rail" : "Pin to collapsed rail"}
                 </ContextMenuItem>
               </ContextMenuContent>
-            </ContextMenu>
+            </ContextMenu>}
             {nexusAvailable ? (
               <button
                 type="button"
@@ -958,7 +1001,9 @@ export function ProjectsRail({
           </nav>
 
           {/* Middle scrollable region */}
-          <div className="lens-rl-body">{renderMergedMiddle()}</div>
+          <div className="lens-rl-body">
+            {phoneChats ? renderPeekDomain(nexusAvailable ? "ext:lens.nexus" : "sessions") : renderMergedMiddle()}
+          </div>
 
           {/* Sticky footer: generic footer plugin seat + Settings row */}
           <div className="lens-rl-foot" data-rail-band="footer">

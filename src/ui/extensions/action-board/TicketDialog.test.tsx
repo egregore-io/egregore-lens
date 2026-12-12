@@ -5,7 +5,7 @@
 // dialog carries the story strip, the project and due date with the status,
 // Close (Done or Abandon, optional note) and Dock in right rail.
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { LensRuntimeProvider } from "@/runtime/LensRuntimeProvider";
 import { createTestRuntime } from "@/runtime/implementations/testRuntime";
 import {
@@ -22,6 +22,14 @@ import { OverlayHost } from "@/ui/workbench/overlays/OverlayHost";
 import { ACTION_BOARD_EXTENSION_META, registerActionBoardExtension } from "./register";
 import { openTicketOnDoubleClick, resetTicketOpenForTest, ticketTargetOf, useOpenTicket } from "./actionBoardTicketOpen";
 import { EMPTY_DRAFT } from "./actionBoardModel";
+import { ActionBoardSurface } from "./ActionBoardSurface";
+import type { ExtensionSurfaceRenderProps } from "@/ports";
+
+const { phonePage } = vi.hoisted(() => ({ phonePage: vi.fn() }));
+vi.mock("@/lib/phoneHistory", async (load) => ({
+  ...await load<typeof import("@/lib/phoneHistory")>(),
+  usePhonePage: phonePage,
+}));
 
 const story = { ...EMPTY_DRAFT, id: "story", ref: "T-30", title: "Ship the board", createdAt: 1, updatedAt: 1 };
 const ticket = {
@@ -46,6 +54,44 @@ afterEach(() => {
   resetReferenceDataForTests();
   resetTicketOpenForTest();
   delete window.lensElectron;
+  delete document.documentElement.dataset.lensMobile;
+  vi.unstubAllGlobals();
+  phonePage.mockClear();
+});
+
+it("phone Board restores its subview but neither records search keystrokes nor tracks hidden tabs", () => {
+  const backend = createFakeActionItemsBackend();
+  backend.install();
+  const runtime = createTestRuntime({ actionItems: domainActionItemsRuntime(), comments: domainCommentsRuntime() });
+  runtime.projects = { ...runtime.projects, list: async () => ({ projects: [] }) };
+  document.documentElement.dataset.lensMobile = "1";
+  vi.stubGlobal("matchMedia", () => ({ matches: true, addEventListener() {}, removeEventListener() {} }));
+  const updateParams = vi.fn();
+  function Board({ view, q, active }: { view: string; q: string; active: boolean }) {
+    const layout = useLayoutPort();
+    const props = {
+      pane: { id: layout.state.activeSurfaceId, slot: "main", active },
+      contract: { params: { view, q }, capabilities: { layout: { available: true } }, actions: { updateParams } },
+    } as unknown as ExtensionSurfaceRenderProps;
+    return <ActionBoardSurface {...props} />;
+  }
+  const board = (view: string, q: string, active = true) => {
+    return <LensRuntimeProvider runtime={runtime}><WorkbenchEngineProvider><LayoutStoreProvider ephemeral>
+      <Board view={view} q={q} active={active} />
+    </LayoutStoreProvider></WorkbenchEngineProvider></LensRuntimeProvider>;
+  };
+  const { rerender } = render(board("list", ""));
+  expect(phonePage).toHaveBeenLastCalledWith(expect.stringMatching(/^board:/), expect.any(String), expect.any(Function));
+  const list = phonePage.mock.lastCall![1];
+  rerender(board("list", "needle"));
+  expect(phonePage.mock.lastCall![1]).toBe(list);
+  rerender(board("ideas", "needle"));
+  expect(phonePage.mock.lastCall![1]).not.toBe(list);
+  act(() => phonePage.mock.lastCall![2](list));
+  expect(updateParams).toHaveBeenLastCalledWith(expect.objectContaining({ view: "list" }));
+  expect(updateParams.mock.lastCall![0]).not.toHaveProperty("q");
+  rerender(board("ideas", "", false));
+  expect(phonePage.mock.lastCall![1]).toBeNull();
 });
 
 // T-910 (main-v3; replaces "click opens the rail tab"): a ticket's tab opens in the top (chat)

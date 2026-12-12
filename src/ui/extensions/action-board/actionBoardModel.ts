@@ -40,6 +40,16 @@ export type ActionFilter =
  */
 export type ActionTrackTab = "overview" | "none" | "all" | (string & {});
 
+export interface ActionItemActiveReview {
+  roundRef: string;
+  round: number;
+  reviewerId: string | null;
+  pin?: string | null;
+  verdict?: string | null;
+  receipt?: string | null;
+  repro?: string | null;
+}
+
 export interface ActionItem {
   id: string;
   /** Display alias `T-<n>` served by the store; `null` until it is known. */
@@ -56,6 +66,8 @@ export interface ActionItem {
   /** Optional track of `egregoreProjectId`; normalised to `null` when absent. */
   trackId?: string | null;
   assignee: ActionAssignee;
+  /** Projected from the active review round's `reviewed_by` link (T-1297 / D6). */
+  activeReview?: ActionItemActiveReview | null;
   acceptance_criteria: string;
   origin: ActionOrigin;
   parent_id: string | null;
@@ -248,6 +260,19 @@ export function normalizeActionItem(raw: unknown): ActionItem | null {
     trackId:
       typeof record.trackId === "string" && record.trackId ? record.trackId : null,
     assignee: normalizeAssignee(record.assignee),
+    ...(record.activeReview && typeof record.activeReview === "object"
+      ? {
+          activeReview: {
+            roundRef: String(record.activeReview.roundRef ?? ""),
+            round: Number(record.activeReview.round ?? 1),
+            reviewerId: typeof record.activeReview.reviewerId === "string" ? record.activeReview.reviewerId : null,
+            pin: typeof record.activeReview.pin === "string" ? record.activeReview.pin : null,
+            verdict: typeof record.activeReview.verdict === "string" ? record.activeReview.verdict : null,
+            receipt: typeof record.activeReview.receipt === "string" ? record.activeReview.receipt : null,
+            repro: typeof record.activeReview.repro === "string" ? record.activeReview.repro : null,
+          },
+        }
+      : {}),
     acceptance_criteria: String(record.acceptance_criteria || ""),
     origin: normalizeOrigin(record.origin),
     parent_id: record.parent_id ? String(record.parent_id) : null,

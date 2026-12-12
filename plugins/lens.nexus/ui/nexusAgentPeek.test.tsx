@@ -12,6 +12,7 @@ import { createNexusAgentPeekSession, type NexusAgentPeekRuntime } from "./nexus
 import { createNexusReferenceOwners, NexusLoadedMessages } from "./nexusReferences";
 import { NexusSessionStreamStore } from "./sessionStreamStore";
 import type { NexusSnapshot } from "./store";
+import fixture from "../tests/fixtures/runtime.telemetry.json";
 
 const GATEWAY = "http://127.0.0.1:4100";
 
@@ -170,6 +171,25 @@ afterEach(async () => {
 });
 
 describe("Nexus agent peek session wiring", () => {
+  it("reports only the live, scoped session's native metrics and clears them offline", () => {
+    const exact = { ...fixture, runtimeId: "s_bravo", agentId: "a_bravo" };
+    const ctx = setupNexusScope(makeSnapshot({
+      runtimes: [{ ...exact, node: "peer", remote: true, modelReport: undefined, model: "wrong" }, exact],
+    }));
+    cleanupScope = ctx.dispose;
+    const session = createNexusAgentPeekSession(ctx.runtime, "Bravo",
+      { gatewayUrl: GATEWAY, agentId: "a_bravo", sessionId: "s_bravo" }, snap => snap.members[0] ?? null);
+    const release = session.subscribe(() => {});
+    try {
+      expect(session.getSnapshot()?.model).toBeNull();
+      expect(session.getSnapshot()?.usage).toBe("120 tokens · session cumulative");
+      ctx.setSnapshot(makeSnapshot({ runtimes: [{ ...exact, modelReport: undefined, model: "current" }] }));
+      expect(session.getSnapshot()?.model).toBe("current");
+      ctx.setSnapshot(makeSnapshot({ runtimes: [exact], gatewayOffline: true }));
+      expect(session.getSnapshot()?.usage).toBeUndefined();
+      expect(session.getSnapshot()?.turnActive).toBeUndefined();
+    } finally { release(); }
+  });
   it("projects real sessionStream messages, running tool, live replies, send, and openMain/openRail", async () => {
     const ctx = setupNexusScope(
       makeSnapshot({

@@ -23,6 +23,28 @@ describe("FileTreePane skeleton", () => {
     onOpenFile: vi.fn(),
   };
 
+  it("keeps the file menu and opens only once for a phone double tap", () => {
+    document.documentElement.dataset.lensMobile = "true";
+    vi.stubGlobal("matchMedia", () => ({ matches: true, addEventListener() {}, removeEventListener() {} }));
+    try {
+      const tree = { name: "notes.md", path: "/repo/notes.md", is_dir: false };
+      const onOpenFile = vi.fn();
+      render(<FileTreePane {...baseProps} tree={tree} onOpenFile={onOpenFile} />);
+      const file = screen.getByTitle(tree.path);
+      expect(file.getAttribute("draggable")).not.toBe("true");
+      fireEvent.click(file);
+      expect(onOpenFile).not.toHaveBeenCalled();
+      fireEvent.click(file);
+      expect(onOpenFile.mock.calls).toEqual([[tree]]);
+      fireEvent.contextMenu(file);
+      expect(screen.getByRole("menuitem", { name: "Copy path" })).toBeTruthy();
+      expect(screen.getByRole("menuitem", { name: "Open" })).toBeTruthy();
+    } finally {
+      delete document.documentElement.dataset.lensMobile;
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("shows skeleton when loading with no tree", () => {
     render(<FileTreePane {...baseProps} loading={true} tree={null} />);
     expect(screen.getByRole("status")).toBeTruthy();
@@ -39,6 +61,22 @@ describe("FileTreePane skeleton", () => {
   it("shows empty label when not loading and no tree", () => {
     render(<FileTreePane {...baseProps} loading={false} tree={null} />);
     expect(screen.getByText("No file manager tree available.")).toBeTruthy();
+  });
+
+  it("sizes the virtual scroll range to the phone's taller tree rows", () => {
+    const style = document.createElement("style");
+    style.textContent = ".file-tree { --file-tree-row-height: 44px; }";
+    document.head.append(style);
+    try {
+      const tree = {
+        name: "repo", path: "/repo", is_dir: true,
+        children: [{ name: "notes.md", path: "/repo/notes.md", is_dir: false }],
+      };
+      const { container } = render(<FileTreePane {...baseProps} tree={tree} />);
+      expect(container.querySelector<HTMLElement>(".file-tree-virtual-space")?.style.height).toBe("88px");
+    } finally {
+      style.remove();
+    }
   });
 
   it("makes file rows draggable with application/x-lens-file-path and keeps directories non-draggable", () => {

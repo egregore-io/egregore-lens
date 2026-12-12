@@ -1117,7 +1117,9 @@ expansion and scrolling the last table column into view inside the comment.
   comment's send shows the target's identicon; Send shows a send mark and the
   target's name; the saved line is spoken only. Below a 44rem `file-viewer`
   container (the side panel) the panel reflows under the document, both full
-  width, the panel growing up to 45% of the height. `useFileComments`
+  width, the panel growing up to 45% of the height. On Gateway mobile
+  at 760px or narrower (T-1300), the same panel opens as a bottom sheet
+  above the file without resizing or remounting its reader. `useFileComments`
   lists the file's threads and calls `observeFile` on open, after a thread
   opens and every 3 s while visible with comments; a change reloads the shown
   text. Delivery is the project the file belongs to as `observeFile`

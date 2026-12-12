@@ -282,7 +282,12 @@ const plugin: LensPlugin = {
       ui.openAgentBrief(
         lane.target,
         lane.agentId && lane.sessionId
-          ? { agentId: lane.agentId, sessionId: lane.sessionId, ...(lane.gatewayUrl ? { gatewayUrl: lane.gatewayUrl } : {}) }
+          ? {
+              agentId: lane.agentId,
+              sessionId: lane.sessionId,
+              ...(lane.node ? { node: lane.node } : {}),
+              ...(lane.gatewayUrl ? { gatewayUrl: lane.gatewayUrl } : {}),
+            }
           : undefined,
       );
     };

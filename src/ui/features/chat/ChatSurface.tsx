@@ -151,7 +151,7 @@ export function ChatSurface({
       }
       composer={
         sessionBound ? (
-          <Composer />
+          <Composer allowMentions={false} />
         ) : null
       }
       footerStatus={{

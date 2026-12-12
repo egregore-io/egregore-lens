@@ -451,6 +451,16 @@ The Python client binds the authenticated Gateway session and validates ACP requ
 
 A reply names the watch, Gateway, agent, session, runtime, stream incarnation, offer sequence, request and method. The adapter verifies the live backend-observed offer identity (`runtimeId`, `streamIncarnation`, `offerSeq`) before admitting a reply and again before recording any post-await receipt, so a stale reply from an earlier incarnation or sequence can neither dispatch against nor retire a replacement offer sharing the same `requestId`. A terminal-first conflict (`409 already_settled`) supplies the winning receipt, and HTTP `503` (`persistence_failed` or `request_detached`) resolves that single matching offer as `delivery_unknown` ("Check the terminal") without corrupting other queued or replacement requests. Permission bodies, form schemas, and form answers stay out of transcript recording and persistent UI state and are scrubbed on settlement.
 
+Per-agent Auto-approve is a separate explicit operator opt-in, off when Lens
+starts or its authenticated source is retired. It is scoped by Gateway,
+authenticated connection, agent ID and peer node, not the selected pane or
+session. The backend consumes validated open offers and reconnect snapshots
+from the existing receive-only watch, never a polling loop. It dispatches
+only a single unambiguous `allow_once` option on a permission offer through
+the same fenced reply path. Forms, ambiguous options, and unwatched lanes
+remain manual. Scoped approval rules retain their separate action-evidence
+requirements. Confirmed wins are logged without request content.
+
 The Gateway settles a Codex question as `expired` with `resolvedBy: "timeout"`
 when it can attribute the dismissal to Codex's timer. This attribution requires
 the same tracker to cover the full interval from ask to settlement with no

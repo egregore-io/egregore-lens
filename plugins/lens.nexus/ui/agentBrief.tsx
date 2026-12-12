@@ -31,6 +31,7 @@ import { FILES_SURFACE_ID } from "@/ui/features/files/filesSurface";
 import { requestPaneActivation } from "@/ui/workbench/routing";
 import type { SessionArtifactGroup } from "@/runtime/implementations/tauriCommands";
 import { isOperatorStoppedRuntime } from "./agentLifecycle";
+import { AgentAutoApprove } from "./components/AgentAutoApprove";
 import type { NexusUi, NexusSessionLaneAuthority } from "./runtime";
 import { avatarForMember, isThreadsCurrentForAuthority, type NexusAvatar } from "./store";
 import type { NexusMember, NexusRuntime, NexusSubagent, NexusThread } from "./model";
@@ -268,11 +269,12 @@ export function AgentBrief({
       return {
         agentId: member.agentId,
         sessionId: member.sessionId,
+        ...(remoteBriefNode ? { node: remoteBriefNode } : {}),
         ...(gatewayUrl ? { gatewayUrl } : {}),
       };
     }
     return undefined;
-  }, [authority, gatewayUrl, member?.agentId, member?.sessionId]);
+  }, [authority, gatewayUrl, member?.agentId, member?.sessionId, remoteBriefNode]);
 
   const subscribeSessionModel = useCallback(
     (listener: () => void) => {
@@ -334,9 +336,9 @@ export function AgentBrief({
       gatewayUrl: snapshot.status.gatewayUrl,
       agentId: member.agentId,
       sessionId: member.sessionId,
-      ...(authority?.node ? { node: authority.node } : {}),
+      ...(remoteBriefNode ? { node: remoteBriefNode } : {}),
     };
-  }, [authority?.node, member?.agentId, member?.sessionId, snapshot.status?.gatewayUrl, sourceCurrent]);
+  }, [member?.agentId, member?.sessionId, remoteBriefNode, snapshot.status?.gatewayUrl, sourceCurrent]);
   const subscribeCompactReservation = useCallback(
     (listener: () => void) =>
       compactLaneAuthority && typeof ui.subscribeComposerCompact === "function"
@@ -558,6 +560,7 @@ export function AgentBrief({
       displayName,
       authority?.agentId,
       authority?.sessionId,
+      authority?.node,
       Boolean(authority),
       gatewayUrl,
       isRemoteBrief,
@@ -1040,6 +1043,44 @@ function buildAgentBriefContract({
         tone: liveFacts.waitingRequestsCount > 0 ? "warn" : "normal",
         rows: liveFacts.liveStatusRows,
       },
+      ...(() => {
+        const snap = ui.store.getSnapshot();
+        const gw = capturedGateway ?? snap.status?.gatewayUrl ?? null;
+        const writeAuth =
+          liveSource &&
+          !snap.gatewayOffline &&
+          snap.status?.connected === true &&
+          snap.status.writeAuthenticated === true;
+        if (!writeAuth || !gw || !member?.agentId || !member?.sessionId) return [];
+        const node = remoteBriefNode ?? authority?.node;
+        const scope = {
+          gatewayUrl: gw,
+          agentId: member.agentId,
+          sessionId: member.sessionId,
+          ...(node ? { node } : {}),
+        };
+        const scopeKey = JSON.stringify([
+          snap.sourceEpoch,
+          snap.status?.sourceGeneration,
+          scope.gatewayUrl,
+          scope.agentId,
+          scope.sessionId,
+          scope.node,
+        ]);
+        return [
+          {
+            id: "permissions",
+            title: "Permissions",
+            rows: [
+              {
+                label: "Requests",
+                value: "Auto-approve permission requests",
+                node: <AgentAutoApprove key={scopeKey} ctx={ui.ctx} scope={scope} />,
+              },
+            ],
+          },
+        ];
+      })(),
       {
         id: "runtime",
         title: "Runtime",

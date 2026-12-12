@@ -13,6 +13,8 @@ import {
 } from "./actionBoardColumns";
 import { useFilteredActionItems } from "./useBoardFilter";
 import "./action-board.css";
+import { usePhoneBoard } from "./usePhoneBoard";
+import { usePhonePage } from "@/lib/phoneHistory";
 import { startTransition, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { Columns3, CalendarDays, List, Plus, Search, Sparkles } from "lucide-react";
 import { cn } from "@/lib/utils";
@@ -145,6 +147,8 @@ function resolveTrackTab(tab: ActionTrackTab, tracks: readonly ActionTrack[]): A
  * selection and its companion opener, exactly as before.
  */
 type ActionBoardInstance = {
+  historyOwner: string;
+  active?: boolean;
   params: Record<string, unknown>;
   setParams(patch: Record<string, unknown>): void;
   selection: ActionBoardSelection;
@@ -213,6 +217,8 @@ export function ActionBoardSurface({
 
   return (
     <ActionBoard
+      historyOwner={pane.surfaceId ?? pane.id}
+      active={pane.active && (!layout || layout.state.activeSurfaceId === (pane.surfaceId ?? pane.id))}
       params={surfaceParams}
       setParams={updateSurfaceParams}
       selection={globalActionBoardSelection}
@@ -223,7 +229,7 @@ export function ActionBoardSurface({
   );
 }
 
-function ActionBoard({ params, setParams, selection, openDetail, lockedProject, openItemId, openThreadId }: ActionBoardInstance) {
+function ActionBoard({ historyOwner, active = true, params, setParams, selection, openDetail, lockedProject, openItemId, openThreadId }: ActionBoardInstance) {
   const [storeItems, setItems] = usePersistentActionItems();
   // Ideas are on no board view (ruling 3): the board's items are the rest.
   const items = useMemo(() => storeItems.filter(onBoard), [storeItems]);
@@ -245,6 +251,13 @@ function ActionBoard({ params, setParams, selection, openDetail, lockedProject, 
   const updateSurfaceParams = setParams;
   const route = boardRoute(params, lockedProject);
   const { filter, routeProject, routeProjectId, routeTrack, search, view } = route;
+  // Only navigable route fields belong in the in-memory stack, never
+  // transient search text, drafts, or one-shot task-opening requests.
+  const phone = usePhoneBoard();
+  usePhonePage(`board:${historyOwner}`, phone && active ? JSON.stringify({
+    filter, view, group: listGrouping(params.group), track: routeTrack,
+    ...(lockedProject ? {} : { project: routeProject, projectId: routeProjectId }),
+  }) : null, (key) => setParams(JSON.parse(key)));
   // A project tab is that project's board (its own columns); "No project" is the loose tickets' board; otherwise the global board.
   const boardScope = routeProjectId ? routeProjectId : filter === "noproject" ? "" : null;
   // Every board the tickets and projects are on: the filters, the counts and the assistant read their columns (C37).
@@ -868,6 +881,7 @@ function ActionBoardControls({
   params: Record<string, unknown>;
   writeParams(nextParams: Record<string, unknown>): void;
 }) {
+  const phone = usePhoneBoard();
   const [storeItems] = usePersistentActionItems();
   const items = useMemo(() => storeItems.filter(onBoard), [storeItems]);
   const route = boardRoute(params, null);
@@ -933,7 +947,7 @@ function ActionBoardControls({
         />
       </div>
       <IdeasDoor view={overview ? "list" : view} count={ideaCount} onChoose={chooseView} />
-      <ActionBoardViewToggles toggles={VIEW_TOGGLES} view={view} onChoose={chooseView} />
+      <ActionBoardViewToggles compact={phone} toggles={VIEW_TOGGLES} view={view} onChoose={chooseView} />
     </SectionHeaderCount>
   );
 }
@@ -1699,6 +1713,7 @@ function ProjectTabBoard({
   return (
     <div className="lens-board-project-view u-stack u-min-h-0">
       <ActionBoard
+        historyOwner={`project:${projectId}`}
         params={params}
         setParams={scope.writeParams}
         selection={scope.selection}

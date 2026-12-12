@@ -18,7 +18,8 @@ import { useDisplayWindow } from "@/stores/session/sessions/displayShape/useDisp
 const subscribeLane = vi.fn();
 vi.mock("./laneChannel", () => ({ subscribeLane: (...args: unknown[]) => subscribeLane(...args) }));
 
-import { CHANNEL_WINDOW_EVENTS, SESSIONS_LANE, SETTINGS_LANE, subscribeCoreNoticeLanes } from "./coreLanes";
+import { LENS_COMMENT_THREADS_REFRESH_EVENT } from "@/lib/protocol";
+import { CHANNEL_WINDOW_EVENTS, COMMENTS_LANE, SESSIONS_LANE, SETTINGS_LANE, subscribeCoreNoticeLanes } from "./coreLanes";
 
 const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
 
@@ -50,7 +51,7 @@ describe("core notice lanes -> window events", () => {
     try {
       const stop = subscribeCoreNoticeLanes();
       await flush();
-      expect(Object.keys(handlers).sort()).toEqual([SESSIONS_LANE, SETTINGS_LANE].sort());
+      expect(Object.keys(handlers).sort()).toEqual([COMMENTS_LANE, SESSIONS_LANE, SETTINGS_LANE].sort());
       handlers[SETTINGS_LANE]({ type: "profile.changed", seq: 1, payload: { key: "p1", id: "p1" } });
       handlers[SETTINGS_LANE]({ type: "agent.changed", seq: 2, payload: { key: "bot", id: "bot", deleted: true } });
       handlers[SETTINGS_LANE]({ type: "scaffold_profile.changed", seq: 3, payload: { key: "s" } });
@@ -79,7 +80,7 @@ describe("core notice lanes -> window events", () => {
       ].sort());
       expect(seen.every(([, detail]) => (detail as { resync?: boolean }).resync === true)).toBe(true);
       stop();
-      expect(close).toHaveBeenCalledTimes(2);
+      expect(close).toHaveBeenCalledTimes(3);
     } finally {
       for (const [name, fn] of listeners) window.removeEventListener(name, fn);
     }
@@ -164,5 +165,41 @@ describe("core notice lanes -> window events", () => {
     const stop = subscribeCoreNoticeLanes();
     await flush();
     expect(() => stop()).not.toThrow();
+  });
+
+  it("maps lens.core/comments comment.added and gap onto LENS_COMMENT_THREADS_REFRESH_EVENT", async () => {
+    const handlers: Record<string, Handler> = {};
+    const gaps: Record<string, (reason: string) => void> = {};
+    const close = vi.fn();
+    subscribeLane.mockImplementation(async (lane: string, handler: Handler, options: { pluginId: string; onGap: (r: string) => void }) => {
+      expect(options.pluginId).toBe("lens.core");
+      handlers[lane] = handler;
+      gaps[lane] = options.onGap;
+      return { channelId: lane, ack: { ok: true }, close };
+    });
+    const seen: unknown[] = [];
+    const onRefresh = (event: Event) => seen.push((event as CustomEvent).detail);
+    window.addEventListener(LENS_COMMENT_THREADS_REFRESH_EVENT, onRefresh);
+    const stop = subscribeCoreNoticeLanes();
+    try {
+      await flush();
+      expect(handlers["lens.core/comments"]).toBeDefined();
+      const payload = {
+        threadId: "th-1",
+        subjectKind: "file",
+        subjectKey: "/tmp/doc.md",
+        change: "appended",
+        entryId: "e-2",
+      };
+      handlers["lens.core/comments"]({ type: "comment.added", seq: 1, payload });
+      expect(seen).toEqual([payload]);
+
+      seen.length = 0;
+      gaps["lens.core/comments"]("evicted");
+      expect(seen).toEqual([{ resync: true, reason: "evicted" }]);
+    } finally {
+      stop();
+      window.removeEventListener(LENS_COMMENT_THREADS_REFRESH_EVENT, onRefresh);
+    }
   });
 });

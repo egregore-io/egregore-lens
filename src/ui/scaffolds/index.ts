@@ -25,7 +25,7 @@ import { ChatHeaderRightControls } from "@/ui/workbench/chrome/header/HeaderMode
 import { NewPanePicker } from "@/ui/workbench/surfaces/NewPanePicker";
 import { registerNativePanePickerContributions } from "@/ui/workbench/surfaces/nativePanePickerContributions";
 import { ProjectsRail } from "@/ui/features/projects";
-import { FilesSurface } from "@/ui/features/explorer/ExplorerSurface";
+import { createElement, lazy, Suspense } from "react";
 import { FILES_SURFACE_ID, FILES_SURFACE_TITLE } from "@/ui/features/files/filesSurface";
 import { filesSurfaceState } from "@/ui/features/files/filesSurfaceState";
 import { ContextExplorerSurface } from "@/ui/features/context-explorer";
@@ -105,6 +105,8 @@ registerPaneContribution({
   Render: ProjectsRail,
 });
 
+const FilesSurface = lazy(() => import("@/ui/features/explorer/ExplorerSurface")
+  .then(module => ({ default: module.FilesSurface })));
 registerPaneContribution({
   id: FILES_SURFACE_ID,
   kind: "native",
@@ -122,7 +124,9 @@ registerPaneContribution({
   headerInset: "offset",
   detachable: true,
   instanceState: filesSurfaceState,
-  Render: FilesSurface,
+  Render: props => createElement(Suspense, {
+    fallback: createElement("div", { role: "status" }, "Opening Files…"),
+  }, createElement(FilesSurface, props)),
 });
 
 registerPaneContribution({

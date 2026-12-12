@@ -3,6 +3,8 @@ import { useCallback } from "react";
 import { TASK_DISCUSSION_RESOLVER_ID, taskDiscussionRefs } from "@/ports/extensions/taskDiscussionTarget";
 import type { LayoutPort } from "@/ports/layout/LayoutPort";
 import { useLayoutPort, useLayoutPortOptional } from "@/stores/workbench/layout";
+import { isPhoneWorkbench } from "@/stores/workbench/layout/phoneFilesDrawer";
+import type { SurfaceOpenInput } from "@/ui/workbench/protocol";
 import { buildExtensionSurfaceOpenInputs } from "@/stores/extensions/extensionStore";
 import { registerChatPaneBindingResolver } from "@/ui/workbench/protocol/chatPaneBinding";
 import { findLeaf, findSurfaceRegion } from "@/ui/workbench/protocol/layoutReducer";
@@ -23,6 +25,17 @@ export function registerTaskDiscussionResolver() {
 
 const ACTION_BOARD_EXTENSION_ID = "lens.action-board";
 const ACTION_BOARD_TASK_SURFACE_ID = "action-board-task";
+
+// Back on the phone must be able to focus the originating chat or ticket,
+// not a replacement with the same tab position and no remaining draft.
+function openPhoneTicket(layout: LayoutPort, input: SurfaceOpenInput) {
+  if (!isPhoneWorkbench() || !layout.openTab) return false;
+  if (layout.state.maximized) layout.restoreMaximizedSurface();
+  const existing = input.surfaceId && layout.state.surfaces[input.surfaceId];
+  if (existing && existing.regionAffinity !== "main") layout.moveSurface(existing.id, "main");
+  layout.openTab(input, { target: "main", asTab: true });
+  return true;
+}
 
 /**
  * Open a task (`T-24`) in a right-panel tab of its own, the same door a task
@@ -55,6 +68,10 @@ export function openTaskTab(layout: LayoutPort, taskRef: string): void {
         chatBinding: { resolverId: TASK_DISCUSSION_RESOLVER_ID, target: refs },
       })
     : [];
+  if (input && openPhoneTicket(layout, input)) {
+    notifyTicketRailOpened();
+    return;
+  }
   if (input && layout.openTab && !regionHasExclusiveOccupant(layout.state, "main")) {
     if (layout.state.maximized) layout.restoreMaximizedSurface();
     layout.openTab(input);
@@ -91,6 +108,7 @@ export function openTaskDiscussionSide(
   const id = input.surfaceId;
   const existing = state.surfaces[id];
   if (existing && refs.threadRef) requestDiscussionReselection(layout, id);
+  if (openPhoneTicket(layout, input)) return;
   const floating = state.floating.find(overlay => overlay.ref.surfaceId === id);
   if (floating) {
     if (options.rail) {
@@ -151,6 +169,10 @@ export function openTaskTabReplacing(layout: LayoutPort, taskRef: string, replac
     chatBinding: { resolverId: TASK_DISCUSSION_RESOLVER_ID, target: refs },
   });
   if (!input?.surfaceId) return null;
+  if (openPhoneTicket(layout, input)) {
+    notifyTicketRailOpened();
+    return input.surfaceId;
+  }
   const state = layout.state;
   const old = replacing && replacing !== input.surfaceId ? state.surfaces[replacing] : undefined;
   const floating = old ? state.floating.some((overlay) => overlay.ref.surfaceId === old.id) : false;

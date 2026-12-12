@@ -35,6 +35,33 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe("Editor project files", () => {
+  it("keeps folders as disclosures and peeks a file under its linked project before opening", async () => {
+    document.documentElement.dataset.lensMobile = "true";
+    vi.stubGlobal("matchMedia", () => ({ matches: true, addEventListener() {}, removeEventListener() {} }));
+    try {
+      const onOpenFile = vi.fn();
+      const path = "/alpha/README.md";
+      get.mockResolvedValue({ project: { id: "alpha" }, resources: [resource("alpha", "Alpha folder", "/alpha")] });
+      readTree.mockResolvedValue(tree("/alpha", child(path)));
+      const readFile = vi.fn().mockResolvedValue({ path, automatic_preview: true, contents: "A project note" });
+      useRuntime.mockReturnValue({ projects: { list, get }, workspace: { readTree, readFile } });
+      render(<ProjectFilesTree onOpenFile={onOpenFile} />);
+      fireEvent.click(await screen.findByRole("button", { name: "Alpha" }));
+      const file = await screen.findByRole("button", { name: "README.md" });
+      fireEvent.click(file);
+      expect(onOpenFile).not.toHaveBeenCalled();
+      const preview = await screen.findByRole("dialog");
+      expect(await within(preview).findByText("A project note")).toBeTruthy();
+      expect(readFile.mock.calls[0].at(-1)).toBe("alpha");
+      expect(onOpenFile).not.toHaveBeenCalled();
+      fireEvent.click(within(preview).getByRole("button", { name: /^Open( in app| file)?$/ }));
+      expect(onOpenFile.mock.calls).toEqual([[path]]);
+    } finally {
+      delete document.documentElement.dataset.lensMobile;
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("reads only an expanded project and each expanded directory, then opens the selected file", async () => {
     const onOpenFile = vi.fn();
     get.mockResolvedValue({ project: { id: "alpha" }, resources: [resource("alpha", "Alpha folder", "/alpha")] });
@@ -124,5 +151,62 @@ describe("Editor project files", () => {
     const projectFiles = within(screen.getByRole("region", { name: "Project files" }));
     expect(projectFiles.getByText("Project folders are unavailable.")).toBeTruthy();
     expect(projectFiles.queryByRole("button", { name: "ready.md" })).toBeNull();
+  });
+});
+
+describe("Files rail tree navigation (files-v5a)", () => {
+  it("reveals a file: opens its project and every folder above it, and marks open files with a dot", async () => {
+    get.mockImplementation(async (id: string) => id === "alpha"
+      ? { project: { id: "alpha" }, resources: [resource("alpha", "Alpha folder", "/alpha")] }
+      : { project: { id: "beta" }, resources: [resource("beta", "Beta folder", "/beta")] });
+    readTree.mockImplementation(async (path: string) => path === "/alpha"
+      ? tree("/alpha", child("/alpha/src", true), child("/alpha/README.md"))
+      : tree("/alpha/src", child("/alpha/src/main.ts"), child("/alpha/src/util.ts")));
+    render(
+      <ProjectFilesTree
+        onOpenFile={vi.fn()}
+        activePath="/alpha/src/main.ts"
+        navigation={{ reveal: { path: "/alpha/src/main.ts", nonce: 1 }, openPaths: ["/alpha/src/main.ts"] }}
+      />,
+    );
+
+    const main = await screen.findByRole("button", { name: /main\.ts/ });
+    expect(main.getAttribute("aria-current")).toBe("true");
+    expect(within(main).getByLabelText("Open")).toBeTruthy();
+    expect(within(screen.getByRole("button", { name: /util\.ts/ })).queryByLabelText("Open")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Beta folder" })).toBeNull();
+  });
+
+  it("collapses the requested folder and reports folder changes for the strip and Up", async () => {
+    const onFolderChange = vi.fn();
+    get.mockResolvedValue({ project: { id: "alpha" }, resources: [resource("alpha", "Alpha folder", "/alpha")] });
+    readTree.mockImplementation(async (path: string) => path === "/alpha"
+      ? tree("/alpha", child("/alpha/src", true))
+      : tree("/alpha/src", child("/alpha/src/main.ts")));
+    const { rerender } = render(
+      <ProjectFilesTree onOpenFile={vi.fn()} navigation={{ onFolderChange }} />,
+    );
+    fireEvent.click(await screen.findByRole("button", { name: "Alpha" }));
+    fireEvent.click(await screen.findByRole("button", { name: "src" }));
+    await screen.findByRole("button", { name: "main.ts" });
+    expect(onFolderChange).toHaveBeenLastCalledWith({ path: "/alpha/src", open: true, linkedRoot: false });
+
+    rerender(
+      <ProjectFilesTree onOpenFile={vi.fn()} navigation={{ onFolderChange, collapse: { path: "/alpha/src", nonce: 2 } }} />,
+    );
+    await waitFor(() => expect(screen.queryByRole("button", { name: "main.ts" })).toBeNull());
+    expect(screen.getByRole("button", { name: "src" }).getAttribute("aria-expanded")).toBe("false");
+    expect(screen.getByRole("button", { name: "Alpha folder" }).getAttribute("aria-expanded")).toBe("true");
+  });
+
+  it("a folder reveal with openSelf opens that folder too", async () => {
+    get.mockResolvedValue({ project: { id: "alpha" }, resources: [resource("alpha", "Alpha folder", "/alpha")] });
+    readTree.mockImplementation(async (path: string) => path === "/alpha"
+      ? tree("/alpha", child("/alpha/src", true))
+      : tree("/alpha/src", child("/alpha/src/main.ts")));
+    render(
+      <ProjectFilesTree onOpenFile={vi.fn()} navigation={{ reveal: { path: "/alpha/src", nonce: 3, openSelf: true } }} />,
+    );
+    expect(await screen.findByRole("button", { name: "main.ts" })).toBeTruthy();
   });
 });

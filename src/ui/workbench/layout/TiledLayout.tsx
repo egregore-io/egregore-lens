@@ -8,6 +8,7 @@ import {
   type RailContract,
 } from "@/ui/workbench/contracts";
 import { closeRailPeek, useRailShell } from "@/stores/workbench/railShell";
+import { usePhoneLayout } from "@/ui/design/utils/phonePeek";
 import {
   WORKBENCH_SURFACE_OPEN_REQUESTED,
   WORKBENCH_SURFACE_REVEALED,
@@ -15,6 +16,8 @@ import {
 } from "@/stores/workbench/layout/surfaceReveal";
 import { workbenchShortcutOwner } from "@/ui/workbench/overlays/workbenchShortcutOwner";
 import { NARROW_RIGHT_RAIL_HIDE_REQUESTED, setNarrowRightRailStashed } from "@/stores/workbench/layout/narrowRightRail";
+import { closePhoneFilesDrawer, setPhoneFilesDrawer, usePhoneFilesDrawer } from "@/stores/workbench/layout/phoneFilesDrawer";
+import { PhoneFilesGrip } from "./PhoneFilesGrip";
 import { registerTitlebarSlot } from "@/ui/workbench/chrome/titlebarSlots";
 import { RegionFrame } from "./RegionFrame";
 import { RailRegion, type RenderRailPane } from "./RailRegion";
@@ -192,7 +195,8 @@ export function TiledLayout({
   // explicit open of the pane it already shows). The persisted layout is never
   // changed, so widening the window restores it, and the stepped-aside rail
   // stays mounted (hidden and inert) so unsaved edits and writers survive.
-  const narrow = railShell.narrow === true;
+  const phone = usePhoneLayout();
+  const narrow = phone || railShell.narrow === true;
   // Settings nav switches at 900px (in-flow column from 900px up, top bar below)
   // rather than floating as a narrow overlay.
   const leftOverlay =
@@ -214,6 +218,8 @@ export function TiledLayout({
       if (!narrowRef.current) return;
       const request = (event as CustomEvent<SurfaceOpenRequest>).detail;
       const state = port.getState ? port.getState() : port.state;
+      // Choosing the current chat again leaves main.activeSurfaceId unchanged.
+      if (phone && request?.surfaceId === state.activeSurfaceId) closeRailPeek();
       const rightTree = state.regions.right.tree;
       const inRight =
         request?.regionId === "right" ||
@@ -222,8 +228,24 @@ export function TiledLayout({
     };
     window.addEventListener(WORKBENCH_SURFACE_OPEN_REQUESTED, onOpenRequested);
     return () => window.removeEventListener(WORKBENCH_SURFACE_OPEN_REQUESTED, onOpenRequested);
-  }, [port]);
-  const rightOverlay = narrow && rightVisible && !rightHasMaximized && rightKey !== rightSuppressedKey;
+  }, [port, phone]);
+  // A phone rail is a full page except for a file redirect, which shows
+  // the same mounted Files writer as a drawer over the current page.
+  const rightOverlay = narrow && rightVisible && !rightHasMaximized && rightKey !== rightSuppressedKey
+    && (!phone || port.state.activeSurfaceId === right.activeSurfaceId);
+  const drawerId = usePhoneFilesDrawer();
+  const filesDrawer = phone && rightOverlay && !!drawerId && drawerId === right.activeSurfaceId;
+  useLayoutEffect(() => {
+    if (!drawerId || filesDrawer) return;
+    // The transient reveal can arrive before React commits the matching
+    // layout. Only clear it when the live selection has actually changed.
+    const state = port.getState?.() ?? port.state;
+    if (!phone || state.activeSurfaceId !== drawerId || state.regions.right.activeSurfaceId !== drawerId) {
+      setPhoneFilesDrawer(null);
+    }
+  }, [drawerId, filesDrawer, phone, port]);
+  useEffect(() => () => setPhoneFilesDrawer(null), []);
+  const phoneRightPage = phone && !filesDrawer && (rightOverlay || rightHasMaximized);
   // Narrow and stepped aside: still mounted, but hidden and inert.
   const rightStashed = narrow && rightVisible && !rightOverlay && !rightHasMaximized;
   // Hand the keyboard back to main when the rail leaves the screen (stepping
@@ -420,7 +442,9 @@ export function TiledLayout({
         data-has-maximized={hasMaximized ? "true" : undefined}
       >
         <div className="lens-tiled-content-row">
-          <div className="lens-tiled-main" style={{ flex: "1 1 0%" }}>
+          <div className="lens-tiled-main" hidden={phoneRightPage}
+            ref={node => { if (node) node.inert = filesDrawer; }}
+            style={phoneRightPage ? { display: "none" } : { flex: "1 1 0%" }}>
             <RegionFrame
               chrome={mainChrome}
               header={chrome.header}
@@ -431,7 +455,11 @@ export function TiledLayout({
           </div>
           {showRight ? (
             <>
-              {rightOverlay || rightStashed ? null : (
+              {filesDrawer && (
+                <div className="lens-files-scrim" data-narrow-rail-control=""
+                  aria-hidden="true" onClick={closePhoneFilesDrawer} />
+              )}
+              {phone || rightOverlay || rightStashed ? null : (
                 <SplitHandle
                   axis="row"
                   // While widened for a pair, store the unwidened size so the
@@ -445,10 +473,13 @@ export function TiledLayout({
                   sideOverlayRef.current = rightOverlay ? node : null;
                   if (node) node.inert = rightStashed;
                 }}
-                className="lens-tiled-side"
+                className={phone ? "lens-tiled-main" : "lens-tiled-side"}
                 data-lens-slot="side"
                 data-region="right-wrap"
-                data-narrow-overlay={rightOverlay ? "true" : undefined}
+                data-phone-files-drawer={filesDrawer || undefined}
+                role={filesDrawer ? "region" : undefined}
+                aria-label={filesDrawer ? "Files drawer" : undefined}
+                data-narrow-overlay={rightOverlay && !phone ? "true" : undefined}
                 data-narrow-stashed={rightStashed ? "true" : undefined}
                 data-rail-pair={rightPairedSideBySide ? "row" : undefined}
                 hidden={rightStashed || undefined}
@@ -456,12 +487,15 @@ export function TiledLayout({
                 style={
                   rightStashed
                     ? { display: "none" }
-                    : rightOverlay
-                      ? undefined
-                      : { flex: `0 0 ${rightFlexPercent}%` }
+                    : phone
+                      ? { flex: "1 1 0%" }
+                      : rightOverlay
+                        ? undefined
+                        : { flex: `0 0 ${rightFlexPercent}%` }
                 }
               >
-                {rightOverlay ? (
+                {filesDrawer && <PhoneFilesGrip />}
+                {rightOverlay && !phone ? (
                   // The rail's tab strip and frame controls (from the app
                   // header) sit here while the overlay shows.
                   <div

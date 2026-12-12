@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, cleanup, fireEvent, render } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, within } from "@testing-library/react";
 import type { WaitingAgentRequest } from "@/ports/attention";
 import { registerWaitingAgentSource } from "@/stores/attention";
 import { usePublishProjectsHomeCounts } from "@/ui/extensions/projects-dashboard/projectsHomeCounts";
@@ -72,7 +72,7 @@ describe("ProjectsRail v27 merged rail and 48px spine contract", () => {
     expect(getByRole("region", { name: "Workspace" })).toBeTruthy();
     expect(getByRole("button", { name: "Nerve Center" })).toBeTruthy();
     expect(getByRole("button", { name: "Files" })).toBeTruthy();
-    expect(getByRole("button", { name: "Editor" })).toBeTruthy();
+    expect(getByRole("button", { name: "Files in center" })).toBeTruthy();
     expect(getByRole("button", { name: "Browser" })).toBeTruthy();
     expect(getByRole("button", { name: "Settings" })).toBeTruthy();
     expect(
@@ -81,28 +81,56 @@ describe("ProjectsRail v27 merged rail and 48px spine contract", () => {
     expect(getByText("Usage strip")).toBeTruthy();
   });
 
-  it("opens center Editor from primary navigation and the default-pinned spine, even in Projects Center", () => {
+  it("opens Files in center from primary navigation and the default-pinned spine, even in Projects Center", () => {
     railModel.current = makeRailModel({ projectsHomeActive: true });
     const view = render(<ProjectsRail />);
     expect(view.queryByRole("region", { name: "Workspace" })).toBeNull();
-    fireEvent.click(view.getByRole("button", { name: "Editor" }));
+    fireEvent.click(view.getByRole("button", { name: "Files in center" }));
     fireEvent.click(view.getByRole("button", { name: "Collapse rail" }));
-    fireEvent.click(view.getByRole("button", { name: "Editor" }));
+    fireEvent.click(view.getByRole("button", { name: "Files in center" }));
     expect(navigate.mock.calls).toEqual([[{ kind: "files" }], [{ kind: "files" }]]);
   });
 
-  it("unpins and repins Editor in the spine without hiding the expanded entry", () => {
+  it("the phone Files button reveals the existing rail without moving it or changing its sub-tab", () => {
+    const id = "files-right";
+    const layout = layoutPort.current;
+    layout.focusSurface = vi.fn();
+    layout.state.floating = [];
+    layout.state.surfaces[id] = { kind: "files", title: "Files", id, params: { filesMode: "browse" } };
+    layout.state.regions.right = {
+      mode: "open", activeSurfaceId: id, tree: { type: "leaf", surfaceId: id, id: "right" },
+    };
+    layout.state.regions.bottom = { mode: "closed", tree: null };
+    document.documentElement.dataset.lensMobile = "1";
+    vi.stubGlobal("matchMedia", () => ({ matches: true, addEventListener() {}, removeEventListener() {} }));
+    try {
+      const view = render(<ProjectsRail />);
+      expect(view.queryByRole("button", { name: "Files in center" })).toBeNull();
+      const nav = view.getByRole("navigation", { name: "Workspace" });
+      const button = within(nav).getByRole("button", { name: "Files" });
+      fireEvent.click(button);
+      expect(navigate).not.toHaveBeenCalled();
+      expect(layout.focusSurface).toHaveBeenCalledExactlyOnceWith(id);
+      expect(layout.openSurface).not.toHaveBeenCalled();
+      expect(button.getAttribute("aria-current")).toBe("page");
+    } finally {
+      vi.unstubAllGlobals();
+      delete document.documentElement.dataset.lensMobile;
+    }
+  });
+
+  it("unpins and repins Files in center in the spine without hiding the expanded entry", () => {
     const view = render(<ProjectsRail />);
-    fireEvent.contextMenu(view.getByRole("button", { name: "Editor" }));
+    fireEvent.contextMenu(view.getByRole("button", { name: "Files in center" }));
     fireEvent.click(view.getByRole("menuitem", { name: "Unpin from collapsed rail" }));
     expect(window.localStorage.getItem("lens.rail.editor-pinned")).toBe("false");
     fireEvent.click(view.getByRole("button", { name: "Collapse rail" }));
-    expect(view.queryByRole("button", { name: "Editor" })).toBeNull();
+    expect(view.queryByRole("button", { name: "Files in center" })).toBeNull();
     fireEvent.click(view.getByRole("button", { name: "Expand rail" }));
-    fireEvent.contextMenu(view.getByRole("button", { name: "Editor" }));
+    fireEvent.contextMenu(view.getByRole("button", { name: "Files in center" }));
     fireEvent.click(view.getByRole("menuitem", { name: "Pin to collapsed rail" }));
     fireEvent.click(view.getByRole("button", { name: "Collapse rail" }));
-    expect(view.getByRole("button", { name: "Editor" })).toBeTruthy();
+    expect(view.getByRole("button", { name: "Files in center" })).toBeTruthy();
   });
 
   it("leaves the footer plugin seat cleanly empty when no footer plugin is active", () => {

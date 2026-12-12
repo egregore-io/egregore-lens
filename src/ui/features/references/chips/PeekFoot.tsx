@@ -1,6 +1,7 @@
 import { ArrowRight, ArrowUpRight, Hash, Maximize2, MessageSquare, Minimize2, SquareArrowOutUpRight, X } from "lucide-react";
 import type { ReactNode } from "react";
 import type { PeekActions } from "./ReferencePeek";
+import { usePhoneLayout } from "@/ui/design/utils/phonePeek";
 
 const icons = {
   "Go to board": ArrowRight, "Go to Action Board": ArrowRight, "Open chat": MessageSquare, "Open channel": Hash,
@@ -25,6 +26,7 @@ export function PeekFoot({
   showClose?: boolean;
 }) {
   const label = actions.label ?? "Open";
+  const phone = usePhoneLayout();
   const Source = icons[label];
   const labelled = label === "Go to Action Board";
   const Expand = expanded ? Minimize2 : Maximize2;
@@ -38,7 +40,7 @@ export function PeekFoot({
         aria-label={labelled ? undefined : label}
         title={label}
         onClick={() => {
-          if (labelled) onClose?.();
+          if (phone || labelled) onClose?.();
           actions.open?.();
         }}
       >

@@ -10,6 +10,7 @@ import {
   useContext,
   useEffect,
   useImperativeHandle,
+  useLayoutEffect,
   useRef,
   useState,
   useSyncExternalStore,
@@ -19,11 +20,17 @@ import {
   type RefObject,
   type SyntheticEvent,
 } from "react";
+import { usePhoneOverlay } from "@/lib/phoneHistory";
+import { lensRuntimeVisit } from "@/runtime";
 import { HoverCard, HoverCardContent, HoverCardTrigger } from "@/ui/design/primitives";
+import { PhoneSheet } from "@/ui/design/primitives/PhoneSheet";
+import { usePhoneLayout, usePhonePeekGesture } from "@/ui/design/utils/phonePeek";
 import type { DiscussionReference } from "./discussionReference";
 import { PeekReplyProvider } from "./peekReplyDraft";
 import {
   hasScopedChannelPeekSession,
+  resolveScopedReference,
+  scopedPeekKey,
   subscribeScopedReferences,
   type Reference,
   type ReferenceScope,
@@ -54,7 +61,28 @@ export type PeekTarget =
 export const PEEK_OPEN_DELAY_MS = 350;
 export const PEEK_CLOSE_DELAY_MS = 150;
 
+// Restore a preview, never its content, grants or activation callbacks. A
+// remounted chat resolves the current trigger in the same runtime and scope.
+function phonePeekKey(target: PeekTarget): string | undefined {
+  const key = (...parts: unknown[]) => JSON.stringify(["peek", lensRuntimeVisit(), target.kind, ...parts]);
+  switch (target.kind) {
+    case "scoped": {
+      const owner = scopedPeekKey(target.reference.kind, target.entry);
+      return owner ? key(owner, target.reference.value, target.scope?.gateway, target.scope?.projectId,
+        target.scope?.agentLinks?.projectId) : undefined;
+    }
+    case "file": return key(target.projectId, target.path, target.line);
+    case "decision":
+    case "ticket": return key(target.alias);
+    case "discussion": return key(target.discussion.projectId, target.discussion.ownerId, target.discussion.threadId);
+    case "question": return key(target.ownerKey, target.setId, target.questionId);
+    case "person": return key(target.projectId, target.scope?.gateway, target.name);
+  }
+}
+
 const InsidePeek = createContext(false);
+export const PhonePeekTrigger = createContext<((from: HTMLElement) => void) | null>(null);
+export const PhonePeekIdentity = createContext<string | undefined>(undefined);
 const PeekExpandTrigger = createContext<((triggerEl?: HTMLElement | null) => void) | null>(null);
 const PeekPopoutContext = createContext<{
   open: boolean;
@@ -132,7 +160,18 @@ function hasDraft(card: HTMLElement | null) {
     .some(field => !field.disabled && !field.closest("[hidden],[inert]") && field.value.trim() !== "");
 }
 
-const PeekCard = lazy(() => import("./peekCards"));
+// Begin loading code on touch, not sensitive data. If ready at release, render
+// directly so React.lazy doesn't suspend an already-cached preview.
+let warmCard: typeof import("./peekCards").default | undefined;
+const loadPeekCards = async () => {
+  const cards = await import("./peekCards");
+  warmCard = cards.default;
+  return cards;
+};
+const LazyPeekCard = lazy(loadPeekCards);
+function warmPeekCards() {
+  if (!warmCard) void loadPeekCards().catch(() => { /* The actual visit retries via Suspense. */ });
+}
 
 function expandGrantKey(target: PeekTarget): string | null {
   if (target.kind === "file") {
@@ -192,6 +231,7 @@ export function ReferencePeek({
   popoutOnClick?: boolean;
 }) {
   const inside = useContext(InsidePeek);
+  const phone = usePhoneLayout();
   const [open, setOpen] = useState(false);
   const [popout, setPopout] = useState(false);
   const [expandedGrant, setExpandedGrant] = useState<string | null>(null);
@@ -228,7 +268,7 @@ export function ReferencePeek({
   const isChannelPeek = useSyncExternalStore(subscribeChannelSession, readChannelSession, readChannelSession);
   const opensFullOnHover = isAgentPeek || isChannelPeek;
   const interactive = target.kind === "ticket" || target.kind === "decision" || target.kind === "question" || isAgentPeek || isChannelPeek;
-  const pinned = opensFullOnHover ? editing : interactive && (popout || discussionOpen || actionOpen || expanded || editing);
+  const pinned = phone || (opensFullOnHover ? editing : interactive && (popout || discussionOpen || actionOpen || expanded || editing));
   const content = useRef<HTMLDivElement>(null);
   const returnFocus = useRef<HTMLElement | null>(null);
   const pendingPopoutFocus = useRef(false);
@@ -370,10 +410,31 @@ export function ReferencePeek({
     };
   }, [close, open, trigger]);
 
+  const showPhonePeek = (from: HTMLElement) => {
+    dismissAllReferencePeeks();
+    setTrigger(from);
+    setExpanded(opensFullOnHover);
+    setOpen(true);
+  };
+  const phoneAnchor = useRef<HTMLSpanElement>(null);
+  const peekId = phone && !inside ? phonePeekKey(target) : undefined;
+  const currentPeekId = useRef(peekId);
+  useLayoutEffect(() => { currentPeekId.current = peekId; }, [peekId]);
+  usePhoneOverlay(phone && !inside && open, () => {
+    const from = phoneAnchor.current;
+    if (!from?.isConnected || !peekId || currentPeekId.current !== peekId || phonePeekKey(target) !== peekId) return false;
+    if (target.kind === "scoped" && resolveScopedReference(target.reference, target.scope)?.id !== target.entry.id) return false;
+    showPhonePeek(from);
+    return true;
+  }, peekId);
+  const { gesture, sheetGesture } = usePhonePeekGesture({
+    enabled: !inside, wrapTrigger: true, peek: showPhonePeek, open, dismiss: close,
+    warm: warmPeekCards,
+  });
   if (inside) return children;
   const child = Children.only(children);
   if (!isValidElement(child)) return children;
-  const anchorRect = interactive && trigger ? trigger.getBoundingClientRect() : null;
+  const anchorRect = !phone && interactive && trigger ? trigger.getBoundingClientRect() : null;
   const roomBelow = trigger && anchorRect ? (trigger.ownerDocument.defaultView?.innerHeight ?? 0) - anchorRect.bottom : 0;
   const side = interactive && (!anchorRect || roomBelow >= anchorRect.top) ? "bottom" : "top";
   const anotherPinned = (node: HTMLElement) => {
@@ -440,7 +501,7 @@ export function ReferencePeek({
 
   const cardProps = {
     target,
-    actions,
+    actions: phone ? { ...actions, openRail: undefined } : actions,
     expanded,
     popout,
     onClose: popout ? closeAndReturnFocus : close,
@@ -451,7 +512,27 @@ export function ReferencePeek({
       return next;
     }),
   };
-  const frame = (body: ReactElement) => (
+  const frameContent = (body: ReactElement) => (
+    <div ref={content}>
+      <InsidePeek.Provider value>
+        <PeekKeepOpen.Provider value={setActionOpen}>
+          <PeekCancelAction.Provider value={cancelAction}>
+            <PeekDiscussion.Provider value={{ discussionOpen, setDiscussionOpen, discardReply }}>
+              {body}
+            </PeekDiscussion.Provider>
+          </PeekCancelAction.Provider>
+        </PeekKeepOpen.Provider>
+      </InsidePeek.Provider>
+    </div>
+  );
+  const frame = (body: ReactElement) => phone ? (
+    <PhoneSheet label={label} onClose={close} sheetGesture={sheetGesture}>
+      <div className="lens-hovercard-content lens-peek" data-pinned="true" data-expanded={expanded}
+        data-peek={target.kind === "scoped" ? target.style : target.kind}>
+        {frameContent(body)}
+      </div>
+    </PhoneSheet>
+  ) : (
       <HoverCardContent
         className="lens-peek"
         side={side}
@@ -520,20 +601,32 @@ export function ReferencePeek({
           else close();
         }}
       >
-        <div ref={content}>
-          <InsidePeek.Provider value>
-            <PeekKeepOpen.Provider value={setActionOpen}>
-              <PeekCancelAction.Provider value={cancelAction}>
-                <PeekDiscussion.Provider value={{ discussionOpen, setDiscussionOpen, discardReply }}>
-                  {body}
-                </PeekDiscussion.Provider>
-              </PeekCancelAction.Provider>
-            </PeekKeepOpen.Provider>
-          </InsidePeek.Provider>
-        </div>
+        {frameContent(body)}
       </HoverCardContent>
   );
-  const card = (
+  const PeekCard = phone && warmCard ? warmCard : LazyPeekCard;
+  const mounted = open ? (
+    target.kind === "scoped" && target.style === "channel" ? (
+      <Suspense fallback={phone ? frame(<div className="lens-peek-loading" aria-hidden="true" />) : null}>
+        <PeekCard {...cardProps} channelFrame={frame} />
+      </Suspense>
+    ) : frame(
+      <Suspense fallback={<div className="lens-peek-loading" aria-hidden="true" />}>
+        <PeekCard {...cardProps} />
+      </Suspense>,
+    )
+  ) : null;
+  const card = phone ? (
+    <>
+      <span ref={phoneAnchor} className="lens-peek-anchor" data-anchor={anchor ?? "text"} data-phone-gesture=""
+        data-state={open ? "open" : "closed"} {...gesture}>
+        <PhonePeekIdentity.Provider value={peekId}>
+          <PhonePeekTrigger.Provider value={showPhonePeek}>{child}</PhonePeekTrigger.Provider>
+        </PhonePeekIdentity.Provider>
+      </span>
+      {mounted}
+    </>
+  ) : (
     <HoverCard
       open={open}
       onOpenChange={(next) => {
@@ -560,15 +653,7 @@ export function ReferencePeek({
           <span className="lens-peek-anchor" data-anchor={anchor} onKeyDown={onKeyDown}>{child}</span>
         ) : cloneElement(child as ReactElement<{ onKeyDown?: unknown }>, { onKeyDown })}
       </HoverCardTrigger>
-      {open ? (
-        target.kind === "scoped" && target.style === "channel" ? (
-          <Suspense fallback={null}><PeekCard {...cardProps} channelFrame={frame} /></Suspense>
-        ) : frame(
-          <Suspense fallback={<div className="lens-peek-loading" aria-hidden="true" />}>
-            <PeekCard {...cardProps} />
-          </Suspense>,
-        )
-      ) : null}
+      {mounted}
     </HoverCard>
   );
   const wrapped = target.kind === "ticket" || target.kind === "decision" ? <PeekReplyProvider>{card}</PeekReplyProvider> : card;

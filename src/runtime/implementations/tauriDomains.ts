@@ -4,6 +4,7 @@ import type {
   ScaffoldInfo,
 } from "@/lib/types";
 import { devJsonFallback } from "../transports/devFallback";
+import { hasMobileBridge } from "../transports/mobile";
 import {
   invokeBackend,
   invokeBackendWithDevFallback,
@@ -663,6 +664,15 @@ export interface PersistedActionItem {
    */
   trackId?: string | null;
   assignee: ActionItemAssignee;
+  activeReview?: {
+    roundRef: string;
+    round: number;
+    reviewerId: string | null;
+    pin?: string | null;
+    verdict?: string | null;
+    receipt?: string | null;
+    repro?: string | null;
+  } | null;
   acceptance_criteria: string;
   origin: ActionItemOrigin;
   parent_id?: string | null;
@@ -1560,7 +1570,8 @@ export async function archiveSession(
 export async function listProjects(): Promise<ProjectListResult> {
   return invokeBackendWithDevFallback<ProjectListResult>({
     command: "projects.list_projects",
-    timeoutMs: 3000,
+    // Phone bootstrap reads have their own bounded reconnect and RPC deadlines.
+    timeoutMs: hasMobileBridge() ? undefined : 3000,
     label: "projects.list_projects",
     fallback: () => devJsonFallback<ProjectListResult>("/__lens/projects"),
     fallbackPolicy: "onlyWithoutBackend",

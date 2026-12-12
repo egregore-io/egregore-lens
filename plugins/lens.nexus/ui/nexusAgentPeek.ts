@@ -18,6 +18,9 @@ import type {
   RuleDispatchOutcome,
 } from "./hookRequests";
 import { remoteNodeOf, type NexusMember, type NexusStatus } from "./model";
+import { parseRuntimeModelReport } from "./runtimeTelemetry";
+import { selectObservedModelSlot } from "./briefLiveFacts";
+import { buildTelemetrySummary } from "./telemetryBrief";
 import { parseTaskDiscussion } from "./messageThread";
 import { hasPastedContentWrapper, unwrapPastedContent } from "./pastedContent";
 import { sessionDelivery } from "./laneInbox";
@@ -145,18 +148,35 @@ function projectState(
   return member.presence || "idle";
 }
 
-function isExactRuntimeStopped(
+function findExactRuntime(
   snapshot: NexusSnapshot,
   authority: NexusAgentAuthority,
-): boolean {
+) {
   const expectedNode = authority.node?.trim().toLowerCase() || null;
-  const exactRuntime = snapshot.runtimes.find(
+  return snapshot.runtimes.find(
     (row) =>
       row.agentId === authority.agentId &&
       row.runtimeId === authority.sessionId &&
       remoteNodeOf(row) === expectedNode &&
       Boolean(row.remote || remoteNodeOf(row)) === Boolean(expectedNode),
   );
+}
+
+function peekMetrics(row: ReturnType<typeof findExactRuntime>) {
+  if (!row) return {};
+  if (row.modelReport == null) return { model: row.model?.trim() || null };
+  try {
+    const report = parseRuntimeModelReport(row.modelReport);
+    const usage = buildTelemetrySummary(report.telemetry).rows.find(
+      item => item.id === "usage" && item.status === "observed",
+    );
+    return { model: selectObservedModelSlot(report)?.modelId ?? null, usage: usage?.summary ?? null };
+  } catch {
+    return {};
+  }
+}
+
+function isExactRuntimeStopped(exactRuntime: ReturnType<typeof findExactRuntime>): boolean {
   if (!exactRuntime) return false;
   return (
     exactRuntime.active === false ||
@@ -369,7 +389,7 @@ export function createNexusAgentPeekSession(
     ) {
       throw new Error("Agent session is no longer active on this Gateway.");
     }
-    if (currentMember.presence.trim().toLowerCase() === "offline" || isExactRuntimeStopped(latest, authority)) {
+    if (currentMember.presence.trim().toLowerCase() === "offline" || isExactRuntimeStopped(findExactRuntime(latest, authority))) {
       throw new Error("Agent runtime is offline or stopped.");
     }
     return currentMember;
@@ -410,7 +430,8 @@ export function createNexusAgentPeekSession(
     }
     const laneKey = runtime.sessionLaneKey(member.name, authority);
     const stream = runtime.sessionStream.getSnapshot(laneKey);
-    const runtimeStopped = isExactRuntimeStopped(storeSnapshot, authority);
+    const exactRuntime = findExactRuntime(storeSnapshot, authority);
+    const runtimeStopped = isExactRuntimeStopped(exactRuntime);
     const gatewayCurrent =
       storeSnapshot.status?.connected === true &&
       storeSnapshot.gatewayOffline !== true &&
@@ -561,6 +582,7 @@ export function createNexusAgentPeekSession(
     return {
       name: member.name,
       harness: member.agent || null,
+      ...(sourceLive ? { ...peekMetrics(exactRuntime), turnActive: effectiveTurnActive } : {}),
       jobRole: member.jobRole?.trim() || null,
       authRole,
       state,

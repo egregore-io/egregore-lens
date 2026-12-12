@@ -450,3 +450,5 @@ def ensure_action_board_schema(conn: Any) -> None:
           for table in ("action_items", "action_tracks", "action_columns", "action_decisions",
                         "action_item_documents", "action_item_links", "action_item_updates")),
     ))
+    from lens.stores.board_schema import ensure_board_v2_schema
+    ensure_board_v2_schema(conn)

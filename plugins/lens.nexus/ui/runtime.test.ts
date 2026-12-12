@@ -136,6 +136,23 @@ it("captures direct main author entry before a display name can be reused", asyn
   ui.dispose();
 });
 
+it("phone agent open leaves the transcript visible until Brief is requested", async () => {
+  vi.stubGlobal("window", { dispatchEvent: vi.fn() });
+  vi.stubGlobal("document", { documentElement: { hasAttribute: (key: string) => key === "data-lens-phone" } });
+  const { ctx } = fakeCtx(CONNECTED);
+  const ui = new NexusUi(ctx);
+  try {
+    await ui.store.refresh();
+    ui.openAgentSession("harbor");
+    expect(ctx.nav.openSurface).toHaveBeenCalledTimes(1);
+    expect(ctx.nav.openSurface).toHaveBeenCalledWith("nexus-conversation",
+      expect.objectContaining({ target: "harbor", agentId: "a_harbor", sessionId: "s_harbor" }), expect.anything(), expect.anything());
+    ui.openAgentBrief("harbor");
+    expect(ctx.nav.openSurface).toHaveBeenLastCalledWith("nexus-agent-brief",
+      expect.objectContaining({ target: "harbor", agentId: "a_harbor", sessionId: "s_harbor" }), { title: "harbor" });
+  } finally { ui.dispose(); vi.unstubAllGlobals(); }
+});
+
 it("opens transcript and brief with the same captured authority", async () => {
   const dispatchEvent = vi.fn();
   vi.stubGlobal("window", { dispatchEvent });

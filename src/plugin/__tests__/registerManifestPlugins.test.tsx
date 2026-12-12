@@ -5339,6 +5339,31 @@ describe("plugin ctx.nav", () => {
       await board.dispose();
     }
   });
+  it("phone ticket navigation preserves the previous chat and ticket for Back", async () => {
+    const board = registerBundledExtension(ACTION_BOARD_EXTENSION_META, registerActionBoardExtension, { source: "legacy-builtin" });
+    document.documentElement.dataset.lensMobile = "1";
+    vi.stubGlobal("matchMedia", () => ({ matches: true, addEventListener() {}, removeEventListener() {} }));
+    try {
+      let probe!: NavProbe;
+      render(<PluginNavWrapper onProbe={(next) => { probe = next; }}><ChatRegions /></PluginNavWrapper>);
+      const main = () => probe.layout.state.regions.main;
+      const chat = main().activeSurfaceId!;
+      act(() => probe.layout.closeRegion("right"));
+      act(() => openTaskTab(probe.layout, "T-12"));
+      const first = main().activeSurfaceId!;
+      act(() => { openTaskTabReplacing(probe.layout, "T-13", first); });
+      const second = main().activeSurfaceId!;
+      expect(probe.layout.state.surfaces[second]?.params?.taskRef).toBe("T-13");
+      act(() => openTaskTab(probe.layout, "T-12"));
+      expect(main().activeSurfaceId).toBe(first);
+      expect(surfaceIdsInTree(main().tree).sort()).toEqual([chat, first, second].sort());
+      expect(probe.layout.state.regions.right.mode).not.toBe("open");
+    } finally {
+      delete document.documentElement.dataset.lensMobile;
+      vi.unstubAllGlobals();
+      await board.dispose();
+    }
+  });
   // Hand check 2026-11-25: "Go to source" on a ticket chip while an agent's lane fills the
   // centre only switched the left sidebar on the first try. It navigates the centre to the
   // project's dashboard, then opens the ticket with the layout the chip was given.

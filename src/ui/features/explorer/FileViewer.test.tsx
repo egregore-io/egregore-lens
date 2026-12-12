@@ -5,6 +5,7 @@ import { EditorView } from "@codemirror/view";
 import type { ComponentProps } from "react";
 import type { WorkspaceFileReadResult } from "@/lib/types";
 import { FileViewer } from "./FileViewer";
+import { readFileSync } from "node:fs";
 import { subscribeUserActions, type UserActionFact } from "@/stores/userActions";
 
 const baseProps = {
@@ -940,5 +941,181 @@ describe("FileViewer markdown preview links", () => {
     webLink.dispatchEvent(webClick);
     expect(webClick.defaultPrevented).toBe(true);
     expect(openDefaultApplication).toHaveBeenCalledExactlyOnceWith("https://example.com/docs");
+  });
+});
+
+describe("FileViewer as the Files rail element (files-v5a)", () => {
+  beforeAll(() => {
+    Range.prototype.getClientRects = () => [] as unknown as DOMRectList;
+  });
+  afterEach(() => {
+    cleanup();
+    window.localStorage.clear();
+  });
+
+  const rail = (overrides: Partial<import("./FileViewer").FilesRailControls> = {}) => ({
+    browsing: false,
+    allFilesPane: <section aria-label="Project files">tree</section>,
+    onShowAllFiles: vi.fn(),
+    onUp: vi.fn(),
+    upDisabled: false,
+    upLabel: "Show this file in All files",
+    folderPath: "/repo",
+    onSubmitFolderPath: vi.fn(),
+    showTreeToggle: true,
+    ...overrides,
+  });
+
+  it("keeps the unpinned path usable and comments above the reader at 390px on mobile only", () => {
+    // jsdom doesn't evaluate width media queries. Apply the matching rules
+    // from the shipped stylesheet to the real pane and test the cascade.
+    const style = document.createElement("style");
+    style.textContent = readFileSync("src/ui/features/explorer/ExplorerSurface.css", "utf8");
+    document.head.append(style);
+    try {
+      const rules = Array.from(style.sheet!.cssRules).filter((rule): rule is CSSMediaRule =>
+        rule.type === CSSRule.MEDIA_RULE && Number(/max-width:\s*(\d+)px/.exec(rule.cssText)?.[1]) >= 390);
+      style.textContent += rules.flatMap(rule => Array.from(rule.cssRules, item => item.cssText)).join("\n");
+      const file = fileResult("/repo/notes.md");
+      const onOpenPath = vi.fn();
+      render(<FileViewer {...baseProps} file={file} activePath={file.path} openPaths={[file.path]}
+        filesRail={rail()} onOpenPath={onOpenPath}
+        commentsPane={<aside aria-label="File comments" className="lens-file-comment-panel" />} />);
+      const path = screen.getByRole<HTMLInputElement>("textbox", { name: "File path" });
+      const strip = path.closest(".files-path-strip")!;
+      const panel = screen.getByLabelText("File comments");
+      expect(getComputedStyle(strip).position).toBe("absolute");
+      expect(getComputedStyle(panel).position).not.toBe("absolute");
+      document.documentElement.dataset.lensMobile = "true";
+      expect(getComputedStyle(strip).pointerEvents).toBe("auto");
+      expect(getComputedStyle(strip).opacity).toBe("1");
+      expect(getComputedStyle(panel).position).toBe("absolute");
+      fireEvent.change(path, { target: { value: "/repo/other.md" } });
+      fireEvent.submit(path.form!);
+      expect(onOpenPath).toHaveBeenCalledExactlyOnceWith("/repo/other.md");
+    } finally {
+      delete document.documentElement.dataset.lensMobile;
+      style.remove();
+    }
+  });
+
+  it("puts Up and All files at the left edge of one sub-tab row, before the open files, with no Editor or Browse Files", () => {
+    const file = fileResult("/repo/notes.md");
+    const controls = rail();
+    render(
+      <FileViewer
+        {...baseProps}
+        file={file}
+        openPaths={[file.path, "/repo/b.ts"]}
+        activePath={file.path}
+        filesRail={controls}
+      />,
+    );
+    const row = screen.getByLabelText("Open files", { selector: "div.file-preview-tabs" });
+    const names = within(row).getAllByRole("button").map((button) => button.getAttribute("aria-label") ?? button.textContent?.trim());
+    expect(names.slice(0, 2)).toEqual(["Show this file in All files", "All files"]);
+    expect(within(row).getByRole("tab", { selected: true }).textContent).toContain("notes");
+    expect(screen.queryByRole("button", { name: "Browse Files" })).toBeNull();
+    expect(screen.queryByText(/Editor/)).toBeNull();
+    fireEvent.click(within(row).getByRole("button", { name: "Show this file in All files" }));
+    expect(controls.onUp).toHaveBeenCalledTimes(1);
+    fireEvent.click(within(row).getByRole("button", { name: "All files" }));
+    expect(controls.onShowAllFiles).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole("region", { name: "All files" })).toBeNull();
+  });
+
+  it("shows the tree as the body while All files is highlighted and keeps the file mounted behind it", () => {
+    const file = fileResult("/repo/notes.md");
+    const { container } = render(
+      <FileViewer
+        {...baseProps}
+        file={file}
+        openPaths={[file.path]}
+        activePath={file.path}
+        filesRail={rail({ browsing: true, upLabel: "Up one folder" })}
+      />,
+    );
+    const allFiles = screen.getByRole("region", { name: "All files" });
+    expect(within(allFiles).getByLabelText("Project files")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "All files" }).getAttribute("aria-pressed")).toBe("true");
+    expect(screen.queryByRole("tab", { selected: true })).toBeNull();
+    expect(container.querySelector(".file-viewer")?.getAttribute("data-files-browsing")).toBe("true");
+    // The file body stays mounted (drafts survive), hidden by the browsing state.
+    expect(container.querySelector(".file-preview-body")).toBeTruthy();
+    expect((screen.getByRole("textbox", { name: "Folder path" }) as HTMLInputElement).value).toBe("/repo");
+  });
+
+  it("carries the editable path, the owner chip and a pin in the strip, and the owner appears only there", () => {
+    const file = fileResult("/repo/notes.md");
+    render(
+      <FileViewer
+        {...baseProps}
+        file={file}
+        openPaths={[file.path]}
+        activePath={file.path}
+        ownerControl={<button type="button">Owner docs-keeper</button>}
+        filesRail={rail()}
+      />,
+    );
+    const input = screen.getByRole<HTMLInputElement>("textbox", { name: "File path" });
+    expect(input.value).toBe(file.path);
+    const strip = input.closest(".files-path-strip") as HTMLElement;
+    expect(strip.getAttribute("data-pinned")).toBe("false");
+    expect(within(strip).getByRole("button", { name: "Owner docs-keeper" })).toBeTruthy();
+    expect(screen.getAllByRole("button", { name: "Owner docs-keeper" })).toHaveLength(1);
+    fireEvent.click(within(strip).getByRole("button", { name: "Pin path bar" }));
+    expect(strip.getAttribute("data-pinned")).toBe("true");
+    expect(window.localStorage.getItem("lens.files.pathStripPinned")).toBe("true");
+    expect(within(strip).getByRole("button", { name: "Unpin path bar" }).getAttribute("aria-pressed")).toBe("true");
+  });
+
+  it("does not hide a save confirmation behind All files", async () => {
+    const file = fileResult("/repo/notes.ts");
+    const controls = rail();
+    const onSaveFile = vi.fn(async () => file);
+    const { container } = render(
+      <FileViewer
+        {...baseProps}
+        file={file}
+        openPaths={[file.path]}
+        activePath={file.path}
+        canEditFile
+        filesRail={controls}
+        onOpenFileEdit={async () => ({
+          writer: "workspace",
+          path: file.path,
+          grantId: "active-workspace-edit",
+          baseContents: file.contents,
+        })}
+        onSaveFile={onSaveFile}
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Edit file" }));
+    await waitFor(() => expect(container.querySelector('.cm-content[contenteditable="true"]')).toBeTruthy());
+    const view = EditorView.findFromDOM(container.querySelector<HTMLElement>(".cm-editor")!)!;
+    act(() => view.dispatch({ changes: { from: 0, insert: "unsaved " }, userEvent: "input" }));
+    const allFiles = screen.getByRole<HTMLButtonElement>("button", { name: "All files" });
+    await waitFor(() => expect(allFiles.disabled).toBe(false));
+    fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
+    expect(allFiles.disabled).toBe(true);
+    fireEvent.click(allFiles);
+    expect(controls.onShowAllFiles).not.toHaveBeenCalled();
+  });
+
+  it("offers the tree beside the file from the file's left edge", () => {
+    const file = fileResult("/repo/notes.md");
+    const onToggleTree = vi.fn();
+    render(
+      <FileViewer
+        {...baseProps}
+        file={file}
+        openPaths={[file.path]}
+        activePath={file.path}
+        onToggleTree={onToggleTree}
+        filesRail={rail()}
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Show file tree" }));
+    expect(onToggleTree).toHaveBeenCalledTimes(1);
   });
 });

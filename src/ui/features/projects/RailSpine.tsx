@@ -18,7 +18,7 @@ import {
 } from "@/ui/design/primitives";
 import type { RailDomain, RailShellState } from "@/stores/workbench/railShell";
 import type { ProjectRailSurfaceEntry } from "./projectRailSlots";
-import { EDITOR_SURFACE_TITLE } from "@/ui/features/files/filesSurface";
+import { FILES_IN_CENTER_TITLE } from "@/ui/features/files/filesSurface";
 
 // v27 collapsed 48px icon spine (B-008): rendered ONLY when `shell.mode === "spine"`.
 // Exact canonical order:
@@ -128,7 +128,7 @@ export function RailSpine({
         <MessageSquare className="lens-rail-icon" />
       </SpineButton>
       {editor ? (
-        <SpineButton label={EDITOR_SURFACE_TITLE} active={editor.active} onClick={editor.open}>
+        <SpineButton label={FILES_IN_CENTER_TITLE} active={editor.active} onClick={editor.open}>
           <FilePenLine className="lens-rail-icon" aria-hidden="true" />
         </SpineButton>
       ) : null}

@@ -1,10 +1,17 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { EMPTY_DRAFT, type ActionItem } from "./actionBoardModel";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { KanbanBoard, TickTickActionList } from "./ActionBoardViews";
+import { KanbanBoard, TickTickActionList, TriageRow } from "./ActionBoardViews";
+
+let restoreOverlay: (() => boolean) | undefined;
+vi.mock("@/lib/phoneHistory", () => ({
+  usePhoneOverlay(open: boolean, restore: () => boolean) {
+    if (open) restoreOverlay = restore;
+  },
+}));
 
 const item = {
   ...EMPTY_DRAFT,
@@ -16,11 +23,89 @@ const item = {
 } as ActionItem;
 
 afterEach(() => {
+  restoreOverlay = undefined;
   cleanup();
   vi.restoreAllMocks();
 });
 
 describe("task aliases in rows", () => {
+  it("opens the original close action on hold while a nested status control stays direct", () => {
+    document.documentElement.dataset.lensMobile = "true";
+    vi.stubGlobal("matchMedia", () => ({ matches: true, addEventListener() {}, removeEventListener() {} }));
+    vi.useFakeTimers();
+    try {
+      const onMove = vi.fn();
+      const onSelect = vi.fn();
+      const onCloseTicket = vi.fn();
+      const unnumbered = { ...item, ref: null };
+      render(<TriageRow phone selected={false} item={unnumbered} projectColor={null} onMove={onMove}
+        onSelect={onSelect} onCloseTicket={onCloseTicket} onReopenTicket={vi.fn()} />);
+      fireEvent.click(screen.getByRole("button", { name: "Mark Write the notes done" }));
+      expect(onMove).toHaveBeenCalledTimes(1);
+      const title = screen.getByText(item.title);
+      const row = title.closest("[role=button]");
+      fireEvent(title, new MouseEvent("pointerdown", { bubbles: true, button: 0 }));
+      act(() => vi.advanceTimersByTime(560));
+      const menu = screen.getByRole("dialog");
+      fireEvent.click(within(menu).getByRole("button", { name: "Close…" }));
+      expect(onCloseTicket).toHaveBeenCalledWith(unnumbered, row);
+      expect(onSelect).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+      delete document.documentElement.dataset.lensMobile;
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("filters the phone list, previews a tap and opens the original ticket on a double tap", async () => {
+    document.documentElement.dataset.lensMobile = "true";
+    vi.stubGlobal("matchMedia", vi.fn(() => ({ matches: true, addEventListener() {}, removeEventListener() {} })));
+    try {
+      const onSelect = vi.fn();
+      const done: ActionItem = { ...item, id: "d", ref: "T-8", title: "Published", status: "done", description: "**Ready** for review.",
+        priority: "high", assignee: { type: "profile", id: "mika" } };
+      render(<TickTickActionList items={[item, done]} selectedId={null} onMove={vi.fn()} onSelect={onSelect} />);
+      const all = screen.getByRole("button", { name: "All 2" });
+      expect(all.getAttribute("aria-pressed")).toBe("true");
+      fireEvent.click(screen.getByRole("button", { name: "Done 1" }));
+      expect(screen.queryByText(item.title)).toBeNull();
+      expect(screen.getByText("Done · mika")).toBeTruthy();
+      expect(screen.getByText("High")).toBeTruthy();
+      const title = screen.getByText(done.title);
+      fireEvent.click(title);
+      expect(onSelect).not.toHaveBeenCalled();
+      const preview = screen.getByRole("dialog");
+      expect(within(preview).getByText(done.title)).toBeTruthy();
+      expect(within(preview).getByText("Ready for review.")).toBeTruthy();
+      expect(within(preview).queryByText("Priority · High")).toBeNull();
+      expect(onSelect).not.toHaveBeenCalled();
+      fireEvent.click(within(preview).getByRole("button", { name: "Close" }));
+      fireEvent.click(title, { detail: 1 });
+      fireEvent.click(title, { detail: 2 });
+      expect(onSelect).toHaveBeenCalledWith(done.id);
+      expect(onSelect).toHaveBeenCalledTimes(1);
+      act(() => { expect(restoreOverlay?.()).toBe(true); });
+      const returned = screen.getByRole("dialog");
+      expect(within(returned).getByText(done.title)).toBeTruthy();
+      fireEvent.click(within(returned).getByRole("button", { name: "Close" }));
+      fireEvent.contextMenu(title);
+      const menu = screen.getByRole("dialog");
+      expect(within(menu).getByText("Reopen")).toBeTruthy();
+      expect(within(menu).getByText("Move to Ideas")).toBeTruthy();
+      expect(onSelect).toHaveBeenCalledTimes(1);
+      fireEvent.click(within(menu).getByRole("button", { name: "Close" }));
+      act(() => { expect(restoreOverlay?.()).toBe(true); });
+      const restoredMenu = screen.getByRole("dialog");
+      expect(within(restoredMenu).getByText("Move to Ideas")).toBeTruthy();
+      fireEvent.click(within(restoredMenu).getByRole("button", { name: "Close" }));
+      fireEvent.click(all);
+      expect(screen.getByText(item.title)).toBeTruthy();
+    } finally {
+      delete document.documentElement.dataset.lensMobile;
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("shows the alias in a list row and copies it without opening the row", async () => {
     const writeText = vi.fn(async () => undefined);
     Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });

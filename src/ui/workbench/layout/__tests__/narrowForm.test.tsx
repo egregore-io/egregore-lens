@@ -4,8 +4,13 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createTestRuntime, LensRuntimeProvider } from "@/runtime";
 import { WorkbenchEngineProvider } from "@/stores/workbench/engine";
 import { LayoutStoreProvider, useLayoutPort } from "@/stores/workbench/layout";
-import { resetRailShellForTests, setRailShellNarrowForTests } from "@/stores/workbench/railShell";
-import { createDefaultLayout, createIdFactory, openSurface } from "@/ui/workbench/protocol";
+import { getRailShellState, resetRailShellForTests, setRailShellMode, setRailShellNarrowForTests } from "@/stores/workbench/railShell";
+import { notifySurfaceOpenRequested } from "@/stores/workbench/layout/surfaceReveal";
+import { getPhoneFilesDrawer, closePhoneFilesDrawer, reopenPhoneFilesDrawer } from "@/stores/workbench/layout/phoneFilesDrawer";
+import { openChatFileInRail } from "@/ui/workbench/routing/openChatFile";
+import { usePaneActivationEvents } from "@/ui/workbench/routing/paneActivation";
+import { revealPhoneFiles } from "@/ui/workbench/routing/openWorkspaceFilesPane";
+import { createDefaultLayout, createIdFactory, openSurface, registerPaneContribution } from "@/ui/workbench/protocol";
 import { useSurfaceFrameHotkeys } from "@/ui/workbench/frame/useSurfaceFrameHotkeys";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
@@ -26,6 +31,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   cleanup();
+  delete document.documentElement.dataset.lensMobile;
   resetRailShellForTests();
   vi.unstubAllGlobals();
 });
@@ -42,6 +48,7 @@ function mount(hotkeys = false) {
   }
   function Workbench() {
     layout = useLayoutPort();
+    usePaneActivationEvents();
     return <>
       {hotkeys ? <Hotkeys /> : null}
       <TiledLayout port={layout} renderSurface={(surface) => <div>{surface.title}</div>} />
@@ -64,6 +71,139 @@ function mount(hotkeys = false) {
     stashed: () => view.container.querySelector<HTMLElement>(".lens-tiled-side[hidden]"),
   };
 }
+
+it("a phone shows Files full screen and returns to chat without a right rail or tab strip", () => {
+  document.documentElement.dataset.lensMobile = "1";
+  vi.stubGlobal("matchMedia", () => ({ matches: true, addEventListener() {}, removeEventListener() {} }));
+  setRailShellNarrowForTests(true);
+  const harness = mount();
+  const root = harness.view.container;
+  const chat = harness.layout.state.regions.main.activeSurfaceId!;
+  act(() => {
+    harness.layout.openSurface({ kind: "files", title: "Files", regionAffinity: "right", placement: "tab" });
+  });
+  const files = harness.layout.state.regions.right.activeSurfaceId!;
+  const pages = () => root.querySelectorAll(".lens-tiled-main:not([hidden])");
+  expect(harness.side()).toBeNull();
+  expect(pages()).toHaveLength(1);
+  expect(pages()[0]?.textContent).toContain("Files");
+  expect(root.querySelector(".lens-narrow-rail-header")).toBeNull();
+  act(() => harness.layout.focusSurface(chat));
+  expect(pages()).toHaveLength(1);
+  expect(pages()[0]?.textContent).toContain("New conversation");
+  expect(harness.layout.state.surfaces[files]).toBeDefined();
+  expect(root.querySelector(".lens-pane-tabs")).toBeNull();
+  // Re-selecting this exact chat from the roster does not change the main ID.
+  act(() => setRailShellMode("expanded"));
+  expect(getRailShellState().peek).toBe(true);
+  act(() => notifySurfaceOpenRequested({ surfaceId: chat }));
+  expect(getRailShellState().peek).toBe(false);
+});
+
+it("a chat file redirects into the right Files drawer, while the Files tab fills the phone", () => {
+  registerPaneContribution({ id: "files", title: "Files", kind: "native", cardinality: 1, Render: () => null });
+  document.documentElement.dataset.lensMobile = "1";
+  vi.stubGlobal("matchMedia", () => ({ matches: true, addEventListener() {}, removeEventListener() {} }));
+  const harness = mount();
+  const root = harness.view.container;
+  const chat = root.querySelector<HTMLElement>(".lens-tiled-main")!;
+  act(() => { expect(openChatFileInRail("/repo/README.md")).toBe(true); });
+  const id = harness.layout.state.regions.right.activeSurfaceId!;
+  const files = root.querySelector<HTMLElement>('[data-region="right-wrap"]')!;
+  expect(harness.layout.state.surfaces[id]?.params?.filesMode).toBe("edit");
+  expect(files.hasAttribute("data-phone-files-drawer")).toBe(true);
+  expect(chat.hidden).toBe(false);
+  expect(files.hidden).toBe(false);
+  expect(getPhoneFilesDrawer()).toBe(id);
+  const editor = files.querySelector(".lens-tile-slot");
+  expect(editor).toBeTruthy();
+  act(() => closePhoneFilesDrawer());
+  expect(getPhoneFilesDrawer()).toBeNull();
+  expect(files.hidden).toBe(true);
+  expect(harness.layout.state.activeSurfaceId).toBe(harness.layout.state.regions.main.activeSurfaceId);
+  expect(reopenPhoneFilesDrawer(harness.layout, "retired")).toBe(false);
+  act(() => { expect(reopenPhoneFilesDrawer(harness.layout, id)).toBe(true); });
+  expect(getPhoneFilesDrawer()).toBe(id);
+  expect(files.hidden).toBe(false);
+  expect(chat.hidden).toBe(false);
+  expect(files.querySelector(".lens-tile-slot")).toBe(editor);
+  act(() => revealPhoneFiles(harness.layout));
+  expect(files.hasAttribute("data-phone-files-drawer")).toBe(false);
+  expect(chat.hidden).toBe(true);
+  expect(files.hidden).toBe(false);
+  expect(harness.layout.state.regions.right.activeSurfaceId).toBe(id);
+  expect(files.querySelector(".lens-tile-slot")).toBe(editor);
+  expect(getPhoneFilesDrawer()).toBeNull();
+  act(() => harness.layout.focusSurface(harness.layout.state.regions.main.activeSurfaceId!));
+  act(() => { expect(openChatFileInRail("/repo/second.md")).toBe(true); });
+  expect(getPhoneFilesDrawer()).toBe(id);
+  expect(chat.hidden).toBe(false);
+  fireEvent.keyDown(window, { key: "Escape" });
+  expect(files.hidden).toBe(true);
+  expect(getPhoneFilesDrawer()).toBeNull();
+});
+
+it("the Files grip expands on a left drag, ignores a cancelled drag and dismisses to the right", () => {
+  registerPaneContribution({ id: "files", title: "Files", kind: "native", cardinality: 1, Render: () => null });
+  document.documentElement.dataset.lensMobile = "1";
+  vi.stubGlobal("matchMedia", () => ({ matches: true, addEventListener() {}, removeEventListener() {} }));
+  vi.stubGlobal("PointerEvent", MouseEvent);
+  const { view } = mount();
+  act(() => { expect(openChatFileInRail("/repo/README.md")).toBe(true); });
+  const grip = view.getByRole("button", { name: "Expand Files drawer" });
+  fireEvent.pointerDown(grip, { clientX: 80 });
+  fireEvent.pointerMove(grip, { clientX: 15 });
+  fireEvent.pointerUp(grip, { clientX: 15 });
+  expect(grip.getAttribute("aria-expanded")).toBe("true");
+  fireEvent.pointerDown(grip, { clientX: 10 });
+  fireEvent.pointerMove(grip, { clientX: 95 });
+  fireEvent.pointerCancel(grip);
+  expect(getPhoneFilesDrawer()).toBeTruthy();
+  fireEvent.pointerDown(grip, { clientX: 10 });
+  fireEvent.pointerMove(grip, { clientX: 95 });
+  fireEvent.pointerUp(grip, { clientX: 95 });
+  expect(getPhoneFilesDrawer()).toBeNull();
+  expect(grip.isConnected).toBe(false);
+});
+
+it("the Files header and grip dismiss after 25% width or a flick, with Close and scrim alternatives", () => {
+  registerPaneContribution({ id: "files", title: "Files", kind: "native", cardinality: 1, Render: () => null });
+  document.documentElement.dataset.lensMobile = "1";
+  vi.stubGlobal("matchMedia", () => ({ matches: true, addEventListener() {}, removeEventListener() {} }));
+  vi.stubGlobal("PointerEvent", MouseEvent);
+  const { view } = mount();
+  const open = () => act(() => { expect(openChatFileInRail("/repo/README.md")).toBe(true); });
+  open();
+  const drawer = view.getByRole("region", { name: "Files drawer" });
+  vi.spyOn(drawer, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 400, 720));
+  const drag = (element: HTMLElement, dx: number, ms: number) => {
+    const pointer = (type: string, x: number, t: number) => {
+      const event = new MouseEvent(type, { bubbles: true, clientX: x });
+      Object.defineProperty(event, "timeStamp", { value: t });
+      fireEvent(element, event);
+    };
+    pointer("pointerdown", 80, 1000);
+    pointer("pointermove", 80 + dx, 1000 + ms);
+    pointer("pointerup", 80 + dx, 1000 + ms);
+  };
+  const header = () => drawer.querySelector<HTMLElement>(".lens-files-drawer-head")!;
+  const grip = view.getByRole("button", { name: "Expand Files drawer" });
+  drag(grip, 99, 500);
+  expect(getPhoneFilesDrawer()).toBeTruthy();
+  drag(header(), -55, 250);
+  expect(grip.getAttribute("aria-expanded")).toBe("true");
+  drag(header(), 100, 500);
+  expect(getPhoneFilesDrawer()).toBeNull();
+  open();
+  drag(header(), 40, 40);
+  expect(getPhoneFilesDrawer()).toBeNull();
+  open();
+  fireEvent.click(view.getByRole("button", { name: "Close Files drawer" }));
+  expect(getPhoneFilesDrawer()).toBeNull();
+  open();
+  fireEvent.click(view.container.querySelector(".lens-files-scrim")!);
+  expect(getPhoneFilesDrawer()).toBeNull();
+});
 
 it("shows the right rail in flow when the window is wide", () => {
   const { side } = mount();

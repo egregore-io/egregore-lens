@@ -643,6 +643,7 @@ async def admit_local_reply(
     reconcile_once()
     recovered = False
     event: dict[str, Any] | None = None
+    bus_event: dict[str, Any] | None = None
     with _comment_write() as conn:
         store_id = read_store_identity(conn)
         cap = conn.execute(
@@ -708,11 +709,15 @@ async def admit_local_reply(
             )
             # T-1170 B3: a ticket or decision discussion's reply rides the
             # board lane, committed with it; any other subject keeps its notice.
-            event = _event(thread, "reply", entryId=receipt.reply_entry_id)
-            if board_lane.stage_thread(conn, event):
-                event = None
+            # T-1288: also publish comment.added on lens.core/comments for every subject.
+            bus_event = _event(thread, "reply", entryId=receipt.reply_entry_id)
+            event = None if board_lane.stage_thread(conn, bus_event) else bus_event
     if not recovered:
         _export_review_thread(thread)
+        if bus_event is not None:
+            from lens.bus.core_events import publish_core
+
+            publish_core("lens.core/comments", "comment.added", bus_event, by="lens.comments")
         if event is not None:
             emit_change(app_handle, _CHANGE_CHANNEL, event)
         _unlink_names([request_id])

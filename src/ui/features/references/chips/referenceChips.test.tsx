@@ -316,6 +316,30 @@ describe("injection safety", () => {
 });
 
 describe("the peek: lazy, cached, cancelled", () => {
+  it("uses a warm phone ticket on the first render without a second lookup", async () => {
+    document.documentElement.dataset.lensMobile = "1";
+    vi.stubGlobal("matchMedia", () => ({ matches: true, addEventListener() {}, removeEventListener() {} }));
+    vi.stubGlobal("PointerEvent", MouseEvent);
+    try {
+      records["T-242"] = task({ title: "Cached ticket title" });
+      render(<ReferenceText text="T-242" />);
+      await waitFor(() => expect(chip("ticket").dataset.chipState).toBe("ready"));
+      const trigger = chip("ticket");
+      fireEvent.pointerDown(trigger, { button: 0 });
+      await vi.dynamicImportSettled();
+      fireEvent.pointerUp(trigger);
+      fireEvent.click(trigger);
+      const sheet = screen.getByRole("dialog");
+      expect(sheet.textContent).toContain("Cached ticket title");
+      expect(sheet.textContent).toContain("Open ticket");
+      expect(sheet.textContent).not.toMatch(/Tap to peek|Go to Action Board|Open in rail/);
+      expect(sheet.querySelector(".lens-peek-when")).toBeNull();
+      expect(lookupRef).toHaveBeenCalledTimes(1);
+    } finally {
+      delete document.documentElement.dataset.lensMobile;
+      vi.unstubAllGlobals();
+    }
+  });
   it("reads nothing before the delay and checks the file again on the next visit", async () => {
     files["/home/u/x/tmux.rs"] = { contents: Array.from({ length: 120 }, (_, i) => `line ${i + 1}`).join("\n"), size_bytes: 1200 };
     render(<ReferenceScope value={{ projectId: "p1" }}><StreamdownMarkdown content="see /home/u/x/tmux.rs:104" /></ReferenceScope>);

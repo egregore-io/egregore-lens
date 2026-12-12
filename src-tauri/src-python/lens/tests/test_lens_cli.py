@@ -294,3 +294,126 @@ def test_cdp_mutation_error_is_not_retried(tmp_path):
     with pytest.raises(cli.CliError, match="stale revision"):
         asyncio.run(client.invoke("projects.action_item_update", {"id": "item-12", "patch": {"status": "done"}}))
     assert len(client.ws.sent) == 1
+
+
+def test_inbox_list_and_read_work_with_system_python_stdlib_over_unix_socket(monkeypatch, tmp_path):
+    """T-1297 follow-up: `lens inbox list|read` works out of the box via the packaged
+    `scripts/lens-cli` entry point AND via system Python 3.10+ (`python3 -I`, stdlib only,
+    no aiohttp/pydantic/asyncio.timeout) over the running Lens's 0600 Unix socket,
+    never opening SQLite directly from outside Lens."""
+    import os
+    import shutil
+    import subprocess
+    import threading
+    from pathlib import Path
+    from lens import appspace
+    from lens.domains.board import inbox as board_inbox
+    from lens.domains.comments import reply_ingress
+    from lens.stores import scaffold_cache as sc
+    from lens.stores.board_schema import ensure_board_v2_schema
+
+    home = tmp_path / "lens-home"
+    cache_dir = home / "cache"
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    os.chmod(home, 0o700)
+    db_path = cache_dir / "ui-cache.sqlite3"
+    monkeypatch.setenv("LENS_DATA_HOME", str(home))
+    monkeypatch.setattr(appspace, "LENS_DATA_HOME", home)
+    monkeypatch.setattr(sc, "UI_CACHE_DB_PATH", db_path)
+    conn = sc._connect_ui_cache_db()
+    try:
+        ensure_board_v2_schema(conn)
+    finally:
+        conn.close()
+
+    board_inbox.send_message(
+        to="kernel",
+        topic="Assigned: T-1285",
+        body="First message body",
+        priority="normal",
+        sender_id="lens.action-board",
+    )
+    board_inbox.send_message(
+        to="kernel",
+        topic="Mentioned on T-1055",
+        body="Second message body",
+        priority="normal",
+        sender_id="triage",
+    )
+
+    repo_root = Path(__file__).resolve().parents[4]
+    launcher = repo_root / "scripts" / "lens-cli"
+    cli_script = repo_root / "src-tauri" / "src-python" / "lens" / "cli.py"
+
+    # Run ReplyIngress in a background thread so synchronous subprocesses can talk to it.
+    started = threading.Event()
+    stop_event = threading.Event()
+    server_err: list[BaseException] = []
+
+    def _serve_thread() -> None:
+        async def _main() -> None:
+            ingress = reply_ingress.ReplyIngress(SimpleNamespace(emit=lambda *a, **k: None))
+            await ingress.start()
+            started.set()
+            try:
+                while not stop_event.is_set():
+                    await asyncio.sleep(0.02)
+            finally:
+                await ingress.stop()
+
+        try:
+            asyncio.run(_main())
+        except BaseException as exc:  # noqa: BLE001
+            server_err.append(exc)
+            started.set()
+
+    thread = threading.Thread(target=_serve_thread, daemon=True)
+    thread.start()
+    assert started.wait(timeout=5.0), "ReplyIngress failed to start"
+    assert not server_err, f"ReplyIngress error: {server_err[0]!r}"
+
+    try:
+        # 1. Packaged `scripts/lens-cli` must exist and be executable.
+        assert launcher.is_file() and os.access(launcher, os.X_OK), f"missing executable {launcher}"
+
+        # 2. System python3 -I (stdlib-only, no aiohttp/pydantic/3.11+) lists unread items.
+        sys_py = "/usr/bin/python3" if os.path.exists("/usr/bin/python3") else (shutil.which("python3") or sys.executable)
+        env_clean = {k: v for k, v in os.environ.items() if k not in ("PYTHONPATH", "VIRTUAL_ENV", "LENS_WHO")}
+        env_clean["NEXUS_NAME"] = "kernel"
+
+        r_list = subprocess.run(
+            [sys_py, "-I", str(cli_script), "--home", str(home), "inbox", "list"],
+            env=env_clean,
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+        assert r_list.returncode == 0, f"inbox list failed: stdout={r_list.stdout!r} stderr={r_list.stderr!r}"
+        assert "Assigned: T-1285" in r_list.stdout
+        assert "Mentioned on T-1055" in r_list.stdout
+
+        # 3. Packaged `scripts/lens-cli` marks them read (defaulting recipient from NEXUS_NAME).
+        r_read = subprocess.run(
+            [str(launcher), "--home", str(home), "inbox", "read"],
+            env=env_clean,
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+        assert r_read.returncode == 0, f"inbox read failed: stdout={r_read.stdout!r} stderr={r_read.stderr!r}"
+        payload = json.loads(r_read.stdout)
+        assert payload.get("markedRead") == 2
+
+        # 4. Subsequent list is empty!
+        r_empty = subprocess.run(
+            [str(launcher), "--home", str(home), "inbox", "list"],
+            env=env_clean,
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+        assert r_empty.returncode == 0, f"inbox list after read failed: stderr={r_empty.stderr!r}"
+        assert "(inbox empty)" in r_empty.stdout
+    finally:
+        stop_event.set()
+        thread.join(timeout=5.0)

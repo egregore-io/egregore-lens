@@ -56,8 +56,12 @@ function readBriefSeat(): BriefButtonSeat {
   return briefSeat;
 }
 
+export function useBriefButtonSeat() {
+  return useSyncExternalStore(subscribeBriefSeat, readBriefSeat, readBriefSeat);
+}
+
 function PaneBriefButton({ surfaceId }: { surfaceId: string }) {
-  const seat = useSyncExternalStore(subscribeBriefSeat, readBriefSeat, readBriefSeat);
+  const seat = useBriefButtonSeat();
   if (!seat || seat.surfaceId !== surfaceId) return null;
   return (
     <IconButton

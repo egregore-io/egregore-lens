@@ -1,4 +1,5 @@
 import { logInteraction } from "@/lib/interactionLog";
+import { MobileDisconnect } from "@/lib/mobileDisconnect";
 import { toast as showToast } from "@/stores/toasts";
 import {
   createUserActionId,
@@ -30,7 +31,7 @@ export function surfaceUserActionError(
     error: String(error),
   });
   options.setError?.(message);
-  if (options.toast !== false) {
+  if (options.toast !== false && !(error instanceof MobileDisconnect)) {
     showToast({ kind: "error", message });
   }
   return message;

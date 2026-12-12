@@ -225,11 +225,13 @@ class PythonBridge {
           payload: message.payload,
         });
       }
+      mobileServer?.publish(message.event, message.payload);
     }
   }
 }
 
 const bridge = new PythonBridge();
+let mobileServer = null;
 const artifactServers = createArtifactServerRegistry({
   allowedOrigins: allowedArtifactOrigins(),
 });
@@ -656,6 +658,22 @@ ipcMain.handle("lens:export-slides-pdf", async (event, input) => {
 app.whenReady().then(() => {
   mockups = installMockupHost(session);
   bridge.start();
+  // Disabled startup also reconciles the Lens Android registration; it
+  // never opens a socket or starts a second bridge.
+  void Promise.resolve().then(() => {
+    const { startMobileServer } = require("./mobileServer.cjs");
+    return startMobileServer({
+      dist: path.join(rootDir, "dist"),
+      tempRoot: lensTempRoot(),
+      sessionsRoot: lensSessionsRoot(),
+      maxImageBytes: maxImageDataUrlBytes,
+      invoke: (command, args) => bridge.invoke(command, args),
+      timeoutMs: bridge.pending.timeoutMs,
+    });
+  }).then(server => {
+    if (bridge.shuttingDown) server?.close();
+    else mobileServer = server;
+  }).catch(error => console.error("Lens mobile unavailable:", error.message));
   void createWindow().catch((error) => console.error("Could not open Lens window", error));
 });
 
@@ -669,6 +687,10 @@ app.on("activate", () => {
   }
 });
 
+app.on("before-quit", () => {
+  mobileServer?.close();
+  mobileServer = null;
+});
 installGracefulBridgeQuit({ app, bridge });
 
 app.on("will-quit", () => {

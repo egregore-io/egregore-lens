@@ -60,6 +60,7 @@ class RecordingCredential:
     expires_at: int
     refresh_expires_at: int
     local_identity: tuple[str, str] | None = None
+    lineage: object = field(default_factory=object, repr=False, compare=False)
 
 
 def _text(value: object, limit: int = 4096) -> bool:
@@ -238,7 +239,7 @@ class ScopedAuth:
                                             payload={"refreshToken": previous.refresh_token})
             except TransientAuthError as error:
                 raise RecordingAuthError(str(error)) from None
-            result = self._credential(value, previous)
+            result = replace(self._credential(value, previous), lineage=previous.lineage)
         else:
             payload = {"scopes": list(self._scopes), "ttlMs": ACCESS_TTL_MS, "refreshTtlMs": REFRESH_TTL_MS}
             headers = {}

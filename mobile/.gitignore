@@ -1,0 +1,12 @@
+node_modules/
+.gradle/
+.idea/
+build/
+local.properties
+*.apk
+*.jks
+*.p12
+*.keystore
+android/app/src/main/assets/public/
+android/app/src/main/assets/capacitor.config.json
+android/app/src/main/res/xml/config.xml

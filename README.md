@@ -4,6 +4,23 @@ A desktop chat app for working with AI agents. Built on Egregore + pytauri.
 
 Tauri Rust binary embeds CPython via [pytauri](https://pytauri.github.io/pytauri/). Python registers Tauri commands directly; the React frontend invokes them with `@tauri-apps/api`. Single process, no socket.
 
+## Mobile workbench (Electron)
+
+Run the desktop with a built UI bundle and `LENS_MOBILE_ENABLED=1`.
+It serves only a private Unix socket, by default
+`~/.local/state/egregore-lens/mobile/lens.sock`. The matching Nexus Gateway
+must run under the same user. For an alternate location set the same absolute
+`LENS_MOBILE_SOCKET` in both processes, inside an owner-only (0700) directory.
+The default desktop without this opt-in continues to use IPC alone.
+
+Open `/lens/` on the Gateway's HTTPS relay address from a paired owner
+device and use the existing passkey sign-in. Tap a reference to preview,
+double-tap to open, or hold for actions. The tabs button switches surfaces.
+Phone uploads create desktop copies. Disconnecting retires the phone's
+terminal connections. Check delivery before resending a message after a
+disconnect: Lens reconnects subscriptions but does not replay commands.
+See [mobile workbench](docs/contracts/mobile-workbench.md).
+
 ## Setup
 
 Requires:

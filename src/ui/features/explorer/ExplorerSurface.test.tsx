@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { useState, type ReactNode } from "react";
 import { ExplorerSurface } from "./ExplorerSurface";
 import { FILES_SURFACE_ID, workspaceFilesTitle, type WorkspaceFilesMode } from "@/ui/features/files/filesSurface";
@@ -8,13 +8,23 @@ import { defaultChromeForSlot } from "@/ui/workbench/protocol";
 import type { WorkspaceFileReadResult } from "@/lib/types";
 
 const openFile = vi.fn();
+const { phonePage } = vi.hoisted(() => ({ phonePage: vi.fn() }));
+vi.mock("@/lib/phoneHistory", async (load) => ({
+  ...await load<typeof import("@/lib/phoneHistory")>(),
+  usePhonePage: phonePage,
+}));
 const selectOpenFile = vi.fn();
+const selectOpenFileTab = vi.fn();
 const startNewFileTab = vi.fn();
 const openSurface = vi.fn();
 const updatePane = vi.fn();
 let mockActiveFile: WorkspaceFileReadResult | null = null;
-const { registerArtifactRoot } = vi.hoisted(() => ({
+let mockOpenPaths: string[] = [];
+const treeNavigations: unknown[] = [];
+const { registerArtifactRoot, pickFilePath, info } = vi.hoisted(() => ({
   registerArtifactRoot: vi.fn(),
+  pickFilePath: vi.fn(),
+  info: { kind: "electron-python" },
 }));
 let mockTree = {
   name: "repo",
@@ -40,6 +50,7 @@ let mockTree = {
 };
 
 vi.mock("@/stores/workbench/layout", () => ({
+  useLayoutPortOptional: () => null,
   useContextScopeSnapshot: () => null,
   // File comments read the active project from the main region: none here.
   useLayoutPort: () => ({ state: { regions: { main: { activeSurfaceId: null } }, surfaces: {} } }),
@@ -51,6 +62,8 @@ vi.mock("@/stores/session/sessions", () => ({
 
 vi.mock("@/runtime", () => {
   const runtime = {
+    info,
+    windows: { pickFilePath },
     workspace: {
       openDefaultApplication: vi.fn(() => Promise.resolve()),
     },
@@ -60,6 +73,7 @@ vi.mock("@/runtime", () => {
     },
   };
   return {
+    lensRuntimeVisit: () => 1,
     useLensRuntime: () => runtime,
     // File comments read through the optional runtime: none here.
     useLensRuntimeOptional: () => null,
@@ -100,7 +114,7 @@ vi.mock("@/stores/workbench/explorer", () => ({
       treeLoading: false,
       treeError: null,
       activeFile: mockActiveFile,
-      openPaths: [],
+      openPaths: mockOpenPaths,
       activePath: mockActiveFile?.path ?? null,
       fileLoading: false,
       fileError: null,
@@ -110,6 +124,7 @@ vi.mock("@/stores/workbench/explorer", () => ({
       removeFileFromContext: vi.fn(),
       openFile,
       selectOpenFile,
+      selectOpenFileTab,
       closeOpenFile: vi.fn(),
       newFileTabActive: false,
       startNewFileTab,
@@ -125,25 +140,44 @@ vi.mock("./FileViewer", () => ({
     treePane,
     treeOpen,
     onToggleTree,
-    onBrowseFiles,
+    filesRail,
     onBrowsingBlockedChange,
     onNewTab,
+    onSelectFile,
+    openPaths,
   }: {
     treePane?: ReactNode;
     treeOpen: boolean;
     onToggleTree: () => void;
-    onBrowseFiles?: () => void;
+    filesRail?: import("./FileViewer").FilesRailControls;
     onBrowsingBlockedChange?: (blocked: boolean) => void;
     onNewTab: () => void;
+    onSelectFile: (path: string) => void;
+    openPaths: readonly string[];
   }) {
     return (
       <div>
-        {onBrowseFiles ? (
+        {filesRail ? (
           <>
-            <button type="button" onClick={onBrowseFiles}>Browse Files</button>
+            <div role="tablist" aria-label="Files sub-tabs">
+              <button type="button" onClick={filesRail.onUp} disabled={filesRail.upDisabled}>{filesRail.upLabel}</button>
+              <button type="button" aria-pressed={filesRail.browsing} onClick={filesRail.onShowAllFiles}>All files</button>
+              {openPaths.map((path) => (
+                <button key={path} type="button" onClick={() => onSelectFile(path)}>{`Tab ${path}`}</button>
+              ))}
+            </div>
+            <output aria-label="Strip folder">{filesRail.folderPath ?? ""}</output>
             <button type="button" onClick={() => onBrowsingBlockedChange?.(true)}>Hold editor confirmation</button>
             <button type="button" onClick={() => onBrowsingBlockedChange?.(false)}>Settle editor confirmation</button>
-            <textarea aria-label="Draft text" />
+            {filesRail.allFilesPane ? (
+              <div role="region" aria-label="All files" hidden={!filesRail.browsing}>{filesRail.allFilesPane}</div>
+            ) : null}
+            <div role="region" aria-label="Open file" hidden={filesRail.browsing}>
+              <textarea aria-label="Draft text" />
+              {filesRail.showTreeToggle && !treePane ? (
+                <button type="button" onClick={onToggleTree}>Show file tree</button>
+              ) : null}
+            </div>
           </>
         ) : (
           <button type="button" onClick={onToggleTree}>
@@ -161,11 +195,14 @@ vi.mock("./FileViewer", () => ({
 
 const notesPath = "/repo/linked project/notes.md";
 vi.mock("./ProjectFilesTree", () => ({
-  ProjectFilesTree: ({ onOpenFile }: { onOpenFile: (path: string) => void }) => (
-    <section aria-label="Project files">
-      <button type="button" onClick={() => onOpenFile(notesPath)}>Project notes</button>
-    </section>
-  ),
+  ProjectFilesTree: ({ onOpenFile, navigation }: { onOpenFile: (path: string) => void; navigation?: unknown }) => {
+    treeNavigations.push(navigation);
+    return (
+      <section aria-label="Project files">
+        <button type="button" onClick={() => onOpenFile(notesPath)}>Project notes</button>
+      </section>
+    );
+  },
 }));
 
 function FaceHarness() {
@@ -207,6 +244,7 @@ describe("ExplorerSurface file-owned opens", () => {
   });
 
   beforeEach(() => {
+    phonePage.mockClear();
     mockTree = {
       name: "repo",
       path: "/repo",
@@ -231,11 +269,16 @@ describe("ExplorerSurface file-owned opens", () => {
     };
     openFile.mockClear();
     selectOpenFile.mockClear();
+    selectOpenFileTab.mockClear();
     updatePane.mockClear();
     mockActiveFile = null;
+    mockOpenPaths = [];
+    treeNavigations.length = 0;
     openSurface.mockClear();
     startNewFileTab.mockClear();
     registerArtifactRoot.mockReset();
+    pickFilePath.mockReset();
+    info.kind = "electron-python";
     registerArtifactRoot.mockResolvedValue({
       scope: "project",
       root: "/repo",
@@ -245,6 +288,8 @@ describe("ExplorerSurface file-owned opens", () => {
 
   afterEach(() => {
     cleanup();
+    delete document.documentElement.dataset.lensMobile;
+    vi.unstubAllGlobals();
     requestExplorerFileOpenMock.mockReset();
   });
 
@@ -429,68 +474,185 @@ describe("ExplorerSurface file-owned opens", () => {
     expect(startNewFileTab).toHaveBeenCalledTimes(1);
   });
 
-  it("shows linked projects only in Files and preserves the open Editor draft and focus in the same pane", () => {
+  const openNotes = () => {
+    mockActiveFile = {
+      path: notesPath, contents: "current", lines: 1, tokens: 1, size_bytes: 7,
+      binary: false, truncated: false,
+    };
+    mockOpenPaths = [notesPath];
+  };
+
+  it("opens the browser upload's host path through the existing Files pane only", async () => {
+    info.kind = "remote";
+    pickFilePath.mockResolvedValueOnce("/uploads/my notes.md");
+    render(<FaceHarness />);
+    fireEvent.click(screen.getByRole("button", { name: "Upload file" }));
+    await waitFor(() => expect(selectOpenFile).toHaveBeenCalledExactlyOnceWith("/uploads/my notes.md"));
+    expect(requestExplorerFileOpenMock).not.toHaveBeenCalled();
+  });
+
+  it("does not let a late upload replace the file selected in the meantime", async () => {
+    info.kind = "remote";
+    openNotes();
+    let complete!: (path: string) => void;
+    pickFilePath.mockReturnValueOnce(new Promise<string>((resolve) => { complete = resolve; }));
+    render(<FaceHarness />);
+    fireEvent.click(screen.getByRole("button", { name: "All files" }));
+    fireEvent.click(screen.getByRole("button", { name: "Upload file" }));
+    fireEvent.click(screen.getByRole("button", { name: `Tab ${notesPath}` }));
+    complete("/uploads/stale.md");
+    await Promise.resolve();
+    expect(selectOpenFile).not.toHaveBeenCalled();
+  });
+
+  it("v5a: All files and an open file are sub-tabs of one Files pane that keeps its draft and title", () => {
+    openNotes();
     render(<FaceHarness />);
 
-    expect(screen.queryByRole("region", { name: "Project files" })).toBeNull();
-    const editor = screen.getByRole("region", { name: "Editor" });
-    const draft = within(editor).getByRole<HTMLTextAreaElement>("textbox", { name: "Draft text" });
+    expect(screen.queryByRole("region", { name: "All files" })).toBeNull();
+    const fileFace = screen.getByRole("region", { name: "Open file" });
+    const draft = within(fileFace).getByRole<HTMLTextAreaElement>("textbox", { name: "Draft text" });
     fireEvent.change(draft, { target: { value: "unsaved text" } });
-    fireEvent.click(within(editor).getByRole("button", { name: "Browse Files" }));
+    fireEvent.click(screen.getByRole("button", { name: "All files" }));
 
-    const browser = screen.getByRole("region", { name: "Files browser" });
-    const back = within(browser).getByRole("button", { name: "Back to Editor" });
-    expect(screen.queryByRole("region", { name: "Editor" })).toBeNull();
-    expect(within(browser).getByRole("region", { name: "Project files" })).toBeTruthy();
-    expect(document.activeElement).toBe(back);
-    fireEvent.click(back);
+    const allFiles = screen.getByRole("region", { name: "All files" });
+    expect(within(allFiles).getByRole("region", { name: "Project files" })).toBeTruthy();
+    expect(screen.queryByRole("region", { name: "Open file" })).toBeNull();
+    expect(screen.getByRole("button", { name: "All files" }).getAttribute("aria-pressed")).toBe("true");
+    fireEvent.click(screen.getByRole("button", { name: `Tab ${notesPath}` }));
 
-    expect(screen.getByRole("region", { name: "Editor" })).toBe(editor);
-    expect(within(editor).getByRole("textbox", { name: "Draft text" })).toBe(draft);
+    expect(selectOpenFileTab).toHaveBeenCalledExactlyOnceWith(notesPath);
+    expect(screen.getByRole("region", { name: "Open file" })).toBe(fileFace);
     expect(draft.value).toBe("unsaved text");
-    expect(document.activeElement).toBe(editor);
+    expect(selectOpenFile).not.toHaveBeenCalled();
+    // The pane is Files whichever sub-tab it shows: never retitled "Editor".
     expect(updatePane.mock.calls).toEqual([
       ["the-shared-editor", { filesMode: "browse" }, { title: "Files" }],
-      ["the-shared-editor", { filesMode: "edit" }, { title: "Editor" }],
+      ["the-shared-editor", { filesMode: "edit" }, { title: "Files" }],
     ]);
     expect(requestExplorerFileOpenMock).not.toHaveBeenCalled();
   });
 
-  it("opens a project file at its exact path and morphs Files to Editor in place", async () => {
+  it("v5a: with no open file the body is All files, and a tree click opens the file as a sub-tab in place", async () => {
     render(<FaceHarness />);
-    fireEvent.click(screen.getByRole("button", { name: "Browse Files" }));
+
+    expect(screen.getByRole("region", { name: "All files" })).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Project notes" }));
 
     await waitFor(() => expect(selectOpenFile).toHaveBeenCalledExactlyOnceWith(notesPath));
-    expect(screen.queryByRole("region", { name: "Files browser" })).toBeNull();
-    expect(screen.getByRole("region", { name: "Editor" })).toBeTruthy();
-    expect(updatePane).toHaveBeenLastCalledWith("the-shared-editor", { filesMode: "edit" }, { title: "Editor" });
+    expect(updatePane.mock.calls.every(([, , options]) => options?.title === "Files")).toBe(true);
+    expect(screen.getByRole("status", { name: "Strip folder" }).textContent).toBe("/repo/linked project");
     expect(openSurface).not.toHaveBeenCalled();
     expect(requestExplorerFileOpenMock).not.toHaveBeenCalled();
   });
 
   it("returns to a matching open file without reading it again or retiring the current edit", () => {
-    mockActiveFile = {
-      path: notesPath, contents: "current", lines: 1, tokens: 1, size_bytes: 7,
-      binary: false, truncated: false,
-    };
+    openNotes();
     render(<FaceHarness />);
-    fireEvent.click(screen.getByRole("button", { name: "Browse Files" }));
+    fireEvent.click(screen.getByRole("button", { name: "All files" }));
     fireEvent.click(screen.getByRole("button", { name: "Project notes" }));
 
-    expect(screen.getByRole("region", { name: "Editor" })).toBeTruthy();
+    expect(screen.getByRole("region", { name: "Open file" })).toBeTruthy();
     expect(selectOpenFile).not.toHaveBeenCalled();
     expect(openFile).not.toHaveBeenCalled();
   });
 
-  it("keeps an Editor confirmation reachable if the rail Files shortcut is used while it is pending", () => {
+  it("keeps a file confirmation reachable if the rail Files shortcut is used while it is pending", () => {
+    openNotes();
     render(<FaceHarness />);
     fireEvent.click(screen.getByRole("button", { name: "Hold editor confirmation" }));
     fireEvent.click(screen.getByRole("button", { name: "Rail Files shortcut" }));
 
-    expect(screen.getByRole("region", { name: "Editor" })).toBeTruthy();
-    expect(screen.queryByRole("region", { name: "Files browser" })).toBeNull();
+    expect(screen.getByRole("region", { name: "Open file" })).toBeTruthy();
+    expect(screen.queryByRole("region", { name: "All files" })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Settle editor confirmation" }));
-    expect(screen.getByRole("region", { name: "Files browser" })).toBeTruthy();
+    expect(screen.getByRole("region", { name: "All files" })).toBeTruthy();
+  });
+
+  it("v5a: Up from a file shows it in All files with its folder revealed, then Up leaves that folder", () => {
+    openNotes();
+    render(<FaceHarness />);
+    fireEvent.click(screen.getByRole("button", { name: "Show this file in All files" }));
+
+    expect(screen.getByRole("region", { name: "All files" })).toBeTruthy();
+    expect(screen.getByRole("status", { name: "Strip folder" }).textContent).toBe("/repo/linked project");
+    const latest = treeNavigations.at(-1) as { reveal?: { path: string } | null };
+    expect(latest.reveal?.path).toBe(notesPath);
+
+    fireEvent.click(screen.getByRole("button", { name: "Up one folder" }));
+    expect(screen.getByRole("status", { name: "Strip folder" }).textContent).toBe("/repo");
+    const after = treeNavigations.at(-1) as { collapse?: { path: string } | null };
+    expect(after.collapse?.path).toBe("/repo/linked project");
+  });
+
+  it("phone Files restores All files and an open sub-tab without reopening a closed file or losing the draft", () => {
+    document.documentElement.dataset.lensMobile = "1";
+    vi.stubGlobal("matchMedia", () => ({ matches: true, addEventListener() {}, removeEventListener() {} }));
+    openNotes();
+    mockOpenPaths.push("/repo/other.md");
+    render(<FaceHarness />);
+    expect(phonePage).toHaveBeenLastCalledWith("files:the-shared-editor", notesPath, expect.any(Function));
+    const draft = screen.getByRole("textbox", { name: "Draft text" });
+    act(() => phonePage.mock.lastCall![2](""));
+    expect(phonePage).toHaveBeenLastCalledWith("files:the-shared-editor", "", expect.any(Function));
+    expect(screen.getByRole("region", { name: "All files" })).toBeTruthy();
+    act(() => phonePage.mock.lastCall![2]("/repo/closed.md"));
+    expect(selectOpenFileTab).not.toHaveBeenCalled();
+    act(() => phonePage.mock.lastCall![2](notesPath));
+    expect(selectOpenFileTab).not.toHaveBeenCalled();
+    expect(screen.getByRole("textbox", { name: "Draft text" })).toBe(draft);
+    act(() => phonePage.mock.lastCall![2]("/repo/other.md"));
+    expect(selectOpenFileTab).toHaveBeenCalledExactlyOnceWith("/repo/other.md");
+    expect(openSurface).not.toHaveBeenCalled();
+  });
+
+  it("phone Files keeps the tree in All files and honors the same open tabs and draft", () => {
+    document.documentElement.dataset.lensMobile = "1";
+    vi.stubGlobal("matchMedia", () => ({ matches: true, addEventListener() {}, removeEventListener() {} }));
+    info.kind = "remote";
+    openNotes();
+    mockOpenPaths.push("/repo/other.md");
+    render(<FaceHarness />);
+    const pane = screen.getByRole("region", { name: "Files" });
+    const draft = within(pane).getByRole("textbox", { name: "Draft text" });
+    expect(screen.queryByRole("button", { name: "Show file tree" })).toBeNull();
+    fireEvent.click(within(pane).getByRole("button", { name: "Show this file in All files" }));
+    expect(within(pane).getByRole("region", { name: "Project files" })).toBeTruthy();
+    const tabs = within(pane).getByRole("tablist", { name: "Files sub-tabs" });
+    expect(within(tabs).getByRole("button", { name: "All files" }).getAttribute("aria-pressed")).toBe("true");
+    expect(within(tabs).getAllByRole("button", { name: /^Tab / })).toHaveLength(2);
+    fireEvent.click(within(pane).getByRole("button", { name: "Project notes" }));
+    expect(screen.getByRole("textbox", { name: "Draft text" })).toBe(draft);
+    expect(openSurface).not.toHaveBeenCalled();
+  });
+
+  it("regression v5a: the tree can sit beside an open file and close again", () => {
+    openNotes();
+    render(<FaceHarness />);
+    fireEvent.click(screen.getByRole("button", { name: "Show file tree" }));
+
+    const side = screen.getByRole("region", { name: "File tree" });
+    expect(within(side).getByRole("region", { name: "Project files" })).toBeTruthy();
+    expect(screen.getByRole("region", { name: "Open file" })).toBeTruthy();
+    fireEvent.click(within(side).getByRole("button", { name: "Hide file tree" }));
+    expect(screen.queryByRole("region", { name: "File tree" })).toBeNull();
+  });
+  it("v5a: a pane saved as \"Editor\" is renamed Files and keeps showing its open file", () => {
+    openNotes();
+    render(
+      <ExplorerSurface
+        pane={{
+          id: "restored-editor",
+          kind: "files",
+          active: true,
+          slot: "right",
+          chrome: defaultChromeForSlot("right"),
+          title: "Editor",
+        }}
+        updatePaneParams={updatePane}
+      />,
+    );
+    expect(updatePane).toHaveBeenCalledExactlyOnceWith("restored-editor", { filesMode: "edit" }, { title: "Files" });
+    expect(screen.getByRole("region", { name: "Open file" })).toBeTruthy();
   });
 });

@@ -2,6 +2,9 @@ import type { LayoutPort } from "@/ports/layout/LayoutPort";
 import { setPreviewPlacement } from "@/stores/workbench/explorer/previewPlacement";
 import { notifySurfaceOpenRequested, notifySurfaceRevealed } from "@/stores/workbench/layout/surfaceReveal";
 import { getActiveViewSlotLocks } from "@/stores/workbench/layout/viewSlotLocks";
+import { requestNarrowRightRailHide } from "@/stores/workbench/layout/narrowRightRail";
+import { isPhoneWorkbench, setPhoneFilesDrawer } from "@/stores/workbench/layout/phoneFilesDrawer";
+import { closeRailPeek } from "@/stores/workbench/railShell";
 import {
   FILES_SURFACE_ID,
   FILES_SURFACE_TITLE,
@@ -28,10 +31,17 @@ export function workspaceFilesSeatUnavailable(
   }
 }
 
-/**
- * Files and Editor are two faces of one pane. Mode changes do not reapply
- * the invoking view's bindings or replace its instance state.
- */
+/** Header and bottom navigation reveal the same pane used by file chips.
+ * Don't move it to center or select the last open file over All files. */
+export function revealPhoneFiles(layout: LayoutPort) {
+  closeRailPeek();
+  const id = openWorkspaceFilesPane(layout, { floatIfRightUnavailable: true });
+  if (id && (layout.getState?.() ?? layout.state).regions.main.activeSurfaceId === id) {
+    requestNarrowRightRailHide();
+  }
+}
+
+/** Files sub-tab changes preserve the pane's bindings and instance state. */
 export function openWorkspaceFilesPane(
   layout: LayoutPort,
   options: {
@@ -44,7 +54,11 @@ export function openWorkspaceFilesPane(
 ): string | undefined {
   const read = () => layout.getState?.() ?? layout.state;
   const state = read();
-  const { target, pickerId, input, mode } = options;
+  const { pickerId, input, mode } = options;
+  // Both chat links and file chips ask for edit without naming a seat.
+  // The phone Files tab is a full page, including when it reuses this pane.
+  const drawer = mode === "edit" && !options.target && !pickerId && !input && isPhoneWorkbench();
+  const target = drawer ? "right" : options.target;
   const modeInput = mode ? {
     title: workspaceFilesTitle(mode),
     params: { ...input?.params, filesMode: mode },
@@ -83,7 +97,8 @@ export function openWorkspaceFilesPane(
     // A rail selection uses the picker's own leaf. A center open is a
     // canonical navigation action, so its input carries nav provenance.
     const id = pickerId ? layout.convertSurface(pickerId, openInput) : layout.openSurface(openInput);
-    if (id && target) setPreviewPlacement(target === "main" ? "center" : target);
+    if (id && options.target) setPreviewPlacement(options.target === "main" ? "center" : options.target);
+    if (id && drawer) setPhoneFilesDrawer(id);
     return id || undefined;
   }
 
@@ -107,12 +122,13 @@ export function openWorkspaceFilesPane(
     layout.focusSurface(id);
   }
   if (target && layout.getState && findSurfaceRegion(read(), id) !== target) return;
-  if (target) setPreviewPlacement(target === "main" ? "center" : target);
+  if (options.target) setPreviewPlacement(options.target === "main" ? "center" : options.target);
   if (mode && (pane.surface.params?.filesMode !== mode || pane.surface.title !== workspaceFilesTitle(mode))) {
     layout.updateSurfaceParams(id, { filesMode: mode }, { title: workspaceFilesTitle(mode) });
   }
   if (pickerId) layout.closeSurface(pickerId);
   notifySurfaceOpenRequested({ surfaceId: id });
+  setPhoneFilesDrawer(drawer ? id : null);
   // Already open: its tab takes focus and flashes (one instance per thing).
   if (!target && !pickerId) notifySurfaceRevealed(id);
   return id;

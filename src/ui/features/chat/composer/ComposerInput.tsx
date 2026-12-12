@@ -1,4 +1,5 @@
 import type { ComposerDraft } from "./ComposerDraft";
+import { getMobileConnectionStatus, subscribeMobileConnection } from "@/runtime/mobile";
 import { AuxNoticeStrip } from "./AuxNoticeStrip";
 import { useSharedComposerStop } from "./composerStopContext";
 import {
@@ -228,6 +229,7 @@ export function ComposerInput({
   onSubmit,
   placeholder,
   submitLabel = "Send",
+  allowMentions = true,
 }: {
   autoFocus?: boolean;
   composerInstanceId?: string;
@@ -242,6 +244,7 @@ export function ComposerInput({
   ) => void | Promise<void>;
   placeholder?: string;
   submitLabel?: string;
+  allowMentions?: boolean;
 }) {
   const contract = useChatContract();
   const { inFlight, ready } = contract.core.lifecycle;
@@ -319,8 +322,11 @@ export function ComposerInput({
   const hasPendingContent =
     !onSubmit && contract.core.composer.hasPendingContent?.() === true;
   // House submit callbacks own their readiness independently of the chat lane.
+  const connection = useSyncExternalStore(subscribeMobileConnection, getMobileConnectionStatus);
+  const disconnected = typeof document !== "undefined" &&
+    !!document.documentElement.dataset.lensMobile && connection !== "connected";
   const submissionUnavailable =
-    disabled || (!onSubmit && (!ready || contract.core.composer.readonly));
+    disconnected || disabled || (!onSubmit && (!ready || contract.core.composer.readonly));
   const commandCatalog = contract.addOns.commands;
   const commandMenuId = useId();
   const commandHintId = `${commandMenuId}-hint`;
@@ -815,7 +821,8 @@ export function ComposerInput({
       attachmentCount={attachments.length}
       unavailableReason={imageAttachmentUnavailableReason}
       onPickImage={handlePickImage}
-      onInsertMention={!disabled ? () => insertTokenAtCaret("@") : undefined}
+      showMentionItem={allowMentions}
+      onInsertMention={allowMentions && !disabled ? () => insertTokenAtCaret("@") : undefined}
       onInsertChannel={!disabled ? () => insertTokenAtCaret("#") : undefined}
       onOpenCommands={commandCatalog && !submissionUnavailable ? openCommandMenu : undefined}
       title={attachTitle}
@@ -1506,6 +1513,7 @@ function AttachmentMenu({
   attachmentCount = 0,
   unavailableReason,
   onPickImage,
+  showMentionItem = true,
   onInsertMention,
   onInsertChannel,
   onOpenCommands,
@@ -1514,6 +1522,7 @@ function AttachmentMenu({
   attachmentCount?: number;
   unavailableReason?: string | null;
   onPickImage: () => void | Promise<void>;
+  showMentionItem?: boolean;
   onInsertMention?: () => void;
   onInsertChannel?: () => void;
   onOpenCommands?: () => void;
@@ -1566,18 +1575,20 @@ function AttachmentMenu({
           </span>
         </DropdownMenuItem>
         <DropdownMenuSeparator />
-        <DropdownMenuItem
-          disabled={!onInsertMention}
-          onSelect={() => {
-            if (onInsertMention) pendingFocusAction.current = onInsertMention;
-          }}
-        >
-          <AtSign className="lens-composer-menu-icon" />
-          <span className="lens-composer-menu-copy">
-            <span>Insert @ mention</span>
-            <span>Mention an agent or person</span>
-          </span>
-        </DropdownMenuItem>
+        {showMentionItem ? (
+          <DropdownMenuItem
+            disabled={!onInsertMention}
+            onSelect={() => {
+              if (onInsertMention) pendingFocusAction.current = onInsertMention;
+            }}
+          >
+            <AtSign className="lens-composer-menu-icon" />
+            <span className="lens-composer-menu-copy">
+              <span>Insert @ mention</span>
+              <span>Mention an agent or person</span>
+            </span>
+          </DropdownMenuItem>
+        ) : null}
         <DropdownMenuItem
           disabled={!onInsertChannel}
           onSelect={() => {

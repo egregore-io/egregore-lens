@@ -61,6 +61,24 @@ afterEach(async () => {
 });
 
 describe("a click on a row", () => {
+  it("opens a phone double tap exactly once, without the desktop double-click dialog", () => {
+    document.documentElement.dataset.lensMobile = "true";
+    vi.stubGlobal("matchMedia", () => ({ matches: true, addEventListener() {}, removeEventListener() {} }));
+    const onOpen = vi.fn();
+    try {
+      render(<ActionBoardList items={[ticket("todo")]} scope="p1" onOpen={onOpen} openId={null} />);
+      const row = screen.getByRole("button", { name: "Open T-1 Ticket 1" });
+      fireEvent.click(row, { detail: 1 });
+      expect(onOpen).not.toHaveBeenCalled();
+      fireEvent.click(row, { detail: 2 });
+      fireEvent.doubleClick(row);
+      expect(onOpen.mock.calls).toEqual([["t1", "rail", row]]);
+    } finally {
+      delete document.documentElement.dataset.lensMobile;
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("routes owner clicks through the project's person peek without opening the ticket", () => {
     render(<Tab items={[ticket("todo", { assignee: { type: "profile", id: "nimbus" } })]} />);
     fireEvent.click(screen.getByTitle("Owner: nimbus"));

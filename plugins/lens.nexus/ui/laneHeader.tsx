@@ -75,6 +75,7 @@ import { classifySideChatBinding, exactAgentParamsAgree, NEXUS_CONVERSATION_RESO
 import { NO_COMPACTION_SIGNAL_HARNESSES } from "./harnesses";
 import type { NexusUi } from "./runtime";
 import { ChannelMembersHeader } from "./components/ChannelMembersHeader";
+import { AgentAutoApprove, useAgentAutoApproveEnabled, type AutoApproveScope } from "./components/AgentAutoApprove";
 import type { SurfaceRenderProps } from "./plugin-api";
 import { InboxHeaderSlot } from "./inboxHeaderSlot";
 
@@ -169,6 +170,7 @@ export function buildLaneHeader({
   remoteLink,
   sessionPresence,
   onOpenMachines,
+  autoApproveEnabled = false,
 }: {
   member: NexusMember | null;
   runtime: NexusRuntime | null;
@@ -195,6 +197,8 @@ export function buildLaneHeader({
   /** Active remote peer viewers watching this local agent session ("Dana is here"). */
   sessionPresence?: readonly PeerActiveSessionPresence[] | null;
   onOpenMachines?: (node?: string) => void;
+  /** T-1303: quiet status chip shown in the agent header only when auto-approve is enabled. */
+  autoApproveEnabled?: boolean;
 }): SurfaceHeaderDeclaration & { items: SurfaceHeaderItem[] } {
   const name = member?.name ?? avatarSeed;
   const state: LaneState = gatewayOffline ? {id:"unknown", label:"Gateway offline", tone:"neutral"} : laneState(member, turnActive, attention);
@@ -289,6 +293,23 @@ export function buildLaneHeader({
       ...(mark
         ? { content: <PresentationMarkView mark={mark} fallbackText={harness} /> }
         : { icon: <span className="nx-lane-harness-text">{harness}</span> }),
+    });
+  }
+  if (autoApproveEnabled) {
+    items.push({
+      id: "auto-approve",
+      label: "Auto-approve on",
+      display: "text",
+      tone: "warning",
+      content: (
+        <span
+          className="nx-auto-approve-chip"
+          data-testid="nexus-auto-approve-chip"
+          title="Auto-approve permission requests is enabled for this agent (Allow once only)"
+        >
+          Auto-approve
+        </span>
+      ),
     });
   }
   items.push({
@@ -412,6 +433,7 @@ export function LaneDetailsCard({
   headed,
   state,
   session,
+  autoApprove,
 }: {
   name: string;
   avatarSeed: string;
@@ -421,6 +443,7 @@ export function LaneDetailsCard({
   model?: string | null;
   folder?: string | null;
   session: string | null;
+  autoApprove?: ReactNode;
 }) {
   return (
     <div className="nx-lane-details" data-testid="nexus-lane-details">
@@ -434,6 +457,7 @@ export function LaneDetailsCard({
         </div>
       </div>
       <CopyRow label="session" value={session ?? "not reported"} />
+      {autoApprove ? <div className="nx-lane-details-setting">{autoApprove}</div> : null}
     </div>
   );
 }
@@ -678,6 +702,34 @@ function useAgentLaneHeader(ui: NexusUi, params: LaneParams, binding: SurfaceRen
     if (!authority) return;
     void ui.interruptSession(target, undefined, authority).catch((error) => ui.ctx.fail("nexus.interrupt", error));
   }, [authority, target, ui]);
+  const writeAuthenticated =
+    !snapshot.gatewayOffline &&
+    snapshot.status?.connected === true &&
+    snapshot.status.writeAuthenticated === true;
+  const autoApproveScope: AutoApproveScope | null =
+    liveAuthority && liveMember && writeAuthenticated && !sessionUnretained
+      ? {
+          gatewayUrl: liveAuthority.gatewayUrl,
+          agentId: liveAuthority.agentId,
+          sessionId: liveAuthority.sessionId,
+          ...(liveAuthority.node ? { node: liveAuthority.node } : {}),
+        }
+      : null;
+  const autoApproveScopeKey = autoApproveScope
+    ? JSON.stringify([
+        snapshot.sourceEpoch,
+        snapshot.status?.sourceGeneration,
+        autoApproveScope.gatewayUrl,
+        autoApproveScope.agentId,
+        autoApproveScope.sessionId,
+        autoApproveScope.node,
+      ])
+    : undefined;
+  const autoApproveEnabled = useAgentAutoApproveEnabled(
+    ui.ctx,
+    autoApproveScope,
+    autoApproveScopeKey,
+  );
   const card = member ? (
     <LaneDetailsCard
       name={member.name}
@@ -686,6 +738,11 @@ function useAgentLaneHeader(ui: NexusUi, params: LaneParams, binding: SurfaceRen
       headed={headed}
       state={state.label}
       session={member.sessionId || null}
+      autoApprove={
+        autoApproveScope ? (
+          <AgentAutoApprove key={autoApproveScopeKey} ctx={ui.ctx} scope={autoApproveScope} />
+        ) : undefined
+      }
     />
   ) : undefined;
   const onOpenMachines = useCallback(
@@ -782,6 +839,7 @@ function useAgentLaneHeader(ui: NexusUi, params: LaneParams, binding: SurfaceRen
         card,
         remoteLink: remoteLink ? { mode: remoteLink.mode, ownerName: remoteLink.ownerName } : null,
         onOpenMachines,
+        autoApproveEnabled,
       })
     : null;
   useEffect(() => {

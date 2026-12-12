@@ -2,9 +2,15 @@
 from __future__ import annotations
 
 import logging
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
+
+from pydantic import BaseModel, ConfigDict
 
 from lens.runtime.command import CommandService, register_command
+
+
+class _RolePolicyArgs(BaseModel):
+    model_config = ConfigDict(extra="allow")
 from lens.domains.projects.role_skills import (
     ProjectSkillFile,
     ProjectSkillFileArgs,
@@ -649,3 +655,20 @@ class ProjectsService(CommandService):
         """wire: projects.project_activity_list"""
         from lens.domains.projects.project_activity import project_activity_list_impl
         return await project_activity_list_impl(body, app_handle)
+
+    @register_command
+    async def role_policy_get(self, body: _RolePolicyArgs, app_handle: "AppHandle") -> dict[str, Any]:
+        """wire: projects.role_policy_get"""
+        from lens.domains.projects.role_policies import get_policy
+        d = body.model_dump()
+        pid = str(d.get("projectId") or d.get("project_id") or "")
+        return get_policy(pid)
+
+    @register_command
+    async def role_policy_set(self, body: _RolePolicyArgs, app_handle: "AppHandle") -> dict[str, Any]:
+        """wire: projects.role_policy_set"""
+        from lens.domains.projects.role_policies import set_policy
+        d = body.model_dump()
+        pid = str(d.get("projectId") or d.get("project_id") or "")
+        policy = d.get("policy") if isinstance(d.get("policy"), dict) else d
+        return set_policy(pid, policy)

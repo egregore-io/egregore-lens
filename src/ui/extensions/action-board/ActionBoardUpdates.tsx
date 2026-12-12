@@ -1,6 +1,7 @@
 import "./ActionBoardUpdates.css";
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
 import {
+  ArrowUp,
   ChevronDown,
   ChevronRight,
   Cog,
@@ -21,6 +22,7 @@ import type { ActionItemManualUpdateKind, ActionItemUpdate } from "@/runtime/typ
 import type { ActionItem } from "./actionBoardModel";
 import { useActionItemUpdates } from "./actionBoardStore";
 import { MANUAL_UPDATE_KINDS, updateKindSpec } from "./ActionBoardLatestUpdateMark";
+import { usePhoneBoard } from "./usePhoneBoard";
 
 const DEFAULT_VISIBLE_UPDATES = 3;
 
@@ -58,11 +60,13 @@ function parseFindingsInput(raw: string): string[] {
 
 function UpdateEntryRow({
   entry,
+  phone,
   projectId,
   findingsOpen,
   onToggleFindings,
 }: {
   entry: ActionItemUpdate;
+  phone: boolean;
   projectId: string | null;
   findingsOpen: boolean;
   onToggleFindings: () => void;
@@ -88,6 +92,7 @@ function UpdateEntryRow({
         <Icon aria-hidden="true" className="lens-upd-icon" />
       </span>
       <div className="lens-upd-body">
+        {phone && entry.author && <strong className="lens-board-mobile-author">{entry.author}</strong>}
         <div className="lens-upd-line">
           <span>{entry.body}</span>
           {findingCount > 0 ? (
@@ -130,6 +135,7 @@ function UpdateEntryRow({
 }
 
 export function ActionBoardUpdates({ item }: { item: Pick<ActionItem, "id" | "ref" | "egregoreProjectId"> }) {
+  const phone = usePhoneBoard();
   const { updates, loading, error, addUpdate } = useActionItemUpdates(item.id);
   const [showAll, setShowAll] = useState(false);
   const [expandedFindings, setExpandedFindings] = useState<Record<string, boolean>>({});
@@ -279,17 +285,22 @@ export function ActionBoardUpdates({ item }: { item: Pick<ActionItem, "id" | "re
               type="text"
               className="lens-upd-input"
               aria-label="Write an update"
-              placeholder="Write a one-line progress update..."
+              placeholder={phone ? "Add an update…" : "Write a one-line progress update..."}
               value={body}
               disabled={submitting}
               onChange={(event) => setBody(event.target.value)}
               onKeyDown={handleKeyDown}
             />
 
-            <span className="lens-upd-hint" aria-hidden="true">
+            {phone ? (
+              <button type="button" className="lens-board-mobile-post" aria-label="Post update"
+                disabled={submitting || !body.trim()} onClick={() => void submit()}>
+                <ArrowUp aria-hidden="true" size={20} />
+              </button>
+            ) : <span className="lens-upd-hint" aria-hidden="true">
               <kbd className="lens-upd-kbd">Enter</kbd>
               <span className="lens-upd-hint-text">posts</span>
-            </span>
+            </span>}
           </div>
 
           {kind === "held" ? (
@@ -325,6 +336,7 @@ export function ActionBoardUpdates({ item }: { item: Pick<ActionItem, "id" | "re
             <UpdateEntryRow
               key={entry.id}
               entry={entry}
+              phone={phone}
               projectId={item.egregoreProjectId || null}
               findingsOpen={Boolean(expandedFindings[entry.id])}
               onToggleFindings={() =>

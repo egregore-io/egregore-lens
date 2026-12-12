@@ -355,6 +355,31 @@
     ]
   },
   "lanes": [
-    { "name": "items", "kind": "event", "types": { "board.changed": { "type": "object" }, "thread.changed": { "type": "object" } } }
+    {
+      "name": "items",
+      "kind": "event",
+      "types": {
+        "board.changed": { "type": "object" },
+        "thread.changed": { "type": "object" },
+        "item.created": { "type": "object" },
+        "item.updated": { "type": "object" },
+        "item.assigned": { "type": "object" },
+        "item.reassigned": { "type": "object" },
+        "item.status_changed": { "type": "object" },
+        "item.priority_changed": { "type": "object" },
+        "item.commented": { "type": "object" },
+        "item.deleted": { "type": "object" },
+        "link.added": { "type": "object" },
+        "link.removed": { "type": "object" },
+        "review.started": { "type": "object" },
+        "review.verdict": { "type": "object" },
+        "decision.answered": { "type": "object" },
+        "decision.reopened": { "type": "object" },
+        "decision.withdrawn": { "type": "object" }
+      }
+    }
+  ],
+  "laneUses": [
+    { "lane": "lens.action-board/items", "delivery": "required" }
   ]
 }

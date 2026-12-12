@@ -17,6 +17,8 @@ import {
   ContextMenuTrigger,
 } from "@/ui/design/primitives/overlays";
 import type { FileTreeNode } from "@/lib/types";
+import { usePhoneLayout } from "@/ui/design/utils/phonePeek";
+import { FileRowPeek } from "./FileRowPeek";
 
 const FILE_TREE_ROW_HEIGHT_PX = 26;
 const FILE_TREE_OVERSCAN_ROWS = 16;
@@ -26,6 +28,7 @@ const EMPTY_COLLAPSED = new Set<string>();
 
 export function FileTreePane({
   tree,
+  projectId,
   loading,
   error,
   activePath,
@@ -43,6 +46,7 @@ export function FileTreePane({
   onOpenFileVersions,
 }: {
   tree: FileTreeNode | null;
+  projectId?: string | null;
   loading: boolean;
   error: string | null;
   activePath: string | null;
@@ -60,11 +64,13 @@ export function FileTreePane({
   onOpenFileVersions?: (path: string) => void;
 }) {
   const [filter, setFilter] = useState("");
+  const phone = usePhoneLayout();
   const [collapsed, setCollapsed] = useState<Set<string>>(() => new Set());
   const treeRef = useRef<HTMLDivElement>(null);
   const scrollFrameRef = useRef<number | null>(null);
   const [scrollTop, setScrollTop] = useState(0);
   const [viewportHeight, setViewportHeight] = useState(0);
+  const [rowHeight, setRowHeight] = useState(FILE_TREE_ROW_HEIGHT_PX);
   const filteredTree = useMemo(
     () => filterFileTree(tree, filter),
     [filter, tree],
@@ -83,14 +89,14 @@ export function FileTreePane({
       return next;
     });
   }, []);
-  const totalHeight = rows.length * FILE_TREE_ROW_HEIGHT_PX;
+  const totalHeight = rows.length * rowHeight;
   const visibleStart = Math.max(
     0,
-    Math.floor(scrollTop / FILE_TREE_ROW_HEIGHT_PX) - FILE_TREE_OVERSCAN_ROWS,
+    Math.floor(scrollTop / rowHeight) - FILE_TREE_OVERSCAN_ROWS,
   );
   const visibleEnd = Math.min(
     rows.length,
-    Math.ceil((scrollTop + viewportHeight) / FILE_TREE_ROW_HEIGHT_PX) +
+    Math.ceil((scrollTop + viewportHeight) / rowHeight) +
       FILE_TREE_OVERSCAN_ROWS,
   );
   const visibleRows = rows.slice(visibleStart, visibleEnd);
@@ -99,6 +105,9 @@ export function FileTreePane({
     const node = treeRef.current;
     if (!node) return;
     const update = () => {
+      // The phone breakpoint raises the hit target. Keep virtual offsets in sync.
+      const height = parseFloat(getComputedStyle(node).getPropertyValue("--file-tree-row-height"));
+      setRowHeight(height > 0 ? height : FILE_TREE_ROW_HEIGHT_PX);
       setViewportHeight((current) =>
         current === node.clientHeight ? current : node.clientHeight,
       );
@@ -133,7 +142,7 @@ export function FileTreePane({
       />
       <div ref={treeRef} className="file-tree" onScroll={onTreeScroll}>
         {loading && !tree ? (
-          <SkeletonList rows={8} rowHeight={26} />
+          <SkeletonList rows={8} rowHeight={rowHeight} />
         ) : loading ? (
           <LoadingPlaceholder
             className="file-tree-status"
@@ -146,13 +155,13 @@ export function FileTreePane({
             <div
               className="file-tree-virtual-window"
               style={{
-                transform: `translateY(${
-                  visibleStart * FILE_TREE_ROW_HEIGHT_PX
-                }px)`,
+                transform: `translateY(${visibleStart * rowHeight}px)`,
               }}
             >
               {visibleRows.map((row) => (
                 <FileTreeRow
+                  phone={phone}
+                  projectId={projectId}
                   key={row.id}
                   row={row}
                   activePath={activePath}
@@ -186,6 +195,8 @@ export function FileTreePane({
 
 function FileTreeRow({
   row,
+  phone,
+  projectId,
   activePath,
   collapsed,
   onToggle,
@@ -201,6 +212,8 @@ function FileTreeRow({
   onOpenFileVersions,
 }: {
   row: FlatFileTreeRow;
+  phone: boolean;
+  projectId?: string | null;
   activePath: string | null;
   collapsed: boolean;
   onToggle: () => void;
@@ -226,7 +239,7 @@ function FileTreeRow({
       type="button"
       className="file-tree-row"
       data-active={active ? "true" : "false"}
-      draggable={!node.is_dir && Boolean(node.path)}
+      draggable={!phone && !node.is_dir && Boolean(node.path)}
       onDragStart={(event) => {
         if (node.is_dir || !node.path) return;
         event.dataTransfer.setData("application/x-lens-file-path", node.path);
@@ -278,7 +291,7 @@ function FileTreeRow({
     void navigator.clipboard?.writeText(path).catch(() => undefined);
   };
 
-  return (
+  const withMenu = (
     <ContextMenu
       onOpenChange={(open) => {
         if (open) onPrefetchFileVersions?.(path);
@@ -290,7 +303,7 @@ function FileTreeRow({
           Open
         </ContextMenuItem>
         {onOpenInRightRail ? (
-          <ContextMenuItem onSelect={() => onOpenInRightRail(path)}>
+          <ContextMenuItem data-desktop-rail-action="" onSelect={() => onOpenInRightRail(path)}>
             Open in right rail
           </ContextMenuItem>
         ) : null}
@@ -323,6 +336,11 @@ function FileTreeRow({
       </ContextMenuContent>
     </ContextMenu>
   );
+  return phone ? (
+    <FileRowPeek path={path} projectId={projectId} onOpen={() => onOpenFile(node)}>
+      {withMenu}
+    </FileRowPeek>
+  ) : withMenu;
 }
 
 type FlatFileTreeRow = {

@@ -32,7 +32,10 @@ import json
 import os
 import re
 import shlex
+import socket
 import sqlite3
+import stat
+import struct
 import sys
 import time
 from contextlib import closing
@@ -565,12 +568,94 @@ def _prepare(args: argparse.Namespace, parser: _Parser) -> None:
         args.title = title
 
 
+def _send_reply_via_lens(home: Path, args: argparse.Namespace) -> int:
+    """Send a reply to the running Lens over its local 0600 Unix socket.
+    Never opens ui-cache.sqlite3 directly (T-1288)."""
+    sock_path = Path(os.path.abspath(home)) / "comment-reply" / "reply.sock"
+    try:
+        st = os.lstat(sock_path)
+    except FileNotFoundError:
+        print(
+            "Lens is not running for this profile; start Lens to reply (lens_thread.py never writes Lens SQLite directly).",
+            file=sys.stderr,
+        )
+        return 1
+    if not stat.S_ISSOCK(st.st_mode) or st.st_uid != os.geteuid() or (stat.S_IMODE(st.st_mode) & 0o077):
+        print("Lens reply endpoint has unsafe ownership or permissions.", file=sys.stderr)
+        return 1
+    payload: dict[str, object] = {
+        "v": 1,
+        "kind": "thread_reply",
+        "ref": args.id,
+        "who": args.who,
+        "body": args.body,
+    }
+    if args.review_file is not None:
+        payload["review_file"] = str(args.review_file.expanduser().resolve())
+    if args.base_version is not None:
+        payload["base_version"] = args.base_version
+    if args.for_entry is not None:
+        payload["for_entry"] = args.for_entry
+    parsed_suggestions = getattr(args, "parsed_suggestions", [])
+    if parsed_suggestions:
+        payload["suggestions"] = parsed_suggestions
+
+    encoded = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    frame = struct.pack(">I", len(encoded)) + encoded
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
+            sock.settimeout(15.0)
+            sock.connect(str(sock_path))
+            sock.sendall(frame)
+            header = _recv_exact(sock, 4)
+            (length,) = struct.unpack(">I", header)
+            if length == 0 or length > 512 * 1024:
+                print("Invalid response from Lens reply endpoint.", file=sys.stderr)
+                return 1
+            raw = _recv_exact(sock, length)
+    except (FileNotFoundError, ConnectionRefusedError):
+        print(
+            "Lens is not running for this profile; start Lens to reply (lens_thread.py never writes Lens SQLite directly).",
+            file=sys.stderr,
+        )
+        return 1
+    except OSError:
+        print("Could not reach the running Lens reply endpoint.", file=sys.stderr)
+        return 1
+    try:
+        response = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        print("Invalid JSON response from Lens reply endpoint.", file=sys.stderr)
+        return 1
+    if not isinstance(response, dict) or not response.get("ok"):
+        message = response.get("message") if isinstance(response, dict) else None
+        print(str(message or "Lens refused the reply."), file=sys.stderr)
+        return 1
+    warning = response.get("warning")
+    if isinstance(warning, str) and warning:
+        print(warning, file=sys.stderr)
+    print(f"Replied on {args.id}.")
+    return 0
+
+
+def _recv_exact(sock: socket.socket, size: int) -> bytes:
+    buf = bytearray()
+    while len(buf) < size:
+        chunk = sock.recv(size - len(buf))
+        if not chunk:
+            raise OSError("unexpected EOF from Lens reply endpoint")
+        buf.extend(chunk)
+    return bytes(buf)
+
+
 def main(argv: list[str] | None = None) -> int:
     args, parser = _parse(argv)
     handler, writes = VERBS[args.command]
     try:
         _prepare(args, parser)
         home = (args.home or resolve_lens_data_home()).expanduser()
+        if args.command == "reply":
+            return _send_reply_via_lens(home, args)
         path = home / "cache" / "ui-cache.sqlite3"
         uri = path.absolute().as_uri() + ("?mode=rw" if writes else "?mode=ro")
         with closing(sqlite3.connect(uri, uri=True, timeout=10)) as conn, conn:

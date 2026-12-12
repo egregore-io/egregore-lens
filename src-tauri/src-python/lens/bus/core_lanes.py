@@ -52,6 +52,23 @@ CORE_LANES = [
         },
     },
     {
+        # Comment-thread live updates across all subjects (file, file_mark, task, decision).
+        "name": "comments", "kind": "event", "key": "threadId",
+        "types": {
+            "comment.added": {
+                "type": "object",
+                "properties": {
+                    "threadId": _STR,
+                    "subjectKind": _STR,
+                    "subjectKey": {"type": "string", "maxLength": 1024},
+                    "change": _STR,
+                    "entryId": _STR,
+                },
+                "required": ["threadId", "subjectKind", "subjectKey", "change", "entryId"],
+            },
+        },
+    },
+    {
         "name": "sync", "kind": "now",
         "types": {"sync.status": _OBJ},
     },

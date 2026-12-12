@@ -1,3 +1,4 @@
+import { usePhoneLayout } from "@/ui/design/utils/phonePeek";
 import {
   useCallback,
   useEffect,
@@ -1108,6 +1109,7 @@ function DurableQueueRow({
   canMoveDown: boolean;
 }) {
   const [editing, setEditing] = useState(false);
+  const phone = usePhoneLayout();
   const [draft, setDraft] = useState(message.content);
   const [pendingAction, setPendingAction] = useState<string | null>(null);
   const [dismissing, setDismissing] = useState(false);
@@ -1391,7 +1393,20 @@ function DurableQueueRow({
               {redirectLabel}
             </Button>
           ) : null}
-          {onCancel ? (
+          {onCancel && phone ? (
+            <Button
+              type="button"
+              onClick={() => {
+                if (window.confirm(`${cancelLabel}? This can’t be undone.`)) invoke(onCancel, "cancel");
+              }}
+              disabled={pendingAction !== null}
+              aria-label={cancelLabel}
+              variant="ghost"
+              style={{ minHeight: 44, minWidth: 64 }}
+            >
+              {isClientQueue ? "Remove" : "Cancel"}
+            </Button>
+          ) : onCancel ? (
             <IconButton
               type="button"
               onClick={() => invoke(onCancel, "cancel")}

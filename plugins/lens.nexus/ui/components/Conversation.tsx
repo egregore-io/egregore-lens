@@ -4550,6 +4550,7 @@ function makeLiveConversation(ui: NexusUi) {
                 <Composer
                   key={draft.key}
                   draftStore={draft.store}
+                  allowMentions={mode !== "session"}
                   // Any conversation with a composer: an ask-user card can come from a channel or DM too.
                   actionBand={<InteractiveElementDock embedded />}
                   noticeBand={

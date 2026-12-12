@@ -835,9 +835,32 @@ async def _delete_item(
     }
 
 
+def _on_board_bus_event(envelope: Any) -> None:
+    """Required-subscriber hook on lens.action-board/items (T-1297)."""
+    ev_type = getattr(envelope, "type", "")
+    if ev_type in ("board.changed", "thread.changed"):
+        return
+    try:
+        from lens.domains.board import hooks as board_hooks
+        from lens.domains.board.scheduler import wake_board_scheduler
+
+        board_hooks.process_event(
+            {
+                "id": getattr(envelope, "id", ""),
+                "type": ev_type,
+                "seq": getattr(envelope, "seq", 0),
+                "key": getattr(envelope, "key", ""),
+                "payload": getattr(envelope, "payload", {}) or {},
+            }
+        )
+        wake_board_scheduler()
+    except Exception:
+        logging.getLogger(__name__).exception("action-board hook handler failed for %s", ev_type)
+
+
 def register(host: BackendHost) -> None:
-    """Bind all Action Board MCP agent tools on the plugin host."""
-    # T-1170 B3: lens.action-board/items lives in the board's own store file,
+    """Bind all Action Board MCP agent tools and required hook subscriber on the plugin host."""
+    # T-1170 B3 / T-1297: lens.action-board/items lives in the board's own store file,
     # bound now, before any window can subscribe (or the bus would bind it to
     # its default store and refuse the first board write).
     lanes = getattr(host, "lanes", None)
@@ -846,8 +869,9 @@ def register(host: BackendHost) -> None:
 
         try:
             lanes.bind_store("lens.action-board/items", UI_CACHE_DB_PATH)
+            lanes.subscribe("lens.action-board/items", _on_board_bus_event)
         except Exception:
-            logging.getLogger(__name__).exception("could not bind lens.action-board/items to the board store")
+            logging.getLogger(__name__).exception("could not bind/subscribe lens.action-board/items")
     host.tool("list_items", _list_items)
     host.tool("get_item", _get_item)
     host.tool("create_item", _create_item, scope_resolver=_create_scope_resolver)

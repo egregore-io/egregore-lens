@@ -533,3 +533,66 @@ def test_unavailable_never_falls_back_to_local_reader(monkeypatch, failure):
     if failure == "missing_scope": body = NexusSessionTranscriptArgs(name="display-only")
     with pytest.raises(Exception, match="unavailable|exact"):
         asyncio.run(instance.session_transcript(body, None))
+
+
+def test_gateway_503_recording_unavailable_preserves_status_and_code(monkeypatch):
+    pytest.importorskip("egregore_nexus", reason="optional SDK must be on the test import path")
+    instance = backend(monkeypatch)
+
+    def request_503(_request):
+        return httpx.Response(
+            503,
+            json={"error": {"code": "recording_unavailable", "message": "recording service is unavailable"}},
+        )
+
+    mock_http(monkeypatch, request_503)
+    with pytest.raises(Exception) as exc_info:
+        asyncio.run(instance.session_transcript(args(), None))
+    msg = str(exc_info.value)
+    assert "503" in msg and "recording_unavailable" in msg, f"expected 503 + recording_unavailable, got: {msg}"
+
+    def request_403(_request):
+        return httpx.Response(
+            403,
+            json={"error": {"code": "forbidden", "message": "forbidden"}},
+        )
+
+    mock_http(monkeypatch, request_403)
+    with pytest.raises(Exception) as exc_403:
+        asyncio.run(instance.session_transcript(args(), None))
+    msg_403 = str(exc_403.value)
+    assert "403" in msg_403 and "503" not in msg_403 and "recording_unavailable" not in msg_403
+
+
+def test_remote_node_binding_strips_node_for_wire_validation(monkeypatch):
+    pytest.importorskip("egregore_nexus", reason="optional SDK must be on the test import path")
+    from lens_nexus_plugin.gateway_recording import read_history
+
+    seen_nodes: list[str | None] = []
+
+    def request_remote(request: httpx.Request) -> httpx.Response:
+        seen_nodes.append(request.url.params.get("node"))
+        if str(request.url.path).endswith("/recording"):
+            return httpx.Response(
+                200,
+                json={
+                    "version": 1,
+                    "mode": "hook",
+                    "binding": dict(BINDING),
+                    "state": "active",
+                    "error": None,
+                },
+                headers={"x-nexus-agent-id": BINDING["agentId"], "x-nexus-session-id": BINDING["sessionId"]},
+            )
+        return httpx.Response(
+            200,
+            json=page(),
+            headers={"x-nexus-agent-id": BINDING["agentId"], "x-nexus-session-id": BINDING["sessionId"]},
+        )
+
+    mock_http(monkeypatch, request_remote)
+    remote_binding = {**BINDING, "node": "agent-box"}
+    res = asyncio.run(read_history(remote_binding, "tok", cursor=None, direction="before", limit=50))
+    assert seen_nodes == ["agent-box", "agent-box"]
+    assert res["recording_mode"] == "gateway"
+    assert res["recording_warning"] is None

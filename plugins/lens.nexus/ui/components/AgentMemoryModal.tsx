@@ -629,6 +629,7 @@ export function AgentMemoryModal({
             <button
               type="button"
               className="nx-qbtn"
+              data-desktop-rail-action=""
               onClick={() => {
                 deliberateHandoffRef.current = true;
                 onClose();

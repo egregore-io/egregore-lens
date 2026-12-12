@@ -7,6 +7,33 @@ Design authority: Owner's approved v4 mock-up (`index-v4.html` / `notes.md`: *"t
 
 Every `@agent` reference peek renders ONE card (`AgentPeekCard`) at a fixed width of `min(23.375rem, calc(100vw - 1rem))` (`374px` at `17px`/`16px` UI scale, clamped to small viewports), growing in place when collapsed/expanded rather than switching between separate peek and docked chat cards.
 
+### Phone visit (T-1300)
+
+Only in the mobile renderer (`html[data-lens-mobile]`) at 760px or narrower,
+the same reference chips and previewable rows use **tap to peek, double-tap
+to open, hold for the existing menu**. The first tap opens immediately; the
+280ms window recognizes a second tap at the same point through the sheet.
+Touch warms preview code, not private content. Use already-authorized cached
+data where available; file authorization is checked on every visit. A 550ms
+hold or native context menu cancels activation. Scrolling cancels a hold.
+Nested row controls remain independent. A double-tap delegates once to the
+existing trigger, preserving the exact lane, file validation and ticket route.
+Menus appear as bottom sheets; the chip itself, including a peer's qualified
+written identity, short visual name and node colour, is unchanged.
+
+The preview opens in a modal bottom sheet, with a visible close control,
+without focusing the reply field automatically. Agent and channel peeks
+start expanded. Ticket and file peeks start compact with the same preview,
+availability checks and open actions. The agent card also shows model and
+usage from the exact current Gateway, agent, session and node's reported
+runtime facts and the current turn from the existing stream/work projection.
+Invalid, missing or offline metrics are not estimated or borrowed. Draft,
+send, transcript, approval and question behavior stays with the same
+provider session. Scoped agent chips and rail rows may use this gesture;
+ordinary author names and unresolved people do not gain a new identity.
+
+### Desktop visits
+
 - **Click on `@agent` or `#channel` chips** always navigates directly to the agent session / channel (never opens a peek instead of navigating).
 - **Hover or keyboard focus on `@agent` or `#channel` chips** opens the full interactive peek directly (`AgentPeekCard` expanded with transcript + composer; `ChannelPeekCard` with recent channel history + reply composer).
 - **Click on `T-<n>` ticket chips** follows T-510: hovering or focusing previews the ticket in `ReferencePeek`, while clicking outside Action Board dismisses any active hover peek and opens the real reading-width 2-column dimmed `ActionBoardTicketPopup` modal with `"Go to Action Board"` in its header (never pinning the compact `ReferencePeek` card); inside Action Board with a rail available, clicking opens the right rail directly.

@@ -559,11 +559,18 @@ async def action_items_list_impl(app_handle: "AppHandle") -> ActionItemsListResu
         ).fetchall()
         columns = ColumnsCache(conn)
         summaries = batch_update_summaries(conn)
+        from lens.domains.board.store import project_active_review_conn
+
         items = []
         for row in rows:
             served = served_item(columns, _action_item_from_row(row))
             latest, count = summaries.get(served.id, (None, 0))
-            items.append(served.model_copy(update={"latestUpdate": latest, "updateCount": count}))
+            active_review = project_active_review_conn(conn, served.id)
+            items.append(
+                served.model_copy(
+                    update={"latestUpdate": latest, "updateCount": count, "activeReview": active_review}
+                )
+            )
         items = attach_item_association_summaries(conn, columns, items)
     return ActionItemsListResult(items=items)
 
@@ -618,6 +625,8 @@ async def action_item_create_impl(
         if track_id is not None:
             payload["trackId"] = track_id
         board_lane.stage(conn, "item", item["id"], payload)
+        from lens.domains.board.store import sync_legacy_action_item
+        sync_legacy_action_item(conn, item, ref_number)
     return served
 
 
@@ -774,6 +783,8 @@ async def action_item_update_impl(
             **status_report,
             **parent_report,
         })
+        from lens.domains.board.store import sync_legacy_action_item
+        sync_legacy_action_item(conn, item, ref_number, before_dict=previous, actor=body.update_author or "user")
     lifecycle.announce(app_handle, closed)
     return served
 
@@ -849,6 +860,8 @@ async def action_item_delete_impl(
         if threads_deleted:
             payload["threadsDeleted"] = threads_deleted
         board_lane.stage(conn, "item", action_id, payload, deleted=True)
+        from lens.domains.board.store import delete_legacy_action_item
+        delete_legacy_action_item(conn, action_id)
         if threads_deleted:
             board_lane.stage_thread(conn, {
                 "threadId": None,

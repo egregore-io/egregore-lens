@@ -53,7 +53,7 @@ logger = logging.getLogger(__name__)
 SOCKET_NAME = "reply.sock"
 LOCK_NAME = "ingress.lock"
 PROTOCOL_VERSION = 1
-FRAME_MAX = 128 * 1024
+FRAME_MAX = 512 * 1024
 READ_DEADLINE_S = 5.0
 WRITE_DEADLINE_S = 5.0
 MAX_CONNECTIONS = 4
@@ -62,6 +62,14 @@ SUN_PATH_MAX = 107
 HELPER_PATH = Path(__file__).resolve().with_name("lens_reply.py")
 _REQUEST_KEYS = {"v", "request_id", "token", "body"}
 _OPTIONAL_KEYS = {"metadata"}
+_THREAD_REPLY_KEYS = {"v", "kind", "ref", "who", "body"}
+_THREAD_REPLY_OPTIONAL_KEYS = {"review_file", "base_version", "for_entry", "suggestions"}
+_BOARD_INBOX_LIST_KEYS = {"v", "kind", "recipient"}
+_BOARD_INBOX_LIST_OPTIONAL_KEYS = {"unreadOnly"}
+_BOARD_INBOX_READ_KEYS = {"v", "kind", "recipient"}
+_BOARD_INBOX_READ_OPTIONAL_KEYS = {"messageIds"}
+_BOARD_MSG_SEND_KEYS = {"v", "kind", "to", "topic", "body"}
+_BOARD_MSG_SEND_OPTIONAL_KEYS = {"priority", "sender"}
 
 
 @dataclass(frozen=True)
@@ -342,6 +350,10 @@ class ReplyIngress:
 
         if not isinstance(request, dict) or request.get("v") != PROTOCOL_VERSION:
             return _refusal("invalid")
+        if request.get("kind") == "thread_reply":
+            return await self._admit_thread_reply(request)
+        if request.get("kind") in ("board_inbox_list", "board_inbox_read", "board_msg_send"):
+            return await self._admit_board_inbox(request)
         keys = set(request)
         if not _REQUEST_KEYS <= keys or keys - _REQUEST_KEYS - _OPTIONAL_KEYS:
             return _refusal("invalid")
@@ -378,6 +390,129 @@ class ReplyIngress:
             "reply_entry_id": receipt.reply_entry_id,
             "accepted_at_ms": receipt.accepted_at_ms,
         }
+
+    async def _admit_thread_reply(self, request: dict[str, Any]) -> dict[str, Any]:
+        from lens.domains.comments import cli_reply
+        from lens.domains.comments.availability import CommentStoreUnavailable
+        from lens.stores import comment_lifecycle as lifecycle
+        from lens.stores import file_reviews
+
+        keys = set(request)
+        if not _THREAD_REPLY_KEYS <= keys or keys - _THREAD_REPLY_KEYS - _THREAD_REPLY_OPTIONAL_KEYS:
+            return _refusal("invalid")
+        ref = request["ref"]
+        who = request["who"]
+        body = request["body"]
+        if not isinstance(ref, str) or not isinstance(who, str) or not isinstance(body, str):
+            return _refusal("invalid")
+        review_file_raw = request.get("review_file")
+        if review_file_raw is not None and not isinstance(review_file_raw, str):
+            return _refusal("invalid")
+        base_version = request.get("base_version")
+        if base_version is not None and (isinstance(base_version, bool) or not isinstance(base_version, int)):
+            return _refusal("invalid")
+        for_entry = request.get("for_entry")
+        if for_entry is not None and (isinstance(for_entry, bool) or not isinstance(for_entry, int)):
+            return _refusal("invalid")
+        raw_suggestions = request.get("suggestions")
+        parsed_suggestions: list[dict[str, object]] = []
+        if raw_suggestions is not None:
+            if not isinstance(raw_suggestions, list) or len(raw_suggestions) > 512:
+                return _refusal("invalid")
+            try:
+                parsed_suggestions = [file_reviews.validate_suggestion_spec(item) for item in raw_suggestions]
+            except ValueError as exc:
+                return {"v": PROTOCOL_VERSION, "ok": False, "code": "invalid", "message": str(exc)}
+        try:
+            result = await asyncio.to_thread(
+                cli_reply.execute_thread_reply,
+                ref=ref,
+                who=who,
+                body=body,
+                app_handle=self._app_handle,
+                home=_data_home(),
+                review_file=Path(review_file_raw) if review_file_raw is not None else None,
+                base_version=base_version,
+                for_entry=for_entry,
+                parsed_suggestions=parsed_suggestions,
+            )
+        except (ValueError, lifecycle.SubjectClosed) as exc:
+            return {"v": PROTOCOL_VERSION, "ok": False, "code": "refused", "message": str(exc)}
+        except CommentStoreUnavailable:
+            return {"v": PROTOCOL_VERSION, "ok": False, "code": "store_unavailable", "message": "Comment store is unavailable."}
+        except Exception as exc:  # noqa: BLE001 - one connection never takes the door down
+            logger.warning("[comments] thread_reply could not be admitted (%s)", type(exc).__name__)
+            return {"v": PROTOCOL_VERSION, "ok": False, "code": "failed", "message": "Could not append the Action Board reply."}
+        return {
+            "v": PROTOCOL_VERSION,
+            "ok": True,
+            "ref": ref,
+            "thread_id": result.thread_id,
+            "entry_id": result.entry.id,
+            "warning": result.warning,
+        }
+
+    async def _admit_board_inbox(self, request: dict[str, Any]) -> dict[str, Any]:
+        from lens.domains.board import delivery as board_delivery
+        from lens.domains.board import inbox as board_inbox
+
+        kind = request.get("kind")
+        keys = set(request)
+        try:
+            if kind == "board_inbox_list":
+                if not _BOARD_INBOX_LIST_KEYS <= keys or keys - _BOARD_INBOX_LIST_KEYS - _BOARD_INBOX_LIST_OPTIONAL_KEYS:
+                    return _refusal("invalid")
+                recipient = request["recipient"]
+                unread_only = request.get("unreadOnly", True)
+                if not isinstance(recipient, str) or not recipient.strip() or not isinstance(unread_only, bool):
+                    return _refusal("invalid")
+                msgs = await asyncio.to_thread(board_inbox.list_inbox, recipient.strip(), unread_only=unread_only)
+                return {"v": PROTOCOL_VERSION, "ok": True, "messages": msgs}
+
+            if kind == "board_inbox_read":
+                if not _BOARD_INBOX_READ_KEYS <= keys or keys - _BOARD_INBOX_READ_KEYS - _BOARD_INBOX_READ_OPTIONAL_KEYS:
+                    return _refusal("invalid")
+                recipient = request["recipient"]
+                raw_ids = request.get("messageIds")
+                if not isinstance(recipient, str) or not recipient.strip():
+                    return _refusal("invalid")
+                message_ids: list[str] | None = None
+                if raw_ids is not None:
+                    if not isinstance(raw_ids, list) or not all(isinstance(x, str) and x.strip() for x in raw_ids):
+                        return _refusal("invalid")
+                    message_ids = [x.strip() for x in raw_ids] or None
+                count = await asyncio.to_thread(
+                    board_inbox.mark_inbox_read, recipient.strip(), message_ids=message_ids
+                )
+                return {"v": PROTOCOL_VERSION, "ok": True, "markedRead": count}
+
+            if kind == "board_msg_send":
+                if not _BOARD_MSG_SEND_KEYS <= keys or keys - _BOARD_MSG_SEND_KEYS - _BOARD_MSG_SEND_OPTIONAL_KEYS:
+                    return _refusal("invalid")
+                to = request["to"]
+                topic = request["topic"]
+                body = request["body"]
+                priority = request.get("priority", "normal")
+                sender_id = request.get("sender", "user")
+                if not all(isinstance(v, str) for v in (to, topic, body, priority, sender_id)):
+                    return _refusal("invalid")
+                sender = board_delivery.make_nexus_sender(self._app_handle)
+                result = await asyncio.to_thread(
+                    board_inbox.send_message,
+                    to=to,
+                    topic=topic,
+                    body=body,
+                    priority=priority,
+                    sender_id=sender_id,
+                    sender=sender,
+                )
+                return {"v": PROTOCOL_VERSION, "ok": True, **result}
+        except ValueError as exc:
+            return {"v": PROTOCOL_VERSION, "ok": False, "code": "refused", "message": str(exc)}
+        except Exception as exc:  # noqa: BLE001 - one connection never takes the door down
+            logger.warning("[board] %s could not be admitted (%s)", kind, type(exc).__name__)
+            return {"v": PROTOCOL_VERSION, "ok": False, "code": "failed", "message": "Board inbox operation failed."}
+        return _refusal("invalid")
 
 
 _DOOR: ReplyIngress | None = None

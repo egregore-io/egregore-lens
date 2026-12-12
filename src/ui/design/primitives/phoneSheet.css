@@ -1,0 +1,104 @@
+html[data-lens-phone] {
+  & [data-phone-gesture] {
+    touch-action: manipulation; -webkit-touch-callout: none;
+  }
+  & .lens-phone-sheet, & .lens-phone-sheet-overlay {
+    touch-action: manipulation;
+  }
+  /* A context menu still belongs to Radix (focus, dismissal and live actions).
+     Reposition only its top-level popper, not nested menus or dropdowns. */
+  & [data-radix-popper-content-wrapper]:has(> [data-phone-context-menu]) {
+    position: fixed !important; inset-inline: 0 !important;
+    top: calc(var(--mobile-top, 0px) + var(--mobile-height, 100dvh)) !important;
+    transform: translateY(-100%) !important;
+    z-index: var(--lens-z-modal) !important;
+  }
+  & [data-phone-context-menu] {
+    width: 100vw; min-width: 0; max-width: 100vw;
+    max-height: calc(var(--mobile-height, 100dvh) - env(safe-area-inset-top) - 16px);
+    overflow: auto; overscroll-behavior: contain;
+    padding: 12px 16px max(20px, env(safe-area-inset-bottom));
+    box-shadow: 0 0 0 100vmax color-mix(in srgb, var(--lens-chrome-bg) 62%, transparent);
+    border-radius: calc(2 * var(--lens-radius-xl)) calc(2 * var(--lens-radius-xl)) 0 0; background: var(--lens-bg-tertiary);
+  }
+  & [data-phone-context-menu] .lens-menu-item {
+    min-height: 48px; font-size: 16px;
+  }
+  & [data-phone-context-menu] .lens-phone-menu-cancel {
+    margin-top: 12px; justify-content: center; border: 1px solid var(--lens-border-strong);
+    border-radius: var(--lens-radius-xl);
+  }
+  & .lens-phone-sheet-overlay {
+    position: fixed; inset: 0; z-index: var(--lens-z-modal);
+    background: color-mix(in srgb, var(--lens-chrome-bg) 62%, transparent);
+  }
+  & .lens-phone-sheet {
+    /* A keyboard or landscape screen still needs room for the fixed composer. */
+    --sheet-height: min(calc(var(--mobile-height, 100dvh) - env(safe-area-inset-top) - 16px),
+      max(292px, calc(var(--mobile-height, 100dvh) * .5)));
+    --sheet-padding: max(20px, env(safe-area-inset-bottom));
+    position: fixed; inset-inline: 0;
+    top: calc(var(--mobile-top, 0px) + var(--mobile-height, 100dvh));
+    transform: translateY(calc(-100% + var(--sheet-drag, 0px)));
+    z-index: var(--lens-z-modal);
+    box-sizing: border-box;
+    max-height: var(--sheet-height);
+    display: flex; flex-direction: column;
+    overflow: auto; overscroll-behavior: contain;
+    padding: 0 16px var(--sheet-padding);
+    border-block-start: 1px solid var(--lens-border-strong);
+    border-radius: calc(2 * var(--lens-radius-xl)) calc(2 * var(--lens-radius-xl)) 0 0;
+    background: var(--lens-bg-tertiary); color: var(--lens-text-primary);
+    font: 14px/1.4 var(--lens-font-ui);
+  }
+  & .lens-phone-sheet[data-tall] {
+    --sheet-height: calc(var(--mobile-height, 100dvh) - env(safe-area-inset-top) - 16px);
+    height: var(--sheet-height);
+  }
+  & .lens-phone-sheet:not([data-phone-scrolled]),
+  & .lens-phone-sheet :is([data-peek-scroll],.lens-agent-peek-list):not([data-phone-scrolled]) {
+    /* pan-down means scrolling DOWN the document (finger moves up).
+       A finger moving down at scrollTop=0 belongs to the dismiss gesture. */
+    touch-action: pan-down pinch-zoom;
+  }
+  & .lens-phone-sheet :is(.lens-phone-sheet-head,.lens-peek-shell-head) { touch-action: none; }
+  & .lens-phone-sheet-grip {
+    flex: none; padding-top: 12px; touch-action: none;
+    cursor: ns-resize; user-select: none;
+  }
+  & :is(.lens-phone-sheet-grip,[data-phone-context-menu])::before {
+    content: ""; display: block; width: 40px; height: 4px; flex: none;
+    border-radius: var(--lens-radius-full); background: var(--lens-text-secondary); margin: 0 auto 12px;
+  }
+  & .lens-phone-sheet-head {
+    display: flex; align-items: center; gap: 12px; flex: none;
+  }
+  & .lens-phone-sheet-head > div {
+    flex: 1; min-width: 0; overflow-wrap: anywhere;
+  }
+  & .lens-phone-sheet-head small {
+    font-size: 12px; color: var(--lens-text-secondary);
+  }
+  & .lens-phone-sheet-head h2 {
+    margin: 0; font-size: 18px; font-weight: 550;
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  & .lens-phone-sheet-head button {
+    display: grid; place-items: center; width: 44px; height: 44px;
+    flex: none; border: 0; background: transparent; color: var(--lens-text-secondary);
+  }
+  & .lens-phone-sheet :is(.lens-phone-sheet-primary,.lens-phone-sheet-cancel,.lens-phone-sheet-action) {
+    display: flex; width: 100%; align-items: center; justify-content: center; gap: 12px;
+    min-height: 48px; flex: none; margin-top: 12px; font-size: 16px;
+    background: var(--lens-text-primary); color: var(--lens-bg-primary);
+    border: 0; border-radius: var(--lens-radius-xl);
+  }
+  & .lens-phone-sheet :is(.lens-phone-sheet-cancel,.lens-phone-sheet-action) {
+    color: var(--lens-text-primary); background: transparent;
+    border: 1px solid var(--lens-border-strong);
+  }
+  & .lens-phone-sheet .lens-phone-sheet-action {
+    justify-content: flex-start; min-height: 52px; margin-top: 0;
+    border: 0; border-radius: 0; border-bottom: 1px solid var(--lens-border-strong);
+  }
+}

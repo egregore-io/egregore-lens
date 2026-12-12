@@ -2321,6 +2321,7 @@ function ChannelContextMenu({
           type="button"
           className="nx-menu-item nx-menu-item-l"
           role="menuitem"
+          data-desktop-rail-action=""
           onClick={onOpenInRail}
         >
           Open in right rail

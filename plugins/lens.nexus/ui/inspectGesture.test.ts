@@ -75,4 +75,64 @@ describe("inspect gesture: the brief is the main pane's own", () => {
       gatewayUrl: "http://g",
     });
   });
+
+  it("carries normalized peer node for remote session inspect and rejects mismatched node", () => {
+    expect(
+      mainInspectLane({
+        mainContributionId: "nexus-conversation",
+        mainExtensionId: "lens.nexus",
+        mainChatBinding: {
+          resolverId: "lens.nexus.conversation",
+          target: {
+            mode: "session",
+            target: "BuildboxCodex@remote-builder",
+            agentId: "a_codex",
+            sessionId: "s_codex",
+            node: "remote-builder",
+            gatewayUrl: "http://g",
+          },
+        },
+        mainSurfaceParams: {
+          mode: "session",
+          target: "BuildboxCodex@remote-builder",
+          agentId: "a_codex",
+          sessionId: "s_codex",
+          node: "remote-builder",
+          gatewayUrl: "http://g",
+        },
+      }),
+    ).toEqual({
+      mode: "session",
+      target: "BuildboxCodex@remote-builder",
+      agentId: "a_codex",
+      sessionId: "s_codex",
+      node: "remote-builder",
+      gatewayUrl: "http://g",
+    });
+
+    // Binding contradicting params on node is refused.
+    expect(
+      mainInspectLane({
+        mainContributionId: "nexus-conversation",
+        mainExtensionId: "lens.nexus",
+        mainChatBinding: {
+          resolverId: "lens.nexus.conversation",
+          target: {
+            mode: "session",
+            target: "BuildboxCodex@remote-builder",
+            agentId: "a_codex",
+            sessionId: "s_codex",
+            node: "remote-builder",
+          },
+        },
+        mainSurfaceParams: {
+          mode: "session",
+          target: "BuildboxCodex@remote-builder",
+          agentId: "a_codex",
+          sessionId: "s_codex",
+          node: "agent-box",
+        },
+      }),
+    ).toBeNull();
+  });
 });

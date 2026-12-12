@@ -92,8 +92,6 @@ function createTerminalIpc(options) {
     throw new Error("createTerminalIpc requires the pinned Lens app entry.");
   }
   const createHost = options.createHost ?? (() => createTerminalPtyHost());
-  let host = null;
-  const attaches = new Map();
   /** webContents -> { generation, admitted }; set only by trackWindow's commit listeners. */
   const witnesses = new WeakMap();
 
@@ -134,23 +132,7 @@ function createTerminalIpc(options) {
     return document;
   }
 
-  function ownedAttach(event, attachId) {
-    const { sender, witness } = requireTrusted(event);
-    const entry = typeof attachId === "string" ? attaches.get(attachId) : undefined;
-    if (!entry) return null;
-    if (entry.sender !== sender || entry.generation !== witness.generation) {
-      throw new TerminalAccessError("Terminal attachment belongs to another window or document.");
-    }
-    return entry;
-  }
-
-  function retireAttaches(sender) {
-    for (const [attachId, entry] of [...attaches]) {
-      if (entry.sender !== sender) continue;
-      attaches.delete(attachId);
-      entry.handle.detach();
-    }
-  }
+  const terminals = createTerminalHandlers({ createHost, requireTrusted, admittedWitness });
 
   /**
    * Track a Lens workbench webContents. Call before its app entry is loaded, so the first
@@ -158,13 +140,11 @@ function createTerminalIpc(options) {
    */
   function trackWindow(contents) {
     if (witnesses.has(contents)) return;
-    const ownerId = contents.id;
     witnesses.set(contents, { generation: 0, admitted: false });
     const nextDocument = (admitted) => {
       const previous = witnesses.get(contents);
       witnesses.set(contents, { generation: (previous?.generation ?? 0) + 1, admitted });
-      retireAttaches(contents);
-      host?.discardPreparedShells(ownerId);
+      terminals.retire(contents);
     };
     // did-navigate: a committed main-frame cross-document navigation (reloads included);
     // `url` is the committed document's url, the only point where admission is granted.
@@ -177,14 +157,54 @@ function createTerminalIpc(options) {
       const witness = witnesses.get(contents);
       if (!witness?.admitted || isLensAppDocumentUrl(url, appEntry)) return;
       witnesses.set(contents, { generation: witness.generation + 1, admitted: false });
-      retireAttaches(contents);
-      host?.discardPreparedShells(ownerId);
+      terminals.retire(contents);
     });
     contents.on("render-process-gone", () => nextDocument(false));
     contents.once("destroyed", () => {
-      retireAttaches(contents);
-      host?.closeOwnedBy(ownerId);
+      terminals.retire(contents, true);
     });
+  }
+
+  return {
+    handlers: terminals.handlers,
+    trackWindow,
+    // Asynchronous native dialogs must return only to the workbench document
+    // that invoked them, even if the same window has since reloaded the entry.
+    captureTrustedDocument(event) {
+      const captured = trustedDocument(event);
+      return captured ? () => admittedWitness(captured.sender) === captured.witness : null;
+    },
+    install(ipcMain) {
+      for (const channel of TERMINAL_CHANNELS) ipcMain.handle(channel, terminals.handlers[channel]);
+    },
+    attachCount: terminals.attachCount,
+  };
+}
+
+// Transports supply their own witness and admission check. No socket client can
+// present an Electron document, address desktop handles or reuse a desktop PTY.
+function createTerminalHandlers({ createHost = createTerminalPtyHost, requireTrusted, admittedWitness }) {
+  let host = null;
+  const attaches = new Map();
+
+  function ownedAttach(event, attachId) {
+    const { sender, witness } = requireTrusted(event);
+    const entry = typeof attachId === "string" ? attaches.get(attachId) : undefined;
+    if (!entry) return null;
+    if (entry.sender !== sender || entry.generation !== witness.generation) {
+      throw new TerminalAccessError("Terminal attachment belongs to another window or document.");
+    }
+    return entry;
+  }
+
+  function retire(sender, destroyed = false) {
+    for (const [attachId, entry] of [...attaches]) {
+      if (entry.sender !== sender) continue;
+      attaches.delete(attachId);
+      entry.handle.detach();
+    }
+    if (destroyed) host?.closeOwnedBy(sender.id);
+    else host?.discardPreparedShells(sender.id);
   }
 
   const handlers = {
@@ -241,8 +261,7 @@ function createTerminalIpc(options) {
         cols: request.cols,
         rows: request.rows,
         onFrame: (frame) => {
-          // Outbound data goes only to the document that attached, and only while it is
-          // still the Lens document; otherwise the frame is dropped (fail closed).
+          // Only the still-admitted document or connection may receive replay or output.
           if (admittedWitness(sender)?.generation !== generation) return;
           try {
             sender.send("lens:event", {
@@ -281,18 +300,10 @@ function createTerminalIpc(options) {
 
   return {
     handlers,
-    trackWindow,
-    // Asynchronous native dialogs must return only to the workbench document
-    // that invoked them, even if the same window has since reloaded the entry.
-    captureTrustedDocument(event) {
-      const captured = trustedDocument(event);
-      return captured ? () => admittedWitness(captured.sender) === captured.witness : null;
-    },
-    install(ipcMain) {
-      for (const channel of TERMINAL_CHANNELS) ipcMain.handle(channel, handlers[channel]);
-    },
+    retire,
     attachCount: () => attaches.size,
+    sessionCount: () => host?.sessionCount() ?? 0,
   };
 }
 
-module.exports = { createTerminalIpc, isLensAppDocumentUrl, TERMINAL_CHANNELS };
+module.exports = { createTerminalIpc, createTerminalHandlers, isLensAppDocumentUrl, TERMINAL_CHANNELS };

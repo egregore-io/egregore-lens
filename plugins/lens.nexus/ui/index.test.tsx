@@ -5007,6 +5007,92 @@ describe("session inspect claims (thread lane)", () => {
     );
   });
 
+  it("carries peer node on session inspect for a remote owner-linked agent", async () => {
+    const fixture = fakeCtx({
+      responses: {
+        ...CONNECTED,
+        members: {
+          members: [
+            ...CONNECTED.members.members,
+            {
+              name: "BuildboxCodex@remote-builder",
+              agentId: "a_codex",
+              sessionId: "s_codex",
+              agent: "codex",
+              kind: "trusted.agent",
+              presence: "online",
+              remote: true,
+              node: "remote-builder",
+              remoteName: "BuildboxCodex",
+            },
+          ],
+        },
+        links_list: {
+          links: [
+            {
+              node: "remote-builder",
+              status: "connected",
+              mode: "owner",
+            },
+          ],
+        },
+        thread_history: { entries: [] },
+      },
+      identity: { name: "Operator" },
+    });
+    plugin.activate(fixture.ctx);
+    const Conversation = fixture.bound.surfaces.get("nexus-conversation")!;
+    render(
+      <Conversation
+        params={{
+          mode: "session",
+          target: "BuildboxCodex@remote-builder",
+          agentId: "a_codex",
+          sessionId: "s_codex",
+          node: "remote-builder",
+          gatewayUrl: "http://g",
+        }}
+        updateParams={() => {}}
+        active
+      />,
+    );
+    await screen.findByPlaceholderText(/Prompt session.*BuildboxCodex@remote-builder/u);
+    await waitFor(() => {
+      const event = new CustomEvent("lens:session-inspect", {
+        cancelable: true,
+        detail: {
+          mainContributionId: "nexus-conversation",
+          mainExtensionId: "lens.nexus",
+          mainSurfaceId: "main-codex",
+          mainSurfaceParams: {
+            mode: "session",
+            target: "BuildboxCodex@remote-builder",
+            agentId: "a_codex",
+            sessionId: "s_codex",
+            node: "remote-builder",
+            gatewayUrl: "http://g",
+          },
+        },
+      });
+      window.dispatchEvent(event);
+      expect(event.defaultPrevented).toBe(true);
+    });
+    expect(
+      (fixture.ctx as unknown as { nav: { openSurface: ReturnType<typeof vi.fn> } }).nav
+        .openSurface,
+    ).toHaveBeenCalledWith(
+      "nexus-agent-brief",
+      {
+        target: "BuildboxCodex@remote-builder",
+        gatewayUrl: "http://g",
+        agentId: "a_codex",
+        sessionId: "s_codex",
+        node: "remote-builder",
+      },
+      { title: "BuildboxCodex@remote-builder" },
+    );
+  });
+
   it("opens the main thread brief even with a different side chat focused", async () => {
     const { ctx, bound } = activateWithThread();
     const Conversation = bound.surfaces.get("nexus-conversation")!;

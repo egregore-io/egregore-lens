@@ -231,6 +231,28 @@ describe("ActionBoardUpdates (second stage)", () => {
     expect(screen.queryByRole("textbox", { name: /update/i })).toBeNull();
   });
 
+  it("posts a mobile update through the same ticket writer without a keyboard shortcut", async () => {
+    document.documentElement.dataset.lensMobile = "true";
+    vi.stubGlobal("matchMedia", vi.fn(() => ({ matches: true, addEventListener() {}, removeEventListener() {} })));
+    try {
+      const update = makeUpdate({ id: "update", kind: "note", body: "Ready" });
+      const add = vi.fn(async () => update);
+      const list = vi.fn(async () => ({ updates: add.mock.calls.length ? [update] : [] }));
+      render(<LensRuntimeProvider runtime={makeUpdatesRuntime(list, add)}>
+        <ActionBoardUpdates item={makeItem()} />
+      </LensRuntimeProvider>);
+      await waitFor(() => expect(list).toHaveBeenCalled());
+      fireEvent.click(screen.getByRole("button", { name: /update/i }));
+      fireEvent.change(screen.getByRole("textbox", { name: /update/i }), { target: { value: "Ready" } });
+      fireEvent.click(screen.getByRole("button", { name: "Post update" }));
+      expect(await screen.findByText("Ready")).toBeTruthy();
+      expect(add).toHaveBeenCalledWith(expect.objectContaining({ item_id: "item-1", body: "Ready" }));
+    } finally {
+      delete document.documentElement.dataset.lensMobile;
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("shows visible error alert instead of empty state when loading updates fails", async () => {
     const listUpdates = vi.fn(async () => {
       throw new Error("IPC error: RuntimeError: Database unavailable");

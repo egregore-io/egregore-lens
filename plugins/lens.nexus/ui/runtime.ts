@@ -7939,7 +7939,10 @@ export class NexusUi {
       moveToRegion: true,
       ...(options?.asTab ? { asTab: true } : {}),
     });
-    if (openMode === "session" && !this.store.getSnapshot().gatewayOffline) {
+    // The phone has one page, not a companion rail. Its header opens the
+    // exact lane's Brief on request; auto-opening it would cover the chat.
+    const phone = typeof document !== "undefined" && document.documentElement.hasAttribute("data-lens-phone");
+    if (!phone && openMode === "session" && !this.store.getSnapshot().gatewayOffline) {
       this.openAgentBrief(openTarget, exact);
     }
   }
@@ -7951,6 +7954,10 @@ export class NexusUi {
     authority?: NexusSessionLaneAuthority,
   ): void {
     if (!target) return;
+    if (typeof document !== "undefined" && document.documentElement.hasAttribute("data-lens-phone")) {
+      this.openAgentSession(target, authority);
+      return;
+    }
     const { target: openTarget, exact, isRemote } =
       resolveIntentionalAgentOpenTarget(this, target, authority);
     const openNode =

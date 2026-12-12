@@ -22,6 +22,21 @@ export const OUT_OF_PROCESS_SAFETY_POLL_MS = 30_000;
 const REFRESH_BY_TYPE: Record<string, string> = {
   "board.changed": LENS_ACTION_ITEMS_REFRESH_EVENT,
   "thread.changed": LENS_COMMENT_THREADS_REFRESH_EVENT,
+  "item.created": LENS_ACTION_ITEMS_REFRESH_EVENT,
+  "item.updated": LENS_ACTION_ITEMS_REFRESH_EVENT,
+  "item.assigned": LENS_ACTION_ITEMS_REFRESH_EVENT,
+  "item.reassigned": LENS_ACTION_ITEMS_REFRESH_EVENT,
+  "item.status_changed": LENS_ACTION_ITEMS_REFRESH_EVENT,
+  "item.priority_changed": LENS_ACTION_ITEMS_REFRESH_EVENT,
+  "item.commented": LENS_ACTION_ITEMS_REFRESH_EVENT,
+  "item.deleted": LENS_ACTION_ITEMS_REFRESH_EVENT,
+  "link.added": LENS_ACTION_ITEMS_REFRESH_EVENT,
+  "link.removed": LENS_ACTION_ITEMS_REFRESH_EVENT,
+  "review.started": LENS_ACTION_ITEMS_REFRESH_EVENT,
+  "review.verdict": LENS_ACTION_ITEMS_REFRESH_EVENT,
+  "decision.answered": LENS_ACTION_ITEMS_REFRESH_EVENT,
+  "decision.reopened": LENS_ACTION_ITEMS_REFRESH_EVENT,
+  "decision.withdrawn": LENS_ACTION_ITEMS_REFRESH_EVENT,
 };
 
 function dispatch(name: string, detail: unknown): void {

@@ -2,6 +2,8 @@ import type { ComponentProps } from "react";
 import { Check, ChevronRight, Circle } from "lucide-react";
 import { ContextMenu as ContextMenuPrimitive } from "radix-ui";
 import { cn } from "@/lib/utils";
+import { usePhoneLayout } from "../../utils/phonePeek";
+import "../phoneSheet.css";
 
 export function ContextMenu(
   props: ComponentProps<typeof ContextMenuPrimitive.Root>,
@@ -29,14 +31,20 @@ export function ContextMenuPortal(
 
 export function ContextMenuContent({
   className,
+  children,
   ...props
 }: ComponentProps<typeof ContextMenuPrimitive.Content>) {
+  const phone = usePhoneLayout();
   return (
     <ContextMenuPrimitive.Portal>
       <ContextMenuPrimitive.Content
         className={cn("lens-menu-content", className)}
+        data-phone-context-menu={phone ? "" : undefined}
         {...props}
-      />
+      >
+        {children}
+        {phone && <ContextMenuPrimitive.Item className="lens-menu-item lens-phone-menu-cancel">Cancel</ContextMenuPrimitive.Item>}
+      </ContextMenuPrimitive.Content>
     </ContextMenuPrimitive.Portal>
   );
 }

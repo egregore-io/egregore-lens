@@ -8,17 +8,19 @@ import {
   type CSSProperties,
   type PointerEvent as ReactPointerEvent,
 } from "react";
-import { ArrowLeft } from "lucide-react";
+import { PanelLeftClose, Upload } from "lucide-react";
 import {
   requestExplorerFileOpen,
   useExplorerSurfaceState,
   useFileVersionRecovery,
 } from "@/stores/workbench/explorer";
 import { usePreviewPlacement } from "@/stores/workbench/explorer/previewPlacement";
-import { useContextScopeSnapshot } from "@/stores/workbench/layout";
+import { useContextScopeSnapshot, useLayoutPortOptional } from "@/stores/workbench/layout";
 import { scaffoldAssociationsFromSurfaceAssociations } from "@/ui/workbench/contracts/scaffoldAssociations";
 import { ResizeHandle } from "@/ui/design/patterns";
-import { Button } from "@/ui/design/primitives";
+import { Button, IconButton } from "@/ui/design/primitives";
+import { usePhoneLayout } from "@/ui/design/utils/phonePeek";
+import { usePhonePage } from "@/lib/phoneHistory";
 import { requestPaneActivation, setPanelDragActive } from "@/ui/workbench/routing";
 import {
   useLensRuntime,
@@ -27,8 +29,8 @@ import {
 } from "@/runtime";
 import { FileTreePane } from "./FileTreePane";
 import { isWorkspaceResource } from "@/ui/extensions/projects-dashboard/projectWorkspaces";
-import { ProjectFilesTree } from "./ProjectFilesTree";
-import { FileViewer, type FileViewerLeaveGuard } from "./FileViewer";
+import { ProjectFilesTree, type ProjectFilesTreeRequest } from "./ProjectFilesTree";
+import { FileViewer, type FileViewerLeaveGuard, type FilesRailControls } from "./FileViewer";
 import { FileVersionRail } from "./FileVersionRail";
 import {
   useActiveProjectId,
@@ -39,6 +41,7 @@ import { contentTypeFor } from "./browserTabs";
 import {
   FILES_SCAFFOLD_KEY,
   FILES_SURFACE_ID,
+  FILES_SURFACE_TITLE,
   readWorkspaceFilesMode,
   workspaceFilesTitle,
   type WorkspaceFilesMode,
@@ -60,14 +63,21 @@ export function ExplorerSurface({
   updatePaneParams,
 }: Partial<PaneContributionRenderProps>) {
   const runtime = useLensRuntime();
+  const phone = usePhoneLayout();
   const mode = readWorkspaceFilesMode(pane);
   const canChangeFace = Boolean(pane && updatePaneParams);
   const [editorBusy, setEditorBusy] = useState(false);
-  const browsing = mode === "browse" && !editorBusy;
-  const [browserVisited, setBrowserVisited] = useState(browsing);
+  // Set below, once the explorer state is known: All files is also what the
+  // body shows while no file is open (files-v5a: the body shows what is
+  // highlighted).
+  let browsing = mode === "browse" && !editorBusy;
   const nextFaceFocus = useRef<WorkspaceFilesMode | null>(null);
   const bodyRef = useRef<HTMLDivElement>(null);
-  const browserBackButton = useRef<HTMLButtonElement>(null);
+  // The folder All files is in: the strip's path and what Up leaves.
+  const [treeFolder, setTreeFolder] = useState<string | null>(null);
+  const [treeReveal, setTreeReveal] = useState<ProjectFilesTreeRequest | null>(null);
+  const [treeCollapse, setTreeCollapse] = useState<ProjectFilesTreeRequest | null>(null);
+  const linkedRoots = useRef(new Set<string>());
 
   const changeFace = (nextMode: WorkspaceFilesMode, moveFocus = false) => {
     if (nextMode === mode || !pane || !updatePaneParams) return;
@@ -75,18 +85,12 @@ export function ExplorerSurface({
     updatePaneParams(pane.id, { filesMode: nextMode }, { title: workspaceFilesTitle(nextMode) });
   };
 
-  // Transfer focus only for explicit face changes within this pane.
-  useLayoutEffect(() => {
-    if (browsing) setBrowserVisited(true);
-    if (nextFaceFocus.current !== (browsing ? "browse" : "edit")) return;
-    nextFaceFocus.current = null;
-    (browsing ? browserBackButton.current : bodyRef.current)?.focus();
-  }, [browsing]);
   const paneAssociations = useMemo(
     () => scaffoldAssociationsFromSurfaceAssociations(pane?.associations),
     [pane?.associations],
   );
   const surfaceId = pane?.surfaceId ?? pane?.id ?? contract?.identity?.surfaceId ?? null;
+  const layout = useLayoutPortOptional();
   const contextScopeSnapshot = useContextScopeSnapshot();
   const previewPlacement = usePreviewPlacement(surfaceId);
   const leaveGuardRef = useRef<FileViewerLeaveGuard | null>(null);
@@ -125,6 +129,21 @@ export function ExplorerSurface({
     surfaceId,
   });
   const { syncFileToContext, removeFileFromContext, openPaths, readingPaths } = explorer;
+  if (canChangeFace && !editorBusy && openPaths.length === 0 && !explorer.newFileTabActive &&
+      !explorer.fileLoading && !explorer.activePath) {
+    browsing = true;
+  }
+  const [browserVisited, setBrowserVisited] = useState(browsing);
+  // Transfer focus only for explicit face changes within this pane.
+  useLayoutEffect(() => {
+    if (browsing) setBrowserVisited(true);
+    if (nextFaceFocus.current !== (browsing ? "browse" : "edit")) return;
+    nextFaceFocus.current = null;
+    const target = browsing
+      ? bodyRef.current?.querySelector<HTMLElement>(".files-rail-all-files")
+      : bodyRef.current;
+    target?.focus();
+  }, [browsing]);
   const syncedPaths = explorer.syncedPaths;
   const versions = useFileVersionRecovery({
     sessionId: explorer.sessionId,
@@ -143,11 +162,16 @@ export function ExplorerSurface({
   const [commentsWidthPx, setCommentsWidthPx] = useState<number | null>(null);
   const [localhostEntries, setLocalhostEntries] = useState<LocalhostTrackerEntry[]>([]);
   const legacyTreeOpen = !canChangeFace && explorer.treeOpen;
-  const leftPaneOpen = legacyTreeOpen || Boolean(versions.panelPath);
+  // The tree can sit beside an open file, collapsible (files-v5a frame 9).
+  // Phones use the existing All files sub-tab exclusively. Do not clear a
+  // saved desktop split-tree preference when the same pane becomes narrow.
+  const sideTreeOpen = canChangeFace && !phone && explorer.treeOpen && !browsing;
+  const leftPaneOpen = legacyTreeOpen || sideTreeOpen || Boolean(versions.panelPath);
   const commentsPaneOpen = Boolean(comments.panel);
   const sidePaneOpen = leftPaneOpen || commentsPaneOpen;
   const openFromBrowser = (path: string, label: string, run: () => void) => {
     changeFace("edit", true);
+    setTreeFolder(parentFolder(path));
     if (leaveGuardRef.current) {
       leaveGuardRef.current({ targetLabel: label, targetPath: path, run });
       return;
@@ -157,6 +181,19 @@ export function ExplorerSurface({
   const isShowingFile = (path: string) =>
     explorer.activePath === path && explorer.activeFile?.path === path &&
     !explorer.newFileTabActive && !explorer.fileError;
+  // Only address tabs this pane still owns. Returning to a different tab
+  // uses the normal leave guard; never reopen a closed file from disk.
+  const visiblePhone = phone && pane?.active && canChangeFace &&
+    (!layout || layout.state.activeSurfaceId === surfaceId);
+  const activeTab = browsing ? "" : explorer.activePath;
+  usePhonePage(`files:${surfaceId}`, visiblePhone ? activeTab : null, (path) => {
+    if (editorBusy) return;
+    if (!path) changeFace("browse", true);
+    else if (isShowingFile(path)) changeFace("edit", true);
+    else if (openPaths.includes(path)) {
+      openFromBrowser(path, path, () => explorer.selectOpenFileTab(path));
+    }
+  });
   const openTreeFile = (node: FileTreeNode) => {
     if (browsing && isShowingFile(node.path)) {
       changeFace("edit", true);
@@ -180,7 +217,7 @@ export function ExplorerSurface({
     if (!targetSurfaceId) return;
     requestExplorerFileOpen(path, { targetSurfaceId });
   };
-  const openDefaultPath = (path: string) =>
+  const openDefaultPath = runtime.info.kind === "remote" ? undefined : (path: string) =>
     runtime.workspace.openDefaultApplication(path).then(() => undefined);
   const openPath = (path: string) => {
     void openFileWithProjectRoot({
@@ -287,9 +324,57 @@ export function ExplorerSurface({
     }
   }, [explorer.activePath, versions.closeVersions, versions.panelPath]);
 
+  const onTreeFolderChange = ({ path, open, linkedRoot }: {
+    path: string; open: boolean; linkedRoot: boolean;
+  }) => {
+    if (linkedRoot) linkedRoots.current.add(path);
+    if (open) {
+      setTreeFolder(path);
+      return;
+    }
+    setTreeFolder((current) =>
+      current && (current === path || current.startsWith(`${path}/`))
+        ? linkedRoot ? null : parentFolder(path)
+        : current,
+    );
+  };
+  const goUp = () => {
+    if (!browsing) {
+      const path = explorer.activePath;
+      if (!path) return;
+      setTreeFolder(parentFolder(path));
+      setTreeReveal({ path, nonce: Date.now() });
+      changeFace("browse", true);
+      return;
+    }
+    if (!treeFolder) return;
+    setTreeCollapse({ path: treeFolder, nonce: Date.now() });
+    setTreeFolder(linkedRoots.current.has(treeFolder) ? null : parentFolder(treeFolder));
+  };
+  const submitFolderPath = (path: string) => {
+    void runtime.workspace.readTree(path, { maxDepth: 0, maxItems: 1 }).then(
+      ({ root }) => {
+        if (root?.is_dir) {
+          setTreeFolder(path);
+          setTreeReveal({ path, nonce: Date.now(), openSelf: true });
+          return;
+        }
+        openProjectFile(path);
+      },
+      () => openProjectFile(path),
+    );
+  };
+  const treeNavigation = {
+    reveal: treeReveal,
+    collapse: treeCollapse,
+    openPaths,
+    onFolderChange: onTreeFolderChange,
+  };
+
   const workspaceTree = (
     <FileTreePane
       tree={explorer.tree}
+      projectId={activeProjectId}
       loading={explorer.treeLoading}
       error={explorer.treeError}
       activePath={explorer.activePath}
@@ -306,42 +391,82 @@ export function ExplorerSurface({
     />
   );
 
-  return (
-    <section className="explorer-surface" data-files-mode={browsing ? "browse" : "edit"}>
-      {browsing || browserVisited ? (
-        <section aria-label="Files browser" className="explorer-browser-face" hidden={!browsing}>
-          <div className="explorer-browser-toolbar">
-            {canChangeFace ? (
-              <Button
-                ref={browserBackButton}
-                type="button"
-                variant="ghost"
-                size="xs"
-                onClick={() => changeFace("edit", true)}
-              >
-                <ArrowLeft size={14} aria-hidden="true" />
-                Back to Editor
-              </Button>
-            ) : null}
-          </div>
-          <div className="explorer-browser-scroll">
-            <ProjectFilesTree onOpenFile={openProjectFile} activePath={explorer.activePath} />
-            {explorer.tree || explorer.treeError || explorer.workingDir ? (
-              <section className="explorer-browser-workspace" aria-label="Working folder">
-                <h2>Working folder</h2>
-                {workspaceTree}
-              </section>
-            ) : null}
-          </div>
+  // Layouts saved before files-v5a may still call this pane "Editor".
+  const paneTitle = pane?.title;
+  const paneId = pane?.id;
+  useEffect(() => {
+    if (!paneId || !updatePaneParams || paneTitle === FILES_SURFACE_TITLE) return;
+    updatePaneParams(paneId, { filesMode: mode }, { title: FILES_SURFACE_TITLE });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [paneId, paneTitle]);
+
+  const allFilesPane = canChangeFace && (browsing || browserVisited) ? (
+    <div className="explorer-browser-scroll">
+      {browsing && runtime.info.kind === "remote" && runtime.windows.pickFilePath ? (
+        <FileUpload
+          key={JSON.stringify([surfaceId, activeProjectId, explorer.fileVisit])}
+          pick={runtime.windows.pickFilePath}
+          onOpen={openProjectFile}
+        />
+      ) : null}
+      <ProjectFilesTree
+        onOpenFile={openProjectFile}
+        activePath={explorer.activePath}
+        navigation={treeNavigation}
+      />
+      {explorer.tree || explorer.treeError || explorer.workingDir ? (
+        <section className="explorer-browser-workspace" aria-label="Working folder">
+          <h2>Working folder</h2>
+          {workspaceTree}
         </section>
       ) : null}
+    </div>
+  ) : null;
+  const sideTree = sideTreeOpen ? (
+    <section className="file-tree-pane files-side-tree" aria-label="File tree">
+      <header className="files-side-tree-head">
+        <span>All files</span>
+        <IconButton
+          aria-label="Hide file tree"
+          onClick={() => explorer.setTreeOpen(false)}
+          title="Hide the tree"
+          type="button"
+          variant="ghost"
+        >
+          <PanelLeftClose size={14} />
+        </IconButton>
+      </header>
+      <div className="files-side-tree-scroll">
+        <ProjectFilesTree
+          onOpenFile={openProjectFile}
+          activePath={explorer.activePath}
+          navigation={{ openPaths, reveal: treeReveal }}
+        />
+      </div>
+    </section>
+  ) : null;
+  const filesRail: FilesRailControls | undefined = canChangeFace ? {
+    browsing,
+    allFilesPane,
+    onShowAllFiles: () => {
+      if (!browsing) changeFace("browse", true);
+    },
+    onUp: goUp,
+    upDisabled: browsing ? !treeFolder : !explorer.activePath,
+    upLabel: browsing ? "Up one folder" : "Show this file in All files",
+    folderPath: treeFolder,
+    onSubmitFolderPath: submitFolderPath,
+    showTreeToggle: !phone && !browsing && !versions.panelPath,
+  } : undefined;
+
+  return (
+    <section className="explorer-surface" data-files-mode={browsing ? "browse" : "edit"}>
       <div
         ref={bodyRef}
         className="explorer-body"
-        aria-label="Editor"
+        aria-label={canChangeFace ? "Files" : "Editor"}
         role="region"
         tabIndex={-1}
-        hidden={browsing}
         data-file-tree-open={sidePaneOpen ? "true" : "false"}
         data-left-pane-open={leftPaneOpen ? "true" : "false"}
         data-comments-pane-open={commentsPaneOpen ? "true" : "false"}
@@ -379,7 +504,7 @@ export function ExplorerSurface({
           newFileTabActive={explorer.newFileTabActive}
           treeOpen={legacyTreeOpen}
           visible={!browsing}
-          onBrowseFiles={canChangeFace ? () => changeFace("browse", true) : undefined}
+          filesRail={filesRail}
           onBrowsingBlockedChange={setEditorBusy}
           sidePaneOpen={sidePaneOpen}
           versionHistoryOpen={Boolean(versions.panelPath)}
@@ -447,7 +572,7 @@ export function ExplorerSurface({
                 onSelect={(item) => void versions.selectVersion(item)}
                 onLoadOlder={() => void versions.loadOlder()}
               />
-            ) : legacyTreeOpen ? workspaceTree : null
+            ) : legacyTreeOpen ? workspaceTree : sideTree
           }
           commentsResizeHandle={
             commentsPaneOpen ? (
@@ -489,10 +614,20 @@ export function ExplorerSurface({
               explorer.toggleTree();
             }
           }}
-          onSelectFile={explorer.selectOpenFileTab}
+          onSelectFile={(path) => {
+            // A file sub-tab is highlighted: the body shows that file.
+            changeFace("edit", true);
+            explorer.selectOpenFileTab(path);
+          }}
           onCloseFile={explorer.closeOpenFile}
-          onNewTab={explorer.startNewFileTab}
-          onOpenPath={openPath}
+          onNewTab={() => {
+            changeFace("edit", true);
+            explorer.startNewFileTab();
+          }}
+          onOpenPath={(path) => {
+            changeFace("edit");
+            openPath(path);
+          }}
           onChooseFile={runtime.windows?.pickFilePath}
           onCreateFile={createFile}
           onOpenDefault={openDefaultPath}
@@ -515,6 +650,46 @@ export function ExplorerSurface({
 }
 
 export const FilesSurface = ExplorerSurface;
+
+/** Scoped to this All files visit. Leaving the tree retires the chooser. */
+function FileUpload({ pick, onOpen }: {
+  pick: () => Promise<string | null | undefined>;
+  onOpen: (path: string) => void;
+}) {
+  const [pending, setPending] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const here = useRef(false);
+  useLayoutEffect(() => {
+    here.current = true;
+    return () => { here.current = false; };
+  }, []);
+  const upload = async () => {
+    setPending(true);
+    setFailed(false);
+    const path = await pick().catch(() => undefined);
+    if (!here.current) return;
+    setPending(false);
+    if (path === null) return;
+    if (path?.startsWith("/")) onOpen(path);
+    else setFailed(true);
+  };
+  return (
+    <div className="files-upload">
+      <Button type="button" variant="ghost" onClick={upload} disabled={pending}>
+        <Upload size={16} aria-hidden="true" />
+        {pending ? "Uploading…" : "Upload file"}
+      </Button>
+      {failed ? <span role="alert">Upload failed. Choose a file up to 20 MiB and try again.</span> : null}
+    </div>
+  );
+}
+
+function parentFolder(path: string): string | null {
+  const trimmed = path.replace(/\/+$/, "");
+  const index = trimmed.lastIndexOf("/");
+  if (index < 0) return null;
+  return index === 0 ? "/" : trimmed.slice(0, index);
+}
 
 async function openFileWithProjectRoot({
   openFile,

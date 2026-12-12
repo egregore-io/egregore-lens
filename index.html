@@ -2,14 +2,31 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <link rel="icon" type="image/png" sizes="16x16" href="/favicon.png" />
-    <link rel="icon" type="image/png" sizes="32x32" href="/favicon@2x.png" />
-    <link rel="icon" type="image/svg+xml" sizes="any" href="/favicon.svg" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <link rel="icon" type="image/png" sizes="16x16" href="./favicon.png" />
+    <link rel="icon" type="image/png" sizes="32x32" href="./favicon@2x.png" />
+    <link rel="icon" type="image/svg+xml" sizes="any" href="./favicon.svg" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, interactive-widget=resizes-content" />
     <title>Egregore Lens</title>
   </head>
   <body>
-    <div id="root"></div>
-    <script type="module" src="/src/app/main.tsx"></script>
+    <div id="root">
+      <section hidden data-lens-boot role="status">
+        <img alt="" width="56" height="56" />
+        <span>Opening Lens…</span>
+        <a href="./">Reload Lens</a>
+      </section>
+    </div>
+    <script>
+      // Independent of the module graph: a lost entry, stylesheet or chunk
+      // must still leave the phone with a way back to the workbench.
+      if (/^https?:$/.test(location.protocol) && location.pathname.startsWith("/lens/") && !window.lensElectron) {
+        const boot = document.querySelector("[data-lens-boot]");
+        boot.style.cssText = "position:fixed;inset:0;display:grid;justify-items:center;align-content:center;gap:16px;color-scheme:dark;color:CanvasText;background:Canvas;font:500 15px system-ui";
+        boot.querySelector("img").src = "./lens-mobile-512.png";
+        boot.querySelector("a").style.cssText = "color:inherit;padding:12px";
+        boot.hidden = false;
+      }
+    </script>
+    <script type="module" src="/src/app/entry.ts"></script>
   </body>
 </html>

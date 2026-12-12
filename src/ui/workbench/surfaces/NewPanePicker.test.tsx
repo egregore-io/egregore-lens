@@ -105,7 +105,7 @@ describe("NewPanePicker", () => {
 
     render(<NewPanePicker {...renderProps()} />);
 
-    expect(screen.getByRole("button", { name: /^Files\b/ })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Files" })).toBeTruthy();
     expect(screen.getByRole("button", { name: /terminal/i })).toBeTruthy();
     expect(screen.getByRole("button", { name: /side chat/i })).toBeTruthy();
     expect(screen.getByRole("button", { name: /notes/i })).toBeTruthy();
@@ -142,7 +142,7 @@ describe("NewPanePicker", () => {
     registerNativePanePickerContributions();
 
     render(<NewPanePicker {...renderProps({ contextScopeBinding })} />);
-    fireEvent.click(screen.getByRole("button", { name: /^Files\b/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Files" }));
 
     expect(convertSurface).toHaveBeenCalledWith(
       "surface-picker",
@@ -153,14 +153,16 @@ describe("NewPanePicker", () => {
     );
   });
 
-  it("opens the rail Editor as native Files and sends center Editor through navigation", () => {
+  it("v5a: offers one Files rail element (no separate Editor) and Files in center through navigation", () => {
     registerNativePanePickerContributions();
     render(<NewPanePicker {...renderProps()} />);
-    fireEvent.click(screen.getByTestId("newpane-editor"));
+    expect(screen.queryByTestId("newpane-editor")).toBeNull();
+    expect(screen.queryByRole("button", { name: /editor/i })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Files" }));
     expect(convertSurface).toHaveBeenCalledWith("surface-picker", expect.objectContaining({
-      kind: "files", title: "Editor", regionAffinity: "right",
+      kind: "files", title: "Files", regionAffinity: "right",
     }));
-    fireEvent.click(screen.getByTestId("newpane-editor-center"));
+    fireEvent.click(screen.getByRole("button", { name: "Files in center" }));
     expect(navigationTo).toHaveBeenCalledWith({ kind: "files" });
   });
 });

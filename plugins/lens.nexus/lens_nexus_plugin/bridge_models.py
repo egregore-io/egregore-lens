@@ -480,6 +480,37 @@ class NexusDmAgentArgs(_Camel):
         return clean
 
 
+class NexusBoardNotificationArgs(_Camel):
+    """Send an Action Board automation notification to one agent via
+    ``POST /api/v1/notifications`` with server-fixed ``source="lens.action-board"``.
+    Callers cannot supply or spoof ``source``."""
+
+    model_config = ConfigDict(populate_by_name=True, serialize_by_alias=True, extra="forbid")
+
+    agent_id: StrictStr = Field(alias="agentId", min_length=1, max_length=256)
+    message: StrictStr = Field(min_length=1, max_length=20_000)
+    idempotency_key: StrictStr = Field(
+        alias="idempotencyKey", min_length=1, max_length=128, pattern=r"^[A-Za-z0-9._:-]+$"
+    )
+    expected_gateway_url: StrictStr | None = Field(
+        default=None, alias="expectedGatewayUrl", min_length=1, max_length=512
+    )
+
+    @field_validator("agent_id")
+    @classmethod
+    def _non_blank_agent_id(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("agentId must not be empty")
+        return value
+
+    @field_validator("expected_gateway_url")
+    @classmethod
+    def _non_blank_optional_gateway(cls, value: str | None) -> str | None:
+        if value is not None and not value.strip():
+            raise ValueError("expectedGatewayUrl must not be empty")
+        return value
+
+
 class NexusDmAgentResult(_Camel):
     """``accepted``: the Gateway acknowledged it with ``messageId``.
     ``refused``: nothing was sent. ``unknown``: it may have been sent; a

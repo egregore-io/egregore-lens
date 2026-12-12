@@ -1,0 +1,11 @@
+{
+  "appId": "io.egregorelabs.lens.phone",
+  "appName": "Lens",
+  "webDir": "../dist",
+  "loggingBehavior": "none",
+  "android": {
+    "allowMixedContent": false,
+    "webContentsDebuggingEnabled": false,
+    "adjustMarginsForEdgeToEdge": "disable"
+  }
+}

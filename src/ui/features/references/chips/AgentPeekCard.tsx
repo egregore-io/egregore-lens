@@ -15,6 +15,7 @@ import {
   ChevronUp,
   CircleHelp,
   Folder,
+  MessagesSquare,
   MessageSquareWarning,
   Moon,
   PanelRight,
@@ -24,6 +25,7 @@ import {
   X,
 } from "lucide-react";
 import { Identicon } from "@/ui/design/primitives";
+import { usePhoneLayout } from "@/ui/design/utils/phonePeek";
 import { JobRoleIcon, jobRoleColorVar } from "@/ui/design/patterns/badges/jobRoleVisuals";
 import { formatRelativeTime } from "@/ui/design/utils/relativeTime";
 import { resolveJobRole, useJobRoles } from "@/stores/workbench/appChrome/jobRolesSettings";
@@ -133,6 +135,7 @@ export function AgentPeekCard({
   onClose?: () => void;
   focusInputRequest?: number;
 }) {
+  const phone = usePhoneLayout();
   const currentKey = () => scopedPeekKey(target.reference.kind, target.entry);
   const peekKey = useSyncExternalStore(subscribeScopedReferences, currentKey, currentKey);
   const [session, setSession] = useState<AgentPeekSession | null>(null);
@@ -244,8 +247,8 @@ export function AgentPeekCard({
 
   const name = data?.name ?? fallbackName;
   const { displayName, peerNode } = splitPeerAgentName(name);
-  const onOpenMain = data?.openMain ?? actions.openMain;
-  const onOpenRail = data?.openRail ?? actions.open;
+  const onOpenMain = data?.openMain ?? actions.openMain ?? (phone ? actions.open : undefined);
+  const onOpenRail = phone ? undefined : data?.openRail ?? actions.open;
   const headerPrimaryAction = onOpenMain ?? onOpenRail;
 
   const triggerOpenMain = () => {
@@ -338,6 +341,7 @@ export function AgentPeekCard({
       ? [message]
       : [{ ...message, body: decoded, decoded: true }];
   });
+  const visibleMessages = phone ? messages.slice(-2) : messages;
   const lastMessage = messages.length > 0 ? messages[messages.length - 1] : null;
   const settledNotice = !waitingRequest ? data.settledNotice ?? null : null;
 
@@ -403,7 +407,7 @@ export function AgentPeekCard({
     ? "Offline"
     : data.cannotSendReason
       ? data.cannotSendReason
-      : `Message ${name}`;
+      : phone ? `Reply to ${displayName}…` : `Message ${name}`;
 
   const head = (
       <div className="lens-peek-row lens-agent-peek-head">
@@ -442,10 +446,10 @@ export function AgentPeekCard({
                 @{peerNode}
               </span>
             ) : null}
-            <HarnessIcon harness={data.harness} />
+            {!phone && <HarnessIcon harness={data.harness} />}
             {visualState ? <StateBadge state={visualState} /> : null}
           </div>
-          {visualState?.kind === "working" && data.liveTool ? (
+          {phone ? null : visualState?.kind === "working" && data.liveTool ? (
             <div className="lens-agent-peek-live" title={`Running now: ${data.liveTool.title}`}>
               <span className="lens-agent-peek-spin" aria-hidden="true" />
               <Terminal className="lens-agent-peek-live-icon" aria-hidden="true" />
@@ -460,7 +464,7 @@ export function AgentPeekCard({
           )}
         </div>
         <div className="lens-agent-peek-ctl">
-          {onOpenMain ? (
+          {!phone && onOpenMain ? (
             <button
               type="button"
               className="lens-agent-peek-icb"
@@ -488,7 +492,7 @@ export function AgentPeekCard({
 
   const body = (
     <>
-      {resolvedJobRole ? (
+      {!phone && resolvedJobRole ? (
         <div className="lens-agent-peek-roles" data-testid="agent-peek-roles-meta">
           <span className="lens-agent-peek-role-item">
             <span className="lens-agent-peek-role-key">Job role</span>
@@ -592,7 +596,7 @@ export function AgentPeekCard({
             }}
           >
             {messages.length > 0 ? (
-              messages.map((message: AgentPeekMessage) => (
+              visibleMessages.map((message: AgentPeekMessage) => (
                 <div
                   key={message.id}
                   className={message.mine ? "lens-agent-peek-msg is-mine" : "lens-agent-peek-msg"}
@@ -605,7 +609,7 @@ export function AgentPeekCard({
                     streaming={message.streaming}
                     alreadyDecoded
                     showCopy
-                    whenLabel={message.when ? clock(message.when) : undefined}
+                    whenLabel={!phone && message.when ? clock(message.when) : undefined}
                   />
                 </div>
               ))
@@ -730,6 +734,11 @@ export function AgentPeekCard({
 
   const foot = (
     <>
+      {phone && headerPrimaryAction && (
+        <button type="button" className="lens-phone-sheet-action" onClick={triggerPrimaryHeader}>
+          <MessagesSquare size={20} aria-hidden="true" /> Open chat
+        </button>
+      )}
       {expanded ? (
         <>
           {sendError ? (
@@ -773,7 +782,7 @@ export function AgentPeekCard({
         </>
       ) : null}
 
-      <button
+      {!phone && <button
         ref={chevronRef}
         type="button"
         className="lens-agent-peek-chevron"
@@ -783,7 +792,7 @@ export function AgentPeekCard({
         onClick={onExpand}
       >
         {expanded ? <ChevronUp aria-hidden="true" /> : <ChevronDown aria-hidden="true" />}
-      </button>
+      </button>}
     </>
   );
 

@@ -59,6 +59,9 @@ describe("lane channel", () => {
     native?.({ payload: encoded({ t: "gap", reason: "evicted" }) });
     expect(events).toEqual([1, 2]);
     expect(gaps).toEqual(["evicted"]);
+    native?.({ payload: encoded({ t: "gap", reason: "reset" }) });
+    native?.({ payload: encoded({ t: "event", event: envelope(1) }) });
+    expect(events).toEqual([1, 2, 1]);
 
     sub.close();
     expect(unlisten).toHaveBeenCalledTimes(1);

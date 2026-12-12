@@ -42,6 +42,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   cleanup();
+  delete document.documentElement.dataset.lensMobile;
   resetSurfaceHeadersForTest();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
@@ -74,6 +75,16 @@ function mount(titles: string[]) {
   );
   return { view, opened, get layout() { return layout; } };
 }
+
+it("phone tab changes show the chat body without a desktop tab strip", () => {
+  document.documentElement.dataset.lensMobile = "1";
+  vi.stubGlobal("matchMedia", () => ({ matches: true, addEventListener() {}, removeEventListener() {} }));
+  const { view, layout } = mount(["A", "B"]);
+  const root = Object.values(layout.state.surfaces).find(s => s.kind === "chat")!;
+  act(() => layout.focusSurface(root.id));
+  expect(view.getByText("body:New conversation")).toBeTruthy();
+  expect(view.container.querySelector(".lens-pane-tabs")).toBeNull();
+});
 
 const strips = (container: HTMLElement) =>
   Array.from(container.querySelectorAll<HTMLElement>("[data-pane-tabs]"));

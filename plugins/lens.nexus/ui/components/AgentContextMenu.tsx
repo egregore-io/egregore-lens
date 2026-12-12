@@ -636,7 +636,7 @@ export function AgentContextMenuContent({
         </ContextMenuItem>
       ) : null}
       {onOpenInRail ? (
-        <ContextMenuItem onSelect={onOpenInRail}>
+        <ContextMenuItem data-desktop-rail-action="" onSelect={onOpenInRail}>
           {opensAsDm ? "Open DM in rail" : "Open agent session in rail"}
         </ContextMenuItem>
       ) : null}

@@ -36,7 +36,7 @@ function WorkbenchToasts({ startBackgroundRequests = false }: { startBackgroundR
 
 export default function App() {
   const search =
-    typeof window !== "undefined"
+    typeof window !== "undefined" && !document.documentElement.dataset.lensMobile
       ? new URLSearchParams(window.location.search)
       : null;
 

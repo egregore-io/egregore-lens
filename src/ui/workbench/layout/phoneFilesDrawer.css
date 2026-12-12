@@ -1,0 +1,79 @@
+html[data-lens-phone] {
+  & .lens-files-scrim {
+    position: fixed;
+    inset: 0;
+    z-index: calc(var(--lens-z-floating) + 1);
+    background: color-mix(in srgb, var(--lens-chrome-bg) 62%, transparent);
+    touch-action: manipulation;
+  }
+  & .lens-tiled-content-row > [data-phone-files-drawer] {
+    --drawer-gap: clamp(24px, 8vw, 56px);
+    --drawer-top: var(--phone-head);
+    --drawer-bottom: var(--phone-bottom);
+    position: fixed;
+    top: calc(var(--mobile-top, 0px) + env(safe-area-inset-top) + var(--drawer-top));
+    right: env(safe-area-inset-right);
+    left: calc(env(safe-area-inset-left) + var(--drawer-gap));
+    height: calc(var(--mobile-height, 100dvh) - env(safe-area-inset-top) - var(--drawer-top) - var(--drawer-bottom));
+    z-index: calc(var(--lens-z-floating) + 2);
+    background: var(--lens-bg-tertiary);
+    border-inline-start: 1px solid var(--lens-border-strong);
+    border-radius: calc(2 * var(--lens-radius-xl)) 0 0 calc(2 * var(--lens-radius-xl));
+    box-sizing: border-box;
+    padding-block-start: 44px;
+    transform: translateX(var(--drawer-drag, 0));
+    overscroll-behavior: contain;
+  }
+  & [data-phone-files-drawer]:has(> .lens-files-grip[aria-expanded=true]) {
+    --drawer-top: 0px;
+    --drawer-bottom: env(safe-area-inset-bottom);
+    --drawer-gap: 0px;
+  }
+  & :is(.lens-files-grip, .lens-files-drawer-head) {
+    touch-action: none;
+    user-select: none;
+    cursor: ew-resize;
+  }
+  & .lens-files-drawer-head {
+    position: absolute;
+    inset: 0 0 auto 0;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding-inline-start: 16px;
+    font: 550 18px/1.4 var(--lens-font-ui);
+    color: var(--lens-text-primary);
+  }
+  & .lens-files-drawer-head button {
+    display: grid;
+    place-items: center;
+    width: 44px;
+    height: 44px;
+    padding: 0;
+    background: transparent;
+    border: 0;
+    color: var(--lens-text-secondary);
+    cursor: pointer;
+  }
+  & .lens-files-grip {
+    flex: none;
+    display: grid;
+    place-items: center;
+    width: 28px;
+    padding: 0;
+    border: 0;
+    background: transparent;
+  }
+  & .lens-files-grip::before {
+    content: "";
+    width: 4px;
+    height: 40px;
+    border-radius: var(--lens-radius-full);
+    background: var(--lens-text-secondary);
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  [data-phone-files-drawer] { animation: lens-files-slide-in 160ms ease-out; }
+  @keyframes lens-files-slide-in { from { transform: translateX(100%); } }
+}

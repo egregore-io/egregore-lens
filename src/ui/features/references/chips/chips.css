@@ -2433,3 +2433,45 @@ code .lens-refchip .lens-refchip-avatar {
   font-family: var(--lens-font-mono);
   font-size: calc(var(--lens-font-ui-size) * 0.72);
 }
+
+/* T-1300: the chip is unchanged. Only a phone visit replaces the hover frame. */
+html[data-lens-phone] {
+  & .lens-phone-sheet .lens-hovercard-content.lens-peek[data-peek] {
+    --peek-max-height: max(218px, calc(var(--sheet-height) - var(--sheet-padding) - 29px));
+    flex: none;
+    width: 100%; min-width: 0; max-width: 100%; max-height: var(--peek-max-height);
+    border: 0; padding: 0; border-radius: 0; background: transparent;
+    box-shadow: none; animation: none; font-size: 15px;
+  }
+  & .lens-phone-sheet:has(.lens-peek-shell) .lens-phone-sheet-head {
+    position: absolute; top: 28px; right: 16px; z-index: 1;
+  }
+  & .lens-phone-sheet:has(.lens-peek-shell) .lens-phone-sheet-head h2 {
+    position: absolute; clip-path: inset(50%); width: 1px; height: 1px;
+  }
+  & .lens-phone-sheet .lens-peek-shell-head {
+    min-height: 48px; padding-right: 44px;
+  }
+  & .lens-phone-sheet .lens-peek-who { font-size: 18px; }
+  & .lens-phone-sheet .lens-peek-quick-actions {
+    flex-wrap: wrap; padding-inline: 0;
+  }
+  & .lens-phone-sheet :is(.lens-peek-btn,.lens-peek-action,.lens-agent-peek-icb) {
+    min-height: 44px; min-width: 44px; font-size: 14px;
+  }
+  & .lens-phone-sheet .lens-peek-btn-primary {
+    flex: 1 0 100%; border-radius: var(--lens-radius-xl);
+    background: var(--lens-text-primary); color: var(--lens-bg-primary);
+  }
+  & .lens-phone-sheet .lens-agent-peek-list {
+    max-height: max(48px, calc(var(--peek-max-height) - 178px));
+  }
+  & .lens-phone-sheet[data-tall] :is(.lens-hovercard-content.lens-peek, .lens-peek-shell, .lens-peek-shell-body, .lens-hovercard-content.lens-peek > div) {
+    flex-grow: 1;
+  }
+  & .lens-phone-sheet .lens-agent-peek-comp {
+    margin: 8px 0 0; padding: 4px 4px 4px 16px;
+    border-color: var(--lens-border-strong); background: var(--lens-bg-primary);
+  }
+  & .lens-phone-sheet .lens-agent-peek-send { width: 44px; height: 44px; }
+}

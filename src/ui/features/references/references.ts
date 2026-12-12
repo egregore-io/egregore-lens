@@ -198,6 +198,9 @@ export type AgentPeekSettledNotice = Readonly<{
 /** Live state projected by an agent peek session. */
 export type AgentPeekLiveState = Readonly<{
   name: string;
+  model?: string | null;
+  usage?: string | null;
+  turnActive?: boolean;
   harness?: string | null;
   jobRole?: string | null;
   authRole?: string | null;

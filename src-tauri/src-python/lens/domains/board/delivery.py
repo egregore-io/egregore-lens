@@ -1,0 +1,145 @@
+"""Outgoing notification delivery and live runtime-fact queries via lens.nexus (T-1297).
+
+Only rendered notifications leave Lens through ``lens.nexus``; Nexus has no item,
+project, or role model. Runtime facts fail closed (``fresh=False``) when Nexus is
+unreachable or stale.
+"""
+from __future__ import annotations
+
+import asyncio
+import logging
+from typing import Any
+
+logger = logging.getLogger(__name__)
+
+
+def _run_coro(coro: Any) -> Any:
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return asyncio.run(coro)
+    # Called inside an active event loop: run in a helper thread with its own loop.
+    import concurrent.futures
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+        return pool.submit(asyncio.run, coro).result(timeout=15)
+
+
+async def _resolve_agent_id_by_name(app_handle: Any, recipient: str) -> tuple[str | None, str | None]:
+    """Look up a member's durable ``agentId`` and display ``name`` from ``nexus.members``."""
+    from lens.runtime.command import dispatch
+
+    try:
+        res = await dispatch("nexus.members", {}, app_handle)
+        data = res.model_dump(by_alias=True) if hasattr(res, "model_dump") else (res if isinstance(res, dict) else {})
+        members = data.get("members") if isinstance(data, dict) else []
+        if not isinstance(members, list):
+            return None, None
+        target = recipient.strip()
+        for m in members:
+            if not isinstance(m, dict):
+                continue
+            aid = str(m.get("agentId") or m.get("agent_id") or "").strip()
+            name = str(m.get("name") or "").strip()
+            if aid and (aid == target or name == target):
+                return aid, name or None
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("resolve_agent_id_by_name failed: %s", exc)
+    return None, None
+
+
+async def deliver_via_lens_nexus_async(
+    app_handle: Any,
+    recipient_id: str,
+    body: str,
+    *,
+    priority: str = "normal",
+    idempotency_key: str,
+    gateway_url: str | None = None,
+) -> str:
+    """Deliver one rendered notification through the Action Board notification command
+    (``nexus.notify_board_agent`` -> ``POST /api/v1/notifications`` with server-fixed
+    ``source="lens.action-board"``), never under the human operator's DM identity."""
+    from lens.runtime.command import dispatch
+
+    target = recipient_id.strip()
+    agent_id: str | None = target if target.startswith("a_") else None
+    if agent_id is None:
+        resolved_id, _resolved_name = await _resolve_agent_id_by_name(app_handle, target)
+        agent_id = resolved_id
+    if not agent_id:
+        raise RuntimeError(
+            f"cannot resolve Nexus agentId for {target!r}; refusing to fall back to operator DM"
+        )
+
+    payload: dict[str, Any] = {
+        "agentId": agent_id,
+        "message": body,
+        "idempotencyKey": idempotency_key,
+    }
+    if gateway_url:
+        payload["expectedGatewayUrl"] = gateway_url
+
+    res = await dispatch("nexus.notify_board_agent", payload, app_handle)
+    data = res.model_dump(by_alias=True) if hasattr(res, "model_dump") else (res if isinstance(res, dict) else {})
+    status = str(data.get("status") or "")
+    if status != "accepted":
+        raise RuntimeError(f"nexus.notify_board_agent refused ({status}): {data.get('reason') or 'unknown'}")
+    return str(data.get("messageId") or idempotency_key)
+
+
+def make_nexus_sender(app_handle: Any, *, gateway_url: str | None = None):
+    """Build a synchronous sender callback compatible with hooks.flush_due_intents / evaluate_reminders."""
+    def _send(recipient_id: str, body: str, *, priority: str, idempotency_key: str) -> str:
+        return str(
+            _run_coro(
+                deliver_via_lens_nexus_async(
+                    app_handle,
+                    recipient_id,
+                    body,
+                    priority=priority,
+                    idempotency_key=idempotency_key,
+                    gateway_url=gateway_url,
+                )
+            )
+        )
+
+    return _send
+
+
+async def collect_nexus_runtime_facts_async(app_handle: Any) -> dict[str, dict[str, Any]]:
+    """Query fresh runtime facts (presence, active turn, running subagents) from lens.nexus.
+    Returns empty dict (fail-closed: no agent is considered idle) if Nexus is unreachable."""
+    from lens.runtime.command import dispatch
+
+    facts: dict[str, dict[str, Any]] = {}
+    try:
+        res = await dispatch("nexus.members", {}, app_handle)
+        data = res.model_dump(by_alias=True) if hasattr(res, "model_dump") else (res if isinstance(res, dict) else {})
+        members = data.get("members") if isinstance(data, dict) else []
+        if not isinstance(members, list):
+            return facts
+        for member in members:
+            if not isinstance(member, dict):
+                continue
+            aid = str(member.get("agentId") or member.get("id") or member.get("name") or "").strip()
+            if not aid:
+                continue
+            presence = str(member.get("presence") or "").lower()
+            subagents = member.get("subagents") if isinstance(member.get("subagents"), list) else []
+            live_subagents = sum(1 for s in subagents if isinstance(s, dict) and s.get("live") is True)
+            bg_tasks = int(member.get("backgroundTasks") or 0)
+            turn_active = presence == "busy" or bool(member.get("turnActive"))
+            fresh = presence in ("online", "busy")
+            facts[aid] = {
+                "fresh": fresh,
+                "turnActive": turn_active,
+                "backgroundTasks": bg_tasks,
+                "liveSubagents": live_subagents,
+            }
+            name = str(member.get("name") or "").strip()
+            if name and name != aid:
+                facts[name] = facts[aid]
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("collect_nexus_runtime_facts failed closed: %s", exc)
+    return facts

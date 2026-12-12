@@ -280,6 +280,7 @@ export function MarkdownPathLink({
               </Button>
               <Button
                 className="lens-path-link-hovercard-action"
+                data-desktop-rail-action=""
                 onClick={openInRail}
                 size="xs"
                 variant="outline"

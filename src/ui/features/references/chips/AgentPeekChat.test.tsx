@@ -14,6 +14,14 @@ import { resetReferenceDataForTests } from "./referenceData";
 import { PEEK_CLOSE_DELAY_MS } from "./ReferencePeek";
 
 const GATEWAY = { gateway: "http://g" };
+let lastOverlay: { restore: () => boolean; id?: string } | undefined;
+const mounted = new Map<string, () => boolean>();
+vi.mock("@/lib/phoneHistory", () => ({
+  usePhoneOverlay(open: boolean, restore: () => boolean, id?: string) {
+    if (open) lastOverlay = { restore, id };
+    if (id) mounted.set(id, restore);
+  },
+}));
 
 type AgentStateHarness = {
   state: AgentPeekLiveState;
@@ -104,17 +112,148 @@ const agentChip = (name = "Bravo") =>
   screen.getByRole("button", { name: new RegExp(`@${name}`) });
 
 beforeEach(() => {
+  lastOverlay = undefined;
+  mounted.clear();
   resetReferenceDataForTests();
   resetAgentPeekDraftsForTests();
 });
 
 afterEach(async () => {
+  delete document.documentElement.dataset.lensMobile;
+  vi.unstubAllGlobals();
   for (const dispose of disposers.splice(0)) dispose();
   cleanup();
   await act(async () => undefined);
 });
 
 describe("agent peek card with chat in place", () => {
+  it.each([".lens-phone-sheet-overlay", ".lens-phone-sheet"])("paints a phone peek on tap and takes the second tap through %s", selector => {
+    document.documentElement.dataset.lensMobile = "1";
+    vi.stubGlobal("matchMedia", () => ({ matches: true, addEventListener() {}, removeEventListener() {} }));
+    vi.stubGlobal("PointerEvent", MouseEvent);
+    const ctx = createAgentHarness({ name: "Bravo@agent-box" });
+    render(<ReferenceScope value={GATEWAY}><ReferenceText text="Ask @Bravo@agent-box" /></ReferenceScope>);
+    const tap = (target: Element) => {
+      const point = { button: 0, clientX: 75, clientY: 317, detail: 1 };
+      fireEvent.pointerDown(target, point);
+      fireEvent.pointerUp(target, point);
+      fireEvent.click(target, point);
+    };
+    tap(agentChip("Bravo@agent-box"));
+    // Synchronous shell, even before a cold chunk or network lookup resolves.
+    expect(document.querySelector(selector)).toBeTruthy();
+    const visit = lastOverlay;
+    expect(visit?.id).toBeTruthy();
+    expect(ctx.openRailSpy).not.toHaveBeenCalled();
+    tap(document.querySelector(selector)!);
+    expect(ctx.openRailSpy).toHaveBeenCalledExactlyOnceWith(
+      { target: "Bravo@agent-box" }, expect.objectContaining({ label: "Bravo@agent-box" }),
+    );
+    expect(screen.queryByRole("dialog")).toBeNull();
+    act(() => { expect(visit?.restore()).toBe(true); });
+    expect(screen.getByRole("dialog", { name: "@Bravo@agent-box preview" })).toBeTruthy();
+    expect(ctx.openRailSpy).toHaveBeenCalledOnce();
+  });
+  it("only restores the original phone peek on a matching remount, never a stale peer", () => {
+    document.documentElement.dataset.lensMobile = "1";
+    vi.stubGlobal("matchMedia", () => ({ matches: true, addEventListener() {}, removeEventListener() {} }));
+    const ctx = createAgentHarness({ name: "Bravo@agent-box" });
+    const chat = <ReferenceScope value={GATEWAY}><ReferenceText text="Ask @Bravo@agent-box" /></ReferenceScope>;
+    const original = render(chat);
+    fireEvent.click(agentChip("Bravo@agent-box"));
+    const visit = lastOverlay!;
+    expect(visit?.id).toBeTruthy();
+    original.unmount();
+    expect(visit.restore()).toBe(false);
+    mounted.clear();
+    render(chat);
+    act(() => { expect(mounted.get(visit.id!)?.()).toBe(true); });
+    expect(screen.getByRole("dialog", { name: "@Bravo@agent-box preview" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Close" }));
+    ctx.emit({ name: "Other" });
+    expect(mounted.get(visit.id!)?.()).toBe(false);
+  });
+  it("keeps the qualified peer identity on phone, cancelling a hold on scroll and opening once on double tap", async () => {
+    document.documentElement.dataset.lensMobile = "1";
+    vi.stubGlobal("matchMedia", () => ({ matches: true, addEventListener() {}, removeEventListener() {} }));
+    vi.stubGlobal("PointerEvent", MouseEvent);
+    const ctx = createAgentHarness({ name: "Bravo@agent-box" });
+    render(<ReferenceScope value={GATEWAY}><ReferenceText text="Ask @Bravo@agent-box" /></ReferenceScope>);
+    const chip = agentChip("Bravo@agent-box");
+    expect(chip.getAttribute("data-peer-agent")).toBe("true");
+    expect(chip.querySelector(".lens-refchip-label")?.getAttribute("data-label")).toBe("Bravo");
+    expect(chip.getAttribute("data-peer-colour")).toBeTruthy();
+    fireEvent.pointerDown(chip, { button: 0, clientY: 8 });
+    fireEvent.pointerMove(chip, { clientY: 40 });
+    fireEvent.pointerCancel(chip);
+    await waitMs(575);
+    expect(screen.queryByRole("menu")).toBeNull();
+    for (let i = 0; i < 2; i++) {
+      fireEvent.pointerDown(chip, { button: 0 });
+      fireEvent.pointerUp(chip);
+      fireEvent.click(chip);
+    }
+    expect(ctx.openRailSpy).toHaveBeenCalledOnce();
+    expect(ctx.openRailSpy.mock.calls[0]?.[0]).toEqual({ target: "Bravo@agent-box" });
+    await waitMs(300);
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+  it("long-presses a real phone chip into its existing menu without activating the lane", async () => {
+    const postMessage = vi.fn();
+    vi.stubGlobal("lensHaptic", { postMessage });
+    document.documentElement.dataset.lensMobile = "1";
+    vi.stubGlobal("matchMedia", () => ({ matches: true, addEventListener() {}, removeEventListener() {} }));
+    vi.stubGlobal("PointerEvent", MouseEvent);
+    const ctx = createAgentHarness();
+    render(<ReferenceScope value={GATEWAY}><ReferenceText text="Ask @Bravo" /></ReferenceScope>);
+    const chip = agentChip();
+    fireEvent.pointerDown(chip, { button: 0, clientX: 4, clientY: 10 });
+    const menu = await screen.findByRole("menu");
+    expect(menu.hasAttribute("data-phone-context-menu")).toBe(true);
+    const restoreMenu = lastOverlay?.restore;
+    expect(restoreMenu).toBeDefined();
+    expect(postMessage).toHaveBeenCalledExactlyOnceWith("hold");
+    expect(within(menu).getByText("Copy link")).toBeTruthy();
+    fireEvent.pointerUp(chip);
+    fireEvent.click(chip);
+    expect(ctx.openRailSpy).not.toHaveBeenCalled();
+    fireEvent.click(within(menu).getByText("Peek"));
+    expect(await screen.findByRole("textbox", { name: "Message Bravo" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Close" }));
+    act(() => { expect(restoreMenu?.()).toBe(true); });
+    expect(await screen.findByRole("menu")).toBeTruthy();
+    expect(postMessage).toHaveBeenCalledOnce();
+    expect(ctx.openRailSpy).not.toHaveBeenCalled();
+  });
+  it("keeps the phone sheet compact with just the latest messages, presence, reply and open", async () => {
+    document.documentElement.dataset.lensMobile = "1";
+    vi.stubGlobal("matchMedia", () => ({ matches: true, addEventListener() {}, removeEventListener() {} }));
+    vi.stubGlobal("PointerEvent", MouseEvent);
+    const ctx = createAgentHarness({ model: "model-a", usage: "34 in · 21 out · turn", jobRole: "developer" });
+    ctx.emit({ messages: [{ id: "m0", mine: true, author: "Owner", body: "Older turn." }, ...ctx.state.messages] });
+    render(<ReferenceScope value={GATEWAY}><ReferenceText text="Ask @Bravo" /></ReferenceScope>);
+    fireEvent.click(agentChip());
+    const dialog = await screen.findByRole("dialog");
+    const input = await within(dialog).findByRole("textbox", { name: "Message Bravo" });
+    expect(document.activeElement).not.toBe(input);
+    expect(dialog.textContent).not.toMatch(/model-a|34 in|Current turn|Job role|Tap to peek|Older turn\./);
+    expect(dialog.querySelectorAll(".lens-agent-peek-msg")).toHaveLength(2);
+    expect(dialog.querySelector("time")).toBeNull();
+    const grip = dialog.querySelector(".lens-phone-sheet-grip")!;
+    expect(dialog.dataset.tall).toBeUndefined();
+    fireEvent.pointerDown(grip, { button: 0, clientY: 312 });
+    fireEvent.pointerUp(grip, { clientY: 232 });
+    expect(dialog.dataset.tall).toBe("true");
+    expect(dialog.textContent).toContain("Working");
+    expect(within(dialog).queryByRole("button", { name: "Open in right rail" })).toBeNull();
+    expect(ctx.openRailSpy).not.toHaveBeenCalled();
+    fireEvent.change(input, { target: { value: "Continue" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Send" }));
+    await waitFor(() => expect(ctx.sendSpy).toHaveBeenCalledWith("Continue"));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Open chat" }));
+    expect(ctx.openMainSpy).toHaveBeenCalledOnce();
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
   it("hover opens full peek immediately with conversation and composer; chevron collapses and re-expands", async () => {
     createAgentHarness();
     render(

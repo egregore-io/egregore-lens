@@ -1,3 +1,4 @@
+import { usePhoneHistory } from "@/lib/phoneHistory";
 import {
   createContext,
   useContext,
@@ -796,6 +797,7 @@ export function NavigationProvider({ children }: { children: ReactNode }) {
     return () => window.clearTimeout(handle);
   });
 
+  const phoneHistory = usePhoneHistory();
   const canGoBack = useStore(store, navCanGoBack);
   const canGoForward = useStore(store, navCanGoForward);
 
@@ -840,13 +842,14 @@ export function NavigationProvider({ children }: { children: ReactNode }) {
       canGoBack,
       canGoForward,
       marketplaceNav,
+      ...(phoneHistory.active ? phoneHistory : {}),
     }),
     // `activePage` and `sessionChrome.sessionId` are captured inside `reconcile` via
     // `activePage` / `sessionChrome` — listing them ensures `reconcile` always closes
     // over fresh values. The exhaustive-deps rule flags `activePage` as derived (not a
     // hook return), but it IS a reactive value that must invalidate the memo.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [store, effects, layout, sessionChrome, panes, canGoBack, canGoForward, marketplaceNav, activePage],
+    [store, effects, layout, sessionChrome, panes, canGoBack, canGoForward, marketplaceNav, activePage, phoneHistory],
   );
 
   return (

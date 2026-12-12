@@ -22,7 +22,7 @@ import {
   subscribeScopedReferences,
 } from "@/ui/features/references/references";
 import { remarkDiscussionBreaks } from "./remarkDiscussionBreaks";
-import { ChatCodeBlock } from "./ChatCodeBlock";
+import { lazy, Suspense } from "react";
 import { ChatMarkdownTable } from "./ChatMarkdownTable";
 import { OperatorShellFence, remarkOperatorShellFences, type OperatorChatRunScope } from "./operatorCodeRun";
 import {
@@ -34,6 +34,11 @@ import {
   sanitizeTrailingPathPunctuation,
   type MarkdownWebLinkTarget,
 } from "./MarkdownPathLink";
+
+const HighlightedCode = lazy(() => import("./ChatCodeBlock").then(m => ({ default: m.ChatCodeBlock })));
+function ChatCodeBlock(props: Omit<ComponentProps<typeof HighlightedCode>, "ref">) {
+  return <Suspense fallback={<code>{props.children}</code>}><HighlightedCode {...props} /></Suspense>;
+}
 
 type AnchorProps = ComponentProps<typeof MarkdownPathLink> & {
   "data-lens-generated-punct"?: string;

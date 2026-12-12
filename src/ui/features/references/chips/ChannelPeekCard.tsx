@@ -9,6 +9,7 @@ import {
 } from "react";
 import { ArrowUp, PanelRight, SquareArrowOutUpRight } from "lucide-react";
 import { Identicon } from "@/ui/design/primitives";
+import { usePhoneLayout } from "@/ui/design/utils/phonePeek";
 import { formatRelativeTime } from "@/ui/design/utils/relativeTime";
 import {
   openScopedChannelPeekSession,
@@ -76,14 +77,17 @@ export function ChannelPeekCard({
   actions,
   expanded,
   onExpand,
+  onClose,
   channelFrame,
 }: {
   target: Extract<PeekTarget, { kind: "scoped" }> & { style: "channel" };
   actions: PeekActions;
   expanded: boolean;
   onExpand: () => void;
+  onClose?: () => void;
   channelFrame?: (body: ReactElement) => ReactElement;
 }) {
+  const phone = usePhoneLayout();
   const currentKey = () => scopedPeekKey(target.reference.kind, target.entry);
   const peekKey = useSyncExternalStore(subscribeScopedReferences, currentKey, currentKey);
   const [session, setSession] = useState<ChannelPeekSession | null>(null);
@@ -166,7 +170,7 @@ export function ChannelPeekCard({
   const senders = [...new Set(visibleMessages.map((message) => message.from))];
   const avatarSeeds = (data.memberNames?.length ? data.memberNames : senders).slice(0, 3);
   const onOpenMain = data.openMain ?? actions.openMain ?? actions.open;
-  const onOpenRail = data.openRail ?? actions.openRail;
+  const onOpenRail = phone ? undefined : data.openRail ?? actions.openRail;
   const card = (
     <PeekShell head={
       <div className="lens-peek-row">
@@ -184,7 +188,7 @@ export function ChannelPeekCard({
                     className="lens-agent-peek-icb"
                     aria-label="Open in main area"
                     title="Open in main area"
-                    onClick={onOpenMain}
+                    onClick={() => { if (phone) onClose?.(); onOpenMain(); }}
                   >
                     <SquareArrowOutUpRight aria-hidden="true" />
                   </button>
@@ -249,7 +253,7 @@ export function ChannelPeekCard({
           <ArrowUp aria-hidden="true" />
         </button>
       </form>
-      <Foot actions={actions} expanded={expanded} onExpand={onExpand} />
+      <Foot actions={phone ? { ...actions, open: onOpenMain } : actions} expanded={expanded} onExpand={onExpand} onClose={onClose} />
     </>}>
       {visibleMessages.length ? (
         <div className="lens-peek-msgs">

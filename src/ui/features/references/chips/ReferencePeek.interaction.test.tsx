@@ -16,7 +16,35 @@ vi.mock("./peekCards", () => ({
     </>;
   },
 }));
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  delete document.documentElement.dataset.lensMobile;
+  vi.unstubAllGlobals();
+});
+it("previews a phone row in a sheet, preserves its controls, opens once on double tap", async () => {
+  document.documentElement.dataset.lensMobile = "1";
+  vi.stubGlobal("matchMedia", () => ({ matches: true, addEventListener() {}, removeEventListener() {} }));
+  const go = vi.fn();
+  const edit = vi.fn();
+  render(<ReferencePeek anchor="row" target={{kind: "ticket", alias: "T-1"}} label="T-1" actions={{}}>
+    <div role="button" onClick={go}>Ticket<button onClick={e => { e.stopPropagation(); edit(); }}>Edit</button></div>
+  </ReferencePeek>);
+  const row = screen.getByText("Ticket");
+  fireEvent.click(screen.getByText("Edit"));
+  expect(edit).toHaveBeenCalledOnce();
+  fireEvent.click(row);
+  expect(go).not.toHaveBeenCalled();
+  const sheet = await screen.findByRole("dialog", { name: "T-1" });
+  expect(sheet.classList.contains("lens-phone-sheet")).toBe(true);
+  fireEvent.click(await within(sheet).findByText("Discussion"));
+  expect(within(sheet).getByRole("textbox")).toBeTruthy();
+  fireEvent.click(within(sheet).getByLabelText("Close"));
+  fireEvent.click(row);
+  fireEvent.click(row);
+  await pause();
+  expect(go).toHaveBeenCalledOnce();
+  expect(screen.queryByRole("dialog")).toBeNull();
+});
 const pause = () => act(async () => { await new Promise(resolve => setTimeout(resolve, 430)); });
 
 it("retains an active discussion across scroll, mouse-out and competing chip hovers", async () => {

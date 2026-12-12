@@ -1445,3 +1445,70 @@ def test_capped_backoff_survives_overnight_daemon_outage(setup, monkeypatch, cap
 
 
 
+
+
+@pytest.mark.parametrize("gateway_suffix", ["", "/"], ids=["canonical", "trailing-slash"])
+@pytest.mark.parametrize("entry", ["portable", "http", "observer"])
+def test_auto_approve_survives_proved_local_operator_refresh_only(setup, gateway_suffix, entry):
+    from lens_nexus.config import NexusAuth
+    from lens_nexus.transport.websocket import SessionTarget
+
+    clock = [1_000_000]
+    setup.selected[0] = GATEWAY + gateway_suffix
+    setup.backend._control_auth._now_ms = lambda: clock[0]
+
+    def handler(request):
+        if request.url.path.endswith("/tokens"):
+            return httpx.Response(201, json=token(clock[0]))
+        if request.url.path.endswith("/refresh"):
+            return httpx.Response(201, json=token(
+                clock[0], tokenId="rotated-id", accessToken="rotated-access",
+                refreshToken="rotated-refresh", refreshExpiresAt=4_600_000,
+            ))
+        return setup.handler(request)
+
+    setup.install(handler)
+
+    async def exercise():
+        backend = setup.backend
+        registry = backend._hook_watches
+        target = SessionTarget(GATEWAY, "kernel", "session")
+        _, _, original = await backend._captured_source(GATEWAY)
+        generation = backend._session_source_generation
+        registry.set_auto_approve(target, original, True)
+        previous_key = (registry._auto_key(target, original), "session", "runtime", "request")
+        registry._auto_attempts[previous_key] = clock[0] + 900_000
+        _, revision = registry.auto_approve_state(target, original)
+        events = []
+        backend._auto_approve_app = SimpleNamespace(emit=lambda name, payload: events.append((name, payload)))
+        clock[0] += 880_000
+        if entry == "http":
+            await backend._resolve_client_snapshot()
+        elif entry == "observer":
+            await backend._refresh_local_operator_auth_after_reject(
+                GATEWAY + gateway_suffix, original.bearer, generation,
+            )
+        if entry != "portable":
+            refreshed = NexusAuth(gateway=GATEWAY + gateway_suffix, bearer="rotated-access")
+            assert registry.auto_approve_state(target, refreshed) == (True, revision)
+        _, _, renewed = await backend._captured_source(GATEWAY)
+        assert renewed.bearer == "rotated-access"
+        assert backend._session_source_generation == generation
+        assert registry.auto_approve_state(target, renewed) == (True, revision)
+        renewed_key = (registry._auto_key(target, renewed), "session", "runtime", "request")
+        assert list(registry._auto_attempts) == [renewed_key]
+        assert not events
+        assert not registry.auto_approve_enabled(target, original)
+        assert not registry.auto_approve_enabled(SessionTarget(GATEWAY, "other", "session"), renewed)
+        backend._control_auth.invalidate()
+        _, _, replacement = await backend._captured_source(GATEWAY)
+        assert registry.auto_approve_state(target, replacement) == (False, revision + 1)
+        assert events == [("nexus:hook-requests", {"kind": "auto-approve-reset", "revision": revision + 1})]
+        with pytest.raises(ValueError, match="authority changed"):
+            registry.update_auto_approve(target, replacement, True, revision=revision)
+        assert not registry.auto_approve_enabled(target, replacement)
+        assert not registry.auto_approve_enabled(
+            target, NexusAuth(gateway=GATEWAY, bearer="rotated-access"),
+        )
+
+    asyncio.run(exercise())

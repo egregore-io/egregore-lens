@@ -3,7 +3,7 @@ import {
   registerPanePickerContribution,
   unregisterPanePickerContributionsByOwner,
 } from "@/ui/workbench/protocol/panePickerContribution";
-import { EDITOR_SURFACE_TITLE, FILES_SURFACE_ID, FILES_SURFACE_TITLE } from "@/ui/features/files/filesSurface";
+import { FILES_SURFACE_ID, FILES_SURFACE_TITLE } from "@/ui/features/files/filesSurface";
 import { BROWSER_SURFACE_ID, BROWSER_SURFACE_TITLE } from "@/ui/features/browser/browserSurface";
 import { LOCAL_ELECTRON_TERMINAL_PROVIDER_ID } from "@/ui/terminal/provider/electronTerminalProvider";
 
@@ -14,23 +14,8 @@ export function registerNativePanePickerContributions(): void {
     id: "core.files",
     owner: "core",
     title: FILES_SURFACE_TITLE,
-    description: "Browse files and linked project folders",
+    description: "Browse and open files in this rail",
     icon: "FileDiff",
-    category: "core",
-    open: {
-      surfaceId: FILES_SURFACE_ID,
-      contextScopeBinding: { source: "active" },
-      defaultRegion: "right",
-      defaultPlacement: "tab",
-    },
-  });
-
-  registerPanePickerContribution({
-    id: "core.editor",
-    owner: "core",
-    title: EDITOR_SURFACE_TITLE,
-    description: "Edit files in this rail",
-    icon: "FilePenLine",
     category: "core",
     open: {
       surfaceId: FILES_SURFACE_ID,
@@ -43,9 +28,9 @@ export function registerNativePanePickerContributions(): void {
   registerPanePickerContribution({
     id: "core.editor-center",
     owner: "core",
-    title: "Editor in center",
-    description: "Edit files in the main area",
-    icon: "FilePenLine",
+    title: "Files in center",
+    description: "Browse and open files in the main area",
+    icon: "FileDiff",
     category: "core",
     open: {
       surfaceId: FILES_SURFACE_ID,

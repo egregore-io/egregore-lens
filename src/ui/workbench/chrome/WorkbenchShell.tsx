@@ -30,6 +30,7 @@ import {
   useWorkbenchViewActivationEvents,
 } from "@/ui/workbench/routing";
 import { LastChatCornerButton } from "@/ui/features/chat/LastChatCornerButton";
+import { MobileHeader } from "./MobileHeader";
 import {
   captureLastChatTarget,
   fallbackLastChatTarget,
@@ -488,6 +489,7 @@ function WorkbenchShellFrame({
   return (
     <div className="lens-app-shell">
       <TitleBar contract={titlebarContract} />
+      {document.documentElement.dataset.lensMobile && <MobileHeader />}
       <div className="u-relative u-stack u-min-h-0 u-flex-1">
         <WorkbenchTileRowExtras>
           <TiledWorkbench />

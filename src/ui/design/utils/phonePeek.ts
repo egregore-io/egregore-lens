@@ -1,0 +1,154 @@
+import { useEffect, useRef, useSyncExternalStore, type HTMLAttributes } from "react";
+import { phoneMedia } from "@/lib/phoneMedia";
+
+const DOUBLE_TAP = 280;
+const LONG_PRESS = 550;
+/** Restoring an existing menu is not a new hold or click. */
+export const RESTORE_PHONE_MENU = Symbol("restore-phone-menu");
+
+function holdFeedback() {
+  (window as Window & { lensHaptic?: { postMessage(value: string): void } })
+    .lensHaptic?.postMessage("hold");
+}
+
+function subscribe(listener: () => void) {
+  const media = phoneMedia();
+  media?.addEventListener?.("change", listener);
+  return () => media?.removeEventListener?.("change", listener);
+}
+function phoneLayout() {
+  const media = phoneMedia();
+  return !!media && (media.matches || document.documentElement.hasAttribute("data-lens-phone"));
+}
+export function usePhoneLayout() {
+  return useSyncExternalStore(subscribe, phoneLayout, () => false);
+}
+
+type Action = (from: HTMLElement) => void;
+type Options = {
+  enabled?: boolean;
+  open: boolean;
+  dismiss(): void;
+  warm?(): void;
+  peek: Action;
+  /** Omit to let the double tap reach the existing activation handler. */
+  go?: Action;
+  /** Omit to deliver the normal contextmenu event to the touched element. */
+  menu?: Action;
+  /** This is the wrapper around a chip, not a row containing other controls. */
+  wrapTrigger?: boolean;
+};
+
+type Gesture = Pick<HTMLAttributes<HTMLElement>,
+  "onClickCapture" | "onContextMenuCapture" | "onPointerDownCapture" | "onPointerMoveCapture" | "onPointerUpCapture" | "onPointerCancelCapture">;
+export type SheetGesture = Pick<Gesture, "onClickCapture" | "onPointerDownCapture" | "onPointerCancelCapture">;
+
+/** One tap previews, two open the target, holding opens the existing menu.
+ * Keep native scrolling, modified links and nested row controls independent. */
+export function usePhonePeekGesture({ peek, go, menu, enabled = true, wrapTrigger, open, dismiss, warm }: Options): {
+  gesture: Gesture; sheetGesture: SheetGesture;
+} {
+  const phone = usePhoneLayout();
+  const tap = useRef<{ x: number; y: number; until: number; target: HTMLElement; from: HTMLElement; second: boolean }>();
+  const hold = useRef<ReturnType<typeof setTimeout>>();
+  const start = useRef<{ x: number; y: number }>();
+  const consumed = useRef(false);
+  function cancelHold() {
+    clearTimeout(hold.current);
+    start.current = undefined;
+  }
+  function cancelTap() {
+    tap.current = undefined;
+  }
+  useEffect(() => () => { cancelTap(); cancelHold(); }, [phone, enabled]);
+  useEffect(() => { if (!open) cancelTap(); }, [open]);
+  if (!phone || !enabled) return { gesture: {}, sheetGesture: {} };
+  function owns(from: HTMLElement, target: EventTarget) {
+    if (!(target instanceof Element) || !from.contains(target)) return false;
+    const control = target.closest("button,a,input,textarea,select,[role=button],[contenteditable=true],[data-phone-gesture]");
+    return !control || control === from || !from.contains(control)
+      || control.hasAttribute("data-phone-trigger") || Boolean(wrapTrigger && control === from.firstElementChild);
+  }
+  // The first click mounts a modal immediately. A second tap at the same point
+  // now hits the sheet or its backdrop, not the original chip. Only claim a
+  // complete second press, never keyboard clicks or a scroll.
+  const sheetGesture: SheetGesture = {
+    onPointerDownCapture(event) {
+      const first = tap.current;
+      if (!first || event.button !== 0 || performance.now() > first.until
+          || Math.hypot(event.clientX - first.x, event.clientY - first.y) > 20) {
+        cancelTap();
+        return;
+      }
+      first.second = true;
+      event.stopPropagation();
+    },
+    onPointerCancelCapture: cancelTap,
+    onClickCapture(event) {
+      const first = tap.current;
+      if (!first?.second || performance.now() > first.until
+          || Math.hypot(event.clientX - first.x, event.clientY - first.y) > 20) return;
+      event.preventDefault();
+      event.stopPropagation();
+      if (!first.from.isConnected || !first.from.contains(first.target)) return;
+      // Use the same checked activation as a second click directly on the chip.
+      first.target.click();
+    },
+  };
+  const gesture: Gesture = {
+    onPointerDownCapture(event) {
+      if (event.button !== 0 || !owns(event.currentTarget, event.target)) return;
+      warm?.();
+      cancelHold();
+      consumed.current = false;
+      const { currentTarget: from, clientX, clientY, target } = event;
+      start.current = { x: clientX, y: clientY };
+      hold.current = setTimeout(() => {
+        if (!from.isConnected || !(target instanceof Element) || !from.contains(target)) return;
+        cancelTap();
+        if (menu) { consumed.current = true; holdFeedback(); menu(from); }
+        else target.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX, clientY, button: 2 }));
+      }, LONG_PRESS);
+    },
+    onPointerMoveCapture(event) {
+      if (start.current && Math.hypot(event.clientX - start.current.x, event.clientY - start.current.y) > 10) {
+        cancelHold();
+        consumed.current = true;
+      }
+    },
+    onPointerUpCapture: cancelHold,
+    onPointerCancelCapture() { cancelHold(); consumed.current = true; },
+    onContextMenuCapture(event) {
+      if (!owns(event.currentTarget, event.target)) return;
+      cancelTap();
+      cancelHold();
+      if (RESTORE_PHONE_MENU in event.nativeEvent) { consumed.current = false; return; }
+      const alreadyHandled = consumed.current;
+      if (!alreadyHandled) holdFeedback();
+      consumed.current = true;
+      if (menu || alreadyHandled) {
+        event.preventDefault();
+        event.stopPropagation();
+        if (!alreadyHandled) menu?.(event.currentTarget);
+      }
+    },
+    onClickCapture(event) {
+      const from = event.currentTarget;
+      if (event.button !== 0 || event.ctrlKey || event.altKey || event.metaKey || event.shiftKey || !owns(from, event.target)) return;
+      cancelHold();
+      const double = open && tap.current?.from === from && performance.now() <= tap.current.until;
+      cancelTap();
+      if (double && !consumed.current) dismiss();
+      if (double && !go && !consumed.current) return;
+      event.preventDefault();
+      event.stopPropagation();
+      if (consumed.current) { consumed.current = false; return; }
+      if (double) { go?.(from); return; }
+      const target = event.target instanceof HTMLElement ? event.target
+        : (event.target as Element).closest<HTMLElement>("button,a,[role=button]") ?? from;
+      tap.current = { x: event.clientX, y: event.clientY, until: performance.now() + DOUBLE_TAP, from, target, second: false };
+      peek(from);
+    },
+  };
+  return { gesture, sheetGesture };
+}

@@ -11,6 +11,7 @@ import {
   isTauriRuntime,
 } from "../transports/nativeBackend";
 import { nativeListen } from "../transports/nativeEvents";
+import { hasMobileBridge } from "../transports/mobile";
 import {
   getPathForFile,
   pickFilePath,
@@ -30,9 +31,10 @@ import {
 } from "../transports/electronArtifactServer";
 
 export function createTauriPythonRuntime(): LensRuntimeContract {
+  const mobile = hasMobileBridge();
   return {
     info: {
-      kind: hasElectronBridge() ? "electron-python" : "tauri-python",
+      kind: mobile ? "remote" : hasElectronBridge() ? "electron-python" : "tauri-python",
       appVersion: "0.1.0",
     },
     capabilities: {
@@ -42,10 +44,10 @@ export function createTauriPythonRuntime(): LensRuntimeContract {
       supportsScaffoldInvocation: hasBackendBridge(),
       supportsShellScaffold: hasBackendBridge(),
       supportsWorkspaceFiles: hasBackendBridge(),
-      supportsExternalEditor: hasBackendBridge(),
+      supportsExternalEditor: !mobile && hasBackendBridge(),
       supportsFloatingWindows: true,
-      supportsNativeWindowControls: hasElectronBridge() || isTauriRuntime(),
-      supportsFolderPicker: hasElectronBridge(),
+      supportsNativeWindowControls: !mobile && (hasElectronBridge() || isTauriRuntime()),
+      supportsFolderPicker: !mobile && hasElectronBridge(),
       supportsDisplayShapeIndex: hasBackendBridge(),
       supportsMcpServer: hasBackendBridge(),
       supportsRuntimeLogs: hasBackendBridge(),
@@ -290,7 +292,7 @@ export function createTauriPythonRuntime(): LensRuntimeContract {
     windows: {
       pickFolderPath,
       pickFilePath,
-      createLocalFile,
+      createLocalFile: mobile ? undefined : createLocalFile,
       pickImageFilePath,
       getPathForFile,
       writeImageAttachment,

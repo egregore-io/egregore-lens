@@ -14,6 +14,7 @@
  */
 import {
   LENS_ACTION_ITEMS_REFRESH_EVENT,
+  LENS_COMMENT_THREADS_REFRESH_EVENT,
   LENS_PROJECTS_REFRESH_EVENT,
 } from "@/lib/protocol";
 import type { LensChannel } from "../implementations/tauriDomains";
@@ -21,6 +22,7 @@ import { subscribeLane } from "./laneChannel";
 
 export const SETTINGS_LANE = "lens.core/settings";
 export const SESSIONS_LANE = "lens.core/sessions";
+export const COMMENTS_LANE = "lens.core/comments";
 
 /** The window event each `subscribe(channel)` listens to. Sessions, projects
  * and the board reuse their existing refresh events. */
@@ -37,17 +39,20 @@ export const CHANNEL_WINDOW_EVENTS: Record<LensChannel, string> = {
   display_shape_updated: "lens:display-shape-updated",
 };
 
-const CHANNEL_BY_TYPE: Record<string, Record<string, LensChannel>> = {
+const EVENT_BY_TYPE: Record<string, Record<string, string>> = {
   [SETTINGS_LANE]: {
-    "profile.changed": "profiles_changed",
-    "agent.changed": "agents_changed",
-    "scaffold_profile.changed": "scaffold_profiles_changed",
-    "scaffold_configs.changed": "scaffold_configs_changed",
-    "instructions.changed": "instructions_changed",
-    "agent_settings.changed": "agent_settings_changed",
+    "profile.changed": CHANNEL_WINDOW_EVENTS.profiles_changed,
+    "agent.changed": CHANNEL_WINDOW_EVENTS.agents_changed,
+    "scaffold_profile.changed": CHANNEL_WINDOW_EVENTS.scaffold_profiles_changed,
+    "scaffold_configs.changed": CHANNEL_WINDOW_EVENTS.scaffold_configs_changed,
+    "instructions.changed": CHANNEL_WINDOW_EVENTS.instructions_changed,
+    "agent_settings.changed": CHANNEL_WINDOW_EVENTS.agent_settings_changed,
   },
   [SESSIONS_LANE]: {
-    "display_shape.updated": "display_shape_updated",
+    "display_shape.updated": CHANNEL_WINDOW_EVENTS.display_shape_updated,
+  },
+  [COMMENTS_LANE]: {
+    "comment.added": LENS_COMMENT_THREADS_REFRESH_EVENT,
   },
 };
 
@@ -60,24 +65,26 @@ export function listenWindowEvent<T>(name: string, handler: (payload: T) => void
   return () => window.removeEventListener(name, listener);
 }
 
-function dispatch(channel: LensChannel, detail: unknown): void {
-  window.dispatchEvent(new CustomEvent(CHANNEL_WINDOW_EVENTS[channel], { detail }));
+function dispatchWindowEvent(name: string, detail: unknown): void {
+  window.dispatchEvent(new CustomEvent(name, { detail }));
 }
 
 function subscribeOne(lane: string): () => void {
-  const byType = CHANNEL_BY_TYPE[lane];
+  const byType = EVENT_BY_TYPE[lane];
   let stopped = false;
   let subscription: { close(): void } | undefined;
   void subscribeLane(
     lane,
     (event) => {
-      const channel = byType[event.type];
-      if (channel) dispatch(channel, event.payload);
+      const eventName = byType[event.type];
+      if (eventName) dispatchWindowEvent(eventName, event.payload);
     },
     {
       pluginId: "lens.core",
       onGap: (reason) => {
-        for (const channel of new Set(Object.values(byType))) dispatch(channel, { resync: true, reason });
+        for (const eventName of new Set(Object.values(byType))) {
+          dispatchWindowEvent(eventName, { resync: true, reason });
+        }
       },
     },
   )
@@ -97,7 +104,11 @@ function subscribeOne(lane: string): () => void {
 
 /** Subscribe as Lens core (kernel views may read any lane). Returns a stop. */
 export function subscribeCoreNoticeLanes(): () => void {
-  const stops = [subscribeOne(SETTINGS_LANE), subscribeOne(SESSIONS_LANE)];
+  const stops = [
+    subscribeOne(SETTINGS_LANE),
+    subscribeOne(SESSIONS_LANE),
+    subscribeOne(COMMENTS_LANE),
+  ];
   return () => {
     for (const stop of stops) stop();
   };

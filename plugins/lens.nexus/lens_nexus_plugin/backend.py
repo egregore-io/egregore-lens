@@ -35,6 +35,7 @@ from urllib.parse import quote, unquote, urlencode
 import weakref
 
 import httpx
+from pydantic import StrictBool, StrictInt
 
 _REAL_ASYNC_CLIENT = httpx.AsyncClient
 
@@ -104,8 +105,10 @@ from lens_nexus.models.hook_requests import (
     HookSnapshot,
     HookUnwatch,
     HookWatch,
+    HookWire,
 )
 from lens_nexus.transport.hook_requests import read_hook_response, send_hook_reply
+from lens_nexus.transport.websocket import SessionTarget
 from lens_nexus_plugin.hook_rule_commands import RuleGateway, RuleId, RuleList, RuleResult, RuleToggle, apply_offer, management_scope
 from lens_nexus_plugin.hook_watches import HookWatchRegistry
 from lens_nexus_plugin.asks import LANE_ASKS, AsksLedger
@@ -260,6 +263,7 @@ from lens_nexus_plugin.bridge_models import (
     NexusReadMessageResult,
     NexusOkResult,
     NexusDmAgentArgs,
+    NexusBoardNotificationArgs,
     NexusQuotaNotificationArgs,
     NexusQuotaNotificationResult,
     NexusActiveAgent,
@@ -1372,6 +1376,16 @@ class _LinkAdminTransport:
         return await self._request("DELETE", path, params=params)
 
 
+class AgentAutoApproveToggle(HookScope):
+    enabled: StrictBool
+    revision: StrictInt
+
+
+class AgentAutoApproveState(HookWire):
+    enabled: bool
+    revision: int
+
+
 class NexusBackend:
     def __init__(self, host: BackendHost):
         self._host = host
@@ -1380,6 +1394,8 @@ class NexusBackend:
         self._observers = ObserveRegistry()
         self._runtime_watches = RuntimeWatchRegistry()
         self._hook_watches = HookWatchRegistry()
+        self._auto_approve_app = None
+        self._portable_control_proof = None
         # One in-flight send_now per exact lane, tagged with the session source generation it was
         # admitted under: a caller under a newer source never joins (or inherits) an older task.
         self._send_now_inflight: dict[tuple[str, str, str], tuple[str, asyncio.Task[NexusOkResult]]] = {}
@@ -1418,6 +1434,7 @@ class NexusBackend:
         self._control_auth_refresh_inflight = False
         self._control_auth_refresh_lock = threading.Lock()
         self._last_control_bearer: tuple[RecordingAuthScope, str] | None = None
+        self._last_control_proof = None
         self._observers.set_on_auth_error(self._schedule_local_operator_auth_refresh)
         self._control_auth_retry_failures = 0
         self._control_auth_retry_after = 0.0
@@ -1438,14 +1455,26 @@ class NexusBackend:
             tuple[str, str | None, str | None, str | None, str | None], bool
         ] = {}
 
+    def _invalidate_hook_watches(self, *, renewal=None) -> None:
+        if not hasattr(self, "_hook_watches"):
+            return
+        revision = (self._hook_watches.invalidate_all() if renewal is None
+                    else self._hook_watches.invalidate_all(renewal=renewal))
+        app = getattr(self, "_auto_approve_app", None)
+        if revision is not None and app is not None:
+            try:
+                app.emit("nexus:hook-requests", {"kind": "auto-approve-reset", "revision": revision})
+            except Exception:
+                logger.warning("Could not notify Lens of permission auto-approve reset")
+
     def _invalidate_session_sources(self, *, retire_control: bool = True) -> None:
         # Invalidate before replacement: callbacks and reads from a previous
         # incarnation must never acquire the replacement's authority.
         cache = getattr(self, "_operator_lifecycle_auth_cache", None)
         if isinstance(cache, dict):
             cache.clear()
-        if hasattr(self, "_hook_watches"):
-            self._hook_watches.invalidate_all()
+        self._invalidate_hook_watches()
+        self._portable_control_proof = None
         if hasattr(self, "_runtime_watches"):
             self._runtime_watches.invalidate_all()
         for client in getattr(self, "_portable_clients", {}).values():
@@ -1461,6 +1490,7 @@ class NexusBackend:
             self._control_auth_error = None
             self._control_auth_stopped = False
             self._last_control_bearer = None
+            self._last_control_proof = None
             self._reset_control_auth_retry()
         if retire_control and hasattr(self, "_link_auth"):
             self._link_auth.invalidate()
@@ -1487,15 +1517,19 @@ class NexusBackend:
                 self._fleet._headers = dict(headers)
             self._fleet_headers = dict(headers)
 
-    def _rotate_local_operator_clients(self, url: str, bearer: str) -> None:
+    def _local_operator_continuity(self, scope, bearer):
+        continuity = getattr(self._control_auth, "continuity", None) if scope is not None else None
+        return continuity(scope, bearer) if callable(continuity) else None
+
+    def _rotate_local_operator_clients(self, url: str, bearer: str, *, renewal=None) -> None:
         """Rotate short-lived local-operator bearer credentials on the same
         authority without silently tearing down active ObserveReaders or leaving
         TopicEventReader on the revoked token (T-1082)."""
         cache = getattr(self, "_operator_lifecycle_auth_cache", None)
         if isinstance(cache, dict):
             cache.clear()
-        if hasattr(self, "_hook_watches"):
-            self._hook_watches.invalidate_all()
+        self._invalidate_hook_watches(renewal=renewal)
+        self._portable_control_proof = None
         if hasattr(self, "_runtime_watches"):
             self._runtime_watches.invalidate_all()
         for client in getattr(self, "_portable_clients", {}).values():
@@ -1601,7 +1635,11 @@ class NexusBackend:
         cookie, csrf = self._scoped_pair(url)
         key = (url, bearer, cookie, csrf)
         prev_scope = getattr(self, "_portable_scope", None)
-        if prev_scope not in (None, key):
+        previous_proof = getattr(self, "_portable_control_proof", None)
+        control_scope = getattr(self, "_control_scope", None)
+        proof = (self._local_operator_continuity(control_scope, bearer)
+                 if cookie is None and csrf is None else None)
+        if prev_scope is not None and (prev_scope != key or previous_proof != proof):
             same_control_rotation = (
                 self._control_scope is not None
                 and prev_scope[0] == url
@@ -1610,11 +1648,18 @@ class NexusBackend:
                 and csrf is None
             )
             if same_control_rotation:
-                self._rotate_local_operator_clients(url, bearer)
+                renewal = None
+                if (proof is not None and previous_proof == proof
+                        and prev_scope[1] is not None and prev_scope[1] != bearer
+                        and prev_scope[2:] == (None, None)):
+                    renewal = (NexusAuth(gateway=url, bearer=prev_scope[1]),
+                               NexusAuth(gateway=url, bearer=bearer))
+                self._rotate_local_operator_clients(url, bearer, renewal=renewal)
             else:
                 # Authority or explicit credential change invalidates all session sources.
                 self._invalidate_session_sources(retire_control=self._control_scope is None)
         self._portable_scope = key
+        self._portable_control_proof = proof
         clients = getattr(self, "_portable_clients", None)
         if clients is None:
             clients = self._portable_clients = {}
@@ -2058,6 +2103,7 @@ class NexusBackend:
                 self._control_auth_error = None
                 self._control_auth_stopped = False
                 self._last_control_bearer = None
+                self._last_control_proof = None
                 self._reset_control_auth_retry()
             return
         scope = await self._recording_auth_scope()
@@ -2141,9 +2187,17 @@ class NexusBackend:
                 if current_last is not None and current_last[0] == scope
                 else prev_bearer
             )
+            proof = self._local_operator_continuity(scope, new_bearer)
+            previous_proof = (getattr(self, "_last_control_proof", None)
+                              if current_last is not None and current_last[0] == scope else None)
             self._last_control_bearer = (scope, new_bearer)
-            if rotated_from and rotated_from != new_bearer:
-                self._rotate_local_operator_clients(scope.gateway, new_bearer)
+            self._last_control_proof = proof
+            if rotated_from and (rotated_from != new_bearer or previous_proof != proof):
+                renewal = None
+                if proof is not None and proof == previous_proof and rotated_from != new_bearer:
+                    renewal = (NexusAuth(gateway=scope.gateway, bearer=rotated_from),
+                               NexusAuth(gateway=scope.gateway, bearer=new_bearer))
+                self._rotate_local_operator_clients(scope.gateway, new_bearer, renewal=renewal)
 
     async def _check_control_scope(self, scope: RecordingAuthScope, bearer: str) -> None:
         if (self._has_explicit_credentials() or scope != self._control_scope
@@ -2154,6 +2208,7 @@ class NexusBackend:
     def _reject_control_auth(self, status: int) -> None:
         self._control_auth.invalidate()
         self._last_control_bearer = None
+        self._last_control_proof = None
         self._invalidate_session_sources(retire_control=False)
         self._control_auth_stopped = True
         self._reset_control_auth_retry()
@@ -3375,6 +3430,54 @@ class NexusBackend:
             )
         return NexusDmAgentResult(status="accepted", messageId=sent.message_id)
 
+    async def notify_board_agent(
+        self, body: NexusBoardNotificationArgs, app_handle: "AppHandle"
+    ) -> NexusDmAgentResult:
+        """Send an Action Board automation notification to one agent under the fixed
+        ``lens.action-board`` source identity (never caller-supplied, never operator DM).
+
+        wire: nexus.notify_board_agent -> POST /api/v1/notifications
+        ``{target: {kind: "agent", agentId}, body, source: "lens.action-board", idempotencyKey}``."""
+        if getattr(self, "_login_in_progress", 0) > 0:
+            return _dm_refused("Sign-in is in progress; nothing was sent")
+        try:
+            if body.expected_gateway_url is not None:
+                client, gateway, _ = await self._captured_source(
+                    body.expected_gateway_url, mismatch="the agent is linked on another Gateway"
+                )
+            else:
+                gateway, _ = await self._resolve_gateway()
+                client, _, _ = await self._captured_source(gateway)
+            self._require_csrf_for_cookie_writes(gateway)
+        except PluginCommandError as error:
+            return _dm_refused(f"{error}; nothing was sent")
+        except Exception:  # noqa: BLE001 - not connected: nothing was sent
+            return _dm_refused("Nexus is not connected; nothing was sent")
+        if getattr(self, "_login_in_progress", 0) > 0:
+            return _dm_refused("Sign-in is in progress; nothing was sent")
+        try:
+            sent = await client.messages.notify_agent(
+                body.agent_id,
+                body.message,
+                source="lens.action-board",
+                idempotency_key=body.idempotency_key,
+            )
+        except (PluginCommandError, NexusUpstreamError) as error:
+            return _dm_outcome_for_error(error)
+        except NexusAuthError as error:
+            return _dm_refused(f"{error}; nothing was sent")
+        except NexusProtocolError:
+            return NexusDmAgentResult(
+                status="unknown",
+                reason="Couldn't confirm notification delivery: Gateway returned no message id.",
+            )
+        except Exception:  # noqa: BLE001 - outcome unknown
+            return NexusDmAgentResult(
+                status="unknown",
+                reason="Couldn't confirm notification delivery: Gateway did not confirm.",
+            )
+        return NexusDmAgentResult(status="accepted", messageId=sent.message_id)
+
     async def members(
         self, body: NexusMembersArgs, app_handle: "AppHandle"
     ) -> NexusMembersResult:
@@ -3575,7 +3678,21 @@ class NexusBackend:
     async def hook_requests_watch(self, body: HookWatch, app_handle: "AppHandle") -> NexusOkResult:
         gateway, auth = await self._hook_source(body)
         self._asks_ledger()
-        self._hook_watches.start(body, gateway, auth, lambda event: app_handle.emit("nexus:hook-requests", event))
+
+        async def auto_reply(reply: HookReply):
+            try:
+                result = await self._hook_http(reply, reply=reply, auto_auth=auth)
+                if (result.first_winner and result.state == "settled"
+                        and result.selected_option_id in (None, reply.outcome.option_id)):
+                    logger.info("Auto-approved permission agent=%s session=%s request=%s",
+                                reply.agent_id, reply.session_id, reply.request_id)
+                    self._hook_watches.note_settled(reply, gateway, result, outcome="allow_once")
+            except (PluginCommandError, ValueError):
+                logger.warning("Could not confirm auto-approval agent=%s session=%s request=%s",
+                               reply.agent_id, reply.session_id, reply.request_id)
+
+        self._hook_watches.start(body, gateway, auth, lambda event: app_handle.emit("nexus:hook-requests", event),
+                                 auto_reply=auto_reply)
         return NexusOkResult()
 
     async def hook_requests_unwatch(self, body: HookUnwatch, app_handle: "AppHandle") -> NexusOkResult:
@@ -3583,7 +3700,7 @@ class NexusBackend:
         self._hook_watches.stop(body.watch_id)
         return NexusOkResult()
 
-    async def _hook_http(self, body: HookScope, *, reply: HookReply | None = None):
+    async def _hook_http(self, body: HookScope, *, reply: HookReply | None = None, auto_auth: NexusAuth | None = None):
         gateway, auth = await self._hook_source(body)
         client, url = await self._client()
         claim = None
@@ -3592,6 +3709,10 @@ class NexusBackend:
                 self._check_captured_http_auth(client, url, (gateway, auth))
                 if reply is not None:
                     self._require_portable_session_write_auth(gateway)
+                    if auto_auth is not None:
+                        target = SessionTarget(gateway, body.agent_id, body.session_id, node=body.node)
+                        if auth != auto_auth or not self._hook_watches.auto_approve_enabled(target, auth):
+                            raise PluginCommandError("Auto-approval is no longer enabled", kind="user")
                     settled, claim = self._hook_watches.claim_reply(reply, gateway, auth)
                     if settled is not None:
                         return HookReplyReceipt.from_receipt(settled, first_winner=False)
@@ -3612,6 +3733,26 @@ class NexusBackend:
             return result
         finally:
             self._hook_watches.release_reply(claim)
+
+    async def agent_auto_approve_get(self, body: HookScope, app_handle: "AppHandle") -> AgentAutoApproveState:
+        if app_handle is not None:
+            self._auto_approve_app = app_handle
+        gateway, auth = await self._hook_source(body)
+        target = SessionTarget(gateway, body.agent_id, body.session_id, node=body.node)
+        enabled, revision = self._hook_watches.auto_approve_state(target, auth)
+        return AgentAutoApproveState(enabled=enabled, revision=revision)
+
+    async def agent_auto_approve_set(self, body: AgentAutoApproveToggle, app_handle: "AppHandle") -> AgentAutoApproveState:
+        gateway, auth = await self._hook_source(body)
+        self._require_portable_session_write_auth(gateway)
+        target = SessionTarget(gateway, body.agent_id, body.session_id, node=body.node)
+        try:
+            enabled, revision = self._hook_watches.update_auto_approve(
+                target, auth, body.enabled, revision=body.revision,
+            )
+        except ValueError as error:
+            raise PluginCommandError(str(error), kind="user") from None
+        return AgentAutoApproveState(enabled=enabled, revision=revision)
 
     async def hook_requests_snapshot(self, body: HookScope, app_handle: "AppHandle") -> HookSnapshot:
         return await self._hook_http(body)
@@ -9195,6 +9336,8 @@ def register(host: BackendHost) -> None:
     host.command(backend.channel_roster)
     host.command(backend.agent_show)
     host.command(backend.agent_runtimes)
+    host.command(backend.agent_auto_approve_get)
+    host.command(backend.agent_auto_approve_set)
     host.command(backend.hook_requests_watch)
     host.command(backend.hook_requests_unwatch)
     host.command(backend.hook_requests_capacity)
@@ -9265,6 +9408,7 @@ def register(host: BackendHost) -> None:
     host.command(backend.dm_history)
     host.command(backend.dm)
     host.command(backend.dm_agent)
+    host.command(backend.notify_board_agent)
     host.command(backend.notify_quota)
     host.command(backend.list_active_agents)
     host.command(backend.observe_park)

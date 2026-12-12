@@ -120,6 +120,8 @@ export async function subscribeLane(
     const frame = decodeLaneFrame(payload);
     if (!frame) return;
     if (frame.t === "gap") {
+      // A replacement desktop can restart the sequence below the previous head.
+      if (frame.reason === "reset") lastSeq = -1;
       options.onGap?.(frame.reason);
       return;
     }

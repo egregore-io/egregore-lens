@@ -78,3 +78,13 @@
   color: var(--lens-text-muted);
   font-size: var(--lens-text-xs);
 }
+
+/* T-1019 files-v5a: an open file carries a dot in the tree. */
+.editor-project-files-open-dot {
+  flex: 0 0 auto;
+  inline-size: 6px;
+  block-size: 6px;
+  margin-inline-start: auto;
+  border-radius: var(--lens-radius-full);
+  background: var(--lens-accent);
+}

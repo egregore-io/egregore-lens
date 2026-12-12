@@ -9,11 +9,18 @@ import asyncio
 import json
 import os
 import re
+import socket
+import stat
+import struct
 import sys
 import time
 import uuid
 from pathlib import Path
 from urllib.parse import urlsplit
+
+if __name__ == "__main__":
+    sys.dont_write_bytecode = True
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 STATES = ("backlog", "todo", "in_progress", "in_review", "blocked", "done", "cancelled")
 KINDS = ("note", "started", "sent_to_review", "held", "passed", "shipped", "blocked")
@@ -125,7 +132,8 @@ class LensClient:
         self.sequence += 1
         request_id = self.sequence
         expression = "window.lensElectron.invoke(" + json.dumps(method) + "," + json.dumps(args, ensure_ascii=True) + ")"
-        async with asyncio.timeout(30):
+
+        async def _eval():
             await self.ws.send_json({"id": request_id, "method": "Runtime.evaluate", "params": {
                 "expression": expression, "awaitPromise": True, "returnByValue": True,
             }})
@@ -143,7 +151,77 @@ class LensClient:
                 if "value" not in value:
                     raise CliError("Lens IPC returned no result (not retried)")
                 return value["value"]
-        raise CliError("Lens IPC closed; outcome may be unknown, not retried")
+            raise CliError("Lens IPC closed; outcome may be unknown, not retried")
+
+        return await asyncio.wait_for(_eval(), timeout=30)
+
+
+def _recv_exact(sock: socket.socket, size: int) -> bytes:
+    buf = bytearray()
+    while len(buf) < size:
+        chunk = sock.recv(size - len(buf))
+        if not chunk:
+            raise OSError("unexpected EOF from Lens local endpoint")
+        buf.extend(chunk)
+    return bytes(buf)
+
+
+class UnixSocketBoardClient:
+    """Pure-stdlib (Python 3.10+, zero third-party deps) client for `lens inbox` and `lens msg`
+    over the running Lens's 0600 Unix socket (`<home>/comment-reply/reply.sock`).
+    Never opens ui-cache.sqlite3 directly."""
+
+    _METHOD_TO_KIND = {
+        "board.inbox_list": "board_inbox_list",
+        "board.inbox_read": "board_inbox_read",
+        "board.msg_send": "board_msg_send",
+    }
+
+    def __init__(self, home: Path):
+        self.home = Path(os.path.abspath(home.expanduser()))
+        self.sock_path = self.home / "comment-reply" / "reply.sock"
+
+    def _call(self, method: str, args: dict) -> dict:
+        kind = self._METHOD_TO_KIND.get(method)
+        if not kind:
+            raise CliError(f"unsupported board unix-socket method {method!r}")
+        try:
+            st = os.lstat(self.sock_path)
+        except FileNotFoundError as exc:
+            raise CliError(
+                f"Lens is not running for {self.home} (missing {self.sock_path}); start Lens first"
+            ) from exc
+        if not stat.S_ISSOCK(st.st_mode) or st.st_uid != os.geteuid() or (stat.S_IMODE(st.st_mode) & 0o077):
+            raise CliError("Lens local endpoint has unsafe ownership or permissions")
+        payload = {"v": 1, "kind": kind, **{k: v for k, v in args.items() if v is not None}}
+        encoded = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        frame = struct.pack(">I", len(encoded)) + encoded
+        try:
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
+                sock.settimeout(15.0)
+                sock.connect(str(self.sock_path))
+                sock.sendall(frame)
+                header = _recv_exact(sock, 4)
+                (length,) = struct.unpack(">I", header)
+                if length == 0 or length > 512 * 1024:
+                    raise CliError("Invalid response length from Lens local endpoint")
+                raw = _recv_exact(sock, length)
+        except (FileNotFoundError, ConnectionRefusedError) as exc:
+            raise CliError(f"Lens is not running for {self.home}; start Lens first") from exc
+        except OSError as exc:
+            raise CliError(f"Could not reach Lens local endpoint: {exc}") from exc
+        try:
+            response = json.loads(raw.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise CliError("Invalid JSON response from Lens local endpoint") from exc
+        if not isinstance(response, dict) or not response.get("ok"):
+            message = response.get("message") if isinstance(response, dict) else None
+            code = response.get("code") if isinstance(response, dict) else None
+            raise CliError(str(message or code or "Lens refused the board inbox request"))
+        return response
+
+    async def invoke(self, method: str, args: dict):
+        return self._call(method, args)
 
 
 async def load(client, ref: str) -> dict:
@@ -172,6 +250,42 @@ async def threads(client, item: dict) -> list[dict]:
 
 async def execute(args, client, stdin) -> None:
     verb = args.verb
+    if args.plugin == "msg":
+        body_text = args.message if args.message is not None else stdin.read().strip()
+        if not body_text:
+            raise CliError("provide a message with -m or stdin")
+        res = await client.invoke("board.msg_send", {
+            "to": args.to,
+            "priority": args.priority,
+            "topic": args.topic,
+            "body": body_text,
+            "sender": args.who,
+        })
+        print(json.dumps(res, ensure_ascii=False))
+        return
+    if args.plugin == "inbox":
+        recipient = (args.recipient or "").strip()
+        if not recipient:
+            raise CliError("recipient is required (pass <recipient> or set NEXUS_NAME / LENS_WHO)")
+        if args.verb == "list":
+            res = await client.invoke("board.inbox_list", {
+                "recipient": recipient,
+                "unreadOnly": not args.all,
+            })
+            msgs = res.get("messages") or []
+            if not msgs:
+                print("(inbox empty)")
+                return
+            for m in msgs:
+                print(f"{m.get('id', '-')}  [{m['topic']}] ({m['priority']}) {m['senderId']}: {m['body']}")
+            return
+        if args.verb == "read":
+            res = await client.invoke("board.inbox_read", {
+                "recipient": recipient,
+                "messageIds": args.ids or None,
+            })
+            print(json.dumps(res, ensure_ascii=False))
+            return
     if args.noun == "thread":
         match = re.fullmatch(r"(T-[1-9][0-9]*)/(TH-[1-9][0-9]*)", args.ref.upper())
         if not match:
@@ -357,6 +471,20 @@ def parser() -> argparse.ArgumentParser:
         command.add_argument("ref")
         if verb == "reply":
             command.add_argument("--who", default=os.environ.get("LENS_WHO"))
+    msg_cmd = plugins.add_parser("msg")
+    msg_cmd.add_argument("to", type=nonempty)
+    msg_cmd.add_argument("--priority", choices=("urgent", "normal"), default="normal")
+    msg_cmd.add_argument("--topic", required=True, type=nonempty)
+    msg_cmd.add_argument("-m", "--message")
+    msg_cmd.add_argument("--who", default=os.environ.get("LENS_WHO", "user"))
+    inbox_cmds = plugins.add_parser("inbox").add_subparsers(dest="verb", required=True)
+    default_recipient = os.environ.get("NEXUS_NAME") or os.environ.get("LENS_WHO") or ""
+    inbox_list = inbox_cmds.add_parser("list")
+    inbox_list.add_argument("recipient", nargs="?", default=default_recipient)
+    inbox_list.add_argument("--all", action="store_true")
+    inbox_read = inbox_cmds.add_parser("read")
+    inbox_read.add_argument("recipient", nargs="?", default=default_recipient)
+    inbox_read.add_argument("ids", nargs="*")
     return root
 
 
@@ -370,17 +498,25 @@ def main(argv: list[str] | None = None) -> int:
         from lens.appspace import resolve_lens_data_home
         home = args.home or resolve_lens_data_home()
 
+        if args.plugin in ("inbox", "msg"):
+            # Pure-stdlib path over the running Lens's 0600 Unix socket: works on Python 3.10+
+            # with zero third-party deps (no aiohttp, no pydantic, no CDP port needed).
+            board_client = UnixSocketBoardClient(home)
+            asyncio.run(execute(args, board_client, sys.stdin))
+            return 0
+
         async def run():
             import aiohttp
             try:
-                async with asyncio.timeout(60):
+                async def _inner():
                     async with LensClient(home.expanduser(), os.environ.get("LENS_CDP_URL", "http://127.0.0.1:9463")) as client:
                         await execute(args, client, sys.stdin)
-            except (aiohttp.ClientError, TimeoutError) as exc:
+                await asyncio.wait_for(_inner(), timeout=60)
+            except (aiohttp.ClientError, TimeoutError, asyncio.TimeoutError) as exc:
                 raise CliError("Lens connection failed or timed out; outcome may be unknown, not retried") from exc
         asyncio.run(run())
         return 0
-    except (CliError, OSError, RuntimeError, ValueError, TimeoutError) as exc:
+    except (CliError, OSError, RuntimeError, ValueError, TimeoutError, asyncio.TimeoutError) as exc:
         print(f"lens: {exc}", file=sys.stderr)
         return exc.code if isinstance(exc, CliError) else 2
 

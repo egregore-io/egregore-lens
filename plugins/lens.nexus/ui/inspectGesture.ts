@@ -18,7 +18,7 @@ export type InspectGestureDetail = {
 
 export type InspectLane =
   | { mode: "thread"; target: string; threadId?: string; gatewayUrl?: string }
-  | { mode: "session" | "dm"; target: string; agentId?: string; sessionId?: string; gatewayUrl?: string };
+  | { mode: "session" | "dm"; target: string; agentId?: string; sessionId?: string; node?: string; gatewayUrl?: string };
 
 const NEXUS_EXTENSION_ID = "lens.nexus";
 const NEXUS_BINDING_RESOLVER_ID = "lens.nexus.conversation";
@@ -48,6 +48,9 @@ function bindingMatchesParams(
     const pVal = text(params[field]);
     if (bVal !== undefined && pVal !== undefined && bVal !== pVal) return false;
   }
+  const bNode = text(bt.node)?.toLowerCase();
+  const pNode = text(params.node)?.toLowerCase();
+  if (bNode !== undefined && pNode !== undefined && bNode !== pNode) return false;
   return true;
 }
 
@@ -85,11 +88,13 @@ export function mainInspectLane(detail: InspectGestureDetail | null): InspectLan
   }
   const agentId = text(bt?.agentId) ?? text(params.agentId);
   const sessionId = text(bt?.sessionId) ?? text(params.sessionId);
+  const node = (text(bt?.node) ?? text(params.node))?.toLowerCase();
   return {
     mode,
     target,
     ...(agentId ? { agentId } : {}),
     ...(sessionId ? { sessionId } : {}),
+    ...(node ? { node } : {}),
     ...(gatewayUrl ? { gatewayUrl } : {}),
   };
 }

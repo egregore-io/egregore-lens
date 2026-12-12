@@ -1,0 +1,1072 @@
+"""Action Board v2 Hooks Engine (T-1297).
+
+Owned by Action Board (`lens.action-board`), registered as a required subscriber on
+`lens.action-board/items`. Follows an item's explicit `project_id` link to read
+Projects-owned role policies (`lens.domains.projects.role_policies`); for unlinked
+items, applies only board defaults and never guesses a project or PM.
+
+Only rendered notifications leave Lens, via `lens.nexus` (`dm_agent` with deterministic
+`idempotencyKey`). Nexus has no item, project, or role model.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import logging
+import time
+from typing import Any, Callable
+
+from lens.domains.board import store as board_store
+from lens.domains.projects import board_lane, role_policies
+from lens.stores.board_schema import ensure_board_v2_schema
+from lens.stores.scaffold_cache import _connect_ui_cache_db
+
+logger = logging.getLogger(__name__)
+
+SenderFn = Callable[..., str]
+_TERMINAL_STATUSES = frozenset({"done", "dropped", "cancelled", "decided", "withdrawn"})
+
+
+def _delivery_key(event_id: str, recipient_id: str, rule: str) -> str:
+    raw = f"{event_id}|{recipient_id}|{rule}".encode("utf-8")
+    return hashlib.sha256(raw).hexdigest()[:32]
+
+
+def _member_roles(policy: dict[str, Any] | None, agent_id: str) -> list[str]:
+    if not policy or not agent_id:
+        return []
+    members = policy.get("members") or {}
+    entry = members.get(agent_id)
+    if isinstance(entry, dict) and isinstance(entry.get("roles"), list):
+        return [str(r).strip().lower() for r in entry["roles"] if str(r).strip()]
+    return []
+
+
+def _format_item_ref(payload: dict[str, Any]) -> str:
+    ref = str(payload.get("itemRef") or payload.get("itemId") or "")
+    title = str(payload.get("title") or "").strip()
+    return f"{ref} ({title})" if title and title != ref else ref
+
+
+def _record_intent(
+    conn: Any,
+    *,
+    event_id: str,
+    item_id: str,
+    recipient_id: str,
+    rule: str,
+    priority: str,
+    body: str,
+    extra: dict[str, Any] | None,
+    state: str,
+    send_after_ms: int,
+    now_ms: int,
+) -> bool:
+    dkey = _delivery_key(event_id, recipient_id, rule)
+    payload = {"body": body, "rule": rule, "priority": priority, **(extra or {})}
+    cur = conn.execute(
+        """
+        INSERT OR IGNORE INTO board_hook_intents
+        (delivery_key, event_id, item_id, recipient_id, rule, priority, payload_json,
+         state, send_after_ms, attempts, created_at_ms, updated_at_ms)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)
+        """,
+        (
+            dkey,
+            event_id,
+            item_id,
+            recipient_id,
+            rule,
+            priority,
+            json.dumps(payload, ensure_ascii=False),
+            state,
+            send_after_ms,
+            now_ms,
+            now_ms,
+        ),
+    )
+    return cur.rowcount > 0
+
+
+def _enqueue_signal(
+    conn: Any,
+    *,
+    event_id: str,
+    item_id: str,
+    actor: str,
+    recipient_id: str | None,
+    rule: str,
+    priority: str,
+    body: str,
+    policy: dict[str, Any] | None,
+    now_ms: int,
+    immediate: bool = False,
+    missing_label: str = "",
+    extra: dict[str, Any] | None = None,
+) -> None:
+    if not recipient_id or not recipient_id.strip():
+        # Missing reviewer or PM link -> record missing_link in Lens instead of broadcasting.
+        _record_intent(
+            conn,
+            event_id=event_id,
+            item_id=item_id,
+            recipient_id=f"missing:{missing_label or rule}",
+            rule=rule,
+            priority=priority,
+            body=body,
+            extra={**(extra or {}), "missingLink": missing_label or rule},
+            state="missing_link",
+            send_after_ms=now_ms,
+            now_ms=now_ms,
+        )
+        return
+
+    target = recipient_id.strip()
+    # Hard v2 rule: NEVER notify the actor of their own change!
+    if actor and target == actor.strip():
+        return
+
+    if immediate:
+        state = "pending"
+        send_after = now_ms
+    else:
+        roles = _member_roles(policy, target)
+        window_sec = role_policies.effective_coalesce_window_sec(roles, policy)
+        state = "coalescing" if window_sec > 0 else "pending"
+        send_after = now_ms + (window_sec * 1000)
+
+    _record_intent(
+        conn,
+        event_id=event_id,
+        item_id=item_id,
+        recipient_id=target,
+        rule=rule,
+        priority=priority,
+        body=body,
+        extra=extra,
+        state=state,
+        send_after_ms=send_after,
+        now_ms=now_ms,
+    )
+
+
+def _has_active_blocker(conn: Any, item_id: str) -> bool:
+    rows = conn.execute(
+        """
+        SELECT b.status FROM board_links l
+        JOIN board_items b ON b.id = l.from_id
+        WHERE l.kind = 'blocks' AND l.to_type = 'item' AND l.to_ref = ? AND l.state = 'active'
+        """,
+        (item_id,),
+    ).fetchall()
+    return any(str(r[0]) not in _TERMINAL_STATUSES for r in rows)
+
+
+def _has_approved_mockup(conn: Any, item_id: str) -> bool:
+    rows = conn.execute(
+        """
+        SELECT metadata_json FROM board_links
+        WHERE from_id = ? AND kind = 'documented_by' AND state = 'active'
+        """,
+        (item_id,),
+    ).fetchall()
+    for (meta_raw,) in rows:
+        try:
+            meta = json.loads(meta_raw) if meta_raw else {}
+        except ValueError:
+            meta = {}
+        if meta.get("docType") == "mockup" and meta.get("approved") is True:
+            return True
+    return False
+
+
+def _maybe_auto_assign_on_pass(
+    conn: Any,
+    *,
+    pass_event_id: str,
+    item_id: str,
+    round_ref: str,
+    builder_id: str,
+    project_id: str | None,
+    policy: dict[str, Any] | None,
+) -> dict[str, Any] | None:
+    """PASS releases the builder for the oldest eligible unassigned item needing their role.
+    Runs atomically inside the caller's BEGIN IMMEDIATE transaction and records the decision
+    once per (item_id, round_ref), including a no-match result. Done alone never calls this."""
+    if not builder_id or not round_ref:
+        return None
+    # Exactly once per (item_id, round_ref): replay must never assign a second item.
+    existing = conn.execute(
+        "SELECT assigned_item_id FROM board_pass_assignments WHERE item_id = ? AND round_ref = ?",
+        (item_id, round_ref),
+    ).fetchone()
+    if existing is not None:
+        return None
+
+    # Confirm this round is the current active round on the item.
+    active = board_store.project_active_review_conn(conn, item_id)
+    if active is None or active["roundRef"] != round_ref or active["verdict"] != "PASS":
+        return None
+
+    builder_roles = set(_member_roles(policy, builder_id))
+    now = time.time()
+    if not builder_roles:
+        # No known role -> record no-match once and do not guess.
+        conn.execute(
+            """
+            INSERT INTO board_pass_assignments
+            (item_id, round_ref, pass_event_id, builder_id, assigned_item_id, assignment_event_id, created_at)
+            VALUES (?, ?, ?, ?, NULL, NULL, ?)
+            """,
+            (item_id, round_ref, pass_event_id, builder_id, now),
+        )
+        return None
+
+    # Scope matches the passed item's project_id (or standalone NULL scope).
+    if project_id is not None:
+        candidates = conn.execute(
+            """
+            SELECT id, title, status, required_role, turn_over_when_json, metadata_json, created_at
+            FROM board_items
+            WHERE type = 'ticket' AND project_id = ? AND owner = '' AND id <> ?
+              AND status NOT IN ('done', 'dropped', 'cancelled', 'blocked', 'waiting', 'in_review')
+            ORDER BY created_at ASC, id ASC
+            """,
+            (project_id, item_id),
+        ).fetchall()
+    else:
+        candidates = conn.execute(
+            """
+            SELECT id, title, status, required_role, turn_over_when_json, metadata_json, created_at
+            FROM board_items
+            WHERE type = 'ticket' AND project_id IS NULL AND owner = '' AND id <> ?
+              AND status NOT IN ('done', 'dropped', 'cancelled', 'blocked', 'waiting', 'in_review')
+            ORDER BY created_at ASC, id ASC
+            """,
+            (item_id,),
+        ).fetchall()
+
+    require_mockup = bool(policy and policy.get("requireApprovedMockupForUi"))
+    chosen_id: str | None = None
+    for cand_id, _title, _status, req_role, tow_json, meta_json, _cat in candidates:
+        role_slug = str(req_role or "").strip().lower()
+        if not role_slug or role_slug not in builder_roles:
+            continue
+        if _has_active_blocker(conn, str(cand_id)):
+            continue
+        tow = json.loads(tow_json) if tow_json else []
+        if not tow:
+            continue
+        if require_mockup:
+            meta = json.loads(meta_json) if meta_json else {}
+            if meta.get("uiSurface") and not _has_approved_mockup(conn, str(cand_id)):
+                continue
+        # Atomic claim under BEGIN IMMEDIATE: recheck owner = '' in UPDATE.
+        cur = conn.execute(
+            "UPDATE board_items SET owner = ?, revision = revision + 1, updated_at = ? WHERE id = ? AND owner = ''",
+            (builder_id, now, str(cand_id)),
+        )
+        if cur.rowcount == 1:
+            chosen_id = str(cand_id)
+            break
+
+    if chosen_id is None:
+        conn.execute(
+            """
+            INSERT INTO board_pass_assignments
+            (item_id, round_ref, pass_event_id, builder_id, assigned_item_id, assignment_event_id, created_at)
+            VALUES (?, ?, ?, ?, NULL, NULL, ?)
+            """,
+            (item_id, round_ref, pass_event_id, builder_id, now),
+        )
+        return None
+
+    chosen = board_store._row_to_item(conn, board_store._select_item_row(conn, chosen_id))
+    assign_event = board_store._stage_board_event(
+        conn,
+        event_type="item.assigned",
+        item_id=chosen_id,
+        actor="lens.action-board",
+        cause=pass_event_id,
+        payload={
+            "itemId": chosen_id,
+            "itemRef": chosen["ref"] or chosen_id,
+            "itemType": chosen["type"],
+            "title": chosen["title"],
+            "projectId": chosen["projectId"],
+            "actor": "lens.action-board",
+            "before": {"owner": "", "status": chosen["status"], "priority": chosen["priority"]},
+            "after": {
+                "owner": builder_id,
+                "status": chosen["status"],
+                "priority": chosen["priority"],
+                "turnOverWhen": chosen["turnOverWhen"],
+            },
+            "mentions": [],
+        },
+    )
+    conn.execute(
+        """
+        INSERT INTO board_pass_assignments
+        (item_id, round_ref, pass_event_id, builder_id, assigned_item_id, assignment_event_id, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
+        """,
+        (item_id, round_ref, pass_event_id, builder_id, chosen_id, assign_event["id"], now),
+    )
+    return assign_event
+
+
+def process_event(event: dict[str, Any], *, now_ms: int | None = None) -> None:
+    """Required-subscriber handler for one event on lens.action-board/items.
+    Records notification intents in board_hook_intents (and runs PASS auto-assignment)
+    atomically before returning."""
+    ts_ms = now_ms if now_ms is not None else int(time.time() * 1000)
+    ev_id = str(event.get("id") or "")
+    ev_type = str(event.get("type") or "")
+    payload = event.get("payload") if isinstance(event.get("payload"), dict) else {}
+    item_id = str(payload.get("itemId") or event.get("key") or "")
+    if not ev_id or not item_id:
+        return
+
+    actor = str(payload.get("actor") or "")
+    project_id = payload.get("projectId")
+    before = payload.get("before") if isinstance(payload.get("before"), dict) else {}
+    after = payload.get("after") if isinstance(payload.get("after"), dict) else {}
+    item_label = _format_item_ref(payload)
+    follow_up_event: dict[str, Any] | None = None
+
+    conn = _connect_ui_cache_db()
+    try:
+        ensure_board_v2_schema(conn)
+        conn.execute("BEGIN IMMEDIATE")
+        # Follow explicit project_id link ONLY; unlinked items get policy=None.
+        policy = role_policies.read_policy_conn(conn, project_id)
+        pm_id = policy.get("pm") if policy else None
+
+        # 1. Assigned / Reassigned (D3 + Inbox Rule 1: skips inbox ONLY when agent has no active tickets!)
+        before_owner = str(before.get("owner") or "").strip()
+        after_owner = str(after.get("owner") or "").strip()
+        if ev_type in ("item.assigned", "item.reassigned", "item.created") and after_owner and after_owner != before_owner:
+            from lens.domains.board.inbox import _active_ticket_count_conn
+
+            other_tickets = _active_ticket_count_conn(conn, after_owner, exclude_item_id=item_id)
+            skip_inbox = other_tickets == 0
+            tow_items = after.get("turnOverWhen") if isinstance(after.get("turnOverWhen"), list) else []
+            tow_text = "; ".join(
+                str(t.get("text") if isinstance(t, dict) else t).strip()
+                for t in tow_items
+                if (t.get("text") if isinstance(t, dict) else t)
+            )
+            body = f"Assigned: {item_label}"
+            if tow_text:
+                body += f" — Turn over when: {tow_text}"
+            _enqueue_signal(
+                conn,
+                event_id=ev_id,
+                item_id=item_id,
+                actor=actor,
+                recipient_id=after_owner,
+                rule="assigned",
+                priority="normal",
+                body=body,
+                policy=policy,
+                now_ms=ts_ms,
+                immediate=skip_inbox,
+                extra={"skipInbox": skip_inbox, "topic": f"Assigned: {item_label}"},
+            )
+            if before_owner:
+                _enqueue_signal(
+                    conn,
+                    event_id=ev_id,
+                    item_id=item_id,
+                    actor=actor,
+                    recipient_id=before_owner,
+                    rule="reassigned",
+                    priority="normal",
+                    body=f"Reassigned to {after_owner}: {item_label}",
+                    policy=policy,
+                    now_ms=ts_ms,
+                )
+
+        # Reset blocked/waiting reminder clock when status or owner genuinely changes.
+        if ev_type in ("item.status_changed", "item.owner_changed", "item.assigned", "item.reassigned") and item_id:
+            conn.execute(
+                "DELETE FROM board_reminder_state WHERE item_id = ? AND situation = 'waiting_or_blocked'",
+                (item_id,),
+            )
+
+        # 2. Enters review (status -> in_review OR review.started)
+        before_status = str(before.get("status") or "")
+        after_status = str(after.get("status") or "")
+        if ev_type == "review.started" or (ev_type == "item.status_changed" and after_status == "in_review" and before_status != "in_review"):
+            reviewer_id = payload.get("reviewerId")
+            if not reviewer_id:
+                active_rev = board_store.project_active_review_conn(conn, item_id)
+                reviewer_id = active_rev.get("reviewerId") if active_rev else None
+            builder_id = str(payload.get("builderId") or after_owner or before_owner or "")
+            pin = payload.get("pin") or ""
+            review_body = f"Ready for review: {item_label}"
+            if builder_id:
+                review_body += f" (builder: {builder_id})"
+            if pin:
+                review_body += f" [pin: {pin}]"
+            _enqueue_signal(
+                conn,
+                event_id=ev_id,
+                item_id=item_id,
+                actor=actor,
+                recipient_id=str(reviewer_id) if reviewer_id else None,
+                rule="enters_review",
+                priority="normal",
+                body=review_body,
+                policy=policy,
+                now_ms=ts_ms,
+                missing_label="reviewer",
+            )
+
+        # 3. Review verdicts: HOLD (Urgent to builder with repro) vs PASS (PM only + auto-assign)
+        if ev_type == "review.verdict":
+            verdict = str(payload.get("verdict") or "").upper()
+            builder_id = str(payload.get("builderId") or "").strip()
+            round_ref = str(payload.get("roundRef") or "")
+            if verdict == "HOLD":
+                repro = str(payload.get("repro") or "").strip()
+                hold_body = f"HOLD on {item_label}: {payload.get('body') or 'Review held.'}"
+                if repro:
+                    hold_body += f" Repro: {repro}"
+                _enqueue_signal(
+                    conn,
+                    event_id=ev_id,
+                    item_id=item_id,
+                    actor=actor,
+                    recipient_id=builder_id or None,
+                    rule="hold",
+                    priority="urgent",
+                    body=hold_body,
+                    policy=policy,
+                    now_ms=ts_ms,
+                    missing_label="builder",
+                    extra={"repro": repro} if repro else None,
+                )
+            elif verdict == "PASS":
+                receipt = str(payload.get("receipt") or "").strip()
+                pass_body = f"PASS on {item_label} by {actor or 'reviewer'}"
+                if receipt:
+                    pass_body += f" (receipt: {receipt})"
+                # PM ONLY — never notify the builder of PASS!
+                _enqueue_signal(
+                    conn,
+                    event_id=ev_id,
+                    item_id=item_id,
+                    actor=actor,
+                    recipient_id=pm_id,
+                    rule="pass",
+                    priority="normal",
+                    body=pass_body,
+                    policy=policy,
+                    now_ms=ts_ms,
+                    missing_label="pm",
+                )
+                follow_up_event = _maybe_auto_assign_on_pass(
+                    conn,
+                    pass_event_id=ev_id,
+                    item_id=item_id,
+                    round_ref=round_ref,
+                    builder_id=builder_id,
+                    project_id=project_id,
+                    policy=policy,
+                )
+
+        # 4. Done -> PM ONLY (never notifies builder; never auto-assigns work!)
+        if ev_type == "item.status_changed" and after_status == "done" and before_status != "done":
+            _enqueue_signal(
+                conn,
+                event_id=ev_id,
+                item_id=item_id,
+                actor=actor,
+                recipient_id=pm_id,
+                rule="done",
+                priority="normal",
+                body=f"Done: {item_label} (by {actor or 'user'})",
+                policy=policy,
+                now_ms=ts_ms,
+                missing_label="pm",
+            )
+
+        # 5. Raised to urgent -> Assignee (Urgent, distinct from Assigned)
+        before_prio = str(before.get("priority") or "").lower()
+        after_prio = str(after.get("priority") or "").lower()
+        if ev_type in ("item.priority_changed", "item.updated") and after_prio == "urgent" and before_prio != "urgent":
+            assignee = after_owner or before_owner
+            if assignee:
+                _enqueue_signal(
+                    conn,
+                    event_id=ev_id,
+                    item_id=item_id,
+                    actor=actor,
+                    recipient_id=assignee,
+                    rule="raised_urgent",
+                    priority="urgent",
+                    body=f"Raised to URGENT: {item_label}",
+                    policy=policy,
+                    now_ms=ts_ms,
+                )
+
+        # 6. Explicit @mentions -> mentioned agent (Normal; independent of PASS exclusion)
+        mentions = payload.get("mentions") if isinstance(payload.get("mentions"), list) else []
+        for mentioned in mentions:
+            handle = str(mentioned).strip()
+            if not handle:
+                continue
+            mention_text = str(payload.get("body") or payload.get("title") or "").strip()
+            _enqueue_signal(
+                conn,
+                event_id=ev_id,
+                item_id=item_id,
+                actor=actor,
+                recipient_id=handle,
+                rule="mention",
+                priority="normal",
+                body=f"Mentioned on {item_label}: {mention_text}",
+                policy=policy,
+                now_ms=ts_ms,
+            )
+
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        board_lane.discard()
+        raise
+    finally:
+        conn.close()
+
+    if follow_up_event is not None:
+        board_lane.committed()
+        # Process the separate caused item.assigned event immediately so builder receives D3 notice.
+        process_event(follow_up_event, now_ms=ts_ms)
+
+
+def flush_due_intents(
+    *,
+    sender: SenderFn,
+    now_ms: int | None = None,
+    route_non_urgent_to_inbox: bool = True,
+) -> list[dict[str, Any]]:
+    """Coalesce due intents per (recipient_id, item_id) and deliver:
+    - Urgent intents and no-ticket assignments (``skipInbox=True``) deliver immediately via ``sender``.
+    - Non-urgent intents go into the recipient's pseudo-mailbox inbox (``board_inbox_messages``)
+      with a topic when ``route_non_urgent_to_inbox=True`` (Owner's settled D5 + Inbox rules).
+    Retains every actionable change, strongest priority (urgent > normal), and any HOLD repro."""
+    from lens.domains.board.inbox import enqueue_inbox_message_conn
+
+    ts_ms = now_ms if now_ms is not None else int(time.time() * 1000)
+    delivered: list[dict[str, Any]] = []
+    conn = _connect_ui_cache_db()
+    try:
+        ensure_board_v2_schema(conn)
+        rows = conn.execute(
+            """
+            SELECT delivery_key, event_id, item_id, recipient_id, rule, priority, payload_json
+            FROM board_hook_intents
+            WHERE state IN ('pending', 'coalescing', 'failed') AND send_after_ms <= ?
+            ORDER BY created_at_ms ASC, delivery_key ASC
+            """,
+            (ts_ms,),
+        ).fetchall()
+    finally:
+        conn.close()
+
+    if not rows:
+        return delivered
+
+    # Group by (recipient_id, item_id) for coalescing; immediate no-ticket assignments send individually.
+    groups: list[list[tuple[Any, ...]]] = []
+    coalesce_buckets: dict[tuple[str, str], list[tuple[Any, ...]]] = {}
+    for row in rows:
+        _dkey, _ev, item_id, recipient_id, rule, _prio, pjson = row
+        p = json.loads(pjson) if pjson else {}
+        if rule == "assigned" and p.get("skipInbox") is True:
+            groups.append([row])
+        else:
+            bucket = coalesce_buckets.setdefault((str(recipient_id), str(item_id)), [])
+            bucket.append(row)
+    groups.extend(coalesce_buckets.values())
+
+    for group in groups:
+        recipient_id = str(group[0][3])
+        item_id = str(group[0][2])
+        keys = [str(r[0]) for r in group]
+        rules = [str(r[4]) for r in group]
+        priorities = [str(r[5]) for r in group]
+        strongest_priority = "urgent" if "urgent" in priorities else "normal"
+        payloads = [json.loads(r[6]) if r[6] else {} for r in group]
+        skip_inbox = (
+            strongest_priority == "urgent"
+            or (len(group) == 1 and rules[0] == "assigned" and payloads[0].get("skipInbox") is True)
+            or not route_non_urgent_to_inbox
+        )
+        parts: list[str] = []
+        topic = ""
+        for p in payloads:
+            text = str(p.get("body") or "").strip()
+            if text and text not in parts:
+                parts.append(text)
+            if not topic and isinstance(p.get("topic"), str) and p["topic"].strip():
+                topic = p["topic"].strip()
+        if not topic:
+            topic = f"{rules[0]} ({item_id})"
+        rendered_body = "\n".join(parts)
+        if strongest_priority == "urgent" and not rendered_body.startswith("[URGENT]"):
+            rendered_body = f"[URGENT] {rendered_body}"
+        idem_key = f"lens-board-hook:{keys[0]}" if len(keys) == 1 else (
+            "lens-board-hook:" + hashlib.sha256("|".join(sorted(keys)).encode("utf-8")).hexdigest()[:32]
+        )
+
+        if not skip_inbox:
+            conn = _connect_ui_cache_db()
+            try:
+                conn.execute("BEGIN IMMEDIATE")
+                inbox_msg = enqueue_inbox_message_conn(
+                    conn,
+                    recipient_id=recipient_id,
+                    sender_id="lens.action-board",
+                    priority="normal",
+                    topic=topic,
+                    body=rendered_body,
+                    item_id=item_id,
+                    rule=",".join(dict.fromkeys(rules)),
+                    delivery_key=idem_key,
+                    now_ms=ts_ms,
+                )
+                for k in keys:
+                    conn.execute(
+                        """
+                        UPDATE board_hook_intents
+                        SET state = 'sent', attempts = attempts + 1, message_id = ?, last_error = NULL, updated_at_ms = ?
+                        WHERE delivery_key = ?
+                        """,
+                        (inbox_msg["id"], ts_ms, k),
+                    )
+                conn.commit()
+            finally:
+                conn.close()
+            delivered.append(
+                {
+                    "recipientId": recipient_id,
+                    "itemId": item_id,
+                    "priority": "normal",
+                    "channel": "inbox",
+                    "topic": topic,
+                    "messageId": inbox_msg["id"],
+                    "keys": keys,
+                }
+            )
+            continue
+
+        try:
+            msg_id = sender(
+                recipient_id,
+                rendered_body,
+                priority=strongest_priority,
+                idempotency_key=idem_key,
+            )
+            conn = _connect_ui_cache_db()
+            try:
+                conn.execute("BEGIN IMMEDIATE")
+                for k in keys:
+                    conn.execute(
+                        """
+                        UPDATE board_hook_intents
+                        SET state = 'sent', attempts = attempts + 1, message_id = ?, last_error = NULL, updated_at_ms = ?
+                        WHERE delivery_key = ?
+                        """,
+                        (str(msg_id or ""), ts_ms, k),
+                    )
+                conn.commit()
+            finally:
+                conn.close()
+            delivered.append(
+                {
+                    "recipientId": recipient_id,
+                    "itemId": item_id,
+                    "priority": strongest_priority,
+                    "channel": "immediate",
+                    "messageId": msg_id,
+                    "keys": keys,
+                }
+            )
+        except Exception as exc:  # noqa: BLE001
+            conn = _connect_ui_cache_db()
+            try:
+                conn.execute("BEGIN IMMEDIATE")
+                for k in keys:
+                    conn.execute(
+                        """
+                        UPDATE board_hook_intents
+                        SET state = 'failed', attempts = attempts + 1, last_error = ?, updated_at_ms = ?
+                        WHERE delivery_key = ?
+                        """,
+                        (str(exc), ts_ms, k),
+                    )
+                conn.commit()
+            finally:
+                conn.close()
+    return delivered
+
+
+def _is_verified_idle(facts: dict[str, Any] | None) -> bool:
+    """Fail-closed verified idle check: requires fresh facts, turnActive=False,
+    backgroundTasks=0, liveSubagents=0. Missing/stale/unknown is NEVER idle."""
+    if not isinstance(facts, dict):
+        return False
+    if facts.get("fresh") is not True:
+        return False
+    if facts.get("turnActive") is not False:
+        return False
+    if int(facts.get("backgroundTasks") or 0) != 0:
+        return False
+    if int(facts.get("liveSubagents") or 0) != 0:
+        return False
+    return True
+
+
+DEFAULT_BLOCKED_REPEAT_SEC = 86_400  # 24 hours (daily) for unchanged blocked/waiting items
+
+
+def _to_epoch_ms(value: Any) -> int | None:
+    from lens.stores.board_schema import coerce_epoch_seconds
+
+    v = coerce_epoch_seconds(value, default=None)
+    if v is None:
+        return None
+    # Distinguish epoch seconds (~1.7e9) from epoch ms (~1.7e12).
+    return int(round(v)) if abs(v) >= 1e12 else int(round(v * 1000.0))
+
+
+def _latest_owner_note_ms(
+    conn: Any,
+    item_id: str,
+    owner: str,
+    *,
+    since_ms: int | None = None,
+) -> int | None:
+    """Return the latest epoch-ms timestamp of an owner note/update on ``item_id``
+    (at or after ``since_ms`` when provided). Counts as acknowledgement for blocked items."""
+    own_lower = (owner or "").strip().lower()
+    if not own_lower:
+        return None
+    best: int | None = None
+    try:
+        rows = conn.execute(
+            "SELECT created_at FROM action_item_updates WHERE item_id = ? AND LOWER(TRIM(author)) = ?",
+            (item_id, own_lower),
+        ).fetchall()
+        for (raw_ts,) in rows:
+            ts_ms = _to_epoch_ms(raw_ts)
+            if ts_ms is None:
+                continue
+            if since_ms is not None and ts_ms < since_ms:
+                continue
+            if best is None or ts_ms > best:
+                best = ts_ms
+    except Exception:
+        pass
+    try:
+        ev_rows = conn.execute(
+            """
+            SELECT origin_json, created_at FROM board_events
+            WHERE item_key = ? AND event_type IN ('item.note', 'item.blocked', 'item.commented')
+            """,
+            (item_id,),
+        ).fetchall()
+        for origin_json, raw_ts in ev_rows:
+            try:
+                origin = json.loads(origin_json) if origin_json else {}
+            except Exception:
+                origin = {}
+            actor = str(origin.get("actor") or "").strip().lower() if isinstance(origin, dict) else ""
+            if actor != own_lower:
+                continue
+            ts_ms = _to_epoch_ms(raw_ts)
+            if ts_ms is None:
+                continue
+            if since_ms is not None and ts_ms < since_ms:
+                continue
+            if best is None or ts_ms > best:
+                best = ts_ms
+    except Exception:
+        pass
+    return best
+
+
+def _check_and_remind(
+    conn: Any,
+    *,
+    item_id: str,
+    agent_id: str,
+    recipient_id: str,
+    situation: str,
+    body: str,
+    facts: dict[str, Any] | None,
+    threshold_ms: int,
+    now_ms: int,
+    sender: SenderFn,
+    repeat_interval_ms: int | None = None,
+    ack_at_ms: int | None = None,
+    reset_before_ms: int | None = None,
+) -> bool:
+    row = conn.execute(
+        "SELECT idle_since_ms, last_reminded_ms FROM board_reminder_state WHERE item_id = ? AND recipient_id = ? AND situation = ?",
+        (item_id, recipient_id, situation),
+    ).fetchone()
+    if not _is_verified_idle(facts):
+        # Reset idle timer on activity, subagent/background task, or loss of evidence.
+        conn.execute(
+            """
+            INSERT INTO board_reminder_state (item_id, recipient_id, situation, idle_since_ms, last_reminded_ms, last_reset_reason, updated_at_ms)
+            VALUES (?, ?, ?, NULL, ?, 'active_or_unverified', ?)
+            ON CONFLICT(item_id, recipient_id, situation) DO UPDATE SET
+                idle_since_ms = NULL,
+                last_reset_reason = 'active_or_unverified',
+                updated_at_ms = excluded.updated_at_ms
+            """,
+            (item_id, recipient_id, situation, row[1] if row else None, now_ms),
+        )
+        return False
+
+    idle_since = row[0] if row and row[0] is not None else now_ms
+    last_reminded = row[1] if row else None
+    if row is None or row[0] is None:
+        conn.execute(
+            """
+            INSERT INTO board_reminder_state (item_id, recipient_id, situation, idle_since_ms, last_reminded_ms, last_reset_reason, updated_at_ms)
+            VALUES (?, ?, ?, ?, ?, NULL, ?)
+            ON CONFLICT(item_id, recipient_id, situation) DO UPDATE SET
+                idle_since_ms = excluded.idle_since_ms,
+                last_reset_reason = NULL,
+                updated_at_ms = excluded.updated_at_ms
+            """,
+            (item_id, recipient_id, situation, idle_since, last_reminded, now_ms),
+        )
+        return False
+
+    if (now_ms - int(idle_since)) < threshold_ms:
+        return False
+    effective_repeat_ms = repeat_interval_ms if repeat_interval_ms is not None else threshold_ms
+    valid_last_reminded = int(last_reminded or 0)
+    if reset_before_ms is not None and valid_last_reminded < reset_before_ms:
+        valid_last_reminded = 0
+    last_ack_or_remind = max(valid_last_reminded, int(ack_at_ms or 0))
+    if last_ack_or_remind > 0 and (now_ms - last_ack_or_remind) < effective_repeat_ms:
+        return False
+
+    window_bucket = now_ms // max(effective_repeat_ms, 1)
+    idem_key = f"lens-board-reminder:{item_id}:{recipient_id}:{situation}:{window_bucket}"
+    try:
+        sender(recipient_id, body, priority="normal", idempotency_key=idem_key)
+    except Exception as exc:  # noqa: BLE001 — isolate per-recipient failure so earlier reminders commit
+        logger.warning("board reminder delivery failed for %s (%s): %s", recipient_id, situation, exc)
+        return False
+    conn.execute(
+        """
+        UPDATE board_reminder_state
+        SET last_reminded_ms = ?, updated_at_ms = ?
+        WHERE item_id = ? AND recipient_id = ? AND situation = ?
+        """,
+        (now_ms, now_ms, item_id, recipient_id, situation),
+    )
+    return True
+
+
+def evaluate_reminders(
+    *,
+    runtime_facts: dict[str, dict[str, Any]],
+    sender: SenderFn,
+    now_ms: int | None = None,
+) -> int:
+    """Evaluate all 5 v2 reminder situations against fresh runtime facts (D5: 15m default,
+    configurable per role). Returns the number of reminders sent."""
+    ts_ms = now_ms if now_ms is not None else int(time.time() * 1000)
+    sent_count = 0
+    conn = _connect_ui_cache_db()
+    try:
+        ensure_board_v2_schema(conn)
+        conn.execute("BEGIN IMMEDIATE")
+
+        items = conn.execute(
+            """
+            SELECT id, title, status, owner, project_id, status_changed_at
+            FROM board_items
+            WHERE type = 'ticket' AND status NOT IN ('done', 'dropped', 'cancelled')
+            """
+        ).fetchall()
+
+        busy_agents: set[str] = set()
+        for item_id, title, status, owner, project_id, status_changed_at in items:
+            iid = str(item_id)
+            st = str(status)
+            own = str(owner or "").strip()
+            alias = board_store._primary_alias(conn, iid) or iid
+            label = f"{alias} ({title})"
+            policy = role_policies.read_policy_conn(conn, project_id)
+            active_rev = board_store.project_active_review_conn(conn, iid)
+
+            # Situation 3: Outstanding HOLD -> Builder (resume with linked repro)
+            if active_rev and active_rev.get("verdict") == "HOLD" and own:
+                busy_agents.add(own)
+                roles = _member_roles(policy, own)
+                thresh_ms = role_policies.effective_idle_threshold_sec(roles, policy) * 1000
+                repro = active_rev.get("repro") or ""
+                msg = f"Reminder (outstanding HOLD): {label} — resume with linked repro"
+                if repro:
+                    msg += f" ({repro})"
+                if _check_and_remind(
+                    conn, item_id=iid, agent_id=own, recipient_id=own,
+                    situation="outstanding_hold", body=msg, facts=runtime_facts.get(own),
+                    threshold_ms=thresh_ms, now_ms=ts_ms, sender=sender,
+                ):
+                    sent_count += 1
+                continue
+
+            # Situation 2: In review -> Current linked reviewer
+            if st == "in_review" and active_rev and active_rev.get("reviewerId"):
+                rev_id = str(active_rev["reviewerId"])
+                busy_agents.add(rev_id)
+                if own:
+                    busy_agents.add(own)
+                roles = _member_roles(policy, rev_id)
+                thresh_ms = role_policies.effective_idle_threshold_sec(roles, policy) * 1000
+                pin = active_rev.get("pin") or ""
+                msg = f"Reminder (in review): {label} — review pinned work" + (f" ({pin})" if pin else "")
+                if _check_and_remind(
+                    conn, item_id=iid, agent_id=rev_id, recipient_id=rev_id,
+                    situation="in_review", body=msg, facts=runtime_facts.get(rev_id),
+                    threshold_ms=thresh_ms, now_ms=ts_ms, sender=sender,
+                ):
+                    sent_count += 1
+                continue
+
+            # Situation 4: Waiting or blocked -> Responsible person (fires once, then pauses daily
+            # until status/owner changes; an owner note acknowledges and extends the daily pause).
+            if (st in ("waiting", "blocked") or _has_active_blocker(conn, iid)) and own:
+                busy_agents.add(own)
+                roles = _member_roles(policy, own)
+                thresh_ms = role_policies.effective_idle_threshold_sec(roles, policy) * 1000
+                raw_repeat = policy.get("blockedRepeatSec") if isinstance(policy, dict) else None
+                blocked_repeat_sec = (
+                    int(raw_repeat)
+                    if isinstance(raw_repeat, (int, float)) and not isinstance(raw_repeat, bool) and int(raw_repeat) >= 60
+                    else DEFAULT_BLOCKED_REPEAT_SEC
+                )
+                sca_ms = _to_epoch_ms(status_changed_at)
+                ack_ms = _latest_owner_note_ms(conn, iid, own, since_ms=sca_ms)
+                msg = f"Reminder (blocked/waiting): {label} — check whether the recorded blocker still applies"
+                if _check_and_remind(
+                    conn, item_id=iid, agent_id=own, recipient_id=own,
+                    situation="waiting_or_blocked", body=msg, facts=runtime_facts.get(own),
+                    threshold_ms=thresh_ms, now_ms=ts_ms, sender=sender,
+                    repeat_interval_ms=blocked_repeat_sec * 1000,
+                    ack_at_ms=ack_ms,
+                    reset_before_ms=sca_ms,
+                ):
+                    sent_count += 1
+                continue
+
+            # Situation 1: Active build -> Builder
+            if st == "in_progress" and own:
+                busy_agents.add(own)
+                roles = _member_roles(policy, own)
+                thresh_ms = role_policies.effective_idle_threshold_sec(roles, policy) * 1000
+                msg = f"Reminder (active build): {label} — continue the item or send it to review"
+                if _check_and_remind(
+                    conn, item_id=iid, agent_id=own, recipient_id=own,
+                    situation="active_build", body=msg, facts=runtime_facts.get(own),
+                    threshold_ms=thresh_ms, now_ms=ts_ms, sender=sender,
+                ):
+                    sent_count += 1
+
+        # Situation 5: Verified idle with no current item or review -> PM ONLY (never nudge idle agent!)
+        proj_rows = conn.execute("SELECT project_id FROM project_role_policies").fetchall()
+        for (pid,) in proj_rows:
+            policy = role_policies.read_policy_conn(conn, str(pid))
+            if not policy or not policy.get("pm"):
+                continue
+            pm_id = str(policy["pm"])
+            overrides = policy.get("roleOverrides") or {}
+            for agent_id, mcfg in (policy.get("members") or {}).items():
+                if agent_id in busy_agents or agent_id == pm_id:
+                    continue
+                roles = mcfg.get("roles") if isinstance(mcfg, dict) else []
+                # Check explicit member override or role participation in idle alerts.
+                if isinstance(mcfg, dict) and isinstance(mcfg.get("idleAlerts"), bool):
+                    participates = mcfg["idleAlerts"]
+                else:
+                    participates = any(role_policies.role_participates_in_idle_alerts(r, overrides) for r in roles)
+                if not participates:
+                    continue
+                thresh_ms = role_policies.effective_idle_threshold_sec(roles, policy) * 1000
+                msg = f"Idle availability ({pid}): {agent_id} is verified idle with no current item or review"
+                if _check_and_remind(
+                    conn,
+                    item_id=f"idle:{pid}:{agent_id}",
+                    agent_id=agent_id,
+                    recipient_id=pm_id,
+                    situation="verified_idle_available",
+                    body=msg,
+                    facts=runtime_facts.get(agent_id),
+                    threshold_ms=thresh_ms,
+                    now_ms=ts_ms,
+                    sender=sender,
+                ):
+                    sent_count += 1
+
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+    return sent_count
+
+
+def list_hook_intents(*, item_id: str | None = None, state: str | None = None) -> list[dict[str, Any]]:
+    conn = _connect_ui_cache_db()
+    try:
+        ensure_board_v2_schema(conn)
+        clauses: list[str] = []
+        params: list[Any] = []
+        if item_id:
+            clauses.append("item_id = ?")
+            params.append(item_id)
+        if state:
+            clauses.append("state = ?")
+            params.append(state)
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        rows = conn.execute(
+            f"""
+            SELECT delivery_key, event_id, item_id, recipient_id, rule, priority,
+                   payload_json, state, send_after_ms, attempts, message_id, last_error
+            FROM board_hook_intents {where}
+            ORDER BY created_at_ms ASC
+            """,
+            params,
+        ).fetchall()
+        return [
+            {
+                "deliveryKey": str(r[0]),
+                "eventId": str(r[1]),
+                "itemId": str(r[2]),
+                "recipientId": str(r[3]),
+                "rule": str(r[4]),
+                "priority": str(r[5]),
+                "payload": json.loads(r[6]) if r[6] else {},
+                "state": str(r[7]),
+                "sendAfterMs": int(r[8]),
+                "attempts": int(r[9]),
+                "messageId": r[10],
+                "lastError": r[11],
+            }
+            for r in rows
+        ]
+    finally:
+        conn.close()

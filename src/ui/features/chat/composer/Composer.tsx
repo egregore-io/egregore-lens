@@ -23,12 +23,14 @@ export function Composer({
   draftStore,
   actionBand,
   noticeBand,
+  allowMentions = true,
 }: {
   defaultValue?: string;
   onChange?: (value: string) => void;
   draftStore?: ComposerDraft;
   actionBand?: ReactNode;
   noticeBand?: ReactNode;
+  allowMentions?: boolean;
 } = {}) {
   // T-969 / T-910 story 2: without a draft store from its owner, the
   // composer takes its chat's draft from the one draft registry
@@ -71,7 +73,7 @@ export function Composer({
       <div className="lens-chat-bar-column lens-composer-column u-stack">
         <AuxiliaryChatBar actionBand={actionBand} noticeBand={noticeBand} showWorkingState>
           <div className="lens-docked-composer lens-composer-shell u-stack u-relative">
-            <ComposerInput defaultValue={defaultValue} onChange={onChange} draftStore={ownedDraft} />
+            <ComposerInput defaultValue={defaultValue} onChange={onChange} draftStore={ownedDraft} allowMentions={allowMentions} />
           </div>
         </AuxiliaryChatBar>
       </div>

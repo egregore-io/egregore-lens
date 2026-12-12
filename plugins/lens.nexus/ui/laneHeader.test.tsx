@@ -542,3 +542,22 @@ it.each(["fresh capability", "explicit reselect"])("same-name session replacemen
     expect(screen.queryByTestId("terminal-pane-stub")).toBeNull();
   }
 });
+
+it("shows a quiet auto-approve chip in the agent header only when enabled", () => {
+  const base = {
+    member: member(),
+    runtime: runtime(),
+    turnActive: false,
+    face: "chat" as const,
+    setFace: () => {},
+    onInterrupt: () => {},
+    avatarSeed: "triage",
+  };
+  const offHeader = buildLaneHeader({ ...base, autoApproveEnabled: false });
+  expect(offHeader.items.find((item) => item.id === "auto-approve")).toBeUndefined();
+
+  const onHeader = buildLaneHeader({ ...base, autoApproveEnabled: true });
+  const chip = onHeader.items.find((item) => item.id === "auto-approve");
+  expect(chip).toBeDefined();
+  expect(chip?.label).toBe("Auto-approve on");
+});

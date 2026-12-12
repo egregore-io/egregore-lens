@@ -506,7 +506,9 @@ export function LayoutStoreProvider({
       // T-910 r2: inside "Open as tab in main" the same open tabs in.
       const options: OpenTabOptions = {
         ...requested,
-        ...(deliberateMainTabActive() ? { asTab: true } : {}),
+        // Phone Back focuses a live tab, never reconstructs a disposed pane.
+        ...(deliberateMainTabActive() || (typeof document !== "undefined" && document.documentElement.hasAttribute("data-lens-phone"))
+          ? { asTab: true } : {}),
         // T-910 railfix r3: a rail default floats when the view keeps Right closed.
         rightRailLockedClosed: getActiveViewSlotLocks().right?.mode === "locked-closed",
       };

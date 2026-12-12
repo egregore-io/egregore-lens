@@ -4,6 +4,7 @@ import { TicketPresenter } from "@/ui/design/patterns";
 import { blockedTitle } from "./ActionBoardBlockedMark";
 import { QuickAddButton, QuickAddForm, type QuickCreate } from "./ActionBoardCreation";
 import { BoardRowMenu, useBoardRowCloseHost } from "./ActionBoardRowMenu";
+import { usePhoneTicketRow } from "./PhoneTicketRow";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
 import {
   Ban, ChevronDown, ChevronRight, Clock, Eye, Filter, Flag, Layers, MessageCircle, Plus, Tag, User, UserRound, X,
@@ -867,6 +868,10 @@ const ListRow = memo(function ListRow({
   const progress = widgetSubtasks && subtaskProgress(widgetSubtasks);
   const age = timeInStatusMs(item, now);
   const done = isDone(item);
+  const { gesture, sheet, phone } = usePhoneTicketRow({
+    item, enabled: !pick, onCloseTicket, onReopenTicket, onMoveToIdeas,
+    onOpen: (from) => onOpen(item.id, "rail", from),
+  });
   const open = (event: ReactMouseEvent<HTMLElement>) => {
     // The second click of a double-click opens nothing here: the double-click
     // opens the dialog (v27 C-118).
@@ -876,7 +881,9 @@ const ListRow = memo(function ListRow({
     else onOpen(item.id, ticketTargetOf(event), event.currentTarget);
   };
   return (
+    <>
     <TicketPresenter
+      {...gesture}
       variant="row"
       className="lens-abl-row"
       role="button"
@@ -891,7 +898,7 @@ const ListRow = memo(function ListRow({
       data-has-menu={onCloseTicket && onReopenTicket ? "true" : undefined}
       onClick={open}
       onDoubleClick={(event) => {
-        if (pick || (event.target as Element).closest("button, a, input, [role='menu']")) return;
+        if (phone || pick || (event.target as Element).closest("button, a, input, [role='menu']")) return;
         openTicketOnDoubleClick(item.id, onOpen, event.currentTarget);
       }}
       onAuxClick={(event) => { if (event.button === 1) open(event); }}
@@ -941,6 +948,8 @@ const ListRow = memo(function ListRow({
         <BoardRowMenu item={item} onCloseTicket={onCloseTicket} onReopenTicket={onReopenTicket} onMoveToIdeas={onMoveToIdeas} />
       ) : null}
     </TicketPresenter>
+    {sheet}
+    </>
   );
 
 });
@@ -960,7 +969,8 @@ export function Talk({ taskId, discussion }: { taskId: string; discussion: Discu
 
 export function Owner({ item, reviewing }: { item: ActionItem; reviewing: boolean }) {
   const id = item.assignee.id;
-  if (!id) {
+  const linkedReviewer = item.activeReview?.reviewerId?.trim() || "";
+  if (!id && !linkedReviewer) {
     return (
       <span className="lens-abl-own" title="No owner">
         <span className="lens-abl-oav"><span className="lens-abl-av lens-abl-av-none" aria-hidden="true" /></span>
@@ -968,10 +978,22 @@ export function Owner({ item, reviewing }: { item: ActionItem; reviewing: boolea
       </span>
     );
   }
+  // T-1297 / D6: when an active review round links a reviewer via `reviewed_by`,
+  // project that reviewer separately from the builder (`assignee`).
+  const reviewerBadge = linkedReviewer ? (
+    <span className="lens-abl-own" data-reviewer-link="true" title={`Reviewer (linked): ${linkedReviewer}`}>
+      <span className="lens-abl-oav">
+        <Identicon tone="neutral" seed={linkedReviewer} className="lens-abl-av" />
+        <i className="lens-abl-rv lens-identity-signal" aria-hidden="true"><Eye /></i>
+      </span>
+      <span className="lens-abl-nm">{linkedReviewer}</span>
+    </span>
+  ) : null;
+  if (!id && reviewerBadge) return reviewerBadge;
   const you = isPersonAssignee(id);
   const name = you ? "you" : id;
-  // In review: the owner is the reviewer (the eye), unless it is the person.
-  const eye = reviewing && !you;
+  // Legacy fallback when no reviewed_by link exists yet.
+  const eye = reviewing && !you && !linkedReviewer;
   const face = (
     <span className="lens-abl-own" title={eye ? `In review with ${name}` : `Owner: ${name}`}>
       <span className="lens-abl-oav">
@@ -981,9 +1003,16 @@ export function Owner({ item, reviewing }: { item: ActionItem; reviewing: boolea
       <span className="lens-abl-nm">{name}</span>
     </span>
   );
-  return you ? face : (
+  const ownerNode = you ? face : (
     <PeekFor openOnClick person={{ name: id, role: "Owner of this task", projectId: item.egregoreProjectId || null }}>
       {face}
     </PeekFor>
+  );
+  if (!reviewerBadge || linkedReviewer === id) return ownerNode;
+  return (
+    <>
+      {ownerNode}
+      {reviewerBadge}
+    </>
   );
 }

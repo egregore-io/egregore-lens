@@ -3,10 +3,15 @@ import type { WorkbenchLayoutState } from "@/ui/workbench/protocol/tiling";
 
 export const FILES_SURFACE_ID = "files";
 export const FILES_SURFACE_TITLE = "Files";
-export const EDITOR_SURFACE_TITLE = "Editor";
+/** The title older layouts gave the Files pane while a file was open (T-1019 before v5a). */
+export const LEGACY_EDITOR_SURFACE_TITLE = "Editor";
+/** The left rail's shortcut that opens the same Files pane in the center. */
+export const FILES_IN_CENTER_TITLE = "Files in center";
 export const FILES_SCAFFOLD_KEY = "file_manager";
 
 export type FilesSeat = "main" | "right" | "bottom";
+/** Which sub-tab the one Files pane shows: "browse" is All files (the tree),
+ * "edit" is the highlighted open file. The pane is always titled Files. */
 export type WorkspaceFilesMode = "browse" | "edit";
 
 export function readWorkspaceFilesMode(pane?: {
@@ -16,11 +21,12 @@ export function readWorkspaceFilesMode(pane?: {
   const mode = pane?.params?.filesMode;
   if (mode === "browse" || mode === "edit") return mode;
   // Older layouts persisted only the title. Do not migrate or fork the pane.
-  return !pane || pane.title === EDITOR_SURFACE_TITLE ? "edit" : "browse";
+  return !pane || pane.title === LEGACY_EDITOR_SURFACE_TITLE ? "edit" : "browse";
 }
 
-export function workspaceFilesTitle(mode: WorkspaceFilesMode): string {
-  return mode === "edit" ? EDITOR_SURFACE_TITLE : FILES_SURFACE_TITLE;
+export function workspaceFilesTitle(_mode: WorkspaceFilesMode): string {
+  // Files is one rail element whatever it shows (files-v5a); never "Editor".
+  return FILES_SURFACE_TITLE;
 }
 
 /** Resolve the same Files pane across live, parked and floating seats. If an

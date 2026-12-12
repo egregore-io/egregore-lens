@@ -1221,6 +1221,35 @@ describe("ComposerInput image attachments", () => {
     await waitFor(() => expect(textarea.value).toContain("@"));
   });
 
+  it("omits @mention affordances when allowMentions={false} (desktop and /lens mobile session chats)", async () => {
+    for (const mobile of [false, true]) {
+      if (mobile) {
+        document.documentElement.dataset.lensMobile = "true";
+      } else {
+        delete document.documentElement.dataset.lensMobile;
+      }
+      const { unmount } = renderComposer(<ComposerInput allowMentions={false} />);
+
+      const textarea = screen.getByPlaceholderText(
+        "Message Lens…",
+      ) as HTMLTextAreaElement;
+      fireEvent.change(textarea, { target: { value: "hello @kernel" } });
+
+      // No @ picker, no mention chips, and no "will be notified" row.
+      expect(screen.queryByRole("listbox", { name: /mention/i })).toBeNull();
+      expect(screen.queryByRole("group", { name: "Mentions" })).toBeNull();
+      expect(screen.queryByText(/will be notified/i)).toBeNull();
+
+      // "+" menu omits "Insert @ mention" while keeping other items.
+      openAddContentMenu();
+      await screen.findByRole("menuitem", { name: /Insert # channel/ });
+      expect(screen.queryByRole("menuitem", { name: /Insert @ mention/ })).toBeNull();
+
+      unmount();
+    }
+    delete document.documentElement.dataset.lensMobile;
+  });
+
   it("uses the effective active model for attachment capability when the profile snapshot is stale", async () => {
     chatState.activeProfile = {
       bundle: {
@@ -1443,6 +1472,7 @@ describe("ComposerInput steer fork", () => {
   beforeEach(() => {
     chatState.inFlight = true;
     vi.clearAllMocks();
+    mockListProviders.mockResolvedValue({ groups: [] });
   });
   afterEach(() => {
     chatState.inFlight = false;
@@ -1975,6 +2005,35 @@ describe("ComposerInput steer fork", () => {
       screen.getAllByRole("button", { name: "Cancel queued message" })[0]!,
     );
     expect(cancelQueuedMessage).toHaveBeenCalledWith("cmd-1", 7);
+  });
+
+  it("requires a deliberate second action to cancel a queued phone prompt", () => {
+    const cancelQueuedMessage = vi.fn();
+    const base = contractWithSteer(vi.fn(), { auxiliaryBar: true });
+    const confirm = vi.spyOn(window, "confirm").mockReturnValueOnce(false).mockReturnValueOnce(true);
+    const match = window.matchMedia;
+    window.matchMedia = () => ({ matches: true } as MediaQueryList);
+    document.documentElement.setAttribute("data-lens-mobile", "true");
+    try {
+      renderComposerWithAuxiliaryBar(buildChatContract({
+        ...base,
+        addOns: { ...base.addOns, queue: {
+          available: true, authority: "runtime", cancelQueuedMessage,
+          pendingMessages: [{ id: "cmd-1", commandId: "cmd-1", content: "waiting",
+            timestamp: 1, state: "queued", revision: 7 }],
+        } },
+      }));
+      const remove = screen.getByRole("button", { name: "Cancel queued message" });
+      fireEvent.click(remove);
+      expect(cancelQueuedMessage).not.toHaveBeenCalled();
+      expect(remove.textContent).toContain("Cancel");
+      fireEvent.click(remove);
+      expect(cancelQueuedMessage).toHaveBeenCalledWith("cmd-1", 7);
+    } finally {
+      document.documentElement.removeAttribute("data-lens-mobile");
+      window.matchMedia = match;
+      confirm.mockRestore();
+    }
   });
 
   it("dismisses read-only queue rows locally instead of sending an invalid cancel", () => {

@@ -82,6 +82,56 @@ def _extract_size_error_code(status_code: int, raw_body: bytes) -> str | None:
     return None
 
 
+_SAFE_ERROR_CODE_RE = re.compile(r"^[a-z0-9_.-]{1,64}$")
+
+
+def _extract_gateway_error_code(raw: bytes) -> str | None:
+    if not raw:
+        return None
+    snippet = raw[:_MAX_ERROR_PEEK_BYTES].decode("utf-8", errors="ignore")
+    try:
+        parsed = json.loads(snippet)
+    except ValueError:
+        return None
+    if not isinstance(parsed, dict):
+        return None
+    candidates: list[object] = [parsed.get("code"), parsed.get("reason")]
+    nested = parsed.get("error")
+    if isinstance(nested, dict):
+        candidates.extend((nested.get("code"), nested.get("reason")))
+    elif isinstance(nested, str):
+        candidates.append(nested)
+    for candidate in candidates:
+        if not isinstance(candidate, str):
+            continue
+        lower = candidate.strip().lower()
+        if _SAFE_ERROR_CODE_RE.match(lower):
+            return lower
+    return None
+
+
+def _format_gateway_history_error(
+    error: BaseException,
+    captured_http_error: list[tuple[int, str | None]] | None = None,
+) -> str:
+    status = getattr(error, "status_code", None)
+    if isinstance(status, int):
+        code: str | None = None
+        if captured_http_error:
+            cap_status, cap_code = captured_http_error[-1]
+            if cap_status == status and cap_code:
+                code = cap_code
+        if code is None:
+            direct = getattr(error, "code", None)
+            if isinstance(direct, str):
+                lower = direct.strip().lower()
+                if _SAFE_ERROR_CODE_RE.match(lower):
+                    code = lower
+        suffix = f": {code}" if code else ""
+        return f"Gateway saved history unavailable: {type(error).__name__} (HTTP {status}{suffix})"
+    return "Gateway saved history unavailable: " + type(error).__name__
+
+
 def _require(condition: bool) -> None:
     if not condition:
         raise ValueError("Gateway recording evidence is invalid or has a different binding")
@@ -379,16 +429,18 @@ async def read_history(binding: dict, bearer: str, *, cursor: str | None, direct
     except ImportError as error:
         raise RuntimeError("Gateway recording unavailable: optional egregore_nexus SDK is not installed") from error
     captured_size_error: list[tuple[int, str]] = []
+    captured_http_error: list[tuple[int, str | None]] = []
 
     async def _capture_history_error(response: httpx.Response) -> None:
         status = response.status_code
-        if status == 200 or status in _NON_SIZE_HTTP_STATUSES:
+        if status == 200:
             return
         req_path = str(response.request.url.path).rstrip("/")
         if not req_path.endswith("/history"):
             return
         if status == 413:
             captured_size_error.append((413, "payload_too_large"))
+            captured_http_error.append((413, "payload_too_large"))
             return
         chunks = bytearray()
         try:
@@ -397,17 +449,24 @@ async def read_history(binding: dict, bearer: str, *, cursor: str | None, direct
                     continue
                 remaining = _MAX_ERROR_PEEK_BYTES - len(chunks)
                 chunks.extend(chunk[:remaining])
-                code = _extract_size_error_code(status, bytes(chunks))
-                if code is not None:
-                    captured_size_error.append((status, code))
-                    return
+                if status not in _NON_SIZE_HTTP_STATUSES:
+                    code = _extract_size_error_code(status, bytes(chunks))
+                    if code is not None:
+                        captured_size_error.append((status, code))
+                        captured_http_error.append((status, code))
+                        return
                 if len(chunks) >= _MAX_ERROR_PEEK_BYTES:
                     break
         except Exception:
             pass
-        code = _extract_size_error_code(status, bytes(chunks))
-        if code is not None:
-            captured_size_error.append((status, code))
+        raw_bytes = bytes(chunks)
+        if status not in _NON_SIZE_HTTP_STATUSES:
+            code = _extract_size_error_code(status, raw_bytes)
+            if code is not None:
+                captured_size_error.append((status, code))
+                captured_http_error.append((status, code))
+                return
+        captured_http_error.append((status, _extract_gateway_error_code(raw_bytes)))
 
     node_param = binding.get("node")
 
@@ -465,8 +524,13 @@ async def read_history(binding: dict, bearer: str, *, cursor: str | None, direct
                 status_code=getattr(history, "status_code", None),
                 code=direct_code.strip().lower(),
             ) from history
-        raise RuntimeError("Gateway saved history unavailable: " + type(history).__name__) from history
-    result = project_history(history, binding)
+        raise RuntimeError(_format_gateway_history_error(history, captured_http_error)) from history
+    wire_binding = {
+        "gateway": binding["gateway"],
+        "agentId": binding["agentId"],
+        "sessionId": binding["sessionId"],
+    }
+    result = project_history(history, wire_binding)
     if not health:
         return result
     status = health[0]
@@ -475,7 +539,7 @@ async def read_history(binding: dict, bearer: str, *, cursor: str | None, direct
         status = None
     else:
         try:
-            warning = _recording_warning(status, binding)
+            warning = _recording_warning(status, wire_binding)
         except ValueError:
             warning, status = "Gateway recording status invalid", None
     return {**result, "recording_warning": warning, "recording_status": status}
@@ -603,9 +667,7 @@ async def find_delivered_user_inputs(
                         raise RecordingReadAuthError(
                             "Gateway saved history authentication unavailable: HTTP 401"
                         ) from error
-                    raise RuntimeError(
-                        "Gateway saved history unavailable: " + type(error).__name__
-                    ) from error
+                    raise RuntimeError(_format_gateway_history_error(error)) from error
                 except Exception as error:
                     raise RuntimeError(
                         "Gateway saved history unavailable: " + type(error).__name__

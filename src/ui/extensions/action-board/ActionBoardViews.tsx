@@ -20,6 +20,8 @@ import { ClickableRow, SectionHeaderCount } from "@/ui/design/patterns";
 import { cn } from "@/lib/utils";
 import {
   SOURCE_LABEL,
+  PRIORITY_LABEL,
+  assigneeLabel,
   statusLabel,
   actionDisplayTitle,
   addDays,
@@ -47,6 +49,10 @@ import { listSignals } from "./actionBoardListModel";
 import { BoardRowMenu, useBoardRowCloseHost } from "./ActionBoardRowMenu";
 import type { TicketTarget } from "./actionBoardTicketOpen";
 import { useActionBoardVirtualList } from "./useActionBoardVirtualList";
+import { usePhoneLayout } from "@/ui/design/utils/phonePeek";
+import { usePhoneTicketRow } from "./PhoneTicketRow";
+import { countedActionItems } from "./actionBoardColumns";
+import "./action-board-mobile.css";
 
 export function EmptyActionBoard({
   onCreate,
@@ -272,6 +278,11 @@ export function TickTickActionList({
   // Done sections start folded: finished work is reference, not the list to work from.
   const doneSections = new Set(groups.filter((group) => group.items.every(isDone)).map((group) => group.status));
   const { isFolded, toggleFold } = useFoldChoices(FOLDED_GROUPS_KEY, scope, (status) => doneSections.has(status));
+  const phone = usePhoneLayout() && !compact && !inline;
+  const [phoneFilter, setPhoneFilter] = useState<{ scope: string | null; status: string } | null>(null);
+  const active = phone && phoneFilter?.scope === scope
+    ? groups.find(group => group.status === phoneFilter.status) : undefined;
+  const visibleGroups = active ? [active] : groups;
 
   type TriageGroup = (typeof groups)[number];
   type TriageVirtualEntry =
@@ -279,11 +290,11 @@ export function TickTickActionList({
     | { kind: "item"; key: string; estimatePx: number; group: TriageGroup; item: ActionItem };
 
   const virtualEntries: TriageVirtualEntry[] = [];
-  for (const group of groups) {
-    virtualEntries.push({ kind: "group-head", key: `head:${group.status}`, estimatePx: 34, group });
-    if (!isFolded(group.status)) {
+  for (const group of visibleGroups) {
+    if (!phone) virtualEntries.push({ kind: "group-head", key: `head:${group.status}`, estimatePx: 34, group });
+    if (phone || !isFolded(group.status)) {
       for (const item of group.items) {
-        virtualEntries.push({ kind: "item", key: `item:${item.id}`, estimatePx: 38, group, item });
+        virtualEntries.push({ kind: "item", key: `item:${item.id}`, estimatePx: phone ? 124 : 38, group, item });
       }
     }
   }
@@ -322,6 +333,7 @@ export function TickTickActionList({
         disclosureProps={disclosure(item, inline)}
         item={item}
         compact={compact}
+        phone={phone}
         projectColor={
           item.project ? (projectColors.get(item.project) ?? null) : null
         }
@@ -350,7 +362,21 @@ export function TickTickActionList({
   );
 
   return (
-    <div ref={containerRef} className="lens-board-triage">
+    <>
+    {phone && (
+      <div role="group" aria-label="Filter tickets by status" className="lens-board-mobile-filters">
+        <button type="button" aria-pressed={!active} onClick={() => setPhoneFilter(null)}>
+          All {countedActionItems(cards).length}
+        </button>
+        {groups.map(group => (
+          <button key={group.status} type="button" aria-pressed={active === group}
+            onClick={() => setPhoneFilter({ scope, status: group.status })}>
+            {group.column?.name ?? group.label ?? statusLabel(group.status)} {countedActionItems(group.items).length}
+          </button>
+        ))}
+      </div>
+    )}
+    <div ref={containerRef} className="lens-board-triage" data-phone-list={phone || undefined}>
       {error ? <p className="lens-board-columns-error" role="alert">{error}</p> : null}
       {rowClose.noticeBanner}
       {pendingProbe ? null : virtualize ? (
@@ -385,14 +411,14 @@ export function TickTickActionList({
             );
           })}
         </div>
-      ) : groups.map((group) => (
+      ) : visibleGroups.map((group) => (
         <section
           key={group.status}
           className="lens-board-triage-group"
           data-status={group.status}
         >
-          {renderGroupHead(group)}
-          {isFolded(group.status) ? null : group.items.map((item) => (
+          {!phone && renderGroupHead(group)}
+          {!phone && isFolded(group.status) ? null : group.items.map((item) => (
             <Fragment key={item.id}>
               {renderItem(item)}
             </Fragment>
@@ -401,6 +427,7 @@ export function TickTickActionList({
       ))}
       {rowClose.dialog}
     </div>
+    </>
   );
 }
 
@@ -408,6 +435,7 @@ export function TickTickActionList({
 export function TriageRow({
   disclosureProps,
   compact = false,
+  phone = false,
   item,
   onMove,
   onSelect,
@@ -419,6 +447,7 @@ export function TriageRow({
 }: {
   disclosureProps?: ReturnType<typeof disclosure>;
   compact?: boolean;
+  phone?: boolean;
   item: ActionItem;
   /** A refusal rejects: the board says why. A null status: no done-kind destination (refused). */
   onMove: (id: string, status: ActionStatus | null | BoardGestureRefused, intent: BoardIntent) => void | Promise<void>;
@@ -442,8 +471,14 @@ export function TriageRow({
   const overdue =
     !done && Boolean(item.dueDate) && item.dueDate < toDateKey(new Date());
   const title = actionDisplayTitle(item);
+  const { gesture, sheet } = usePhoneTicketRow({
+    item, onCloseTicket, onReopenTicket, onMoveToIdeas,
+    onOpen: () => onSelect(item.id),
+  });
   return (
+    <>
     <ClickableRow
+      {...gesture}
       {...disclosureProps}
       className="lens-board-triage-row"
       data-selected={selected ? "true" : "false"}
@@ -467,7 +502,13 @@ export function TriageRow({
         {item.ref && <CopyAlias alias={item.ref} what="task" />}
       </span>
       <span className="lens-board-triage-title" title={title}>{title}</span>
-      {!compact && (
+      {phone && <>
+        <span className="lens-board-mobile-priority">{PRIORITY_LABEL[item.priority]}</span>
+        <span className="lens-board-mobile-owner">
+          {statusLabel(item.status, item)} · {assigneeLabel(item.assignee) || "Unassigned"}
+        </span>
+      </>}
+      {!phone && !compact && (
         <>
           {item.linearKey ? (
             <span className="lens-board-triage-key">{item.linearKey}</span>
@@ -494,11 +535,13 @@ export function TriageRow({
           </span>}
         </>
       )}
-      <ActionItemMeta item={item} />
+      {!phone && <ActionItemMeta item={item} />}
       {onCloseTicket && onReopenTicket ? (
         <BoardRowMenu item={item} onCloseTicket={onCloseTicket} onReopenTicket={onReopenTicket} onMoveToIdeas={onMoveToIdeas} />
       ) : null}
     </ClickableRow>
+    {sheet}
+    </>
   );
 }
 

@@ -26,24 +26,8 @@
   overflow: hidden;
 }
 
-.explorer-browser-face {
-  display: grid;
-  min-width: 0;
-  min-height: 0;
-  grid-template-rows: auto minmax(0, 1fr);
-}
-
-.explorer-browser-face[hidden],
 .explorer-body[hidden] {
   display: none;
-}
-
-.explorer-browser-toolbar {
-  display: flex;
-  align-items: center;
-  min-height: var(--explorer-head-height);
-  padding-inline: var(--lens-space-3);
-  border-block-end: var(--lens-border-width) solid var(--lens-border-subtle);
 }
 
 .explorer-browser-scroll {
@@ -170,8 +154,8 @@
   grid-template-columns: max-content 14px 14px 12px minmax(0, 1fr) auto;
   align-items: center;
   gap: var(--lens-space-2);
-  height: 26px;
-  min-height: 26px;
+  height: var(--file-tree-row-height, 26px);
+  min-height: var(--file-tree-row-height, 26px);
   width: 100%;
   border: 0;
   border-radius: var(--lens-radius-sm);
@@ -1662,5 +1646,241 @@
 
   .file-preview-tab-actions {
     grid-area: actions;
+  }
+}
+
+/* T-1019 files-v5a: Files is one rail element. One sub-tab row (Up, All
+   files, then a tab per open file); the body shows what is highlighted;
+   the path and owner strip shows on hover and docks when pinned. */
+.file-preview[data-files-browsing="true"] > :not(.files-rail-head):not(.files-rail-all) {
+  display: none !important;
+}
+
+/* One sub-tab row at every width (files-v5a): open files scroll after
+   All files instead of dropping to a second row. */
+@container file-viewer (max-width: 28rem) {
+  .file-preview[data-files-rail="true"] .file-preview-tabs {
+    display: flex;
+  }
+}
+
+.file-preview > .files-rail-all {
+  display: grid;
+  flex: 1 1 0;
+  min-height: 0;
+  grid-template-rows: minmax(0, 1fr);
+  overflow: hidden;
+}
+
+.file-preview > .files-rail-all[hidden] {
+  display: none;
+}
+
+.files-rail-head {
+  position: relative;
+  z-index: 6;
+}
+
+.files-rail-head .file-preview-tab-leading {
+  gap: 2px;
+}
+
+.files-rail-up {
+  inline-size: 26px;
+  block-size: 26px;
+}
+
+.files-path-strip {
+  position: absolute;
+  inset-inline: 0;
+  inset-block-start: 100%;
+  opacity: 0;
+  pointer-events: none;
+  box-shadow: var(--lens-plate-lift);
+  transition: opacity var(--lens-duration-fast) ease;
+}
+
+/* Shows only after a short rest on the tabs, so a pointer passing down to
+   the file's Read | Edit bar does not raise the strip over it. */
+.files-rail-head:hover .files-path-strip {
+  opacity: 1;
+  pointer-events: auto;
+  transition-delay: var(--lens-duration-slow);
+}
+
+.files-path-strip:focus-within {
+  opacity: 1;
+  pointer-events: auto;
+  transition-delay: 0ms;
+}
+
+.files-path-strip[data-pinned="true"] {
+  position: static;
+  opacity: 1;
+  pointer-events: auto;
+  box-shadow: none;
+}
+
+.files-path-strip .file-path-bar {
+  background: var(--lens-bg-secondary);
+  padding-block: var(--lens-space-1);
+}
+
+.files-path-strip-owner {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+}
+
+.files-rail-tree-toggle {
+  position: absolute;
+  z-index: 4;
+  inset-block-start: var(--lens-space-2);
+  inset-inline-start: 2px;
+}
+
+.file-preview-main[data-tree-gutter="true"] {
+  margin-inline-start: 30px;
+  border-inline-start: var(--lens-border-width) solid var(--lens-border-subtle);
+}
+
+.files-side-tree {
+  display: grid;
+  min-width: 0;
+  min-height: 0;
+  grid-template-rows: auto minmax(0, 1fr);
+  background: var(--lens-bg-primary);
+  border-inline-end: var(--lens-border-width) solid var(--lens-border-subtle);
+}
+
+.files-side-tree-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 30px;
+  padding-inline: var(--lens-space-3) var(--lens-space-1);
+  color: var(--lens-text-muted);
+  font-size: var(--lens-text-xs);
+  font-weight: 600;
+}
+
+.files-side-tree-scroll {
+  min-height: 0;
+  overflow: auto;
+}
+
+.files-upload {
+  display: flex;
+  align-items: center;
+  gap: var(--lens-space-2);
+  padding-inline: var(--lens-space-3);
+}
+
+.files-upload [role="alert"] {
+  font-size: var(--lens-text-sm);
+  color: var(--lens-danger);
+}
+
+html[data-lens-phone] {
+  & .explorer-surface {
+    --explorer-head-control-height: 40px;
+    --file-tree-row-height: 44px;
+  }
+
+  /* Keep the one path field reachable without hover, regardless of pin state. */
+  & .files-path-strip {
+    position: static;
+    opacity: 1;
+    pointer-events: auto;
+    box-shadow: none;
+  }
+
+  & .files-path-strip-pin {
+    display: none;
+  }
+
+  & .file-path-bar {
+    flex-wrap: wrap;
+    gap: var(--lens-space-1);
+  }
+
+  & .file-path-bar .lens-input {
+    flex: 1 1 8rem;
+  }
+
+  & .explorer-surface :is(.lens-input, textarea) {
+    font-size: 16px;
+    min-height: 40px;
+  }
+
+  & .file-path-error {
+    flex-basis: 100%;
+  }
+
+  & .files-path-strip-owner .lens-file-owner-chip {
+    max-width: 7.5rem;
+    min-height: 36px;
+  }
+
+  & .files-path-strip-owner .lens-file-owner-prefix {
+    display: none;
+  }
+
+  & .explorer-surface :is(.file-path-bar, .file-preview-tab-leading, .lens-file-comment-panel-head) button,
+  & .file-mode-option {
+    min-width: 40px;
+    min-height: 40px;
+  }
+
+  & .files-upload button,
+  & .explorer-surface .editor-project-files-row {
+    min-height: 44px;
+    font-size: var(--lens-text-base);
+    gap: var(--lens-space-2);
+  }
+
+  & .explorer-surface .editor-project-files-row svg {
+    width: 16px;
+    height: 16px;
+  }
+
+  & .file-preview-tab-close {
+    min-height: 36px;
+    min-width: 32px;
+  }
+
+  /* Keep long sets of tools from consuming all of the file tab strip. */
+  & .file-preview-tab-actions {
+    max-width: 35%;
+    overflow-x: auto;
+    justify-content: start;
+  }
+
+  /* The reader stays at full height under the sheet; code line positions
+     and selected text stay put while reading or replying to a comment. */
+  & .file-preview-body[data-comments-pane-open="true"] {
+    grid-template-rows: minmax(0, 1fr);
+  }
+
+  & .file-preview-body[data-comments-pane-open="true"] > .lens-file-comment-panel {
+    position: absolute;
+    z-index: 9;
+    inset-inline: 0;
+    inset-block-end: 0;
+    max-height: 90%;
+    border-radius: var(--lens-radius-xl) var(--lens-radius-xl) 0 0;
+    border-top-color: var(--lens-border-default);
+    background: var(--lens-bg-secondary);
+    padding: var(--lens-space-1) var(--lens-space-4) var(--lens-space-4);
+    overscroll-behavior: contain;
+    box-shadow: var(--lens-shadow-elevated);
+  }
+
+  & .lens-file-comment-panel-head {
+    position: sticky;
+    top: 0;
+    z-index: 1;
+    flex: none;
+    background: inherit;
   }
 }

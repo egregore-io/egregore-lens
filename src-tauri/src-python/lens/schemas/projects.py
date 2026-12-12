@@ -474,6 +474,9 @@ class ActionItem(BaseModel):
     # stored before tracks existed carry no key and read back as ``None``.
     trackId: str | None = None
     assignee: ActionItemAssignee = ActionItemAssignee()
+    # Output only (T-1297 / D6): projected from the active review round's
+    # ``reviewed_by`` link in ``board_links`` — never a stored reviewer field.
+    activeReview: dict[str, Any] | None = None
     acceptance_criteria: str = ""
     origin: ActionItemOrigin = ActionItemOrigin()
     parent_id: str | None = None

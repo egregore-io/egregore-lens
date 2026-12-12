@@ -31,6 +31,13 @@ class LocalOperatorAuth(ScopedAuth):
     def identity(self, scope):
         return self._cache[scope].local_identity if self.bearer(scope) else None
 
+    def continuity(self, scope, bearer):
+        """Opaque proof shared only by validated refreshes of a local operator mint."""
+        credential = self._cache.get(scope)
+        if bearer and credential and credential.local_identity and self.bearer(scope) == bearer:
+            return scope, credential.local_identity, credential.lineage
+        return None
+
     async def _request(self, scope, epoch, is_current, method, path, **kwargs):
         try:
             return await super()._request(scope, epoch, is_current, method, path, **kwargs)

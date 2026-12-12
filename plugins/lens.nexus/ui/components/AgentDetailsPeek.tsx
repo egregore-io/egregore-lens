@@ -4,6 +4,8 @@
 // mention chat peek (no transcript, no composer, no session observer).
 import { useCallback, useEffect, useRef, useState, type ReactElement } from "react";
 import { Check, ChevronDown } from "lucide-react";
+import { usePhoneLayout } from "@/ui/design/utils/phonePeek";
+import { PeekFor } from "@/ui/features/references/chips/kindChips";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -592,7 +594,17 @@ function isRoleMenuTarget(target: EventTarget | null): boolean {
   return Boolean(el?.closest(".nx-adp-role-menu"));
 }
 
-export function AgentDetailsPeek({
+export function AgentDetailsPeek(props: AgentDetailsPeekProps) {
+  const phone = usePhoneLayout();
+  if (phone && props.gatewayUrl && !props.offline) {
+    return <PeekFor agent={props.member.name} scope={{ gateway: props.gatewayUrl }} anchor="row">
+      {props.children}
+    </PeekFor>;
+  }
+  return <HoverDetails {...props} />;
+}
+
+function HoverDetails({
   suppressOpen = false,
   children,
   ...bodyProps

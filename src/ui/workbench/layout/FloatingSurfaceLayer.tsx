@@ -504,6 +504,7 @@ function FloatingWindow({
       }
       className="lens-floating-surface"
       data-floating-overlay={overlay.id}
+      data-current-pane={port.state.activeSurfaceId === surface.id || undefined}
       tabIndex={-1}
       data-surface-id={surface.id}
       style={{

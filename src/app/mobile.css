@@ -1,0 +1,196 @@
+/* Loaded only by the Gateway entry. Use visual viewport height on iOS where
+   opening the keyboard does not resize the layout viewport. */
+html[data-lens-mobile] body {
+  position: fixed;
+  inset: var(--mobile-top, 0px) 0 auto;
+  height: var(--mobile-height, 100dvh);
+  background: var(--lens-bg-primary);
+  color: var(--lens-text-primary);
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  overscroll-behavior: none;
+  padding: env(safe-area-inset-top) env(safe-area-inset-right) 0 env(safe-area-inset-left);
+  box-sizing: border-box;
+}
+[data-lens-mobile] #root { flex: 1; min-height: 0; }
+[data-lens-mobile] .lens-app-shell { width: 100%; height: 100%; }
+.lens-connection:not([hidden]) {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  font: 14px/1.5 system-ui, sans-serif;
+  padding: 8px 16px;
+  align-items: center;
+  background: var(--lens-surface-raised);
+  color: var(--lens-text-secondary);
+}
+.lens-connection span { flex: 1 1 180px; }
+.lens-connection :is(button,a) {
+  border: 1px solid var(--lens-border-strong);
+  border-radius: var(--lens-radius-xl, 0.75rem);
+  color: inherit;
+  background: var(--lens-bg-secondary);
+  padding: 10px;
+  font: inherit;
+}
+.lens-phone-head, .lens-phone-nav { display: none; }
+
+html[data-lens-phone] {
+  --phone-inset: max(12px, env(safe-area-inset-bottom));
+  --phone-bottom: calc(57px + var(--phone-inset));
+  --phone-head: 58px;
+  --lens-font-ui-size: 14px;
+  -webkit-text-size-adjust: 100%;
+
+  & body:has(.lens-phone-nav) { padding-bottom: var(--phone-bottom); }
+  [data-desktop-rail-action] { display: none !important; }
+  .lens-phone-nav, .lens-phone-head {
+    display: flex;
+    align-items: center;
+    flex: none;
+    padding-inline: 8px;
+    color: var(--lens-text-secondary);
+    background: var(--lens-bg-primary);
+    box-sizing: border-box;
+  }
+  .lens-phone-nav {
+    position: absolute;
+    inset: auto 0 0;
+    height: var(--phone-bottom);
+    padding: 0 max(8px, env(safe-area-inset-right)) var(--phone-inset) max(8px, env(safe-area-inset-left));
+    border-top: 1px solid var(--lens-border-strong);
+    z-index: var(--lens-z-floating);
+  }
+  .lens-phone-head {
+    height: var(--phone-head);
+    border-bottom: 1px solid var(--lens-border-strong);
+  }
+  :is(.lens-phone-nav,.lens-phone-head) button {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 44px;
+    min-height: 44px;
+    gap: 6px;
+    background: none;
+    border: 0;
+    color: inherit;
+    font: inherit;
+    touch-action: manipulation;
+  }
+  :is(.lens-phone-nav,.lens-phone-head) svg { width: 20px; height: 20px; stroke-width: 1.6; }
+  .lens-phone-nav button {
+    flex: 1;
+    height: 100%;
+    position: relative;
+    flex-direction: column;
+    font-weight: 500;
+    font-size: 12px;
+    color: var(--lens-text-muted);
+  }
+  .lens-phone-nav button:is([aria-current],[aria-expanded=true]) { color: var(--lens-text-primary); font-weight: 650; }
+  .lens-phone-nav button:is([aria-current],[aria-expanded=true])::before {
+    content: ""; position: absolute; top: 0; width: 36px; height: 2px; background: currentColor;
+  }
+  .lens-phone-head .lens-phone-identity {
+    flex: 1; min-width: 0; gap: 10px; justify-content: start; padding-inline: 10px;
+    font-size: 17px; opacity: 1; color: var(--lens-text-primary);
+  }
+  .lens-phone-identity > span { flex: none; display: grid; place-items: center; }
+  .lens-phone-identity > small { display: inline-flex; align-items: center; }
+  .lens-phone-identity strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 560; }
+  .lens-phone-tabs {
+    margin: auto auto env(safe-area-inset-bottom);
+    width: 100%; max-width: 100%; max-height: 75dvh; padding: 12px 18px;
+    color: var(--lens-text-primary); background: var(--lens-bg-secondary);
+    border: 1px solid var(--lens-border-strong); border-radius: var(--lens-radius-xl) var(--lens-radius-xl) 0 0;
+  }
+  .lens-phone-tabs::backdrop { background: color-mix(in srgb, var(--lens-bg-primary) 70%, transparent); }
+  .lens-phone-tabs > div { display: flex; justify-content: space-between; align-items: center; font-size: 18px; }
+  .lens-phone-tabs > button { justify-content: start; width: 100%; overflow-wrap: anywhere; text-align: left; padding: 10px; }
+  .lens-phone-tabs > button[aria-current] { background: var(--lens-surface-selected); border-radius: var(--lens-radius-lg); }
+  .lens-phone-tabs button:disabled { opacity: .5; }
+  & :is(.lens-shell-titlebar,.lens-app-header,.lens-corner-chat-anchor,
+    .lens-tiled-rail-spacer,.lens-tiled-rail[data-rail-mode=spine],.lens-tile-split-handle,
+    .lens-floating-resize-handle,.lens-floating-surface:not([data-current-pane])) { display: none; }
+  & .lens-tiled-root { --lens-plate-gap: 0px; --lens-plate-radius: 0px; padding: 0; }
+  & .lens-tiled-root :is(.lens-header-offset,.lens-region-header-offset):not(.lens-tiled-side *) {
+    padding-block-start: 0;
+  }
+  & .lens-tiled-root :is(.lens-tiled-rail,.lens-tiled-side)[data-narrow-overlay] {
+    width: 100%; max-width: 100%; inset: 0; background: var(--lens-bg-primary);
+  }
+  & .lens-tile-split { display: flex; }
+  & .lens-tile-pane:not(:has(.lens-tile-slot[data-current-pane])) { display: none; }
+  & .lens-floating-surface-layer {
+    position: absolute;
+    inset: var(--phone-head) 0 var(--phone-bottom);
+  }
+  & .lens-floating-surface {
+    inset: 0 !important; width: 100% !important; height: 100% !important; min-width: 0;
+  }
+  & :is(input:not([type=checkbox],[type=radio]),textarea,[contenteditable=true]) { font-size: 16px; }
+  /* A phone chat uses three flex rows. The desktop scroll-under treatment
+     lets the composer cover a message when the keyboard changes height. */
+  & .lens-chat-shell-root:not([data-chat-empty=true]) {
+    & > :is(.lens-chat-panel-header,.lens-chat-shell-bottom-chrome) {
+      position: static;
+      flex: none;
+    }
+    & > .lens-chat-panel-header {
+      /* Override the desktop inline cap, which can use all remaining space. */
+      max-height: 22% !important;
+      overflow-y: auto;
+    }
+    & > .lens-chat-shell-bottom-chrome {
+      max-height: 65%;
+      overflow-y: auto;
+      pointer-events: auto;
+    }
+    & > .lens-chat-shell-history { flex: 1 1 0; min-height: 0; height: auto; overflow: hidden; }
+    & .lens-copilot__messages { padding-block: 10px; }
+    & > :is(.lens-chat-shell-occlusion-top,.lens-chat-shell-occlusion-bottom) { display: none; }
+  }
+  & .lens-chat-shell-bottom-chrome-inner { padding: 0; }
+  & .lens-composer-root { padding: 6px 11px 10px; }
+  & .lens-composer-auxbar { width: 100%; }
+  & .lens-composer-shell {
+    border-radius: calc(var(--lens-radius-xl) * 1.5);
+    border-color: var(--lens-border-strong);
+    background: var(--lens-bg-tertiary);
+  }
+  & .lens-composer-chrome { gap: 3px; flex-wrap: wrap; }
+  & .lens-composer-chrome > .lens-composer-chip:has(.lens-composer-chip-model) {
+    flex: none;
+    max-width: 100%;
+    height: auto;
+    min-height: 28px;
+    justify-content: start;
+  }
+  & .lens-composer-chip-model { white-space: normal; overflow-wrap: anywhere; }
+  & .lens-composer-send-slot { margin-left: auto; }
+  & .lens-composer-send { width: 44px; height: 44px; }
+  & .lens-projects-rail :is(button,.lens-styled-row):not(.lens-refchip) { min-height: 40px; }
+  & [data-phone-chats] > :is(.lens-rl-nav,.lens-rl-foot,.lens-rl-head) { display: none; }
+  & [data-phone-chats] .lens-rl-body { padding: 6px 10px; }
+  & .lens-surface-frame-row { max-width: 100%; overflow-x: auto; }
+  @media (max-width: 600px) {
+    & .lens-composer-chrome > .lens-composer-chip:has(.lens-composer-chip-model) {
+      order: -1;
+      flex-basis: 100%;
+    }
+  }
+  @media (max-height: 500px) {
+    --phone-bottom: calc(45px + var(--phone-inset));
+    --phone-head: 44px;
+    & .lens-phone-nav button { flex-direction: row; }
+    /* A landscape rail can be shorter than its non-shrinking nav and
+       footer. Scroll them as one list rather than clipping Settings. */
+    & .lens-rail-merged:not([data-phone-chats]) { overflow-y: auto; }
+    & .lens-rail-merged:not([data-phone-chats]) .lens-rl-body { flex: none; overflow: visible; }
+    & .lens-composer-root { padding-block: 2px; }
+    & .lens-composer-input { min-height: 32px; max-height: 48px; }
+  }
+  & [role=dialog] { max-inline-size: 100vw; max-block-size: var(--mobile-height, 100dvh); }
+}

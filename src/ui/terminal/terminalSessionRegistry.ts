@@ -2,7 +2,6 @@ import type {
   TerminalEngineAdapter,
   TerminalFitResult,
 } from "./engine/TerminalEngineAdapter";
-import { createWtermGhosttyAdapter } from "./engine/wtermGhosttyAdapter";
 import type { TerminalConnection, TerminalExit } from "./provider/terminalProviderRegistry";
 import { connectTerminalEndpoint } from "./provider/terminalProviderRegistry";
 import { LOCAL_ELECTRON_TERMINAL_PROVIDER_ID } from "./provider/electronTerminalProvider";
@@ -947,6 +946,8 @@ class TerminalView {
     const { cols, rows } = this.session.replayGridSize();
     const streamMode = this.recoveryPhase === "safe-redraw" ? "safe-redraw" : "normal";
     try {
+      const { createWtermGhosttyAdapter } = await import("./engine/wtermGhosttyAdapter");
+      if (this.disposed || this.mountGeneration !== mountGen) return;
       const engine = await createWtermGhosttyAdapter(this.host, {
         cols,
         rows,

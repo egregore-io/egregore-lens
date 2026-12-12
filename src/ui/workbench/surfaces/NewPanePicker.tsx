@@ -86,11 +86,10 @@ export function NewPanePicker(props: PaneContributionRenderProps) {
           const Icon = option.Icon ?? ICONS[option.icon ?? ""] ?? MessageSquarePlus;
           const kind = option.open.surfaceId as SurfaceKind;
           const centerEditor = option.id === "core.editor-center";
-          const railEditor = option.id === "core.editor";
           const unavailable = centerEditor && !navigation
             ? "The center is unavailable"
-            : centerEditor || railEditor
-              ? workspaceFilesSeatUnavailable(layout.state, centerEditor ? "main" : "right")
+            : centerEditor
+              ? workspaceFilesSeatUnavailable(layout.state, "main")
               : undefined;
           const waitingForFolder =
             shellCwd.status === "pending" &&
@@ -102,7 +101,7 @@ export function NewPanePicker(props: PaneContributionRenderProps) {
               key={option.id}
               type="button"
               className="lens-new-pane-card u-stack"
-              data-testid={centerEditor ? "newpane-editor-center" : railEditor ? "newpane-editor" : PICKER_TESTIDS[kind]}
+              data-testid={centerEditor ? "newpane-editor-center" : PICKER_TESTIDS[kind]}
               disabled={waitingForFolder || Boolean(unavailable)}
               aria-label={option.title}
               aria-describedby={hint ? hintId : undefined}
@@ -138,12 +137,13 @@ export function NewPanePicker(props: PaneContributionRenderProps) {
                   }
                   return;
                 }
-                if (railEditor || option.id === "core.files") {
+                if (option.id === "core.files") {
+                  // One Files rail element (T-1019 files-v5a): it opens on
+                  // All files; an open file is a sub-tab of the same pane.
                   openWorkspaceFilesPane(layout, {
                     pickerId: sourcePaneId,
                     input,
-                    mode: railEditor ? "edit" : "browse",
-                    ...(railEditor ? { target: "right" } : {}),
+                    mode: "browse",
                   });
                   return;
                 }

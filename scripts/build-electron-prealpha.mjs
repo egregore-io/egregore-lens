@@ -65,6 +65,7 @@ await fs.mkdir(appDir, { recursive: true });
 
 await copyAppEntry("dist");
 await copyAppEntry("electron");
+await copyAppEntry(path.join("node_modules", "ws"));
 await copyAppEntry(path.join("src-tauri", "src-python"));
 await copyAppEntry("plugins");
 

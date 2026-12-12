@@ -17,6 +17,7 @@ import { placementForRegion } from "@/ui/workbench/frame/surfaceFrameLayout";
 import { SplitHandle } from "./SplitHandle";
 import { TileFrame } from "./TileFrame";
 import { PaneTabStrip } from "./PaneTabStrip";
+import { usePhoneLayout } from "@/ui/design/utils/phonePeek";
 import { leafTabIds, paneShowsTabStrip } from "@/ui/workbench/protocol/paneTabs";
 import { isPaneTabDragActive, subscribePaneTabDrag } from "./paneTabStripModel";
 import "./tiling.css";
@@ -114,6 +115,7 @@ export function TiledRegion({
   compactChrome?: boolean;
 }) {
   const tabDragActive = useSyncExternalStore(subscribePaneTabDrag, isPaneTabDragActive, isPaneTabDragActive);
+  const phone = usePhoneLayout();
   if (isTileLeaf(node)) {
     const tabSurfaceIds = leafSurfaceIds(node);
     const maximizedSurfaceId = port.state.maximized?.surfaceId;
@@ -142,6 +144,7 @@ export function TiledRegion({
             : "lens-tile-slot"
         }
         data-region={isMaximized ? renderContext.regionId : undefined}
+        data-current-pane={isMaximized || surface.id === activeSurfaceId || undefined}
       >
         <TileFrame
           chrome={chrome}
@@ -155,14 +158,14 @@ export function TiledRegion({
           // Alone in the right rail (no pair), the row is seated at the end
           // of the rail's tab strip, which is the rail's header (v23 B-074).
           // Expanded, a rail pane keeps its own row so Restore is on it.
-          seat={placement === "rail" && isRoot && !isMaximized ? "header" : "tile"}
+          seat={!phone && placement === "rail" && isRoot && !isMaximized ? "header" : "tile"}
           tabStrip={
-            workArea && paneShowsTabStrip(port.state, node, tabDragActive) ? (
+            !phone && workArea && paneShowsTabStrip(port.state, node, tabDragActive) ? (
               <PaneTabStrip leaf={node} port={port} visibleSurfaceId={surface.id} />
             ) : undefined
           }
           dropLeafId={workArea ? node.id : undefined}
-          companionOf={companionOf}
+          companionOf={phone ? undefined : companionOf}
           expanded={isMaximized}
           onFocus={() => port.focusSurface(surface.id)}
         >

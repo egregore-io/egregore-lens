@@ -229,6 +229,126 @@ describe("remote brief & details peek fleetRuntime fallback", () => {
     }
   });
 
+  it("projects remote codex harness, model, usage, and context from fleetRuntime.modelReport and preserves node on name-only AgentBrief", async () => {
+    const now = Date.now();
+    const remoteMember: NexusMember = {
+      agentId: "a_codex",
+      identity: "nexus-identity-codex",
+      name: "BuildboxCodex@remote-builder",
+      sessionId: "s_codex",
+      agent: "codex",
+      role: "reviewer",
+      presence: "online",
+      currentWork: null,
+      remote: true,
+      node: "remote-builder",
+      remoteName: "BuildboxCodex",
+    };
+    const remoteFleetRuntime: NexusRuntime = {
+      agentId: "a_codex",
+      runtimeId: "s_codex",
+      active: true,
+      presence: "online",
+      harness: "codex",
+      transport: "pty",
+      capabilities: ["prompt", "observe"],
+      startedAt: now - 300_000,
+      lastHeartbeat: now - 15_000,
+      remote: true,
+      node: "remote-builder",
+      modelReport: {
+        backend: "codex",
+        reportRevision: 3,
+        observerActive: true,
+        configured: {
+          status: "observed",
+          capability: "supported",
+          observation: {
+            modelId: "gpt-6.2-sol",
+            source: "codex/config",
+            observedAt: now - 20_000,
+          },
+        },
+        turnSelected: { status: "unknown", capability: "unverified" },
+        responseReported: {
+          status: "observed",
+          capability: "supported",
+          observation: {
+            modelId: "gpt-6.2-sol",
+            source: "codex/response",
+            observedAt: now - 15_000,
+          },
+        },
+        telemetry: {
+          context: {
+            status: "observed",
+            capability: "supported",
+            observation: {
+              metadata: {
+                nativeSessionId: "01a26545-32c6-7b33-8aaf-bdeba7ba7b88",
+                source: "codex/status",
+                observedAt: now - 15_000,
+              },
+              usedTokens: { value: 40_000, provenance: "native" },
+              effectiveCapacityTokens: { value: 200_000, provenance: "native" },
+              remainingPercent: { value: 80, provenance: "native" },
+            },
+          },
+          usage: {
+            status: "observed",
+            capability: "supported",
+            observation: {
+              metadata: {
+                nativeSessionId: "01a26545-32c6-7b33-8aaf-bdeba7ba7b88",
+                source: "codex/status",
+                observedAt: now - 15_000,
+              },
+              scope: "sessionCumulative",
+              counterId: "session-total",
+              totalTokens: 42_500,
+            },
+          },
+          quota: { status: "unknown", capability: "unverified" },
+        },
+      },
+    };
+    const { ui } = await makeRemoteUi({
+      member: remoteMember,
+      fleetRuntimes: [remoteFleetRuntime],
+    });
+    const sessionModelSpy = vi.spyOn(ui, "sessionModelSnapshot");
+
+    // Mount by qualified name@node without explicit authority (e.g. NexusPane / NexusAgentBriefLane).
+    const rendered = render(
+      <AgentBrief
+        ui={ui}
+        name="BuildboxCodex@remote-builder"
+        gatewayUrl="http://nexus"
+      />,
+    );
+    try {
+      await act(async () => {});
+      expect(screen.getByText("online")).toBeTruthy();
+      expect(screen.queryByText(/offline/i)).toBeNull();
+      expect(screen.getByText("Codex harness · status")).toBeTruthy();
+      expect(screen.queryByText(/other harness/i)).toBeNull();
+      expect(screen.getByText(/80%/)).toBeTruthy();
+      expect(sessionModelSpy).toHaveBeenCalledWith(
+        "BuildboxCodex@remote-builder",
+        expect.objectContaining({
+          agentId: "a_codex",
+          sessionId: "s_codex",
+          node: "remote-builder",
+        }),
+      );
+      fireEvent.click(screen.getByRole("tab", { name: "Session" }));
+      expect(screen.getByText(/gpt-6\.2-sol/)).toBeTruthy();
+    } finally {
+      rendered.unmount();
+      ui.dispose();
+    }
+  });
+
   it("reflects stopped remote fleetRuntime accurately on AgentBrief", async () => {
     const now = Date.now();
     const remoteMember: NexusMember = {

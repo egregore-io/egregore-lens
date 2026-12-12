@@ -2,8 +2,10 @@
 // "hover shows, click goes to where the thing lives"; "hover should work for
 // every chip too"). References in text draw these, and so does every place
 // in the app that shows a ticket, decision, channel, agent or file as a chip.
-import { cloneElement, forwardRef, useCallback, useContext, useRef, useSyncExternalStore, type MouseEvent, type ReactElement } from "react";
+import { cloneElement, forwardRef, useCallback, useContext, useId, useRef, useState, useSyncExternalStore, type MouseEvent, type ReactElement } from "react";
+import { usePhoneOverlay } from "@/lib/phoneHistory";
 import { linkActivation } from "@/ui/design/utils/linkActivation";
+import { RESTORE_PHONE_MENU, usePhoneLayout } from "@/ui/design/utils/phonePeek";
 import { AgentLaneOpened, InActionBoardHost, ReferenceRailAvailable, useReferenceScope } from "../ReferenceScope";
 import { ProjectFleetLanes, useFleetLane, type FleetIdentity } from "../ProjectFleetLanes";
 import { openAsTabInMain, useLayoutPortOptional } from "@/stores/workbench/layout";
@@ -54,7 +56,7 @@ import {
   TicketMark,
   type ChipState,
 } from "./ReferenceChip";
-import { dismissAllReferencePeeks, ReferencePeek, useInsidePeek } from "./ReferencePeek";
+import { dismissAllReferencePeeks, PhonePeekIdentity, PhonePeekTrigger, ReferencePeek, useInsidePeek } from "./ReferencePeek";
 
 function useOpenContext() {
   const layout = useLayoutPortOptional();
@@ -98,7 +100,23 @@ export function ReferenceMenu({ source, beforeGoToSource, openChat, overlay, rai
 }) {
   const context = useOpenContext();
   const inside = useInsidePeek();
+  const showPeek = useContext(PhonePeekTrigger);
+  const phone = usePhoneLayout();
   const originRef = useRef<Element | null>(null);
+  const previewId = useContext(PhonePeekIdentity);
+  const menuId = !inside && phone && previewId ? `menu:${previewId}` : undefined;
+  const triggerId = useId();
+  const [menuOpen, setMenuOpen] = useState(false);
+  usePhoneOverlay(!!menuId && menuOpen, () => {
+    const trigger = document.querySelector<HTMLElement>(`[data-phone-reference-menu="${triggerId}"]`);
+    if (!trigger || !menuId) return false;
+    // Radix ContextMenu is uncontrolled. Reopen its existing trigger, never
+    // activate the chip or replay the previously selected menu command.
+    return !trigger.dispatchEvent(Object.assign(
+      new window.MouseEvent("contextmenu", { button: 2, cancelable: true, bubbles: true }),
+      { [RESTORE_PHONE_MENU]: true },
+    ));
+  }, menuId);
   if (inside) return children;
   const copy = (text: string) => {
     void navigator.clipboard?.writeText(text).catch((error: unknown) => toast({ kind: "error", message: `Could not copy ${text}. ${String(error)}` }));
@@ -112,16 +130,20 @@ export function ReferenceMenu({ source, beforeGoToSource, openChat, overlay, rai
     void openReferenceOverlay(overlay);
   };
   return (
-    <ContextMenu>
+    <ContextMenu onOpenChange={menuId ? setMenuOpen : undefined}>
       <ContextMenuTrigger
         asChild
+        data-phone-reference-menu={menuId ? triggerId : undefined}
         onContextMenu={(event) => {
           originRef.current = event.currentTarget;
         }}
       >
         {children}
       </ContextMenuTrigger>
-      <ContextMenuContent>
+      <ContextMenuContent data-phone-history-overlay={menuId ? "" : undefined}>
+        {showPeek && <ContextMenuItem onSelect={() => {
+          if (originRef.current instanceof HTMLElement) showPeek(originRef.current);
+        }}>Peek</ContextMenuItem>}
         {openChat && <ContextMenuItem onSelect={openChat}>Open chat</ContextMenuItem>}
         {source ? (
           <ContextMenuItem
@@ -134,7 +156,7 @@ export function ReferenceMenu({ source, beforeGoToSource, openChat, overlay, rai
           </ContextMenuItem>
         ) : null}
         {overlay ? <ContextMenuItem onSelect={openOverlayFromMenu}>Open in overlay</ContextMenuItem> : null}
-        {rail && context.layout ? <ContextMenuItem onSelect={() => context.layout && openTaskTab(context.layout, rail)}>Open in right rail</ContextMenuItem> : null}
+        {!phone && rail && context.layout ? <ContextMenuItem onSelect={() => context.layout && openTaskTab(context.layout, rail)}>Open in right rail</ContextMenuItem> : null}
         {/* T-910 r2 (Owner): the same open, tabbed in beside main's one thing. */}
         {rail && context.layout ? <ContextMenuItem onSelect={() => { const layout = context.layout; if (layout) openAsTabInMain(() => openTaskTab(layout, rail)); }}>Open as tab in main</ContextMenuItem> : null}
         <ContextMenuSeparator />
@@ -225,7 +247,8 @@ export function TicketChip({ alias, written = alias, referenceKind = "ticket" }:
   };
   const inActionBoard = useContext(InActionBoardHost);
   const railAvailable = useContext(ReferenceRailAvailable);
-  const onBoard = inActionBoard && railAvailable;
+  const phone = usePhoneLayout();
+  const onBoard = inActionBoard && railAvailable && !phone;
   const source: SourceTarget = { kind: "ticket", alias };
   const openRailTicket = (from?: HTMLElement | null) => {
     activation.engage();
@@ -678,10 +701,14 @@ export function ProjectPersonPeek({ identity, name, openOnClick, chip, children 
 }) {
   const laneOpened = useContext(AgentLaneOpened);
   const lane = useFleetLane(identity);
+  const phone = usePhoneLayout();
   useSyncExternalStore(subscribeScopedReferences, scopedReferencesRevision, scopedReferencesRevision);
   const preview = lane?.preview;
   const known = preview && resolveScopedName("agent", lane.name, preview.scope, preview.provider);
   const open = lane ? () => { if (lane.open()) laneOpened?.(); } : undefined;
+  if (phone && chip && preview && known) {
+    return <ScopedChip reference={known.reference} entry={known.entry} scope={preview.scope} />;
+  }
   if (open && chip) {
     return (
       <ReferenceMenu source={null} openChat={open} link={`@${name}`} id={name}>
@@ -709,6 +736,7 @@ export function PersonChip({ name, scope: supplied, role, projectId, agent = tru
   name: string; scope?: ReferenceScope | null; role?: string; projectId?: string | null; agent?: boolean;
 }) {
   const scope = usePersonScope(projectId, supplied);
+  const phone = usePhoneLayout();
   useSyncExternalStore(subscribeScopedReferences, scopedReferencesRevision, scopedReferencesRevision);
   const chip = <ReferenceChip as="span" kind="agent" written={name} label={name === "user" ? "you" : name} mark={<AgentMark name={name} />} title={name} />;
   if (agent && scope?.projectId && !scope.gateway) {
@@ -717,7 +745,7 @@ export function PersonChip({ name, scope: supplied, role, projectId, agent = tru
     </ProjectFleetLanes>;
   }
   const known = agent && resolveScopedName("agent", name, scope);
-  if (known) return <ScopedChip reference={known.reference} entry={known.entry} scope={scope} peek={false} />;
+  if (known) return <ScopedChip reference={known.reference} entry={known.entry} scope={scope} peek={phone} />;
   return chip;
 }
 
@@ -757,6 +785,7 @@ export function PeekFor({
   decision,
   file,
   person,
+  agent,
   channel,
   scope = null,
   openOnClick = false,
@@ -768,6 +797,8 @@ export function PeekFor({
   file?: { path: string; line?: number };
   /** `projectId`: the project whose Nexus agents may know this name (read when the peek opens). */
   person?: NamedPerson;
+  /** Exact scoped agent, including the peer node for a linked agent. */
+  agent?: string;
   /** Make a passive agent face a lane button. Controls with their own click keep it. */
   openOnClick?: boolean;
   /** A channel by name, read as a plugin's channel in `scope` (its latest messages). */
@@ -812,15 +843,17 @@ export function PeekFor({
     );
   }
   const effectiveScope = scope ?? ambientScope;
-  if (channel) {
-    const known = resolveScopedName("channel", channel, effectiveScope);
+  const name = agent ?? channel;
+  if (name) {
+    const style = agent ? "agent" : "channel";
+    const known = resolveScopedName(style, name, effectiveScope);
     if (!known) return children;
     return (
       <ReferencePeek
           anchor={anchor}
-        target={{ kind: "scoped", style: "channel", reference: known.reference, entry: known.entry, scope: effectiveScope }}
-        actions={{ label: "Open channel", open: () => void openScopedReference(known.reference, known.entry, effectiveScope) }}
-        label={`#${channel} preview`}
+        target={{ kind: "scoped", style, reference: known.reference, entry: known.entry, scope: effectiveScope }}
+        actions={{ label: agent ? "Open chat" : "Open channel", open: () => void openScopedReference(known.reference, known.entry, effectiveScope) }}
+        label={`${agent ? "@" : "#"}${name} preview`}
       >
         {children}
       </ReferencePeek>

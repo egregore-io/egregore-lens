@@ -8,7 +8,7 @@ from concurrent.futures import Future
 from dataclasses import dataclass, field
 from typing import Callable
 
-from lens_nexus.models.hook_requests import Digest, HookArgs, HookReceipt, Identity, Text, OPEN, PERMISSION, SETTLED, SNAPSHOT
+from lens_nexus.models.hook_requests import Digest, HookArgs, HookReceipt, HookReply, Identity, Text, OPEN, PERMISSION, SETTLED, SNAPSHOT
 from lens_nexus.transport.hook_requests import HookStream
 from lens_nexus.transport.websocket import SessionTarget
 from .approval_rules import RuleSelector, RuleUse
@@ -148,6 +148,9 @@ class HookWatchRegistry:
         self.asks = asks
         self._watches = {}
         self._rule_attempts = {}
+        self._auto_approve = set()
+        self._auto_revision = 0
+        self._auto_attempts = OrderedDict()
         self._in_flight_replies: set[tuple[str, str, str, str, int]] = set()
         self._loop_lock = threading.Lock()
         self._loop: asyncio.AbstractEventLoop | None = None
@@ -188,7 +191,71 @@ class HookWatchRegistry:
             self._loop_ready.wait(timeout=5.0)
             return loop
 
-    def start(self, body, gateway, auth, emit):
+    @staticmethod
+    def _auto_key(target, auth):
+        return target.gateway, target.agent_id, target.node, auth
+
+    def auto_approve_enabled(self, target, auth):
+        with self._lock:
+            return self._auto_key(target, auth) in self._auto_approve
+
+    def auto_approve_state(self, target, auth):
+        with self._lock:
+            return self._auto_key(target, auth) in self._auto_approve, self._auto_revision
+
+    def set_auto_approve(self, target, auth, enabled):
+        key = self._auto_key(target, auth)
+        with self._lock:
+            if enabled:
+                self._auto_approve.add(key)
+            else:
+                self._auto_approve.discard(key)
+        return enabled
+
+    def update_auto_approve(self, target, auth, enabled, *, revision):
+        with self._lock:
+            if revision != self._auto_revision:
+                raise ValueError("Auto-approve authority changed")
+            return self.set_auto_approve(target, auth, enabled), self._auto_revision
+
+    def _auto_offers(self, watch, event, auto_reply):
+        target, auth = watch.stream.target, watch.stream.auth
+        if auto_reply is None or event["kind"] != "frame" or not self.auto_approve_enabled(target, auth):
+            return
+        frame = event["frame"]
+        items = frame["items"] if frame["t"] == SNAPSHOT else [frame] if frame["t"] == OPEN else ()
+        now = time.time_ns() // 1_000_000
+        while self._auto_attempts and next(iter(self._auto_attempts.values())) <= now:
+            self._auto_attempts.popitem(last=False)
+        for item in items:
+            # Bound untimed offers to their original age, including reconnect
+            # replays. Never retry a send with an unknown delivery result.
+            if item["method"] != PERMISSION or _rule_use_deadline(item) <= now:
+                continue
+            request_id = item["requestId"]
+            offer = watch.offers[request_id]
+            once = [option for option, kind in offer.options.items() if kind == "allow_once"]
+            if len(once) != 1:
+                continue
+            key = (self._auto_key(target, auth), target.session_id, offer.runtime_id, request_id)
+            if key in self._auto_attempts or len(self._auto_attempts) >= 4096:
+                continue
+            self._auto_attempts[key] = now + UNTIMED_RULE_USE_MS
+            reply = HookReply(
+                watch_id=watch.binding["watchId"], gateway_url=target.gateway,
+                agent_id=target.agent_id, session_id=target.session_id, node=target.node,
+                runtime_id=offer.runtime_id, stream_incarnation=offer.stream_incarnation,
+                offer_seq=offer.offer_seq, request_id=request_id, method=PERMISSION,
+                outcome={"outcome": "selected", "optionId": once[0]},
+            )
+
+            async def dispatch(body=reply):
+                if self.auto_approve_enabled(target, auth):
+                    await auto_reply(body)
+
+            asyncio.run_coroutine_threadsafe(dispatch(), self._loop)
+
+    def start(self, body, gateway, auth, emit, *, auto_reply=None):
         target = SessionTarget(gateway, body.agent_id, body.session_id, node=getattr(body, "node", None))
         watch = _Watch(HookStream(target, auth), emit, {**body.model_dump(by_alias=True), "gatewayUrl": gateway},
                        asks=self.asks)
@@ -203,6 +270,7 @@ class HookWatchRegistry:
                 with self._lock:
                     if self._watches.get(body.watch_id) is watch:
                         watch.publish(event)
+                        self._auto_offers(watch, event, auto_reply)
 
             async def run_watch():
                 try:
@@ -341,9 +409,25 @@ class HookWatchRegistry:
                 watch.stopped = True
                 watch.stream.invalidate()
 
-    def invalidate_all(self):
+    def invalidate_all(self, *, renewal=None):
         with self._lock:
             watches, self._watches = self._watches, {}
+            if renewal is None:
+                self._auto_revision += 1
+                self._auto_approve.clear()
+                self._auto_attempts.clear()
+            else:
+                old, new = renewal
+                self._auto_approve = {
+                    (gateway, agent, node, new)
+                    for gateway, agent, node, auth in self._auto_approve
+                    if auth == old and old.applies_to(gateway)
+                }
+                self._auto_attempts = OrderedDict(
+                    (((gateway, agent, node, new), session, runtime, request), expiry)
+                    for ((gateway, agent, node, auth), session, runtime, request), expiry in self._auto_attempts.items()
+                    if auth == old and old.applies_to(gateway)
+                )
             for watch in watches.values():
                 watch.stopped = True
                 watch.stream.invalidate()
@@ -351,3 +435,4 @@ class HookWatchRegistry:
                     watch.publish({"kind": "closed"})
                 except Exception:
                     pass
+            return self._auto_revision if renewal is None else None

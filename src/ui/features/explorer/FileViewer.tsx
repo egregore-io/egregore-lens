@@ -1,5 +1,5 @@
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MutableRefObject, type ReactNode } from "react";
-import { BookOpen, Code2, Download, ExternalLink, Eye, FilePlus, FileText, Folders, History, Lock, MessageSquare, MessageSquareDashed, PanelLeft, Pencil, Plus, X } from "lucide-react";
+import { ArrowLeft, BookOpen, Code2, Download, ExternalLink, Eye, FilePlus, FileText, Folders, History, List, Lock, MessageSquare, MessageSquareDashed, PanelLeft, Pencil, Pin, PinOff, Plus, X } from "lucide-react";
 import StreamdownMarkdown from "@/ui/features/chat/rendering/StreamdownMarkdown";
 import { katexMathPlugin } from "@/ui/features/chat/rendering/katexMathPlugin";
 import { EmptyState, LoadingPlaceholder } from "@/ui/design/patterns";
@@ -44,7 +44,6 @@ import { AddressBar } from "./AddressBar";
 import { useSurfaceHeader, type SurfaceHeaderDeclaration } from "@/ui/workbench/frame/surfaceHeader";
 import { useCleanFilePreviewRefresh, type RefreshCleanPreview } from "./useCleanFilePreviewRefresh";
 import { fileFrameDeclaration } from "./fileFrameHeader";
-import { PdfFileViewer } from "./PdfFileViewer";
 import type { RequestedFileThreadFocus, StandaloneFileAgent } from "./useFileReaderComments";
 import { useBinaryPdfEditing, type PrepareBinaryFileEdit } from "./pdf/useBinaryPdfEditing";
 import { ImageFileViewer } from "./ImageFileViewer";
@@ -72,6 +71,7 @@ import {
 import { openMockupInPane } from "@/ui/workbench/routing/openMockup";
 
 const CodeMirrorViewer = lazy(() => import("@/ui/features/editor/CodeMirrorViewer"));
+const PdfFileViewer = lazy(() => import("./PdfFileViewer").then(m => ({ default: m.PdfFileViewer })));
 
 type FileViewMode = "preview" | "source";
 export type FileViewerLeaveGuard = (request: {
@@ -94,6 +94,48 @@ export type LocalhostTrackerEntry = Readonly<{
   pid?: number | null;
 }>;
 
+/**
+ * The Files rail element (T-1019, files-v5a): one sub-tab row with Up and
+ * All files at the left edge, then one tab per open file. The body shows
+ * what is highlighted: All files shows the tree, a file tab shows the file.
+ * The path and the file owner sit in a strip that shows on hover and docks
+ * when pinned.
+ */
+export type FilesRailControls = Readonly<{
+  /** All files is the highlighted sub-tab. */
+  browsing: boolean;
+  /** The All files body (the tree). */
+  allFilesPane: ReactNode;
+  onShowAllFiles: () => void;
+  onUp: () => void;
+  upDisabled: boolean;
+  upLabel: string;
+  /** The folder the strip shows while All files is highlighted. */
+  folderPath: string | null;
+  onSubmitFolderPath: (path: string) => void;
+  /** Shown at the left edge of the file while the side tree is closed. */
+  showTreeToggle: boolean;
+}>;
+
+function withoutIdentityInFilesRail(
+  inFilesRail: boolean,
+  decl: SurfaceHeaderDeclaration,
+): SurfaceHeaderDeclaration {
+  if (!inFilesRail) return decl;
+  const { identity: _identity, ...rest } = decl;
+  return rest;
+}
+
+const PATH_STRIP_PIN_KEY = "lens.files.pathStripPinned";
+
+function readPathStripPinned(): boolean {
+  try {
+    return window.localStorage.getItem(PATH_STRIP_PIN_KEY) === "true";
+  } catch {
+    return false;
+  }
+}
+
 export function FileViewer({
   file,
   projectRoot = null,
@@ -106,6 +148,7 @@ export function FileViewer({
   treePane,
   treeResizeHandle,
   visible = true,
+  filesRail,
   onBrowseFiles,
   onBrowsingBlockedChange,
   commentsPane,
@@ -186,6 +229,8 @@ export function FileViewer({
   treeResizeHandle?: ReactNode;
   /** The same pane can show the browser without unmounting its editor draft. */
   visible?: boolean;
+  /** T-1019 files-v5a: the viewer is the body of the one Files rail element. */
+  filesRail?: FilesRailControls;
   onBrowseFiles?: () => void;
   onBrowsingBlockedChange?: (blocked: boolean) => void;
   commentsPane?: ReactNode;
@@ -263,6 +308,18 @@ export function FileViewer({
   const [allowedRemoteHtmlByPath, setAllowedRemoteHtmlByPath] = useState<Record<string, boolean>>({});
   const [pendingLeave, setPendingLeave] = useState<PendingLeave | null>(null);
   const [addressResetCount, setAddressResetCount] = useState(0);
+  const [pathStripPinned, setPathStripPinned] = useState(readPathStripPinned);
+  const togglePathStripPinned = () => {
+    setPathStripPinned((previous) => {
+      const next = !previous;
+      try {
+        window.localStorage.setItem(PATH_STRIP_PIN_KEY, next ? "true" : "false");
+      } catch {
+        // Storage is optional; the pin still holds for this pane.
+      }
+      return next;
+    });
+  };
   const [choosingFile, setChoosingFile] = useState(false);
   const [chooserUnavailable, setChooserUnavailable] = useState(false);
   const [createError, setCreateError] = useState<string | null>(null);
@@ -1162,15 +1219,18 @@ export function FileViewer({
         : undefined,
     [onSelectPreviewPlacement, previewPlacement, resolvedPlacement],
   );
+  // In the Files rail the pane stays "Files"; the file is its sub-tab and its
+  // path and owner live in the hover strip (files-v5a), not the frame row.
+  const inFilesRail = Boolean(filesRail);
   const frameDecl = useMemo<SurfaceHeaderDeclaration | null>(
     () =>
       headerPath
-        ? fileFrameDeclaration({
+        ? withoutIdentityInFilesRail(inFilesRail, fileFrameDeclaration({
             path: headerPath,
             editing: headerEditing,
             dirty: headerDirty,
             findAvailable: openFind !== null,
-            ownerControl: versionPreview ? null : ownerControl,
+            ownerControl: versionPreview || inFilesRail ? null : ownerControl,
             unifiedEditor: isPdfFile,
             placementOptions,
             onCopyPath: onCopyPathAction,
@@ -1178,7 +1238,7 @@ export function FileViewer({
             onOpenDefault: onFrameOpenDefaultAction,
             onOpenInMockups: onOpenInMockupsAction,
             onFind: () => openFind?.(),
-          })
+          }))
         : null,
     [
       headerDirty,
@@ -1193,6 +1253,7 @@ export function FileViewer({
       ownerControl,
       placementOptions,
       versionPreview,
+      inFilesRail,
     ],
   );
   const hasFrameHeader = useSurfaceHeader(visible ? frameDecl : null);
@@ -1296,6 +1357,7 @@ export function FileViewer({
           />
         </div>
       ) : fileType === "pdf" ? (
+        <Suspense fallback={<LoadingPlaceholder className="code-editor-loading" label="Opening PDF…" />}>
         <PdfFileViewer
           surfaceId={surfaceId}
           sessionId={sessionId}
@@ -1326,6 +1388,7 @@ export function FileViewer({
           onFindReady={onFindReady}
           onOpenDefault={onOpenDefault ? (p) => void onOpenDefault(p) : undefined}
         />
+        </Suspense>
       ) : fileType === "image" ? (
         <ImageFileViewer file={displayedFile} />
       ) : isStubPreviewType(fileType) ? (
@@ -1511,18 +1574,16 @@ export function FileViewer({
       </div>
     ) : null;
 
-  const showAddressBar = !hasFrameHeader || newFileTabActive || !displayedFile;
-
-  return (
-    <div
-      className="file-viewer file-preview"
-      data-version-preview={versionPreview ? "true" : "false"}
-      data-file-editing={activeEditing ? "true" : "false"}
-      ref={viewerRef}
-    >
+  const showAddressBar = !inFilesRail && (!hasFrameHeader || newFileTabActive || !displayedFile);
+  const railBrowsing = Boolean(filesRail?.browsing);
+  const pathStripPath = filesRail
+    ? railBrowsing ? filesRail.folderPath ?? "" : activePath ?? file?.path ?? ""
+    : "";
+  const fileTabs = (
       <OpenFileTabs
         paths={openPaths}
-        activePath={activePath}
+        activePath={railBrowsing ? null : activePath}
+        filesRail={filesRail}
         pinned={previewPlacement === "pinned"}
         treeOpen={treeOpen}
         onBrowseFiles={onBrowseFiles}
@@ -1542,6 +1603,65 @@ export function FileViewer({
         onOpenFileVersions={handleOpenFileVersions}
         trailingTools={hasFrameHeader ? compactTools : null}
       />
+  );
+
+  return (
+    <div
+      className="file-viewer file-preview"
+      data-version-preview={versionPreview ? "true" : "false"}
+      data-file-editing={activeEditing ? "true" : "false"}
+      data-files-rail={filesRail ? "true" : undefined}
+      data-files-browsing={railBrowsing ? "true" : undefined}
+      ref={viewerRef}
+    >
+      {filesRail ? (
+        <div className="files-rail-head" data-pinned={pathStripPinned ? "true" : "false"}>
+          {fileTabs}
+          <div className="files-path-strip" data-pinned={pathStripPinned ? "true" : "false"}>
+            <AddressBar
+              key={railBrowsing
+                ? `folder:${pathStripPath}`
+                : newFileTabActive ? "new-file-tab" : `${pathStripPath || "empty-file-path"}:${addressResetCount}`}
+              ariaLabel={railBrowsing ? "Folder path" : "File path"}
+              autoFocus={newFileTabActive && !railBrowsing}
+              copiedLabel={railBrowsing ? "Folder path copied" : "File path copied"}
+              copyLabel={railBrowsing ? "Copy folder path" : "Copy file path"}
+              errorMessage="Enter an absolute path."
+              initialValue={pathStripPath}
+              onOpenDefault={railBrowsing ? undefined : onOpenDefault}
+              onSubmit={railBrowsing ? filesRail.onSubmitFolderPath : handleOpenPath}
+              openDefaultLabel="Open file in default application"
+              placeholder={railBrowsing ? "Folder or file path" : "File path"}
+              submitLabel={railBrowsing ? "Open path" : "Open file path"}
+              validate={isAbsolutePath}
+              trailing={
+                <>
+                  {!railBrowsing && !versionPreview && displayedFile && ownerControl ? (
+                    <div className="files-path-strip-owner">{ownerControl}</div>
+                  ) : null}
+                  <IconButton
+                    aria-label={pathStripPinned ? "Unpin path bar" : "Pin path bar"}
+                    aria-pressed={pathStripPinned}
+                    className="files-path-strip-pin"
+                    onClick={togglePathStripPinned}
+                    title={pathStripPinned ? "Unpin path bar" : "Pin path bar"}
+                    type="button"
+                    variant="ghost"
+                  >
+                    {pathStripPinned ? <PinOff size={13} /> : <Pin size={13} />}
+                  </IconButton>
+                </>
+              }
+            />
+          </div>
+        </div>
+      ) : fileTabs}
+      {filesRail?.allFilesPane ? (
+        // Stays mounted once shown, so the tree keeps its open folders.
+        <div className="files-rail-all" aria-label="All files" role="region" hidden={!railBrowsing}>
+          {filesRail.allFilesPane}
+        </div>
+      ) : null}
       {createError ? <p className="file-create-error" role="status">{createError}</p> : null}
       {showAddressBar ? (
         <AddressBar
@@ -1653,7 +1773,7 @@ export function FileViewer({
                 <span>Read-only · {staticReadOnlyReason}</span>
               </span>
             ) : null}
-            {!hasFrameHeader && !versionPreview && ownerControl ? (
+            {!hasFrameHeader && !versionPreview && ownerControl && !inFilesRail ? (
               <div className="file-mode-owner">{ownerControl}</div>
             ) : null}
             {!hasFrameHeader && placementControl ? (
@@ -1918,7 +2038,24 @@ export function FileViewer({
       >
         {treePane}
         {treeResizeHandle}
-        <div className="file-preview-main">{mainContent}</div>
+        {filesRail?.showTreeToggle && !treePane ? (
+          <IconButton
+            aria-label="Show file tree"
+            className="files-rail-tree-toggle"
+            onClick={onToggleTree}
+            title="Show the tree beside the file"
+            type="button"
+            variant="ghost"
+          >
+            <PanelLeft size={14} />
+          </IconButton>
+        ) : null}
+        <div
+          className="file-preview-main"
+          data-tree-gutter={filesRail?.showTreeToggle && !treePane ? "true" : undefined}
+        >
+          {mainContent}
+        </div>
         {commentsResizeHandle}
         {commentsPane}
       </div>
@@ -1984,6 +2121,7 @@ function FilePreviewStatus({
 function OpenFileTabs({
   paths,
   activePath,
+  filesRail,
   pinned = false,
   treeOpen,
   onBrowseFiles,
@@ -2005,6 +2143,7 @@ function OpenFileTabs({
 }: {
   paths: readonly string[];
   activePath: string | null;
+  filesRail?: FilesRailControls;
   pinned?: boolean;
   treeOpen: boolean;
   onBrowseFiles?: () => void;
@@ -2122,13 +2261,42 @@ function OpenFileTabs({
   return (
     <div ref={stripRef} className="file-preview-tabs lens-tab-strip" aria-label="Open files">
       <div className="file-preview-tab-leading">
-        {onCreateFile ? (
+        {filesRail ? (
+          <>
+            <IconButton
+              aria-label={filesRail.upLabel}
+              className="files-rail-up"
+              disabled={filesRail.upDisabled}
+              onClick={filesRail.onUp}
+              title={filesRail.upLabel}
+              type="button"
+              variant="ghost"
+            >
+              <ArrowLeft size={14} />
+            </IconButton>
+            <Button
+              aria-pressed={filesRail.browsing}
+              className="files-rail-all-files"
+              data-active={filesRail.browsing ? "true" : "false"}
+              disabled={browsingBlocked && !filesRail.browsing}
+              onClick={filesRail.onShowAllFiles}
+              size="xs"
+              title={browsingBlocked && !filesRail.browsing ? "Finish the current file action first" : "All files"}
+              type="button"
+              variant={filesRail.browsing ? "primary" : "ghost"}
+            >
+              <List className="file-preview-mode-glyph" aria-hidden="true" />
+              All files
+            </Button>
+          </>
+        ) : null}
+        {onCreateFile && !filesRail ? (
           <Button size="xs" type="button" variant="ghost" onClick={onCreateFile} disabled={creatingFileDisabled}>
             <FilePlus className="file-preview-mode-glyph" aria-hidden="true" />
             New file
           </Button>
         ) : null}
-        {onBrowseFiles ? (
+        {filesRail ? null : onBrowseFiles ? (
           <Button
             aria-label="Browse Files"
             disabled={browsingBlocked}
@@ -2163,16 +2331,31 @@ function OpenFileTabs({
         onSelect={onSelectFile}
         onClose={onCloseFile}
         trailingAction={
-          <IconButton
-            aria-label="New file tab"
-            className="file-preview-new-tab"
-            onClick={onNewTab}
-            title="New file tab"
-            type="button"
-            variant="ghost"
-          >
-            <Plus size={14} />
-          </IconButton>
+          <>
+            <IconButton
+              aria-label="New file tab"
+              className="file-preview-new-tab"
+              onClick={onNewTab}
+              title="New file tab"
+              type="button"
+              variant="ghost"
+            >
+              <Plus size={14} />
+            </IconButton>
+            {filesRail && onCreateFile ? (
+              <IconButton
+                aria-label="New file"
+                className="files-rail-new-file"
+                disabled={creatingFileDisabled}
+                onClick={onCreateFile}
+                title="New file"
+                type="button"
+                variant="ghost"
+              >
+                <FilePlus size={14} />
+              </IconButton>
+            ) : null}
+          </>
         }
       />
       {trailingTools ? (

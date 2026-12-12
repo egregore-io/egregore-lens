@@ -48,10 +48,10 @@ let peek = false;
 let effective: RailShellState = computeEffective();
 const listeners = new Set<() => void>();
 
-function readNarrow(): boolean {
+function readNarrow(query?: MediaQueryList): boolean {
   if (typeof window === "undefined" || typeof window.matchMedia !== "function") return false;
   try {
-    return window.matchMedia(NARROW_QUERY).matches;
+    return (query ?? window.matchMedia(NARROW_QUERY)).matches || document.documentElement.hasAttribute("data-lens-phone");
   } catch {
     return false;
   }
@@ -93,7 +93,7 @@ function setNarrow(next: boolean) {
 if (typeof window !== "undefined" && typeof window.matchMedia === "function") {
   try {
     const query = window.matchMedia(NARROW_QUERY);
-    const onChange = () => setNarrow(query.matches);
+    const onChange = () => setNarrow(readNarrow(query));
     if (typeof query.addEventListener === "function") query.addEventListener("change", onChange);
     else query.addListener?.(onChange);
   } catch {

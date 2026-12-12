@@ -1,0 +1,366 @@
+import type { LensInvokeEnvelope } from "@/types/electron";
+import { MobileDisconnect } from "@/lib/mobileDisconnect";
+import { assertWireCommandId, BackendTimeoutError, isTauriRuntime } from "./nativeBackend";
+import { mobileDesktop, retireTerminals, type DesktopCommand } from "./mobileDesktop";
+
+export type MobileConnectionStatus = "connecting" | "connected" | "reconnecting" | "disconnected";
+type Listener = (payload: unknown) => void;
+type Channel = {
+  command: "bus.subscribe" | "lanes.subscribe";
+  args: Record<string, unknown>;
+  opening?: Pick<Pending, "resolve" | "reject">;
+};
+type Pending = {
+  timer: ReturnType<typeof setTimeout>;
+  resolve: (reply: LensInvokeEnvelope) => void;
+  reject: (reason: Error) => void;
+};
+
+const FRAME_LIMIT = 32 * 1024 * 1024;
+const REQUEST_TIMEOUT = 60_000;
+const RETRY_DELAYS = [150, 500, 1500, 4000, 8000];
+const observers = new Set<() => void>();
+const subscriptions = new Map<string, Set<Listener>>();
+const channels = new Map<string, Channel>();
+const pending = new Map<string, Pending>();
+let status: MobileConnectionStatus = "disconnected";
+let socket: WebSocket | undefined;
+// The browser can upgrade before Gateway finishes proving the owner and
+// connecting to Electron. Only a pong from that peer opens the RPC gate.
+let peer: WebSocket | undefined;
+let ready: Promise<void> | undefined;
+let connected: () => void;
+let retry: ReturnType<typeof setTimeout> | undefined;
+let attempts = 0;
+let refused = false;
+let stable: ReturnType<typeof setTimeout> | undefined;
+let probe: ReturnType<typeof setTimeout> | undefined;
+let sequence = 0;
+
+export function getMobileConnectionStatus(): MobileConnectionStatus {
+  return status;
+}
+
+export function subscribeMobileConnection(listener: () => void): () => void {
+  observers.add(listener);
+  return () => observers.delete(listener);
+}
+
+function publish(next: MobileConnectionStatus) {
+  if (status === next) return;
+  status = next;
+  for (const listener of observers) listener();
+}
+
+function send(frame: object) {
+  if (!peer || peer !== socket || peer.readyState !== WebSocket.OPEN) throw new MobileDisconnect();
+  const data = JSON.stringify(frame);
+  if (data.length > FRAME_LIMIT || new TextEncoder().encode(data).length + socket.bufferedAmount > FRAME_LIMIT) {
+    throw new Error("Lens socket buffer limit reached.");
+  }
+  peer.send(data);
+}
+
+async function request<T>(type: "invoke" | "desktop", command: string, args: Record<string, unknown>) {
+  if (type === "invoke" && (command.length > 256 || !/^[\w-]+\.\w+$/.test(command))) {
+    throw new Error("Invalid Lens command.");
+  }
+  if (pending.size >= 48) throw new Error("Too many pending Lens requests.");
+  const id = String(++sequence);
+  send({ type, id, command, args });
+  const reply = await new Promise<LensInvokeEnvelope>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      pending.delete(id);
+      reject(new BackendTimeoutError(command, REQUEST_TIMEOUT));
+    }, REQUEST_TIMEOUT);
+    pending.set(id, { timer, resolve, reject });
+  });
+  return reply as LensInvokeEnvelope<T>;
+}
+
+function value<T>(reply: LensInvokeEnvelope<T>): T {
+  if (!reply.__lensInvokeResult) throw new Error(reply.message);
+  return reply.value;
+}
+
+const bootstrapReads = new Set(["plugins.interop_bootstrap", "nexus.status", "projects.list_projects"]);
+const loading = new Map<string, Promise<LensInvokeEnvelope>>();
+
+// A bounded, shared retry only for these argument-free bootstrap snapshots.
+// Operator actions and other calls still fail immediately and are never replayed.
+async function bootstrap(command: string) {
+  const deadline = Date.now() + REQUEST_TIMEOUT;
+  for (;;) {
+    if (!peer || peer.readyState !== WebSocket.OPEN) {
+      await new Promise<void>((resolve, reject) => {
+        const stop = subscribeMobileConnection(() => {
+          if (status !== "connected") return;
+          clearTimeout(timer);
+          stop();
+          resolve();
+        });
+        const timer = setTimeout(() => {
+          stop();
+          reject(new MobileDisconnect());
+        }, deadline - Date.now());
+      });
+    }
+    try {
+      return await request("invoke", command, {});
+    } catch (error) {
+      if (!(error instanceof MobileDisconnect) || Date.now() >= deadline) throw error;
+    }
+  }
+}
+
+function forget(event: string) {
+  channels.get(event)?.opening?.reject(new MobileDisconnect());
+  channels.delete(event);
+}
+
+async function backend<T>(command: string, args: Record<string, unknown>) {
+  assertWireCommandId(command);
+  if (bootstrapReads.has(command) && Object.keys(args).length === 0) {
+    if (!loading.has(command)) loading.set(command, bootstrap(command).finally(() => loading.delete(command)));
+    return loading.get(command) as Promise<LensInvokeEnvelope<T>>;
+  }
+  if (command !== "bus.subscribe" && command !== "lanes.subscribe" &&
+      command !== "bus.unsubscribe" && command !== "lanes.unsubscribe") {
+    return request<T>("invoke", command, args);
+  }
+  const event = command.split(".", 1)[0] + ":" + args.channel_id;
+  if (command === "bus.unsubscribe" || command === "lanes.unsubscribe") forget(event);
+  if ((command === "bus.subscribe" || command === "lanes.subscribe") && subscriptions.has(event)) {
+    // Only these two kernel registrations can be re-issued. Remember their
+    // bounded subscription descriptors, never other invokes or payloads.
+    if (JSON.stringify(args).length > 4096) throw new Error("Lens channel descriptor too large.");
+    const channel: Channel = { command, args: { ...args } };
+    if (channels.has(event)) throw new Error("Lens channel already registered.");
+    return new Promise<LensInvokeEnvelope>((resolve, reject) => {
+      channel.opening = { resolve, reject };
+      channels.set(event, channel);
+      if (peer) void registerChannel(peer, event, channel);
+    }) as Promise<LensInvokeEnvelope<T>>;
+  }
+  return request<T>("invoke", command, args);
+}
+
+async function registerChannel(owner: WebSocket, event: string, channel: Channel) {
+  try {
+    const reply = await request<{ ok: boolean }>("invoke", channel.command, channel.args);
+    if (peer !== owner || channels.get(event) !== channel) return;
+    const opening = channel.opening;
+    channel.opening = undefined;
+    opening?.resolve(reply);
+    if (!reply.__lensInvokeResult || !reply.value?.ok) {
+      channels.delete(event);
+      if (!opening) console.warn("Lens subscription refused during reconnect", event);
+    } else if (!opening && channel.command === "lanes.subscribe") {
+      emit(event, { type: "CUSTOM", name: "lane", value: { t: "gap", reason: "reset" } });
+    }
+  } catch (error) {
+    // A disconnect must not reject the original subscription promise: lane
+    // owners would dispose the local listener, making restoration impossible.
+    if (peer !== owner || channels.get(event) !== channel || error instanceof MobileDisconnect) return;
+    if (channel.opening) {
+      channels.delete(event);
+      channel.opening.reject(error instanceof Error ? error : new Error("Lens channel unavailable"));
+    } else {
+      owner.close(4001, "Lens channel unavailable");
+    }
+  }
+}
+
+async function activate(current: WebSocket) {
+  peer = current;
+  for (const event of subscriptions.keys()) send({ type: "subscribe", event });
+  for (const [event, channel] of [...channels]) {
+    if (peer !== current || current.readyState !== WebSocket.OPEN) return;
+    if (channels.get(event) === channel) await registerChannel(current, event, channel);
+  }
+  if (peer !== current || current.readyState !== WebSocket.OPEN) return;
+  stable = setTimeout(() => { if (socket === current) attempts = 0; }, 10_000);
+  publish("connected");
+  connected();
+}
+
+function listen<T>(event: string, handler: (payload: T) => void) {
+  if (!event || typeof event !== "string" || event.length > 256) throw new Error("Invalid Lens event.");
+  let listeners = subscriptions.get(event);
+  if (!listeners) {
+    if (subscriptions.size >= 128) throw new Error("Too many Lens event subscriptions.");
+    if (peer?.readyState === WebSocket.OPEN) send({ type: "subscribe", event });
+    listeners = new Set();
+    subscriptions.set(event, listeners);
+  }
+  const listener = (payload: unknown) => handler(payload as T);
+  listeners.add(listener);
+  return () => {
+    if (!listeners.delete(listener) || listeners.size) return;
+    subscriptions.delete(event);
+    forget(event);
+    if (peer?.readyState === WebSocket.OPEN) send({ type: "unsubscribe", event });
+  };
+}
+
+function emit(event: string, payload: unknown) {
+  for (const listener of subscriptions.get(event) ?? []) {
+    try { listener(payload); }
+    catch (error) { console.error("Lens event listener failed", error); }
+  }
+}
+
+function receive(data: unknown) {
+  if (typeof data !== "string" || data.length > FRAME_LIMIT) throw new Error("Invalid Lens frame.");
+  const frame = JSON.parse(data);
+  if (frame?.type === "pong") {
+    clearTimeout(probe);
+    return;
+  }
+  if (frame?.type === "event" && typeof frame.event === "string") {
+    emit(frame.event, frame.payload);
+    return;
+  }
+  if (frame?.type !== "result" || typeof frame.id !== "string") throw new Error("Invalid Lens reply.");
+  const entry = pending.get(frame.id);
+  if (!entry) return; // A late response after timeout is never reassigned.
+  pending.delete(frame.id);
+  clearTimeout(entry.timer);
+  const reply = frame.envelope;
+  if (reply?.__lensInvokeResult === true || (reply?.__lensInvokeResult === false &&
+      (reply.code === "BACKEND_TIMEOUT" || reply.code === "NOT_ADMITTED"))) {
+    entry.resolve(reply);
+  } else {
+    entry.reject(new Error(typeof reply?.message === "string" ? reply.message : "Invalid Lens reply."));
+  }
+}
+
+function disconnect(code: number) {
+  clearTimeout(probe);
+  clearTimeout(stable);
+  clearTimeout(retry);
+  socket = undefined;
+  peer = undefined;
+  for (const entry of pending.values()) {
+    clearTimeout(entry.timer);
+    entry.reject(new MobileDisconnect(true));
+  }
+  pending.clear();
+  retireTerminals(emit);
+  refused = [1008, 1009, 4401, 4403].includes(code);
+  if (refused || attempts >= RETRY_DELAYS.length) {
+    publish("disconnected");
+    return;
+  }
+  retry = setTimeout(connect, RETRY_DELAYS[attempts++]);
+  publish("reconnecting");
+}
+
+function connect() {
+  const url = new URL("/lens/socket", window.location.origin);
+  url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
+  let current: WebSocket;
+  try {
+    current = new WebSocket(url.href);
+  } catch {
+    disconnect(1006);
+    return;
+  }
+  socket = current;
+  const deadline = setTimeout(() => current.close(), 10_000);
+  current.onopen = () => {
+    if (socket !== current) return;
+    try { current.send(JSON.stringify({ type: "ping" })); }
+    catch { current.close(); }
+  };
+  current.onmessage = ({ data }) => {
+    if (socket !== current) return;
+    try {
+      if (peer !== current) {
+        if (typeof data !== "string" || data.length > 128 || JSON.parse(data)?.type !== "pong") {
+          current.close(4000, "Lens peer not ready");
+          return;
+        }
+        clearTimeout(deadline);
+        void activate(current).catch(() => current.close(4001, "Lens restore failed"));
+      } else {
+        receive(data);
+      }
+    } catch { current.close(4000, "Invalid Lens frame"); }
+  };
+  current.onclose = ({ code }) => {
+    clearTimeout(deadline);
+    if (socket === current) disconnect(code);
+  };
+}
+
+export function retryMobileConnection(): void {
+  if (!ready || socket) return;
+  clearTimeout(retry);
+  refused = false;
+  attempts = 0;
+  publish("connecting");
+  connect();
+}
+
+export function hasMobileBridge(): boolean {
+  return ready !== undefined;
+}
+
+/** Install before importing App: its runtime capabilities are captured at module load.
+ * Use the native preload shape for consumers that need synchronous access to it. */
+export function installMobileTransport(): Promise<void> {
+  if (ready) return ready;
+  if (window.lensElectron || isTauriRuntime()) return Promise.resolve();
+  const { pathname, protocol } = window.location;
+  if (!pathname.startsWith("/lens/") || !["https:", "http:"].includes(protocol)) {
+    return Promise.reject(new Error("Mobile Lens requires the Gateway /lens/ route."));
+  }
+  window.lensElectron = {
+    ...mobileDesktop(async <T>(command: DesktopCommand, args: Record<string, unknown>) =>
+      value(await request<T>("desktop", command, args))),
+    on: listen,
+    async invokeEnvelope<T>(command: string, args = {}) {
+      return backend<T>(command, args);
+    },
+    async invoke<T>(command: string, args = {}) {
+      return value(await backend<T>(command, args));
+    },
+  };
+  ready = new Promise<void>((resolve) => { connected = resolve; });
+  const resume = () => {
+    if (!refused && !socket) retryMobileConnection();
+  };
+  const retire = () => {
+    // Android can leave a dead socket OPEN indefinitely after switching networks.
+    const stale = socket;
+    if (!stale) return;
+    disconnect(1006);
+    stale.close();
+  };
+  window.addEventListener?.("offline", retire);
+  window.addEventListener?.("online", resume);
+  window.addEventListener?.("pageshow", event => {
+    if (event.persisted) retire();
+    resume();
+  });
+  if (typeof document !== "undefined") document.addEventListener?.("visibilitychange", () => {
+    clearTimeout(probe);
+    if (document.visibilityState !== "visible") return;
+    const owner = socket;
+    if (!owner) return resume();
+    if (owner !== peer || owner.readyState !== WebSocket.OPEN) return;
+    // Android may suspend timers and network activity without closing the
+    // socket. Probe once on return, never on a background timer.
+    try {
+      send({ type: "ping" });
+      probe = setTimeout(() => {
+        if (owner === socket) retire();
+      }, 5000);
+    } catch {
+      retire();
+    }
+  });
+  retryMobileConnection();
+  return ready;
+}

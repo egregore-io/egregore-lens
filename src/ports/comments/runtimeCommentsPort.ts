@@ -11,7 +11,6 @@ import {
   type CommentDecisionSummary,
   type CommentDeliveryRecipient,
   type CommentEntry,
-  type CommentDeliveryBatch,
   type CommentEntryPreview,
   type CommentEntryRecipient,
   type CommentFileChange,
@@ -28,16 +27,12 @@ import {
 } from "@/runtime/types/comments";
 import {
   CommentsPortError,
-  type CommentAdmittedRecipientView,
+  type CommentAddressedRecipientView,
   type CommentAuthorKind,
   type CommentDeliveryView,
-  type CommentDirectRecipientInput,
   type CommentEntryView,
   type CommentExpectedMembershipView,
   type CommentLinkProof,
-  type CommentWritePreconditions,
-  type CommentDeliveryBatchMemberInputView,
-  type CommentDeliveryBatchView,
   type CommentFileBlockKind,
   type CommentFileChangeView,
   type CommentFileLocationView,
@@ -46,7 +41,6 @@ import {
   type CommentFileOwnerEndpoint,
   type CommentFileUnsentItemView,
   type CommentProvenance,
-  type CommentReceiptInputView,
   type CommentReceiptStateView,
   type CommentRecipientInput,
   type CommentLastSentView,
@@ -291,41 +285,26 @@ export function createRuntimeCommentsPort(runtime: CommentsRuntime): DeliveringC
       ),
     removeRecipient: (threadId, recipientId) =>
       call(async () => recipientView(await runtime.removeRecipient(threadId, recipientId))),
-    // The user's Send: explicit thread recipients with their frozen labels,
-    // no authority, evidence or mention field (the backend builds those).
-    admitForDelivery: (entryId, recipients, options) =>
+    // The user's Send (T-981): who the comment goes to, as resolved from live data at Send.
+    addressEntry: (entryId, recipients) =>
       call(async () => {
-        const directWire = options?.directRecipients?.length
-          ? options.directRecipients.map((item) => ({
-              endpoint: fileOwnerEndpointWire(item.endpoint),
-              label: item.label,
-            }))
-          : undefined;
-        const result = await runtime.admit(
+        const result = await runtime.address(
           entryId,
-          recipients.map((recipient) => ({
-            thread_recipient_id: recipient.threadRecipientId,
-            label: recipient.label,
+          recipients.map((item) => ({
+            recipient: {
+              project_id: item.recipient.projectId,
+              kind: item.recipient.kind,
+              source: item.recipient.source,
+              target_id: item.recipient.targetId,
+            },
+            label: item.label,
+            ...(item.agentId ? { agent_id: item.agentId } : {}),
           })),
-          expectedWire(options?.expectedMembership),
-          linksWire(options?.expectedLinks),
-          options?.forBatch,
-          options?.fileOwner ? fileOwnerEndpointWire(options.fileOwner) : undefined,
-          directWire,
-          options?.expectedFileOwner ? fileOwnerEndpointWire(options.expectedFileOwner) : undefined,
-          options?.expectedFileOwnerLabel,
-          options?.directRecipient
-            ? {
-                endpoint: fileOwnerEndpointWire(options.directRecipient.endpoint),
-                label: options.directRecipient.label,
-              }
-            : undefined,
         );
         return {
           entryId: result.entry_id,
           entryAlias: result.entry_ref,
-          replayed: result.replayed,
-          recipients: result.recipients.map(admittedView),
+          recipients: result.recipients.map(addressedView),
         };
       }),
     // Only the fields of the receipt's own state are sent.
@@ -338,59 +317,6 @@ export function createRuntimeCommentsPort(runtime: CommentsRuntime): DeliveringC
             : { state: receipt.state, detail: receipt.detail },
         );
       }),
-    ...(typeof runtime.resetDelivery === "function"
-      ? {
-          resetDelivery: (entryId: string, options?: { allowUnknown?: boolean }) =>
-            call(async () => {
-              const result = await runtime.resetDelivery!(entryId, {
-                ...(options?.allowUnknown ? { allow_unknown: true } : {}),
-              });
-              return Boolean(result?.cleared);
-            }),
-        }
-      : {}),
-    ...(typeof runtime.retargetRecipient === "function"
-      ? {
-          retargetRecipient: (
-            entryId: string,
-            snapshotId: string,
-            options: CommentWritePreconditions & {
-              recipient?: { threadRecipientId: string; label: string };
-              directRecipient?: CommentDirectRecipientInput;
-              allowUnknown?: boolean;
-            },
-          ) =>
-            call(async () => {
-              const result = await runtime.retargetRecipient!(entryId, snapshotId, {
-                ...(options.recipient
-                  ? {
-                      recipient: {
-                        thread_recipient_id: options.recipient.threadRecipientId,
-                        label: options.recipient.label,
-                      },
-                    }
-                  : {}),
-                ...(options.directRecipient
-                  ? {
-                      direct_recipient: {
-                        endpoint: fileOwnerEndpointWire(options.directRecipient.endpoint),
-                        label: options.directRecipient.label,
-                      },
-                    }
-                  : {}),
-                expected_membership: expectedWire(options.expectedMembership),
-                expected_links: linksWire(options.expectedLinks),
-                ...(options.allowUnknown ? { allow_unknown: true } : {}),
-              });
-              return {
-                entryId: result.entry_id,
-                entryAlias: result.entry_ref,
-                replacedSnapshotId: result.replaced_snapshot_id,
-                recipient: admittedView(result.recipient),
-              };
-            }),
-        }
-      : {}),
     observeFile: (path) =>
       call(async () => {
         const result = await runtime.observeFile(path);
@@ -444,59 +370,6 @@ export function createRuntimeCommentsPort(runtime: CommentsRuntime): DeliveringC
                 entry: entryView(item.entry),
               }));
             }),
-        }
-      : {}),
-    ...(typeof runtime.prepareDeliveryBatch === "function"
-      ? {
-          prepareDeliveryBatch: (args: {
-            path: string;
-            recipient: CommentRecipientInput;
-            recipientLabel: string;
-            messageBody: string;
-            members: readonly CommentDeliveryBatchMemberInputView[];
-            replayOnly?: boolean;
-            reviewSnapshot?: { sha256: string | null; requested?: boolean };
-          }) =>
-            call(async () => {
-              const result = await runtime.prepareDeliveryBatch!({
-                path: args.path,
-                recipient: {
-                  project_id: args.recipient.projectId,
-                  kind: args.recipient.kind,
-                  source: args.recipient.source,
-                  target_id: args.recipient.targetId,
-                },
-                recipient_label: args.recipientLabel,
-                message_body: args.messageBody,
-                members: args.members.map((member) => ({
-                  entry_recipient_id: member.entryRecipientId,
-                  thread_id: member.threadId,
-                  entry_id: member.entryId,
-                })),
-                ...(args.replayOnly ? { replay_only: true } : {}),
-                ...(args.reviewSnapshot ? { review_snapshot: args.reviewSnapshot } : {}),
-              });
-              return {
-                batch: result.batch ? deliveryBatchView(result.batch) : null,
-                replayed: Boolean(result.replayed),
-                resumable: Boolean(result.resumable),
-              };
-            }),
-        }
-      : {}),
-    ...(typeof runtime.recordBatchReceipt === "function"
-      ? {
-          recordBatchReceipt: (batchId: string, receipt: CommentReceiptInputView) =>
-            call(async () =>
-              deliveryBatchView(
-                await runtime.recordBatchReceipt!(
-                  batchId,
-                  receipt.state === "accepted_by_bus"
-                    ? { state: receipt.state, provider_id: receipt.providerId, message_id: receipt.messageId }
-                    : { state: receipt.state, detail: receipt.detail },
-                ),
-              ),
-            ),
         }
       : {}),
     subscribe: (listener) => subscribeToChanges(runtime, listener),
@@ -710,38 +583,6 @@ function fileOwnershipView(result: CommentFileOwnerResult): CommentFileOwnership
   };
 }
 
-function deliveryBatchView(batch: CommentDeliveryBatch): CommentDeliveryBatchView {
-  const state =
-    batch.state === "accepted_by_bus" || batch.state === "failed" || batch.state === "unknown"
-      ? batch.state
-      : "pending";
-  return {
-    id: batch.id,
-    path: batch.path,
-    idempotencyKey: batch.idempotency_key,
-    recipient: {
-      projectId: batch.recipient.project_id,
-      kind: batch.recipient.kind,
-      source: batch.recipient.source,
-      targetId: batch.recipient.target_id,
-    },
-    recipientLabel: batch.recipient_label,
-    messageBody: batch.message_body,
-    state,
-    providerId: batch.provider_id ?? null,
-    messageId: batch.message_id ?? null,
-    detail: batch.detail ?? "",
-    members: (Array.isArray(batch.members) ? batch.members : []).map((member) => ({
-      ordinal: member.ordinal,
-      entryRecipientId: member.entry_recipient_id,
-      threadId: member.thread_id,
-      entryId: member.entry_id,
-    })),
-    createdAt: batch.created_at,
-    updatedAt: batch.updated_at,
-  };
-}
-
 function threadPageView(page: CommentThreadPage): CommentThreadPageView {
   const inlineRecipients = Array.isArray(page.recipients) && Array.isArray(page.repliers)
     ? {
@@ -886,7 +727,7 @@ function receiptState(recorded: unknown): CommentReceiptStateView | null {
     : "unknown";
 }
 
-function admittedView(recipient: CommentDeliveryRecipient): CommentAdmittedRecipientView {
+function addressedView(recipient: CommentDeliveryRecipient): CommentAddressedRecipientView {
   return {
     snapshotId: recipient.snapshot_id,
     recipient: recipientIdentity(recipient.recipient),

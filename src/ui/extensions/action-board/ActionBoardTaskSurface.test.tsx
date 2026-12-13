@@ -75,14 +75,24 @@ function taskTab(threadRef: string | undefined, bindingThreadRef = threadRef, fr
   return { close, focus, updateParams, reopen };
 }
 
-it("shows the ticket's tags beside its metadata and labels the description in the rail", async () => {
+it("shows the ticket's tags beside its metadata and keeps the story and comment draft in the ticket page", async () => {
   backend.table.set(task.id, { ...task, labels: ["type:bug", "gateway", "release"] });
   taskTab(undefined, undefined, true);
   const meta = await screen.findByRole("group", { name: "Task details" });
   expect(within(meta).getByText("gateway")).toBeTruthy();
   expect(within(meta).getByText("release")).toBeTruthy();
   expect(within(meta).queryByText("type:bug")).toBeNull();
-  expect(screen.getByRole("heading", { name: "Description" })).toBeTruthy();
+  expect(screen.getByRole("heading", { name: "Story" })).toBeTruthy();
+  const field = await screen.findByPlaceholderText(/Write a comment|Comment or ask/);
+  fireEvent.change(field, {target: {value:"Keep my draft"}});
+  const tabs = screen.getByRole("navigation", {name:"Ticket sections"});
+  for (const tab of ["Review","Activity"]) {
+    fireEvent.click(within(tabs).getByText(tab));
+    expect(screen.queryByRole("textbox")).toBeNull();
+    expect(within(tabs).getByText(tab).getAttribute("aria-pressed")).toBe("true");
+  }
+  fireEvent.click(within(tabs).getByText("Brief"));
+  expect(screen.getByDisplayValue("Keep my draft")).toBe(field);
 });
 
 it("returns a popped-out ticket to its exact main pane and discussion", async () => {

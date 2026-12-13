@@ -18,11 +18,14 @@ import { workbenchShortcutOwner } from "@/ui/workbench/overlays/workbenchShortcu
 import { NARROW_RIGHT_RAIL_HIDE_REQUESTED, setNarrowRightRailStashed } from "@/stores/workbench/layout/narrowRightRail";
 import { closePhoneFilesDrawer, setPhoneFilesDrawer, usePhoneFilesDrawer } from "@/stores/workbench/layout/phoneFilesDrawer";
 import { PhoneFilesGrip } from "./PhoneFilesGrip";
+import { PhoneDrawerContext } from "./PhoneDrawerContext";
 import { registerTitlebarSlot } from "@/ui/workbench/chrome/titlebarSlots";
 import { RegionFrame } from "./RegionFrame";
 import { RailRegion, type RenderRailPane } from "./RailRegion";
 import { SplitHandle } from "./SplitHandle";
 import { FloatingSurfaceLayer } from "./FloatingSurfaceLayer";
+import { TileFrame } from "./TileFrame";
+import { surfaceForDisplay } from "@/ui/workbench/surfaces/surfaceForDisplay";
 import { regionContainsSurface, type RenderSurface } from "./TiledRegion";
 import { refusePaneTabDrop } from "./paneTabStripModel";
 import "./tiling.css";
@@ -235,6 +238,8 @@ export function TiledLayout({
     && (!phone || port.state.activeSurfaceId === right.activeSurfaceId);
   const drawerId = usePhoneFilesDrawer();
   const filesDrawer = phone && rightOverlay && !!drawerId && drawerId === right.activeSurfaceId;
+  const drawerKind = drawerId && port.state.surfaces[drawerId]?.kind;
+  const drawerTitle = drawerKind === "browser" ? "Browser" : drawerKind === "mockups" ? "Mock-ups" : "Files";
   useLayoutEffect(() => {
     if (!drawerId || filesDrawer) return;
     // The transient reveal can arrive before React commits the matching
@@ -335,6 +340,9 @@ export function TiledLayout({
     closeRailPeek();
   }, [mainActiveSurfaceId]);
   const { activeSurfaceId, floating } = port.state;
+  const phoneFloatingPage = phone && floating.some(item => item.ref.surfaceId === activeSurfaceId);
+  const phoneBottomPage = phone && showBottom && activeSurfaceId === bottom.activeSurfaceId;
+  const hideMain = phoneRightPage || phoneFloatingPage || phoneBottomPage;
   const [revealed, setRevealed] = useState<{ surfaceId: string } | null>(null);
   useLayoutEffect(() => {
     const reveal = (event: Event) => {
@@ -442,9 +450,9 @@ export function TiledLayout({
         data-has-maximized={hasMaximized ? "true" : undefined}
       >
         <div className="lens-tiled-content-row">
-          <div className="lens-tiled-main" hidden={phoneRightPage}
+          <div className="lens-tiled-main" hidden={hideMain}
             ref={node => { if (node) node.inert = filesDrawer; }}
-            style={phoneRightPage ? { display: "none" } : { flex: "1 1 0%" }}>
+            style={hideMain ? { display: "none" } : { flex: "1 1 0%" }}>
             <RegionFrame
               chrome={mainChrome}
               header={chrome.header}
@@ -453,6 +461,33 @@ export function TiledLayout({
               renderSurface={renderSurface}
             />
           </div>
+          {/* A saved pop-out or a view that claims both regions can still own
+              a floating reference. On phones it is a page, never a window.
+              Keep inactive writers mounted, without changing desktop bounds. */}
+          {phone && floating.map(({ id, ref }) => {
+            const surface = surfaceForDisplay(port.state.surfaces[ref.surfaceId]);
+            if (!surface) return null;
+            const active = surface.id === activeSurfaceId;
+            return (
+              <div key={id} className="lens-tiled-main" hidden={!active}
+                style={active ? { flex: "1 1 0%" } : { display: "none" }}>
+                <TileFrame chrome={mainChrome} surface={surface} active={active}
+                  regionId="main" placement="main" port={port} onFocus={() => port.focusFloatingSurface(id)}>
+                  {renderSurface(surface, {
+                    frame: "tile", header: chrome.header, regionId: "main",
+                    safeAreaClassName: mainChrome.safeAreaClassName,
+                  })}
+                </TileFrame>
+              </div>
+            );
+          })}
+          {phone && showBottom && (
+            <div className="lens-tiled-main" hidden={!phoneBottomPage}
+              style={phoneBottomPage ? { flex: "1 1 0%" } : { display: "none" }}>
+              <RegionFrame chrome={bottomChrome} header={chrome.header} region={bottom}
+                port={port} renderSurface={renderSurface} />
+            </div>
+          )}
           {showRight ? (
             <>
               {filesDrawer && (
@@ -478,7 +513,7 @@ export function TiledLayout({
                 data-region="right-wrap"
                 data-phone-files-drawer={filesDrawer || undefined}
                 role={filesDrawer ? "region" : undefined}
-                aria-label={filesDrawer ? "Files drawer" : undefined}
+                aria-label={filesDrawer ? drawerTitle + " drawer" : undefined}
                 data-narrow-overlay={rightOverlay && !phone ? "true" : undefined}
                 data-narrow-stashed={rightStashed ? "true" : undefined}
                 data-rail-pair={rightPairedSideBySide ? "row" : undefined}
@@ -494,7 +529,7 @@ export function TiledLayout({
                         : { flex: `0 0 ${rightFlexPercent}%` }
                 }
               >
-                {filesDrawer && <PhoneFilesGrip />}
+                {filesDrawer && <PhoneFilesGrip title={drawerTitle} />}
                 {rightOverlay && !phone ? (
                   // The rail's tab strip and frame controls (from the app
                   // header) sit here while the overlay shows.
@@ -503,19 +538,21 @@ export function TiledLayout({
                     ref={(node) => registerTitlebarSlot("narrow-rail", node)}
                   />
                 ) : null}
-                <RegionFrame
-                  chrome={rightChrome}
-                  header={chrome.header}
-                  region={right}
-                  port={port}
-                  renderSurface={renderSurface}
-                />
+                <PhoneDrawerContext.Provider value={filesDrawer ? closePhoneFilesDrawer : null}>
+                  <RegionFrame
+                    chrome={rightChrome}
+                    header={chrome.header}
+                    region={right}
+                    port={port}
+                    renderSurface={renderSurface}
+                  />
+                </PhoneDrawerContext.Provider>
               </div>
             </>
           ) : null}
         </div>
 
-        {showBottom ? (
+        {showBottom && !phone ? (
           <>
             <SplitHandle
               axis="column"
@@ -538,11 +575,11 @@ export function TiledLayout({
         ) : null}
       </div>
 
-      <FloatingSurfaceLayer
+      {!phone && <FloatingSurfaceLayer
         chrome={chrome}
         port={port}
         renderSurface={renderSurface}
-      />
+      />}
     </div>
   );
 }

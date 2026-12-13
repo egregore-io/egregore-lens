@@ -1,24 +1,28 @@
-// "Send to <agent>" for a note on a decision (C40 decision host): exactly
-// what a person does in DecisionDiscussion when they type a first comment and
-// press Send to the default recipient, for a host with its own note box (the
-// decision card's Approve / Discuss / Change). It runs on the panel's own
-// owner (`useCommentThreads` for the decision subject) and its paths: the
-// shared default rule (`defaultDecision`), `appendTo` or `startThread` with
-// the click's authority, and the panel's send with every explicit-choice
-// rule (the click's exact link id and identity on every new store write, the
-// whole chosen set and membership proved before each registration and
-// admission, the local-generation fence, expected links and membership
-// checked in the store's transaction). Nothing here is a new rule.
+// "Send to <agent>" for a note on a decision (C40 decision host): what a person does in
+// DecisionDiscussion when they type a comment and press Send, for a host with its own note box
+// (the decision card's Approve / Discuss / Change). T-981 (Owner 2026-12-10): "just a parser:
+// check how many are mentioned, send them all in nexus". The note is saved owner-led
+// (`withOwnerLead`) on the decision's open thread (or a new one), then the panel's one send path
+// (`sendComment` behind `appendTo`/`startThread`) resolves the owner (exact id) and every
+// @mention from the delivery the host holds AT SEND, one ordinary Nexus send each, owner first.
+// The result is Nexus's own answer per recipient; there is no Retry, binding or click fence.
 import { useEffect, useMemo, useRef } from "react";
-import type { CommentDelivery, CommentDeliveryTarget } from "@/ports/comments/CommentDeliveryPort";
+import type { CommentDelivery } from "@/ports/comments/CommentDeliveryPort";
 import type { CommentSubjectInput } from "@/ports/comments/CommentsPort";
 import { useRuntimeCommentsPort } from "@/ports/comments/runtimeCommentsPort";
-import { defaultDecision, registeredOf } from "./recipientDecision";
+import { withOwnerLead } from "./CommentMentions";
+import { ownerOf } from "./recipientDecision";
 import {
-  canDeliver,
-  sameRecipient,
+  canSend,
+  isLiveTarget,
+  notLiveAgent,
+  notOneLiveAgent,
+  ownerUnreachable,
+  resolveCommentRecipients,
+  type CommentSendOutcome,
+} from "./sendComment";
+import {
   useCommentThreads,
-  type CommentDeliverResult,
   type CommentNotice,
   type CommentSendIntent,
   type CommentWriteResult,
@@ -33,65 +37,77 @@ export type DecisionNoteSenderInput = {
   delivery: CommentDelivery | null;
 };
 
+/** One recipient Nexus did not accept the note for, with Nexus's own words. */
+export type DecisionNoteFailure = { label: string; error: string };
+/** A name (or the owner) the note was not sent to because it is not one live agent at Send. */
+export type DecisionNoteUnreachable = { label: string; role: "owner" | "mention"; reason: string };
+
 export type DecisionNoteSendResult =
-  | { ok: true; threadRef: string }
+  /**
+   * Saved, and handed to Nexus for everyone resolved at Send. Per recipient: `sentTo` (Nexus
+   * accepted, owner first), `notSent` (Nexus's error text), `unreachable` (not a live agent).
+   */
+  | {
+      ok: true;
+      threadRef: string;
+      sentTo: readonly string[];
+      notSent: readonly DecisionNoteFailure[];
+      unreachable: readonly DecisionNoteUnreachable[];
+    }
   | { ok: false; message: string; saved: boolean };
 
 export type DecisionNoteSender = {
-  /**
-   * The discussion, its membership and the delivery's defaults are read and
-   * a default stands, so `recipientLabel` is known. While false, `send`
-   * writes nothing (`note` says why when there is a reason).
-   */
+  /** The decision's threads are read, so a note knows whether it opens a thread or appends. */
   ready: boolean;
-  /** Who `send` delivers to ("Send to triage"); null when nobody (then it saves only). */
+  /** The owner (the decision's project manager), when it is a live agent now; else null. */
   recipientLabel: string | null;
-  /**
-   * An opaque key of who `send` delivers to AND whether it adds them to the
-   * thread (the recipient's link, and send or add), for a caller to hold from
-   * a click; null when nobody. Equal keys mean the same agent, told the same
-   * way the click said ("Send to bravo" never becomes "Add bravo to thread and send").
-   */
-  recipientKey: string | null;
-  /**
-   * Sending also adds the recipient to the thread (the panel's "Add <name>
-   * to thread and send"): the host's button must say so.
-   */
-  registers: boolean;
-  /** Why there is no default to send to (several on the thread, an unreadable membership…), else null. */
+  /** Why notes are saved only or cannot be written now (store, delivery), else null. */
   note: string | null;
   /**
-   * `expected`: the recipient the person saw when they clicked. If who this
-   * goes to is no longer that recipient, nothing is written or sent.
+   * Who `text` would go to now, for the Send label only: the live delivery now, the owner first,
+   * then its mentions. Never pins who the send goes to: Send resolves again from live data.
    */
-  send(text: string, expected?: { recipientKey: string | null }): Promise<DecisionNoteSendResult>;
+  audience(text: string): DecisionNoteAudience;
+  send(text: string): Promise<DecisionNoteSendResult>;
+};
+
+/** A preview of who a note goes to: labels (owner first) and the names that are not live agents. */
+export type DecisionNoteAudience = {
+  labels: readonly string[];
+  unreachable: readonly string[];
 };
 
 function words(notice: CommentNotice): string {
   return notice.detail ? `${notice.message} ${notice.detail}` : notice.message;
 }
 
-/**
- * Who is told and how, as the panel binds a pick (link, exact identity,
- * row): send or add, the default's link id, its exact identity, the thread it
- * goes to (none: a new one) and the registered row it goes through (none:
- * it is added). Opaque; NUL-separated.
- */
-function recipientKeyOf(
-  target: CommentDeliveryTarget | null,
-  registers: boolean,
-  threadId: string | null,
-  rowId: string | null,
-): string | null {
-  if (!target) return null;
-  const { projectId, kind, source, targetId } = target.recipient;
-  return [registers ? "add" : "send", target.linkId, projectId, kind, source, targetId, threadId ?? "", rowId ?? ""]
-    .join("\u0000");
-}
-
 /** `TH-<n>` from a comment's `TH-<n>#<m>`. */
 function threadAliasOf(entryAlias: string): string {
   return entryAlias.replace(/#\d+$/, "");
+}
+
+/** Whether an outcome is "not a live agent" (said by Lens) rather than Nexus's answer. */
+function unreachableOf(outcome: CommentSendOutcome): DecisionNoteUnreachable | null {
+  if (outcome.ok || !outcome.error) return null;
+  const said = [notLiveAgent(outcome.label), notOneLiveAgent(outcome.label), ownerUnreachable(outcome.label)];
+  return said.includes(outcome.error) ? { label: outcome.label, role: outcome.role, reason: outcome.error } : null;
+}
+
+/** The per-recipient result of one send, from the outcomes `sendComment` returned. */
+export function decisionNoteOutcome(threadRef: string, outcomes: readonly CommentSendOutcome[]) {
+  const sentTo: string[] = [];
+  const notSent: DecisionNoteFailure[] = [];
+  const unreachable: DecisionNoteUnreachable[] = [];
+  for (const outcome of outcomes) {
+    if (outcome.ok) {
+      sentTo.push(outcome.label);
+      continue;
+    }
+    const skipped = unreachableOf(outcome);
+    if (skipped) unreachable.push(skipped);
+    else notSent.push({ label: outcome.label, error: outcome.error ?? "Nexus did not send it." });
+  }
+  return { ok: true as const, threadRef, sentTo, notSent, unreachable };
 }
 
 export function useDecisionNoteSender({
@@ -104,8 +120,6 @@ export function useDecisionNoteSender({
   );
   const threads = useCommentThreads(port, subject);
   const { state, loadOlderThreads } = threads;
-  // As the panel: sending needs the host's delivery and a port that admits.
-  const usable = delivery && port && canDeliver(port) ? delivery : null;
   // The most recent open thread (the panel's reply thread); an older page may hold it.
   const open = state.threads.find((entry) => entry.thread.state === "open") ?? null;
   const searching = !open && state.olderThreads !== null;
@@ -115,49 +129,35 @@ export function useDecisionNoteSender({
     }
   }, [searching, state.phase, state.loadingOlderThreads, state.loadError, state.storeUnavailable, loadOlderThreads]);
 
-  const decision = defaultDecision(usable, open);
-  const settled = port !== null && state.phase === "ready" && !state.loadError && !state.storeUnavailable
+  const ready = port !== null && state.phase === "ready" && !state.loadError && !state.storeUnavailable
     && !state.unavailable && !searching;
-  const ready = settled && decision.targets !== undefined;
-  const target = ready ? decision.targets![0] ?? null : null;
-  const registers = Boolean(target && decision.registers);
-  // The rows registered recipients are sent through: the same map builds the key and the intent.
-  const registered = usable ? registeredOf(usable.targets, open) : {};
-  const recipientKey = recipientKeyOf(
-    target, registers, open?.thread.id ?? null, target ? registered[target.linkId] ?? null : null,
-  );
+  const owner = ownerOf(delivery);
+  const liveOwner = owner && isLiveTarget(owner) ? owner : null;
   const note = state.storeUnavailable?.reason
     ?? (state.unavailable ? "This decision is no longer available." : null)
     ?? (state.loadError ? words(state.loadError) : null)
-    ?? (settled ? decision.note : null);
+    ?? (ready && !liveOwner ? delivery?.unavailableReason ?? null : null);
 
-  // The host's CURRENT roster, read when the send checks it (as the panel's).
-  const targetsRef = useRef<readonly CommentDeliveryTarget[]>(usable?.targets ?? []);
-  targetsRef.current = usable?.targets ?? [];
-  const roster = useMemo(() => ({
-    linked: (candidate: CommentDeliveryTarget) => targetsRef.current.some((linked) =>
-      linked.linkId === candidate.linkId && sameRecipient(linked.recipient, candidate.recipient)),
-  }), []);
-
-  // What the person sees now: a call captures it, as a click does.
-  const shownRef = useRef({ threads, ready, target, recipientKey, registered, usable, delivery, open, note, projectId, decisionRef });
-  shownRef.current = { threads, ready, target, recipientKey, registered, usable, delivery, open, note, projectId, decisionRef };
+  // The host's delivery, read at Send (the latest render's value), never a copy from typing.
+  const deliveryRef = useRef<CommentDelivery | null>(delivery);
+  deliveryRef.current = delivery;
+  const shownRef = useRef({ threads, ready, open, note, port, projectId, decisionRef });
+  shownRef.current = { threads, ready, open, note, port, projectId, decisionRef };
   const sending = useRef(false);
 
-  const send = useMemo(() => async (
-    text: string,
-    expected?: { recipientKey: string | null },
-  ): Promise<DecisionNoteSendResult> => {
-    // One snapshot for the whole call: the key compared here is the target and
-    // registration the intent below is built from. After this, the store
-    // refuses a changed link or membership itself (expected links and membership).
+  const audience = useMemo(() => (text: string): DecisionNoteAudience => {
+    const now = resolveCommentRecipients(deliveryRef.current, text);
+    return {
+      labels: now.recipients.map(({ target }) => target.label),
+      unreachable: now.unreachable.map(({ name }) => name),
+    };
+  }, []);
+
+  const send = useMemo(() => async (text: string): Promise<DecisionNoteSendResult> => {
     const shown = shownRef.current;
     if (!text.trim()) return { ok: false, saved: false, message: "Not saved: the note is empty." };
-    if (expected && shown.recipientKey !== expected.recipientKey) {
-      return { ok: false, saved: false, message: "Not sent: who this goes to changed after you clicked. Nothing was written." };
-    }
     if (!shown.ready) {
-      return { ok: false, saved: false, message: shown.note ?? "Not sent: Lens is still reading who this goes to. Try again." };
+      return { ok: false, saved: false, message: shown.note ?? "Not sent: Lens is still reading this decision's thread. Try again." };
     }
     const thread = shown.open?.thread ?? null;
     // A decision's threads are in its own project, which never changes.
@@ -167,46 +167,49 @@ export function useDecisionNoteSender({
     if (sending.current) return { ok: false, saved: false, message: "A note on this decision is already being sent." };
     sending.current = true;
     try {
-      const tracked: { sent: Promise<CommentDeliverResult> | null } = { sent: null };
-      // The intent the panel builds for that draft: registered rows go through their rows.
-      const intent: CommentSendIntent | undefined = shown.target && shown.usable
+      const current = deliveryRef.current;
+      const tracked: { sent: Promise<CommentSendOutcome[]> | null } = { sent: null };
+      const intent: CommentSendIntent | undefined = current && canSend(shown.port)
         ? {
-            targets: [shown.target],
-            delivery: shown.usable,
-            registered: shown.registered,
-            ...roster,
+            // Read again at Send (after the save): whoever is live then is who it goes to.
+            delivery: () => deliveryRef.current,
+            typed: text,
             onSent: (sent) => {
               tracked.sent = sent;
             },
           }
         : undefined;
+      // The owner leads the saved text ("@triage …") when it is a live agent now.
+      const lead = ownerOf(current);
+      const body = intent ? withOwnerLead(text, lead && isLiveTarget(lead) ? lead : null) : text;
       let result: CommentWriteResult;
       if (thread) {
-        result = await shown.threads.appendTo(thread.id, text, intent);
+        result = await shown.threads.appendTo(thread.id, body, intent);
       } else {
         // The click's authority, taken before any await (as the panel's new thread).
         const click = shown.threads.captureClick();
-        result = await shown.threads.startThread(text, intent, click);
+        result = await shown.threads.startThread(body, intent, click);
       }
       if (!result.ok) return { ok: false, saved: false, message: words(result.error) };
       const alias = result.entry?.alias ?? null;
       const saved = alias ? `Saved as ${alias}.` : "Saved.";
       const threadRef = alias ? threadAliasOf(alias) : thread?.alias ?? "";
-      if (!intent || !shown.target) {
-        const reason = shown.delivery?.unavailableReason ?? null;
+      const notSaying = (): DecisionNoteSendResult => {
+        const reason = deliveryRef.current?.unavailableReason ?? null;
         return { ok: false, saved: true, message: `${saved} Not sent to an agent${reason ? `: ${reason}` : " yet."}` };
-      }
-      const outcome = tracked.sent ? await tracked.sent.catch((): null => null) : null;
-      if (!outcome) return { ok: false, saved: true, message: `${saved} Not sent to ${shown.target.label}.` };
-      if (outcome.ok) return { ok: true, threadRef };
-      return {
-        ok: false, saved: true,
-        message: `${saved} Not sent to ${shown.target.label}: ${outcome.error.detail || outcome.error.message}`,
       };
+      if (!intent || !tracked.sent) return notSaying();
+      const outcomes = await tracked.sent.catch((error: unknown): CommentSendOutcome[] | Error =>
+        error instanceof Error ? error : new Error(String(error)));
+      if (outcomes instanceof Error) {
+        return { ok: false, saved: true, message: `${saved} Not sent: ${outcomes.message}` };
+      }
+      if (!outcomes.length) return notSaying();
+      return decisionNoteOutcome(threadRef, outcomes);
     } finally {
       sending.current = false;
     }
-  }, [roster]);
+  }, []);
 
-  return { ready, recipientLabel: target?.label ?? null, recipientKey, registers, note, send };
+  return { ready, recipientLabel: liveOwner?.label ?? null, note, audience, send };
 }

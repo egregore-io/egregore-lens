@@ -10,8 +10,9 @@ import { surfaceIdsInTree, type SurfaceInstance } from "@/ui/workbench/protocol"
 import { SurfaceFrameRow } from "./SurfaceFrameRow";
 import { SurfaceMark } from "./SurfaceMark";
 import { surfaceFrameActions, surfaceFrameMenuActions } from "./surfaceFrameActions";
-import { surfaceFramePolicyFor } from "./surfaceFrameLayout";
+import { surfaceFramePolicyFor, usesRailStripSeat } from "./surfaceFrameLayout";
 import { useSurfaceHeaderDeclaration } from "./surfaceHeader";
+import { surfaceForDisplay } from "@/ui/workbench/surfaces/surfaceForDisplay";
 
 export function SurfaceFrameRailSeat({
   surface,
@@ -56,5 +57,6 @@ export function railStripSeatSurface(port: LayoutPort): SurfaceInstance | null {
   // draws its own row; the strip seat would act on a pane not on screen.
   const expanded = port.state.maximized?.surfaceId;
   if (expanded && (expanded === right.activeSurfaceId || surfaceIdsInTree(right.tree).includes(expanded))) return null;
-  return port.state.surfaces[right.activeSurfaceId] ?? null;
+  const surface = surfaceForDisplay(port.state.surfaces[right.activeSurfaceId]);
+  return surface && usesRailStripSeat(surface) ? surface : null;
 }

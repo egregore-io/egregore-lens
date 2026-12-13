@@ -9,6 +9,7 @@ import {
 } from "react";
 import { ArrowUp, PanelRight, SquareArrowOutUpRight } from "lucide-react";
 import { Identicon } from "@/ui/design/primitives";
+import { useCommentMentions } from "@/ui/features/comments/CommentMentions";
 import { usePhoneLayout } from "@/ui/design/utils/phonePeek";
 import { formatRelativeTime } from "@/ui/design/utils/relativeTime";
 import {
@@ -123,12 +124,23 @@ export function ChannelPeekCard({
   const [sending, setSending] = useState(false);
   const [sendError, setSendError] = useState<string | null>(null);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
+  const composerDisabled = data?.canSend === false || !data?.send;
+  const updateDraft = (text: string) => {
+    setSendError(null);
+    setAgentPeekDraft(peekKey, text);
+  };
+  const mentions = useCommentMentions({
+    control: data?.mentions,
+    value: draft,
+    onChange: updateDraft,
+    fieldRef: inputRef,
+    disabled: composerDisabled || sending,
+  });
 
   const name = target.reference.value;
   if (!data || data.name !== name || data.members == null) return null;
 
   const trimmedDraft = draft.trim();
-  const composerDisabled = data.canSend === false || !data.send;
   const placeholder = composerDisabled
     ? (data.cannotSendReason ?? "Channel unavailable")
     : `Message #${data.name}…`;
@@ -153,6 +165,7 @@ export function ChannelPeekCard({
   };
 
   const handleInputKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (mentions.handleKeyDown(event)) return;
     if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
       event.preventDefault();
       void handleSend();
@@ -229,7 +242,8 @@ export function ChannelPeekCard({
           void handleSend();
         }}
       >
-        <textarea
+        {mentions.list(<textarea
+          {...mentions.fieldProps}
           ref={inputRef}
           rows={1}
           data-channel-peek-input="true"
@@ -238,11 +252,11 @@ export function ChannelPeekCard({
           value={draft}
           disabled={composerDisabled || sending}
           onChange={(event) => {
-            setSendError(null);
-            setAgentPeekDraft(peekKey, event.target.value);
+            updateDraft(event.target.value);
+            mentions.handleChange(event);
           }}
           onKeyDown={handleInputKeyDown}
-        />
+        />)}
         <button
           type="submit"
           className="lens-agent-peek-send"

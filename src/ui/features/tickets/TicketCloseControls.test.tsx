@@ -90,7 +90,8 @@ function makeTicket(patch: Partial<ActionItem> = {}): ActionItem {
     title: "Fix login timeout",
     description: "**Now:** Investigate timeout handling.",
     status: "in_progress",
-    assignee: { type: "profile", id: "Bravo" },
+    // T-981 r3: the owner is stored by its exact id (names never match).
+    assignee: { type: "user", id: "a_bravo" },
     egregoreProjectId: "p1",
     project: "Lens",
     createdAt: 1_700_000_000_000,
@@ -204,29 +205,44 @@ describe("ticket close helpers & owner resolution", () => {
     expect(key).toMatch(C35_KEY_RE);
   });
 
-  it("matches exact targetId or unique linked label, never guesses namesakes or falls back to PM", () => {
+  // T-981 r3 (Owner): exact target id only; a name (even a unique linked label) is no owner.
+  it("matches the exact targetId only, never a label, never guesses between links or falls back to PM", () => {
     const worker = makeTarget("bravo", "Bravo", "a_bravo");
     const coordinator = makeTarget("triage", "triage", "a_triage");
-    const workerTwin = makeTarget("bravo2", "Bravo", "a_bravo_2");
+    const workerTwin = makeTarget("bravo2", "Bravo", "a_bravo");
     const baseDelivery: CommentDelivery = {
       loading: false,
       targets: [worker, coordinator],
       projectManagerLinkId: coordinator.linkId,
-      assigneeLinkId: null,
+      ownerLinkId: null,
       unavailableReason: null,
       send: vi.fn(),
     };
 
     expect(resolveTicketOwnerTarget("a_bravo", baseDelivery)).toMatchObject({ status: "ready", target: worker });
-    expect(resolveTicketOwnerTarget("Bravo", baseDelivery)).toMatchObject({ status: "ready", target: worker });
+    expect(resolveTicketOwnerTarget("Bravo", baseDelivery)).toMatchObject({ status: "unavailable", owner: "Bravo" });
     expect(resolveTicketOwnerTarget("owner", baseDelivery)).toMatchObject({ status: "person" });
     expect(resolveTicketOwnerTarget("", baseDelivery)).toMatchObject({ status: "none" });
     // Unlinked owner must NEVER fall back to PM (triage)
     expect(resolveTicketOwnerTarget("vector", baseDelivery)).toMatchObject({ status: "unavailable", owner: "vector" });
-    // Ambiguous twin labels must NEVER guess
+    // Two links to the same id must NEVER guess
     expect(
-      resolveTicketOwnerTarget("Bravo", { ...baseDelivery, targets: [worker, workerTwin, coordinator] }),
-    ).toMatchObject({ status: "ambiguous", owner: "Bravo" });
+      resolveTicketOwnerTarget("a_bravo", { ...baseDelivery, targets: [worker, workerTwin, coordinator] }),
+    ).toMatchObject({ status: "ambiguous", owner: "a_bravo" });
+  });
+});
+
+// T-981 r3 (Owner): owners are exact ids only, never matched by name: a ticket whose stored
+// owner is only a name is not notified on close, even when one linked agent has that name.
+describe("ticket close: a stored name is no owner", () => {
+  it("a unique linked label does not resolve the owner; the exact id does", () => {
+    const worker = makeTarget("bravo", "Bravo", "a_bravo");
+    const delivery: CommentDelivery = {
+      loading: false, targets: [worker], projectManagerLinkId: null, ownerLinkId: null, unavailableReason: null, send: vi.fn(),
+    };
+    expect(resolveTicketOwnerTarget("Bravo", delivery)).toMatchObject({ status: "unavailable", owner: "Bravo" });
+    expect(resolveTicketOwnerTarget("bravo", delivery)).toMatchObject({ status: "unavailable" });
+    expect(resolveTicketOwnerTarget("a_bravo", delivery)).toMatchObject({ status: "ready", target: worker });
   });
 });
 

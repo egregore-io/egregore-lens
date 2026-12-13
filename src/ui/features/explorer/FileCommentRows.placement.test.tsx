@@ -112,6 +112,34 @@ function Reader({ contents, cutShort = false, delivery = null, initial = null, o
 const opened = () => backend.state.calls.filter((call) => call.command === "comments.thread_open");
 const composer = () => screen.findByRole("textbox", { name: "Start a comment thread" }) as Promise<HTMLTextAreaElement>;
 const save = () => screen.getByRole("button", { name: "Save comment" }) as HTMLButtonElement;
+/**
+ * T-981 slice 3: there is no recipient picker. The explicit choice is an @mention of bravo
+ * picked from the list: the draft keeps "@bravo" (drawn as bravo's chip in the field) and the
+ * send action names bravo. Its name is kept in `bravoSend` for the checks that it is restored.
+ */
+let workerSend = "";
+const NO_JOIN = /later comments|joins/i;
+async function chooseWorker() {
+  expect(screen.queryByRole("button", { name: /^Change recipient/ })).toBeNull();
+  const field = await composer();
+  const text = `${field.value} @bo`;
+  fireEvent.change(field, { target: { value: text } });
+  field.setSelectionRange(text.length, text.length);
+  fireEvent.change(field, { target: { value: text } });
+  fireEvent.keyDown(field, { key: "Enter" });
+  expect(field.value).toBe(`${text.slice(0, -2)}bravo `);
+  // The owner's chip (triage's, when she owns the file) leads the field apart from the mentions.
+  expect([...field.closest(".lens-comments-mention-field")!.querySelectorAll(".lens-comments-mention-ink .lens-comments-mention-chip:not([data-owner='true'])")]
+    .map((chip) => chip.getAttribute("data-mention"))).toEqual(["bravo"]);
+  workerSend = await waitFor(() => {
+    const label = screen.getAllByRole("button").map((button) => button.getAttribute("aria-label") ?? "")
+      .find((name) => /^Send to /.test(name) && /\bbob\b/.test(name));
+    expect(label).toBeTruthy();
+    // Owner 12-10: no sticky membership, so no Send says bravo joins the thread it opens.
+    expect(screen.getByRole("button", { name: label! }).getAttribute("title") ?? "").not.toMatch(NO_JOIN);
+    return label!;
+  });
+}
 const settle = () => act(async () => {
   await new Promise((resolve) => setTimeout(resolve, 0));
 });
@@ -360,27 +388,23 @@ describe("the placement a person chose", () => {
 
   it("keeps its own draft and recipient choice, and coming back to it restores both", async () => {
     const delivery: CommentDelivery = {
-      targets: [COORDINATOR, WORKER], projectManagerLinkId: COORDINATOR.linkId, assigneeLinkId: null, unavailableReason: null,
+      // Owner 12-10: triage is the file's owner (every comment goes to her plus its mentions); the PM is no default.
+    targets: [COORDINATOR, WORKER], projectManagerLinkId: COORDINATOR.linkId, ownerLinkId: COORDINATOR.linkId, unavailableReason: null,
       send: vi.fn(async () => ({ status: "accepted" as const, providerId: "lens.nexus", messageId: "m_1" })),
     };
     render(<Reader contents={DOC} delivery={delivery} />);
     await chooseRows("Comment on this header row (L3)", "Comment on this row (L5)");
     fireEvent.change(await composer(), { target: { value: "For 3–5 only" } });
-    fireEvent.click(await screen.findByRole("button", { name: /^Change recipient/ }));
-    const group = await screen.findByRole("group", { name: "Send to" });
-    fireEvent.click(within(group).getByRole("checkbox", { name: "triage" }));
-    fireEvent.click(within(group).getByRole("checkbox", { name: "bravo" }));
-    fireEvent.keyDown(group, { key: "Escape" });
-    expect(await screen.findByRole("button", { name: "Add bravo to thread and send" })).toBeTruthy();
+    await chooseWorker();
 
     // The whole table is another placement: its own empty draft, the default recipient.
     fireEvent.click(screen.getByRole("button", { name: "Comment on this table (L3–7)" }));
     expect((await composer()).value).toBe("");
-    expect(await screen.findByRole("button", { name: "Add triage to thread and send" })).toBeTruthy();
+    expect((await screen.findByRole("button", { name: "Send to triage" })).getAttribute("title") ?? "").not.toMatch(NO_JOIN);
 
     await chooseRows("Comment on this header row (L3)", "Comment on this row (L5)");
-    expect((await composer()).value).toBe("For 3–5 only");
-    expect(await screen.findByRole("button", { name: "Add bravo to thread and send" })).toBeTruthy();
+    expect((await composer()).value).toBe("For 3–5 only @bravo ");
+    expect(await screen.findByRole("button", { name: workerSend })).toBeTruthy();
   });
 
   it("follows its rows when their text moved and is found once", async () => {
@@ -593,8 +617,8 @@ describe("a placement's own identity", () => {
     await chooseWorker();
     view.rerender(<Reader contents={DOC} delivery={host}/>);
     await remeasure(); await settle();
-    expect.soft((await composer()).value).toBe("The heading");
-    expect(screen.queryByRole("button", {name:"Add bravo to thread and send"})).not.toBeNull();
+    expect.soft((await composer()).value).toBe("The heading @bravo ");
+    expect(screen.queryByRole("button", {name:workerSend})).not.toBeNull();
   });
   it("Worker probe: two distinct drafts on identical rows do not both collapse onto the survivor", async () => {
     const twin = DOC.replace("| Ship | Linus |", "| Ship | Linus |\n| Test | Grace |");
@@ -611,7 +635,8 @@ describe("a placement's own identity", () => {
     expect((await composer()).value).toBe("second Grace");
     fireEvent.click(await screen.findByRole("button", {name:"Comment on this row (L7)"}));
     expect.soft((await composer()).value).toBe("second Grace");
-    expect(screen.queryByRole("button", {name:"Add triage to thread and send"})).not.toBeNull();
+    expect(screen.queryByRole("button", {name:"Send to triage"})).not.toBeNull();
+    expect(screen.getByRole("button", { name: "Send to triage" }).getAttribute("title") ?? "").not.toMatch(NO_JOIN);
   });
   it("Worker probe: remounting the margin must not let a stale table proof save into a fence", async () => {
     const view = render(<Reader contents={DOC} marginKey="first"/>);
@@ -634,21 +659,14 @@ describe("a placement's own identity", () => {
     view.rerender(<Reader contents={DOC} marginKey="second" delivery={host}/>);
     await remeasure(); await settle();
     fireEvent.click(await screen.findByRole("button", {name:"Comment on this row (L6)"}));
-    expect.soft((await composer()).value).toBe("For Grace");
-    expect(screen.queryByRole("button", {name:"Add bravo to thread and send"})).not.toBeNull();
+    expect.soft((await composer()).value).toBe("For Grace @bravo ");
+    expect(screen.queryByRole("button", {name:workerSend})).not.toBeNull();
   });
   const delivery = (): CommentDelivery => ({
-    targets: [COORDINATOR, WORKER], projectManagerLinkId: COORDINATOR.linkId, assigneeLinkId: null, unavailableReason: null,
+    // Owner 12-10: triage is the file's owner (every comment goes to her plus its mentions); the PM is no default.
+    targets: [COORDINATOR, WORKER], projectManagerLinkId: COORDINATOR.linkId, ownerLinkId: COORDINATOR.linkId, unavailableReason: null,
     send: vi.fn(async () => ({ status: "accepted" as const, providerId: "lens.nexus", messageId: "m_1" })),
   });
-  async function chooseWorker() {
-    fireEvent.click(await screen.findByRole("button", { name: /^Change recipient/ }));
-    const group = await screen.findByRole("group", { name: "Send to" });
-    fireEvent.click(within(group).getByRole("checkbox", { name: "triage" }));
-    fireEvent.click(within(group).getByRole("checkbox", { name: "bravo" }));
-    fireEvent.keyDown(group, { key: "Escape" });
-    expect(await screen.findByRole("button", { name: "Add bravo to thread and send" })).toBeTruthy();
-  }
 
   it("moves a draft and its recipient choice with their row on a proved move, never to the row now at its old line", async () => {
     const host = delivery();
@@ -661,12 +679,12 @@ describe("a placement's own identity", () => {
     await screen.findByText("New");
     await remeasure();
     expect(screen.getByText("L7")).toBeTruthy();
-    expect((await composer()).value).toBe("for Grace");
-    expect(screen.getByRole("button", { name: "Add bravo to thread and send" })).toBeTruthy();
+    expect((await composer()).value).toBe("for Grace @bravo ");
+    expect(screen.getByRole("button", { name: workerSend })).toBeTruthy();
     // The row now at L6 is another row: its own empty draft, the default recipient.
     fireEvent.click(screen.getByRole("button", { name: "Comment on this row (L6)" }));
     expect((await composer()).value).toBe("");
-    expect(await screen.findByRole("button", { name: "Add triage to thread and send" })).toBeTruthy();
+    expect((await screen.findByRole("button", { name: "Send to triage" })).getAttribute("title") ?? "").not.toMatch(NO_JOIN);
   });
 
   it("follows a row past an identical row inserted above it, by the unchanged lines around the edit", async () => {
@@ -851,14 +869,14 @@ describe("a placement's own identity", () => {
     await settle();
     // The second pick (open) is refused, its words kept.
     expect(screen.getByRole("img", { name: CODE_LINE_REFUSALS.changed })).toBeTruthy();
-    expect((await composer()).value).toBe("for second only");
+    expect((await composer()).value).toBe("for second only @bravo ");
     fireEvent.keyDown(await composer(), { key: "Enter", ctrlKey: true });
     await settle();
     expect(opened()).toEqual([]);
     // The surviving row picked again: a new pick, neither old draft nor the chosen recipient.
     fireEvent.click(screen.getByRole("button", { name: "Comment on this row (L6)" }));
     expect((await composer()).value).toBe("");
-    expect(await screen.findByRole("button", { name: "Add triage to thread and send" })).toBeTruthy();
+    expect((await screen.findByRole("button", { name: "Send to triage" })).getAttribute("title") ?? "").not.toMatch(NO_JOIN);
   });
 
   it("retires a reader's picks when its comments owner is replaced; a new pick there saves", async () => {

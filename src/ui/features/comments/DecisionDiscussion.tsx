@@ -53,7 +53,7 @@ const READING: SummaryRead = { phase: "reading" };
 const UNKNOWN: SummaryRead = { phase: "unknown" };
 
 /** Changes that never alter the count or the last speaker. */
-const QUIET_CHANGES = new Set(["receipt", "admitted", "recipient_added", "recipient_removed"]);
+const QUIET_CHANGES = new Set(["receipt", "addressed", "recipient_added", "recipient_removed"]);
 
 /**
  * The decision's summary for this port and decision only: a read for an

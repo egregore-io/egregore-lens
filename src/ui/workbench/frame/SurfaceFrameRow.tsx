@@ -38,6 +38,7 @@ import {
   PopoverTrigger,
 } from "@/ui/design/primitives";
 import { cn } from "@/lib/utils";
+import { usePhoneLayout } from "@/ui/design/utils/phonePeek";
 import type {
   SurfaceHeaderDeclaration,
   SurfaceHeaderItem,
@@ -417,12 +418,14 @@ export function SurfaceFrameRow({
   const [rowElement, setRowElement] = useState<HTMLElement | null>(null);
   const level = useWidthFoldLevel(rowElement, foldLevelForWidth);
   const [menuOpen, setMenuOpen] = useState(false);
+  const phone = usePhoneLayout();
   const identity = decl?.identity;
   const title = identity?.title ?? frameTitle;
   const items = decl?.items ?? [];
-  // Where the placement has no menu (popped out, its own window), nothing
-  // folds into one: "close, nothing else" / "no extra controls".
-  const { shown, folded } = menuActions.length > 0
+  // Phone pages have no window menu. Keep the surface's own tools in
+  // the scrollable row; a close-only modal still owns its dismiss button.
+  const hasMenu = !phone && menuActions.length > 0;
+  const { shown, folded } = hasMenu
     ? splitFoldedItems(items, level)
     : { shown: [...items], folded: [] as SurfaceHeaderItem[] };
   const leftItems = shown.filter((item) => (item.kind ?? "item") === "item");
@@ -435,12 +438,11 @@ export function SurfaceFrameRow({
   // ≤440: only More stays in the row, with the usual hover and focus rules.
   const rowOrder = surfaceFramePolicy(placement).row;
   const rowActions =
-    level >= 2 && menuActions.length > 0
+    (phone || level >= 2) && menuActions.length > 0
       ? []
       : actions
           .filter((action) => action.inRow)
           .sort((a, b) => rowOrder.indexOf(a.id) - rowOrder.indexOf(b.id));
-  const hasMenu = menuActions.length > 0 || folded.length > 0;
   const onMenuOpenChange = useCallback((next: boolean) => setMenuOpen(next), []);
   const useFallback = identity === undefined && identityFallback !== undefined;
   const hasCenter = centerItems.length > 0;
@@ -464,7 +466,7 @@ export function SurfaceFrameRow({
               {identity.crumb}
             </span>
           ) : null}
-          <IdentityTitle title={title} card={identity?.card} onDoubleClick={onTitleDoubleClick} />
+          <IdentityTitle title={title} card={identity?.card} onDoubleClick={phone ? undefined : onTitleDoubleClick} />
         </>
       )}
     </div>

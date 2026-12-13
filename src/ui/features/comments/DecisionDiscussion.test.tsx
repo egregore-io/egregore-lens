@@ -16,13 +16,24 @@ import {
   domainCommentsRuntime,
 } from "@/runtime/agui/__tests__/fakeActionItemsBackend";
 import type { CommentDelivery, CommentDeliveryTarget } from "@/ports/comments/CommentDeliveryPort";
+import { LENS_COMMENT_THREADS_REFRESH_EVENT } from "@/lib/protocol";
 import { useGlobalAguiBridge } from "@/stores/session/sessions/runtime/useGlobalAguiBridge";
 import { DecisionDiscussion } from "./DecisionDiscussion";
 
+/**
+ * Owner 12-10: no sticky membership. The Send names who this one comment goes to and
+ * never claims anyone "will receive later comments on this thread" (the retired join hover).
+ */
+function plainSend<T extends HTMLElement>(send: T, names: string): T {
+  expect(send.textContent).toContain(names);
+  expect(send.getAttribute("title") ?? "").not.toMatch(/later comments/);
+  return send;
+}
+
 const backend = createFakeActionItemsBackend();
 
-/** A new thread's default adds its recipient: the button says so (explicit-choice cut, Bravo 2026-11-24). */
-const ADD_AND_SEND = "Add triage to thread and send";
+// A decision's owner is the project manager (Owner 12-10): every comment goes to them.
+const SEND_TO_PM = "Send to triage";
 
 const COORDINATOR: CommentDeliveryTarget = {
   linkId: "link-t",
@@ -34,7 +45,7 @@ const COORDINATOR: CommentDeliveryTarget = {
 function delivery(fields: Partial<CommentDelivery> = {}): CommentDelivery & { send: ReturnType<typeof vi.fn> } {
   const send = vi.fn(async () => ({ status: "accepted", providerId: "lens.nexus", messageId: "m_42" }));
   return {
-    targets: [COORDINATOR], projectManagerLinkId: COORDINATOR.linkId, assigneeLinkId: null, unavailableReason: null,
+    targets: [COORDINATOR], projectManagerLinkId: COORDINATOR.linkId, ownerLinkId: COORDINATOR.linkId, unavailableReason: null,
     ...fields, send,
   } as never;
 }
@@ -143,6 +154,23 @@ describe("DecisionDiscussion: the Discuss control", () => {
     ));
   });
 
+  it("an \"addressed\" change (who a comment went to) is quiet; a new comment re-reads the summary", async () => {
+    const decision = seed();
+    const thread = await openCommentThread({ kind: "decision", v: 1, decisionId: decision.id });
+    render(<DecisionDiscussion decisionId={decision.id} decisionRef={decision.ref} projectId="p1" />);
+    await waitFor(() => expect(discuss().getAttribute("aria-label")).toBe(`Discuss ${decision.ref}, 1 open comment thread`));
+    const reads = () => wire("comments.decision_summaries").length;
+    const before = reads();
+    const changed = (change: string) => window.dispatchEvent(new CustomEvent(LENS_COMMENT_THREADS_REFRESH_EVENT, {
+      detail: { threadId: thread.id, subjectKind: "decision", subjectKey: decision.id, change },
+    }));
+    for (const change of ["addressed", "receipt"]) changed(change);
+    await flush();
+    expect(reads()).toBe(before);
+    changed("appended");
+    await waitFor(() => expect(reads()).toBeGreaterThan(before));
+  });
+
   it("drops a superseded read when the host switches to another decision", async () => {
     const first = seed();
     const second = seed();
@@ -186,7 +214,7 @@ describe("DecisionDiscussion: the thread panel", () => {
     expect(screen.queryByRole("region", { name: `Comments on ${decision.ref}` })).toBeNull();
   });
 
-  it("sends a new comment to the project manager by default, in the decision envelope", async () => {
+  it("sends a new comment to the decision's owner, the project manager, in the decision envelope", async () => {
     const decision = seed();
     const host = delivery();
     render(<Bridge><DecisionDiscussion decisionId={decision.id} decisionRef={decision.ref} projectId="p1" delivery={host} /></Bridge>);
@@ -194,13 +222,14 @@ describe("DecisionDiscussion: the thread panel", () => {
     fireEvent.change(await screen.findByRole("textbox", { name: "Start a comment thread" }), {
       target: { value: "Please weigh in" },
     });
-    fireEvent.click(screen.getByRole("button", { name: ADD_AND_SEND }));
+    fireEvent.click(plainSend(screen.getByRole("button", { name: SEND_TO_PM }), "triage"));
     await waitFor(() => expect(host.send).toHaveBeenCalledTimes(1));
     const [target, message] = host.send.mock.calls[0] as [CommentDeliveryTarget, { text: string; key: string }];
     expect(target.linkId).toBe(COORDINATOR.linkId);
     expect(JSON.parse(message.text)).toMatchObject({
       type: "message-thread", source: "action-board",
-      payload: { id: `${decision.ref}/TH-1`, type: "decision", seq: 0, content: "Please weigh in" },
+      // Owner 12-10: the owner's @name leads the comment sent to them ("@triage I need this to change").
+      payload: { id: `${decision.ref}/TH-1`, type: "decision", seq: 0, content: "@triage Please weigh in" },
     });
     expect(message.key).toMatch(/^lens-comment:/);
   });
@@ -212,13 +241,13 @@ describe("DecisionDiscussion: the thread panel", () => {
     fireEvent.click(discuss());
     const draft = await screen.findByRole("textbox", { name: "Start a comment thread" });
     fireEvent.change(draft, { target: { value: "Wrong board" } });
-    fireEvent.click(screen.getByRole("button", { name: ADD_AND_SEND }));
+    fireEvent.click(plainSend(screen.getByRole("button", { name: SEND_TO_PM }), "triage"));
     expect(await screen.findByText(`${decision.ref} belongs to another project`)).toBeTruthy();
     expect(screen.getByText("Could not start a comment thread.")).toBeTruthy();
     expect(backend.comments.threads.size).toBe(0);
     expect(wire("comments.entry_append")).toEqual([]);
     expect(wire("comments.recipient_add")).toEqual([]);
-    expect(wire("comments.entry_admit")).toEqual([]);
+    expect(wire("comments.entry_address")).toEqual([]);
     expect(host.send).not.toHaveBeenCalled();
     expect((screen.getByRole("textbox", { name: "Start a comment thread" }) as HTMLTextAreaElement).value).toBe("Wrong board");
   });
@@ -231,11 +260,11 @@ describe("DecisionDiscussion: the thread panel", () => {
     const draft = await screen.findByRole("textbox", { name: "Start a comment thread" });
     backend.decisions.delete(decision.id);
     fireEvent.change(draft, { target: { value: "Still there?" } });
-    fireEvent.click(screen.getByRole("button", { name: ADD_AND_SEND }));
+    fireEvent.click(plainSend(screen.getByRole("button", { name: SEND_TO_PM }), "triage"));
     expect(await screen.findByText("Not saved: this subject no longer exists.")).toBeTruthy();
     expect(screen.getByText("This decision is no longer available. Its comments are read-only.")).toBeTruthy();
     expect(backend.comments.threads.size).toBe(0);
-    expect(wire("comments.entry_admit")).toEqual([]);
+    expect(wire("comments.entry_address")).toEqual([]);
     expect(host.send).not.toHaveBeenCalled();
   });
 });

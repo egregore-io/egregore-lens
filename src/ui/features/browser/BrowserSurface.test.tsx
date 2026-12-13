@@ -7,6 +7,7 @@ import { createTestRuntime, LensRuntimeProvider } from "@/runtime";
 import { WorkbenchEngineProvider } from "@/stores/workbench/engine";
 import { LayoutStoreProvider, useLayoutPort } from "@/stores/workbench/layout";
 import { useSurfaceFrameHotkeys } from "@/ui/workbench/frame/useSurfaceFrameHotkeys";
+import { PhoneDrawerContext } from "@/ui/workbench/layout/PhoneDrawerContext";
 import { browserTabFromSource, type BrowserTab } from "@/ui/features/explorer/browserTabs";
 import {
   buildSurfaceContractFromInstance,
@@ -88,6 +89,85 @@ describe("BrowserSurface", () => {
   afterEach(() => {
     cleanup();
     delete window.lensElectron;
+    vi.unstubAllGlobals();
+  });
+
+  it("renders one phone drawer address, copies the active URL and dismisses without closing pages", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal("navigator", { clipboard: { writeText } });
+    const close = vi.fn();
+    const tabs = ["https://docs.example/guide", "https://help.example/?q=one#two"].map(url => browserTabFromSource(url));
+    const contract = createBrowserContract("browser", { tabs });
+    const drawer = () => <PhoneDrawerContext.Provider value={close}>
+      <BrowserSurface contract={contract} />
+    </PhoneDrawerContext.Provider>;
+    const view = render(drawer());
+    expect(screen.queryByRole("textbox")).toBeNull();
+    expect(screen.getAllByRole("tablist")).toHaveLength(1);
+    expect(screen.getAllByRole("tab")).toHaveLength(2);
+    expect(screen.queryByText("Open in browser")).toBeNull();
+    expect(screen.getByText("docs.example/guide")).toBeTruthy();
+    fireEvent.click(screen.getByRole("tab", { name: "help.example" }));
+    view.rerender(drawer());
+    const frame = screen.getByTitle("Linked page");
+    expect(frame.getAttribute("src")).toBe(tabs[1]!.source.url);
+    expect(frame.getAttribute("sandbox")).toBe("allow-scripts");
+    expect(frame.getAttribute("referrerpolicy")).toBe("no-referrer");
+    expect(window.lensElectron?.browserResolveGuest).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: /Copy URL/ }));
+    expect(writeText).toHaveBeenCalledWith(tabs[1]!.source.url);
+    expect(await screen.findByText("URL copied")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Close Browser drawer" }));
+    expect(close).toHaveBeenCalledOnce();
+    expect(readBrowserSurfaceState(contract.instanceState)).toMatchObject({ tabs, activeTabId: tabs[1]!.id });
+  });
+
+  it("keeps page actions in the phone overflow and only embeds HTTPS", async () => {
+    const tabs = ["https://docs.example/", "http://localhost:3000/"].map(url => browserTabFromSource(url));
+    const contract = createBrowserContract("browser", { tabs });
+    const drawer = () => <PhoneDrawerContext.Provider value={vi.fn()}>
+      <BrowserSurface contract={contract} />
+    </PhoneDrawerContext.Provider>;
+    const view = render(drawer());
+    const openMenu = () => fireEvent.keyDown(screen.getByRole("button", { name: "Browser actions" }), { key: "Enter" });
+    const frame = screen.getByTitle("Linked page");
+    openMenu();
+    const external = await screen.findByRole("menuitem", { name: "Open in browser" });
+    expect(external.getAttribute("href")).toBe(tabs[0]!.source.url);
+    expect(external.getAttribute("rel")).toBe("noopener noreferrer");
+    fireEvent.click(screen.getByRole("menuitem", { name: "Reload" }));
+    expect(screen.getByTitle("Linked page")).not.toBe(frame);
+    fireEvent.click(screen.getByRole("tab", { name: "localhost:3000" }));
+    view.rerender(drawer());
+    expect(screen.queryByTitle("Linked page")).toBeNull();
+    openMenu();
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Close tab" }));
+    view.rerender(drawer());
+    expect(screen.getAllByRole("tab")).toHaveLength(1);
+    openMenu();
+    fireEvent.click(await screen.findByRole("menuitem", { name: "New tab" }));
+    view.rerender(drawer());
+    expect(screen.getByRole("textbox", { name: "Web URL" })).toBeTruthy();
+    expect(screen.queryByTitle("Linked page")).toBeNull();
+  });
+
+  it("keeps the phone preview mounted when the drawer becomes a page", () => {
+    document.documentElement.dataset.lensMobile = "1";
+    try {
+      const contract = createBrowserContract("browser", { tabs: [browserTabFromSource("https://docs.example/")] });
+      const surface = (close: (() => void) | null) => <PhoneDrawerContext.Provider value={close}>
+        <BrowserSurface contract={contract} />
+      </PhoneDrawerContext.Provider>;
+      const view = render(surface(vi.fn()));
+      const frame = screen.getByTitle("Linked page");
+      expect(view.container.querySelectorAll('[data-phone-drawer-header="browser"]')).toHaveLength(1);
+      view.rerender(surface(null));
+      expect(screen.getByTitle("Linked page")).toBe(frame);
+      expect(screen.getByRole("textbox", { name: "Web URL" })).toBeTruthy();
+      expect(screen.getByRole("link", { name: "Open in browser" })).toBeTruthy();
+    } finally {
+      delete document.documentElement.dataset.lensMobile;
+    }
   });
 
   it("registers as a native right-rail browser pane contribution", () => {

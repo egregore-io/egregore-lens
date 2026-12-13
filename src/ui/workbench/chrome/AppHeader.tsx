@@ -6,7 +6,7 @@ import {
   useRef,
   type CSSProperties,
 } from "react";
-import { Info, Plus } from "lucide-react";
+import { ArrowLeft, Info, Plus } from "lucide-react";
 import {
   Button,
   IconButton,
@@ -32,6 +32,7 @@ import {
   surfaceIdsInTree,
 } from "@/ui/workbench/protocol";
 import { surfaceToPane } from "@/ui/workbench/surfaces/surfacePaneBridge";
+import { surfaceForDisplay } from "@/ui/workbench/surfaces/surfaceForDisplay";
 import {
   useWorkbenchViewSlotLocks,
 } from "@/ui/workbench/routing";
@@ -44,6 +45,8 @@ import type { LayoutPort } from "@/ports";
 import { HeaderNavigationControls } from "./header/HeaderNavigationControls";
 import { TitlebarPortal } from "./titlebarSlots";
 import { useNavigationHotkeys } from "./useNavigationHotkeys";
+import { HeaderIcon } from "./header/HeaderIcons";
+import { usePhoneLayout } from "@/ui/design/utils/phonePeek";
 import { HeaderSideControls } from "./header/HeaderSideControls";
 import {
   resolveChatPaneSessionId,
@@ -91,7 +94,7 @@ export function AppHeader() {
   // session controls only appear when chat owns the main region.
   const mainRegion = layout.state.regions.main;
   const mainSurface = mainRegion.activeSurfaceId
-    ? layout.state.surfaces[mainRegion.activeSurfaceId]
+    ? surfaceForDisplay(layout.state.surfaces[mainRegion.activeSurfaceId])
     : null;
   const mainPane = mainSurface ? surfaceToPane(mainSurface, true) : null;
   const mainContribution = mainPane ? resolvePaneContribution(mainPane) : null;
@@ -275,7 +278,7 @@ export function AppHeader() {
   // switching the active tiled chat in main retargets that single Brief to the
   // newly selected main chat pane (never opening a closed rail).
   const activeRightSurface = rightRegion.activeSurfaceId
-    ? layout.state.surfaces[rightRegion.activeSurfaceId]
+    ? surfaceForDisplay(layout.state.surfaces[rightRegion.activeSurfaceId])
     : null;
   const rightBriefActive =
     sideOpen &&
@@ -311,16 +314,33 @@ export function AppHeader() {
     rightBriefActive,
     sessionInspectTarget,
   ]);
-  const {
-    canGoBack,
-    canGoForward,
-    back,
-    forward,
-  } = useNavigation();
+  // Right tabs do not enter main navigation history. Remember the tab the
+  // review displaced, including when a link (rather than a tab click) opened it.
+  const phone = usePhoneLayout();
+  const previousRight = useRef<string | null>(null);
+  const reviewing = !phone && sideOpen && rightRegion.tree?.type === "leaf" &&
+    !layout.state.maximized && activeRightSurface?.kind === "mockups";
+  useEffect(() => {
+    if (!sideOpen || phone) previousRight.current = null;
+    else if (activeRightSurface?.kind !== "mockups") previousRight.current = rightRegion.activeSurfaceId;
+  }, [sideOpen, phone, activeRightSurface?.kind, rightRegion.activeSurfaceId]);
+  const leaveReview = () => {
+    const previous = previousRight.current;
+    if (previous && surfaceIdsInTree(rightRegion.tree).includes(previous)) {
+      layout.focusSurface(previous);
+    } else {
+      onToggleSide();
+    }
+  };
+  const navigation = useNavigation();
+  const reviewFocused = reviewing && layout.state.activeRegionId === "right";
+  const canGoBack = reviewFocused || navigation.canGoBack;
+  const back = reviewFocused ? leaveReview : navigation.back;
+  const { canGoForward, forward } = navigation;
   useNavigationHotkeys({ canGoBack, canGoForward, back, forward });
   const headerStyle = appHeaderStyleVars(chrome) as CSSProperties;
   const rightSurfaces = surfaceIdsInTree(rightRegion.tree)
-    .map((surfaceId) => layout.state.surfaces[surfaceId])
+    .map((surfaceId) => surfaceForDisplay(layout.state.surfaces[surfaceId]))
     .filter((surface): surface is NonNullable<typeof surface> =>
       Boolean(surface),
     );
@@ -571,6 +591,11 @@ export function AppHeader() {
             sideHeaderWidth="var(--lens-header-side-width)"
             sideOpen={sideOpen}
           >
+            {reviewing && (
+              <HeaderIcon title="Back from Mock-ups" onClick={leaveReview}>
+                <ArrowLeft aria-hidden size={15} />
+              </HeaderIcon>
+            )}
             {rightPaneTabs}
             {railSeatSurface ? (
               <div className="lens-header-rail-seat">

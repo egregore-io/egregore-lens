@@ -1,0 +1,78 @@
+.lens-chat-item .markdown-body [data-speaking] {
+  background-color: var(--lens-bg-hover);
+}
+
+.nx-message-voice {
+  position: relative;
+  display: inline-flex;
+  flex: none;
+
+  & button {
+    display: grid;
+    place-items: center;
+    width: 28px;
+    height: 28px;
+    padding: 0;
+    border: none;
+    border-radius: var(--lens-radius-md);
+    background: transparent;
+    color: var(--lens-text-muted);
+    cursor: pointer;
+  }
+
+  & button:is(:hover, :focus-visible, [data-state=playing]) {
+    background: var(--lens-bg-hover);
+    color: var(--lens-text-primary);
+  }
+}
+
+.nx-voice-error {
+  position: absolute;
+  bottom: 100%;
+  left: 0;
+  width: max-content;
+  padding: var(--lens-space-1) var(--lens-space-2);
+  border: 1px solid var(--lens-border-strong);
+  border-radius: var(--lens-radius-md);
+  background: var(--lens-bg-secondary);
+  color: var(--lens-text-primary);
+  font-size: var(--lens-text-xs);
+  pointer-events: none;
+}
+.nxw-actions .nx-voice-error,
+.lens-chat-user-actions .nx-voice-error { left: auto; right: 0; }
+
+/* Keep Stop visible after the pointer leaves. On touch, the action strip
+   sits beneath its message instead of crowding the user bubble or hovering. */
+.lens-chat-action-row:has(.nx-message-voice button:not([data-state=idle])) { opacity: 1; }
+.nxw-actions:has(.nx-message-voice button:not([data-state=idle])) { display: inline-flex; }
+html:not([data-lens-phone]) .nxw-row:not(:hover) .nxw-actions:not(:focus-within):has(.nx-message-voice button[data-state=idle]) {
+  display: inline-flex;
+  opacity: 0;
+  pointer-events: none;
+}
+
+html[data-lens-phone] {
+  & .lens-chat-turn-user:has(.nx-message-voice) {
+    flex-direction: column;
+    align-items: flex-end;
+    gap: 0;
+    & .lens-chat-user-actions { order: 0; }
+  }
+  & .lens-chat-action-row:has(.nx-message-voice) { opacity: 1; }
+  & .nxw-actions:has(.nx-message-voice) {
+    display: flex;
+    position: static;
+    padding: 0;
+    background: transparent;
+    border: none;
+    box-shadow: none;
+  }
+  & :is(.nxw-actions, .lens-chat-action-row):has(.nx-message-voice) button,
+  & .nx-message-voice button {
+    min-width: 44px;
+    min-height: 44px;
+  }
+  & .nx-message-voice svg { width: 18px; height: 18px; }
+  & .nxw-actions .nx-voice-error { left: 0; right: auto; }
+}

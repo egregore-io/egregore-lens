@@ -1,0 +1,12 @@
+{
+  "maxRequests": 48,
+  "globalRequests": 64,
+  "extraReads": ["nexus.models", "nexus.status", "nexus.rail_unread", "sessions.list", "profiles.list", "nexus.voice_models", "build_queue.runs"],
+  "ticketReads": ["projects.action_item_associations_list", "projects.action_item_updates_list", "comments.threads_list", "board.links_list", "board.review_rounds_list", "board.events_list"],
+  "maxSends": 16,
+  "sendControls": ["writeImageAttachment", "writeFileAttachment", "sessions.stop_send"],
+  "sendCommands": [
+    "sessions.send_message",
+    "nexus.prompt", "nexus.dm", "nexus.dm_agent", "nexus.post", "nexus.steer", "nexus.send_now", "nexus.command"
+  ]
+}

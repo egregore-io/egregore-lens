@@ -2,11 +2,14 @@
 // conversation data. Everything reaches the kernel exclusively through the
 // frozen ctx.
 import { routeNexusLaneGap, routeRosterChanged, subscribeNexusLanes } from "./nexusLanes";
+import { phoneCacheActive, phoneRead, phoneWrite, subscribePhoneCacheReset } from "@/lib/phoneCache";
 import type { ChatPaneBinding, PluginContext } from "./plugin-api";
+import { startRegistry } from "./modelRegistry";
 import {
   NexusStore,
   isAgentAlreadyGoneError,
   isRosterCurrentForAuthority,
+  isThreadsCurrentForAuthority,
   membershipThread,
   viewerAuthorityKey,
   type ChannelMembershipSource,
@@ -520,6 +523,8 @@ type SavedTextItemMeta = {
 };
 
 type SavedAnchorEntry = {
+  /** JS string offset when Stop preceded a late delta. */
+  lateTextOffset?: number;
   index: number;
   docKind: string;
   row: HistoryRow;
@@ -632,6 +637,7 @@ export class NexusUi {
   private lastAcceptedKeptRead = 0;
   private readonly retiredColdViewers = new Set<string>();
   private readonly keptSessionLoads = new Map<string, { viewer: string | null | undefined; promise: Promise<void> }>();
+  private readonly phoneSessionWrites = new Map<string, ReturnType<typeof setTimeout>>();
   private readonly observedTailRevisions = new Map<string, string>();
   private readonly laneLiveSourceSeqs = new Map<
     string,
@@ -743,6 +749,7 @@ export class NexusUi {
     {
       epoch: unknown;
       inFlight?: Promise<SessionModelSnapshot>;
+      retryAfter?: number;
       settledAt?: number;
     }
   >();
@@ -1431,6 +1438,7 @@ export class NexusUi {
         return;
       }
       if (routeRosterChanged(payload, {
+        refreshPermissions: () => void this.hookRequests.refreshPermissions(),
         refreshFleet: () => void this.store.refresh(),
         peerLinksChanged: notifyPeerLinksChanged,
       })) {
@@ -1462,11 +1470,15 @@ export class NexusUi {
         return;
       }
       this.store.applyBusEvent(payload);
+      this.unread.pushMessage(payload);
     };
     const handleSessionMutation = (mutation: NexusSessionStreamMutation) => {
       if (this.store.replacingPublishedAuthority || this.store.getSnapshot().gatewayOffline) return;
       const fenced = this.fenceSessionMutation(mutation);
       if (!fenced) return;
+      // A closed transcript may not retain rows, but can still receive a
+      // source-fenced push that advances its local unread mark.
+      this.unread.pushSession(fenced);
       this.pendingSessionMutations.push(fenced.op === "compaction_state"
         ? { ...fenced, compactionReceiveSequence: ++this.compactionReceiveSequence }
         : fenced);
@@ -1491,7 +1503,8 @@ export class NexusUi {
         subscribeNexusLanes(ctx.lanes, {
           onFleet: handleFleetEvent,
           onTranscript: (mutation) => handleSessionMutation(mutation as NexusSessionStreamMutation),
-          onGap: (lane) =>
+          onGap: (lane) => {
+            if (lane === "lens.nexus/agents") void this.hookRequests.refreshPermissions();
             routeNexusLaneGap(lane, {
               refreshFleet: () => void this.store.refresh(),
               peerLinksChanged: notifyPeerLinksChanged,
@@ -1501,12 +1514,18 @@ export class NexusUi {
                   this.handleTranscriptUpdatedPush(laneKey, 0);
                 }
               },
-            }),
+            });
+          },
           onError: (lane, error) => ctx.fail(`Subscribe to ${lane}`, error),
         }),
       );
     }
     this.eventUnsubscribers.push(
+      startRegistry(ctx),
+      subscribePhoneCacheReset(() => {
+        this.clearKeptSessions();
+        this.channelLanes.clear();
+      }),
       this.sessionStream.subscribe(() => this.checkPendingStopDiagnostics()),
       this.sessionStream.subscribe(() => this.sessionOutgoing.observe(this.sessionStream)),
     );
@@ -1514,6 +1533,7 @@ export class NexusUi {
 
   dispose(): void {
     this.disposed = true;
+    this.clearPhoneSessionWrites();
     this.compactReservationViewer = null;
     this.capturedDmRetryKeys.clear();
     this.sessionOutgoing.clear();
@@ -1677,6 +1697,16 @@ export class NexusUi {
         this.agentLifecycle.applyPushedLifecycleEvent(activeGateway, mutation.frame);
       }
       if (NexusUi.TRANSCRIPT_ROW_MUTATION_OPS.has(mutation.op)) {
+        if (phoneCacheActive() && !mutation.node && mutation.agentId && mutation.runtimeSessionId &&
+            mutation.gateway && !this.phoneSessionWrites.has(laneKey)) {
+          const scope = this.phoneSessionScope({ expectedGatewayUrl: mutation.gateway,
+            agentId: mutation.agentId, sessionId: mutation.runtimeSessionId });
+          // Coalesce token bursts per lane, not per rendered component.
+          if (scope) this.phoneSessionWrites.set(laneKey, setTimeout(() => {
+            this.phoneSessionWrites.delete(laneKey);
+            this.savePhoneSession(laneKey, scope);
+          }, 250));
+        }
         const rawSourceSeq =
           mutation.sourceSeq ??
           (mutation.op === "upsert" ? mutation.row?.sourceSeq : undefined);
@@ -3482,11 +3512,46 @@ export class NexusUi {
     return this.channelLanes.peek(gatewayUrl, target)?.entries ?? [];
   }
 
+  /** No phone row can prove the viewer, drive a login, or select a source. */
+  private phoneViewer(gateway: unknown) {
+    if (!phoneCacheActive() || this.disposed || this.awaitingGenerationProof !== null ||
+        this.sessionLoginPending || this.store.replacingPublishedAuthority) return;
+    const status = this.store.cacheStatus;
+    if (this.store.getSnapshot().gatewayOffline || !status?.connected || !status.writeAuthenticated ||
+        !status.gatewayUrl || status.gatewayUrl !== gateway ||
+        !status.localOperatorName?.trim() || !status.localOperatorProject?.trim()) return;
+    const viewer = { gatewayUrl: status.gatewayUrl, localOperatorName: status.localOperatorName,
+      localOperatorProject: status.localOperatorProject };
+    return this.store.cacheAuthority === viewerAuthorityKey(viewer.gatewayUrl, true,
+      viewer.localOperatorName, viewer.localOperatorProject) ? viewer : undefined;
+  }
+
+  private phoneChannelKey(name: string, gateway: string) {
+    const viewer = this.phoneViewer(gateway);
+    if (!viewer) return;
+    const snapshot = this.store.getSnapshot();
+    if (snapshot.hydratedFromCache || !isThreadsCurrentForAuthority(snapshot)) return;
+    const rows = snapshot.threads.filter(row => row.name === name);
+    if (rows.length !== 1 || !rows[0].threadId?.trim()) return;
+    return JSON.stringify(["channel-v1", window.location.origin, viewer, name, rows[0].threadId]);
+  }
+
   private channelLaneIo(): ChannelLaneIo {
     // Resolved at call time: lanes are made before the constructor body runs.
     const invoke = <T,>(verb: string, args: Record<string, unknown>) =>
       this.readGateway<T>(verb, args, typeof args.expectedGatewayUrl === "string" ? args.expectedGatewayUrl : undefined);
     return {
+      replica: phoneCacheActive() ? async (name, gateway) => {
+        const key = this.phoneChannelKey(name, gateway);
+        if (!key) return;
+        const epoch = this.historySourceEpoch;
+        const rows = await phoneRead<ChannelEntry[]>(key);
+        if (epoch !== this.historySourceEpoch || key !== this.phoneChannelKey(name, gateway) ||
+            !Array.isArray(rows) || rows.length > CHANNEL_WINDOW ||
+            !rows.every(row => row && typeof row.from === "string" && typeof row.body === "string" &&
+              Number.isFinite(row.when) && typeof row.messageId === "string" && row.messageId)) return;
+        return rows;
+      } : undefined,
       cached: async (name, gateway) =>
         (await invoke<{ entries?: ChannelEntry[] }>("thread_history_cached", {
           name,
@@ -3497,6 +3562,7 @@ export class NexusUi {
       // (an older backend, or a test double, answers the whole window, which
       // the lane takes as a replace).
       sync: async (name, gateway, anchor, verify) => {
+        const key = this.phoneChannelKey(name, gateway);
         const answer = await invoke<Partial<ChannelSyncAnswer> & { entries?: ChannelEntry[] }>("thread_history", {
           name,
           limit: CHANNEL_WINDOW,
@@ -3509,6 +3575,9 @@ export class NexusUi {
           gatewayUrl: answer.gatewayUrl ?? gateway,
           mode: answer.mode === "append" ? "append" : "replace",
           entries: answer.entries ?? [],
+          keepWindow: key && key === this.phoneChannelKey(name, gateway)
+            ? rows => { void phoneWrite(key, rows); }
+            : undefined,
         };
       },
       before: async (name, gateway, anchor) => {
@@ -3529,6 +3598,16 @@ export class NexusUi {
     };
   }
 
+  private phoneDmKey(target: string, gateway?: string) {
+    const viewer = this.phoneViewer(gateway);
+    if (!viewer) return;
+    const snapshot = this.store.getSnapshot();
+    if (snapshot.hydratedFromCache || !isRosterCurrentForAuthority(snapshot)) return;
+    const member = this.memberForAgent(target);
+    if (!member?.agentId || isRemoteMember(member)) return;
+    return JSON.stringify(["dm-v1", window.location.origin, viewer, target, member.agentId]);
+  }
+
   async conversationRows(
     mode: ConversationMode,
     target: string,
@@ -3536,9 +3615,20 @@ export class NexusUi {
     /** The Gateway a thread or DM read is bound to: the read is source-fenced
      * (a linked thread, or a conversation whose list items may be answered). */
     gatewayUrl?: string,
+    preview?: (rows: readonly HistoryRow[]) => void,
   ): Promise<readonly HistoryRow[]> {
     const me = mode === "dm" && viewAs ? viewAs : this.identityName();
     if (mode === "thread" || mode === "dm") {
+      const key = mode === "dm" && !viewAs && gatewayUrl ? this.phoneDmKey(target, gatewayUrl) : undefined;
+      const epoch = this.historySourceEpoch;
+      const current = () => epoch === this.historySourceEpoch && key === this.phoneDmKey(target, gatewayUrl);
+      if (key && preview) {
+        const cached = await phoneRead<HistoryEntry[]>(key);
+        if (current() && Array.isArray(cached) && cached.length <= 200 &&
+            cached.every(e => e && typeof e.from === "string" && typeof e.body === "string" && Number.isFinite(e.when))) {
+          preview(this.mapHistoryEntries(cached, me));
+        }
+      }
       const entries =
         mode === "thread"
           ? await this.store.threadHistory(target, 200, gatewayUrl)
@@ -3552,6 +3642,7 @@ export class NexusUi {
                 ...(gatewayUrl !== undefined ? { expectedGatewayUrl: gatewayUrl } : {}),
               }, { read: true })
             ).entries;
+      if (key && current()) void phoneWrite(key, entries);
       return this.mapHistoryEntries(entries, me, viewAs);
     }
     await this.bootstrapSession(target);
@@ -3873,6 +3964,7 @@ export class NexusUi {
 
   /** Retire in-flight history reads and tail tokens; rows, cursors and kept caches stay. */
   private retireSessionReadsKeepRows(): void {
+    this.clearPhoneSessionWrites();
     this.sessionBootstraps.clear();
     // In-flight kept-cache restores are reads too: their completion checks map ownership.
     this.keptSessionLoads.clear();
@@ -3886,6 +3978,7 @@ export class NexusUi {
   }
 
   private clearKeptSessions(): void {
+    this.clearPhoneSessionWrites();
     this.sessionOutgoing.clear();
     this.clearCompactPrompts();
     this.flushWarmSessionObservers();
@@ -3902,6 +3995,44 @@ export class NexusUi {
     this.sessionStream.clearTranscriptRows();
   }
 
+  private clearPhoneSessionWrites(): void {
+    for (const timer of this.phoneSessionWrites.values()) clearTimeout(timer);
+    this.phoneSessionWrites.clear();
+  }
+
+  private phoneSessionScope(args: Record<string, unknown>) {
+    const viewer = this.phoneViewer(args.expectedGatewayUrl);
+    const { agentId, sessionId } = args;
+    if (!viewer || args.node || this.store.cacheStatus?.recordingMode !== "gateway" ||
+        typeof agentId !== "string" || !agentId.trim() || typeof sessionId !== "string" || !sessionId.trim()) return;
+    return { viewer, sessionId, epoch: this.historySourceEpoch,
+      key: JSON.stringify(["session-v1", window.location.origin, viewer, agentId, sessionId]) };
+  }
+
+  private savePhoneSession(key: string, scope: ReturnType<NexusUi["phoneSessionScope"]>) {
+    if (!scope || scope.epoch !== this.historySourceEpoch) return;
+    const viewer = this.phoneViewer(scope.viewer.gatewayUrl);
+    if (!viewer || viewer.localOperatorName !== scope.viewer.localOperatorName ||
+        viewer.localOperatorProject !== scope.viewer.localOperatorProject) return;
+    const state = this.sessionStream.getSnapshot(key);
+    if (state.runtimeSessionId !== scope.sessionId || state.hasAfter) return;
+    const events: NexusStreamRow[] = [], liveEvents: NexusStreamRow[] = [];
+    // The bounded stream already has authentic cursor boundaries. Never
+    // splice a partial window under a cursor belonging to a different row.
+    for (const [id, row] of state.rows) {
+      (this.sessionStream.isCanonicalRow(key, id) ? events : liveEvents).push(row);
+    }
+    const cursor = (c: NexusStreamCursor | null) => c && { row_id: c.rowId, seq: c.seq };
+    // Persist only the display projection. Never queue commands, approvals,
+    // activity or connection status; live observation refreshes independently.
+    const page: NexusTranscriptPageWire = {
+      viewer, events, liveEvents, has_before: state.hasBefore,
+      head: { root_id: state.pactRootId, revision: state.pactRevision },
+      cursors: { before: cursor(state.beforeCursor), after: cursor(state.afterCursor) },
+    };
+    void phoneWrite(scope.key, page);
+  }
+
   restoreKeptSession(target: string, authority?: NexusSessionLaneAuthority): Promise<void> {
     if (normalizeSessionLaneAuthority(authority)?.node) return Promise.resolve();
     // T-967: no kept-cache restore starts while a generation awaits its viewer proof.
@@ -3915,11 +4046,25 @@ export class NexusUi {
       return Promise.resolve();
     const key = this.sessionLaneKey(target, authority);
     const requestedFor = this.store.cacheAuthority;
+    // The phone replica cannot furnish cold viewer proof. Wait for the
+    // connected status; the mounted pane asks again when it is published.
+    if (phoneCacheActive() && requestedFor === undefined) return Promise.resolve();
     const existing = this.keptSessionLoads.get(key);
     if (existing && (requestedFor === undefined || existing.viewer === requestedFor)) return existing.promise;
     const request = ++this.keptReadSequence;
     const start = this.sessionStream.getSnapshot(key).revision;
-    const pending: Promise<void> = this.ctx.backend.invoke<NexusTranscriptPageWire | null>("session_transcript_cached", args, { read: true })
+    const fromHost = () => this.ctx.backend.invoke<NexusTranscriptPageWire | null>("session_transcript_cached", args, { read: true });
+    const scope = this.phoneSessionScope(args);
+    const cached = scope ? phoneRead<NexusTranscriptPageWire>(scope.key).then(page => {
+      if (scope.epoch !== this.historySourceEpoch || this.disposed ||
+          scope.key !== this.phoneSessionScope(this.sessionHistoryArgs(target, authority))?.key) return null;
+      if (!Array.isArray(page?.events) || !Array.isArray(page.liveEvents) ||
+          page.viewer?.gatewayUrl !== scope.viewer.gatewayUrl ||
+          page.viewer.localOperatorName !== scope.viewer.localOperatorName ||
+          page.viewer.localOperatorProject !== scope.viewer.localOperatorProject) return fromHost();
+      return page;
+    }) : fromHost();
+    const pending: Promise<void> = cached
       .then(page => {
         const source = this.store.getSnapshot().status;
         // T-967: nor does one settle while a generation awaits proof.
@@ -4498,6 +4643,9 @@ export class NexusUi {
           pactResult.value,
           recordingRequest,
         );
+        if (gatewayHistory && !isRemoteLane && phoneCacheActive()) {
+          this.savePhoneSession(key, this.phoneSessionScope(this.sessionHistoryArgs(target, authority)));
+        }
         if (
           observer &&
           observer.count > 0 &&
@@ -4511,6 +4659,9 @@ export class NexusUi {
         if (this.isSessionUnretained(target, authority)) return;
         if (!historyReadCurrent()) return;
         if (this.sessionLaneKey(target, authority) !== key) return;
+        // A broken mobile hop is not a durable recording failure. The
+        // restored transcript lane will request a fresh, source-bound read.
+        if (isInterruptedHistoryRead(error)) return;
         if (isStaleSourceRead(error) || isSupersededHistoryDelta(error)) {
           // T-967 / T-1003: the read raced a credential/source rotation or moving anchor.
           // Discard its result quietly; queue one push-driven catch-up if still mounted.
@@ -4639,7 +4790,7 @@ export class NexusUi {
           await this.rebaseSessionPactCursors(target, generation, authority);
           return;
         }
-        if (isStaleSourceRead(error)) {
+        if (isStaleSourceRead(error) || isInterruptedHistoryRead(error)) {
           // T-967: a stale read is discarded quietly; the lane keeps its rows.
           return;
         }
@@ -4844,6 +4995,7 @@ export class NexusUi {
       if (list) list.push(entry);
       else savedEntriesByAnchor.set(anchor, [entry]);
     };
+    let endedText: HistoryRow | undefined;
     const updateSavedAnchor = (
       row: HistoryRow,
       occ: { occurrenceId: string | null; hasExplicitOccurrence: boolean },
@@ -5176,6 +5328,11 @@ export class NexusUi {
           const itemKey = `${kind}\u0000${rawItemId}`;
           const existing = textItems.get(itemKey);
           if (existing) {
+            const entry = rowAnchorMeta.get(existing);
+            if (entry && endedText === existing && kind === "text" && data.text.length) {
+              entry.lateTextOffset = existing.body.length;
+              endedText = undefined;
+            }
             existing.body += data.text;
             if (existing.when <= 0 && event.when > 0) existing.when = event.when;
             const chunkOcc = savedProducerOccurrenceId(event, data);
@@ -5253,8 +5410,12 @@ export class NexusUi {
               ? data.client_message_id
               : "";
         const clientMessageId = rawClientMessageId.trim();
+        // A reloaded hook can carry only the producer message ID. Keep it
+        // for display correlation, without treating it as a delivery receipt.
+        const messageId = clientMessageId ? null : stableProducerId(data.messageId ?? data.message_id);
         const row: HistoryRow = {
           ...base,
+          messageId,
           ...(clientMessageId ? { clientMessageId } : {}),
           author: me,
           authorKind: "human",
@@ -5270,7 +5431,7 @@ export class NexusUi {
         }
         recordSavedAnchor(
           eventIndex,
-          clientMessageId ? JSON.stringify(["user_input", clientMessageId]) : null,
+          clientMessageId || messageId ? JSON.stringify(["user_input", clientMessageId || messageId]) : null,
           kind,
           row,
           savedProducerOccurrenceId(event, data),
@@ -5298,6 +5459,7 @@ export class NexusUi {
             lastUnansweredUserInput.deliveryReason = reason;
           }
         }
+        endedText = finalText;
         if (finalText) finalText.recordedTurnEnded = true;
         else if (finalTool) finalTool.recordedTurnEnded = true;
         finalText = undefined;
@@ -5511,6 +5673,24 @@ export class NexusUi {
       if (list) list.push(index);
       else liveIndicesByAnchor.set(anchor, [index]);
     });
+    // A Stop can close the live bracket between two MessageDisplay deltas.
+    // The recording still has one keyed item. Keep the first live key and
+    // let the ordinary saved-body merge supply the rest, without inheriting
+    // Markdown settlement from the shorter first bracket. Never alter the store.
+    const splitAnchors = new Map<number, number>();
+    for (const [anchor, indices] of liveIndicesByAnchor) {
+      if (indices.length !== 2 || indices[1] !== indices[0]! + 1) continue;
+      const entries = savedEntriesByAnchor.get(anchor);
+      const entry = entries?.length === 1 ? entries[0] : undefined;
+      if (!entry?.lateTextOffset || entry.occurrenceId || entry.occurrenceConflict ||
+          entry.hasExplicitOccurrence || entry.docKind !== "text") continue;
+      const first = live[indices[0]!]!;
+      const last = live[indices[1]!]!;
+      if (first.role !== "agent" || last.role !== "agent" || first.channel || last.channel ||
+          isLiveRowIncomplete(first) || breaks.has(rowIdentity(last)) || !last.text ||
+          first.text.length !== entry.lateTextOffset || first.text + last.text !== entry.row.body) continue;
+      splitAnchors.set(indices[0]!, entry.index);
+    }
     const findExactSavedMatch = (
       anchor: string,
       liveRow: NexusStreamRow,
@@ -5566,7 +5746,15 @@ export class NexusUi {
     // rendering two copies of the same producer ID.
     const anchors: Array<{ saved: number; live: number }> = [];
     const suppressedSavedIndices = new Set<number>();
+    const continuations = new Set<number>();
     live.forEach((row, index) => {
+      if (continuations.has(index)) return;
+      const split = splitAnchors.get(index);
+      if (split !== undefined && split > (anchors.at(-1)?.saved ?? -1)) {
+        anchors.push({ saved: split, live: index });
+        continuations.add(index + 1);
+        return;
+      }
       const anchor = liveAnchorKey(row);
       const at = anchor !== null ? findExactSavedMatch(anchor, row) : undefined;
       if (at === undefined) return;
@@ -5659,6 +5847,7 @@ export class NexusUi {
       const liveSlice: HistoryRow[] = [];
       const liveSliceCeilings: Array<NexusLiveSavedCeiling | undefined> = [];
       for (let j = scanLive; j < end.live; j++) {
+        if (continuations.has(j)) continue;
         const liveEvent = live[j]!;
         liveSlice.push(raw(liveEvent));
         liveSliceCeilings.push(state.liveSavedCeilings.get(rowIdentity(liveEvent)));
@@ -5890,14 +6079,14 @@ export class NexusUi {
     state: ReturnType<NexusSessionStreamStore["getSnapshot"]>,
     rows: HistoryRow[],
   ): HistoryRow[] {
+    rows = collapsePromptReplays(rows);
     if (!state.queueCommands.size) return rows;
     const compactPrompts = this.compactPrompts.get(key);
     const renderedClientIds = new Set<string>();
     const renderedMineTexts: Array<{ key: string; text: string; when: number }> = [];
     for (const row of rows) {
-      if (row.clientMessageId?.trim()) {
-        renderedClientIds.add(row.clientMessageId.trim());
-      }
+      const renderedId = row.clientMessageId?.trim() || (row.mine ? stableProducerId(row.messageId) : null);
+      if (renderedId) renderedClientIds.add(renderedId);
       if (row.mine && row.body.trim()) {
         renderedMineTexts.push({ key: row.key, text: row.body.trim(), when: row.when });
       }
@@ -10525,7 +10714,7 @@ export class NexusUi {
   async refreshSessionModelCatalog(
     target: string,
     authority?: NexusSessionLaneAuthority,
-    options?: { reuseWarm?: boolean },
+    options?: { reuseWarm?: boolean; automatic?: boolean },
   ): Promise<SessionModelSnapshot> {
     // A lane captured on another Gateway reads no model list at all.
     if (!this.laneSourceCurrent(authority)) {
@@ -10544,12 +10733,14 @@ export class NexusUi {
     }
     const sourceEpoch = this.provenSourceEpoch();
     const warmKey = sessionModelBindingKey(binding);
-    if (options?.reuseWarm) {
+    if (options?.reuseWarm || options?.automatic) {
       const warm = this.warmModelCatalogFetches.get(warmKey);
       if (warm && warm.epoch === sourceEpoch) {
         if (warm.inFlight) return warm.inFlight;
         const current = this.sessionModels.getSnapshot(binding);
+        if (warm.retryAfter && warm.retryAfter > Date.now()) return current;
         if (
+          options.reuseWarm &&
           warm.settledAt !== undefined &&
           Date.now() - warm.settledAt < NexusUi.WARM_MODEL_CATALOG_TTL_MS &&
           current.catalog &&
@@ -10567,7 +10758,11 @@ export class NexusUi {
         catalog = await this.ctx.backend.invoke("models", args, { read: true });
       } catch (error) {
         if (this.warmModelCatalogFetches.get(warmKey)?.inFlight === fetchPromise) {
-          this.warmModelCatalogFetches.delete(warmKey);
+          if (/peer[_ -]unreachable/i.test(error instanceof Error ? error.message : String(error))) {
+            this.warmModelCatalogFetches.set(warmKey, { epoch: sourceEpoch, retryAfter: Date.now() + 60_000 });
+          } else {
+            this.warmModelCatalogFetches.delete(warmKey);
+          }
         }
         if (
           this.isCurrentSessionModelCatalogRequest(
@@ -10896,6 +11091,7 @@ export class NexusUi {
    * (`nexus.dm_agent`). Used by Lens comment delivery (C35/C40).
    */
   async sendAgentDm(input: {
+    voiceContext?: import("@/ports/chat/ChatPort").ChatInput["voiceContext"];
     agentId: string;
     name: string;
     node?: string;
@@ -10911,6 +11107,7 @@ export class NexusUi {
       message: input.message,
       idempotencyKey: input.idempotencyKey,
       expectedGatewayUrl: input.gatewayUrl,
+      ...(input.voiceContext && { metadata: { origin: "voice", voiceContext: input.voiceContext } }),
     });
   }
 
@@ -11064,6 +11261,7 @@ export class NexusUi {
     target: string,
     body: string,
     options: {
+      metadata?: { origin: "voice"; voiceContext: NonNullable<import("@/ports/chat/ChatPort").ChatInput["voiceContext"]> };
       clientMessageId?: string;
       /** A headed Claude compaction note is sent through the prompt path. */
       compactNote?: boolean;
@@ -11086,6 +11284,7 @@ export class NexusUi {
     } = {},
   ): Promise<void> {
     this.assertGatewayOnline();
+    const voice = options.metadata ? {metadata:options.metadata} : {};
     if (mode === "thread" || mode === "dm") {
       if (mode === "dm" && options.dmRecipient) {
         const verification = this.verifyCapturedDmRecipient(options.dmRecipient);
@@ -11181,6 +11380,7 @@ export class NexusUi {
               messageId?: string | null;
               reason?: string;
             }>("dm_agent", {
+              ...voice,
               agentId: verification.exactRecipient.agentId,
               name: verification.exactRecipient.name,
               message: body,
@@ -11209,6 +11409,7 @@ export class NexusUi {
           return;
         }
         await this.ctx.backend.invoke("dm", {
+          ...voice,
           name: target,
           message: body,
           expectedGatewayUrl: verification.gatewayUrl,
@@ -11231,7 +11432,7 @@ export class NexusUi {
         const attempt = options.threadAttempt;
         if (attempt) {
           const result = await this.ctx.backend.invoke<{ status?: string; messageId?: string | null; reason?: string }>(
-            "post", { thread: target, message: body, ...fence,
+            "post", { thread: target, message: body, ...fence, ...voice,
               clientMessageId: attempt.clientMessageId,
               ...(attempt.expectedThreadId ? { expectedThreadId: attempt.expectedThreadId } : {}),
               ...(attempt.sourceGeneration ? { expectedSourceGeneration: attempt.sourceGeneration } : {}),
@@ -11239,10 +11440,10 @@ export class NexusUi {
           );
           attempt.settle(result ?? {});
         } else {
-          await this.ctx.backend.invoke("post", { thread: target, message: body, ...fence });
+          await this.ctx.backend.invoke("post", { thread: target, message: body, ...fence, ...voice });
         }
       } else {
-        await this.ctx.backend.invoke("dm", { name: target, message: body, ...fence });
+        await this.ctx.backend.invoke("dm", { name: target, message: body, ...fence, ...voice });
       }
     } else {
       const lane = this.captureSessionMutation(
@@ -11346,6 +11547,7 @@ export class NexusUi {
       try {
         options.onCompactDispatch?.();
         outcome = await this.ctx.backend.invoke<unknown>("prompt", {
+          ...voice,
           ...lane.args,
           message: body,
           clientMessageId,
@@ -12095,7 +12297,8 @@ export class NexusUi {
     if (preservePending && pending && !nativeSwitchSettled(pending.status)
       && snapshot.status?.connected && snapshot.status.gatewayUrl === binding.gateway
       && snapshot.members.some(member => member.agentId === binding.agentId && member.sessionId === binding.sessionId && (remoteNodeOf(member)?.trim().toLowerCase() || null) === bindingNode)) return;
-    this.warmModelCatalogFetches.delete(sessionModelBindingKey(binding));
+    const key = sessionModelBindingKey(binding);
+    if ((this.warmModelCatalogFetches.get(key)?.retryAfter ?? 0) <= Date.now()) this.warmModelCatalogFetches.delete(key);
     this.removeSessionModelBindingReference(matches[0]);
   }
 
@@ -12488,9 +12691,43 @@ function normalizeSettledBody(text: string): string {
   return text.replace(/\r\n?/g, "\n").trimEnd();
 }
 
+// Replay after compaction can issue fresh occurrence keys for a single
+// submission. Only collapse matching operator text with positive identity
+// on this exact session lane; keep interruption and unread-gap evidence.
+function collapsePromptReplays(rows: HistoryRow[]): HistoryRow[] {
+  const seen = new Map<string, number>();
+  const result: HistoryRow[] = [];
+  let gap = false;
+  for (const row of rows) {
+    if (row.mine && !row.channel && !row.tool && !row.evidence) {
+      const id = stableProducerId(row.clientMessageId) ?? stableProducerId(row.messageId);
+      if (id) {
+        const previous = seen.get(id);
+        if (previous !== undefined && result[previous]!.body === row.body) {
+          const first = result[previous]!;
+          if (row.deliveryStatus && !first.deliveryStatus) {
+            result[previous] = { ...first, deliveryStatus: row.deliveryStatus,
+              deliveryReason: row.deliveryReason, interrupted: row.interrupted };
+          }
+          gap ||= !!row.gapBefore;
+          continue;
+        }
+        seen.set(id, result.length);
+      }
+    }
+    result.push(gap ? { ...row, gapBefore: true } : row);
+    gap = false;
+  }
+  return result.length === rows.length ? rows : result;
+}
+
 function liveProducerId(row: NexusStreamRow): string | null {
-  if (typeof row.messageId !== "string") return null;
-  const id = row.messageId.trim();
+  return stableProducerId(row.messageId);
+}
+
+function stableProducerId(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const id = value.trim();
   if (
     !id ||
     id.startsWith("nexus-occurrence:v1:") ||
@@ -13088,6 +13325,10 @@ const SUPERSEDED_HISTORY_DELTA = "Gateway history delta was superseded by a newe
 
 export function isSupersededHistoryDelta(error: unknown): boolean {
   return error instanceof Error && error.message === SUPERSEDED_HISTORY_DELTA;
+}
+
+export function isInterruptedHistoryRead(error: unknown): boolean {
+  return error instanceof Error && "code" in error && error.code === "LENS_DISCONNECTED";
 }
 
 export function isStaleSourceRead(error: unknown): boolean {

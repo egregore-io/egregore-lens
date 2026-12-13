@@ -95,7 +95,7 @@ export type ChatQuotePayload = {
   replyTarget?: ChatMessageReplyTarget | null;
   /** The chat and source visit the answers belong to (null: none can be sent). */
   itemOwner: string | null;
-  /** Answered items only, in transcript then source order, as captured (instance and revision). */
+  /** Answered items only, in address order, as captured (instance and revision). */
   items: readonly ChatItemReply[];
 };
 
@@ -154,6 +154,9 @@ export function withChatQuotes(
       await send({
         ...input,
         text: composeReplyMessage(payload.replyTarget ?? null, quotedBody),
+        ...(quotedBody.includes("@") || payload.replyTarget ? {
+          mentionText: [...payload.items.map(item => item.answer), input.text].join("\n"),
+        } : {}),
         ...((payload.quotes.length > 0 || payload.items.length > 0 || hasReply) && sourceKey
           ? { sourceKey }
           : {}),
@@ -219,7 +222,7 @@ export function useChatQuotes({
   contract: ChatContract;
   focusComposer(): void;
   /** Moves the caret into one item reply's answer line. */
-  focusItem?(id: string): void;
+  focusItem?(id: string, anchor?: Element): void;
   revealRow(rowId: string): void;
 }) {
   const messageAction = contract.core.identity.messageAction ?? "quote";
@@ -247,11 +250,16 @@ export function useChatQuotes({
   const replyTarget = ownReply ? replyState.reply : null;
   const replyInstance = ownReply ? replyState.instance : null;
   const ownItems = itemOwner !== null && itemState.owner === itemOwner;
+  // The keyboard tray follows source order; numbering and delivery follow
+  // the order of first nonblank edits, independent of transcript layout.
+  const addressed = useMemo(() => ownItems ? itemState.items.filter(hasItemAnswer) : NO_ITEMS,
+    [ownItems, itemState.items]);
   const items = useMemo(
     () => (ownItems ? orderItems(itemState.items, rows) : NO_ITEMS),
     [itemState.items, ownItems, rows],
   );
   const live = useRef({
+    addressed,
     quoteOwner,
     replyOwner,
     replyInstance,
@@ -265,6 +273,7 @@ export function useChatQuotes({
     focusItem,
   });
   live.current = {
+    addressed,
     quoteOwner,
     replyOwner,
     replyInstance,
@@ -356,7 +365,7 @@ export function useChatQuotes({
         };
         return { ...base, items: [...base.items, reply] };
       });
-      current.focusItem(id);
+      current.focusItem(id, from);
     },
     [messageRow],
   );
@@ -371,7 +380,12 @@ export function useChatQuotes({
         changed = true;
         return { ...item, answer, revision: item.revision + 1 };
       });
-      return changed ? { ...previous, items: next } : previous;
+      if (!changed) return previous;
+      const index = previous.items.findIndex(item => item.id === id);
+      if (!hasItemAnswer(previous.items[index]!) && hasItemAnswer(next[index]!)) {
+        next.push(...next.splice(index, 1));
+      }
+      return { ...previous, items: next };
     });
   }, []);
 
@@ -490,7 +504,7 @@ export function useChatQuotes({
       replyInstance: current.replyInstance,
       replyTarget: current.replyTarget,
       itemOwner: current.itemOwner,
-      items: current.items.filter(hasItemAnswer),
+      items: current.addressed,
     };
   }, []);
 
@@ -524,10 +538,12 @@ export function useChatQuotes({
       // No proved source visit, no answers.
       enabled: itemOwner !== null,
       add: addItem,
+      number: (messageId, item) => addressed.findIndex(reply =>
+        reply.messageId === messageId && reply.start === item.start && reply.end === item.end) + 1,
       isSelected: (messageId, item) =>
         items.some((reply) => reply.messageId === messageId && reply.start === item.start && reply.end === item.end),
     }),
-    [addItem, itemOwner, items],
+    [addItem, itemOwner, items, addressed],
   );
 
   const rowActions = useMemo<ChatRowActionsContextValue>(

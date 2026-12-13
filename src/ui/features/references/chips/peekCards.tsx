@@ -20,6 +20,7 @@ import { TaskDescription } from "@/ui/extensions/action-board/ActionBoardTaskOpe
 import { descriptionPreviewText } from "@/ui/extensions/action-board/taskDescriptionText";
 import { PriorityGlyph } from "@/ui/extensions/action-board/ActionBoardShared";
 import { PRIORITY_LABEL } from "@/ui/extensions/action-board/actionBoardModel";
+import { TicketOwnerNamesSource, useTicketOwnerDisplay } from "@/ui/extensions/action-board/ticketOwnerNames";
 import { updateKindSpec } from "@/ui/extensions/action-board/ActionBoardLatestUpdateMark";
 import { useActionBoardTicketUpdater } from "@/ui/extensions/action-board/actionBoardStore";
 import { ticketBrief } from "@/stores/actionables/actionables";
@@ -381,6 +382,8 @@ function TicketBody({ alias, task, ...props }: CardProps & { alias: string; task
   const stage = ticketStage(task);
   const closed = stage === "done" || stage === "cancelled";
   const owner = task.assignee?.id?.trim() ?? "";
+  // T-981 r2.1: the owner reads by name through the one owner resolver; an unknown agent's id only on hover.
+  const shownOwner = useTicketOwnerDisplay()(scope || null, owner);
   const priority = task.priority && task.priority !== "none" ? task.priority : null;
   const description = typeof task.description === "string" ? task.description : "";
   const parts = !closed && description.trim() ? parseTicketPopoutParts(description) : { now: null, left: [] };
@@ -475,8 +478,11 @@ function TicketBody({ alias, task, ...props }: CardProps & { alias: string; task
             {task.title}
           </div>
           <div className="lens-peek-meta">
-            {owner ? (
-              <PersonChip name={owner} projectId={scope} agent={task.assignee.type === "profile"} />
+            <TicketOwnerNamesSource projectIds={[scope]} />
+            {owner && shownOwner.unknown ? (
+              <span className="lens-peek-owner-unknown" title={shownOwner.title}>{shownOwner.name}</span>
+            ) : owner ? (
+              <PersonChip name={shownOwner.name} projectId={scope} agent={task.assignee.type === "profile"} />
             ) : (
               <span>Unassigned</span>
             )}
@@ -598,6 +604,7 @@ function TicketBody({ alias, task, ...props }: CardProps & { alias: string; task
     <PeekDiscussion
       key={task.id}
       subject={{ kind: "task", taskId: task.id, alias: task.ref || alias, title: task.title }}
+      taskOwner={{ projectId: scope || null, assigneeId: owner || null }}
       alias={task.ref || alias}
       renderFooter={toggle => <>{quickActions}<Foot {...props} controls={toggle} showClose /></>}
       layout={(panel, footer) => <PeekShell head={head} foot={footer}>{middle}{panel}</PeekShell>}

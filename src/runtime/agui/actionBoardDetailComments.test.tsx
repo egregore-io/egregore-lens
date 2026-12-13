@@ -20,6 +20,17 @@ import {
   domainCommentsRuntime,
 } from "./__tests__/fakeActionItemsBackend";
 
+/**
+ * Owner 12-10: no sticky membership. The Send names who this one comment goes to and never
+ * claims anyone "will receive later comments on this thread" (the retired join hover).
+ */
+function plainSend<T extends HTMLElement>(send: T, names: string): T {
+  // Its accessible name (an icon-only Send has no text of its own).
+  expect(send.getAttribute("aria-label") || send.textContent || "").toContain(names);
+  expect(send.getAttribute("title") ?? "").not.toMatch(/later comments/);
+  return send;
+}
+
 const backend = createFakeActionItemsBackend();
 
 function Bridge({ children }: { children?: ReactNode }) {
@@ -77,8 +88,10 @@ const title = () => screen.getByRole("textbox", { name: "Title" }) as HTMLInputE
 
 // Adapted (task card mock-up, screen 05): the card shows a thread's latest comments in full, no fold.
 const preview = (text: string) => within(panel()).findByText(text, { selector: ".lens-comments-card-text, .lens-comments-card-text *" });
+/** A sent comment's card text, which may lead with the owner's chip (Owner 12-10: "@triage …"). */
 async function expandPreview(text: string) {
-  await preview(text);
+  await within(panel()).findByText((_, element) =>
+    Boolean(element?.matches(".lens-comments-card-text") && element.textContent?.includes(text)));
 }
 
 async function flush() {
@@ -306,19 +319,23 @@ describe("Action Board task detail: sending a comment to the task's agent", () =
     backend.comments.reset();
   });
 
-  // Adapted (ruling 1, Bravo 2026-11-24): a new thread's first send adds its agent, and the action says so.
-  it("addresses an unassigned task's first comment to its project manager over Nexus", async () => {
+  // Owner 12-10: an unassigned task has no owner, and the project manager is no default: its
+  // first comment reaches the manager over Nexus only when it @mentions them.
+  it("addresses an unassigned task's first comment to its project manager over Nexus only when it mentions them", async () => {
     const invoke = await registerNexus(() => ({ status: "accepted", messageId: "m_pm", reason: "" }));
     installWithLinks({ hasManager: true });
     await renderDetailWithPanel();
-    await within(panel()).findByPlaceholderText("Comment or ask triage about this");
-    fireEvent.change(within(panel()).getByRole("textbox", { name: "Start a comment thread" }), {
-      target: { value: "Please coordinate the review." },
-    });
-    fireEvent.click(await within(panel()).findByRole("button", { name: "Add triage to thread and send" }));
+    const field = within(panel()).getByRole("textbox", { name: "Start a comment thread" });
+    fireEvent.change(field, { target: { value: "Please coordinate the review." } });
+    // No owner, no mention: Save only, never the project manager by default.
+    expect(await within(panel()).findByRole("button", { name: "Save comment" })).toBeTruthy();
+    expect(within(panel()).queryByRole("button", { name: "Send to triage" })).toBeNull();
+    fireEvent.change(field, { target: { value: "@triage Please coordinate the review." } });
+    fireEvent.click(plainSend(await within(panel()).findByRole("button", { name: "Send to triage" }), "triage"));
     await expandPreview("Please coordinate the review.");
     const entry = await within(panel()).findByRole("listitem", { name: "Comment TH-1#1" });
-    expect(await within(entry).findByTitle("triage: Sent · m_pm")).toBeTruthy();
+    // T-981 simplified: Nexus's own answer, per recipient (no receipt line, no Retry).
+    expect(await within(entry).findByText(/Sent to @trisha/)).toBeTruthy();
     expect(invoke.mock.calls.filter(([verb]) => verb === "dm_agent")).toEqual([[
       "dm_agent", expect.objectContaining({
         agentId: AGENT_LINK.target_id, expectedGatewayUrl: GATEWAY, message: expect.stringContaining("Please coordinate the review."),
@@ -345,11 +362,12 @@ describe("Action Board task detail: sending a comment to the task's agent", () =
     fireEvent.change(within(panel()).getByRole("textbox", { name: "Start a comment thread" }), {
       target: { value: "Can you check the query string?" },
     });
-    fireEvent.click(within(panel()).getByRole("button", { name: "Add triage to thread and send" }));
+    fireEvent.click(plainSend(within(panel()).getByRole("button", { name: "Send to triage" }), "triage"));
 
     await expandPreview("Can you check the query string?");
     const entry = await within(panel()).findByRole("listitem", { name: "Comment TH-1#1" });
-    await waitFor(() => expect(within(entry).getByTitle("triage: Sent · m_77")).toBeTruthy());
+    // T-981 simplified: Nexus's own answer, per recipient (no receipt line, no Retry).
+    await waitFor(() => expect(within(entry).getByText(/Sent to @trisha/)).toBeTruthy());
     const dms = invoke.mock.calls.filter((call) => call[0] === "dm_agent");
     expect(dms).toHaveLength(1);
     const sent = dms[0][1] as Record<string, string>;
@@ -357,13 +375,15 @@ describe("Action Board task detail: sending a comment to the task's agent", () =
       agentId: "a_triage",
       name: "triage",
       expectedGatewayUrl: GATEWAY,
-      idempotencyKey: "lens-comment:snap-1",
     });
+    // One normal Nexus send: its own key per send (no Lens replay key).
+    expect(sent.idempotencyKey).toMatch(/^lens-comment:snap-1:/);
     expect(JSON.parse(sent.message)).toEqual({
       type: "message-thread",
       source: "action-board",
       payload: {
-        id: "T-1/TH-1", type: "task", seq: 0, content: "Can you check the query string?",
+        // Owner 12-10: the owner's @name leads the comment sent to them.
+        id: "T-1/TH-1", type: "task", seq: 0, content: "@triage Can you check the query string?",
         reply: 'python3 -I /test/lens_thread.py --home /test/data reply T-1/TH-1 "<your reply>"',
         history: "python3 -I /test/lens_thread.py --home /test/data history T-1/TH-1",
       },
@@ -383,6 +403,29 @@ describe("Action Board task detail: sending a comment to the task's agent", () =
     expect(within(latest).getByText("triage")).toBeTruthy();
   });
 
+  // T-981 r2 (owner by name): the board's Owner picker is the real way a task gets its
+  // owner. Whatever it stores must resolve the comment owner to exactly that agent: a task
+  // given to triage from the picker sends its comments to triage, the owner chip first.
+  it("a task given to coordinator from the Owner picker has coordinator as its comment owner", async () => {
+    const invoke = await registerNexus(() => ({ status: "accepted", messageId: "m_own", reason: "" }));
+    installWithLinks();
+    await renderDetailWithPanel();
+    await within(panel()).findByRole("button", { name: "Save comment" });
+    fireEvent.keyDown(await screen.findByRole("button", { name: "Change owner: none" }), { key: "Enter" });
+    fireEvent.click(await screen.findByRole("menuitem", { name: "triage" }));
+    await waitFor(() => expect(backend.table.get("a1")?.assignee.id).toBeTruthy());
+    // The owner shows by the agent's name.
+    expect(await screen.findByRole("button", { name: "Change owner: triage" })).toBeTruthy();
+    // The comment owner is triage: her chip leads and a plain comment is sent to her.
+    await within(panel()).findByPlaceholderText("Comment or ask triage about this");
+    fireEvent.change(within(panel()).getByRole("textbox", { name: "Start a comment thread" }), { target: { value: "Ping" } });
+    fireEvent.click(plainSend(await within(panel()).findByRole("button", { name: "Send to triage" }), "triage"));
+    await waitFor(() => expect(invoke.mock.calls.filter(([verb]) => verb === "dm_agent")).toHaveLength(1));
+    expect(invoke.mock.calls.filter(([verb]) => verb === "dm_agent")[0]![1]).toMatchObject({ agentId: "a_triage" });
+    // What the picker stored resolves to exactly that target: its exact id, never a name.
+    expect(backend.table.get("a1")?.assignee).toEqual({ type: "user", id: "a_triage" });
+  });
+
   it("does not preselect an assignee that only names the agent, and shows a Nexus refusal", async () => {
     backend.table.set("a1", { ...task("a1", "T-1", "Plan release"), assignee: { type: "user", id: "triage" } } as PersistedActionItem);
     const invoke = await registerNexus(() => ({ status: "refused", messageId: null, reason: "Nexus refused the message (404): unknown agent" }));
@@ -396,21 +439,28 @@ describe("Action Board task detail: sending a comment to the task's agent", () =
     );
     await screen.findByRole("region", { name: "Task comments" });
     await within(panel()).findByRole("button", { name: "Save comment" });
-    fireEvent.click(within(panel()).getByRole("button", { name: /^Change recipient/ }));
-    const picker = await screen.findByRole("group", { name: "Send to" });
-    // Nothing preselected: Save only.
-    expect(within(picker).getAllByRole<HTMLInputElement>("checkbox").every((box) => !box.checked)).toBe(true);
+    // T-981 slice 3: no recipient picker; an @mention chooses who it goes to.
+    expect(within(panel()).queryByRole("button", { name: /^Change recipient/ })).toBeNull();
+    const field = within(panel()).getByRole<HTMLTextAreaElement>("textbox", { name: "Start a comment thread" });
+    fireEvent.change(field, { target: { value: "Ping" } });
+    // No owner (the assignee is not a target here): Save only, and no owner chip leads the field.
+    expect(within(panel()).getByRole("button", { name: "Save comment" })).toBeTruthy();
+    expect(field.closest(".lens-comments-mention-field")!.querySelector(".lens-comments-mention-chip[data-owner]")).toBeNull();
 
-    fireEvent.click(within(picker).getByRole("checkbox", { name: "triage" }));
-    fireEvent.keyDown(picker, { key: "Escape" });
-    fireEvent.change(within(panel()).getByRole("textbox", { name: "Start a comment thread" }), { target: { value: "Ping" } });
-    fireEvent.click(within(panel()).getByRole("button", { name: "Add triage to thread and send" }));
+    fireEvent.change(field, { target: { value: "Ping @tri" } });
+    field.setSelectionRange(9, 9);
+    fireEvent.change(field, { target: { value: "Ping @tri" } });
+    fireEvent.keyDown(field, { key: "Enter" });
+    expect(field.value).toBe("Ping @triage ");
+    fireEvent.click(plainSend(within(panel()).getByRole("button", { name: "Send to triage" }), "triage"));
 
-    await expandPreview("Ping");
+    await expandPreview("Ping @triage");
     const entry = await within(panel()).findByRole("listitem", { name: "Comment TH-1#1" });
+    // Nexus's error text, shown as Nexus returned it; no Retry, and nothing is sent again.
     await waitFor(() =>
-      expect(within(entry).getByTitle("Nexus refused the message (404): unknown agent")).toBeTruthy(),
+      expect(within(entry).getByText("Not sent to @triage: Nexus refused the message (404): unknown agent")).toBeTruthy(),
     );
+    expect(within(panel()).queryByRole("button", { name: /Retry/ })).toBeNull();
     expect(invoke.mock.calls.filter((call) => call[0] === "dm_agent")).toHaveLength(1);
   });
 });

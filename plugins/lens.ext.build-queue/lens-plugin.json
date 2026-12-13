@@ -1,0 +1,21 @@
+{
+  "id": "lens.ext.build-queue",
+  "name": "Build queue",
+  "version": "0.1.0",
+  "description": "Read-only local bq runs linked to Action Board tickets.",
+  "kernel": ">=1 <2",
+  "contributes": {
+    "surfaces": [{
+      "id": "ticket-builds",
+      "label": "Builds",
+      "slot": "main",
+      "chrome": "main",
+      "headerInset": "offset",
+      "listed": false,
+      "restorableParams": ["ticket"]
+    }]
+  },
+  "capabilities": [],
+  "activation": ["onSurface:ticket-builds"],
+  "backend": { "kind": "python", "module": "lens_build_queue.backend" }
+}

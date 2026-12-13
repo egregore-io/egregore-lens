@@ -5,7 +5,6 @@ import {
   actionItemKind,
   CommentThreads,
   InlineSubjectDiscussion,
-  isPersonAssignee,
   openReferenceOverlay,
   openTicketAnywhere,
   TaskDiscussionSummaries,
@@ -79,24 +78,17 @@ function Reply({
 
 const EMPTY_TASKS: readonly { id: string }[] = [];
 
-function ticketAskerId(row: ProjectsHomeNeed, ticket: PersistedActionItem): string | null {
-  return row.askerId ?? (ticket.origin?.id && !isPersonAssignee(ticket.origin.id) ? ticket.origin.id : null);
-}
-
 /** The ticket rail's card discussion and C40 delivery, hosted inline on a Needs you row. */
 function TicketNeedDiscussion({
   ticket,
-  askerId,
   threadId,
 }: {
   ticket: PersistedActionItem;
-  askerId: string | null;
   threadId?: string;
 }) {
   const delivery = useProjectCommentDelivery({
     projectId: ticket.egregoreProjectId || null,
     assigneeId: ticket.assignee?.id ?? null,
-    askerId,
   });
   const subject = useMemo<CommentSubjectInput>(
     () => ({ kind: "task", taskId: ticket.id, alias: ticket.ref ?? null, title: ticket.title }),
@@ -205,7 +197,7 @@ export function ProjectNeedActions({ row }: { row: ProjectsHomeNeed }) {
             Open
           </Button>
         </div>
-        <TicketNeedDiscussion ticket={ticket} askerId={row.askerId ?? null} threadId={body.threadId} />
+        <TicketNeedDiscussion ticket={ticket} threadId={body.threadId} />
       </>
     );
   } else if (body.kind === "ticket" || body.kind === "install") {
@@ -329,7 +321,7 @@ export function ProjectNeedActions({ row }: { row: ProjectsHomeNeed }) {
       kind: "decision", decisionId: body.decision.id, alias: body.decision.ref, projectId: body.decision.projectId,
     }} />}
     {(body.kind === "ticket" || body.kind === "install") && (
-      <TicketNeedDiscussion ticket={body.ticket} askerId={ticketAskerId(row, body.ticket)} />
+      <TicketNeedDiscussion ticket={body.ticket} />
     )}
   </div>;
 }

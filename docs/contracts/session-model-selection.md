@@ -290,7 +290,7 @@ verification.
 
 The model picker carries a separate door for the current model's other
 native options, shown under the model list: reasoning levels first (as a
-segmented row), then any other non-model select such as an ACP mode (split
+discrete Effort slider), then any other non-model select such as an ACP mode (split
 into a Permissions menu chip and, when offered, a Plan mode switch with a
 composer plan bar). Model writability and option
 writability are independent. A read-only model list (no offered model
@@ -299,6 +299,13 @@ option, and a writable option never enables model switching. When the model
 is read-only and at least one option is writable, the picker opens with the
 model rows disabled and its read-only reason shown as text; with no writable
 option the chip stays a closed label.
+
+The slider has one stop per offered level, ranked without changing IDs.
+Its track is wordless. The current label is available to assistive technology
+and on interaction. A drag previews locally; only release on the same offer
+can commit. Cancellation and disabled stops never dispatch. Arrow keys skip
+disabled stops. The profile composer and profile settings use the same
+control with their own options, never as substitutes for a session catalog.
 
 - Headed catalogs (Codex app-server) offer per-model `efforts`; a level is
   sent through the existing native model door with that model's own offer.

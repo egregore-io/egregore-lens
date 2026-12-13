@@ -27,10 +27,10 @@ export function renderDecisionDiscuss(decision: AdmittedDecision): ReactNode {
 }
 
 /**
- * Where a decision card's notes and recorded answers go: the decision's own
- * comment thread, delivered to its default recipient with the same admission
- * and receipt rules as the Discuss panel. Until the thread and the delivery
- * defaults have been read there is nobody to name, and a send writes nothing.
+ * Where a decision card's notes and recorded answers go. A Discuss note is saved on the
+ * decision's own comment thread and sent, as every comment is (T-981, Owner 12-10), to the
+ * owner (the project manager, by exact id) plus each agent it @mentions, resolved from the
+ * delivery held at Send. A recorded answer's outcome goes to the asking agent directly.
  */
 export const useDecisionCardSender: UseDecisionNoteSender = (decision) => {
   const delivery = useProjectCommentDelivery({ projectId: decision.projectId });
@@ -41,24 +41,23 @@ export const useDecisionCardSender: UseDecisionNoteSender = (decision) => {
     projectId: decision.projectId,
     delivery,
   });
-  const { ready, recipientLabel, recipientKey, registers, note, send } = sender;
+  const { ready, recipientLabel, note, audience, send } = sender;
   return useMemo(
     () => ({
       recipientLabel: ready ? recipientLabel : null,
-      recipientKey: ready ? recipientKey : null,
-      adds: ready && registers,
       outcomeRecipientLabel: outcome.recipientLabel,
       outcomeRecipientKey: outcome.recipientKey,
       reason: note,
+      audience,
       send: async (text: string, expected?: { recipientKey: string | null; purpose?: "outcome"; revision?: number }) => {
         if (expected?.purpose === "outcome") {
           const result = await outcome.notify(expected.revision!, expected);
           return result.ok ? { ok: true as const, threadRef: decision.ref } : { ...result, saved: false };
         }
-        const result = await send(text, expected);
-        return result.ok ? { ok: true as const, threadRef: `${decision.ref}/${result.threadRef}` } : result;
+        const result = await send(text);
+        return result.ok ? { ...result, threadRef: `${decision.ref}/${result.threadRef}` } : result;
       },
     }),
-    [decision.ref, note, ready, recipientKey, recipientLabel, registers, send, outcome],
+    [decision.ref, note, ready, recipientLabel, audience, send, outcome],
   );
 };

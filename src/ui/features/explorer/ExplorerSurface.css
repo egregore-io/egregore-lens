@@ -31,16 +31,20 @@
 }
 
 .explorer-browser-scroll {
+  display: flex;
+  flex-direction: column;
   min-height: 0;
   overflow: auto;
   padding-block: var(--lens-space-2);
 }
 
+.explorer-browser-scroll > * { flex-shrink: 0; }
+
 .explorer-browser-workspace {
+  flex: 1 0 12rem;
   display: grid;
   min-width: 0;
   min-height: 12rem;
-  block-size: min(23rem, 55vh);
   grid-template-rows: auto minmax(0, 1fr);
   padding-block-start: var(--lens-space-3);
   border-block-start: var(--lens-border-width) solid var(--lens-border-subtle);
@@ -1545,11 +1549,85 @@
   white-space: nowrap;
 }
 
-.lens-file-comment-overview-body {
+.lens-file-comment-panel[data-file-notes] {
+  padding: 0;
+  gap: 0;
+  overflow: hidden;
+}
+
+.review-layer.file-notes-heading {
+  display: block;
+  flex: none;
+  height: auto;
+  background: inherit;
+}
+
+.file-notes-body {
   flex: 1 1 auto;
   min-height: 0;
   overflow-y: auto;
-  padding: var(--lens-space-3);
+  overflow-wrap: anywhere;
+  padding: var(--lens-space-2);
+}
+
+.file-note-card {
+  background: var(--lens-bg-primary);
+  border: 1px solid var(--lens-border-default);
+  border-radius: var(--lens-radius-md);
+  padding: var(--lens-space-2);
+  margin-bottom: var(--lens-space-3);
+}
+
+.file-note-card .lens-file-comment-panel-lines {
+  padding: 2px 6px;
+  border-radius: var(--lens-radius-sm);
+  background: var(--lens-bg-tertiary);
+}
+
+.file-note-owner {
+  display: block;
+  margin-block: var(--lens-space-1) var(--lens-space-2);
+  color: var(--lens-text-secondary);
+}
+
+/* MentionInk mirrors the field inside its full-width wrapper. The textarea
+   must not use the browser's intrinsic 20-column width. */
+.file-note-card .lens-comments-input {
+  display: block;
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  field-sizing: content;
+  max-height: max(4.5rem, 30dvh);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  resize: none;
+}
+
+.file-preview-body[data-comments-pane-open="true"]:has(> [data-file-notes="float"]) {
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+}
+
+@container file-viewer (width > 48rem) {
+  .file-preview-body[data-left-pane-open="true"]:has(> [data-file-notes="float"]) {
+    grid-template-columns: minmax(180px, var(--explorer-tree-width, 220px)) 10px minmax(0, 1fr);
+  }
+}
+
+.file-preview-body:has(> [data-file-notes="float"]) > .explorer-comments-resize-handle {
+  display: none;
+}
+
+.file-preview-body > [data-file-notes="float"] {
+  position: absolute;
+  inset: 8px 8px auto auto;
+  z-index: 9;
+  width: min(calc(100% - 16px), var(--explorer-comments-width, 22rem));
+  max-height: calc(100% - 16px);
+  border: 1px solid var(--lens-border-default);
+  border-radius: var(--lens-radius-md);
+  box-shadow: var(--lens-shadow-elevated);
 }
 
 .lens-file-comment-overview-empty {
@@ -1681,6 +1759,131 @@
   z-index: 6;
 }
 
+/* Only Files in the phone drawer owns a header. Leave the first 26px
+   clear for the shell's grip, including when there are no open files. */
+.files-rail-head.phone-file-head {
+  z-index: auto;
+  background: var(--lens-bg-tertiary);
+  box-shadow: inset 0 -1px var(--lens-border-subtle);
+}
+
+[data-phone-drawer-header="files"] {
+  display: flex;
+  align-items: center;
+  height: 48px;
+  padding-inline-start: 26px;
+
+  & button {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex: none;
+    width: 44px;
+    height: 44px;
+    padding: 0;
+    border: none;
+    background: transparent;
+    color: var(--lens-text-secondary);
+  }
+  & .phone-file-name {
+    justify-content: start;
+    flex: 1 1 auto;
+    min-width: 44px;
+    padding-inline-end: var(--lens-space-2);
+    font: 600 var(--lens-text-base)/1.25 var(--lens-font-ui);
+    color: var(--lens-text-primary);
+    overflow: hidden;
+    white-space: nowrap;
+  }
+  & .phone-file-name span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  & .file-mode-switch {
+    gap: 0;
+    padding: 0;
+    border: none;
+    background: transparent;
+  }
+  & .file-mode-glyph { display: none; }
+  & .file-mode-option {
+    font-size: var(--lens-text-xs);
+    font-weight: 500;
+  }
+  & .file-mode-option[aria-pressed="true"] {
+    color: var(--lens-text-primary);
+    background: transparent;
+  }
+  & .file-mode-option span {
+    width: 100%;
+    line-height: 30px;
+    border-radius: var(--lens-radius-md);
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  & .file-mode-option[aria-pressed="true"] span { background: var(--lens-bg-active); }
+}
+
+/* Reserve the line-number touch strip, not a second permanently empty
+   comment column. A real thread marker still gets its full column. */
+[data-phone-files-drawer] .cm-editor {
+  & .cm-lens-line-comments:not(:has(.cm-lens-line-comment-mark)) .cm-lens-line-comment-spacer {
+    width: 0;
+  }
+  & .cm-line { padding-inline: var(--lens-space-2); }
+}
+
+.phone-file-tabs {
+  & .lens-tab-strip {
+    gap: 0;
+    padding-inline: var(--lens-space-1);
+    overflow-x: auto;
+    overscroll-behavior-inline: contain;
+    scrollbar-width: none;
+  }
+  & .lens-tab-strip::-webkit-scrollbar { display: none; }
+  & .file-preview-tab-shell { background: transparent; }
+  & .file-preview-tab {
+    min-width: 44px;
+    height: 44px;
+    padding: 0 var(--lens-space-3);
+    font-size: var(--lens-text-xs);
+    color: inherit;
+    border-radius: 0;
+    font-weight: 400;
+    box-shadow: none;
+  }
+  & .file-preview-tab[aria-selected="true"] {
+    box-shadow: inset 0 -2px currentColor;
+  }
+}
+
+.phone-file-options.lens-popover-content {
+  display: grid;
+  gap: var(--lens-space-1);
+  padding: var(--lens-space-2);
+  width: min(20rem, calc(100vw - 16px));
+  max-height: var(--radix-popover-content-available-height);
+  overflow: auto;
+  overscroll-behavior: contain;
+
+  & :is(button, input) {
+    min-height: 44px;
+    min-width: 44px;
+  }
+  & .file-path-bar { padding: 0; background: transparent; }
+  & .file-path-bar input { font-size: 16px; }
+  & .phone-file-actions, & .file-toolbar-inline-tools {
+    display: grid;
+    gap: 0;
+  }
+  & .phone-file-actions button {
+    justify-content: start;
+    font-size: var(--lens-text-xs);
+  }
+  & .file-mode-switch { justify-content: space-evenly; }
+}
+
 .files-rail-head .file-preview-tab-leading {
   gap: 2px;
 }
@@ -1753,6 +1956,13 @@
   border-inline-end: var(--lens-border-width) solid var(--lens-border-subtle);
 }
 
+.files-side-tree .file-tree-row {
+  column-gap: var(--lens-space-1);
+  padding-inline: var(--lens-space-1);
+  --lens-file-tree-indent: 10px;
+}
+.files-side-tree .file-tree-row-indent { max-width: 3rem; }
+
 .files-side-tree-head {
   display: flex;
   align-items: center;
@@ -1764,9 +1974,24 @@
   font-weight: 600;
 }
 
-.files-side-tree-scroll {
-  min-height: 0;
-  overflow: auto;
+/* The desktop explorer shares the viewer grid, even in a narrow rail.
+   History retains its overlay and comments retain the narrow-screen layout. */
+.file-preview-body[data-left-pane-open="true"]:has(> .files-side-tree) {
+  grid-template-columns: min(var(--explorer-tree-width), 38%) 10px minmax(0, 1fr);
+}
+.file-preview-body[data-left-pane-open="true"] > .file-tree-pane.files-side-tree {
+  position: static;
+  width: auto;
+  box-shadow: none;
+  padding: 0;
+}
+.file-preview-body[data-left-pane-open="true"]:has(> .files-side-tree) > .explorer-tree-resize-handle {
+  display: block;
+}
+@container file-viewer (width > 48rem) {
+  .file-preview-body[data-left-pane-open="true"][data-comments-pane-open="true"]:has(> .files-side-tree):not(:has(> [data-file-notes="float"])) {
+    grid-template-columns: min(var(--explorer-tree-width), 32%) 10px minmax(0, 1fr) 10px min(var(--explorer-comments-width), 40%);
+  }
 }
 
 .files-upload {
@@ -1782,6 +2007,58 @@
 }
 
 html[data-lens-phone] {
+  /* Keep pan/zoom and text selection everywhere except the line-number
+     drag strip. Endpoint markers do not change line height or tab order. */
+  & .cm-lens-line-comments-on .cm-lineNumbers {
+    touch-action: none;
+    user-select: none;
+    min-width: 44px;
+  }
+  & .cm-lineNumbers .cm-lens-range-end {
+    position: relative;
+    font-weight: 650;
+  }
+  & .cm-lineNumbers .cm-lens-range-end::before {
+    content: "";
+    position: absolute;
+    inset-inline-start: 6px;
+    top: calc(50% - 4px);
+    width: 8px;
+    height: 8px;
+    background: currentColor;
+    border-radius: 50%;
+  }
+  & .explorer-surface .lens-file-comments-scroll {
+    padding-inline-end: calc(44px + var(--lens-space-4));
+  }
+  & .explorer-surface .lens-file-comment-select {
+    min-height: 44px;
+  }
+  & .cm-editor .cm-lens-line-comment-tip button.cm-lens-line-comment-add[data-selection] {
+    padding-inline: var(--lens-space-3);
+    border-radius: var(--lens-radius-full);
+    font: 500 var(--lens-text-sm) var(--lens-font-ui);
+    gap: var(--lens-space-1);
+  }
+  & .explorer-surface .lens-file-comment-add[data-visible="false"]:not(:focus-visible) {
+    opacity: .65;
+    border-color: transparent;
+    background: transparent;
+  }
+  & .cm-editor .cm-lens-line-comment-tip :is(.cm-lens-line-comment-add, .cm-lens-line-comment-open),
+  & .explorer-surface :is(.lens-file-comment-add, .lens-file-comment-mark) {
+    min-width: 44px;
+    min-height: 44px;
+    justify-content: center;
+    border-radius: var(--lens-radius-lg);
+    background: var(--lens-bg-secondary);
+    border: 1px solid var(--lens-border-strong);
+    touch-action: manipulation;
+  }
+  & .cm-lens-line-comment-tip button svg, & .explorer-surface .lens-file-comment-add svg {
+    width: 18px;
+    height: 18px;
+  }
   & .explorer-surface {
     --explorer-head-control-height: 40px;
     --file-tree-row-height: 44px;
@@ -1858,8 +2135,15 @@ html[data-lens-phone] {
 
   /* The reader stays at full height under the sheet; code line positions
      and selected text stay put while reading or replying to a comment. */
+  & .file-preview:has(> .file-preview-body[data-comments-pane-open="true"]) {
+    position: relative;
+  }
   & .file-preview-body[data-comments-pane-open="true"] {
     grid-template-rows: minmax(0, 1fr);
+    position: static;
+  }
+  & .file-preview-body[data-comments-pane-open="true"] .file-preview-main {
+    isolation: isolate;
   }
 
   & .file-preview-body[data-comments-pane-open="true"] > .lens-file-comment-panel {
@@ -1867,7 +2151,7 @@ html[data-lens-phone] {
     z-index: 9;
     inset-inline: 0;
     inset-block-end: 0;
-    max-height: 90%;
+    max-height: 100%;
     border-radius: var(--lens-radius-xl) var(--lens-radius-xl) 0 0;
     border-top-color: var(--lens-border-default);
     background: var(--lens-bg-secondary);
@@ -1876,11 +2160,29 @@ html[data-lens-phone] {
     box-shadow: var(--lens-shadow-elevated);
   }
 
+  & .file-notes-heading .review-segments {
+    height: auto;
+  }
+
+  & .file-notes-heading :is(.review-icon, .review-segments button) {
+    min-height: 44px;
+    min-width: 44px;
+  }
+
   & .lens-file-comment-panel-head {
     position: sticky;
     top: 0;
     z-index: 1;
     flex: none;
     background: inherit;
+  }
+  & .lens-file-comment-panel .lens-comments-composer-row {
+    position: sticky;
+    bottom: 0;
+    background: var(--lens-bg-secondary);
+  }
+  & .lens-file-comment-panel .lens-comments-composer-row > button {
+    min-height: 44px;
+    min-width: 44px;
   }
 }

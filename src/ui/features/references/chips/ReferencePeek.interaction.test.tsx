@@ -21,6 +21,23 @@ afterEach(() => {
   delete document.documentElement.dataset.lensMobile;
   vi.unstubAllGlobals();
 });
+it("opens files on one phone tap while suppressing activation after a hold", () => {
+  document.documentElement.dataset.lensMobile = "1";
+  vi.stubGlobal("matchMedia", () => ({ matches: true, addEventListener() {}, removeEventListener() {} }));
+  const go = vi.fn();
+  const menu = vi.fn();
+  render(<ReferencePeek target={{ kind: "file", path: "/notes.md", projectId: null }} label="Preview" actions={{ open: go }}>
+    <button onClick={go} onContextMenu={menu}>notes.md</button>
+  </ReferencePeek>);
+  const chip = screen.getByText("notes.md");
+  fireEvent.click(chip);
+  expect(go).toHaveBeenCalledOnce();
+  expect(screen.queryByRole("dialog")).toBeNull();
+  fireEvent.contextMenu(chip);
+  fireEvent.click(chip);
+  expect(menu).toHaveBeenCalledOnce();
+  expect(go).toHaveBeenCalledOnce();
+});
 it("previews a phone row in a sheet, preserves its controls, opens once on double tap", async () => {
   document.documentElement.dataset.lensMobile = "1";
   vi.stubGlobal("matchMedia", () => ({ matches: true, addEventListener() {}, removeEventListener() {} }));

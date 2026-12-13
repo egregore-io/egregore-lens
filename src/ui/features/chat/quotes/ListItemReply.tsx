@@ -1,4 +1,4 @@
-// The reply button on the list items of an agent's message: one click puts
+// The reply button on authored blocks of an agent's message: one click puts
 // the item in this chat bar's tray with a reply line of its own, and the
 // next ordinary Send carries each answer under its item as a quote.
 //
@@ -9,20 +9,22 @@
 // app/styles/markdown-and-transcript.css) and add the button. An item is
 // offered only when its source is proved: the section the renderer drew is
 // the section found in the message's shown text (listItemSource.ts), that
-// text is the message's own, and the item's first line opens with a marker.
+// text is the message's own, and list items also open with a marker.
 import {
   createContext,
   useContext,
   useMemo,
+  type HTMLAttributes,
   type JSX,
   type ReactNode,
 } from "react";
-import { MessageSquareReply } from "lucide-react";
+import { Reply } from "lucide-react";
 import { Block, type BlockProps, type ExtraProps } from "streamdown";
 import type { AssistantMarkdownComponents } from "@/ui/features/chat/rendering/StreamdownMarkdown";
 import {
   listItemLabel,
   listItemSource,
+  listItemText,
   messageListSource,
   sectionStart,
   type LineRange,
@@ -37,6 +39,7 @@ export type ChatListItemReplies = {
   enabled: boolean;
   /** Puts the item (of the message `from` is in) in the tray, or goes to its reply. */
   add(from: Element, messageId: string, item: ListItemSourceText): void;
+  number?(messageId: string, item: ListItemSourceText): number;
   /** Whether a reply to this item is already waiting. */
   isSelected(messageId: string, item: Pick<ListItemSourceText, "start" | "end">): boolean;
 };
@@ -52,6 +55,7 @@ export const ChatListItemRepliesContext = createContext<ChatListItemReplies>(INE
 type Scope = { messageId: string; source: MessageListSource };
 
 const ScopeContext = createContext<Scope | null>(null);
+const ParagraphContext = createContext<NonNullable<AssistantMarkdownComponents>["p"]>(undefined);
 const SectionContext = createContext<{ index: number; content: string } | null>(null);
 // The parsed item a list item sits in, with that item's own nested lists in
 // message lines: a nested item is offered only inside one of them.
@@ -75,11 +79,13 @@ export function ListItemReplyScope({
   messageId,
   visible,
   original,
+  paragraph,
   children,
 }: {
   messageId: string;
   visible: string;
   original: string;
+  paragraph?: NonNullable<AssistantMarkdownComponents>["p"];
   children: ReactNode;
 }) {
   const scope = useMemo<Scope | null>(() => {
@@ -88,7 +94,9 @@ export function ListItemReplyScope({
     if (!original.replace(LINE_BREAKS, "\n").includes(visible.replace(LINE_BREAKS, "\n"))) return null;
     return { messageId, source: messageListSource(visible) };
   }, [messageId, original, visible]);
-  return <ScopeContext.Provider value={scope}>{children}</ScopeContext.Provider>;
+  return <ScopeContext.Provider value={scope}>
+    <ParagraphContext.Provider value={paragraph}>{children}</ParagraphContext.Provider>
+  </ScopeContext.Provider>;
 }
 
 /** The renderer's own section, telling the items inside it which section they are in. */
@@ -114,6 +122,25 @@ function nestedLists(node: HastNode): LineRange[] {
   }
   return ranges;
 }
+
+const hints = new WeakMap<HTMLElement, number>();
+const replyProps = {
+  "data-list-item-reply": "",
+  onClickCapture(event: React.MouseEvent<HTMLElement>) {
+    if (!document.documentElement.hasAttribute("data-lens-phone")) return;
+    const block = event.currentTarget;
+    const target = event.target as Element;
+    if (target.closest("[data-list-item-reply]") !== block ||
+        target.closest("button,a,input,textarea,select,[role=button],[role=link]") ||
+        window.getSelection()?.toString()) return;
+    window.clearTimeout(hints.get(block));
+    block.setAttribute("data-reply-hint", "");
+    hints.set(block, window.setTimeout(() => {
+      block.removeAttribute("data-reply-hint");
+      hints.delete(block);
+    }, 1500));
+  },
+};
 
 function ListItemReplyItem({
   node,
@@ -153,7 +180,7 @@ function ListItemReplyItem({
       <li
         data-streamdown="list-item"
         {...rest}
-        {...(item ? { "data-list-item-reply": "" } : {})}
+        {...(item ? replyProps : {})}
       >
         {item && scope ? <ListItemReplyButton item={item} messageId={scope.messageId} /> : null}
         {children}
@@ -162,19 +189,56 @@ function ListItemReplyItem({
   );
 }
 
+function replyBlock(Tag: "p" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6") {
+  return function ReplyBlock({ node, children, ...rest }: HTMLAttributes<HTMLElement> & ExtraProps) {
+    const replies = useContext(ChatListItemRepliesContext);
+    const scope = useContext(ScopeContext);
+    const section = useContext(SectionContext);
+    const parent = useContext(ItemContext);
+    const quoted = useContext(QuotedContext);
+    const Paragraph = useContext(ParagraphContext);
+    const only = node?.children.length === 1 ? node.children[0] : undefined;
+    if (Tag === "p" && only?.type === "element" && only.tagName === "img") return <>{children}</>;
+    const position = node?.position;
+    const base = replies.enabled && !quoted && !parent.depth && scope && section
+      ? sectionStart(scope.source, section.index, section.content) : null;
+    const span = base !== null && position ? {
+      kind: Tag === "p" ? "paragraph" : "heading",
+      start: base + position.start.line - 1,
+      end: base + position.end.line - 1,
+      depth: 1,
+    } as const : null;
+    const built = scope && span ? listItemText(scope.source.lines, span) : null;
+    const props = {
+      ...rest,
+      ...(built ? replyProps : {}),
+      children: built && span && scope ? <>
+        <ListItemReplyButton item={{ ...span, ...built }} messageId={scope.messageId} />
+        {children}
+      </> : children,
+    };
+    if (Tag === "p" && Paragraph && typeof Paragraph !== "string") return <Paragraph {...props} node={node} />;
+    return <Tag data-streamdown={Tag === "p" ? undefined : `heading-${Tag[1]}`} {...props} />;
+  };
+}
+
 function ListItemReplyButton({ item, messageId }: { item: ListItemSourceText; messageId: string }) {
   const replies = useContext(ChatListItemRepliesContext);
   const selected = replies.isSelected(messageId, item);
+  const number = replies.number?.(messageId, item);
   return (
     <button
-      aria-label={`Reply to item ${listItemLabel(item)}`}
+      aria-label={`Reply to ${item.kind ?? "item"} ${listItemLabel(item)}`}
       className="lens-list-item-reply"
       data-selected={selected ? "true" : undefined}
-      onClick={(event) => replies.add(event.currentTarget, messageId, item)}
-      title={selected ? "Go to your reply" : "Reply to this item"}
+      onClick={(event) => {
+        event.stopPropagation();
+        replies.add(event.currentTarget, messageId, item);
+      }}
+      title={selected ? "Go to your reply" : `Reply to this ${item.kind ?? "item"}`}
       type="button"
     >
-      <MessageSquareReply aria-hidden size={13} />
+      {number ? <sup>{number}</sup> : <Reply aria-hidden size={15} />}
     </button>
   );
 }
@@ -201,6 +265,13 @@ function ListItemReplyQuote({
 
 /** The overrides a message that may offer replies passes to the renderer. */
 export const LIST_ITEM_REPLY_COMPONENTS: AssistantMarkdownComponents = {
+  p: replyBlock("p"),
+  h1: replyBlock("h1"),
+  h2: replyBlock("h2"),
+  h3: replyBlock("h3"),
+  h4: replyBlock("h4"),
+  h5: replyBlock("h5"),
+  h6: replyBlock("h6"),
   blockquote: ListItemReplyQuote,
   li: ListItemReplyItem,
 };

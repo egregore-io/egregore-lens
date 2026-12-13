@@ -66,19 +66,35 @@ export type DecisionAnswer =
  */
 export type DecisionNoteSender = Readonly<{
   recipientLabel: string | null;
-  /** That recipient's identity, held from the click and handed back to `send`. */
+  /** A recorded answer's recipient identity, held from the click for its outcome send (when `outcomeRecipientKey` is absent). */
   recipientKey?: string | null;
   outcomeRecipientLabel?: string | null;
   outcomeRecipientKey?: string | null;
-  /** Sending also adds the recipient to the decision's thread; the Send control says so. */
-  adds?: boolean;
-  /** Why there is nobody to send to (several on the thread, membership unreadable…), when there is a reason. */
+  /**
+   * Who a Discuss note's text would go to now, for the Send label only (T-981, Owner 12-10): names,
+   * owner first. Never pins the send: Send resolves the owner and each @mention from live data.
+   */
+  audience?(text: string): Readonly<{ labels: readonly string[]; unreachable?: readonly string[] }>;
+  /** Why there is nobody to send to (no live owner, store unreadable…), when there is a reason. */
   reason?: string | null;
-  /** `expected`: the recipient seen at the click; another recipient by then means nothing is written or sent. */
+  /**
+   * A Discuss note (no `expected`), or a recorded answer's outcome (`purpose: "outcome"`, with
+   * the outcome recipient held from the click). A Discuss note's result is per recipient:
+   * `sentTo` (Nexus accepted), `notSent` (Nexus's error text), `unreachable` (not a live agent).
+   */
   send(
     text: string,
     expected?: { recipientKey: string | null; purpose?: "outcome"; revision?: number },
-  ): Promise<Readonly<{ ok: true; threadRef: string }> | Readonly<{ ok: false; message: string; saved: boolean }>>;
+  ): Promise<
+    | Readonly<{
+        ok: true;
+        threadRef: string;
+        sentTo?: readonly string[];
+        notSent?: readonly Readonly<{ label: string; error: string }>[];
+        unreachable?: readonly Readonly<{ label: string; role?: "owner" | "mention"; reason: string }>[];
+      }>
+    | Readonly<{ ok: false; message: string; saved: boolean }>
+  >;
 }>;
 
 /** The outcome of a recorded answer or a removal, said by the panel: the card itself leaves the list. */

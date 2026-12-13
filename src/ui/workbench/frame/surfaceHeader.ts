@@ -83,6 +83,8 @@ export type SurfaceHeaderItem = Readonly<{
 }>;
 
 export type SurfaceHeaderIdentity = Readonly<{
+  /** Bound lane contributions; a different key revokes the open sheet. */
+  phoneAgent?: { key: string; subtitle: string; settings: ReactNode; inbox?: () => void };
   /** Optional leading control before the mark (v23 A-060: ← Chat while terminal face is open). */
   leading?: ReactNode;
   /** The leading mark (an avatar, a file glyph); the frame's default otherwise. */

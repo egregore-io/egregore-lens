@@ -1,5 +1,5 @@
 import { useEffect, useId, useState } from "react";
-import { usePhoneOverlay } from "@/lib/phoneHistory";
+import { usePhoneOverlay, usePhonePreview } from "@/lib/phoneHistory";
 import { lensRuntimeVisit } from "@/runtime";
 import { CheckCircle2, ChevronRight, ListTodo, PanelsTopLeft, RotateCcw, Sparkles } from "lucide-react";
 import { PhoneSheet } from "@/ui/design/primitives/PhoneSheet";
@@ -39,14 +39,14 @@ export function usePhoneTicketRow({ item, enabled = true, onOpen, onCloseTicket,
   // Both row primitives forward data attributes; the React id belongs to just
   // this mount, while the history target can be reacquired on a fresh mount.
   const gesture = { ...handlers, "data-phone-ticket-row": target ? rowId : undefined };
-  const restore = (menu: boolean) => {
+  const restoreMenu = () => {
     const from = document.querySelector<HTMLElement>(`[data-phone-ticket-row="${rowId}"]`);
     if (!from || !target || runtime !== lensRuntimeVisit()) return false;
-    setVisit({ menu, from });
+    setVisit({ menu: true, from });
     return true;
   };
-  usePhoneOverlay(!!target && visit?.menu === false, () => restore(false), target);
-  usePhoneOverlay(!!target && visit?.menu === true, () => restore(true), target && `menu:${target}`);
+  usePhonePreview(!!target && visit?.menu === false, close);
+  usePhoneOverlay(!!target && visit?.menu === true, restoreMenu, target && `menu:${target}`);
   if (!phone || !enabled || !visit) return { phone, gesture, sheet: null };
 
   const { from, menu } = visit;

@@ -296,6 +296,7 @@ export type ProjectFleetDeclaration = Readonly<{
  * retry never sends twice. Frozen plain data.
  */
 export type ProjectCommentDeliveryInput = Readonly<{
+  voiceContext?: import("@/ports/chat/ChatPort").ChatInput["voiceContext"];
   link: ProjectIntegrationRuntimeLink;
   message: string;
   idempotencyKey: string;
@@ -324,6 +325,7 @@ export type ProjectFileOwnerAgent = Readonly<{
 
 export type ProjectFileOwnerDeliveryInput = Readonly<
   Pick<ProjectFileOwnerAgent, "gatewayUrl" | "agentId" | "node"> & {
+    voiceContext?: import("@/ports/chat/ChatPort").ChatInput["voiceContext"];
     /** Optional stored display name for live local relaunch resolution on the same Gateway. */
     label?: string;
     message: string;

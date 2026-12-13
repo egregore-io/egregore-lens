@@ -1,3 +1,4 @@
+import { egregoreChatEnabled } from "@/lib/buildFeatures";
 import { AppearancePage } from "./AppearancePage";
 import { ArchivedChatsPage } from "./ArchivedChatsPage";
 import { JobRolesPage } from "./JobRolesPage";
@@ -99,6 +100,7 @@ const nativeSettingsContributions: readonly SettingsContribution[] = [
 
 export function registerNativeSettingsContributions(): void {
   for (const contribution of nativeSettingsContributions) {
+    if (!egregoreChatEnabled && contribution.id === "core.archived") continue;
     if (getSettingsContributionById(contribution.id)) continue;
     registerSettingsContribution(contribution);
   }

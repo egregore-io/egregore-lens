@@ -5,6 +5,7 @@ import type { PluginContext } from "../plugin-api";
 import { NexusStore, type NexusSnapshot } from "../store";
 import type { NexusUi } from "../runtime";
 import { makeRailSection } from "./RailSection";
+import { useAgentSheetIntent } from "../agentSheetIntent";
 import { resetJobRolesStoreForTest } from "@/stores/workbench/appChrome/jobRolesSettings";
 
 beforeEach(() => {
@@ -83,6 +84,64 @@ async function chooseRename() {
 }
 
 describe("Nexus agent context actions", () => {
+  it("reserves a phone hold for the exact live sheet, leaving one tap and the More menu independent", async () => {
+    const gatewayUrl = "https://example.test";
+    const scope = { gatewayUrl, sessionId: "s_dexter0001", agentId: "a_dexter" };
+    const open = vi.fn();
+    function Lane({ epoch, node }: { epoch: number; node?: string }) {
+      useAgentSheetIntent({ ...scope, node }, epoch, open);
+      return null;
+    }
+    document.documentElement.dataset.lensMobile = "1";
+    vi.stubGlobal("matchMedia", () => ({ matches: true, addEventListener() {}, removeEventListener() {} }));
+    vi.stubGlobal("PointerEvent", MouseEvent);
+    try {
+      const customSnapshot = {
+        ...snapshot, status: { ...snapshot.status!, gatewayUrl }, sourceEpoch: 3, rosterEpoch: 3,
+      };
+      const { ui, openAgentSession } = makeUi({ customSnapshot });
+      const Rail = makeRailSection(ui);
+      render(<Rail />);
+      vi.useFakeTimers();
+      const row = agentButton();
+      fireEvent.pointerDown(row, { button: 0, clientY: 20 });
+      fireEvent.pointerMove(row, { clientY: 80 });
+      fireEvent.pointerCancel(row);
+      act(() => vi.advanceTimersByTime(800));
+      expect(openAgentSession).not.toHaveBeenCalled();
+      // A source switch between pointer down and the hold must not retarget.
+      fireEvent.pointerDown(row, { button: 0 });
+      customSnapshot.sourceEpoch = customSnapshot.rosterEpoch = 4;
+      act(() => vi.advanceTimersByTime(800));
+      fireEvent.pointerUp(row);
+      fireEvent.click(row);
+      expect(openAgentSession).not.toHaveBeenCalled();
+      customSnapshot.sourceEpoch = customSnapshot.rosterEpoch = 3;
+      fireEvent.pointerDown(row, { button: 0 });
+      act(() => vi.advanceTimersByTime(800));
+      fireEvent.pointerUp(row);
+      fireEvent.click(row);
+      expect(openAgentSession).toHaveBeenCalledExactlyOnceWith("dexter", scope);
+      const lane = render(<Lane epoch={2} />);
+      lane.rerender(<Lane epoch={3} node="remote" />);
+      expect(open).not.toHaveBeenCalled();
+      lane.rerender(<Lane epoch={3} />);
+      lane.rerender(<Lane epoch={3} />);
+      expect(open).toHaveBeenCalledTimes(1);
+      fireEvent.pointerDown(row, { button: 0 });
+      fireEvent.pointerUp(row);
+      fireEvent.click(row);
+      expect(openAgentSession).toHaveBeenCalledTimes(2);
+      expect(open).toHaveBeenCalledTimes(1);
+      vi.useRealTimers();
+      fireEvent.click(screen.getByLabelText("More agent actions"));
+      expect(await screen.findByRole("menuitem", { name: "Rename agent" })).toBeTruthy();
+    } finally {
+      vi.useRealTimers();
+      delete document.documentElement.dataset.lensMobile;
+      vi.unstubAllGlobals();
+    }
+  });
   it("opens the shared context menu without opening the agent session", async () => {
     const { ui, openAgentSession } = makeUi();
     const Rail = makeRailSection(ui);

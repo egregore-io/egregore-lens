@@ -90,6 +90,77 @@ function source(epoch = 1, gatewayUrl = lane.gatewayUrl): NexusSnapshot {
     loading: false,
   };
 }
+it("reports permission denial once without opening legacy watches, then recovers", async () => {
+  const f = fixture();
+  f.invoke.mockRejectedValue(new Error("permissions_forbidden: Gateway denied permissions (403)"));
+  f.store.reconcile(source());
+  await f.store.refreshPermissions();
+  expect(f.ctx.fail).toHaveBeenCalledTimes(1);
+  expect(f.watches()).toHaveLength(0);
+  f.invoke.mockResolvedValue({ items: [] });
+  await f.store.refreshPermissions();
+  f.invoke.mockRejectedValue(new Error("permissions_forbidden: Gateway denied permissions (403)"));
+  await f.store.refreshPermissions();
+  expect(f.ctx.fail).toHaveBeenCalledTimes(2);
+  f.store.dispose();
+});
+
+it("loads all permissions without a mounted chat, preserves offer identity and clears on settlement", async () => {
+  const f = fixture();
+  const offer = {...item("global"), watchId:"gw1", streamIncarnation:"gw1", offerSeq:0};
+  const second = {...item("other"), watchId:"gw2", streamIncarnation:"gw2", offerSeq:0};
+  let items = [offer,second];
+  f.invoke.mockImplementation(async (verb) => verb === "hook_requests_global" ? {items} : {});
+  f.store.reconcile({...source(), members:[]});
+  await vi.waitFor(() => expect(f.store.getPendingSnapshot()).toHaveLength(2));
+  const initial = f.store.forLane(lane)[1];
+  items = [second];
+  await f.store.refreshPermissions();
+  expect(f.store.getPendingSnapshot()).toHaveLength(1);
+  expect(f.store.getPendingSnapshot()[0]).toBe(initial);
+  items = [];
+  await f.store.refreshPermissions();
+  expect(f.store.getPendingSnapshot()).toHaveLength(0);
+  expect(f.watches()).toHaveLength(0);
+  f.store.dispose();
+});
+
+it("invalidates a global read across logout and never revives a cached permission", async () => {
+  const f = fixture();
+  let finish!: (value: unknown) => void;
+  f.invoke.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+  f.store.reconcile(source());
+  await vi.waitFor(() => expect(finish).toBeDefined());
+  f.store.reconcile({...source(), hydratedFromCache:true});
+  finish({items:[{...item("late"), watchId:"gw", streamIncarnation:"gw", offerSeq:0}]});
+  await Promise.resolve();
+  expect(f.store.getPendingSnapshot()).toHaveLength(0);
+  f.store.dispose();
+});
+
+it("coalesces concurrent permission changes and refuses the replaced offer", async () => {
+  const f = fixture();
+  const offer = {...item("reused"), watchId:"first", streamIncarnation:"first", offerSeq:0};
+  let finish!: (value: unknown) => void;
+  f.invoke.mockImplementation(async (verb) => verb === "hook_requests_global" ? {items:[offer]} : {});
+  f.store.reconcile(source());
+  await vi.waitFor(() => expect(f.store.getPendingSnapshot()).toHaveLength(1));
+  const old = f.store.getPendingSnapshot()[0]!;
+  f.invoke.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+  const pending = f.store.refreshPermissions();
+  await vi.waitFor(() => expect(finish).toBeDefined());
+  void f.store.refreshPermissions();
+  void f.store.refreshPermissions();
+  const updated = {...offer, watchId:"second", streamIncarnation:"second"};
+  f.invoke.mockResolvedValueOnce({items:[updated]});
+  finish({items:[offer]});
+  await pending;
+  expect(f.store.getPendingSnapshot()[0]?.streamIncarnation).toBe("second");
+  await expect(f.store.reply(old, selected)).rejects.toThrow(/no longer/);
+  expect(f.invoke.mock.calls.filter(([command]) => command === "hook_requests_global")).toHaveLength(3);
+  f.store.dispose();
+});
+
 function fixture() {
   const invoke = vi.fn().mockResolvedValue({ ok: true });
   const openSurface = vi.fn();
@@ -376,13 +447,15 @@ describe("hook request ownership", () => {
         ...edit,
         params: {
           ...edit.params,
-          options: [...edit.params.options, { ...option, optionId: "another-allow" }],
+          options: [...edit.params.options, { ...option, optionId: "another-allow" },
+            { kind: "allow_always", optionId: "cancel", name: "Always allow" }],
         },
       };
       f.emit(watch, snap([ambiguousEdit, signIn], "reconnect"));
       f.emit(watch, snap([ambiguousEdit, signIn], "reconnect"));
       expect(waiting.getSnapshot().map((row) => row.kind)).toEqual(["edit", "sign-in"]);
       expect(waiting.getSnapshot()[0].quickActions).toBeUndefined();
+      expect(waiting.getSnapshot()[0].toastActions).toEqual(["once", "no", "another-allow"]);
       await expect(initial[1].control.respond("no")).rejects.toThrow("no longer answerable");
       expect(f.invoke.mock.calls.filter(([verb]) => verb === "hook_request_reply")).toHaveLength(0);
       f.invoke.mockResolvedValue({

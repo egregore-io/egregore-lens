@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 from collections import deque
 from dataclasses import dataclass
 from typing import Any
@@ -15,6 +16,7 @@ from pydantic import ValidationError
 
 from ..config import NexusAuth, normalize_gateway_url
 from ..errors import NexusProtocolError
+from ..send_timing import SendTiming, current_send
 from ..models.hook_requests import HOOK_FRAMES
 from ..models.sessions import FrozenSessionModelSelection, PromptOutcome, QueueCommand, QueueReceipt, QueueSnapshot, TerminalCommandReceipt
 
@@ -166,6 +168,7 @@ class SessionStream:
         self._outbound_event = asyncio.Event()
         self._binding_ready = asyncio.Event()
         self._pending: dict[str, dict[str, Any]] = {}
+        self._send_timings: dict[str, SendTiming] = {}
         self._queued_ids: set[str] = set()
         self._attempted_inputs: set[str] = set()
         self._input_results: dict[str, dict[str, Any]] = {}
@@ -221,6 +224,7 @@ class SessionStream:
         *,
         client_message_id: str,
         model_selection: FrozenSessionModelSelection | None = None,
+        metadata: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         frame: dict[str, Any] = {
             "t": "input",
@@ -229,6 +233,8 @@ class SessionStream:
             "agentId": self.target.agent_id,
             "expectedSessionId": self.target.session_id,
         }
+        if metadata is not None:
+            frame["metadata"] = metadata
         if model_selection is not None:
             try:
                 selection = FrozenSessionModelSelection.model_validate(
@@ -357,6 +363,9 @@ class SessionStream:
                 f"{correlation_id} is already awaiting acknowledgement"
             )
         self._pending[correlation_id] = frame
+        if frame["t"] in ("input", "steer") and (timing := current_send.get()):
+            timing.queued = time.monotonic_ns()
+            self._send_timings[correlation_id] = timing
         self._queued_ids.add(correlation_id)
         self._enqueue(frame)
         return frame
@@ -831,6 +840,7 @@ class SessionStream:
 
     def _settle(self, correlation_id: str) -> None:
         self._pending.pop(correlation_id, None)
+        self._send_timings.pop(correlation_id, None)
         self._attempted_inputs.discard(correlation_id)
         self._queued_ids.discard(correlation_id)
         self._outbound = deque(
@@ -924,6 +934,8 @@ class SessionStream:
             # canceled. Inspect the original ID afterwards; never replay input.
             if frame.get("t") in ("input", "steer"):
                 self.mark_sent(frame)
+                if timing := self._send_timings.pop(correlation, None):
+                    timing.emit("submit")
             try:
                 await websocket.send_json(frame)
             except BaseException:

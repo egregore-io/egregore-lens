@@ -15,6 +15,8 @@ import type { ProjectFleetLinkMember, ProjectFleetSessionMember } from "./projec
 import { ProjectActivityPanel } from "./ProjectActivityPanel";
 
 const mockOpenTaskTab = vi.fn();
+const buildFeatures = vi.hoisted(() => ({ egregoreChatEnabled: true }));
+vi.mock("@/lib/buildFeatures", () => buildFeatures);
 
 vi.mock("@/ui/extensions/host", async () => {
   const actual = await vi.importActual<typeof import("@/ui/extensions/host")>("@/ui/extensions/host");
@@ -158,13 +160,15 @@ describe("ProjectActivityPanel", () => {
 
   afterEach(() => {
     cleanup();
+    buildFeatures.egregoreChatEnabled = true;
   });
 
   beforeEach(() => {
     mockOpenTaskTab.mockReset();
   });
 
-  it("renders Working now with Nexus-linked agents, waiting-on-Operator state, idle exclusion, and clickable ticket chips", async () => {
+  it.each([true, false])("opens Nexus-linked agents and tickets with native chat enabled: %s", async enabled => {
+    buildFeatures.egregoreChatEnabled = enabled;
     const onOpenSession = vi.fn();
     const onOpenLinkMember = vi.fn();
     const fetcher = vi.fn(async (): Promise<ProjectActivityListResult> => ({
@@ -203,13 +207,13 @@ describe("ProjectActivityPanel", () => {
     const workingList = await screen.findByRole("list", { name: "Agents working now" });
     expect(within(workingList).getByText("quartz")).toBeTruthy();
     expect(within(workingList).getByText("triage")).toBeTruthy();
-    expect(within(workingList).getByText("prism")).toBeTruthy();
+    expect(Boolean(within(workingList).queryByText("prism"))).toBe(enabled);
     expect(within(workingList).queryByText("idle-link")).toBeNull();
     expect(within(workingList).queryByText("offline-link")).toBeNull();
     expect(within(workingList).queryByText("idle-sess")).toBeNull();
 
     // State labels
-    expect(within(workingList).getAllByText("working").length).toBeGreaterThanOrEqual(2);
+    expect(within(workingList).getAllByText("working")).toHaveLength(enabled ? 2 : 1);
     expect(within(workingList).getByText("waiting on Owner").dataset.activityTone).toBe("warning");
 
     // Ticket chip for quartz opens T-306 in right rail without triggering link open

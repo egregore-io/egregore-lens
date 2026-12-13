@@ -782,6 +782,21 @@
     color: var(--lens-good);
   }
 
+  /* T-981 r2.1: a Discuss note's recipients, owner first: avatar and @name. */
+  .lens-decision-recipient {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--lens-space-1);
+    margin-inline-end: var(--lens-space-1);
+    color: var(--lens-text-primary);
+  }
+
+  .lens-decision-recipient-avatar {
+    width: var(--lens-space-3);
+    height: var(--lens-space-3);
+    flex: none;
+  }
+
   .lens-projects-decision-discuss {
     grid-column: 2 / -1;
     min-width: 0;

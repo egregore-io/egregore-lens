@@ -1,116 +1,119 @@
-// Who a comment goes to when nobody chose (C40 "Sending to an agent", the
-// explicit-choice cut and its successors, Bravo 2026-11-24): one rule, shared
-// by the panel's composers and by the decision note sender, so a host's
-// "Send to <agent>" button can never pick differently from the panel.
+// Who a comment goes to, as the composer shows it before Send (C40 "Sending to an agent";
+// Owner's rule of 2026-12-10): the owner first, then each agent the text @mentions. The
+// composer's chips, "Send to …" label and autocomplete read this; the send itself resolves
+// again from live data at the click (`resolveCommentRecipients` in sendComment.ts), so what
+// is shown here never pins a name to an agent.
 import type { CommentDelivery, CommentDeliveryTarget } from "@/ports/comments/CommentDeliveryPort";
-import type { CommentRecipientInput } from "@/ports/comments/CommentsPort";
-import { sameRecipient, type CommentThreadState } from "./useCommentThreads";
-
-/** Several registered recipients: each comment names who it goes to (no group send by default). */
-export const CHOOSE_SEVERAL = "Several agents are on this thread. Choose who this comment goes to.";
-/** Who the thread goes to could not be read: never "no one", so never a default. */
-export const UNKNOWN_READ = "Lens could not read who this thread goes to. Save only, or try again.";
-/** The thread's recipients are not linked to this project: no substitute. */
-export const NOT_LINKED_HERE = "The agents on this thread are not linked to this project.";
-/** Removed records were not read (an active-only membership port): no manager or assignee is offered. */
-export const REMOVALS_UNKNOWN = "Lens cannot tell whether an agent was removed from this thread. Choose who it goes to, or save only.";
+import { mentionedIn, type MentionCandidate } from "./CommentMentions";
+import { targetsInPickerOrder } from "./CommentThreadParts";
+import { allTargetsOf, resolveCommentRecipients } from "./sendComment";
 
 /**
- * Who a draft goes to: `targets` undefined while it cannot be known (or
- * needs a choice, with `note` saying why), `[]` for Save only. `registers`:
- * sending also adds them to the thread (the button must say so).
+ * Who a draft goes to as of now: `targets` undefined while it cannot be known (the delivery
+ * is still loading; `note` says why, if anything), `[]` for Save only.
  */
 export type RecipientDecision = {
   targets: readonly CommentDeliveryTarget[] | undefined;
   note: string | null;
-  registers: boolean;
-  /**
-   * Of `targets`, the agents this send adds to a thread that already has
-   * recipients (an @mention of a linked agent not on it, T-968). Absent: all
-   * of `targets` join when `registers`, none otherwise.
-   */
-  joins?: readonly CommentDeliveryTarget[];
 };
 
-export const SAVE_ONLY: RecipientDecision = { targets: [], note: null, registers: false };
-export const WAITING: RecipientDecision = { targets: undefined, note: null, registers: false };
+export const SAVE_ONLY: RecipientDecision = { targets: [], note: null };
+export const WAITING: RecipientDecision = { targets: undefined, note: null };
 
-/** The delivery's target for a registered identity, or null when it is not linked here. */
-export function linkedTargetOf(
-  targets: readonly CommentDeliveryTarget[],
-  recipient: CommentRecipientInput,
-): CommentDeliveryTarget | null {
-  return targets.find((target) => sameRecipient(target.recipient, recipient)) ?? null;
+/** Every target a comment may reach: the project's linked agents, then live roster agents. */
+export function deliveryTargetsOf(delivery: CommentDelivery | null | undefined): CommentDeliveryTarget[] {
+  return allTargetsOf(delivery);
 }
 
-/** The thread's registered recipients that are linked here, with their rows. */
-export function membersOf(
-  targets: readonly CommentDeliveryTarget[],
-  entry: CommentThreadState,
-): { target: CommentDeliveryTarget; rowId: string }[] {
-  return entry.recipients.flatMap((row) => {
-    const target = linkedTargetOf(targets, row);
-    return target ? [{ target, rowId: row.id }] : [];
-  });
+/** The subject's owner (a task's assignee, a file's owner), when it is a target here. */
+export function ownerOf(delivery: CommentDelivery | null | undefined): CommentDeliveryTarget | null {
+  if (!delivery?.ownerLinkId) return null;
+  return allTargetsOf(delivery).find((target) => target.linkId === delivery.ownerLinkId) ?? null;
 }
 
-/** link id → thread recipient row, for the thread's registered recipients (sent through their rows). */
-export function registeredOf(
-  targets: readonly CommentDeliveryTarget[],
-  entry: CommentThreadState | null,
-): Record<string, string> {
-  return entry ? Object.fromEntries(membersOf(targets, entry).map((member) => [member.target.linkId, member.rowId])) : {};
+/** One agent a comment can @mention: its chip candidate and the target it routes to. */
+export type MentionTarget = { candidate: MentionCandidate; target: CommentDeliveryTarget };
+
+/**
+ * The agents a comment can @mention (A-137 to A-140; T-1073 / T-1055 / T-978), shared by the
+ * panel and the decision note sender so both read a mention as the same agent: linked
+ * project agents first (the project manager first), then unlinked live Gateway agents
+ * (`rosterTargets`), so @mentions route even when an agent is not linked to the project or
+ * there is no project. Same-name targets are deduped to the single best live identity.
+ */
+export function mentionTargetsOf(delivery: CommentDelivery): MentionTarget[] {
+  const targets = delivery.targets;
+  const rosterTargets = delivery.rosterTargets ?? [];
+  const projectManager = delivery.projectManagerLinkId ?? null;
+  const ownerId = delivery.ownerLinkId ?? null;
+  const stateScore = (state: CommentDeliveryTarget["state"]): number => {
+    if (state === "online") return 100;
+    if (state === "offline") return 80;
+    if (state === "unresolved") return 10;
+    return 0;
+  };
+  const candidateScore = (target: CommentDeliveryTarget, isDirect: boolean): number => {
+    let score = stateScore(target.state);
+    if (target.linkId === ownerId) score += 1000;
+    if (!target.shadowedByRoster) score += 40;
+    if (target.linkId === projectManager) score += 20;
+    if (!isDirect) score += 10;
+    return score;
+  };
+  const ordered: Array<{ target: CommentDeliveryTarget; isDirect: boolean }> = [
+    ...targetsInPickerOrder(targets, projectManager)
+      .filter((target) => !target.shadowedByRoster || target.linkId === ownerId)
+      .map((target) => ({ target, isDirect: Boolean(target.direct) })),
+    ...rosterTargets.map((target) => ({ target, isDirect: true })),
+  ];
+  const bestByName = new Map<string, { index: number; score: number }>();
+  const deduped: Array<{ target: CommentDeliveryTarget; isDirect: boolean }> = [];
+  for (const item of ordered) {
+    const nameKey = item.target.label.replace(/^@/, "").trim().toLowerCase();
+    if (!nameKey) {
+      deduped.push(item);
+      continue;
+    }
+    const score = candidateScore(item.target, item.isDirect);
+    const prev = bestByName.get(nameKey);
+    if (!prev) {
+      bestByName.set(nameKey, { index: deduped.length, score });
+      deduped.push(item);
+    } else if (score > prev.score) {
+      deduped[prev.index] = item;
+      bestByName.set(nameKey, { index: prev.index, score });
+    }
+  }
+  return deduped.map(({ target, isDirect }) => ({
+    target,
+    candidate: {
+      key: target.linkId,
+      label: target.label,
+      seed: target.direct?.agentId ?? target.recipient.targetId,
+      pm: !isDirect && target.linkId === projectManager,
+      projectId: isDirect ? null : target.recipient.projectId,
+      note: isDirect && targets.some((candidate) => !candidate.direct) ? "direct · not in project" : null,
+    },
+  }));
 }
 
-/** Removed from this thread and not added back: out of every default on it. */
-export function removedFrom(entry: CommentThreadState, target: CommentDeliveryTarget): boolean {
-  return entry.removedRecipients.some((row) => sameRecipient(row, target.recipient))
-    && !entry.recipients.some((row) => sameRecipient(row, target.recipient));
+/** The targets `text` @mentions, by the shared tokenizer (exactly the chips it shows). */
+export function mentionedTargetsIn(text: string, mentionTargets: readonly MentionTarget[]): CommentDeliveryTarget[] {
+  const keys = new Set(mentionedIn(text, mentionTargets.map(({ candidate }) => candidate)).map((candidate) => candidate.key));
+  return mentionTargets.filter(({ candidate }) => keys.has(candidate.key)).map(({ target }) => target);
 }
 
 /**
- * The default when the person has made no choice:
+ * Who `text` would go to if sent now (the composer's preview; T-981, Owner 12-10):
  * - No delivery (or a port that cannot send, passed as null): Save only.
- * - The delivery's defaults still loading: not known.
- * - A new thread: the asking agent, then the project manager, then the
- *   assignee, added to it; else Save only.
- * - A thread whose membership is unread, failed or incomplete: never "none".
- * - Its registered rows, counted BEFORE filtering to linked agents: several
- *   need a choice; one is the default if linked here; none, with removals
- *   known: the asking agent, then the project manager, then the assignee (not
- *   removed), added; else Save only.
+ * - The delivery still loading: not known.
+ * - Else the owner (by its exact id, if it is a live agent) then each live agent the text
+ *   @mentions, as `resolveCommentRecipients` reads them; nobody: Save only.
+ * Send resolves again at the click; this is display only.
  */
-export function defaultDecision(
-  delivery: CommentDelivery | null,
-  entry: CommentThreadState | null,
-): RecipientDecision {
+export function recipientsDecision(delivery: CommentDelivery | null, text: string): RecipientDecision {
   if (!delivery) return SAVE_ONLY;
   if (delivery.loading) return WAITING;
-  const { targets } = delivery;
-  const rosterTargets = delivery.rosterTargets ?? [];
-  const allTargets = rosterTargets.length ? [...targets, ...rosterTargets] : targets;
-  const asker = delivery.askerLinkId ? allTargets.find((target) => target.linkId === delivery.askerLinkId) : undefined;
-  const projectManager = targets.find((target) => target.linkId === delivery.projectManagerLinkId);
-  const assignee = delivery.assigneeLinkId ? allTargets.find((target) => target.linkId === delivery.assigneeLinkId) : undefined;
-  if (!entry) {
-    const fallback = asker ?? projectManager ?? assignee;
-    return fallback ? { targets: [fallback], note: null, registers: !fallback.direct } : SAVE_ONLY;
-  }
-  const unread = membershipUnread(entry);
-  if (unread) return unread;
-  if (entry.recipients.length > 1) return { targets: undefined, note: CHOOSE_SEVERAL, registers: false };
-  if (entry.recipients.length === 1) {
-    const only = linkedTargetOf(targets, entry.recipients[0]!);
-    return only ? { targets: [only], note: null, registers: false } : { targets: [], note: NOT_LINKED_HERE, registers: false };
-  }
-  if (!entry.removalsKnown) return { targets: undefined, note: REMOVALS_UNKNOWN, registers: false };
-  const fallback = [asker, projectManager, assignee].find((target) => target && !removedFrom(entry, target));
-  return fallback ? { targets: [fallback], note: null, registers: !fallback.direct } : SAVE_ONLY;
-}
-
-/** A thread whose membership is not known yet (or could not be read): its decision, else null. */
-export function membershipUnread(entry: CommentThreadState): RecipientDecision | null {
-  if (entry.recipientsError) return { targets: undefined, note: UNKNOWN_READ, registers: false };
-  if (!entry.recipientsLoaded || !entry.membershipKnown) return WAITING;
-  return null;
+  const { recipients } = resolveCommentRecipients(delivery, text);
+  return { targets: recipients.map(({ target }) => target), note: null };
 }

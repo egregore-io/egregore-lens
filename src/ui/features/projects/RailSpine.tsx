@@ -1,3 +1,4 @@
+import { egregoreChatEnabled } from "@/lib/buildFeatures";
 import type { ReactNode } from "react";
 import {
   ClipboardList,
@@ -119,14 +120,14 @@ export function RailSpine({
           <FolderKanban className="lens-rail-icon" />
         </SpineButton>
       )}
-      <SpineButton
+      {egregoreChatEnabled && <SpineButton
         label="Chat"
         active={activeDestination === "chat"}
         peek={renderPeek?.("sessions")}
         onClick={onOpenChat}
       >
         <MessageSquare className="lens-rail-icon" />
-      </SpineButton>
+      </SpineButton>}
       {editor ? (
         <SpineButton label={FILES_IN_CENTER_TITLE} active={editor.active} onClick={editor.open}>
           <FilePenLine className="lens-rail-icon" aria-hidden="true" />
@@ -151,13 +152,13 @@ export function RailSpine({
           <BoardIcon className="lens-rail-icon" />
         </SpineButton>
       ) : null}
-      <SpineButton
+      {egregoreChatEnabled && <SpineButton
         label="New agent session"
         disabled={!ready}
         onClick={onNewChat}
       >
         <Plus className="lens-rail-icon" />
-      </SpineButton>
+      </SpineButton>}
       <SpineButton
         label="Plugins"
         active={activeDestination === "plugins"}

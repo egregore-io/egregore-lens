@@ -1,7 +1,7 @@
 import { useEffect, useRef, type ReactNode } from "react";
 import { useComposerDrafts, type ComposerDraft } from "./ComposerDraft";
 import { AuxiliaryChatBar } from "./AuxiliaryChatBar";
-import { ComposerInput } from "./ComposerInput";
+import { ComposerInput, type ComposerDraftAction } from "./ComposerInput";
 import { useChatContract } from "../chatContractContext";
 import type { ChatContract } from "@/ui/workbench/contracts";
 import { useDraftChatVisit } from "@/stores/session/chatPanes/nativeSessionOwnership";
@@ -21,6 +21,7 @@ export function Composer({
   defaultValue,
   onChange,
   draftStore,
+  draftAction,
   actionBand,
   noticeBand,
   allowMentions = true,
@@ -28,6 +29,7 @@ export function Composer({
   defaultValue?: string;
   onChange?: (value: string) => void;
   draftStore?: ComposerDraft;
+  draftAction?: ComposerDraftAction;
   actionBand?: ReactNode;
   noticeBand?: ReactNode;
   allowMentions?: boolean;
@@ -73,7 +75,7 @@ export function Composer({
       <div className="lens-chat-bar-column lens-composer-column u-stack">
         <AuxiliaryChatBar actionBand={actionBand} noticeBand={noticeBand} showWorkingState>
           <div className="lens-docked-composer lens-composer-shell u-stack u-relative">
-            <ComposerInput defaultValue={defaultValue} onChange={onChange} draftStore={ownedDraft} allowMentions={allowMentions} />
+            <ComposerInput defaultValue={defaultValue} onChange={onChange} draftStore={ownedDraft} draftAction={draftAction} allowMentions={allowMentions} />
           </div>
         </AuxiliaryChatBar>
       </div>

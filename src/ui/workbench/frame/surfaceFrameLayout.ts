@@ -59,6 +59,12 @@ function effectiveRegionTree(
   return null;
 }
 
+/** A review has a full-width toolbar. Sharing the strip would squeeze
+ * all tabs out of view. Both the strip and the tile use this decision. */
+export function usesRailStripSeat(surface: SurfaceInstance): boolean {
+  return surface.kind !== "mockups";
+}
+
 /** Where a tiled surface is drawn now: main alone, a split pane, or a rail
  *  tab. T-910 r2: the one placement lookup for a surface (the frame hotkeys
  *  and every tab menu's header and move items read it). */

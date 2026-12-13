@@ -4,6 +4,7 @@
 // events. Framework-free: React surfaces subscribe via `subscribe()`.
 
 import type { PluginContext } from "./plugin-api";
+import { phoneCacheActive } from "@/lib/phoneCache";
 import type {
   NexusMember,
   NexusRuntime,
@@ -103,7 +104,7 @@ export type DestructiveAgentConsent = Readonly<{
  * remain admitted.
  */
 export function isRosterCurrentForAuthority(snapshot: NexusSnapshot): boolean {
-  if (snapshot.gatewayOffline || snapshot.status?.connected !== true) return false;
+  if (snapshot.hydratedFromCache || snapshot.gatewayOffline || snapshot.status?.connected !== true) return false;
   if (snapshot.errors.members !== undefined) return false;
   if (
     (snapshot.sourceEpoch !== undefined || snapshot.rosterEpoch !== undefined) &&
@@ -120,7 +121,7 @@ export function isRosterCurrentForAuthority(snapshot: NexusSnapshot): boolean {
  * failed threads read never authorizes channel mutations from retained rows.
  */
 export function isThreadsCurrentForAuthority(snapshot: NexusSnapshot): boolean {
-  if (snapshot.gatewayOffline || snapshot.status?.connected !== true) return false;
+  if (snapshot.hydratedFromCache || snapshot.gatewayOffline || snapshot.status?.connected !== true) return false;
   if (snapshot.errors.threads !== undefined) return false;
   if (
     (snapshot.sourceEpoch !== undefined || snapshot.rosterEpoch !== undefined) &&
@@ -188,6 +189,11 @@ function viewerAuthorityKeyFromStatus(status: NexusStatus | null): string | null
     status.localOperatorName,
     status.localOperatorProject,
   );
+}
+
+function hasPhoneViewer(status: NexusStatus): boolean {
+  return Boolean(status.connected && status.writeAuthenticated === true &&
+    status.localOperatorName?.trim() && status.localOperatorProject?.trim());
 }
 
 export function viewerAuthorityKey(gateway: string, authenticated: boolean, name?: string | null, project?: string | null): string {
@@ -775,7 +781,7 @@ export class NexusStore {
         this.clearPendingStatusFlush();
       }
       this.announcedAuthority = undefined;
-      this.announcedViewerAuthority = undefined;
+      this.announcedStatus = undefined;
     }
     if (patch.gatewayOffline === true || options.rosterRead) {
       this.clearPendingStatusFlush();
@@ -791,6 +797,7 @@ export class NexusStore {
       !next.gatewayOffline &&
       next.status?.connected === true &&
       next.status.gatewayUrl &&
+      (!phoneCacheActive() || hasPhoneViewer(next.status)) &&
       next.rosterEpoch === (next.sourceEpoch ?? 0) &&
       (options.rosterRead ||
         next.members !== prev.members ||
@@ -810,12 +817,35 @@ export class NexusStore {
   // The authority a returned status named, already given its own epoch but
   // not yet published (it is published with its roster).
   private announcedAuthority: string | null | undefined = undefined;
-  private announcedViewerAuthority: string | null | undefined = undefined;
+  private announcedStatus?: NexusStatus;
+
+  // A cold phone can already paint its exact cached roster while the live
+  // roster loads. Use the same live status proof for display reads only;
+  // actions still require the fully published snapshot.
+  get cacheStatus(): NexusStatus | null {
+    return this.replacingPublishedAuthority ? null : this.announcedStatus ?? this.snapshot.status;
+  }
+
+  /** Only a confirmed phone viewer can browse exact saved pages before the
+   * first roster arrives. This never publishes status or proves a live lane. */
+  get phoneRosterPreviewGateway(): string | null {
+    const status = this.announcedStatus;
+    if (this.disposed || !this.snapshot.hydratedFromCache || this.snapshot.status ||
+        this.snapshot.gatewayOffline || !phoneCacheActive() || status?.recordingMode !== "gateway" ||
+        !hasPhoneViewer(status)) return null;
+    return status.gatewayUrl ?? null;
+  }
+
+  private retireColdRoster(): Partial<NexusSnapshot> {
+    return this.snapshot.hydratedFromCache && !this.snapshot.status
+      ? { members: [], threads: [], runtimes: [], avatars: new Map(), hydratedFromCache: false }
+      : {};
+  }
 
   /** The status response retires a different viewer immediately, even before
    * the first roster publishes it. Only a genuinely cold store has no proof yet. */
   get cacheAuthority(): string | null | undefined {
-    if (this.announcedAuthority !== undefined) return this.announcedViewerAuthority;
+    if (this.announcedStatus) return viewerAuthorityKeyFromStatus(this.announcedStatus);
     if (!this.snapshot.status && !this.snapshot.sourceEpoch) return undefined;
     return viewerAuthorityKeyFromStatus(this.offlineViewer ?? this.snapshot.status);
   }
@@ -892,9 +922,10 @@ export class NexusStore {
     }
     if (key === sourceAuthorityKey(this.snapshot.status) || key === this.announcedAuthority) return;
     this.announcedAuthority = key;
-    this.announcedViewerAuthority = viewerAuthorityKeyFromStatus(status);
+    this.announcedStatus = status;
     const prev = this.snapshot;
-    this.snapshot = { ...this.snapshot, sourceEpoch: (this.snapshot.sourceEpoch ?? 0) + 1, rosterEpoch: null };
+    this.snapshot = { ...this.snapshot, ...this.retireColdRoster(),
+      sourceEpoch: (this.snapshot.sourceEpoch ?? 0) + 1, rosterEpoch: null };
     for (const listener of this.listeners) listener();
     this.notifyScopedListeners(prev, this.snapshot);
   }
@@ -912,13 +943,14 @@ export class NexusStore {
     this.refreshFollowUp = null;
     followUp?.resolve();
     this.announcedAuthority = undefined;
-    this.announcedViewerAuthority = undefined;
+    this.announcedStatus = undefined;
     if (this.offlineViewer) { this.revokeOfflineView(); return; }
     this.pushUnsupportedGateway = null;
     this.pendingPushCapability = null;
     const prev = this.snapshot;
     this.snapshot = {
       ...this.snapshot,
+      ...this.retireColdRoster(),
       sourceEpoch: (this.snapshot.sourceEpoch ?? 0) + 1,
       rosterEpoch: null,
       ...(this.snapshot.gatewayPushUnsupported
@@ -1286,6 +1318,7 @@ export class NexusStore {
       this.snapshot.members.length === 0 &&
       this.snapshot.threads.length === 0 &&
       !this.offlineViewer &&
+      (!phoneCacheActive() || (this.snapshot.status === null && hasPhoneViewer(status))) &&
       status.gatewayUrl
     ) {
       const cached = readCachedFleetStatus(status.gatewayUrl, viewerCacheKey(status));
@@ -1390,7 +1423,10 @@ export class NexusStore {
         );
       }
     }
-    const visibleServerMembers = (members?.members ?? this.snapshot.members).filter(
+    // A failed first read must not promote a cached row to live evidence
+    // alongside a connected status. Retention applies to proved rows only.
+    const fromCache = this.snapshot.hydratedFromCache === true;
+    const visibleServerMembers = (members?.members ?? (fromCache ? [] : this.snapshot.members)).filter(
       (member) => !this.isMemberTombstoned(member, currentGateway),
     );
     const refreshedMembers = visibleServerMembers.map((member) => {
@@ -1442,7 +1478,8 @@ export class NexusStore {
         gatewayOffline: false,
         ...(previous.statusRetryPending ? { statusRetryPending: false } : {}),
         status: sameValue(previous.status, status),
-        threads: threads ? sameRows(previous.threads, threads.threads, threadRowKey) : previous.threads,
+        threads: threads ? sameRows(previous.threads, threads.threads, threadRowKey) : fromCache ? [] : previous.threads,
+        ...(fromCache ? { hydratedFromCache: false } : {}),
         members: nextMembers,
         runtimes: sameValue(previous.runtimes, reconciledRuntimes),
         runtimesAuthoritative: runtimesResult.authoritative,

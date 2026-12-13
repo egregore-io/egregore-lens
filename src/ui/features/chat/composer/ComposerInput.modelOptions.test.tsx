@@ -12,6 +12,8 @@ import { NativeModelSwitchOutcomeError } from "../../../../../plugins/lens.nexus
 import type { NativeChoice } from "../../../../../plugins/lens.nexus/ui/acpModelCatalog";
 import { ChatContractProvider } from "../chatContractContext";
 import { ComposerInput } from "./ComposerInput";
+import { PhoneTitleSlot } from "@/ui/workbench/frame/phoneTitleSlot";
+import { SurfaceFrameContext } from "@/ui/workbench/frame/surfaceHeader";
 
 vi.mock("@/lib/interactionLog", { spy: true });
 vi.mock("@/stores/toasts", { spy: true });
@@ -86,21 +88,126 @@ const levels = (select = vi.fn()): ChatModelOptions => ({
 describe("composer model options column", () => {
   afterEach(cleanup);
 
+  it("keeps the phone identity in the header and moves live controls into its Agent sheet", async () => {
+    document.documentElement.dataset.lensMobile = "true";
+    vi.stubGlobal("matchMedia", () => ({ matches: true, addEventListener() {}, removeEventListener() {} }));
+    const sheet = document.createElement("div");
+    document.body.append(sheet);
+    try {
+      const select = vi.fn(), onOpen = vi.fn();
+      const agent = { open: vi.fn(), close: vi.fn(), target: null as HTMLElement | null };
+      const contract = buildContract({ modelOptions: levels(select) });
+      contract.core.composer.terminalDoor = { label: "Open triage's terminal", onOpen };
+      const header = render(<PhoneTitleSlot surfaceId="chat" title="triage" agent={agent} />);
+      render(<SurfaceFrameContext.Provider value={{ key: "chat", placement: "main", underAppHeader: true }}>
+        <ChatContractProvider contract={contract}><ComposerInput /></ChatContractProvider>
+      </SurfaceFrameContext.Provider>);
+      expect(header.container.textContent).toBe("triage · GPT-5.5");
+      expect(header.container.querySelectorAll("button")).toHaveLength(1);
+      fireEvent.click(screen.getByRole("button", { name: /trisha/ }));
+      expect(agent.open).toHaveBeenCalledOnce();
+      expect(screen.queryByRole("menu")).toBeNull();
+      header.rerender(<PhoneTitleSlot surfaceId="chat" title="triage" agent={{ ...agent, target: sheet }} />);
+      const slider = screen.getByRole("slider", { name: "Effort" });
+      expect(sheet.contains(slider)).toBe(true);
+      fireEvent.change(slider, { target: { value: "2" } });
+      await waitFor(() => expect(select).toHaveBeenCalledExactlyOnceWith("high"));
+      const picker = screen.getByRole("button", { name: /Model.*GPT/ });
+      expect(sheet.contains(picker)).toBe(true);
+      fireEvent.pointerDown(picker, { button: 0, ctrlKey: false });
+      fireEvent.click(picker);
+      const search = await screen.findByRole("textbox", { name: "Search models" });
+      expect(document.querySelectorAll(".lens-effort-slider")).toHaveLength(1);
+      fireEvent.keyDown(search, { key: "Escape" });
+      await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+      fireEvent.click(screen.getByRole("button", { name: "Open triage's terminal" }));
+      expect(onOpen).toHaveBeenCalledExactlyOnceWith({ trusted: false });
+      expect(agent.close).toHaveBeenCalledOnce();
+      header.rerender(<PhoneTitleSlot surfaceId="other" title="other" />);
+      expect(sheet.childElementCount).toBe(0);
+    } finally {
+      sheet.remove();
+      delete document.documentElement.dataset.lensMobile;
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("keeps Add content, draft and Send in one phone row, with model and effort in the active header", async () => {
+    document.documentElement.dataset.lensMobile = "true";
+    vi.stubGlobal("matchMedia", () => ({ matches: true, addEventListener() {}, removeEventListener() {} }));
+    try {
+      const select = vi.fn();
+      const onBrief = vi.fn();
+      const contract = buildContract({ modelOptions: levels(select) });
+      const header = render(<PhoneTitleSlot surfaceId="other" title="other" />);
+      render(<SurfaceFrameContext.Provider value={{ key: "chat", placement: "main", underAppHeader: true }}>
+        <ChatContractProvider contract={contract}><ComposerInput /></ChatContractProvider>
+      </SurfaceFrameContext.Provider>);
+      expect(header.container.textContent).toBe("");
+      header.rerender(<PhoneTitleSlot surfaceId="chat" title="triage" onBrief={onBrief} />);
+      expect(header.container.textContent).toBe("triage · GPT-5.5");
+      const input = screen.getByRole("textbox") as HTMLTextAreaElement;
+      expect(input.placeholder).toBe("Message triage");
+      const row = input.closest(".lens-composer-chrome");
+      const add = screen.getByRole("button", { name: "Add content" });
+      expect(input.rows).toBe(1);
+      expect(row?.contains(add)).toBe(true);
+      expect(row?.contains(screen.getByRole("button", { name: "Send" }))).toBe(true);
+      expect(row?.querySelectorAll("button")).toHaveLength(2);
+      expect(screen.queryByTestId("composer-chip-effort")).toBeNull();
+      fireEvent.change(input, { target: { value: "Still my draft" } });
+      fireEvent.pointerDown(add, { button: 0, ctrlKey: false });
+      const attachment = await screen.findByRole("menuitem", { name: "Add attachment" });
+      expect(attachment.closest('[role="menu"]')?.textContent).not.toContain("GPT-5.5");
+      fireEvent.keyDown(attachment, { key: "Escape" });
+      await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+      openMenu();
+      expect(await screen.findByRole("menuitem", { name: "Agent brief" })).toBeTruthy();
+      const effort = await screen.findByRole("slider", { name: "Effort" });
+      fireEvent.pointerDown(effort, { pointerType: "touch", pointerId: 1 });
+      fireEvent.change(effort, { target: { value: "0" } });
+      fireEvent.change(effort, { target: { value: "2" } });
+      expect(select).not.toHaveBeenCalled();
+      fireEvent.pointerUp(effort, { pointerType: "touch", pointerId: 1 });
+      await waitFor(() => expect(select).toHaveBeenCalledExactlyOnceWith("high"));
+      expect(input.value).toBe("Still my draft");
+      if (!screen.queryByRole("menu")) openMenu();
+      fireEvent.click(await screen.findByRole("menuitem", { name: "Agent brief" }));
+      expect(onBrief).toHaveBeenCalledTimes(1);
+      await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+      openMenu();
+      await screen.findByRole("menuitem", { name: "Agent brief" });
+      header.rerender(<PhoneTitleSlot surfaceId="other" title="other" />);
+      expect(header.container.textContent).toBe("");
+      expect(screen.queryByRole("menu")).toBeNull();
+      header.rerender(<PhoneTitleSlot surfaceId="chat" title="triage" />);
+      expect(screen.queryByRole("menu")).toBeNull();
+    } finally {
+      delete document.documentElement.dataset.lensMobile;
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("names the current effort on the chip", () => {
     composer({ modelOptions: levels() });
     expect(screen.getByTestId("composer-chip-effort").textContent).toBe("Medium");
   });
 
-  it("lists the model's levels under the models and sends a pick", async () => {
+  it("shows a wordless slider under the models and sends a pick", async () => {
     const select = vi.fn();
     composer({ modelOptions: levels(select) });
     openMenu();
     const panel = await screen.findByTestId("composer-model-options");
     // "Reasoning" reads as Effort; the mode reads as Permissions (T-525).
     expect(panel.textContent).toContain("Effort");
-    const medium = screen.getByRole("menuitemradio", { name: "Medium" });
-    expect(medium.getAttribute("aria-checked")).toBe("true");
-    fireEvent.click(screen.getByRole("menuitemradio", { name: "High" }));
+    const slider = screen.getByRole("slider", { name: "Effort" }) as HTMLInputElement;
+    expect(slider.value).toBe("1");
+    expect(slider.getAttribute("aria-valuetext")).toBe("Medium");
+    const track = panel.querySelector(".lens-effort-track");
+    expect(track?.children).toHaveLength(3);
+    expect(track?.textContent).toBe("");
+    expect(screen.queryByRole("menuitemradio", { name: "Medium" })).toBeNull();
+    fireEvent.change(slider, { target: { value: "2" } });
     await waitFor(() => expect(select).toHaveBeenCalledWith("high"));
     expect(screen.getByRole("menuitem", { name: "Permissions: Ask first" })).toBeTruthy();
   });
@@ -493,28 +600,28 @@ describe("composer model options column", () => {
 
     fireEvent.click(exitBtn);
     expect(screen.queryByTestId("composer-model-options")).toBeNull();
-    expect(screen.queryByRole("menuitemradio", { name: "Low" })).toBeNull();
+    expect(screen.queryByRole("slider", { name: "Effort" })).toBeNull();
     expect(selectEffort).not.toHaveBeenCalled();
     expect(selectMode).not.toHaveBeenCalled();
   });
 
-  it("rejects a held gesture on an effort segment when the offer is replaced before release, while a fresh press succeeds", async () => {
+  it("rejects a held effort drag when the offer is replaced before release, while a fresh drag succeeds", async () => {
     const selectA = vi.fn();
     const selectB = vi.fn();
     const view = composer({ modelOptions: levels(selectA) });
     openMenu();
-    const highA = await screen.findByRole("menuitemradio", { name: "High" });
-    fireEvent.pointerDown(highA);
+    const sliderA = await screen.findByRole("slider", { name: "Effort" });
+    fireEvent.pointerDown(sliderA, { pointerId: 1 });
+    fireEvent.change(sliderA, { target: { value: "2" } });
     view.rerenderProfile({ modelOptions: levels(selectB) });
-    const highB = screen.getByRole("menuitemradio", { name: "High" });
-    fireEvent.pointerUp(highB);
-    fireEvent.click(highB);
+    const sliderB = screen.getByRole("slider", { name: "Effort" });
+    fireEvent.pointerUp(sliderB, { pointerId: 1 });
     expect(selectA).not.toHaveBeenCalled();
     expect(selectB).not.toHaveBeenCalled();
 
-    fireEvent.pointerDown(highB);
-    fireEvent.pointerUp(highB);
-    fireEvent.click(highB);
+    fireEvent.pointerDown(sliderB, { pointerId: 2 });
+    fireEvent.change(sliderB, { target: { value: "2" } });
+    fireEvent.pointerUp(sliderB, { pointerId: 2 });
     await waitFor(() => expect(selectB).toHaveBeenCalledWith("high"));
     expect(selectB).toHaveBeenCalledTimes(1);
   });
@@ -670,29 +777,42 @@ describe("composer model options column", () => {
     expect(list.querySelectorAll(".lens-composer-model-gap")).toHaveLength(0);
   });
 
-  it("moves focus across enabled effort segments with ArrowLeft and ArrowRight", async () => {
-    const options = levels();
-    composer({
-      modelOptions: {
-        ...options,
-        controls: [{
-          ...options.controls[0],
-          choices: [
-            { id: "low", label: "Low" },
-            { id: "medium", label: "Medium", disabledReason: "Unavailable" },
-            { id: "high", label: "High" },
-          ],
-        }],
-      },
+  it.each([["low", "ArrowRight", "high"], ["high", "ArrowLeft", "low"]])(
+    "skips disabled effort levels from %s with %s", async (current, key, expected) => {
+      const select = vi.fn();
+      const options = levels(select);
+      composer({
+        modelOptions: {
+          ...options,
+          controls: [{
+            ...options.controls[0],
+            current,
+            choices: [
+              { id: "low", label: "Low" },
+              { id: "medium", label: "Medium", disabledReason: "Unavailable" },
+              { id: "high", label: "High" },
+            ],
+          }],
+        },
+      });
+      openMenu();
+      const slider = await screen.findByRole("slider", { name: "Effort" });
+      slider.focus();
+      fireEvent.keyDown(slider, { key });
+      await waitFor(() => expect(select).toHaveBeenCalledExactlyOnceWith(expected));
+      expect(document.activeElement).toBe(slider);
     });
+
+  it("discards a cancelled touch drag without writing a preview value", async () => {
+    const select = vi.fn();
+    composer({ modelOptions: levels(select) });
     openMenu();
-    const low = await screen.findByRole("menuitemradio", { name: "Low" });
-    const high = screen.getByRole("menuitemradio", { name: "High" });
-    low.focus();
-    fireEvent.keyDown(low, { key: "ArrowRight" });
-    expect(document.activeElement).toBe(high);
-    fireEvent.keyDown(high, { key: "ArrowLeft" });
-    expect(document.activeElement).toBe(low);
+    const slider = await screen.findByRole("slider", { name: "Effort" }) as HTMLInputElement;
+    fireEvent.pointerDown(slider, { pointerType: "touch", pointerId: 7 });
+    fireEvent.change(slider, { target: { value: "2" } });
+    fireEvent.pointerCancel(slider, { pointerType: "touch", pointerId: 7 });
+    expect(slider.value).toBe("1");
+    expect(select).not.toHaveBeenCalled();
   });
 
   it("says why there are no levels visibly instead of rendering dead placeholder buttons", async () => {
@@ -730,19 +850,16 @@ describe("composer model options column", () => {
       },
     });
     openMenu();
-    const extraHigh = await screen.findByRole("menuitemradio", { name: "Extra High" });
-    const radios = screen.getAllByRole("menuitemradio");
-    expect(radios.map((radio) => radio.textContent)).toEqual([
-      "Low", "Medium", "High", "Extra High", "Max", "Provider Z", "Provider A",
-    ]);
-    expect(extraHigh.getAttribute("aria-checked")).toBe("true");
+    const slider = await screen.findByRole("slider", { name: "Effort" }) as HTMLInputElement;
+    expect([slider.min, slider.max, slider.step, slider.value]).toEqual(["0", "6", "1", "3"]);
+    expect(slider.getAttribute("aria-valuetext")).toBe("Extra High");
     expect(select).not.toHaveBeenCalled();
-    extraHigh.focus();
-    fireEvent.keyDown(extraHigh, { key: "ArrowLeft" });
-    const high = screen.getByRole("menuitemradio", { name: "High" });
-    expect(document.activeElement).toBe(high);
-    fireEvent.click(high);
-    await waitFor(() => expect(select).toHaveBeenCalledExactlyOnceWith("high"));
+    for (const index of [0, 1, 2, 4, 5, 6]) {
+      fireEvent.change(slider, { target: { value: String(index) } });
+    }
+    await waitFor(() => expect(select.mock.calls.map(([id]) => id)).toEqual([
+      "low", "medium", "high", "max", "provider-z", "provider-a",
+    ]));
   });
 
   it("checks the current choice via activeChoiceId, shows model version, and renders consistent marks including Fable", async () => {
@@ -780,7 +897,7 @@ describe("composer model options column", () => {
     openMenu();
     await screen.findByTestId("composer-model-options");
     expect(screen.getByText("Wait for the model change to finish.")).toBeTruthy();
-    expect(screen.getByRole("menuitemradio", { name: "High" }).getAttribute("aria-disabled")).toBe("true");
+    expect((screen.getByRole("slider", { name: "Effort" }) as HTMLInputElement).disabled).toBe(true);
   });
 
   it.each(["applied-at-idle", "legacy-not-sent"] as const)(
@@ -960,7 +1077,7 @@ describe("read-only model with writable options", () => {
     expect(row.getAttribute("aria-disabled")).toBe("true");
     fireEvent.click(row);
     expect(setModel).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole("menuitemradio", { name: "High" }));
+    fireEvent.change(screen.getByRole("slider", { name: "Effort" }), { target: { value: "2" } });
     await waitFor(() => expect(select).toHaveBeenCalledWith("high"));
   });
 

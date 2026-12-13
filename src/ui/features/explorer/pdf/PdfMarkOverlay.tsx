@@ -11,13 +11,11 @@ import {
 } from "react";
 import {
   AlertCircle,
-  ArrowUp,
   Check,
   GripVertical,
   Maximize2,
   Minimize2,
   RotateCcw,
-  Send,
   Trash2,
   X,
 } from "lucide-react";
@@ -26,7 +24,10 @@ import type { ReviewMark } from "@/runtime/types/reviews";
 import { formatRelativeTime } from "@/ui/design/utils/relativeTime";
 import { isImeComposing, shouldSubmitComposerKey } from "@/ui/design/utils/composerKeys";
 import {
+  MentionText,
   useCommentMentions,
+  withMentionOwner,
+  withOwnerLead,
   type MentionFieldElement,
 } from "@/ui/features/comments/CommentMentions";
 import { ReviewFloatingCardSlot } from "../review/ReviewFloatingCardSlot";
@@ -76,6 +77,7 @@ export function PdfPageMarksLayer({
             className={`pdf-mark-group${isActive ? " is-active" : ""}${
               isResolved ? " is-resolved" : ""
             }${mark.working ? " is-working" : ""}${isReady ? " is-ready" : ""}`}
+            data-state={!isResolved && !isReady && !mark.working && !mark.sent ? "unsent" : undefined}
           >
             <div
               className="pdf-mark-rect"
@@ -173,15 +175,14 @@ export interface PdfMarkFloatingCardProps {
   sendPhase?: PdfAiSendPhase;
   sendError?: string | null;
   busy?: boolean;
+  /** T-1035 slice 1: Save stores the note or reply and never sends it; the Send island sends. */
   onCreateMark: (
     anchor: ReviewAnchor,
     body: string,
-    sendToTarget: CommentDeliveryTarget | null,
   ) => Promise<void> | void;
   onReplyMark: (
     mark: ReviewMark,
     body: string,
-    sendToTarget: CommentDeliveryTarget | null,
   ) => Promise<void> | void;
   onResolveMark: (mark: ReviewMark, resolved: boolean) => Promise<void> | void;
   onDeleteMark: (mark: ReviewMark) => Promise<void> | void;
@@ -242,15 +243,12 @@ function PdfBesideMarkCardBody({
   const bodyScrollRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<MentionFieldElement | null>(null);
 
+  // T-981: the file owner's chip trails in the field while the text names nobody.
+  const ownerLabel = targets.find((target) => target.linkId === selectedLinkId)?.label ?? null;
   const mentionControl = useMemo(
-    () => buildReviewMentionControl(targets),
-    [targets],
+    () => withMentionOwner(buildReviewMentionControl(targets), ownerLabel),
+    [ownerLabel, targets],
   );
-  const mentionedTarget = useMemo(
-    () => resolveReviewMentionTarget(body, targets),
-    [body, targets],
-  );
-  const effectiveSendTarget = mentionedTarget;
   const isBusy = ownerSaving || busy || sendPhase === "saving" || sendPhase === "sending";
   const isResolved = mark?.thread.state === "closed";
   const isReady = Boolean(mark && mark.addressed_version !== null && !isResolved);
@@ -269,8 +267,9 @@ function PdfBesideMarkCardBody({
     setBody("");
   }, [mark?.thread.id, draftAnchor?.page, draftAnchor?.x, draftAnchor?.y]);
 
-  void selectedLinkId;
   void onSelectLinkId;
+  // T-1035 slice 1: Save never sends, so "Saves first" before a send no longer applies here.
+  void dirty;
   void fileOwnerMode;
   void storedRecipientMode;
 
@@ -312,16 +311,20 @@ function PdfBesideMarkCardBody({
     const trimmed = body.trim();
     if (!trimmed || isBusy) return;
     try {
+      // T-981: a note or reply that names nobody is led by the owner's mention (the chip the
+      // box shows); T-981 r2 (C40 / C47 N1): a saved reply too, as a new note.
+      const owner = targets.find((target) => target.linkId === selectedLinkId) ?? null;
       if (draftAnchor) {
-        await onCreateMark(draftAnchor, trimmed, effectiveSendTarget);
+        await onCreateMark(draftAnchor, withOwnerLead(trimmed, owner));
       } else if (mark) {
-        await onReplyMark(mark, trimmed, effectiveSendTarget);
+        await onReplyMark(mark, withOwnerLead(trimmed, owner));
       }
       setBody("");
     } catch {
       // Keep reply text intact if save/send fails.
     }
   };
+
 
   return (
     <section
@@ -435,7 +438,7 @@ function PdfBesideMarkCardBody({
                       <strong>{authorLabel}</strong>
                       <span>{formatRelativeTime(entry.created_at)}</span>
                     </div>
-                    <p className="pdf-beside-entry-body">{entry.body}</p>
+                    <p className="pdf-beside-entry-body"><MentionText text={entry.body} candidates={mentionControl?.candidates ?? []} /></p>
                   </div>
                 </article>
               );
@@ -443,17 +446,8 @@ function PdfBesideMarkCardBody({
           </div>
 
           <form className="pdf-beside-reply-form" onSubmit={(e) => void handleSubmit(e)}>
-            {mentionsUi.chips}
-            {effectiveSendTarget ? (
-              <div className="pdf-beside-send-row">
-                <span>Will send to @{effectiveSendTarget.label}</span>
-                {dirty ? (
-                  <span className="pdf-saves-first-pill">Saves first</span>
-                ) : null}
-              </div>
-            ) : null}
-
-            {recipientUnavailableReason && effectiveSendTarget ? (
+            {mentionsUi.status}
+            {recipientUnavailableReason ? (
               <p className="pdf-inline-hint" role="status">{recipientUnavailableReason}</p>
             ) : null}
             <div className="pdf-beside-reply-box">
@@ -467,7 +461,7 @@ function PdfBesideMarkCardBody({
                   readOnly={isBusy}
                   aria-label="Reply to comment thread"
                   title={REVIEW_MENTION_HINT}
-                  placeholder={REVIEW_MENTION_HINT}
+                  placeholder="Reply"
                   {...mentionsUi.fieldProps}
                   onChange={(e) => {
                     if (isBusy) return;
@@ -485,21 +479,14 @@ function PdfBesideMarkCardBody({
               {mentionsUi.button}
               <button
                 type="submit"
-                className="pdf-beside-send-btn"
-                aria-label={effectiveSendTarget ? "Send reply to agent" : "Add reply"}
-                title={effectiveSendTarget ? `Send to @${effectiveSendTarget.label}` : REVIEW_MENTION_HINT}
+                className="pdf-inline-send"
+                aria-label="Save reply"
+                title="Save the reply. Send it from the Send control on the page."
                 disabled={!body.trim() || isBusy}
               >
-                {effectiveSendTarget ? (
-                  <Send size={12} aria-hidden="true" />
-                ) : (
-                  <ArrowUp size={13} aria-hidden="true" />
-                )}
+                Save
               </button>
             </div>
-            {!effectiveSendTarget ? (
-              <p className="pdf-inline-hint">{REVIEW_MENTION_HINT}</p>
-            ) : null}
 
             {sendPhase === "saving" ? (
               <div className="pdf-inline-status is-saving" role="status" aria-live="polite">
@@ -509,9 +496,7 @@ function PdfBesideMarkCardBody({
             ) : sendPhase === "sending" ? (
               <div className="pdf-inline-status is-sending" role="status" aria-live="polite">
                 <span className="pdf-status-spinner" aria-hidden="true" />
-                <span>
-                  Sending to @{effectiveSendTarget?.label ?? "agent"}…
-                </span>
+                <span>Sending…</span>
               </div>
             ) : sendPhase === "error" || sendError ? (
               <div className="pdf-inline-status is-error" role="alert">
@@ -526,7 +511,6 @@ function PdfBesideMarkCardBody({
           className="pdf-beside-draft-form"
           onSubmit={(e) => void handleSubmit(e)}
         >
-          {mentionsUi.chips}
           {mentionsUi.list(
             <textarea
               ref={(el) => {
@@ -552,25 +536,16 @@ function PdfBesideMarkCardBody({
               }}
             />,
           )}
-          {effectiveSendTarget ? (
-            <div className="pdf-beside-send-row">
-              <span>Will send to @{effectiveSendTarget.label}</span>
-              {dirty ? (
-                <span className="pdf-saves-first-pill">Saves first</span>
-              ) : null}
-            </div>
-          ) : (
-            <p className="pdf-inline-hint">{REVIEW_MENTION_HINT}</p>
-          )}
+          {mentionsUi.status}
           <div className="pdf-beside-draft-actions">
             {mentionsUi.button}
             <button
               type="submit"
               className="pdf-inline-send"
-              title={effectiveSendTarget ? `Send to @${effectiveSendTarget.label}` : REVIEW_MENTION_HINT}
+              title="Save the note. Send it from the Send control on the page."
               disabled={!body.trim() || isBusy}
             >
-              {effectiveSendTarget ? "Save & Send" : "Save note"}
+              Save
             </button>
           </div>
           {sendPhase === "error" || sendError ? (

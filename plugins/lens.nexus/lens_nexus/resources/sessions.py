@@ -345,6 +345,7 @@ class BoundSession:
         *,
         client_message_id: str | None = None,
         model_selection: FrozenSessionModelSelection | None = None,
+        metadata: dict[str, Any] | None = None,
         timeout: float = 35.0,
     ) -> PromptOutcome:
         correlation = client_message_id or f"input_{uuid.uuid4().hex}"
@@ -352,6 +353,7 @@ class BoundSession:
             text,
             client_message_id=correlation,
             model_selection=model_selection,
+            **({"metadata": metadata} if metadata is not None else {}),
         )
         try:
             self.stream.start()

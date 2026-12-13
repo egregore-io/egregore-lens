@@ -224,6 +224,7 @@
     "onSurface:nexus"
   ],
   "lanes": [
+    { "name": "models", "kind": "now", "types": { "registry.changed": { "type": "object" } } },
     { "name": "link", "kind": "now", "types": { "gateway.connection": { "type": "object" }, "gateway.push-capability": { "type": "object" }, "hook-watch.capacity": { "type": "object" }, "peer-links.changed": { "type": "object" } } },
     { "name": "agents", "kind": "now", "maxPayload": 1048576, "types": { "fleet.event": { "type": "object" }, "loops.changed": { "type": "object" }, "roster.changed": { "type": "object" } } },
     { "name": "messages", "kind": "event", "key": "messageId", "types": { "message.notice": { "type": "object" } } },

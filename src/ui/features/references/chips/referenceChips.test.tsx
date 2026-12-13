@@ -262,6 +262,24 @@ describe("in inline code", () => {
   });
 });
 
+describe("shared typed document chips", () => {
+  it("draws typed paths in chat while preserving the authored text and file identity", () => {
+    render(<StreamdownMarkdown content="Read [the design](/home/u/specs/a.md) and /home/u/repro.md" />);
+    expect(chips().map(el => el.dataset.documentKind)).toEqual(["spec", "repro"]);
+    expect(chips()[0].textContent).toBe("the design");
+    expect(chips()[0].getAttribute("data-chip")).toBe("file");
+    expect(chips()[0].getAttribute("href")).toBe("/home/u/specs/a.md");
+  });
+
+  it.each(["PASS", "HOLD"] as const)("uses the recorded %s verdict, reviewer and round", verdict => {
+    const path = "/tmp/notes.md";
+    render(<FileChip path={path} written={path} documentKind="review" verdict={verdict} round={2} reviewer="@runner" />);
+    expect(shown(chip("file"))).toBe(`${verdict} · R2 · @runner`);
+    expect(chip("file").dataset.verdict).toBe(verdict);
+    expect(chip("file").textContent).toBe(path);
+  });
+});
+
 describe("streaming does not flicker", () => {
   it("once a chip has its data, later renders of the lengthening message draw it ready at once, read once", async () => {
     const full = "Ready to launch !T-242 r4 Builder the moment D-45 clears; plan in /home/u/proj/plan.md and more words follow here.";

@@ -10,7 +10,7 @@ it("delivers a recorded outcome directly even after its discussion has closed, a
   const message = { id:"out", status:"pending", recipient:{project_id:"p",kind:"nexus-agent",source:"s",target_id:"triage"}, body:"Decided D-1: Yes", delivery_key:"out-key" };
   const api = state.runtime.actionItems;
   api.prepareDecisionOutcome.mockResolvedValue(message); api.recordDecisionOutcome.mockImplementation(async (_id, receipt) => ({...message,...receipt}));
-  const delivery = {targets:[target],projectManagerLinkId:"other",assigneeLinkId:null,unavailableReason:null,
+  const delivery = {targets:[target],projectManagerLinkId:"other",ownerLinkId:null,unavailableReason:null,
     send:vi.fn().mockResolvedValueOnce({status:"refused",reason:"offline"}).mockResolvedValue({status:"accepted",providerId:"lens.nexus",messageId:"m1"})};
   const view = renderHook(() => useDecisionOutcomeSender({id:"decision",projectId:"p",asker:{kind:"agent",id:"triage"}}, delivery));
   expect(view.result.current.recipientLabel).toBe("triage");
@@ -27,7 +27,7 @@ it("keeps the click's original asker when metadata changes before the recorded c
   const message={id:"original",answer_id:"answer",recipient:{project_id:"p",kind:"nexus-agent",source:"s",target_id:"alpha"},body:"Original answer",delivery_key:"original-key",status:"pending"};
   const api=state.runtime.actionItems;
   api.prepareDecisionOutcome.mockResolvedValue(message);api.recordDecisionOutcome.mockResolvedValue({...message,status:"accepted_by_bus"});
-  const delivery={targets:[alpha,beta],projectManagerLinkId:"alpha",assigneeLinkId:null,unavailableReason:null,send:vi.fn().mockResolvedValue({status:"accepted",providerId:"fake",messageId:"m1"})};
+  const delivery={targets:[alpha,beta],projectManagerLinkId:"alpha",ownerLinkId:"alpha",unavailableReason:null,send:vi.fn().mockResolvedValue({status:"accepted",providerId:"fake",messageId:"m1"})};
   const hook=renderHook(({asker})=>useDecisionOutcomeSender({id:"decision",projectId:"p",asker:{kind:"agent",id:asker}},delivery),{initialProps:{asker:"alpha"}});
   const clicked=hook.result.current;
   hook.rerender({asker:"beta"});

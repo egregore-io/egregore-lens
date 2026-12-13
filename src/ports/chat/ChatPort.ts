@@ -73,6 +73,10 @@ export type PendingMessage = {
 export type ChatSessionStatus = "booting" | "ready" | "running" | "error";
 
 export type ChatInput = {
+  /** Only the exact unedited dictation revision carries this context. */
+  voiceContext?: { before: string; selection: string; after: string; cue: "sorry" };
+  /** Authored words only when text also contains projected quotes. Never scan quoted authors or excerpts. */
+  mentionText?: string;
   attachments?: ChatMediaAttachment[];
   clientMessageId?: string;
   mode?: SendMode;

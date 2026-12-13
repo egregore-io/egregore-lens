@@ -1,5 +1,41 @@
 /* The global list keeps its existing rows, menu, story and detail hosts. */
 html[data-lens-phone] {
+  & .lens-surface-frame:has(> .lens-surface-frame-body .lens-board-phone-toolbar) > .lens-surface-frame-row {
+    display: none;
+  }
+  & .lens-board-phone-toolbar {
+    display: flex;
+    align-items: center;
+    gap: var(--lens-space-1);
+    padding: 3px 6px 3px 8px;
+    border-block-end: 1px solid var(--lens-border-subtle);
+    & > button {
+      flex: none;
+      display: grid;
+      place-items: center;
+      width: 44px;
+      height: 44px;
+      color: var(--lens-text-primary);
+      background: transparent;
+      border: none;
+    }
+    & input { flex: 1; min-width: 0; height: 44px; font-size: 16px; }
+  }
+  & .lens-board-phone-options {
+    display: flex;
+    align-items: center;
+    flex: 1;
+    overflow-x: auto;
+    scrollbar-width: none;
+    & .lens-board-mobile-filters {
+      flex: none;
+      min-width: 100%;
+      padding: 0;
+      position: static;
+    }
+    & .lens-board-mobile-filters button { flex: none; }
+    & .lens-board-view-btn, & .lens-board-ideas-door { flex: none; min-width: 44px; min-height: 44px; }
+  }
   & .lens-board-phone-title {
     margin: var(--lens-space-4) 0;
     overflow-wrap: anywhere;

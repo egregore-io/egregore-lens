@@ -90,7 +90,30 @@ describe("MockupCanvas (C47 N1)", () => {
   it("arms picking on its own webview once the guest is ready", () => {
     render(<MockupCanvas {...props()} />);
     guestReady();
-    expect(mockupPick).toHaveBeenCalledWith({ webContentsId: 7, picking: true });
+    expect(mockupPick).toHaveBeenCalledWith({ webContentsId: 7, targets: [], picking: true });
+  });
+
+  it("centres the reflowed element after docking and removes a missing pin", () => {
+    const onMissingNotes = vi.fn();
+    const p = props({ notes: [note], activeNoteId: note.id, jumpTo: { id: note.id, serial: 1 }, onMissingNotes });
+    const { container } = render(<MockupCanvas {...p} />);
+    const canvas = container.querySelector(".mockups-canvas")!;
+    const scrollTo = vi.fn();
+    Object.defineProperties(canvas, { scrollTo: { value: scrollTo }, clientHeight: { value: 400 } });
+    guestReady();
+    expect(mockupPick).toHaveBeenCalledWith(expect.objectContaining({ focusKey: "element:0" }));
+    const measure = (rect: [number, number, number, number] | null) => act(() =>
+      listener?.({ webContentsId: 7, type: "anchors", anchors: [{key:"element:0", rect}] }));
+    act(() => listener?.({ webContentsId: 7, type: "size", width: 500, height: 1000 }));
+    measure([0.3, 0.6, 0.2, 0.1]);
+    expect(scrollTo).toHaveBeenLastCalledWith(expect.objectContaining({ top: 450 }));
+    expect(screen.getByRole("button").style.left).toBe("30%");
+    measure([0.4, 0.7, 0.2, 0.1]);
+    expect(scrollTo).toHaveBeenLastCalledWith(expect.objectContaining({ top: 550 }));
+    expect(screen.getByRole("button").style.left).toBe("40%");
+    measure(null);
+    expect(onMissingNotes).toHaveBeenLastCalledWith(["n1"]);
+    expect(screen.queryByRole("button")).toBeNull();
   });
 
   it("anchors a note on the picked element", () => {
@@ -156,7 +179,7 @@ describe("MockupCanvas (C47 N1)", () => {
     const p = props({ picking: false });
     const { container } = render(<MockupCanvas {...p} />);
     guestReady();
-    expect(mockupPick).toHaveBeenCalledWith({ webContentsId: 7, picking: false });
+    expect(mockupPick).toHaveBeenCalledWith({ webContentsId: 7, targets: [], picking: false });
     expect(container.querySelector(".mockups-canvas")?.getAttribute("data-tool")).toBe("look");
     act(() => listener?.({ webContentsId: 7, type: "size", width: 752, height: 1800 }));
     expect(screen.getByTestId("mockups-webview").parentElement?.style.height).toBe("1800px");
@@ -168,13 +191,13 @@ describe("MockupCanvas (C47 N1)", () => {
     const p = props({ picking: true });
     const { rerender } = render(<MockupCanvas {...p} />);
     guestReady();
-    expect(mockupPick).toHaveBeenLastCalledWith({ webContentsId: 7, picking: true });
+    expect(mockupPick).toHaveBeenLastCalledWith({ webContentsId: 7, targets: [], picking: true });
     act(() => listener?.({ webContentsId: 7, type: "size", width: 752, height: 1500 }));
     rerender(<MockupCanvas {...p} picking={false} />);
-    expect(mockupPick).toHaveBeenLastCalledWith({ webContentsId: 7, picking: false });
+    expect(mockupPick).toHaveBeenLastCalledWith({ webContentsId: 7, targets: [], picking: false });
     expect(screen.getByTestId("mockups-webview").parentElement?.style.height).toBe("1500px");
     rerender(<MockupCanvas {...p} picking={true} />);
-    expect(mockupPick).toHaveBeenLastCalledWith({ webContentsId: 7, picking: true });
+    expect(mockupPick).toHaveBeenLastCalledWith({ webContentsId: 7, targets: [], picking: true });
     expect(screen.getByTestId("mockups-webview").parentElement?.style.height).toBe("1500px");
     pick();
     expect(p.onAnchor).toHaveBeenCalledTimes(1);

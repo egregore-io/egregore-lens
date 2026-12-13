@@ -39,6 +39,7 @@ import { leafTabIds } from "@/ui/workbench/protocol/paneTabs";
 import { SurfaceMark } from "@/ui/workbench/frame/SurfaceMark";
 import { PaneTab } from "@/ui/workbench/frame/PaneTab";
 import { surfaceToPane } from "@/ui/workbench/surfaces/surfacePaneBridge";
+import { surfaceForDisplay } from "@/ui/workbench/surfaces/surfaceForDisplay";
 import { SurfaceTabStripMenu } from "@/ui/workbench/frame/SurfaceTabMenu";
 import { runSurfaceFrameAction } from "@/ui/workbench/frame/useSurfaceFrameHotkeys";
 import {
@@ -68,7 +69,7 @@ export function PaneTabStrip({
   const tabs = useMemo(
     () =>
       leafTabIds(leaf)
-        .map((id) => port.state.surfaces[id])
+        .map((id) => surfaceForDisplay(port.state.surfaces[id]))
         .filter((surface): surface is SurfaceInstance => Boolean(surface)),
     [leaf, port.state.surfaces],
   );

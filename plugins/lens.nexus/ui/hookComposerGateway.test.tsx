@@ -1,8 +1,13 @@
 // @vitest-environment jsdom
 import { spawn } from "node:child_process";
 import { createInterface } from "node:readline";
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { createRequire } from "node:module";
+import { EventEmitter } from "node:events";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { expect, it, vi } from "vitest";
+import { registerWaitingAgentSource, useWaitingAgentRequests } from "@/stores/attention";
+import { WaitingAgentGroup } from "@/ui/features/attention/WaitingAgentRequests";
+import { ToastHost } from "@/ui/features/notifications/ToastHost";
 
 import { createChatPlaneContract } from "@/plugin/chat-plane";
 import { createPluginEvents } from "@/plugin/runtime/pluginEvents";
@@ -63,6 +68,145 @@ function pythonHost() {
   };
 }
 
+// Same no-chat scenario runs in ordinary Vitest (in-memory command fixture) and,
+// with LENS_HOOK_E2E=1, through Electron invoke → Python plugin → isolated HTTP Gateway.
+function memoryHost() {
+  let open = false;
+  const posts: unknown[] = [];
+  const row = {
+    agentId: "a_fixture", sessionId: "s_fixture", runtimeId: "rt_fixture", harness: "codex",
+    requestId: "background", method: "session/request_permission", createdAtMs: Date.now(),
+    watchId: "isolated", streamIncarnation: "isolated", offerSeq: 0,
+    params: {
+      sessionId: "s_fixture", toolCall: { toolCallId: "background", title: "Review changes" },
+      options: [{optionId: "once", name: "Permit fixture once", kind: "allow_once"}],
+    },
+  };
+  return {
+    async call(command: string, args?: unknown) {
+      switch (command) {
+        case "fixture.globalGateway": return "http://gateway.invalid";
+        case "fixture.open": open = true; return {kind: "roster_changed", keys: ["permissions"]};
+        case "fixture.posts": return posts;
+        case "nexus.hook_requests_global": return {items: open ? [row] : []};
+        case "nexus.hook_request_reply": {
+          const {sessionId, runtimeId, requestId, method, outcome} = args as typeof row & {outcome:unknown};
+          posts.push({path: `/api/v1/sessions/${sessionId}/acp-requests/${requestId}/respond`, body:{runtimeId, method, outcome}});
+          open = false;
+          return {requestId, state: "settled", resolvedBy: "lens", settledAtMs: Date.now()};
+        }
+        default: throw Error("Unexpected command " + command);
+      }
+    },
+    on: () => () => {},
+    async close() {},
+  };
+}
+
+function mobileBridge(call: (command: string, args?: unknown) => Promise<unknown>) {
+  const {createMobilePeer} = createRequire(import.meta.url)("../../../electron/mobilePeer.cjs");
+  let sequence = 0;
+  const callbacks = new Map<string, (result: {value: unknown; message?: string}) => void>();
+  const ws = Object.assign(new EventEmitter(), {
+    OPEN: 1, readyState: 1, bufferedAmount: 0,
+    send(data: string) {
+      const frame = JSON.parse(data);
+      callbacks.get(frame.id)?.(frame.envelope);
+      callbacks.delete(frame.id);
+    },
+  });
+  const peer = createMobilePeer(ws, {invoke:call}, {count:0, bytes:0});
+  return {
+    close: () => peer.close(),
+    call(command: string, args = {}) {
+      return new Promise((resolve, reject) => {
+        const id = String(++sequence);
+        callbacks.set(id, result => result.message ? reject(Error(result.message)) : resolve(result.value));
+        ws.emit("message", Buffer.from(JSON.stringify({type:"invoke", id, command, args})), false);
+      });
+    },
+  };
+}
+
+function AttentionSurfaces() {
+  const requests = useWaitingAgentRequests();
+  return <>
+    <WaitingAgentGroup requests={requests} />
+    <ToastHost waiting={{requests, onOpenRequest: vi.fn()}} />
+  </>;
+}
+
+it.each(["desktop", "phone"])("global permission reaches Needs you and inline Allow without any chat on %s", async target => {
+  const host = process.env.LENS_HOOK_E2E === "1" ? pythonHost() : memoryHost();
+  const mobile = target === "phone" ? mobileBridge(host.call) : undefined;
+  const previous = window.lensElectron;
+  let unbind: (() => void) | undefined;
+  let agents: ((event: unknown) => void) | undefined;
+  try {
+    if (mobile) {
+      document.documentElement.setAttribute("data-lens-phone", "");
+      document.documentElement.setAttribute("data-lens-mobile", "");
+    }
+    vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
+    const gatewayUrl = await host.call("fixture.globalGateway");
+    window.lensElectron = { invoke: host.call, on: host.on } as unknown as typeof window.lensElectron;
+    const invoke = vi.fn(async (verb: string, args = {}) => {
+      if (verb.startsWith("hook_request")) return (mobile ?? host).call("nexus." + verb, args);
+      switch (verb) {
+        case "status": return { configured:true, connected:true, writeAuthenticated:true, gatewayUrl };
+        case "members": return {members:[{name:"Unopened", agentId:"a_fixture", sessionId:"s_fixture", agent:"codex", presence:"busy"}]};
+        case "threads": return {threads:[]};
+        case "runtimes": return {runtimes:[]};
+        case "session_transcript": return {events:[]};
+        default: return {ok:true};
+      }
+    });
+    const openSurface = vi.fn();
+    await plugin.activate({
+      manifest, backend:{invoke}, events:createPluginEvents(manifest.capabilities,
+        async (name, handler) => host.on(name, handler as (payload: unknown) => void)),
+      lanes:{ subscribe: async (lane:string, handler:(event:unknown) => void) => {
+        if (lane === "lens.nexus/agents") agents = handler;
+        return {ack:{ok:true}, close:vi.fn()};
+      }},
+      waitingAgentRequests:{bind:(source:Parameters<typeof registerWaitingAgentSource>[0]) => {
+        unbind = registerWaitingAgentSource(source);
+      }},
+      surfaces:{bind:vi.fn()}, commands:{bind:vi.fn()}, rail:{bind:vi.fn()}, projectIntegrations:{bind:vi.fn()},
+      plugins:{bind:vi.fn()}, nav:{openSurface}, fail:vi.fn(),
+      storage:{get:(_:string, fallback:unknown) => fallback, set:vi.fn()}, chatPlane:createChatPlaneContract(),
+    } as unknown as PluginContext);
+    render(<AttentionSurfaces />);
+    await waitFor(() => expect(invoke.mock.calls.some(([verb]) => verb === "hook_requests_global")).toBe(true));
+    expect(screen.queryByLabelText("Agents waiting")).toBeNull();
+    await act(async () => { agents!({payload:await host.call("fixture.open")}); });
+    const group = await screen.findByRole("region", {name:"Agents waiting"}, {timeout:5000});
+    expect(within(group).getByLabelText("Unopened")).toBeTruthy();
+    const approve = screen.getByRole("button", {name:"Permit fixture once"});
+    expect(approve.closest(".lens-waiting-toast")).toBeTruthy();
+    expect(await host.call("fixture.posts")).toEqual([]);
+    fireEvent.click(approve);
+    await waitFor(() => expect(screen.queryByLabelText("Agents waiting")).toBeNull());
+    expect(await host.call("fixture.posts")).toEqual([{
+      path:"/api/v1/sessions/s_fixture/acp-requests/background/respond",
+      body:{runtimeId:"rt_fixture", method:"session/request_permission", outcome:{outcome:"selected", optionId:"once"}},
+    }]);
+    expect(invoke.mock.calls.some(([verb]) => verb === "hook_requests_watch")).toBe(false);
+    expect(openSurface).not.toHaveBeenCalled();
+  } finally {
+    cleanup();
+    unbind?.();
+    plugin.deactivate?.();
+    mobile?.close();
+    window.lensElectron = previous;
+    document.documentElement.removeAttribute("data-lens-phone");
+    document.documentElement.removeAttribute("data-lens-mobile");
+    vi.unstubAllGlobals();
+    localStorage.clear();
+    await host.close();
+  }
+}, 20_000);
+
 // Opt-in because the guarded backend launcher requires Linux user/network namespaces.
 it.skipIf(process.env.LENS_HOOK_E2E !== "1")("carries a composer click to Gateway and retires a terminal-first request", async () => {
   const host = pythonHost();
@@ -86,7 +230,8 @@ it.skipIf(process.env.LENS_HOOK_E2E !== "1")("carries a composer click to Gatewa
       }
     });
     await plugin.activate({
-      manifest, backend: { invoke }, events: createPluginEvents(manifest.capabilities),
+      manifest, backend: { invoke }, events: createPluginEvents(manifest.capabilities,
+        async (name, handler) => host.on(name, handler as (payload: unknown) => void)),
       surfaces: { bind: (key: string, surface: SurfaceRender) => surfaces.set(key, surface) },
       commands: { bind: vi.fn() }, rail: { bind: vi.fn() }, projectIntegrations: { bind: vi.fn() },
       plugins: { bind: vi.fn() }, nav: { openSurface: vi.fn() }, fail: vi.fn(),
@@ -140,7 +285,8 @@ it.skipIf(process.env.LENS_HOOK_E2E !== "1")("auto-watches a claude lane, render
       }
     });
     await plugin.activate({
-      manifest, backend: { invoke }, events: createPluginEvents(manifest.capabilities),
+      manifest, backend: { invoke }, events: createPluginEvents(manifest.capabilities,
+        async (name, handler) => host.on(name, handler as (payload: unknown) => void)),
       surfaces: { bind: (key: string, surface: SurfaceRender) => surfaces.set(key, surface) },
       commands: { bind: vi.fn() }, rail: { bind: vi.fn() }, projectIntegrations: { bind: vi.fn() },
       plugins: { bind: vi.fn() }, nav: { openSurface: vi.fn() }, fail: vi.fn(),

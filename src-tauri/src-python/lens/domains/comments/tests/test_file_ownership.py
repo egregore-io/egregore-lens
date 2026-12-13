@@ -1,21 +1,19 @@
-"""Tests for synthetic file ownership, all-unsent listing, and durable batch delivery (T-660)."""
+"""Tests for synthetic file ownership, the all-unsent listing, and sending file comments
+(T-981, Owner 12-10): each comment goes to the agents the renderer resolved at Send, one
+ordinary message per agent; no batch, dispatch claim, frozen envelope or replay."""
 from __future__ import annotations
 
 import asyncio
 import json
-import re
 from pathlib import Path
 
 import pytest
 
-from lens.domains.comments.delivery import comment_entry_admit_impl, comment_receipt_record_impl
+from lens.domains.comments.delivery import comment_entry_address_impl, comment_receipt_record_impl, direct_agent_identity
 from lens.domains.comments.file_ownership import (
-    comment_batch_prepare_impl,
-    comment_batch_record_receipt_impl,
     comment_file_owner_get_impl,
     comment_file_owner_set_impl,
     comment_file_unsent_list_impl,
-    compute_batch_idempotency_key,
 )
 from lens.domains.comments.threads import (
     comment_entry_append_impl,
@@ -30,10 +28,7 @@ from lens.domains.comments.tests.test_file_threads import (  # noqa: F401 - fixt
     anchor_of, file_subject, link_folder, observe, open_file_thread, store, write,
 )
 from lens.schemas import (
-    CommentDeliveryBatchMemberInput,
-    CommentDeliveryBatchPrepareArgs,
-    CommentDeliveryBatchReceiptArgs,
-    CommentEntryAdmitArgs,
+    CommentEntryAddressArgs,
     CommentEntryAppendArgs,
     CommentFileOwner,
     CommentFileOwnerEndpoint,
@@ -45,9 +40,6 @@ from lens.schemas import (
     CommentRecipientIdentity,
     CommentThreadOpenArgs,
 )
-
-_C35_KEY = re.compile(r"^[A-Za-z0-9._:-]{1,128}$")
-
 
 def _run(coro):
     return asyncio.run(coro)
@@ -140,19 +132,42 @@ def test_synthetic_owner_persists_exact_recipient_and_tombstones_mockup_owner(st
     assert after_clear.source == "none"
 
 
-def test_compute_batch_idempotency_key_satisfies_c35_and_nexus_bounds():
-    assert _C35_KEY.fullmatch(compute_batch_idempotency_key(["snap-1"]))
-    assert compute_batch_idempotency_key(["snap-1"]) == "lens-comment:snap-1"
-    two = compute_batch_idempotency_key(["snap-2", "snap-1"])
-    assert two == compute_batch_idempotency_key(["snap-1", "snap-2"])
-    assert _C35_KEY.fullmatch(two)
-    five = compute_batch_idempotency_key([str(i) * 32 for i in range(5)])
-    assert _C35_KEY.fullmatch(five)
-    fifty = compute_batch_idempotency_key([f"snap-{i:04d}-{'a' * 24}" for i in range(50)])
-    assert _C35_KEY.fullmatch(fifty)
+def _send(entry_id: str, *who: tuple[dict, str]):
+    """``comments.entry_address``: the Send of a saved comment to resolved (identity, label) pairs."""
+    return _run(comment_entry_address_impl(CommentEntryAddressArgs(
+        entry_id=entry_id, recipients=[{"recipient": r, "label": label} for r, label in who],
+    ), None))
 
 
-def _setup_file_with_admitted_entries(store_dict, monkeypatch):
+def _owner_identity(owner: CommentFileOwner) -> dict:
+    """A standalone file's owner as the renderer sends it: a direct roster agent."""
+    project_id, kind, source, target_id = direct_agent_identity(owner.direct)
+    return {"project_id": project_id, "kind": kind, "source": source, "target_id": target_id}
+
+
+def _send_to_owner(entry_id: str, owner: CommentFileOwner):
+    return _send(entry_id, (_owner_identity(owner), owner.label))
+
+
+def _accept(snapshot_id: str, message_id: str):
+    return _run(comment_receipt_record_impl(CommentReceiptArgs(
+        entry_recipient_id=snapshot_id, state="accepted_by_bus", provider_id="lens.nexus", message_id=message_id,
+    ), None))
+
+
+def test_each_file_comment_is_its_own_message_to_each_agent(store, monkeypatch):
+    """Replaces the batch idempotency key test: no batch body or key; one envelope per comment."""
+    md, _, rec, t1, t2, e1a, _, e2 = _setup_file_with_saved_entries(store, monkeypatch)
+    first = _send(e1a.id, (rec, "Triage")).recipients[0]
+    second = _send(e2.id, (rec, "Triage")).recipients[0]
+    assert first.snapshot_id != second.snapshot_id
+    one, two = (json.loads(r.message)["payload"] for r in (first, second))
+    assert (one["id"], one["content"]) == (t1.ref, "Earlier draft on T1")
+    assert (two["id"], two["content"]) == (t2.ref, "Draft on T2")
+    assert db_rows(store["db"], "comment_delivery_batches") == []
+
+
+def _setup_file_with_saved_entries(store_dict, monkeypatch):
     monkeypatch.setattr("lens.domains.comments.threads.emit_change", _record(store_dict))
     monkeypatch.setattr("lens.domains.comments.file_ownership.emit_change", _record(store_dict))
     proj = project("Plan")
@@ -185,344 +200,79 @@ def _setup_file_with_admitted_entries(store_dict, monkeypatch):
     return md, link, rec, t1, t2, e1a, e1b, e2
 
 
-@pytest.mark.parametrize("recovery", ["individual_retry", "refused_retry"])
-def legacy_bdljja(store, monkeypatch, recovery):
-    md, _, rec, first, second, entry_a, _, entry_b = _setup_file_with_admitted_entries(store, monkeypatch)
-    members = []
-    ordinary_args = []
-    for thread, entry in ((first, entry_a), (second, entry_b)):
-        row = _run(comment_recipient_add_impl(CommentRecipientAddArgs(thread_id=thread.id, recipient=rec), None))
-        ordinary_args.append(CommentEntryAdmitArgs(
-            entry_id=entry.id, recipients=[{"thread_recipient_id": row.id, "label": "Triage"}],
-        ))
-        admission = _run(comment_entry_admit_impl(CommentEntryAdmitArgs(
-            entry_id=entry.id, recipients=[{"thread_recipient_id": row.id, "label": "Triage"}], for_batch=True,
-        ), None))
-        members.append(CommentDeliveryBatchMemberInput(
-            entry_recipient_id=admission.recipients[0].snapshot_id, thread_id=thread.id, entry_id=entry.id,
-        ))
-    batch = _run(comment_batch_prepare_impl(CommentDeliveryBatchPrepareArgs(
-        path=str(md), recipient=rec, recipient_label="Triage", message_body="Both comments", members=members,
-    ), None)).batch
-    assert batch is not None
-    assert batch.idempotency_key.startswith("lens-comment-batch:")
-    _run(comment_batch_record_receipt_impl(CommentDeliveryBatchReceiptArgs(
-        batch_id=batch.id, state="unknown", detail="Provider did not confirm",
-    ), None))
-
-    if recovery == "refused_retry":
-        # Local pre-dispatch refusal says nothing about the first send; unknown stays sticky.
-        retried = _run(comment_batch_record_receipt_impl(CommentDeliveryBatchReceiptArgs(
-            batch_id=batch.id, state="failed", detail="Gateway disconnected before dispatch",
-        ), None))
-        assert retried.state == "unknown"
-        # Re-preparing via replay_only or normal prepare still replays the original immutable batch.
-        replayed_batch = _run(comment_batch_prepare_impl(CommentDeliveryBatchPrepareArgs(
-            path=str(md), recipient=rec, recipient_label="Triage", message_body="", members=[members[1]], replay_only=True,
-        ), None))
-        assert replayed_batch.replayed is True
-        assert replayed_batch.batch is not None
-        assert replayed_batch.batch.id == batch.id
-        assert replayed_batch.batch.idempotency_key == batch.idempotency_key
-        return
-
-    # A thread Retry after unknown cannot receive a standalone dispatch grant.
-    with pytest.raises(RuntimeError, match="batch"):
-        _run(comment_entry_admit_impl(ordinary_args[0], None))
-
-
-def legacy_fciado(store, monkeypatch):
-    md, _, rec, first, second, entry_a, _, entry_b = _setup_file_with_admitted_entries(store, monkeypatch)
-    r1 = _run(comment_recipient_add_impl(CommentRecipientAddArgs(thread_id=first.id, recipient=rec), None))
-    r2 = _run(comment_recipient_add_impl(CommentRecipientAddArgs(thread_id=second.id, recipient=rec), None))
-
-    # Standalone send of entry_a claims lens-comment:<snap> BEFORE any receipt is saved.
-    # Simulate upstream acceptance whose local receipt write failed (zero receipts stored).
-    a1 = _run(comment_entry_admit_impl(CommentEntryAdmitArgs(
-        entry_id=entry_a.id, recipients=[{"thread_recipient_id": r1.id, "label": "Triage"}],
-    ), None))
-    a2 = _run(comment_entry_admit_impl(CommentEntryAdmitArgs(
-        entry_id=entry_b.id, recipients=[{"thread_recipient_id": r2.id, "label": "Triage"}], for_batch=True,
-    ), None))
-
-    # File-bar batch_prepare must refuse bundling the receipt-lost standalone snapshot into a new key!
-    with pytest.raises(RuntimeError, match="claimed individual send"):
-        _run(comment_batch_prepare_impl(CommentDeliveryBatchPrepareArgs(
-            path=str(md),
-            recipient=rec,
-            recipient_label="Triage",
-            message_body="Bundled comments",
-            members=[
-                CommentDeliveryBatchMemberInput(
-                    entry_recipient_id=a1.recipients[0].snapshot_id, thread_id=first.id, entry_id=entry_a.id,
-                ),
-                CommentDeliveryBatchMemberInput(
-                    entry_recipient_id=a2.recipients[0].snapshot_id, thread_id=second.id, entry_id=entry_b.id,
-                ),
-            ],
-        ), None))
-
-    # Standalone thread Retry of entry_a STILL succeeds under its own claimed key.
-    retried_standalone = _run(comment_entry_admit_impl(CommentEntryAdmitArgs(
-        entry_id=entry_a.id, recipients=[{"thread_recipient_id": r1.id, "label": "Triage"}],
-    ), None))
-    assert retried_standalone.recipients[0].snapshot_id == a1.recipients[0].snapshot_id
-
-    # Now test the symmetric pending-batch -> receipt-lost -> disconnected-retry -> replay flow.
-    e3 = _run(comment_entry_append_impl(CommentEntryAppendArgs(thread_id=second.id, kind="note", body="Third note"), None))
-    a3 = _run(comment_entry_admit_impl(CommentEntryAdmitArgs(
-        entry_id=e3.id, recipients=[{"thread_recipient_id": r2.id, "label": "Triage"}], for_batch=True,
-    ), None))
-    batch_members = [
-        CommentDeliveryBatchMemberInput(
-            entry_recipient_id=a2.recipients[0].snapshot_id, thread_id=second.id, entry_id=entry_b.id,
-        ),
-        CommentDeliveryBatchMemberInput(
-            entry_recipient_id=a3.recipients[0].snapshot_id, thread_id=second.id, entry_id=e3.id,
-        ),
-    ]
-    pending_batch = _run(comment_batch_prepare_impl(CommentDeliveryBatchPrepareArgs(
-        path=str(md), recipient=rec, recipient_label="Triage", message_body="Pending batch body", members=batch_members,
-    ), None)).batch
-    assert pending_batch is not None
-    assert pending_batch.state == "pending"
-
-    # Receipt write failed (batch remains pending); standalone thread Retry is refused.
-    with pytest.raises(RuntimeError, match="batch"):
-        _run(comment_entry_admit_impl(CommentEntryAdmitArgs(
-            entry_id=entry_b.id, recipients=[{"thread_recipient_id": r2.id, "label": "Triage"}],
-        ), None))
-
-    # A disconnected Retry records failed -> must preserve uncertainty (`unknown`), never downgrade to `failed`.
-    after_disconnect = _run(comment_batch_record_receipt_impl(CommentDeliveryBatchReceiptArgs(
-        batch_id=pending_batch.id, state="failed", detail="Gateway disconnected before retry",
-    ), None))
-    assert after_disconnect.state == "unknown"
-
-    # File-bar replay_only lookup recovers the exact pending/unknown batch without calling entry_admit.
-    replayed = _run(comment_batch_prepare_impl(CommentDeliveryBatchPrepareArgs(
-        path=str(md), recipient=rec, recipient_label="Triage", message_body="", members=[batch_members[1]], replay_only=True,
-    ), None))
-    assert replayed.replayed is True
-    assert replayed.batch is not None
-    assert replayed.batch.id == pending_batch.id
-    assert replayed.batch.idempotency_key == pending_batch.idempotency_key
-    assert replayed.batch.message_body == "Pending batch body"
-
-
-def test_known_individual_refusal_still_blocks_mixed_file_bar_payload(store, monkeypatch):
-    md, _, rec, first, second, entry_a, _, entry_b = _setup_file_with_admitted_entries(store, monkeypatch)
-
-    def claim(entry, thread, *, for_batch):
-        row = _run(comment_recipient_add_impl(CommentRecipientAddArgs(thread_id=thread.id, recipient=rec), None))
-        admitted = _run(comment_entry_admit_impl(CommentEntryAdmitArgs(
-            entry_id=entry.id, recipients=[{"thread_recipient_id": row.id, "label": "Triage"}], for_batch=for_batch,
-        ), None))
-        return CommentDeliveryBatchMemberInput(
-            entry_recipient_id=admitted.recipients[0].snapshot_id, thread_id=thread.id, entry_id=entry.id,
-        )
-
-    refused = claim(entry_a, first, for_batch=False)
+@pytest.mark.parametrize("answer", ["unknown", "failed"])
+def test_an_unconfirmed_or_failed_send_stays_unsent_and_a_later_send_reuses_the_row(store, monkeypatch, answer):
+    """Replaces 'an uncertain batch keeps its dispatch identity': Nexus's answer is recorded as is."""
+    md, _, rec, _, _, entry_a, _, _ = _setup_file_with_saved_entries(store, monkeypatch)
+    row = _send(entry_a.id, (rec, "Triage")).recipients[0]
     _run(comment_receipt_record_impl(CommentReceiptArgs(
-        entry_recipient_id=refused.entry_recipient_id, state="failed", detail="Gateway disconnected before send",
+        entry_recipient_id=row.snapshot_id, state=answer, detail="Provider did not confirm",
+    ), None))
+    unsent = _run(comment_file_unsent_list_impl(CommentFileUnsentListArgs(path=str(md)), None))
+    assert entry_a.id in [item.entry.id for item in unsent.items]
+    again = _send(entry_a.id, (rec, "Triage")).recipients[0]
+    assert (again.snapshot_id, again.delivery_state) == (row.snapshot_id, answer)
+
+
+def test_a_send_writes_no_dispatch_claim_batch_or_saved_envelope(store, monkeypatch):
+    """Replaces the pre-dispatch claim guards: Lens keeps no delivery queue of its own."""
+    _, _, rec, _, _, entry_a, entry_1b, entry_b = _setup_file_with_saved_entries(store, monkeypatch)
+    for entry in (entry_a, entry_1b, entry_b):
+        _send(entry.id, (rec, "Triage"))
+    for table in ("comment_dispatch_claims", "comment_delivery_batches", "comment_delivery_batch_members",
+                  "comment_file_owner_envelopes", "comment_entry_admissions", "comment_superseded_snapshots"):
+        assert db_rows(store["db"], table) == [], table
+    assert len(db_rows(store["db"], "comment_entry_recipients")) == 3
+
+
+def test_a_comment_whose_send_failed_is_sent_again_with_the_others(store, monkeypatch):
+    """Replaces 'an individual refusal blocks a mixed file-bar payload': no refusal; every
+    waiting comment is sent with the plain per-comment send."""
+    md, _, rec, _, _, entry_a, _, entry_b = _setup_file_with_saved_entries(store, monkeypatch)
+    refused = _send(entry_a.id, (rec, "Triage")).recipients[0]
+    _run(comment_receipt_record_impl(CommentReceiptArgs(
+        entry_recipient_id=refused.snapshot_id, state="failed", detail="Gateway disconnected before send",
     ), None))
     unsent = _run(comment_file_unsent_list_impl(CommentFileUnsentListArgs(path=str(md)), None))
     assert {entry_a.id, entry_b.id}.issubset(row.entry.id for row in unsent.items)
-    fresh = claim(entry_b, second, for_batch=True)
-    existing = _run(comment_batch_prepare_impl(CommentDeliveryBatchPrepareArgs(
-        path=str(md), recipient=rec, recipient_label="Triage", message_body="",
-        members=[refused], replay_only=True,
-    ), None))
-    assert existing.batch is None
-    with pytest.raises(RuntimeError, match="claimed individual send"):
-        _run(comment_batch_prepare_impl(CommentDeliveryBatchPrepareArgs(
-            path=str(md), recipient=rec, recipient_label="Triage", message_body="Both notes", members=[refused, fresh],
-        ), None))
-    only_fresh = _run(comment_batch_prepare_impl(CommentDeliveryBatchPrepareArgs(
-        path=str(md), recipient=rec, recipient_label="Triage", message_body="Only fresh note", members=[fresh],
-    ), None))
-    assert [row.entry_id for row in only_fresh.batch.members] == [entry_b.id]
+    for entry in (entry_a, entry_b):
+        row = _send(entry.id, (rec, "Triage")).recipients[0]
+        _accept(row.snapshot_id, f"m_{entry.id}")
+    remaining = _run(comment_file_unsent_list_impl(CommentFileUnsentListArgs(path=str(md)), None))
+    assert {entry_a.id, entry_b.id}.isdisjoint(row.entry.id for row in remaining.items)
 
 
-def test_file_unsent_list_returns_all_earlier_unsent_entries_and_batch_receipt_atomic(store, monkeypatch):
-    md, link, rec, t1, t2, e1a, e1b, e2 = _setup_file_with_admitted_entries(store, monkeypatch)
+def test_file_unsent_list_returns_all_earlier_unsent_entries_and_an_accepted_answer_marks_sent(store, monkeypatch):
+    md, link, rec, t1, t2, e1a, e1b, e2 = _setup_file_with_saved_entries(store, monkeypatch)
 
     # All 3 open local user drafts are enumerated (including earlier e1a on t1!).
     unsent = _run(comment_file_unsent_list_impl(CommentFileUnsentListArgs(path=str(md)), None))
     assert [item.entry.id for item in unsent.items] == [e1a.id, e1b.id, e2.id]
 
-    # Admit e1b individually and accept it — e1a on the same thread MUST still remain unsent!
-    r1 = _run(comment_recipient_add_impl(CommentRecipientAddArgs(thread_id=t1.id, recipient=rec), None))
-    r2 = _run(comment_recipient_add_impl(CommentRecipientAddArgs(thread_id=t2.id, recipient=rec), None))
-    admit_1b = _run(
-        comment_entry_admit_impl(
-            CommentEntryAdmitArgs(entry_id=e1b.id, recipients=[{"thread_recipient_id": r1.id, "label": "Triage"}]),
-            None,
-        )
-    )
-    _run(
-        comment_receipt_record_impl(
-            CommentReceiptArgs(
-                entry_recipient_id=admit_1b.recipients[0].snapshot_id,
-                state="accepted_by_bus",
-                provider_id="lens.nexus",
-                message_id="m_single_1b",
-            ),
-            None,
-        )
-    )
+    # Send e1b and accept it: e1a on the same thread MUST still remain unsent.
+    sent_1b = _send(e1b.id, (rec, "Triage")).recipients[0]
+    _accept(sent_1b.snapshot_id, "m_single_1b")
     unsent_after = _run(comment_file_unsent_list_impl(CommentFileUnsentListArgs(path=str(md)), None))
     assert [item.entry.id for item in unsent_after.items] == [e1a.id, e2.id]
 
-    # Now admit e1a and e2 for batching and prepare ONE durable batch for both.
-    admit_1a = _run(
-        comment_entry_admit_impl(
-            CommentEntryAdmitArgs(
-                entry_id=e1a.id, recipients=[{"thread_recipient_id": r1.id, "label": "Triage"}], for_batch=True,
-            ),
-            None,
-        )
-    )
-    admit_2 = _run(
-        comment_entry_admit_impl(
-            CommentEntryAdmitArgs(
-                entry_id=e2.id, recipients=[{"thread_recipient_id": r2.id, "label": "Triage"}], for_batch=True,
-            ),
-            None,
-        )
-    )
-    snap_1a = admit_1a.recipients[0].snapshot_id
-    snap_2 = admit_2.recipients[0].snapshot_id
+    # A later Send of e1b that Nexus refuses does not unsend it: it was accepted once.
+    _run(comment_receipt_record_impl(CommentReceiptArgs(
+        entry_recipient_id=_send(e1b.id, (rec, "Triage")).recipients[0].snapshot_id,
+        state="failed", detail="offline",
+    ), None))
+    assert [i.entry.id for i in _run(comment_file_unsent_list_impl(
+        CommentFileUnsentListArgs(path=str(md)), None)).items] == [e1a.id, e2.id]
 
-    # >20,000-char body is refused before persisting a batch.
-    with pytest.raises(ValueError, match="20,000"):
-        _run(
-            comment_batch_prepare_impl(
-                CommentDeliveryBatchPrepareArgs(
-                    path=str(md),
-                    recipient=rec,
-                    recipient_label="Triage",
-                    message_body="x" * 20_001,
-                    members=[
-                        CommentDeliveryBatchMemberInput(entry_recipient_id=snap_1a, thread_id=t1.id, entry_id=e1a.id),
-                        CommentDeliveryBatchMemberInput(entry_recipient_id=snap_2, thread_id=t2.id, entry_id=e2.id),
-                    ],
-                ),
-                None,
-            )
-        )
+    # The Send of the waiting notes: one plain send per note, each answer recorded on its row.
+    for entry, message_id in ((e1a, "m_1a"), (e2, "m_2")):
+        _accept(_send(entry.id, (rec, "Triage")).recipients[0].snapshot_id, message_id)
+    assert _run(comment_file_unsent_list_impl(CommentFileUnsentListArgs(path=str(md)), None)).items == []
 
-    prepared = _run(
-        comment_batch_prepare_impl(
-            CommentDeliveryBatchPrepareArgs(
-                path=str(md),
-                recipient=rec,
-                recipient_label="Triage",
-                message_body="2 comments on plan.md",
-                members=[
-                    CommentDeliveryBatchMemberInput(entry_recipient_id=snap_1a, thread_id=t1.id, entry_id=e1a.id),
-                    CommentDeliveryBatchMemberInput(entry_recipient_id=snap_2, thread_id=t2.id, entry_id=e2.id),
-                ],
-            ),
-            None,
-        )
-    )
-    assert prepared.replayed is False
-    assert prepared.batch.state == "pending"
-    assert _C35_KEY.fullmatch(prepared.batch.idempotency_key)
-
-    # Replaying with ONLY a single overlapping member returns the EXACT same immutable batch & key!
-    replayed = _run(
-        comment_batch_prepare_impl(
-            CommentDeliveryBatchPrepareArgs(
-                path=str(md),
-                recipient=rec,
-                recipient_label="Triage",
-                message_body="different singleton body must be ignored",
-                members=[
-                    CommentDeliveryBatchMemberInput(entry_recipient_id=snap_2, thread_id=t2.id, entry_id=e2.id),
-                ],
-            ),
-            None,
-        )
-    )
-    assert replayed.replayed is True
-    assert replayed.batch.id == prepared.batch.id
-    assert replayed.batch.idempotency_key == prepared.batch.idempotency_key
-    assert replayed.batch.message_body == "2 comments on plan.md"
-    assert len(replayed.batch.members) == 2
-
-    # Attempting to claim an existing single-recipient message_id is still refused under C39!
-    with pytest.raises(RuntimeError, match="already belongs"):
-        _run(
-            comment_batch_record_receipt_impl(
-                CommentDeliveryBatchReceiptArgs(
-                    batch_id=prepared.batch.id,
-                    state="accepted_by_bus",
-                    provider_id="lens.nexus",
-                    message_id="m_single_1b",
-                ),
-                None,
-            )
-        )
-
-    # Recording ONE accepted batch receipt atomically links m_batch_1 to BOTH members!
-    accepted = _run(
-        comment_batch_record_receipt_impl(
-            CommentDeliveryBatchReceiptArgs(
-                batch_id=prepared.batch.id,
-                state="accepted_by_bus",
-                provider_id="lens.nexus",
-                message_id="m_batch_1",
-            ),
-            None,
-        )
-    )
-    assert accepted.state == "accepted_by_bus"
-    assert accepted.message_id == "m_batch_1"
-
-    # Both entries are now accepted — unsent list is empty!
-    unsent_final = _run(comment_file_unsent_list_impl(CommentFileUnsentListArgs(path=str(md)), None))
-    assert unsent_final.items == []
-
-    # Replaying batch_prepare after acceptance returns the accepted batch so no resend can occur.
-    replayed_accepted = _run(
-        comment_batch_prepare_impl(
-            CommentDeliveryBatchPrepareArgs(
-                path=str(md),
-                recipient=rec,
-                recipient_label="Triage",
-                message_body="retry body",
-                members=[
-                    CommentDeliveryBatchMemberInput(entry_recipient_id=snap_2, thread_id=t2.id, entry_id=e2.id),
-                ],
-            ),
-            None,
-        )
-    )
-    assert replayed_accepted.replayed is True
-    assert replayed_accepted.batch.state == "accepted_by_bus"
-
-    # An unrelated third comment still cannot steal m_batch_1 under C39!
+    # A third comment still cannot claim a provider message id another row holds (C39).
     e3 = _run(comment_entry_append_impl(CommentEntryAppendArgs(thread_id=t2.id, kind="note", body="Later note"), None))
-    admit_3 = _run(
-        comment_entry_admit_impl(
-            CommentEntryAdmitArgs(entry_id=e3.id, recipients=[{"thread_recipient_id": r2.id, "label": "Triage"}]),
-            None,
-        )
-    )
+    third = _send(e3.id, (rec, "Triage")).recipients[0]
     with pytest.raises(RuntimeError, match="already belongs"):
-        _run(
-            comment_receipt_record_impl(
-                CommentReceiptArgs(
-                    entry_recipient_id=admit_3.recipients[0].snapshot_id,
-                    state="accepted_by_bus",
-                    provider_id="lens.nexus",
-                    message_id="m_batch_1",
-                ),
-                None,
-            )
-        )
+        _accept(third.snapshot_id, "m_2")
 
 
 def test_explicitly_cleared_distinguishes_missing_from_tombstone(store, monkeypatch):
@@ -781,7 +531,7 @@ def test_last_writer_resolves_latest_write_ignoring_reads(store, monkeypatch):
     assert local_lw["project_id"] == proj.id
 
 
-def test_projectless_file_save_owner_set_batch_prepare_admit_and_receipt(store, monkeypatch):
+def test_projectless_file_save_owner_set_send_and_receipt(store, monkeypatch):
     from lens.domains.comments.file_threads import project_for_path
     from lens.domains.comments.threads import _comment_read
 
@@ -852,84 +602,22 @@ def test_projectless_file_save_owner_set_batch_prepare_admit_and_receipt(store, 
     )
     assert thread_rec.recipient == rec
 
-    # 4. Admit for batch delivery with expected_links, prepare batch, and record receipt.
-    admitted = _run(
-        comment_entry_admit_impl(
-            CommentEntryAdmitArgs(
-                entry_id=draft.id,
-                recipients=[{"thread_recipient_id": thread_rec.id, "label": "nel"}],
-                expected_links=proof,
-                for_batch=True,
-            ),
-            None,
-        )
-    )
-    assert len(admitted.recipients) == 1
-    snap_id = admitted.recipients[0].snapshot_id
+    # 4. Send to the owner and record Nexus's answer (stale verdict: batch prepare + batch receipt).
+    sent = _send(draft.id, (rec_dict, "nel")).recipients
+    assert len(sent) == 1
+    assert _accept(sent[0].snapshot_id, "m_projectless_1").state == "accepted_by_bus"
 
-    prepared = _run(
-        comment_batch_prepare_impl(
-            CommentDeliveryBatchPrepareArgs(
-                path=str(py_file),
-                recipient=rec,
-                recipient_label="nel",
-                message_body="1 comment on python-refresher.py",
-                members=[
-                    CommentDeliveryBatchMemberInput(
-                        entry_recipient_id=snap_id, thread_id=thread.id, entry_id=draft.id,
-                    )
-                ],
-            ),
-            None,
-        )
-    )
-    assert prepared.batch is not None
-    assert prepared.batch.state == "pending"
-
-    recorded = _run(
-        comment_batch_record_receipt_impl(
-            CommentDeliveryBatchReceiptArgs(
-                batch_id=prepared.batch.id,
-                state="accepted_by_bus",
-                provider_id="lens.nexus",
-                message_id="m_projectless_batch_1",
-            ),
-            None,
-        )
-    )
-    assert recorded.state == "accepted_by_bus"
-    assert recorded.message_id == "m_projectless_batch_1"
-
-    # Also verify standalone entry_admit -> receipt_record on a second draft for the same project-less file.
+    # A second draft on the same project-less file: the same plain send and receipt.
     draft2 = _run(
         comment_entry_append_impl(
             CommentEntryAppendArgs(thread_id=thread.id, kind="ask", body="Type hints too?"),
             None,
         )
     )
-    admitted2 = _run(
-        comment_entry_admit_impl(
-            CommentEntryAdmitArgs(
-                entry_id=draft2.id,
-                recipients=[{"thread_recipient_id": thread_rec.id, "label": "nel"}],
-                expected_links=proof,
-            ),
-            None,
-        )
-    )
-    receipt2 = _run(
-        comment_receipt_record_impl(
-            CommentReceiptArgs(
-                entry_recipient_id=admitted2.recipients[0].snapshot_id,
-                state="accepted_by_bus",
-                provider_id="lens.nexus",
-                message_id="m_projectless_single_2",
-            ),
-            None,
-        )
-    )
+    receipt2 = _accept(_send(draft2.id, (rec_dict, "nel")).recipients[0].snapshot_id, "m_projectless_single_2")
     assert receipt2.state == "accepted_by_bus"
     assert receipt2.message_id == "m_projectless_single_2"
+    assert _run(comment_file_unsent_list_impl(CommentFileUnsentListArgs(path=str(py_file)), None)).items == []
 
 
 def _standalone_owner(node: str | None = None) -> CommentFileOwner:
@@ -942,13 +630,9 @@ def _standalone_owner(node: str | None = None) -> CommentFileOwner:
     )
 
 
-def _admit_to_file_owner(entry_id: str, owner: CommentFileOwner, *, for_batch: bool = False):
-    return _run(comment_entry_admit_impl(CommentEntryAdmitArgs(
-        entry_id=entry_id, file_owner=owner.direct, for_batch=for_batch,
-    ), None))
-
-
-def test_standalone_pdf_review_uses_the_exact_file_owner_and_freezes_delivery(store):
+def test_standalone_pdf_review_is_sent_to_the_resolved_owner_and_never_frozen(store):
+    """Replaces 'uses the exact file owner and freezes delivery': the renderer resolves the
+    owner at Send; a later Send to the current owner is never refused."""
     doc = store["tmp"] / "resume.pdf"
     pdf = b"%PDF-1.4\n%v1\n"
     doc.write_bytes(pdf)
@@ -964,17 +648,13 @@ def test_standalone_pdf_review_uses_the_exact_file_owner_and_freezes_delivery(st
     assert get_owner(doc).owner == peer
     assert doc.read_bytes() == pdf
     assert get_owner(doc.with_name("other.pdf")).owner is None
-    # Same stable id on a different node is not the assigned agent.
-    with pytest.raises(RuntimeError, match="assigned file owner changed"):
-        _admit_to_file_owner(entry_id, local)
-    assert db_rows(store["db"], "comment_entry_recipients") == []
 
-    first = _admit_to_file_owner(entry_id, peer)
+    first = _send_to_owner(entry_id, peer)
     (recipient,) = first.recipients
-    assert not first.replayed and recipient.delivery_state is None
+    assert recipient.delivery_state is None
     assert recipient.label == "box@studio"
     assert recipient.recipient == CommentRecipientIdentity(
-        project_id="", kind="file-owner:lens.nexus", source=GATEWAY, target_id='["a_box","studio"]',
+        project_id="", kind="direct-agent:lens.nexus", source=GATEWAY, target_id='["a_box","studio"]',
     )
     payload = json.loads(recipient.message)["payload"]
     assert payload["type"] == "file_mark" and payload["id"] == thread.ref
@@ -992,26 +672,18 @@ def test_standalone_pdf_review_uses_the_exact_file_owner_and_freezes_delivery(st
     assert _run(comment_receipt_record_impl(receipt, None)).state == "accepted_by_bus"
     assert review("open", path=str(doc)).marks[0].sent
 
-    # The stored audience is immutable, while another comment follows the new owner.
+    # The owner changes; a later Send goes to the current owner, the earlier row stays history.
     set_owner(doc, local)
-    replay = _admit_to_file_owner(entry_id, peer)
-    assert replay.replayed and replay.recipients[0].snapshot_id == recipient.snapshot_id
-    assert replay.recipients[0].delivery_state == "accepted_by_bus"
-    with pytest.raises(RuntimeError, match="frozen"):
-        _admit_to_file_owner(entry_id, local)
-    next_entry = _run(comment_entry_append_impl(CommentEntryAppendArgs(
-        thread_id=thread.id, kind="ask", body="Update the headline too.",
-    ), None))
-    private_row = db_rows(store["db"], "comment_thread_recipients")[0][0]
-    with pytest.raises(RuntimeError, match="not a project recipient"):
-        _run(comment_entry_admit_impl(CommentEntryAdmitArgs(
-            entry_id=next_entry.id, recipients=[{"thread_recipient_id": private_row, "label": peer.label}],
-        ), None))
-    next_admission = _admit_to_file_owner(next_entry.id, local)
-    assert next_admission.recipients[0].recipient.target_id == '["a_box",null]'
+    again = _send_to_owner(entry_id, local)
+    assert again.recipients[0].snapshot_id != recipient.snapshot_id
+    assert again.recipients[0].recipient.target_id == '["a_box",null]'
+    rows = {r[0] for r in db_rows(store["db"], "comment_entry_recipients")}
+    assert rows == {recipient.snapshot_id, again.recipients[0].snapshot_id}
 
 
-def test_standalone_retry_replays_original_bytes_after_markdown_anchor_moves_and_owner_changes(store):
+def test_a_later_send_names_the_moved_anchor_and_goes_to_the_current_owner(store):
+    """Replaces 'standalone retry replays original bytes after the anchor moves and the owner
+    changes': each Send builds the message from current data."""
     doc = store["tmp"] / "moving.md"
     anchor = "Keep this paragraph together.\nThe details belong here."
     original = f"# Brief\n\n{anchor}\n\nAnother paragraph.\n"
@@ -1021,15 +693,11 @@ def test_standalone_retry_replays_original_bytes_after_markdown_anchor_moves_and
     original_owner = _standalone_owner("agent-box")
     next_owner = _standalone_owner()  # A local namesake with the same stable agent ID.
     set_owner(doc, original_owner)
-    initial_entry = _run(comment_entry_append_impl(CommentEntryAppendArgs(
+    entry = _run(comment_entry_append_impl(CommentEntryAppendArgs(
         thread_id=thread.id, kind="ask", body='Tighten this — keep "details".',
     ), None))
-    first = _admit_to_file_owner(initial_entry.id, original_owner)
-    (initial,) = first.recipients
-    assert not first.replayed
+    (initial,) = _send_to_owner(entry.id, original_owner).recipients
     assert json.loads(initial.message)["payload"]["at"] == f"{doc}:3-4"
-    initial_key = f"lens-comment:{initial.snapshot_id}"
-    initial_bytes = initial.message.encode("utf-8")
     _run(comment_receipt_record_impl(CommentReceiptArgs(
         entry_recipient_id=initial.snapshot_id, state="unknown", detail="Gateway reply lost",
     ), None))
@@ -1039,35 +707,18 @@ def test_standalone_retry_replays_original_bytes_after_markdown_anchor_moves_and
     moved = anchor_of(doc, thread.id)
     assert (moved.start_line, moved.end_line, moved.state) == (6, 7, "placed")
     assert set_owner(doc, next_owner).owner == next_owner
-    with pytest.raises(RuntimeError, match="frozen"):
-        _admit_to_file_owner(initial_entry.id, next_owner)
 
-    retried = _admit_to_file_owner(initial_entry.id, original_owner)
-    (retry,) = retried.recipients
-    assert retried.replayed and retry.delivery_state == "unknown"
-    assert retry.recipient == initial.recipient
-    assert retry.recipient.target_id == '["a_box","agent-box"]'
-    assert f"lens-comment:{retry.snapshot_id}" == initial_key
-    assert retry.message.encode("utf-8") == initial_bytes
-    assert json.loads(retry.message)["payload"]["at"] == f"{doc}:3-4"
-    _run(comment_receipt_record_impl(CommentReceiptArgs(
-        entry_recipient_id=retry.snapshot_id, state="accepted_by_bus",
-        provider_id="lens.nexus", message_id="m_recovered_same_request",
-    ), None))
-    accepted = _admit_to_file_owner(initial_entry.id, original_owner).recipients[0]
-    assert accepted.delivery_state == "accepted_by_bus"
-    assert accepted.snapshot_id == initial.snapshot_id and accepted.message.encode("utf-8") == initial_bytes
-
-    fresh_entry = _run(comment_entry_append_impl(CommentEntryAppendArgs(
-        thread_id=thread.id, kind="note", body="New note after the move.",
-    ), None))
-    fresh = _admit_to_file_owner(fresh_entry.id, next_owner).recipients[0]
+    (fresh,) = _send_to_owner(entry.id, next_owner).recipients
     assert fresh.snapshot_id != initial.snapshot_id
     assert fresh.recipient.target_id == '["a_box",null]'
     assert json.loads(fresh.message)["payload"]["at"] == f"{doc}:6-7"
+    # The first owner's row keeps its answer as history.
+    rows = {r.recipient.target_id: r for r in _send_to_owner(entry.id, original_owner).recipients}
+    assert rows['["a_box","agent-box"]'].delivery_state == "unknown"
 
 
-def test_standalone_replay_never_regenerates_missing_legacy_bytes(store):
+def test_a_legacy_row_with_no_saved_envelope_is_sent_with_a_fresh_one(store):
+    """Replaces 'standalone replay never regenerates missing legacy bytes'."""
     from lens.domains.comments.threads import _comment_write
 
     doc = store["tmp"] / "old-preview.md"
@@ -1078,23 +729,23 @@ def test_standalone_replay_never_regenerates_missing_legacy_bytes(store):
     entry = _run(comment_entry_append_impl(CommentEntryAppendArgs(
         thread_id=thread.id, kind="note", body="Previous preview send",
     ), None))
-    initial = _admit_to_file_owner(entry.id, owner).recipients[0]
-    # A preview written before the envelope table had a claim, but not its bytes.
+    ident = _owner_identity(owner)
     with _comment_write() as conn:
         conn.execute(
-            "DELETE FROM comment_file_owner_envelopes WHERE entry_recipient_id = ?",
-            (initial.snapshot_id,),
+            "INSERT INTO comment_entry_recipients (id, entry_id, origin, thread_recipient_id, project_id, kind,"
+            " source, target_id, agent_id, admitted_at, label, admission_version)"
+            " VALUES ('legacy-row', ?, 'thread', 'legacy', ?, ?, ?, ?, 'a_box', 1.0, 'box', 2)",
+            (entry.id, ident["project_id"], ident["kind"], ident["source"], ident["target_id"]),
         )
-    with pytest.raises(RuntimeError, match="file-owner delivery message is unavailable"):
-        _admit_to_file_owner(entry.id, owner)
+    (row,) = _send_to_owner(entry.id, owner).recipients
+    assert row.snapshot_id == "legacy-row"
+    assert json.loads(row.message)["payload"]["content"] == "Previous preview send"
     assert db_rows(store["db"], "comment_file_owner_envelopes") == []
-    assert [row[0] for row in db_rows(store["db"], "comment_entry_recipients")] == [initial.snapshot_id]
-    assert [row[1] for row in db_rows(store["db"], "comment_dispatch_claims")] == [
-        f"lens-comment:{initial.snapshot_id}",
-    ]
 
 
-def test_standalone_file_owner_refuses_project_assignment_and_stale_delivery(store):
+def test_standalone_file_owner_refuses_project_assignment_and_a_send_is_never_refused(store):
+    """Kept: a project file cannot take a standalone owner. Replaced: the 'stale delivery'
+    refusal; the Send goes to whoever the renderer resolved."""
     doc = store["tmp"] / "brief.html"
     doc.write_text("<p>Old</p>")
     mark = review_note(doc).marks[0]
@@ -1104,9 +755,8 @@ def test_standalone_file_owner_refuses_project_assignment_and_stale_delivery(sto
     link_folder(proj.id, doc.parent)
     with pytest.raises(ValueError, match="must use a project file owner"):
         set_owner(doc, _standalone_owner("studio"))
-    with pytest.raises(RuntimeError, match="only for a standalone file"):
-        _admit_to_file_owner(mark.entries[0].id, owner)
-    assert db_rows(store["db"], "comment_entry_recipients") == []
+    (row,) = _send_to_owner(mark.entries[0].id, owner).recipients
+    assert row.recipient.kind == "direct-agent:lens.nexus"
 
 
 def test_linked_folder_alias_excludes_both_pdf_views_from_standalone_assignment(store):
@@ -1140,11 +790,12 @@ def test_linked_folder_alias_excludes_both_pdf_views_from_standalone_assignment(
     mark = review_note(loose, key="pdf:0.0").marks[0]
     assert mark.thread.project_id is None and get_owner(loose).project_id is None
     assert set_owner(loose, owner).owner == owner
-    assert _admit_to_file_owner(mark.entries[0].id, owner).recipients[0].label == owner.label
+    assert _send_to_owner(mark.entries[0].id, owner).recipients[0].label == owner.label
 
 
 @pytest.mark.parametrize("view_from_alias", [False, True], ids=["resolved-path", "alias-path"])
-def test_folder_alias_added_later_refuses_fresh_replay_and_batch_without_rekeying(store, view_from_alias):
+def test_folder_alias_added_later_keeps_the_stored_owner_and_a_send_is_not_refused(store, view_from_alias):
+    """Replaces 'a folder alias added later refuses a fresh replay and batch'."""
     root = store["tmp"] / "repo"
     root.mkdir()
     alias = store["tmp"] / "linked-repo"
@@ -1165,14 +816,7 @@ def test_folder_alias_added_later_refuses_fresh_replay_and_batch_without_rekeyin
         ), None))
         for text in ("Review the introduction.", "Now tighten the summary.")
     )
-    admitted = _admit_to_file_owner(entry.id, owner, for_batch=True)
-    (recipient,) = admitted.recipients
-    batch_args = CommentDeliveryBatchPrepareArgs(
-        path=str(selected), recipient=recipient.recipient, recipient_label=recipient.label,
-        message_body=recipient.message, members=[CommentDeliveryBatchMemberInput(
-            thread_id=thread.id, entry_id=entry.id, entry_recipient_id=recipient.snapshot_id,
-        )],
-    )
+    (recipient,) = _send_to_owner(entry.id, owner).recipients
 
     project_id = project("Docs").id
     link_folder(project_id, alias)
@@ -1181,46 +825,54 @@ def test_folder_alias_added_later_refuses_fresh_replay_and_batch_without_rekeyin
     other = get_owner(alternate)
     assert other.project_id == project_id and other.path == str(alternate) and other.owner is None
     assert [row[0] for row in db_rows(store["db"], "file_owners")] == [str(selected)]
-    with pytest.raises(RuntimeError, match="only for a standalone file"):
-        _admit_to_file_owner(fresh.id, owner)
-    with pytest.raises(RuntimeError, match="only for a standalone file"):
-        _admit_to_file_owner(entry.id, owner)
-    with pytest.raises(RuntimeError, match="only for a standalone file"):
-        _run(comment_batch_prepare_impl(batch_args, None))
-    assert [row[0] for row in db_rows(store["db"], "comment_entry_recipients")] == [recipient.snapshot_id]
+    assert _send_to_owner(entry.id, owner).recipients[0].snapshot_id == recipient.snapshot_id
+    assert len(_send_to_owner(fresh.id, owner).recipients) == 1
     assert db_rows(store["db"], "comment_delivery_batches") == []
 
 
-def test_standalone_file_owner_batches_match_file_and_keep_receipts(store):
+def test_standalone_file_owner_send_keeps_its_receipts(store):
+    """Replaces 'standalone file-owner batches match the file and keep receipts'."""
     doc = store["tmp"] / "brief.html"
     doc.write_text("<p>Old</p>")
     mark = review_note(doc).marks[0]
     owner = _standalone_owner()
     set_owner(doc, owner)
     entry = mark.entries[0]
-    result = _admit_to_file_owner(entry.id, owner, for_batch=True)
-    (recipient,) = result.recipients
-    args = CommentDeliveryBatchPrepareArgs(
-        path=str(doc), recipient=recipient.recipient, recipient_label=recipient.label,
-        message_body=recipient.message, members=[CommentDeliveryBatchMemberInput(
-            thread_id=mark.thread.id, entry_id=entry.id, entry_recipient_id=recipient.snapshot_id,
-        )],
-    )
-    with pytest.raises(RuntimeError, match="does not belong to this standalone file"):
-        _run(comment_batch_prepare_impl(args.model_copy(update={"path": str(doc.with_name("other.html"))}), None))
-    # The singleton's key is also the individual dispatch key. It cannot
-    # authorize a different message body under that key.
-    with pytest.raises(RuntimeError, match=r"(?i)(frozen|envelope)"):
-        _run(comment_batch_prepare_impl(args.model_copy(update={"message_body": "different bytes"}), None))
-    assert db_rows(store["db"], "comment_delivery_batches") == []
-    prepared = _run(comment_batch_prepare_impl(args, None))
-    assert prepared.batch is not None and prepared.batch.state == "pending"
-    assert prepared.batch.idempotency_key == f"lens-comment:{recipient.snapshot_id}"
-    assert prepared.batch.message_body.encode("utf-8") == recipient.message.encode("utf-8")
-    receipt = CommentDeliveryBatchReceiptArgs(
-        batch_id=prepared.batch.id, state="accepted_by_bus",
-        provider_id="lens.nexus", message_id="m_standalone_batch",
-    )
-    recorded = _run(comment_batch_record_receipt_impl(receipt, None))
-    assert recorded.state == "accepted_by_bus"
-    assert _admit_to_file_owner(entry.id, owner).recipients[0].delivery_state == "accepted_by_bus"
+    (recipient,) = _send_to_owner(entry.id, owner).recipients
+    assert _accept(recipient.snapshot_id, "m_standalone").state == "accepted_by_bus"
+    assert _send_to_owner(entry.id, owner).recipients[0].delivery_state == "accepted_by_bus"
+    assert review("open", path=str(doc)).marks[0].sent
+
+
+def test_projectless_file_thread_sends_to_owner_and_mention_as_direct_recipients(store):
+    """T-981 r3.1 RCA (real-app C), simplified 12-10: a comment on a file outside any project,
+    sent to its owner (ray) and a mentioned agent (bravo), records BOTH rows in request order,
+    each with the direct-agent identity of its endpoint; a second Send reuses them."""
+    loose_dir = store["tmp"] / "loose"
+    loose_dir.mkdir(parents=True)
+    md = loose_dir / "loose.md"
+    write(md, "# Loose\n\nline three\nline four\n", 1_000_000_000)
+    thread = _run(comment_thread_open_impl(CommentThreadOpenArgs(subject={
+        "kind": "file", "v": 1, "path": str(md), "startLine": 3, "endLine": 4,
+        "block": "paragraph", "anchor": "line three\nline four",
+    }), None))
+    assert thread.project_id is None
+    entry = _run(comment_entry_append_impl(
+        CommentEntryAppendArgs(thread_id=thread.id, kind="note", body="@ray @bravo loose file check"), None,
+    ))
+
+    def endpoint(agent_id: str) -> CommentFileOwnerEndpoint:
+        return CommentFileOwnerEndpoint(provider_id="lens.nexus", gateway_url=GATEWAY, agent_id=agent_id, node=None)
+
+    def ident(agent_id: str) -> dict:
+        return dict(zip(("project_id", "kind", "source", "target_id"), direct_agent_identity(endpoint(agent_id))))
+
+    first = _send(entry.id, (ident("a_ray"), "ray"), (ident("a_bravo"), "bravo"))
+    got = [(item.label, (item.recipient.project_id, item.recipient.kind, item.recipient.source, item.recipient.target_id))
+           for item in first.recipients]
+    assert got == [
+        ("ray", direct_agent_identity(endpoint("a_ray"))),
+        ("bravo", direct_agent_identity(endpoint("a_bravo"))),
+    ]
+    again = _send(entry.id, (ident("a_ray"), "ray"), (ident("a_bravo"), "bravo"))
+    assert [item.snapshot_id for item in again.recipients] == [item.snapshot_id for item in first.recipients]

@@ -17,11 +17,12 @@ import { useSessionStore as useSessionSliceStore } from "@/stores/session/store/
 import { useLayoutPort } from "@/stores/workbench/layout";
 import {
   AUTO_PICK_OWNER_ENABLED,
-  canDeliver,
+  canSend,
   detachedListItem,
   fileOwnerForTarget,
   FileChangeLog,
   FileCommentPanel,
+  FileNotesRail,
   FileOwnerChip,
   FileOwnershipBar,
   useFileComments,
@@ -207,6 +208,9 @@ export function fileCommentProjectId({
 }
 
 /** A persisted owner and its live delivery route for one confirmed non-project file. */
+/** A project file's assigned owner as resolved against the project's linked agents (T-981 r3). */
+export type ProjectFileOwner = { path: string; target: CommentDeliveryTarget | null };
+
 export type StandaloneFileAgent = {
   path: string;
   delivery: CommentDelivery | null;
@@ -243,6 +247,8 @@ export function useFileReaderComments({
   ownerControl: ReactNode;
   ownershipBar: ReactNode;
   standaloneAgent: StandaloneFileAgent | null;
+  /** A project file's assigned owner, for the review host (T-981 r3). */
+  projectFileOwner: ProjectFileOwner | null;
 } {
   const port = useRuntimeCommentsPort();
   const path = commentablePath(file, historical);
@@ -356,6 +362,11 @@ export function useFileReaderComments({
     standalone, ownerPath, delivery, ownership.ownerTarget,
     ownership.saving, selectStandaloneOwner,
   ]);
+  // T-981 r3 (real-app B): a project file's owner, for the review host's routing.
+  const projectFileOwner = useMemo<ProjectFileOwner | null>(
+    () => (!standalone && ownerPath ? { path: ownerPath, target: ownership.saving ? null : ownership.ownerTarget } : null),
+    [standalone, ownerPath, ownership.ownerTarget, ownership.saving],
+  );
   const [ownerPickerOpen, setOwnerPickerOpen] = useState(false);
   useEffect(() => {
     setOwnerPickerOpen(false);
@@ -443,17 +454,6 @@ export function useFileReaderComments({
       truncated={file?.truncated === true}
       sourceBlocked={sourceBlocked}
       readSaved={readSaved}
-      fileOwner={ownership.ownership?.owner ?? null}
-      fileOwnership={ownership.ownership}
-      fileOwnerAutoReason={ownership.autoPickReason}
-      fileOwnerSettled={Boolean(ownership.ownership)}
-      fileOwnerResolved={Boolean(ownership.ownerTarget)}
-      allowHandleOnlyOwnerResolution={allowHandleOnlyOwnerResolution}
-      ownerTargets={delivery?.targets ?? []}
-      ownerPmLinkId={delivery?.projectManagerLinkId ?? null}
-      ownerSaving={ownership.saving}
-      ownerError={ownership.error}
-      onSelectOwner={(next) => void ownership.setOwner(next)}
       onClose={close}
       onFocus={setFocus}
     />
@@ -479,57 +479,10 @@ export function useFileReaderComments({
       onOpenThread={(threadAlias) => setFocus({ kind: "thread", path: current.path, threadAlias })}
     />
   ) : path && overviewOpenPath === path ? (
-    <aside className="lens-file-comment-panel" aria-label="File comments" data-testid="file-comments-overview">
-      <header className="lens-file-comment-panel-head">
-        <p className="lens-file-comment-panel-lines">
-          Comments{comments.marks.length > 0 ? ` · ${comments.marks.length}` : ""}
-        </p>
-        <IconButton aria-label="Close comments" title="Close comments" variant="ghost" onClick={close}>
-          <X aria-hidden="true" />
-        </IconButton>
-      </header>
-      <div className="lens-file-comment-overview-body">
-        {comments.marks.length === 0 ? (
-          <p className="lens-file-comment-overview-empty">
-            No comments on this file yet. Select text or click a line marker to start a thread.
-          </p>
-        ) : (
-          <ul className="lens-file-comment-overview-list">
-            {comments.marks.map((mark) => {
-              const startLine = mark.thread.location?.placedStartLine ?? 1;
-              const endLine = mark.thread.location?.placedEndLine ?? startLine;
-              const excerpt =
-                mark.latest?.body?.trim() ||
-                mark.thread.location?.quote?.trim() ||
-                mark.thread.alias;
-              const count = mark.thread.entryCount;
-              return (
-                <li key={mark.thread.id}>
-                  <button
-                    type="button"
-                    className="lens-file-comment-overview-item"
-                    onClick={() => {
-                      setOverviewOpenPath(null);
-                      setFocus({
-                        kind: "thread",
-                        path,
-                        threadAlias: mark.thread.alias,
-                      });
-                    }}
-                  >
-                    <span className="lens-file-comment-overview-meta">
-                      <span>{startLine === endLine ? `Line ${startLine}` : `Lines ${startLine}–${endLine}`}</span>
-                      <span>{count} {count === 1 ? "note" : "notes"}</span>
-                    </span>
-                    <span className="lens-file-comment-overview-excerpt">{excerpt}</span>
-                  </button>
-                </li>
-              );
-            })}
-          </ul>
-        )}
-      </div>
-    </aside>
+    <FileNotesRail key={path} marks={comments.marks} onClose={close} onSelect={threadAlias => {
+      setOverviewOpenPath(null);
+      setFocus({ kind: "thread", path, threadAlias });
+    }} />
   ) : null;
   const panelOpen = Boolean(panel);
   const canTogglePanel = Boolean(path);
@@ -580,18 +533,12 @@ export function useFileReaderComments({
       autoPickReason={ownership.autoPickReason}
       saving={ownership.saving}
       unsentCount={ownership.unsent.length}
-      freshCount={ownership.freshCount}
-      retryCount={ownership.retryCount}
-      otherOwnerCount={ownership.otherOwnerCount}
-      retargetableOtherCount={ownership.retargetableOtherCount}
-      lastBatchSent={ownership.lastBatchSent}
-      batchSending={ownership.batchSending}
-      batchError={ownership.batchError}
+      lastSend={ownership.lastSend}
+      sending={ownership.sending}
+      sendError={ownership.sendError}
       ownerError={ownership.error}
-      canDeliver={Boolean(port && canDeliver(port) && delivery)}
-      onSendBatch={() => void ownership.sendBatch()}
-      onRetargetAndSendBatch={typeof port?.resetDelivery === "function" ? () => void ownership.retargetAndSendBatch() : undefined}
-      onClearStuck={typeof port?.resetDelivery === "function" ? () => void ownership.clearStuckBatch() : undefined}
+      canSend={Boolean(port && canSend(port) && delivery)}
+      onSend={() => void ownership.sendWaiting()}
       onSaveLocalForHuman={ownership.saveLocalForHuman}
       onAssignPm={() => void ownership.assignPm()}
       onOpenOwnerPicker={() => setOwnerPickerOpen(true)}
@@ -609,5 +556,6 @@ export function useFileReaderComments({
     ownerControl,
     ownershipBar,
     standaloneAgent,
+    projectFileOwner,
   };
 }

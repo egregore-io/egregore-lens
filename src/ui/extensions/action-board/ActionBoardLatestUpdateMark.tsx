@@ -13,7 +13,8 @@ import {
 import { cn } from "@/lib/utils";
 import { formatRelativeTime } from "@/ui/design/utils/relativeTime";
 import type { ActionItemManualUpdateKind, ActionItemUpdateKind } from "@/runtime/types/projects";
-import type { ActionItem } from "./actionBoardModel";
+import { ownerChangeText, type ActionItem } from "./actionBoardModel";
+import { useTicketOwnerDisplay } from "./ticketOwnerNames";
 
 export interface UpdateKindSpec {
   kind: ActionItemUpdateKind;
@@ -109,13 +110,16 @@ export function updateKindSpec(kind: ActionItemUpdateKind | string): UpdateKindS
 export function ActionItemLatestUpdateMark({
   item,
 }: {
-  item: Pick<ActionItem, "latestUpdate">;
+  item: Pick<ActionItem, "latestUpdate"> & Partial<Pick<ActionItem, "egregoreProjectId">>;
 }) {
+  // T-981 r3 (real-app D): an owner change names the owner, never the stored id.
+  const ownerDisplay = useTicketOwnerDisplay();
   const latest = item.latestUpdate;
   if (!latest) return null;
   const spec = updateKindSpec(latest.kind);
   const age = formatRelativeTime(latest.createdAt);
-  const parts = [spec.label, latest.body.trim(), age].filter(Boolean);
+  const body = ownerChangeText(latest.kind, latest.body.trim(), (id) => ownerDisplay(item.egregoreProjectId, id)).text;
+  const parts = [spec.label, body, age].filter(Boolean);
   const tooltip = parts.join(" · ");
   const Icon = spec.Icon;
   return (

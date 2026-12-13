@@ -58,6 +58,16 @@ def route_fleet_event(lanes: Any, gateway: str, event: dict[str, Any]) -> None:
         elif kind == "roster_changed":
             # T-1170 audit B7: the Gateway's members/events stream.
             where = event.get("gatewayUrl") or gateway
+            keys = event.get("keys") or ()
+            if "permissions" in keys:
+                # Independent last-write-wins slots: a fleet update must not
+                # evict an unread approval, nor vice versa.
+                lanes.set_now(LANE_AGENTS, "roster.changed", f"permissions|{where}",
+                              {**event, "keys": ["permissions"]})
+                remaining = [key for key in keys if key != "permissions"]
+                if not remaining:
+                    return
+                event = {**event, "keys": remaining}
             lanes.set_now(LANE_AGENTS, "roster.changed", f"roster|{where}", event)
             if "peer-links" in (event.get("keys") or ()):
                 lanes.set_now(LANE_LINK, "peer-links.changed", f"peer-links|{where}", event)

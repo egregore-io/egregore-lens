@@ -1,3 +1,4 @@
+import { phoneCacheActive, phoneStorage, subscribePhoneCacheReset } from "@/lib/phoneCache";
 import type { NexusMember, NexusRuntime, NexusThread } from "./model";
 import type { RuntimeSnapshotRow } from "./runtimeSnapshot";
 
@@ -53,11 +54,14 @@ function runtimeCacheKey(
   return `${normalizeGatewayKey(gatewayUrl)}\0${viewerKey}\0${agentId.trim()}\0${runtimeId.trim()}`;
 }
 
-function canUseStorage(): boolean {
+function cacheStorage() {
   try {
-    return typeof window !== "undefined" && typeof window.localStorage !== "undefined";
+    if (typeof window === "undefined") return;
+    if (phoneCacheActive()) return phoneStorage;
+    // An unpaired phone or blocked IndexedDB must never fall back to plaintext.
+    if (!window.document?.documentElement.hasAttribute("data-lens-mobile")) return window.localStorage;
   } catch {
-    return false;
+    return;
   }
 }
 
@@ -112,6 +116,7 @@ function sanitizeThread(raw: unknown): NexusThread | null {
   if (typeof raw.name !== "string" || !raw.name.trim()) return null;
   return {
     name: raw.name,
+    ...(typeof raw.threadId === "string" && raw.threadId.trim() ? { threadId: raw.threadId } : {}),
     members: Array.isArray(raw.members)
       ? raw.members.filter((entry): entry is string => typeof entry === "string")
       : [],
@@ -167,9 +172,10 @@ function sanitizeRuntimeSnapshotRow(raw: unknown): RuntimeSnapshotRow | null {
 function ensureFleetLoaded(): void {
   if (fleetLoaded) return;
   fleetLoaded = true;
-  if (!canUseStorage()) return;
+  const storage = cacheStorage();
+  if (!storage) return;
   try {
-    const raw = window.localStorage.getItem(FLEET_CACHE_STORAGE_KEY);
+    const raw = storage.getItem(FLEET_CACHE_STORAGE_KEY);
     if (!raw) return;
     const parsed: unknown = JSON.parse(raw);
     if (!isPlainRecord(parsed) || parsed.version !== 1 || !Array.isArray(parsed.gateways)) {
@@ -209,9 +215,10 @@ function ensureFleetLoaded(): void {
 function ensureRuntimeLoaded(): void {
   if (runtimeLoaded) return;
   runtimeLoaded = true;
-  if (!canUseStorage()) return;
+  const storage = cacheStorage();
+  if (!storage) return;
   try {
-    const raw = window.localStorage.getItem(RUNTIME_CACHE_STORAGE_KEY);
+    const raw = storage.getItem(RUNTIME_CACHE_STORAGE_KEY);
     if (!raw) return;
     const parsed: unknown = JSON.parse(raw);
     if (!isPlainRecord(parsed) || parsed.version !== 1 || !Array.isArray(parsed.entries)) {
@@ -244,7 +251,8 @@ function ensureRuntimeLoaded(): void {
 }
 
 function writeFleetToStorage(): void {
-  if (!canUseStorage()) return;
+  const storage = cacheStorage();
+  if (!storage) return;
   try {
     const gateways = [...fleetMap.values()]
       .sort((a, b) => b.savedAt - a.savedAt)
@@ -271,6 +279,7 @@ function writeFleetToStorage(): void {
         })),
         threads: entry.threads.slice(0, MAX_CACHED_THREADS).map((t) => ({
           name: t.name,
+          ...(t.threadId ? { threadId: t.threadId } : {}),
           members: t.members,
           lastAt: t.lastAt,
         })),
@@ -288,7 +297,7 @@ function writeFleetToStorage(): void {
           lastHeartbeat: r.lastHeartbeat ?? null,
         })),
       }));
-    window.localStorage.setItem(
+    storage.setItem(
       FLEET_CACHE_STORAGE_KEY,
       JSON.stringify({ version: 1, lastGatewayUrl, gateways }),
     );
@@ -298,12 +307,13 @@ function writeFleetToStorage(): void {
 }
 
 function writeRuntimeToStorage(): void {
-  if (!canUseStorage()) return;
+  const storage = cacheStorage();
+  if (!storage) return;
   try {
     const entries = [...runtimeMap.values()]
       .sort((a, b) => b.savedAt - a.savedAt)
       .slice(0, MAX_CACHED_BRIEFS);
-    window.localStorage.setItem(
+    storage.setItem(
       RUNTIME_CACHE_STORAGE_KEY,
       JSON.stringify({ version: 1, entries }),
     );
@@ -313,7 +323,9 @@ function writeRuntimeToStorage(): void {
 }
 
 function scheduleFleetFlush(): void {
-  if (!canUseStorage()) return;
+  if (!cacheStorage()) return;
+  // Phone pagehide cannot finish an asynchronous IndexedDB transaction.
+  if (phoneCacheActive()) return writeFleetToStorage();
   attachUnloadFlush();
   if (fleetFlushTimer !== null) return;
   fleetFlushTimer = setTimeout(() => {
@@ -323,7 +335,8 @@ function scheduleFleetFlush(): void {
 }
 
 function scheduleRuntimeFlush(): void {
-  if (!canUseStorage()) return;
+  if (!cacheStorage()) return;
+  if (phoneCacheActive()) return writeRuntimeToStorage();
   attachUnloadFlush();
   if (runtimeFlushTimer !== null) return;
   runtimeFlushTimer = setTimeout(() => {
@@ -468,7 +481,7 @@ export function clearCachedRuntimeSnapshot(
   if (removed) scheduleRuntimeFlush();
 }
 
-export function resetNexusStatusCacheForTest(): void {
+function resetNexusStatusCache(): void {
   if (fleetFlushTimer !== null) {
     clearTimeout(fleetFlushTimer);
     fleetFlushTimer = null;
@@ -483,3 +496,6 @@ export function resetNexusStatusCacheForTest(): void {
   runtimeLoaded = false;
   runtimeMap = new Map();
 }
+
+subscribePhoneCacheReset(resetNexusStatusCache);
+export const resetNexusStatusCacheForTest = resetNexusStatusCache;

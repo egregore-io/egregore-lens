@@ -514,6 +514,7 @@ function ReviewSheet(props: SheetProps) {
             data-outdated={note.outdated}
             data-working={note.state === "working"}
             data-ready={note.state === "ready"}
+            data-state={note.resolved ? undefined : note.state}
           >
             <div className="review-page-mark" style={anchorStyle(a)} />
             <button

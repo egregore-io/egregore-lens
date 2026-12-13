@@ -7,6 +7,7 @@ import {
   useState,
 } from "react";
 import { Search } from "lucide-react";
+import { egregoreChatEnabled } from "@/lib/buildFeatures";
 import type { SessionMeta } from "@/ports";
 import type { PaletteItem } from "@/ports/palette";
 import { useProfilePort } from "@/stores/ai/profiles";
@@ -91,6 +92,7 @@ export function CommandPalette({ close }: OverlayRenderProps<"command-palette">)
     setQuery("");
     setSelection({ mode: "auto" });
     refreshPaletteItemSources();
+    if (!egregoreChatEnabled) return;
     archivePort
       .listSessions()
       .then((list) =>
@@ -112,14 +114,17 @@ export function CommandPalette({ close }: OverlayRenderProps<"command-palette">)
   }, [archivePort]);
 
   const commands = useMemo<PaletteItem[]>(() => {
-    const builtIn: PaletteItem[] = [
-      {
+    const builtIn: PaletteItem[] = [];
+    if (egregoreChatEnabled) {
+      builtIn.push({
         id: "new-chat",
         kind: "command",
         label: "New conversation",
         hint: "chat",
         run: () => void chat.newChat(),
-      },
+      });
+    }
+    builtIn.push(
       {
         id: "open-settings",
         kind: "command",
@@ -198,7 +203,7 @@ export function CommandPalette({ close }: OverlayRenderProps<"command-palette">)
             run: () => navigation.to({ kind: "session", sessionId: session.id }),
           };
         }),
-    ];
+    );
     return rankPaletteItems(
       [...builtIn, ...contributedItems],
       query,
@@ -251,7 +256,9 @@ export function CommandPalette({ close }: OverlayRenderProps<"command-palette">)
           <Input
             ref={inputRef}
             value={query}
-            placeholder="Type a command, person, channel, or session…"
+            placeholder={egregoreChatEnabled
+              ? "Type a command, person, channel, or session…"
+              : "Type a command, person, or channel…"}
             data-testid="palette-input"
             className="lens-shell-palette-input"
             onChange={(event) => {

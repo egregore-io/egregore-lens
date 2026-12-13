@@ -61,6 +61,16 @@ function send(): HTMLButtonElement {
 }
 
 describe("Send with an empty box while answers wait", () => {
+  it("offers Send for answered blocks during a submit-by-default turn", async () => {
+    const { contract, submit } = conversation({ inFlight: true });
+    const running = withPending(contract, () => true);
+    render(<ChatContractProvider contract={{ ...running, core: { ...running.core,
+      composer: { ...running.core.composer, defaultSubmitMode: "submit" } } }}>
+      <ComposerInput />
+    </ChatContractProvider>);
+    await act(async () => { fireEvent.click(send()); });
+    expect(submit).toHaveBeenCalledExactlyOnceWith({ text: "" });
+  });
   it("stays off without pending content, and sends one empty-text input when there is some", async () => {
     const { contract, submit } = conversation();
     let pending = false;

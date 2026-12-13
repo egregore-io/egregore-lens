@@ -252,6 +252,17 @@ class BoardScheduler:
             overflow_max_chars=overflow_chars,
             overflow_dir=overflow_dir,
         )
+        from lens.domains.board import attribution as board_attribution
+
+        spool_res = board_attribution.drain_attribution_spool()
+        audit_sec = _env_int_opt("LENS_BOARD_AUDIT_INTERVAL_SEC", minimum=1) or 900
+        nc_env = os.environ.get("LENS_NERVE_CENTER_ROOT")
+        nc_root = Path(nc_env.strip()) if nc_env and nc_env.strip() else None
+        audit_res = board_attribution.maybe_run_periodic_audit(
+            interval_ms=audit_sec * 1000,
+            nerve_center_root=nc_root,
+            now_ms=ts_ms,
+        )
         with self._mu:
             self._tick_count += 1
             self._last_tick_ms = ts_ms
@@ -260,6 +271,8 @@ class BoardScheduler:
             "flushed": flushed,
             "reminders": reminders,
             "digests": digests,
+            "spool": spool_res,
+            "audit": audit_res,
         }
 
     def _run_loop(self) -> None:

@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState, type DragEvent, type ReactNode } from "react";
+import { TicketPage } from "./TicketPage";
 import { cn } from "@/lib/utils";
 import {
   ArrowLeft,
@@ -38,7 +39,7 @@ import {
 
   statusLabel,
   assigneeLabel,
-  linkedTicketOwnerNames,
+  linkedTicketOwners,
   normalizeAssignee,
   normalizeStringArray,
   projectTracks,
@@ -315,10 +316,15 @@ export function ActionDetail({
     return null;
   }
   // The owner changes in place only where the board can name who to give it to: the project's linked agents.
-  const ownerNames = linkedTicketOwnerNames(commentDelivery?.targets ?? []);
+  // T-981 r2: each is stored by its exact target id, which the comment owner resolves by.
+  const owners = linkedTicketOwners(commentDelivery?.targets ?? []);
   // An owned task can always be given to nobody, also with no other name to offer.
-  const ownerControl: TaskOwnerControl | null = onAssign && (ownerNames.length > 0 || Boolean(stored.assignee.id))
-    ? { candidates: ownerNames.filter((name) => name !== stored.assignee.id), busy: changingOwner, assign: onAssign }
+  const ownerControl: TaskOwnerControl | null = onAssign && (owners.length > 0 || Boolean(stored.assignee.id))
+    ? {
+        candidates: owners.filter((owner) => owner.id !== stored.assignee.id),
+        busy: changingOwner,
+        assign: onAssign,
+      }
     : null;
   const waitingOn = waitingOnLabel(draft);
   const alias = selected.ref ?? null;
@@ -361,6 +367,49 @@ export function ActionDetail({
     }
   };
 
+  const ticketPage = placement === "companion" || placement === "page";
+  const story = (
+  <div className="lens-task-col-text">
+    {inPlace ? (
+      <TaskTextField label="Description" placeholder="Add a description" value={draft.description}
+        onChange={(description) => onChange({ description })} onSave={onSave} onCancel={escape} />
+    ) : stored.description.trim() ? (
+      <TaskCut cut={placement === "card" || placement === "nested"}>
+        <TaskDescription text={stored.description} />
+      </TaskCut>
+    ) : null}
+    {inPlace && stored.acceptance_criteria.trim() ? (
+      <TaskTextField label="Acceptance criteria" placeholder="What must be true for this ticket to be done..."
+        value={draft.acceptance_criteria} onChange={(acceptance_criteria) => onChange({ acceptance_criteria })}
+        onSave={onSave} onCancel={escape} />
+    ) : inPlace ? null : (
+      <TaskCriteria label={ticketPage ? "Turn over when" : undefined} text={stored.acceptance_criteria} />
+    )}
+    {inPlace ? (
+      // Right under the edited text and held at the bottom of the view while the text is
+      // taller than it: Save and Cancel are always in reach (Owner 2026-11-25).
+      <div className="lens-task-edit-bar">
+        {confirmDiscard ? (
+          <span className="lens-task-edit-actions" role="group" aria-label="Discard changes">
+            <span className="lens-task-edit-ask">Discard your changes?</span>
+            <Button size="xs" variant="destructive" onClick={onCancel}>Discard</Button>
+            <Button size="xs" variant="ghost" autoFocus onClick={() => setConfirmDiscard(false)}>Keep editing</Button>
+          </span>
+        ) : (
+          <span className="lens-task-edit-actions" role="group" aria-label="Edit in place">
+            {/* The rarely used fields: a quiet link at the start; Cancel and Save at the end, as buttons. */}
+            <Button size="xs" variant="link" className="lens-task-more-fields" onClick={() => setFullForm(true)}>More fields</Button>
+            {dirty ? <Pill tone="amber">Unsaved</Pill> : null}
+            <span className="lens-task-edit-pair">
+              <Button size="sm" variant="outline" className="lens-task-cancel" disabled={pendingSave} onClick={onCancel}>Cancel</Button>
+              <Button size="sm" variant="primary" className="lens-task-save" disabled={!dirty} onClick={onSave}>Save</Button>
+            </span>
+          </span>
+        )}
+      </div>
+    ) : null}
+  </div>
+  );
   const detail = (
     <aside
       ref={detailRef}
@@ -912,48 +961,33 @@ export function ActionDetail({
                 onRetry={closeAction.retryNotify}
                 onDismiss={closeAction.clearFeedback}
               />
+              {ticketPage ? (
+                <TicketPage key={selected.id} item={selected} project={storedProject} track={storedTrack?.name}
+                  manager={commentDelivery?.targets.find(t => t.linkId === commentDelivery.projectManagerLinkId)?.label}
+                  editing={editing} threadRequest={threadOpenRequest}
+                  story={story}
+                  subtasks={renderSubtask && (subtasks.length || onAddSubtask) ? <TaskSubtasks story={selected} subtasks={subtasks} depth={depth} renderOpen={renderSubtask} onOpenOwn={onOpenOwn}
+                      shownCount={SUBTASKS_SHOWN} onAdd={onAddSubtask} /> : null}
+                  comments={<div className="lens-task-col-discussion" ref={discussionRef}>
+                    <ActionBoardDiscussion
+                    initialThreadRef={initialThreadRef}
+                    threadOpenRequest={threadOpenRequest}
+                    presentation="card"
+                    tight={false}
+                    label="Ticket comments"
+                    subject={commentSubject}
+                    delivery={commentDelivery}
+                  />
+                  </div>}
+                  related={<ActionBoardAssociations ticketPage item={selected} onOpenTask={onOpenTask} externalDropRequest={fileDropRequest}/>}
+                  extensions={<>
+                    <ActionBoardUpdates item={selected} composeOnly />
+                    {sections?.documents}{sections?.related}{sections?.updates}
+                  </>}
+                />
+              ) : (
               <div className="lens-task-cols" data-wide={placement === "overview-row" || placement === "list-row" ? "true" : undefined}>
-                <div className="lens-task-col-text">
-                  {inPlace ? (
-                    <TaskTextField label="Description" placeholder="Add a description" value={draft.description}
-                      onChange={(description) => onChange({ description })} onSave={onSave} onCancel={escape} />
-                  ) : stored.description.trim() ? (
-                    <TaskCut cut={placement === "card" || placement === "nested"}>
-                      {placement === "companion" && <h3 className="lens-task-section-label">Description</h3>}
-                      <TaskDescription text={stored.description} />
-                    </TaskCut>
-                  ) : null}
-                  {inPlace && stored.acceptance_criteria.trim() ? (
-                    <TaskTextField label="Acceptance criteria" placeholder="What must be true for this ticket to be done..."
-                      value={draft.acceptance_criteria} onChange={(acceptance_criteria) => onChange({ acceptance_criteria })}
-                      onSave={onSave} onCancel={escape} />
-                  ) : inPlace ? null : (
-                    <TaskCriteria text={stored.acceptance_criteria} />
-                  )}
-                  {inPlace ? (
-                    // Right under the edited text and held at the bottom of the view while the text is
-                    // taller than it: Save and Cancel are always in reach (Owner 2026-11-25).
-                    <div className="lens-task-edit-bar">
-                      {confirmDiscard ? (
-                        <span className="lens-task-edit-actions" role="group" aria-label="Discard changes">
-                          <span className="lens-task-edit-ask">Discard your changes?</span>
-                          <Button size="xs" variant="destructive" onClick={onCancel}>Discard</Button>
-                          <Button size="xs" variant="ghost" autoFocus onClick={() => setConfirmDiscard(false)}>Keep editing</Button>
-                        </span>
-                      ) : (
-                        <span className="lens-task-edit-actions" role="group" aria-label="Edit in place">
-                          {/* The rarely used fields: a quiet link at the start; Cancel and Save at the end, as buttons. */}
-                          <Button size="xs" variant="link" className="lens-task-more-fields" onClick={() => setFullForm(true)}>More fields</Button>
-                          {dirty ? <Pill tone="amber">Unsaved</Pill> : null}
-                          <span className="lens-task-edit-pair">
-                            <Button size="sm" variant="outline" className="lens-task-cancel" disabled={pendingSave} onClick={onCancel}>Cancel</Button>
-                            <Button size="sm" variant="primary" className="lens-task-save" disabled={!dirty} onClick={onSave}>Save</Button>
-                          </span>
-                        </span>
-                      )}
-                    </div>
-                  ) : null}
-                </div>
+                {story}
                 <div className="lens-task-col-side">
                   {renderSubtask && subtasks.length ? (
                     <TaskSubtasks story={selected} subtasks={subtasks} depth={depth} renderOpen={renderSubtask} onOpenOwn={onOpenOwn}
@@ -983,6 +1017,7 @@ export function ActionDetail({
                   />
                 </div>
               </div>
+              )}
           </div>
         </div>
         {form && (

@@ -3,9 +3,12 @@
 // component, plus a line for each comment whose text moved on. Delivery is
 // the host's.
 import "./file-comments.css";
+import "../explorer/review/ReviewLayer.css";
+import { useOperatorIdentity } from "@/stores/extensions/operatorIdentity";
+import { usePhoneLayout } from "@/ui/design/utils/phonePeek";
+import { ReviewRailHeader, useNotesPlacement, type ReviewStatusFilter } from "../explorer/review/ReviewNotesRail";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  ChevronDown,
   Code2,
   FileText,
   Heading,
@@ -17,23 +20,18 @@ import {
   Sigma,
   Table2,
   TriangleAlert,
-  X,
   type LucideIcon,
 } from "lucide-react";
-import { Button, IconButton, Popover, PopoverContent, PopoverTrigger } from "@/ui/design/primitives";
-import type { CommentDelivery, CommentDeliveryTarget } from "@/ports/comments/CommentDeliveryPort";
+import { IconButton } from "@/ui/design/primitives";
+import type { CommentDelivery } from "@/ports/comments/CommentDeliveryPort";
 import type {
   CommentCursor,
-  CommentFileOwnershipView,
-  CommentFileOwnerView,
   CommentFilePlacement,
   CommentSubjectInput,
   CommentThreadView,
   CommentsPort,
 } from "@/ports/comments/CommentsPort";
 import { CommentThreads } from "./CommentThreads";
-import { FileOwnerMenuContent } from "./FileOwnerChip";
-import { formatOwnerDisplay } from "./useFileOwnership";
 import { CODE_LINE_REFUSALS, codeLineRefusal } from "./codeLineComments";
 import {
   detachedListItem,
@@ -88,24 +86,6 @@ export type FileCommentPanelProps = {
    * failure is unreadable.
    */
   readSaved?: () => Promise<{ contents: string; truncated: boolean; contentHash?: string | null } | null>;
-  /** Current file owner when known (shows the pending draft recipient pill). */
-  fileOwner?: CommentFileOwnerView | null;
-  /** Full ownership record for inline owner picker menus. */
-  fileOwnership?: CommentFileOwnershipView | null;
-  /** Auto-pick reason when the current owner was selected automatically. */
-  fileOwnerAutoReason?: string | null;
-  /** True when file ownership has settled so an absent owner shows the no-owner guard pill. */
-  fileOwnerSettled?: boolean;
-  /** True when an agent file owner resolves to a live linked target in this project. */
-  fileOwnerResolved?: boolean;
-  /** Whether legacy handle-only owners (recipient === null) may resolve by handle. */
-  allowHandleOnlyOwnerResolution?: boolean;
-  /** Live delivery targets available for the inline one-click owner picker. */
-  ownerTargets?: readonly CommentDeliveryTarget[];
-  ownerPmLinkId?: string | null;
-  ownerSaving?: boolean;
-  ownerError?: string | null;
-  onSelectOwner?: (owner: CommentFileOwnerView | null) => void;
   onClose: () => void;
   /** Open another view of this file's comments (its change log entry). */
   onFocus: (focus: FileCommentFocus) => void;
@@ -152,21 +132,9 @@ export function FileCommentPanel({
   truncated,
   sourceBlocked,
   readSaved,
-  fileOwner = null,
-  fileOwnership = null,
-  fileOwnerAutoReason = null,
-  fileOwnerSettled = false,
-  fileOwnerResolved = true,
-  allowHandleOnlyOwnerResolution = true,
-  ownerTargets,
-  ownerPmLinkId = null,
-  ownerSaving = false,
-  ownerError = null,
-  onSelectOwner,
   onClose,
   onFocus,
 }: FileCommentPanelProps) {
-  const [draftPillOpen, setDraftPillOpen] = useState(false);
   const { block, blocks, placement, path, threadAlias } = focus;
   const subject = useMemo<CommentSubjectInput>(
     () => (projectId ? { kind: "file", path, placement, projectId } : { kind: "file", path, placement }),
@@ -296,224 +264,131 @@ export function FileCommentPanel({
   const Icon = BLOCK_ICONS[block.kind] ?? FileText;
   const lines = lineLabel(placement.startLine, placement.endLine);
   const kind = blockName(block.kind);
-  const resolvedOwnerTargets = ownerTargets ?? delivery?.targets ?? [];
-  const effectiveOwnership: CommentFileOwnershipView | null =
-    fileOwnership ??
-    (fileOwnerSettled
-      ? {
-          path,
-          storageKind: "record",
-          owner: fileOwner,
-          source: fileOwner ? "record" : "none",
-          projectId: projectId ?? null,
-        }
-      : null);
-  const draftState =
-    !fileOwner || (fileOwner.kind === "agent" && !fileOwnerResolved)
-      ? "warning"
-      : fileOwner.kind === "human"
-        ? "human"
-        : "agent";
-  const draftLabel = !fileOwner
-    ? "Draft · needs owner"
-    : fileOwner.kind === "human"
-      ? `Draft · local note (owner: ${fileOwner.label || "Earl"})`
-      : !fileOwnerResolved
-        ? `Draft · owner not found (${formatOwnerDisplay(fileOwner)})`
-        : `Draft · goes to ${formatOwnerDisplay(fileOwner)}`;
-
-  const renderDraftOwnerPicker = onSelectOwner
-    ? () => (
-        <DraftCardOwnerButton
-          ownership={effectiveOwnership}
-          targets={resolvedOwnerTargets}
-          pmLinkId={ownerPmLinkId ?? delivery?.projectManagerLinkId ?? null}
-          allowHandleOnlyOwnerResolution={allowHandleOnlyOwnerResolution}
-          autoPickReason={fileOwnerAutoReason}
-          saving={ownerSaving}
-          error={ownerError}
-          onSelectOwner={onSelectOwner}
-        />
-      )
-    : undefined;
-
+  const owner = delivery?.targets.find(t => t.linkId === delivery.ownerLinkId)?.label || delivery?.ownerLabel || delivery?.ownerId;
+  const excerpt = placement.quote || (!originalOnly ? placement.anchor : "");
   return (
-    <aside className="lens-file-comment-panel" aria-label="File comments">
-      <header className="lens-file-comment-panel-head">
-        {/* The section's kind is its icon; the word is the icon's hover and spoken text. */}
-        <span className="lens-file-comment-panel-icon" role="img" aria-label={kind} title={kind}>
-          <Icon aria-hidden="true" />
-        </span>
-        <span className="lens-file-comment-panel-lines" title={`${path}, ${lines}`}>{originalOnly ? `Originally ${lines}` : lines}</span>
-        {placement.quote ? (
-          <q className="lens-file-comment-panel-quote" title={placement.quote}>{placement.quote}</q>
-        ) : null}
-        <IconButton
-          aria-label="Changes to this file"
-          title="Changes to this file"
-          className="lens-file-comment-panel-close"
-          variant="ghost"
-          onClick={() => onFocus({ kind: "changes", path })}
-        >
-          <History aria-hidden="true" />
-        </IconButton>
-        <IconButton
-          aria-label="Close comments"
-          title="Close comments"
-          className="lens-file-comment-panel-action"
-          variant="ghost"
-          onClick={onClose}
-        >
-          <X aria-hidden="true" />
-        </IconButton>
-      </header>
-      {fileOwnerSettled ? (
-        onSelectOwner ? (
-          <Popover open={draftPillOpen} onOpenChange={setDraftPillOpen}>
-            <PopoverTrigger asChild>
-              <button
-                type="button"
-                className="lens-file-owner-draft-pill"
-                data-interactive="true"
-                data-state={draftState}
-                disabled={ownerSaving}
-                aria-label={`${draftLabel} · change owner`}
-              >
-                <span className="lens-file-owner-dot" data-state={draftState} aria-hidden="true" />
-                <span>{ownerSaving ? "Saving…" : draftLabel}</span>
-                <ChevronDown className="lens-file-owner-chevron" aria-hidden="true" />
-              </button>
-            </PopoverTrigger>
-            <PopoverContent
-              align="start"
-              sideOffset={4}
-              className="lens-file-owner-popover"
-              aria-label="Pick file owner"
-            >
-              <FileOwnerMenuContent
-                ownership={effectiveOwnership}
-                targets={resolvedOwnerTargets}
-                pmLinkId={ownerPmLinkId ?? delivery?.projectManagerLinkId ?? null}
-                allowHandleOnly={allowHandleOnlyOwnerResolution}
-                autoPickReason={fileOwnerAutoReason}
-                error={ownerError}
-                onChoose={(next) => {
-                  setDraftPillOpen(false);
-                  onSelectOwner(next);
-                }}
-              />
-            </PopoverContent>
-          </Popover>
-        ) : (
-          <div className="lens-file-owner-draft-pill" data-state={draftState}>
-            <span className="lens-file-owner-dot" data-state={draftState} aria-hidden="true" />
-            <span>{draftLabel}</span>
-          </div>
-        )
-      ) : null}
-      {moved.map(({ thread }) => {
-        const location = thread.location!;
-        const drifted = originalOnly || location.state === "drifted";
-        const tip = originalOnly ? "This discussion belongs to an earlier file revision." : drifted
-          ? "The text this comment was placed on changed or is gone. This is the original text."
-          : "The text this comment was placed on was edited. This is the original text.";
-        const StateIcon = drifted ? TriangleAlert : PencilLine;
-        return (
-          <div key={thread.id} className="lens-file-comment-drift" data-state={drifted ? "drifted" : location.state} title={tip}>
-            <span className="lens-file-comment-drift-head">
-              <StateIcon aria-hidden="true" />
-              <span>{thread.alias}</span>
-              <span className="lens-file-comment-drift-word">{drifted ? "Outdated" : "Edited"}</span>
-              {location.changeAlias ? (
-                <button
-                  type="button"
-                  className="lens-file-comment-chip"
-                  aria-label={`Show change ${location.changeAlias}`}
-                  onClick={() => onFocus({ kind: "changes", path, changeAlias: location.changeAlias ?? undefined })}
-                >
-                  {location.changeAlias}
-                </button>
+    <FileNotesRail marks={marks} onClose={onClose}
+      onSelect={alias => onFocus({ kind: "thread", path, threadAlias: alias })}>
+      <div className="file-note-card">
+        <header className="lens-file-comment-panel-head">
+          {/* The section's kind is its icon; the word is the icon's hover and spoken text. */}
+          <span className="lens-file-comment-panel-icon" role="img" aria-label={kind} title={kind}>
+            <Icon aria-hidden="true" />
+          </span>
+          <span className="lens-file-comment-panel-lines" title={`${path}, ${lines}`}>{originalOnly ? `Originally ${lines}` : lines}</span>
+          {excerpt ? (
+            <q className="lens-file-comment-panel-quote" title={excerpt}>{excerpt}</q>
+          ) : null}
+          <IconButton
+            aria-label="Changes to this file"
+            title="Changes to this file"
+            className="lens-file-comment-panel-close"
+            variant="ghost"
+            onClick={() => onFocus({ kind: "changes", path })}
+          >
+            <History aria-hidden="true" />
+          </IconButton>
+        </header>
+        <small className="file-note-owner">{delivery?.loading ? "Checking owner…" :
+          owner ? "Owner · " + owner : delivery?.targets.length ? "No owner · @mention an agent to send" : "No owner · Save locally"}</small>
+        {moved.map(({ thread }) => {
+          const location = thread.location!;
+          const drifted = originalOnly || location.state === "drifted";
+          const tip = originalOnly ? "This discussion belongs to an earlier file revision." : drifted
+            ? "The text this comment was placed on changed or is gone. This is the original text."
+            : "The text this comment was placed on was edited. This is the original text.";
+          const StateIcon = drifted ? TriangleAlert : PencilLine;
+          return (
+            <div key={thread.id} className="lens-file-comment-drift" data-state={drifted ? "drifted" : location.state} title={tip}>
+              <span className="lens-file-comment-drift-head">
+                <StateIcon aria-hidden="true" />
+                <span>{thread.alias}</span>
+                <span className="lens-file-comment-drift-word">{drifted ? "Outdated" : "Edited"}</span>
+                {location.changeAlias ? (
+                  <button
+                    type="button"
+                    className="lens-file-comment-chip"
+                    aria-label={`Show change ${location.changeAlias}`}
+                    onClick={() => onFocus({ kind: "changes", path, changeAlias: location.changeAlias ?? undefined })}
+                  >
+                    {location.changeAlias}
+                  </button>
+                ) : null}
+              </span>
+              <blockquote className="lens-file-comment-drift-anchor">{location.anchor}</blockquote>
+              {location.quote && location.quote !== location.anchor ? (
+                <q className="lens-file-comment-panel-quote" title={location.quote}>{location.quote}</q>
               ) : null}
-            </span>
-            <blockquote className="lens-file-comment-drift-anchor">{location.anchor}</blockquote>
-            {location.quote && location.quote !== location.anchor ? (
-              <q className="lens-file-comment-panel-quote" title={location.quote}>{location.quote}</q>
-            ) : null}
-          </div>
-        );
-      })}
-      <CommentThreads
-        subject={subject}
-        port={port}
-        delivery={delivery}
-        presentation="discussion"
-        marks
-        threadFilter={inBlock}
-        hasOlderThreads={hasOlderBlockThreads}
-        scope={scope}
-        initialThreadRef={focus.threadAlias}
-        newThreadBlocked={newThreadBlocked}
-        checkBeforeNew={checkBeforeNew}
-        composeRequest={composeRequest}
-        renderDraftOwnerPicker={renderDraftOwnerPicker}
-        label={originalOnly ? `Discussion originally on ${lines}` : `Comments on ${lines}`}
-      />
-    </aside>
+            </div>
+          );
+        })}
+        <CommentThreads
+          subject={subject}
+          port={port}
+          delivery={delivery}
+          presentation="discussion"
+          marks
+          threadFilter={inBlock}
+          hasOlderThreads={hasOlderBlockThreads}
+          scope={scope}
+          initialThreadRef={focus.threadAlias}
+          newThreadBlocked={newThreadBlocked}
+          checkBeforeNew={checkBeforeNew}
+          composeRequest={composeRequest}
+          label={originalOnly ? `Discussion originally on ${lines}` : `Comments on ${lines}`}
+        />
+      </div>
+    </FileNotesRail>
   );
 }
 
-function DraftCardOwnerButton({
-  ownership,
-  targets,
-  pmLinkId,
-  allowHandleOnlyOwnerResolution,
-  autoPickReason,
-  saving,
-  error,
-  onSelectOwner,
-}: {
-  ownership: CommentFileOwnershipView | null;
-  targets: readonly CommentDeliveryTarget[];
-  pmLinkId: string | null;
-  allowHandleOnlyOwnerResolution: boolean;
-  autoPickReason: string | null;
-  saving: boolean;
-  error: string | null;
-  onSelectOwner: (owner: CommentFileOwnerView | null) => void;
+// File threads keep C40's source anchors and delivery controls, not PDF page pins.
+export function FileNotesRail({ marks, onClose, onSelect, children }: {
+  marks: readonly FileCommentMark[];
+  onClose: () => void;
+  onSelect: (alias: string) => void;
+  children?: React.ReactNode;
 }) {
-  const [open, setOpen] = useState(false);
+  const operator = useOperatorIdentity();
+  const placement = useNotesPlacement(!usePhoneLayout(), operator?.name);
+  const [status, setStatus] = useState<ReviewStatusFilter>("All");
+  const visible = marks.filter(({ thread }) =>
+    status === "All" || (thread.state === "open") === (status === "Open"));
   return (
-    <Popover open={open} onOpenChange={setOpen}>
-      <PopoverTrigger asChild>
-        <Button
-          variant="ghost"
-          size="xs"
-          className="lens-comments-delivery-action"
-          disabled={saving}
-        >
-          <span>Pick owner</span>
-          <ChevronDown aria-hidden="true" className="lens-comments-mark-icon" />
-        </Button>
-      </PopoverTrigger>
-      <PopoverContent
-        align="start"
-        sideOffset={4}
-        className="lens-file-owner-popover"
-        aria-label="Pick file owner"
-      >
-        <FileOwnerMenuContent
-          ownership={ownership}
-          targets={targets}
-          pmLinkId={pmLinkId}
-          allowHandleOnly={allowHandleOnlyOwnerResolution}
-          autoPickReason={autoPickReason}
-          error={error}
-          onChoose={(next) => {
-            setOpen(false);
-            onSelectOwner(next);
-          }}
-        />
-      </PopoverContent>
-    </Popover>
+    <aside className="lens-file-comment-panel review-rail" aria-label="File comments"
+      data-file-notes={placement.floating ? "float" : "dock"}
+      data-testid={children ? undefined : "file-comments-overview"}>
+      <div className="review-layer file-notes-heading">
+        <ReviewRailHeader total={marks.length} openCount={marks.filter(m => m.thread.state === "open").length}
+          status={status} setStatus={setStatus} placement={placement} onClose={onClose} closeLabel="Close comments" />
+      </div>
+      <div className="file-notes-body">
+        {children}
+        {!marks.length && !children && <p className="lens-file-comment-overview-empty">
+          No comments on this file yet. Select text or click a line marker to start a thread.
+        </p>}
+        {!!marks.length && !visible.length && <p className="review-empty">No notes match.</p>}
+        <ul className="lens-file-comment-overview-list">
+          {visible.map(({ thread, latest }) => {
+            const start = thread.location?.placedStartLine;
+            const end = thread.location?.placedEndLine ?? start;
+            return (
+              <li key={thread.id}>
+                <button type="button" className="lens-file-comment-overview-item"
+                  onClick={() => onSelect(thread.alias)}>
+                  <span className="lens-file-comment-overview-meta">
+                    <span>{!start ? thread.alias : start === end ? "Line " + start : "Lines " + start + "–" + end}</span>
+                    <span>{thread.state === "closed" ? "Resolved" : "Open"} · {thread.entryCount}</span>
+                  </span>
+                  <span className="lens-file-comment-overview-excerpt">
+                    {latest?.body.trim() || thread.alias}
+                  </span>
+                </button>
+              </li>
+            );
+          })}
+        </ul>
+      </div>
+    </aside>
   );
 }

@@ -24,7 +24,7 @@ it("shows an agy edit in Agents waiting and routes exact-lane approvals through 
   const gatewayUrl = "http://gateway";
   const authority = { agentId: "a_one", sessionId: "s_one" };
   const binding = { ...authority, runtimeId: "rt_one" };
-  const listeners = new Map<string, (event: unknown) => void>();
+  const listeners = new Map<string, Set<(event: unknown) => void>>();
   const surfaces = new Map<string, SurfaceRender>();
   const bindWaiting = vi.fn<(source: WaitingAgentSource) => void>();
   const invoke = vi.fn(async (verb: string, args?: Record<string, unknown>) => {
@@ -48,8 +48,10 @@ it("shows an agy edit in Agents waiting and routes exact-lane approvals through 
     commands: { bind: vi.fn() }, rail: { bind: vi.fn() }, projectIntegrations: { bind: vi.fn() },
     plugins: { bind: vi.fn() }, nav: { openSurface: vi.fn() },
     events: { on: (name: string, handler: (event: unknown) => void) => {
-      listeners.set(name, handler);
-      return Object.assign(() => listeners.delete(name), { ready: Promise.resolve() });
+      const subscribers = listeners.get(name) ?? new Set<(event: unknown) => void>();
+      subscribers.add(handler);
+      listeners.set(name, subscribers);
+      return Object.assign(() => { subscribers.delete(handler); }, { ready: Promise.resolve() });
     } },
     storage: { get: (_key: string, fallback: unknown) => fallback, set: vi.fn() },
     chatPlane: createChatPlaneContract(), fail: vi.fn(),
@@ -78,7 +80,8 @@ it("shows an agy edit in Agents waiting and routes exact-lane approvals through 
       options: [{ optionId: "cancel", kind: "allow_once", name: "Allow just once" }],
     },
   });
-  const emit = (frame: unknown) => act(() => listeners.get("hook-requests")!({ ...watch, kind: "frame", frame }));
+  const emit = (frame: unknown) => act(() => listeners.get("hook-requests")!.forEach(
+    handler => handler({ ...watch, kind: "frame", frame })));
   const agyEdit = {
     ...permission("edit"),
     params: {

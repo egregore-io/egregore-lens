@@ -1,0 +1,24 @@
+.mockups-page-menu {
+  min-height: 0;
+  overflow: auto;
+  padding: var(--lens-space-3);
+  & button {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--lens-space-3);
+    width: 100%;
+    min-height: 48px;
+    padding: var(--lens-space-2) var(--lens-space-3);
+    border: 0;
+    border-bottom: 1px solid var(--lens-border-subtle);
+    background: transparent;
+    color: var(--lens-text-primary);
+    font: inherit;
+    text-align: start;
+    cursor: pointer;
+    overflow-wrap: anywhere;
+  }
+  & button:is(:hover, :focus-visible) { background: var(--lens-bg-hover); }
+  & svg { flex: none; color: var(--lens-text-muted); }
+}

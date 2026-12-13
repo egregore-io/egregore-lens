@@ -14,23 +14,18 @@ import {
   type Ref,
 } from "react";
 import {
-  ChevronDown,
   CircleCheck,
   CircleHelp,
   CircleSlash,
-  Crown,
   FileClock,
   Info,
   Lock,
   MessageCircle,
   RadioTower,
-  RotateCw,
   Send,
   SquareTerminal,
   Terminal,
   TriangleAlert,
-  UserMinus,
-  UserPlus,
   UserRound,
   type LucideIcon,
 } from "lucide-react";
@@ -41,7 +36,6 @@ import {
   Popover,
   PopoverContent,
   PopoverTrigger,
-  Select,
   Textarea,
   TooltipContent,
   TooltipProvider,
@@ -49,10 +43,9 @@ import {
   TooltipTrigger,
 } from "@/ui/design/primitives";
 import { shouldSubmitComposerKey } from "@/ui/design/utils/composerKeys";
+import { useCommentVoice } from "./commentVoice";
 import { Chip } from "@/ui/design/patterns";
 import {
-  isDirectAgentRecipient,
-  isFileOwnerRecipient,
   type CommentEntryView,
   type CommentProvenance,
   type CommentRecipientInput,
@@ -73,7 +66,6 @@ import {
   STORE_DETAILS_LABEL,
   STORE_READ_ONLY_TEXT,
   SAVE_ONLY_OPTION,
-  SEND_TO_LABEL,
   STORE_UNAVAILABLE_TEXT,
   UNKNOWN_AUTHOR_NAME,
   UNRECOGNISED_SOURCE_TEXT,
@@ -85,9 +77,9 @@ import {
   lineRangeLabel,
   replyDoorAuthorText,
   sendingWords,
-  targetStateWord,
 } from "./commentFormat";
-import type { CommentDeliveryIssue, CommentDeliveryRequest, CommentNotice } from "./useCommentThreads";
+import type { CommentNotice } from "./useCommentThreads";
+import type { CommentSendOutcome } from "./sendComment";
 import { AuthoredMarkdown } from "@/ui/features/chat/rendering/AuthoredMarkdown";
 import { ProjectReferenceScope, ReferenceScope, useReferenceScope } from "@/ui/features/references/ReferenceLink";
 import { useProjectReferenceScope } from "@/ui/features/references/useProjectReferenceScope";
@@ -701,89 +693,42 @@ export function CommentKeptDraft({ text }: { text: string }) {
   );
 }
 
-/** What a host that can send offers on one of the user's comments. */
+/** What a host that can send shows on one of the user's comments. */
 export type CommentDeliveryControls = {
   nameForRecipient: (recipient: CommentRecipientInput) => string;
-  /** The target's label while a send is out, else `null`. */
+  /** Who a send is going to while it is out, else `null`. */
   sendingTo: string | null;
-  /** A send's outcome that is not a receipt. */
-  notice: CommentDeliveryIssue | null;
   /**
-   * Who a saved comment may be sent to from its row, each with its request:
-   * the thread's registered recipients (admitted through their rows), or,
-   * on a thread with no recipient, the default (it registers them).
+   * What this panel's Send of the comment came to (Nexus's own answer per recipient, then
+   * each name it could not go to), else `null`: the stored rows are shown instead.
    */
-  sendTargets: readonly { target: CommentDeliveryTarget; request: CommentDeliveryRequest }[];
-  /** False when the thread is closed or comments are read-only. */
-  canAct: boolean;
-  onDeliver: (request: CommentDeliveryRequest) => void;
-  /** Live targets available for retargeting a failed/stuck delivery. */
-  retargetTargets?: readonly CommentDeliveryTarget[];
-  /** Clear a stuck non-accepted delivery so the comment returns to clean unsent state. */
-  onResetDelivery?: (entryId: string, options?: { allowUnknown?: boolean }) => void;
-  /** Clear a stuck non-accepted delivery and immediately send to a chosen live target. */
-  onRetargetDelivery?: (
-    entryId: string,
-    target: CommentDeliveryTarget,
-    options?: { allowUnknown?: boolean },
-  ) => void;
-  /** Optional inline one-click owner picker rendered on unsent drafts with no recipients. */
-  draftOwnerPicker?: ReactNode;
-  /**
-   * In a send to several: an admitted recipient's own outcome that is not a
-   * receipt (thread recipient row → notice), shown on that recipient's record
-   * in place of "No receipt yet", with a Retry for that recipient only.
-   */
-  recipientNotices?: Readonly<Record<string, CommentDeliveryIssue>>;
+  outcomes: readonly CommentSendOutcome[] | null;
 };
 
-function DeliveryIssue({
-  summary,
-  detail,
-  retry,
-}: {
-  summary: string;
-  detail: string;
-  retry: ReactNode;
-}) {
-  const [expanded, setExpanded] = useState(false);
-  const detailsId = useId();
+/** "@triage": a recipient's name as the comment's text would mention it. */
+function atName(label: string): string {
+  return `@${label.replace(/^@/, "")}`;
+}
+
+/** One recipient the comment did not go to, and why (Nexus's error text, or why Lens did not send it). */
+function NotSentLine({ who, why, hover }: { who: string; why: string; hover?: string }) {
   const marks = useCommentMarks();
+  const summary = `Not sent to ${who}`;
+  // `hover`: an id never shown inline (an unknown owner), offered only on hover.
   return (
-    <div className="lens-comments-delivery-row">
-      <span
-        className="lens-comments-delivery-mark"
-        data-tone="warning"
-        title={(marks && detail ? `${summary}: ${detail}` : detail || (marks ? summary : undefined)) || undefined}
-      >
-        <TriangleAlert aria-hidden="true" className="lens-comments-mark-icon" />
-        <Word>{summary}</Word>
-      </span>
-      {retry}
-      {detail && (
-        <Button
-          variant="ghost"
-          size={marks ? "icon-xs" : "xs"}
-          aria-expanded={expanded}
-          aria-controls={detailsId}
-          title={marks ? "Details" : undefined}
-          onClick={() => setExpanded((previous) => !previous)}
-        >
-          {marks ? <Info aria-hidden="true" className="lens-comments-mark-icon" /> : null}
-          <Word>Details</Word>
-        </Button>
-      )}
-      {expanded && <span id={detailsId} className="lens-comments-delivery-detail">{detail}</span>}
-    </div>
+    <span className="lens-comments-delivery-mark" data-tone="warning" title={hover ?? (marks ? `${summary}: ${why}` : undefined)}>
+      <TriangleAlert aria-hidden="true" className="lens-comments-mark-icon" />
+      <span>{why ? `${summary}: ${why}` : summary}</span>
+    </span>
   );
 }
 
 /**
- * A user comment's delivery, in words (C40 rule 4): saved and not sent, the
- * send in progress, or each recipient's record with its receipt or reason.
- * With `controls`, an unsent comment offers "send to the chosen target" and
- * a failed or unconfirmed record offers Retry; an admitted recipient with no
- * receipt yet (a send that was interrupted) is listed, never shown as sent.
+ * A user comment's delivery, in words (C40 rule 4; T-981, Owner 12-10): saved and not sent,
+ * the send in progress, then per recipient only what Nexus said: "Sent to @a @b", and for
+ * each one it did not reach "Not sent to @c: <Nexus's error text>" (or why Lens did not send
+ * it, such as a name that is not a live agent). After a reload the stored rows say the same.
+ * There is no Retry: delivery is Nexus's job.
  */
 export function CommentDeliveryNote({
   entry,
@@ -792,7 +737,6 @@ export function CommentDeliveryNote({
   entry: CommentEntryView;
   controls?: CommentDeliveryControls;
 }) {
-  const marks = useCommentMarks();
   if (controls?.sendingTo) {
     return (
       <p className="lens-comments-delivery" role="status">
@@ -800,236 +744,67 @@ export function CommentDeliveryNote({
       </p>
     );
   }
-  const retryButton = (request: CommentDeliveryRequest | null) => {
-    if (!controls?.canAct || !request) return false;
-    const who = request.kind === "target" || request.kind === "member"
-      ? request.target.label
-      : request.kind === "several"
-        ? request.targets.map((target) => target.label).join(", ")
-        : request.displayLabel;
-    const name = `Send ${entry.alias} to ${who} again`;
+  const outcomes = controls?.outcomes ?? null;
+  if (outcomes && outcomes.length) {
+    const sent = outcomes.filter((outcome) => outcome.ok).map((outcome) => atName(outcome.label));
+    const failed = outcomes.filter((outcome) => !outcome.ok);
     return (
-      <Button
-        variant="ghost"
-        size={marks ? "icon-xs" : "xs"}
-        className="lens-comments-delivery-action"
-        aria-label={name}
-        title={marks ? name : undefined}
-        onClick={() => controls.onDeliver(request)}
-      >
-        <RotateCw aria-hidden="true" className="lens-comments-mark-icon" />
-        <Word>Retry</Word>
-      </Button>
-    );
-  };
-  const issue = controls?.notice;
-  const issueRequest = issue?.request;
-  const isIssueRecipient = (row: CommentEntryView["delivery"][number]) =>
-    issueRequest?.kind === "file-owner-retry" || issueRequest?.kind === "direct-retry"
-      ? row.snapshotId === issueRequest.snapshotId
-      : issueRequest?.kind === "retry" && row.threadRecipientId === issueRequest.threadRecipientId;
-  // Another view may have recovered the missing receipt since this send failed.
-  const accepted = entry.delivery.some((row) => isIssueRecipient(row) && row.state === "accepted_by_bus");
-  const notice = issue && !accepted && (
-    <DeliveryIssue summary={issue.summary} detail={issue.detail} retry={retryButton(issue.request)} />
-  );
-  const listed = controls ? entry.delivery.length > 0 : hasRecordedReceipt(entry.delivery);
-  if (!listed) {
-    // A notice with a Retry stands alone; one without (choose again) keeps the row's current actions.
-    if (notice && issue?.request) return notice;
-    return (
-      <>
-        {notice}
-        <div className="lens-comments-delivery-row">
-          <span className="lens-comments-delivery-mark" title={NOT_SENT_TOOLTIP}>
-            <FileClock aria-hidden="true" className="lens-comments-mark-icon" />
-            <Word>{NOT_SENT_MARKER}</Word>
-          </span>
-          {controls?.canAct && controls.sendTargets.map(({ target, request }) => {
-            // A send that also adds the agent to the thread says so on the
-            // action itself (ruling 1, Bravo 2026-11-24): never only on hover.
-            const adds = request.kind === "target" && !target.direct;
-            const name = adds ? `Add ${target.label} to thread and send ${entry.alias}` : `Send ${entry.alias} to ${target.label}`;
-            return (
-              <Button
-                key={target.linkId}
-                variant="ghost"
-                size="xs"
-                className="lens-comments-delivery-action"
-                aria-label={name}
-                title={adds ? `${joinsThreadText(target.label)}.` : marks ? name : undefined}
-                onClick={() => controls.onDeliver(request)}
-              >
-                {adds ? <UserPlus aria-hidden="true" className="lens-comments-mark-icon" /> : null}
-                <Send aria-hidden="true" className="lens-comments-mark-icon" />
-                {marks ? (
-                  <Identicon seed={target.recipient.targetId} className="lens-comments-avatar" />
-                ) : null}
-                <span>{adds ? `Add ${target.label} to thread and send` : <Word>Send to {target.label}</Word>}</span>
-              </Button>
-            );
-          })}
-          {controls?.canAct && controls.sendTargets.length === 0 ? controls.draftOwnerPicker : null}
-        </div>
-      </>
+      <ul className="lens-comments-delivery" aria-label={`Delivery records for ${entry.alias}`}>
+        {sent.length ? (
+          <li className="lens-comments-delivery-record">
+            <span className="lens-comments-delivery-sent">
+              <span aria-hidden="true">✓</span> Sent to {sent.join(" ")}
+            </span>
+          </li>
+        ) : null}
+        {failed.map((outcome, index) => (
+          <li key={`${outcome.label}\u0000${index}`} className="lens-comments-delivery-record">
+            <NotSentLine
+              who={outcome.title ? outcome.label : atName(outcome.label)}
+              why={outcome.error ?? ""}
+              {...(outcome.title ? { hover: outcome.title } : {})}
+            />
+          </li>
+        ))}
+      </ul>
     );
   }
-  const retargetAndClearControls = (allowUnknown: boolean) => {
-    if (!controls?.canAct || (!controls.onResetDelivery && !controls.onRetargetDelivery)) return null;
-    const retargetOptions = controls.retargetTargets ?? [];
+  const listed = controls ? entry.delivery.length > 0 : hasRecordedReceipt(entry.delivery);
+  if (!listed) {
     return (
-      <>
-        {controls.onRetargetDelivery && retargetOptions.length > 0 ? (
-          <Popover>
-            <PopoverTrigger asChild>
-              <Button
-                variant="ghost"
-                size="xs"
-                className="lens-comments-delivery-action"
-                aria-label={`Retarget ${entry.alias}`}
-                title={`Send ${entry.alias} to another agent`}
-              >
-                <Send aria-hidden="true" className="lens-comments-mark-icon" />
-                <span>Retarget</span>
-              </Button>
-            </PopoverTrigger>
-            <PopoverContent align="start" aria-label={`Retarget ${entry.alias}`}>
-              <div className="lens-comments-target-list" role="menu">
-                {retargetOptions.map((target) => (
-                  <Button
-                    key={target.linkId}
-                    variant="ghost"
-                    size="xs"
-                    role="menuitem"
-                    onClick={() => controls.onRetargetDelivery?.(entry.id, target, { allowUnknown })}
-                  >
-                    <Identicon seed={target.recipient.targetId} className="lens-comments-avatar" />
-                    <span>Send to {target.label}</span>
-                  </Button>
-                ))}
-              </div>
-            </PopoverContent>
-          </Popover>
-        ) : null}
-        {controls.onResetDelivery ? (
-          <Button
-            variant="ghost"
-            size="xs"
-            className="lens-comments-delivery-action"
-            aria-label={allowUnknown ? `Clear unconfirmed delivery for ${entry.alias}` : `Clear stuck delivery for ${entry.alias}`}
-            title={allowUnknown ? "Clear unconfirmed delivery (may already have been sent)" : "Clear failed delivery and return to unsent draft"}
-            onClick={() => controls.onResetDelivery?.(entry.id, { allowUnknown })}
-          >
-            <span>{allowUnknown ? "Clear unconfirmed" : "Clear"}</span>
-          </Button>
-        ) : null}
-      </>
+      <div className="lens-comments-delivery-row">
+        <span className="lens-comments-delivery-mark" title={NOT_SENT_TOOLTIP}>
+          <FileClock aria-hidden="true" className="lens-comments-mark-icon" />
+          <Word>{NOT_SENT_MARKER}</Word>
+        </span>
+      </div>
     );
-  };
-  const records = notice ? entry.delivery.filter((record) => !isIssueRecipient(record)) : entry.delivery;
+  }
+  // The stored record (data only): who it went to and Nexus's recorded answer.
   return (
-    <>
-      {records.length > 0 && (
-        <ul className="lens-comments-delivery" aria-label={`Delivery records for ${entry.alias}`}>
-          {records.map((record) => {
-            const displayLabel = agentDisplayName(record.recipientLabel, record.targetId, record.recipient?.kind)
-              ?? (record.recipient && controls?.nameForRecipient(record.recipient)) ?? "Agent";
-            const canRetry = record.state !== "accepted_by_bus" && record.state !== "not_sent";
-            const retry = !canRetry ? null : isFileOwnerRecipient(record.recipient)
-              ? retryButton({ kind: "file-owner-retry", snapshotId: record.snapshotId, recipient: record.recipient,
-                  label: record.recipientLabel, displayLabel })
-              : isDirectAgentRecipient(record.recipient)
-                ? retryButton({ kind: "direct-retry", snapshotId: record.snapshotId, recipient: record.recipient,
-                    label: record.recipientLabel, displayLabel })
-                : record.threadRecipientId !== null
-                  ? retryButton({ kind: "retry", threadRecipientId: record.threadRecipientId,
-                      snapshotId: record.snapshotId, label: record.recipientLabel, displayLabel })
-                  : null;
-            const entryHasAccepted = entry.delivery.some((row) => row.state === "accepted_by_bus");
-            const recovery =
-              !entryHasAccepted && (record.state === "failed" || record.state === "unknown")
-                ? retargetAndClearControls(record.state === "unknown")
-                : null;
-            // This recipient's known outcome when its receipt could not be written (never "No receipt yet").
-            // L8: direct recipients have no threadRecipientId, so fall back to snapshotId key.
-            const own = record.state !== "accepted_by_bus"
-              ? (record.threadRecipientId !== null
-                  ? controls?.recipientNotices?.[record.threadRecipientId]
-                  : undefined) ??
-                controls?.recipientNotices?.[record.snapshotId] ??
-                null
-              : null;
-            return (
-              <li key={record.snapshotId} className="lens-comments-delivery-record">
-                {own ? (
-                  <DeliveryIssue summary={own.summary} detail={own.detail} retry={<>{retryButton(own.request)}{recovery}</>} />
-                ) : record.state === "failed" || record.state === "unknown" ? (
-                  <DeliveryIssue
-                    summary={record.state === "failed" ? "Not sent" : deliveryLine(record, displayLabel)}
-                    detail={record.detail}
-                    retry={<>{retry}{recovery}</>}
-                  />
-                ) : (
-                  record.state === "accepted_by_bus" ? (
-                    <span className="lens-comments-delivery-sent" title={deliveryLine(record, displayLabel)}>
-                      <span aria-hidden="true">✓</span> Sent to {displayLabel}
-                    </span>
-                  ) : (
-                    <><span>{deliveryLine(record, displayLabel)}</span>{retry}</>
-                  )
-                )}
-              </li>
-            );
-          })}
-        </ul>
-      )}
-      {notice}
-    </>
-  );
-}
-
-/**
- * Who Send goes to (C40 "Sending to an agent"): the subject's linked agents,
- * first "Save only". Shown before every send; never a hidden default.
- */
-export function CommentTargetPicker({
-  targets,
-  value,
-  groupLabel = null,
-  onChange,
-}: {
-  targets: readonly CommentDeliveryTarget[];
-  value: string | undefined;
-  /** Several chosen (from the thread recipients controls): shown as one selected group. */
-  groupLabel?: string | null;
-  onChange: (linkId: string) => void;
-}) {
-  // Link ids cannot contain surrounding whitespace. An unselected picker
-  // must distinguish waiting for its first read from an explicit Save only.
-  const pendingValue = " ";
-  const groupValue = "  ";
-  return (
-    <span className="lens-comments-target">
-      <Send aria-hidden="true" className="lens-comments-mark-icon" />
-      <Select
-        className="lens-comments-target-select"
-        aria-label={SEND_TO_LABEL}
-        value={groupLabel ? groupValue : value ?? pendingValue}
-        onChange={(event) => onChange(event.target.value)}
-      >
-        {groupLabel && <option value={groupValue} disabled hidden>{groupLabel}</option>}
-        {value === undefined && !groupLabel && <option value={pendingValue} disabled hidden>…</option>}
-        <option value="">{SAVE_ONLY_OPTION}</option>
-        {targets.map((target) => {
-          const word = targetStateWord(target.state);
-          return (
-            <option key={target.linkId} value={target.linkId}>
-              {word ? `${target.label} (${word})` : target.label}
-            </option>
-          );
-        })}
-      </Select>
-    </span>
+    <ul className="lens-comments-delivery" aria-label={`Delivery records for ${entry.alias}`}>
+      {entry.delivery.map((record) => {
+        const displayLabel = agentDisplayName(record.recipientLabel, record.targetId, record.recipient?.kind)
+          ?? (record.recipient && controls?.nameForRecipient(record.recipient)) ?? "Agent";
+        return (
+          <li key={record.snapshotId} className="lens-comments-delivery-record">
+            {record.state === "accepted_by_bus" ? (
+              <span className="lens-comments-delivery-sent" title={deliveryLine(record, displayLabel)}>
+                <span aria-hidden="true">✓</span> Sent to {displayLabel}
+              </span>
+            ) : record.state === "failed" ? (
+              <NotSentLine who={displayLabel} why={record.detail} />
+            ) : record.state === "unknown" ? (
+              <span title={record.detail || undefined}>
+                {deliveryLine(record, displayLabel)}{record.detail ? `: ${record.detail}` : ""}
+              </span>
+            ) : (
+              <span>{deliveryLine(record, displayLabel)}</span>
+            )}
+          </li>
+        );
+      })}
+    </ul>
   );
 }
 
@@ -1040,235 +815,6 @@ export function targetsInPickerOrder(
 ): CommentDeliveryTarget[] {
   const manager = targets.filter((target) => target.linkId === projectManagerLinkId);
   return [...manager, ...targets.filter((target) => target.linkId !== projectManagerLinkId)];
-}
-
-/**
- * The same picker as a checklist (the compact panel): one or several of the
- * project's agents, the project manager first and marked; none chosen is
- * Save only. Presence words stay on hover. On a thread with no recipient
- * yet (`onAdd`), each agent's row also carries the durable "Add <name> to
- * thread" (it sends nothing): one agent, one row.
- */
-export function CommentTargetChecklist({
-  targets,
-  projectManagerLinkId,
-  value,
-  onChange,
-  onAdd,
-  addBusy = false,
-}: {
-  targets: readonly CommentDeliveryTarget[];
-  projectManagerLinkId: string | null;
-  value: readonly string[] | undefined;
-  onChange: (linkIds: string[]) => void;
-  onAdd?: (target: CommentDeliveryTarget) => void;
-  addBusy?: boolean;
-}) {
-  const chosen = new Set(value ?? []);
-  const ordered = targetsInPickerOrder(targets, projectManagerLinkId);
-  return (
-    <div className="lens-comments-target-list" role="group" aria-label={SEND_TO_LABEL}>
-      {ordered.map((target) => {
-        const word = targetStateWord(target.state);
-        const option = (
-          <label key={target.linkId} className="lens-comments-target-option" title={word ? `${target.label}, ${word}` : target.label}>
-            <input
-              type="checkbox"
-              aria-label={target.label}
-              checked={chosen.has(target.linkId)}
-              disabled={value === undefined}
-              onChange={(event) => {
-                const next = ordered
-                  .map((candidate) => candidate.linkId)
-                  .filter((linkId) => (linkId === target.linkId ? event.target.checked : chosen.has(linkId)));
-                onChange(next);
-              }}
-            />
-            <Identicon seed={target.recipient.targetId} className="lens-comments-avatar" />
-            <span>{target.label}</span>
-            {target.linkId === projectManagerLinkId ? (
-              <span role="img" aria-label="Project manager" title="Project manager" className="lens-comments-target-pm">
-                <Crown aria-hidden="true" className="lens-comments-mark-icon" />
-              </span>
-            ) : null}
-          </label>
-        );
-        if (!onAdd) return option;
-        return (
-          <div key={target.linkId} className="lens-comments-target-member">
-            {option}
-            <Button
-              variant="ghost"
-              size="icon-xs"
-              className="lens-comments-target-add"
-              aria-label={`Add ${target.label} to thread`}
-              title={joinsThreadText(target.label)}
-              disabled={addBusy}
-              onClick={() => onAdd(target)}
-            >
-              <UserPlus aria-hidden="true" className="lens-comments-mark-icon" />
-            </Button>
-          </div>
-        );
-      })}
-      {/* An explicit Save only (also when no agent is left to tick); it never sends. */}
-      <Button
-        variant="ghost"
-        size="xs"
-        className="lens-comments-target-save-only"
-        aria-pressed={value !== undefined && chosen.size === 0}
-        onClick={() => onChange([])}
-      >
-        {SAVE_ONLY_OPTION}
-      </Button>
-    </div>
-  );
-}
-
-function ProjectManagerMark() {
-  return (
-    <span role="img" aria-label="Project manager" title="Project manager" className="lens-comments-target-pm">
-      <Crown aria-hidden="true" className="lens-comments-mark-icon" />
-    </span>
-  );
-}
-
-/** Durable wording of the membership actions (Bravo 2026-11-24): they change who later comments go to. */
-export function joinsThreadText(name: string): string {
-  return `${name} will receive later comments on this thread`;
-}
-export function leavesThreadText(name: string): string {
-  return `${name} will no longer receive later comments on this thread`;
-}
-
-/**
- * An existing thread's recipients for one comment (the explicit-choice cut,
- * Bravo 2026-11-24): tick who of the thread's registered recipients this
- * comment goes to (a subset changes no membership); "Remove <name> from
- * thread" and "Add <name> to thread" are separate, durable actions that send
- * nothing; Save only is always there and changes nothing.
- */
-export function CommentMembershipChecklist({
-  projectManagerLinkId = null,
-  members,
-  others,
-  value,
-  busy,
-  unknown = null,
-  onChange,
-  onSaveOnly,
-  onAdd,
-  onRemove,
-}: {
-  /** The project manager is marked in both lists (A-142). */
-  projectManagerLinkId?: string | null;
-  /** The thread's registered recipients that are linked here. */
-  members: readonly CommentDeliveryTarget[];
-  /** Linked agents not on the thread. */
-  others: readonly CommentDeliveryTarget[];
-  value: readonly string[] | undefined;
-  /** Who the thread goes to is not known yet: no ticking, adding or removing. */
-  busy: boolean;
-  /**
-   * Why who the thread goes to is not known (pending or failed): said in
-   * place of the members, never "No one is on this thread" (unknown is never none).
-   */
-  unknown?: string | null;
-  onChange: (linkIds: string[]) => void;
-  onSaveOnly: () => void;
-  onAdd: (target: CommentDeliveryTarget) => void;
-  onRemove: (target: CommentDeliveryTarget) => void;
-}) {
-  const chosen = new Set(value ?? []);
-  return (
-    <div className="lens-comments-target-list" role="group" aria-label={SEND_TO_LABEL}>
-      {unknown ? <p className="lens-comments-hint">{unknown}</p>
-        : members.length === 0 ? <p className="lens-comments-hint">No one is on this thread yet.</p> : null}
-      {members.map((target) => (
-        <div key={target.linkId} className="lens-comments-target-member">
-          <label className="lens-comments-target-option" title={target.label}>
-            <input
-              type="checkbox"
-              aria-label={target.label}
-              checked={chosen.has(target.linkId)}
-              disabled={busy}
-              onChange={(event) => {
-                const next = members
-                  .map((candidate) => candidate.linkId)
-                  .filter((linkId) => (linkId === target.linkId ? event.target.checked : chosen.has(linkId)));
-                onChange(next);
-              }}
-            />
-            <Identicon seed={target.recipient.targetId} className="lens-comments-avatar" />
-            <span>{target.label}</span>
-            {target.linkId === projectManagerLinkId ? <ProjectManagerMark /> : null}
-          </label>
-          <Button
-            variant="ghost"
-            size="icon-xs"
-            className="lens-comments-target-remove"
-            aria-label={`Remove ${target.label} from thread`}
-            title={leavesThreadText(target.label)}
-            disabled={busy}
-            onClick={() => onRemove(target)}
-          >
-            <UserMinus aria-hidden="true" className="lens-comments-mark-icon" />
-          </Button>
-        </div>
-      ))}
-      {others.map((target) => (
-        <Button
-          key={target.linkId}
-          variant="ghost"
-          size="xs"
-          className="lens-comments-target-add"
-          aria-label={`Add ${target.label} to thread`}
-          title={joinsThreadText(target.label)}
-          disabled={busy}
-          onClick={() => onAdd(target)}
-        >
-          <UserPlus aria-hidden="true" className="lens-comments-mark-icon" />
-          <Identicon seed={target.recipient.targetId} className="lens-comments-avatar" />
-          <span>{target.label}</span>
-          {target.linkId === projectManagerLinkId ? <ProjectManagerMark /> : null}
-        </Button>
-      ))}
-      <Button
-        variant="ghost"
-        size="xs"
-        className="lens-comments-target-save-only"
-        aria-pressed={value !== undefined && chosen.size === 0}
-        onClick={onSaveOnly}
-      >
-        {SAVE_ONLY_OPTION}
-      </Button>
-    </div>
-  );
-}
-
-/** The recipient control's face: who it goes to (avatars, the first name, +N), or Save only. */
-export function CommentRecipientsFace({ targets }: { targets: readonly CommentDeliveryTarget[] | undefined }) {
-  if (targets === undefined) return <ChevronDown aria-hidden="true" className="lens-comments-mark-icon" />;
-  if (!targets.length) {
-    return (
-      <>
-        <CircleSlash aria-hidden="true" className="lens-comments-mark-icon" />
-        <ChevronDown aria-hidden="true" className="lens-comments-mark-icon" />
-      </>
-    );
-  }
-  return (
-    <>
-      <span className="lens-comments-recipient-avatars">
-        {targets.slice(0, 3).map((target) => (
-          <Identicon key={target.linkId} seed={target.recipient.targetId} className="lens-comments-avatar" />
-        ))}
-      </span>
-      <span className="lens-comments-recipient-name">{targets[0]!.label}</span>
-      {targets.length > 1 ? <span className="lens-comments-recipient-more">+{targets.length - 1}</span> : null}
-      <ChevronDown aria-hidden="true" className="lens-comments-mark-icon" />
-    </>
-  );
 }
 
 export function CommentRecipientSelection({
@@ -1320,8 +866,6 @@ export type CommentComposerProps = {
   onChange: (text: string) => void;
   onSend: () => void;
   onCancel?: () => void;
-  /** The target picker, shown beside Send when the host can send to agents. */
-  target?: ReactNode;
   /** A quiet line under the row (why there is no agent to send to). */
   note?: string | null;
   /** The Send button's hover text (a send that also registers someone says so). */
@@ -1334,15 +878,13 @@ export type CommentComposerProps = {
   onSaveOnly?: () => void;
   /** Save only is out of reach for now (a save is running). */
   saveOnlyBusy?: boolean;
-  /** The target picker before Send (the full panel, always: it never moves between renders). Default: when there is no `sendText`. */
-  targetFirst?: boolean;
   /** @mentions of the project's linked agents (absent: no @ list). */
   mentions?: CommentMentionControl | null;
 };
 
 export const CommentComposer = forwardRef<HTMLTextAreaElement, CommentComposerProps>(
   function CommentComposer(
-    { label, sendLabel, sendText, sendMark, placeholder, value, busy, acknowledgement, onChange, onSend, onCancel, target, note, sendTitle, onSaveOnly, saveOnlyBusy = false, targetFirst = !sendText, mentions = null },
+    { label, sendLabel, sendText, sendMark, placeholder, value, busy, acknowledgement, onChange, onSend, onCancel, note, sendTitle, onSaveOnly, saveOnlyBusy = false, mentions = null },
     ref,
   ) {
     const marks = useCommentMarks();
@@ -1357,7 +899,6 @@ export const CommentComposer = forwardRef<HTMLTextAreaElement, CommentComposerPr
     };
     return (
       <div className="lens-comments-composer">
-        {mention.chips}
         {mention.list(
           <Textarea
             ref={field.set}
@@ -1374,6 +915,7 @@ export const CommentComposer = forwardRef<HTMLTextAreaElement, CommentComposerPr
             onKeyDown={onKeyDown}
           />,
         )}
+        {mention.status}
         <div className="lens-comments-composer-row">
           {mention.button}
           {!sendText && <span className="lens-comments-hint">Ctrl+Enter</span>}
@@ -1382,7 +924,6 @@ export const CommentComposer = forwardRef<HTMLTextAreaElement, CommentComposerPr
               Cancel
             </Button>
           ) : null}
-          {targetFirst && target}
           {onSaveOnly ? (
             <Button
               variant="ghost"
@@ -1406,7 +947,6 @@ export const CommentComposer = forwardRef<HTMLTextAreaElement, CommentComposerPr
             {sendMark}
             {sendText ?? "Send"}
           </Button>
-          {!targetFirst && target}
           {/* Marks: why there is no agent to send to is the icon's hover text. */}
           {note && marks ? <CommentHintMark icon={CircleSlash} label={note} /> : null}
         </div>
@@ -1499,23 +1039,21 @@ export function CommentCardEntry({ entry, delivery }: { entry: CommentEntryView;
 }
 
 export type CommentReplyLineProps = {
+  voiceScope?: string;
   label: string;
-  /** The send's accessible name: who it goes to, and whether it adds them to the thread. */
+  /** The send's accessible name: who it goes to. */
   sendLabel: string;
+  /** Its hover text. */
   sendTitle?: string;
-  /** The send also adds the recipient to the thread: said on the action itself (ruling 1). */
-  adds: boolean;
   /** No one to send to: the action saves the comment here only. */
   saves: boolean;
   placeholder: string;
   value: string;
   busy: boolean;
   acknowledgement: string | null;
-  onChange: (text: string) => void;
+  onChange: (text: string, voiceContext?: import("./commentDrafts").CommentVoiceContext) => void;
   onSend: () => void;
   onCancel?: () => void;
-  /** The recipient control (who it goes to; opens the picker). */
-  target?: ReactNode;
   /** A quiet line under the row (why there is no agent to send to). */
   note?: string | null;
   onSaveOnly?: () => void;
@@ -1528,18 +1066,36 @@ export type CommentReplyLineProps = {
  * The task card's reply line: ONE row, the field, who it goes to and Send
  * (the task card mock-up). The field gets taller with its text. Ctrl+Enter sends.
  * What is sent and to whom is decided by the panel exactly as for the other
- * composers; this only draws it. A send that also adds the agent to the
- * thread says so on the action ("Add & send", its full name "Add <name> to
- * thread and send"); a send that only saves says "Save".
+ * composers; this only draws it: the comment goes to the agents it @mentions plus the
+ * owner (Owner 12-10); a send that only saves says "Save".
  */
 export const CommentReplyLine = forwardRef<HTMLTextAreaElement, CommentReplyLineProps>(
   function CommentReplyLine(
-    { label, sendLabel, sendTitle, adds, saves, placeholder, value, busy, acknowledgement, onChange, onSend, onCancel, target, note, onSaveOnly, saveOnlyBusy = false, mentions = null },
+    { voiceScope, label, sendLabel, sendTitle, saves, placeholder, value, busy, acknowledgement, onChange, onSend, onCancel, note, onSaveOnly, saveOnlyBusy = false, mentions = null },
     ref,
   ) {
     const field = useFieldRef(ref);
     const mention = useCommentMentions({ control: mentions, value, onChange, fieldRef: field.own });
     const canSend = Boolean(value.trim()) && !busy;
+    const Voice = useCommentVoice();
+    const [preview, setPreview] = useState("");
+    const enableVoice = voiceScope && Voice && !busy && !value.trim();
+    const owner = useMemo(() => ({}), [Voice, voiceScope, busy, value]);
+    const currentOwner = useRef(owner);
+    currentOwner.current = owner;
+    const send = (
+      <Button
+        size={saves ? "xs" : "icon-sm"}
+        variant="primary"
+        className="lens-comments-send"
+        disabled={!canSend}
+        aria-label={sendLabel}
+        title={sendTitle ?? sendLabel}
+        onClick={onSend}
+      >
+        {saves ? <span>Save</span> : <Send aria-hidden="true" className="lens-comments-mark-icon" />}
+      </Button>
+    );
     const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
       if (mention.handleKeyDown(event)) return;
       if (!shouldSubmitComposerKey(event, "mod-enter")) return;
@@ -1548,14 +1104,13 @@ export const CommentReplyLine = forwardRef<HTMLTextAreaElement, CommentReplyLine
     };
     return (
       <div className="lens-comments-reply">
-        {mention.chips}
         <div className="lens-comments-reply-row">
           {mention.list(
             <Textarea
               ref={field.set}
               className="lens-comments-input lens-comments-reply-input"
               aria-label={label}
-              placeholder={placeholder}
+              placeholder={enableVoice && preview ? preview : placeholder}
               rows={1}
               value={value}
               {...mention.fieldProps}
@@ -1567,7 +1122,6 @@ export const CommentReplyLine = forwardRef<HTMLTextAreaElement, CommentReplyLine
             />,
           )}
           {mention.button}
-          {target}
           {onSaveOnly ? (
             <Button
               variant="ghost"
@@ -1581,21 +1135,25 @@ export const CommentReplyLine = forwardRef<HTMLTextAreaElement, CommentReplyLine
             </Button>
           ) : null}
           {onCancel ? <Button variant="ghost" size="xs" onClick={onCancel}>Cancel</Button> : null}
-          <Button
-            size={adds || saves ? "xs" : "icon-sm"}
-            variant="primary"
-            className="lens-comments-send"
-            data-adds={adds || undefined}
-            disabled={!canSend}
-            aria-label={sendLabel}
-            title={sendTitle ?? sendLabel}
-            onClick={onSend}
-          >
-            {adds ? <UserPlus aria-hidden="true" className="lens-comments-mark-icon" /> : null}
-            {saves ? null : <Send aria-hidden="true" className="lens-comments-mark-icon" />}
-            {adds ? <span>Add &amp; send</span> : saves ? <span>Save</span> : null}
-          </Button>
+          {enableVoice && Voice ? (
+            <Voice key={voiceScope} fallback={send} capture={() => {
+              const el = field.own.current;
+              if (!el || el.value !== value) return null;
+              const current = () => currentOwner.current === owner && el.isConnected &&
+                field.own.current === el && el.value === value;
+              return {
+                before: "", after: "", collapsed: true, current,
+                preview: text => { if (!text || current()) setPreview(text); },
+                replace: (text, voiceContext) => {
+                  if (!current()) return false;
+                  onChange(text, voiceContext);
+                  return true;
+                },
+              };
+            }} />
+          ) : send}
         </div>
+        {mention.status}
         {note ? <p className="lens-comments-hint">{note}</p> : null}
         {/* The saved comment shows in the thread; this line is spoken, not drawn. */}
         <p className="lens-comments-ack lens-comments-sr-only" role="status" aria-live="polite">{acknowledgement ?? ""}</p>

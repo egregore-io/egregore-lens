@@ -12,6 +12,8 @@ const entry = `
   import { setPhoneFilesDrawer, usePhoneFilesDrawer } from "@/stores/workbench/layout/phoneFilesDrawer";
   import "@/ui/design/foundations/tokens.css";
   import "@/ui/workbench/layout/tiling.css";
+  import "@/app/styles/projects.css";
+  import "@/app/styles/shell-base.css";
   import "@/app/mobile.css";
   function Fixture() {
     if (!usePhoneFilesDrawer()) return null;
@@ -50,6 +52,30 @@ try {
     const header = page.locator(".lens-files-drawer-head");
     const close = page.getByRole("button", { name: "Close Files drawer" });
     await close.waitFor();
+    // Touch focus persists after a tap. The desktop focus-within rule must
+    // not leave a second handle visible next to either phone drawer grip.
+    for (const attr of ["data-phone-more-drawer", "data-phone-files-drawer"]) {
+      const sizes = await page.evaluate(attr => {
+        const host = document.createElement("div");
+        host.setAttribute(attr, "");
+        const list = document.createElement("div");
+        list.style.cssText = "overflow:auto;height:80px";
+        list.innerHTML = '<button>Agent</button><div style="height:300px"></div>';
+        host.append(list);
+        document.body.append(host);
+        list.firstChild.focus();
+        const thumb = () => getComputedStyle(list, "::-webkit-scrollbar-thumb").backgroundColor;
+        const idle = thumb();
+        list.dataset.lensScrolling = "true";
+        const scrolling = thumb();
+        const width = getComputedStyle(list, "::-webkit-scrollbar").width;
+        host.remove();
+        return { idle, scrolling, width };
+      }, attr);
+      assert.equal(sizes.width, "3px", attr);
+      assert.equal(sizes.idle, "rgba(0, 0, 0, 0)", attr);
+      assert.notEqual(sizes.scrolling, sizes.idle, attr);
+    }
     const target = await close.boundingBox();
     assert.equal(target.width, 44);
     assert.equal(target.height, 44);

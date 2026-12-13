@@ -57,6 +57,18 @@
   overflow: hidden;
 }
 
+/* WTerm tries to focus its hidden input on both init and tap. A phone
+   viewer only pans the source-sized grid; it has no keyboard target. */
+[data-lens-phone] .terminal-pane[data-read-only] .terminal-pane-host {
+  overflow: auto;
+  overscroll-behavior: contain;
+  touch-action: pan-x pan-y pinch-zoom;
+}
+
+[data-lens-phone] .terminal-pane[data-read-only] .terminal-pane-host textarea {
+  display: none;
+}
+
 .terminal-pane-host.wterm .term-grid {
   min-width: max-content;
 }

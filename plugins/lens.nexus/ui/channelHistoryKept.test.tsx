@@ -46,7 +46,11 @@ function harness(options: { gateway?: string; kept?: Record<string, Entry[]>; up
     if (verb === "status") {
       return { configured: true, connected: true, writeAuthenticated: true, gatewayUrl: backend.gateway, recordingMode: "gateway" };
     }
-    if (verb === "members") return { members: [{ name: "triage", agentId: "a_t", sessionId: "s_t", agent: "claude", presence: "online" }] };
+    if (verb === "members") return { members: [
+      { name: "triage", agentId: "a_t", sessionId: "s_t", agent: "claude", presence: "online" },
+      { name: "bravo", agentId: "a_b", sessionId: "s_b", agent: "codex", presence: "online" },
+    ] };
+    if (verb === "dm_agent") return { status: "accepted", messageId: "m_dm" };
     if (verb === "threads") return { threads: [{ name: "Nexus", members: ["triage"], lastAt: 1 }] };
     if (verb === "channel_roster") return { members: [{ name: "triage", kind: "agent" }] };
     if (verb === "post") return new Promise((resolve) => posts.push({ args, resolve }));
@@ -83,7 +87,7 @@ function harness(options: { gateway?: string; kept?: Record<string, Entry[]>; up
   } as unknown as PluginContext;
   const ui = new NexusUi(ctx);
   disposers.push(() => ui.dispose());
-  return { ui, backend, upstream, calls, held, posts };
+  return { ui, backend, upstream, calls, held, posts, invoke };
 }
 
 // act() runs effects after its callback: the pane's 16 ms coalescing timer
@@ -99,6 +103,47 @@ const push = async (ui: NexusUi, times = 1) => {
 };
 
 describe("a channel kept by Lens", () => {
+  it.each([true, false])("only authored block mentions notify, not the quoted source (%s)", async authored => {
+    const { ui, posts, invoke } = harness({ upstream: { [A]: [msg("m_1", 1000, "- Check with @bravo")] } });
+    await ui.store.refresh();
+    const Conversation = makeConversation(ui);
+    render(<Conversation params={{ mode: "thread", target: "Nexus" }} active updateParams={() => {}} />);
+    const composer = await screen.findByRole("textbox");
+    fireEvent.click(await screen.findByRole("button", { name: /^Reply to item/ }));
+    const input = screen.getByRole("textbox", { name: /^Your reply to/ });
+    const answer = authored ? "@bravo ready" : "ready";
+    fireEvent.change(input, { target: { value: answer } });
+    if (authored) expect(input.getAttribute("data-mention-ink")).toBe("true");
+    fireEvent.change(composer, { target: { value: "summary" } });
+    await act(async () => fireEvent.keyDown(composer, { key: "Enter" }));
+    expect(posts).toHaveLength(1);
+    await act(async () => posts[0]!.resolve({ status: "accepted", messageId: "m_post" }));
+    const dms = invoke.mock.calls.filter(([verb]) => verb === "dm_agent");
+    expect(dms).toHaveLength(authored ? 1 : 0);
+    if (authored) expect(dms[0]?.[1]).toMatchObject({ message: "@bravo ready\nsummary" });
+  });
+  it.each(["accepted", "unknown"])("mentions after a refused channel post and %s retry", async status => {
+    const { ui, posts, invoke } = harness();
+    await ui.store.refresh();
+    const Conversation = makeConversation(ui);
+    render(<Conversation params={{ mode: "thread", target: "Nexus" }} active updateParams={() => {}} />);
+    await screen.findByText("first message");
+    const composer = screen.getByRole("textbox");
+    const text = "@Triage @bravo @Bravo please review";
+    const dms = () => invoke.mock.calls.filter(([verb]) => verb === "dm_agent");
+    fireEvent.change(composer, { target: { value: text } });
+    await act(async () => fireEvent.keyDown(composer, { key: "Enter" }));
+    await act(async () => posts[0]!.resolve({ status: "refused" }));
+    expect(dms()).toHaveLength(0);
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Retry" })));
+    expect(posts[1]!.args.clientMessageId).toBe(posts[0]!.args.clientMessageId);
+    expect(dms()).toHaveLength(0);
+    await act(async () => posts[1]!.resolve(status === "accepted" ? { status, messageId: "m_post" } : { status }));
+    expect(dms()).toHaveLength(status === "accepted" ? 1 : 0);
+    if (status === "accepted") expect(dms()[0]?.[1]).toMatchObject({ agentId: "a_b", message: text, expectedGatewayUrl: A });
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+  });
+
   it("paints a send before the post answers and keeps the same row on push-before-ACK", async () => {
     const { ui, upstream, posts } = harness();
     await ui.store.refresh();

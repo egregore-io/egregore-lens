@@ -1,9 +1,8 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { Camera, CameraOff, Check, MessageSquareReply, Send, X } from "lucide-react";
-import type { CommentMentionControl } from "@/ui/features/comments/CommentMentions";
+import { Check, MessageSquareReply, PanelRight, PanelsTopLeft, X } from "lucide-react";
+import { MentionText, type CommentMentionControl } from "@/ui/features/comments/CommentMentions";
 import { ReviewAvatar } from "./ReviewControls";
-import { extractNoteMentions } from "./reviewMentions";
-import type { ReviewNote, ReviewSendOptions } from "./reviewTypes";
+import type { ReviewNote } from "./reviewTypes";
 
 export type ReviewStatusFilter = "All" | "Open" | "Resolved";
 
@@ -27,6 +26,7 @@ export function isNoteVisibleInRail(
 
 interface RailProps {
   notes: ReviewNote[];
+  missingIds?: ReadonlySet<string>;
   activeId: string | null;
   onJump: (id: string) => void;
   onToggleActive?: (id: string) => void;
@@ -40,19 +40,17 @@ interface RailProps {
   mentionHint?: string;
   pages: number;
   version: number;
-  sendable: number;
   recipientLabel?: string;
-  recipientPicker?: ReactNode;
-  disabledReason?: string;
-  visibleOnly?: boolean;
-  /** T-1128: show the opt-in screenshot toggle beside Send. */
-  screenshotOption?: boolean;
   onClose?: () => void;
-  onSend: (options: ReviewSendOptions) => void;
+  placement?: { floating: boolean; toggle?: () => void };
 }
+
+// T-1035 slice 1: the rail lists notes only. Its footer Send, camera and recipient picker
+// are retired; the page's one Send island sends every waiting note.
 
 export function ReviewNotesRail({
   notes,
+  missingIds,
   activeId,
   onJump,
   onToggleActive,
@@ -63,19 +61,12 @@ export function ReviewNotesRail({
   inlineDraft,
   inlineThread,
   mentions,
-  mentionHint,
   pages,
   version,
-  sendable,
   recipientLabel,
-  recipientPicker,
-  disabledReason,
-  visibleOnly,
-  screenshotOption,
   onClose,
-  onSend,
+  placement,
 }: RailProps) {
-  const [includeScreenshot, setIncludeScreenshot] = useState(false);
   const [localStatus, setLocalStatus] = useState<ReviewStatusFilter>("All");
   const [localAuthor, setLocalAuthor] = useState<string | null>(null);
   const status = statusFilter ?? localStatus;
@@ -109,49 +100,17 @@ export function ReviewNotesRail({
     ...new Set(notes.map((n) => n.entries[0]?.author).filter(Boolean)),
   ];
   const openCount = notes.filter((n) => !n.resolved).length;
-  const counts = {
-    All: notes.length,
-    Open: openCount,
-    Resolved: notes.length - openCount,
-  };
   const filtered = notes.filter((n) =>
     isNoteVisibleInRail(n, status, author, authors),
   );
   const pageNumbers = [...new Set(filtered.map((n) => n.anchor.page))].sort(
     (a, b) => a - b,
   );
-  const mentionAware = Boolean(mentions || mentionHint);
 
   return (
     <aside className="review-rail" aria-label="Notes">
-      <header className="review-rail-head">
-        Notes <span className="review-count">{notes.length}</span>
-        {onClose && (
-          <button
-            type="button"
-            className="review-icon review-rail-close"
-            aria-label="Close notes"
-            title="Close notes"
-            onClick={onClose}
-          >
-            <X size={14} aria-hidden="true" />
-          </button>
-        )}
-      </header>
-      <div className="review-filters">
-        <div className="review-segments" role="group" aria-label="Status">
-          {(["All", "Open", "Resolved"] as const).map((s) => (
-            <button
-              type="button"
-              key={s}
-              aria-pressed={s === status}
-              onClick={() => setStatus(s)}
-            >
-              {s}
-              {s !== "All" && " " + counts[s]}
-            </button>
-          ))}
-        </div>
+      <ReviewRailHeader total={notes.length} openCount={openCount} status={status} setStatus={setStatus}
+        placement={placement} onClose={onClose}>
         <div className="review-authors">
           {authors.map((by) => (
             <button
@@ -167,7 +126,7 @@ export function ReviewNotesRail({
             </button>
           ))}
         </div>
-      </div>
+      </ReviewRailHeader>
       <div className="review-list" ref={listRef}>
         {inlineDraft && (
           <div className="review-rail-draft">{inlineDraft}</div>
@@ -198,15 +157,6 @@ export function ReviewNotesRail({
                     statusLabel = "v" + n.addressedVersion + " ready";
                   else if (n.outdated) statusLabel = "outdated";
                 }
-                const noteMentions = mentionAware
-                  ? extractNoteMentions(n.entries, mentions?.candidates ?? [])
-                  : [];
-                const showNotSentYet = Boolean(
-                  mentionAware &&
-                    !n.resolved &&
-                    n.state === "unsent" &&
-                    noteMentions.length > 0,
-                );
                 const expanded = Boolean(inlineThread && n.id === activeId);
                 return (
                   <div
@@ -230,27 +180,10 @@ export function ReviewNotesRail({
                       </span>
                       <span className="review-row-copy">
                         <span className="review-summary">
-                          {n.entries[0]?.body}
+                          <MentionText text={n.entries[0]?.body ?? ""} candidates={mentions?.candidates ?? []} />
                         </span>
-                        {(noteMentions.length > 0 || showNotSentYet) && (
-                          <span className="review-note-mentions">
-                            {noteMentions.map((mention) => (
-                              <span
-                                className="review-mention-chip"
-                                key={mention.label}
-                              >
-                                @{mention.label}
-                              </span>
-                            ))}
-                            {showNotSentYet && (
-                              <span
-                                className="review-not-sent-badge"
-                                title="Saved here — not sent to an agent yet."
-                              >
-                                Not sent yet
-                              </span>
-                            )}
-                          </span>
+                        {missingIds?.has(n.id) && (
+                          <span className="review-row-meta">Not in this version</span>
                         )}
                         <span className="review-row-meta">
                           <ReviewAvatar
@@ -283,7 +216,6 @@ export function ReviewNotesRail({
                           aria-label="Resolved"
                         />
                       ) : (
-                        !mentionAware &&
                         n.state === "unsent" && (
                           <i className="review-unsent" title="Not sent yet" />
                         )
@@ -305,47 +237,81 @@ export function ReviewNotesRail({
           </p>
         )}
       </div>
-      <footer>
-        <button
-          type="button"
-          className="review-action is-primary"
-          disabled={!sendable || !!disabledReason}
-          title={
-            disabledReason ||
-            (sendable
-              ? visibleOnly ? "Send notes with pins visible on the document" : "Send open notes for revision"
-              : "Nothing new to send")
-          }
-          onClick={() => {
-            onSend({ includeScreenshot: Boolean(screenshotOption && includeScreenshot) });
-            // One send, one choice: the next send starts without a screenshot again.
-            setIncludeScreenshot(false);
-          }}
-        >
-          <Send size={14} />
-          {visibleOnly
-            ? recipientLabel ? `Send visible notes to ${recipientLabel}` : "Send visible notes…"
-            : recipientLabel
-            ? `Send${sendable ? " " + sendable : ""} to ${recipientLabel}`
-            : `Send${sendable ? " " + sendable : ""} ${sendable === 1 ? "note" : "notes"}…`}
-        </button>
-        {screenshotOption ? (
+    </aside>
+  );
+}
+
+export function useNotesPlacement(desktop: boolean, operator?: string) {
+  const key = desktop ? "lens.mockups.notesPlacement:" + JSON.stringify(operator ?? null) : "";
+  const [choice, setChoice] = useState<{key: string; floating: boolean}>();
+  const floating = (() => {
+    if (!key) return false;
+    if (choice?.key === key) return choice.floating;
+    try { return localStorage.getItem(key) === "float"; }
+    catch { return false; }
+  })();
+  return { floating, toggle: key ? () => {
+    setChoice({key, floating: !floating});
+    try { localStorage.setItem(key, floating ? "dock" : "float"); }
+    catch { /* Keep this view usable when persistence is unavailable. */ }
+  } : undefined };
+}
+
+export function ReviewRailHeader({ total, openCount, status, setStatus, placement, onClose, children, closeLabel = "Close notes" }: {
+  total: number;
+  openCount: number;
+  status: ReviewStatusFilter;
+  setStatus: (status: ReviewStatusFilter) => void;
+  placement?: RailProps["placement"];
+  onClose?: () => void;
+  children?: ReactNode;
+  closeLabel?: string;
+}) {
+  const action = placement?.floating ? "Dock notes" : "Float notes";
+  const PlacementIcon = placement?.floating ? PanelRight : PanelsTopLeft;
+  const counts = {
+    All: total,
+    Open: openCount,
+    Resolved: total - openCount,
+  };
+  return (
+    <>
+      <header className="review-rail-head">
+        Notes <span className="review-count">{total}</span>
+        {placement?.toggle && (
+          <button type="button" className="review-icon review-rail-placement"
+            aria-label={action} title={action} onClick={placement.toggle}>
+            <PlacementIcon size={14} aria-hidden="true" />
+          </button>
+        )}
+        {onClose && (
           <button
             type="button"
-            className="review-icon review-screenshot-toggle"
-            aria-label="Include screenshot"
-            aria-pressed={includeScreenshot}
-            title={includeScreenshot
-              ? "Screenshot on: this send includes the visible page"
-              : "Screenshot off: send comments only. Click to include the visible page"}
-            disabled={!!disabledReason}
-            onClick={() => setIncludeScreenshot((on) => !on)}
+            className="review-icon review-rail-close"
+            aria-label={closeLabel}
+            title={closeLabel}
+            onClick={onClose}
           >
-            {includeScreenshot ? <Camera size={15} aria-hidden="true" /> : <CameraOff size={15} aria-hidden="true" />}
+            <X size={14} aria-hidden="true" />
           </button>
-        ) : null}
-        {recipientPicker}
-      </footer>
-    </aside>
+        )}
+      </header>
+      <div className="review-filters">
+        <div className="review-segments" role="group" aria-label="Status">
+          {(["All", "Open", "Resolved"] as const).map((s) => (
+            <button
+              type="button"
+              key={s}
+              aria-pressed={s === status}
+              onClick={() => setStatus(s)}
+            >
+              {s}
+              {s !== "All" && " " + counts[s]}
+            </button>
+          ))}
+        </div>
+        {children}
+      </div>
+    </>
   );
 }

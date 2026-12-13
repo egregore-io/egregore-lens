@@ -14,9 +14,14 @@ import {
   type ReviewTextDraft,
 } from "./reviewDraftContext";
 import { ReviewNoteCard } from "./ReviewNoteCard";
+import { withMentionOwner } from "@/ui/features/comments/CommentMentions";
+import { Identicon } from "@/ui/design/primitives";
+import { reviewSentToAll } from "./reviewMentions";
+import { ReviewSendIsland, useReviewSendIsland } from "./ReviewSendIsland";
 import {
   isNoteVisibleInRail,
   ReviewNotesRail,
+  useNotesPlacement,
   type ReviewStatusFilter,
 } from "./ReviewNotesRail";
 import type {
@@ -46,6 +51,17 @@ export function ReviewLayer(props: ReviewLayerProps & { sendVisibleSnapshot?: bo
   };
   const floatingNotes = props.notesLayout === "floating";
   const showNotes = floatingNotes ? Boolean(props.notesOpen) : true;
+  const placement = useNotesPlacement(props.mockupDock === "desktop", props.notesOperator);
+  const dock = placement.floating ? undefined : props.mockupDock;
+  const [missing, setMissing] = useState<{ version: number; ids: Set<string> }>();
+  const onMissingNotes = useCallback((ids: string[]) => {
+    setMissing((previous) =>
+      previous?.version === version && previous.ids.size === ids.length &&
+      ids.every((noteId) => previous.ids.has(noteId))
+        ? previous
+        : { version, ids: new Set(ids) },
+    );
+  }, [version]);
   const panelOwnsCard = Boolean(props.hideFloatingCardWhenNotesOpen && showNotes);
   const panelOwnsCardRef = useRef(panelOwnsCard);
   panelOwnsCardRef.current = panelOwnsCard;
@@ -154,6 +170,7 @@ export function ReviewLayer(props: ReviewLayerProps & { sendVisibleSnapshot?: bo
   const prevShownVersion = useRef(version);
   useEffect(() => {
     if (prevShownVersion.current !== version) {
+      setMissing(undefined);
       setReplyVersion(null);
       setDraft(null);
       setId(null);
@@ -167,6 +184,8 @@ export function ReviewLayer(props: ReviewLayerProps & { sendVisibleSnapshot?: bo
   }, [version]);
   const [busy, setBusy] = useState(false);
   const inFlight = useRef(false);
+  // T-1035 slice 1 / T-981: the Send island's sending phase and the last send's report.
+  const island = useReviewSendIsland();
   const visible = notes.filter((note) => note.version <= version);
   const visibleAuthors = [
     ...new Set(visible.map((n) => n.entries[0]?.author).filter(Boolean)),
@@ -192,6 +211,12 @@ export function ReviewLayer(props: ReviewLayerProps & { sendVisibleSnapshot?: bo
   useLayoutEffect(() => {
     const wasPanelOwnsCard = prevPanelOwnsCardRef.current;
     prevPanelOwnsCardRef.current = panelOwnsCard;
+    // Closing the dock must not put the selected thread back over the mock-up.
+    // Keep the existing floating-card handoff only for unsaved drafts.
+    if (dock && wasPanelOwnsCard && !panelOwnsCard && active && !composerTexts[active.id]) {
+      setId(null);
+      setJumpTo(null);
+    }
     if (
       !wasPanelOwnsCard &&
       panelOwnsCard &&
@@ -201,7 +226,7 @@ export function ReviewLayer(props: ReviewLayerProps & { sendVisibleSnapshot?: bo
       setStatusFilter("All");
       setAuthorFilter(null);
     }
-  }, [panelOwnsCard, active, statusFilter, authorFilter, visibleAuthors]);
+  }, [panelOwnsCard, active, statusFilter, authorFilter, visibleAuthors, dock, composerTexts]);
   const ready = visible.filter(
     (note) =>
       !note.resolved &&
@@ -213,6 +238,7 @@ export function ReviewLayer(props: ReviewLayerProps & { sendVisibleSnapshot?: bo
   const working = visible.filter(
     (note) => !note.resolved && note.state === "working",
   );
+  const sentToAll = reviewSentToAll(working, props.recipientLabel);
   const agent =
     working.find((note) => note.agent)?.agent ||
     props.recipientLabel ||
@@ -226,11 +252,29 @@ export function ReviewLayer(props: ReviewLayerProps & { sendVisibleSnapshot?: bo
   );
   const blockSend =
     props.deliveryDisabledReason ||
-    (busy
-      ? "Saving…"
-      : edits.length || (props.sendVisibleSnapshot && textEditingVersion !== null)
-        ? "Save your text edits first"
-        : undefined);
+    (edits.length || (props.sendVisibleSnapshot && textEditingVersion !== null)
+      ? "Save your text edits first"
+      : undefined);
+  const sendableIds = new Set(sendable.map((note) => note.id));
+  const islandRoutes = (props.sendRoutes ?? [])
+    .map((route) => ({ ...route, noteIds: route.noteIds.filter((noteId) => sendableIds.has(noteId)) }))
+    .filter((route) => route.noteIds.length > 0);
+
+  function sendWaiting() {
+    if (inFlight.current || blockSend || !sendable.length) return;
+    const ids = sendable.map((note) => note.id);
+    const ticket = island.begin(ids, islandRoutes);
+    void perform(async () => {
+      let report;
+      try {
+        report = await props.onSend(ids);
+      } catch (reason) {
+        island.fail(ticket);
+        throw reason;
+      }
+      island.done(ticket, ids, report ?? null);
+    });
+  }
 
   async function perform(action: () => Promise<unknown>): Promise<boolean> {
     if (inFlight.current) return false;
@@ -270,6 +314,7 @@ export function ReviewLayer(props: ReviewLayerProps & { sendVisibleSnapshot?: bo
   }
 
   function open(noteId: string, jump = false) {
+    if (dock && !showNotes) props.onNotesOpenChange?.(true);
     if (noteId !== id) {
       setReplyVersion(null);
       setComposerTexts({});
@@ -279,7 +324,7 @@ export function ReviewLayer(props: ReviewLayerProps & { sendVisibleSnapshot?: bo
     setId(noteId);
     setMinimized(false);
     setHandoffMinimizedPinFocus(false);
-    if (jump) setJumpTo({ id: noteId, serial: ++serial.current });
+    if (jump || props.mockupDock) setJumpTo({ id: noteId, serial: ++serial.current });
   }
 
   function chooseTool(next: "note" | "edit") {
@@ -382,12 +427,14 @@ export function ReviewLayer(props: ReviewLayerProps & { sendVisibleSnapshot?: bo
         onReplyDraft={(dirty) => setReplyVersion(dirty ? version : null)}
         busy={busy}
         inline={panelOwnsCard}
+        focusThread={props.mockupDock === "phone" && !!active}
         minimized={panelOwnsCard ? false : minimized}
         value={activeCardKey ? (composerTexts[activeCardKey] ?? "") : ""}
         onValueChange={(next) => {
           if (activeCardKey) setComposerText(activeCardKey, next);
         }}
-        mentions={props.mentions}
+        // T-981: the owner's chip trails in the box while the text names nobody.
+        mentions={withMentionOwner(props.mentions, props.recipientLabel)}
         mentionHint={props.mentionHint}
         autoFocusMinimizedPin={handoffMinimizedPinFocus}
         onAutoFocusMinimizedPinHandled={() => setHandoffMinimizedPinFocus(false)}
@@ -421,6 +468,7 @@ export function ReviewLayer(props: ReviewLayerProps & { sendVisibleSnapshot?: bo
         }}
         onSubmit={(body) =>
           perform(async () => {
+            // T-1035 slice 1: Save stores the note and never sends it; the Send island sends.
             if (draft) {
               const submittingSerial = draft.serial;
               const submittingKey = "draft-" + submittingSerial;
@@ -467,6 +515,7 @@ export function ReviewLayer(props: ReviewLayerProps & { sendVisibleSnapshot?: bo
   const notesRail = (
     <ReviewNotesRail
       notes={visible}
+      missingIds={missing?.version === version ? missing.ids : undefined}
       activeId={active?.id ?? null}
       pages={pages}
       version={version}
@@ -480,18 +529,9 @@ export function ReviewLayer(props: ReviewLayerProps & { sendVisibleSnapshot?: bo
       inlineThread={panelOwnsCard && active ? card : null}
       mentions={props.mentions}
       mentionHint={props.mentionHint}
-      sendable={sendable.length}
-      recipientPicker={props.recipientPicker}
       recipientLabel={props.recipientLabel}
-      disabledReason={blockSend}
-      visibleOnly={props.sendVisibleSnapshot}
-      screenshotOption={props.screenshotOption}
       onClose={floatingNotes ? () => props.onNotesOpenChange?.(false) : undefined}
-      onSend={(options) =>
-        void perform(() => props.screenshotOption
-          ? props.onSend(sendable.map((n) => n.id), options)
-          : props.onSend(sendable.map((n) => n.id)))
-      }
+      placement={placement}
     />
   );
 
@@ -499,6 +539,7 @@ export function ReviewLayer(props: ReviewLayerProps & { sendVisibleSnapshot?: bo
     <div
       className="review-layer"
       data-notes-layout={floatingNotes ? "floating" : "rail"}
+      data-mockup-dock={showNotes ? dock : undefined}
       ref={root}
       onKeyDown={shortcut}
     >
@@ -629,8 +670,23 @@ export function ReviewLayer(props: ReviewLayerProps & { sendVisibleSnapshot?: bo
           </div>
         ) : working.length > 0 ? (
           <div className="review-bar" role="status">
-            <i className="review-spinner" />
-            <span>{`Sent to ${agent} · awaiting v${latest + 1}`}</span>
+            <Check aria-hidden size={14} />
+            {sentToAll.length ? (
+              // Every recipient it was sent to, owner first: the same "Sent to" chips (T-981).
+              <span className="review-sent-to" aria-label={`Delivered to ${sentToAll.map((who) => who.label).join(", ")}`}>
+                Delivered to{" "}
+                {sentToAll.map((who) => (
+                  <span className="lens-comments-mention-chip" key={who.label} title={who.label}>
+                    <Identicon seed={who.seed} className="lens-comments-avatar" />
+                    <span className="review-send-label">@{who.label}</span>
+                  </span>
+                ))}{" "}
+
+              </span>
+            ) : (
+              <span>Delivered to @{agent.replace(/^@/, "")}</span>
+            )}
+            <span className="review-wait-version">Waiting for v{latest + 1}</span>
           </div>
         ) : (
           ready.length > 0 && (
@@ -722,7 +778,8 @@ export function ReviewLayer(props: ReviewLayerProps & { sendVisibleSnapshot?: bo
               resetRailFiltersIfHidden(noteId);
               open(noteId);
             },
-            jumpTo,
+            jumpTo: props.mockupDock && jumpTo?.id !== activeNoteId ? null : jumpTo,
+            onMissingNotes: props.mockupDock ? onMissingNotes : undefined,
             onPageCount: setPages,
             pendingEdits: version === editBase ? edits : [],
             onTextEdit: changeText,
@@ -731,6 +788,15 @@ export function ReviewLayer(props: ReviewLayerProps & { sendVisibleSnapshot?: bo
             cardMinimized: panelOwnsCard ? false : minimized,
           })}
         </div>
+        <ReviewSendIsland
+          waiting={sendable.length}
+          routes={islandRoutes}
+          numberOf={(noteId) => notes.find((n) => n.id === noteId)?.number ?? 0}
+          disabledReason={blockSend}
+          busy={busy}
+          phase={island.phase}
+          onSend={sendWaiting}
+        />
       </section>
       {showNotes &&
         (floatingNotes ? (

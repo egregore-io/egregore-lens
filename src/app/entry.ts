@@ -1,10 +1,12 @@
 import "./layer-order.css";
+import { installChunkRecovery } from "@/lib/chunkRecovery";
 
 async function boot() {
   // Runtime capabilities are determined while importing App. A renderer with
   // native IPC never switches transport based on its URL.
   if (/^https?:$/.test(location.protocol) && location.pathname.startsWith("/lens/") &&
       !window.lensElectron && !("__TAURI_INTERNALS__" in window)) {
+    installChunkRecovery();
     const { connectWorkbench } = await import("./mobileEntry");
     await connectWorkbench();
   }

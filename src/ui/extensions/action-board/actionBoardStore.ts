@@ -39,7 +39,8 @@ import {
 } from "@/ui/extensions/host";
 import { normalizeActionItem, type ActionItem } from "./actionBoardModel";
 
-const actionBoardStorage = createExtensionStorage("action-board");
+const actionBoardStorage = createExtensionStorage("action-board", { phoneScoped: true });
+let cacheGeneration = 0;
 const ITEMS_KEY = "items:v1";
 const ITEMS_CACHE_KEY = "items:cache:v2";
 const ITEMS_MIGRATED_KEY = "items:v1:migrated-to-sqlite";
@@ -193,7 +194,7 @@ function deferActionBoardPersistence(
   // schedule it at all. A cache write that fails (QuotaExceededError) is
   // logged and the backend write still runs.
   localRevision += 1;
-  beginPersist();
+  const generation = beginPersist();
   let ended = false;
   const end = () => {
     if (ended) return;
@@ -203,8 +204,12 @@ function deferActionBoardPersistence(
   const persist = () => {
     let delta: Promise<void> | null = null;
     try {
-      writeCachedItems(nextItems);
-      delta = persistItemDelta(previousItems, nextItems);
+      if (generation !== cacheGeneration) return;
+      // The hook already shows the edit. On phones only authoritative rows
+      // may hydrate a later visit, including when the write was refused.
+      if (actionBoardStorage.phoneScoped) refreshAfterPersists = true;
+      else writeCachedItems(nextItems);
+      delta = persistItemDelta(previousItems, nextItems, generation);
     } finally {
       if (delta) void delta.then(end, end);
       else end();
@@ -332,8 +337,10 @@ export function readActionBoardItemReadWitness(): ProjectActionItemsReadWitness 
 export function subscribeActionBoardItemReadWitness(listener: () => void): () => void {
   readStatusListeners.add(listener);
   const unsubscribe = subscribeActionBoardAuthoritativeRead(listener);
+  const unsubscribeReset = actionBoardStorage.onPhoneReset?.(listener);
   return () => {
     readStatusListeners.delete(listener);
+    unsubscribeReset?.();
     unsubscribe();
   };
 }
@@ -383,6 +390,7 @@ async function runRefreshLoop(): Promise<void> {
 }
 
 async function readBackendOnce(): Promise<void> {
+  const generation = cacheGeneration;
   const owner = currentBoardOwner();
   const visit = currentActionItemsVisit();
   const startedAtRevision = localRevision;
@@ -390,6 +398,7 @@ async function readBackendOnce(): Promise<void> {
     actionBoardStorage.readText(ITEMS_CACHE_KEY),
   );
   const { items: next, failure } = await loadBackendItems();
+  if (generation !== cacheGeneration) return;
   // A list read by a runtime that was replaced meanwhile is not applied: read again from the current one.
   if (currentBoardOwner() !== owner || currentActionItemsVisit() !== visit) {
     refreshRequested = true;
@@ -397,6 +406,7 @@ async function readBackendOnce(): Promise<void> {
   }
   if (failure !== null) itemReadWitness = null;
   setReadFailure(failure);
+  if (failure !== null && actionBoardStorage.phoneScoped) return;
   if (pendingPersists > 0) {
     refreshAfterPersists = true;
     return;
@@ -421,6 +431,8 @@ async function readBackendOnce(): Promise<void> {
 
 function beginPersist() {
   pendingPersists += 1;
+  // A phone reset can retire cached projections before the runtime unmounts.
+  return cacheGeneration;
 }
 
 function endPersist() {
@@ -466,11 +478,12 @@ async function loadBackendItems(): Promise<{
   items: ActionItem[];
   failure: string | null;
 }> {
-  const legacy = readStoredItems();
+  // Desktop's pre-SQLite migration must never run from a remote projection.
+  const legacy = actionBoardStorage.phoneScoped ? [] : readStoredItems();
   try {
     const result = await listActionItems();
     let loaded = result.items.map(normalizeActionItem).filter(Boolean) as ActionItem[];
-    const migrated = actionBoardStorage.readText(ITEMS_MIGRATED_KEY) === "true";
+    const migrated = actionBoardStorage.phoneScoped || actionBoardStorage.readText(ITEMS_MIGRATED_KEY) === "true";
     if (!migrated && loaded.length === 0 && legacy.length > 0) {
       const created = await Promise.all(
         legacy.map((item) => createActionItem(toPersistedActionItem(item))),
@@ -600,11 +613,11 @@ export async function updateActionBoardItem(
   const owner = sentOn?.door ?? currentBoardOwner();
   if (!owner) return options ? updateActionItem(id, patch, options) : updateActionItem(id, patch);
   const order = sendWrite(owner, id);
-  beginPersist();
+  const generation = beginPersist();
   try {
     const updated = options ? await owner.update(id, patch, options) : await owner.update(id, patch);
     // The backend write succeeded; applying it is the owner's and the newest write's alone.
-    if (isBoardVisitCurrent(sentOn)) applyReply(owner, id, order, updated);
+    if (generation === cacheGeneration && isBoardVisitCurrent(sentOn)) applyReply(owner, id, order, updated);
     return updated;
   } finally {
     endPersist();
@@ -655,10 +668,12 @@ export async function createActionBoardItem(
   // Applied only on the visit it was SENT on (given, or current at the send).
   const sentOn = visit ?? (owner === currentBoardOwner() ? currentBoardVisit() : null);
   const order = sendWrite(owner, item.id);
-  beginPersist();
+  const generation = beginPersist();
   try {
     const created = await owner.create(item);
-    if (currentBoardOwner() !== owner || (sentOn && !isBoardVisitCurrent(sentOn))) throw new OwnerRetiredError(created);
+    if (generation !== cacheGeneration || currentBoardOwner() !== owner || (sentOn && !isBoardVisitCurrent(sentOn))) {
+      throw new OwnerRetiredError(created);
+    }
     applyReply(owner, item.id, order, created);
     return created;
   } finally {
@@ -683,10 +698,10 @@ export async function groupActionBoardItemsIntoStory(
     throw new BoardGestureRefused("Grouping into a story is not available in this window: nothing was changed.", false);
   }
   const orders = new Map(input.item_ids.map((id) => [id, sendWrite(owner, id)]));
-  beginPersist();
+  const generation = beginPersist();
   try {
     const result = await owner.groupIntoStory(input);
-    if (isBoardVisitCurrent(sentOn)) {
+    if (generation === cacheGeneration && isBoardVisitCurrent(sentOn)) {
       applyReply(owner, result.story.id, sendWrite(owner, result.story.id), result.story);
       for (const item of result.items) applyReply(owner, item.id, orders.get(item.id) ?? sendWrite(owner, item.id), item);
     }
@@ -722,7 +737,7 @@ export async function deleteActionBoardItem(
   // nothing sent after it (a genuine same-id recreation and its edits apply;
   // wiki tickets use deterministic ids).
   const order = owner ? sendWrite(owner, id) : 0;
-  beginPersist();
+  const generation = beginPersist();
   try {
     if (visit) await visit.door.delete(id, options);
     else await deleteActionItem(id, options);
@@ -731,7 +746,7 @@ export async function deleteActionBoardItem(
     // the item was applied meanwhile: then (and only then) its place in the
     // order is recorded and the row leaves the cache. A stale reply (A1 on
     // A2, or after a same-id recreation) changes nothing.
-    if (!isBoardVisitCurrent(sentOn)) return;
+    if (generation !== cacheGeneration || !isBoardVisitCurrent(sentOn)) return;
     const applied = ledger(writesApplied, owner);
     if (order <= (applied.get(id) ?? 0)) return;
     applied.set(id, order);
@@ -793,11 +808,12 @@ export const __actionBoardStoreTest = {
   loadPersistedItems: refreshActionBoardItems,
 };
 
-async function persistItemDelta(previous: ActionItem[], next: ActionItem[]) {
+async function persistItemDelta(previous: ActionItem[], next: ActionItem[], generation: number) {
   const previousById = new Map(previous.map((item) => [item.id, item]));
   const nextById = new Map(next.map((item) => [item.id, item]));
   try {
     for (const item of next) {
+      if (generation !== cacheGeneration) return;
       const existing = previousById.get(item.id);
       if (!existing) {
         await createActionItem(toPersistedActionItem(item));
@@ -806,6 +822,7 @@ async function persistItemDelta(previous: ActionItem[], next: ActionItem[]) {
       }
     }
     for (const item of previous) {
+      if (generation !== cacheGeneration) return;
       if (!nextById.has(item.id)) await deleteActionItem(item.id);
     }
   } catch (error) {
@@ -872,6 +889,21 @@ let tracksRefreshLoop: Promise<void> | null = null;
 let tracksReadFailure: string | null = null;
 const tracksStatusListeners = new Set<() => void>();
 let cachedTracksRead: { fingerprint: string | null; tracks: ActionTrack[] } | null = null;
+
+// A subscriber can hold a memoized snapshot without reading storage again.
+// Retire it and any pending list reads before notifying the mounted views.
+actionBoardStorage.onPhoneReset?.(() => {
+  cacheGeneration++;
+  tracksSourceGeneration++;
+  cachedRead = null;
+  cachedReadFresh = false;
+  cachedTracksRead = null;
+  itemReadWitness = null;
+  refreshAfterPersists = false;
+  refreshTracksAfterWrites = false;
+  refreshRequested = false;
+  tracksRefreshRequested = false;
+});
 
 function isTrack(value: unknown): value is ActionTrack {
   if (!value || typeof value !== "object") return false;
@@ -967,6 +999,7 @@ async function readTracksOnce(): Promise<void> {
     return;
   }
   const generation = tracksSourceGeneration;
+  const cacheAtStart = cacheGeneration;
   const startedAtRevision = tracksLocalRevision;
   const startedAtCache = cacheTextFingerprint(
     actionBoardStorage.readText(TRACKS_CACHE_KEY),
@@ -974,6 +1007,7 @@ async function readTracksOnce(): Promise<void> {
   // A replaced source's answer is not this generation's: drop it, and read
   // again through the current source if there is one.
   const replaced = () => {
+    if (cacheAtStart !== cacheGeneration) return true;
     if (generation === tracksSourceGeneration) return false;
     if (tracksSource) tracksRefreshRequested = true;
     return true;

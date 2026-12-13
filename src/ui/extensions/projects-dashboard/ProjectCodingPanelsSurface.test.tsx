@@ -37,6 +37,8 @@ vi.mock("@/ui/extensions/host", async (importOriginal) => ({
   __actionColumnsTest: (await importOriginal<typeof import("@/ui/extensions/host")>()).__actionColumnsTest,
   builtInActionColumns: (await importOriginal<typeof import("@/ui/extensions/host")>()).builtInActionColumns,
   addProjectPlanComment: vi.fn(),
+  useDocumentNoteMentions: () => ({ control: null, capture: () => async () => "" }),
+  DocumentNoteField: (await importOriginal<typeof import("@/ui/extensions/host")>()).DocumentNoteField,
   createExtensionStorage: () => ({
     readText: () => "repo-1",
     writeText: vi.fn(),

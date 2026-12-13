@@ -52,7 +52,7 @@ vi.mock("@/ports/comments/runtimeCommentsPort", () => ({
 vi.mock("@/stores/extensions/commentDelivery", () => ({
   useProjectCommentDelivery: ({ projectId }: { projectId: string | null }) => {
     hoisted.deliveryFor.push(projectId);
-    return { projectId, targets: [], projectManagerLinkId: null, assigneeLinkId: null, unavailableReason: null };
+    return { projectId, targets: [], projectManagerLinkId: null, ownerLinkId: null, unavailableReason: null };
   },
 }));
 
@@ -624,34 +624,32 @@ describe("cross-project discovery, 3-tier auto-pick, and narrow header folding",
           placement: { startLine: 1, endLine: 1, block: "code", anchor: "print('hi')" },
         });
       });
-      render(<>{view.result.current.panel}</>);
+    });
+    // T-981 successor (Owner 12-10): the panel's draft owner pill is retired; the settled
+    // owner is the file owner chip's, and the panel's delivery names it as its owner.
+    const shown = () => <>{view.result.current.ownerControl}{view.result.current.panel}</>;
+    const rendered = render(shown());
+    await waitFor(() => {
+      rendered.rerender(shown());
       const props = hoisted.panelProps.at(-1) as FileCommentPanelProps | undefined;
       expect(props?.delivery?.targets.map((t) => t.label)).toEqual(["nel", "osprey"]);
-      expect(props?.fileOwnerSettled).toBe(true);
+      expect(screen.getByRole("button", { name: "File owner: Unassigned" })).toBeTruthy();
     });
 
     const initialProps = hoisted.panelProps.at(-1) as FileCommentPanelProps;
-    expect(initialProps.fileOwner).toBeNull();
-    expect(initialProps.fileOwnerResolved).toBe(false);
-    expect(initialProps.fileOwnerAutoReason).toBeNull();
-    expect(initialProps.delivery?.askerLinkId).toBeNull();
+    expect(initialProps.delivery?.ownerLinkId).toBeNull();
     expect(initialProps.delivery?.projectManagerLinkId).toBeNull();
-    expect(initialProps.delivery?.assigneeLinkId).toBeNull();
 
     // Manual 1-click owner selection assigns the exact target cleanly.
-    await act(async () => {
-      initialProps.onSelectOwner?.({
-        kind: "agent",
-        id: "nel",
-        label: "nel",
-        recipient: nelRecipient,
-      });
-    });
+    fireEvent.click(screen.getByRole("button", { name: "File owner: Unassigned" }));
+    rendered.rerender(shown());
+    fireEvent.click(await screen.findByRole("menuitemradio", { name: /@nel/i }));
     await waitFor(() => {
-      render(<>{view.result.current.panel}</>);
+      rendered.rerender(shown());
       const props = hoisted.panelProps.at(-1) as FileCommentPanelProps | undefined;
-      expect(props?.fileOwner?.label).toBe("nel");
-      expect(props?.fileOwnerResolved).toBe(true);
+      expect(props?.delivery?.ownerLinkId).toBe("link-nel");
+      expect(props?.delivery?.targets.find((t) => t.linkId === "link-nel")?.recipient).toEqual(expect.objectContaining(nelRecipient));
+      expect(screen.getByRole("button", { name: "File owner: @nel" })).toBeTruthy();
     });
   });
 
@@ -686,15 +684,17 @@ describe("cross-project discovery, 3-tier auto-pick, and narrow header folding",
         placement: { startLine: 1, endLine: 1, block: "code", anchor: "print('hi')" },
       });
     });
+    // T-981 successor: the settled owner is the file owner chip's; the panel's delivery has no owner.
+    const shown = () => <>{view.result.current.ownerControl}{view.result.current.panel}</>;
+    const rendered = render(shown());
     await waitFor(() => {
-      render(<>{view.result.current.panel}</>);
+      rendered.rerender(shown());
       const props = hoisted.panelProps.at(-1) as FileCommentPanelProps | undefined;
       expect(props?.delivery?.targets.map((target) => target.label)).toEqual(["nel", "osprey"]);
-      expect(props?.fileOwnerSettled).toBe(true);
+      expect(screen.getByRole("button", { name: "File owner: Unassigned" })).toBeTruthy();
     });
     const props = hoisted.panelProps.at(-1) as FileCommentPanelProps;
-    expect(props.fileOwner).toBeNull();
-    expect(props.fileOwnerResolved).toBe(false);
+    expect(props.delivery?.ownerLinkId).toBeNull();
   });
 
   it("keeps choices available but suppresses legacy handle-only owner hints as resolved/default recipients in cross-project mode until explicit pick", async () => {
@@ -817,27 +817,21 @@ describe("cross-project discovery, 3-tier auto-pick, and narrow header folding",
       );
       const props = hoisted.panelProps.at(-1) as FileCommentPanelProps | undefined;
       expect(props?.delivery?.targets.map((t) => t.label)).toEqual(["nel", "osprey"]);
-      expect(props?.fileOwnerSettled).toBe(true);
+      expect(screen.getByRole("button", { name: "File owner: @nel" })).toBeTruthy();
     });
 
+    // T-981 successor: the handle-only owner @nel is shown on the chip but does not resolve,
+    // so the panel's delivery has no owner (no default recipient) until an explicit pick.
     const unresolvedProps = hoisted.panelProps.at(-1) as FileCommentPanelProps;
-    expect(unresolvedProps.fileOwner).toEqual({
-      kind: "agent",
-      id: "nel",
-      label: "nel",
-      recipient: null,
-    });
-    expect(unresolvedProps.fileOwnerResolved).toBe(false);
-    expect(unresolvedProps.allowHandleOnlyOwnerResolution).toBe(false);
     expect(unresolvedProps.delivery?.targets.map((t) => t.label)).toEqual(["nel", "osprey"]);
-    expect(unresolvedProps.delivery?.askerLinkId).toBeNull();
+    expect(unresolvedProps.delivery?.ownerLinkId).toBeNull();
     expect(unresolvedProps.delivery?.projectManagerLinkId).toBeNull();
-    expect(unresolvedProps.delivery?.assigneeLinkId).toBeNull();
 
     const chip = screen.getByRole("button", { name: "File owner: @nel" });
     expect(chip.getAttribute("data-tone")).toBe("warning");
     expect(screen.getByRole("button", { name: "Pick owner to send 1 comment" })).toBeTruthy();
-    expect(screen.queryByRole("button", { name: /^Send 1 comment/i })).toBeNull();
+    // T-981: nothing goes to the unresolved owner (only to whom a comment mentions).
+    expect(screen.queryByRole("button", { name: "Send 1 comment to @nel" })).toBeNull();
 
     // Open the picker: both cross-project options are available, and @nel is NOT pre-checked.
     fireEvent.click(chip);
@@ -865,14 +859,12 @@ describe("cross-project discovery, 3-tier auto-pick, and narrow header folding",
         </>,
       );
       const props = hoisted.panelProps.at(-1) as FileCommentPanelProps | undefined;
-      expect(props?.fileOwnerResolved).toBe(true);
-      expect(props?.fileOwner?.recipient).toEqual(nelRecipient);
-      expect(props?.delivery?.askerLinkId).toBe("link-nel");
+      expect(props?.delivery?.ownerLinkId).toBe("link-nel");
+      expect(port.setFileOwner).toHaveBeenLastCalledWith(LEGACY_PATH, expect.objectContaining({ recipient: nelRecipient }));
     });
 
     const resolvedProps = hoisted.panelProps.at(-1) as FileCommentPanelProps;
     expect(resolvedProps.delivery?.projectManagerLinkId).toBeNull();
-    expect(resolvedProps.delivery?.assigneeLinkId).toBeNull();
     expect(screen.getByRole("button", { name: "File owner: @nel" }).getAttribute("data-tone")).toBe("agent");
     expect(screen.getByRole("button", { name: "Send 1 comment to @nel" })).toBeTruthy();
   });

@@ -1,7 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type { CommentDelivery, CommentDeliveryTarget } from "@/ports/comments/CommentDeliveryPort";
-import type { CommentThreadState } from "./useCommentThreads";
-import { defaultDecision, REMOVALS_UNKNOWN, SAVE_ONLY } from "./recipientDecision";
+import { recipientsDecision, SAVE_ONLY, WAITING } from "./recipientDecision";
 
 const SOURCE = "http://127.0.0.1:4100";
 
@@ -17,94 +16,51 @@ function target(name: string): CommentDeliveryTarget {
 const ASKER = target("triage");
 const PM = target("ray");
 const ASSIGNEE = target("bravo");
+const OTHER = target("nimbus");
 
 function delivery(overrides: Partial<CommentDelivery> = {}): CommentDelivery {
   return {
     loading: false,
-    targets: [ASKER, PM, ASSIGNEE],
-    askerLinkId: ASKER.linkId,
+    targets: [ASKER, PM, ASSIGNEE, OTHER],
     projectManagerLinkId: PM.linkId,
-    assigneeLinkId: ASSIGNEE.linkId,
+    // A task's owner is its assignee (Owner 12-10).
+    ownerLinkId: ASSIGNEE.linkId,
     unavailableReason: null,
     send: vi.fn(async () => ({ status: "accepted" as const, providerId: "lens.nexus", messageId: "m1" })),
     ...overrides,
   };
 }
 
-function threadState(overrides: Partial<CommentThreadState> = {}): CommentThreadState {
-  return {
-    thread: {
-      id: "th1",
-      alias: "TH-1",
-      state: "open",
-      title: null,
-      subjectAlias: "T-1",
-      entryCount: 1,
-      createdAt: 1000,
-      closedAt: null,
-    },
-    entries: [],
-    olderEntries: null,
-    loadingOlder: false,
-    recipients: [],
-    removedRecipients: [],
-    repliers: [],
-    recipientsLoaded: true,
-    membershipKnown: true,
-    removalsKnown: true,
-    recipientsError: null,
-    busy: null,
-    sending: {},
-    deliveryNotices: {},
-    recipientNotices: {},
-    error: null,
-    ...overrides,
-  };
-}
+// Owner's rule (2026-12-10): a comment goes ONLY to the agents it @mentions plus the owner,
+// who comes first. The asker and the project manager are no defaults, nor is anyone on
+// the thread (registered or removed): no sticky membership. The composer's preview reads the
+// typed text; the send resolves it again from live data at the click.
+describe("recipientsDecision: the owner plus this comment's mentions, from its text", () => {
+  it("goes to the owner alone, never the asker or the PM; no owner and no mention: Save only", () => {
+    expect(recipientsDecision(delivery(), "")).toEqual({ targets: [ASSIGNEE], note: null });
+    expect(recipientsDecision(delivery({ ownerLinkId: null }), "")).toEqual(SAVE_ONLY);
+    expect(recipientsDecision(delivery({ ownerLinkId: null, projectManagerLinkId: PM.linkId }), "hello")).toEqual(SAVE_ONLY);
+    // The asker and the PM get it only when mentioned; the owner leads, once.
+    expect(recipientsDecision(delivery(), "@ray @triage look")).toEqual({ targets: [ASSIGNEE, PM, ASKER], note: null });
+    expect(recipientsDecision(delivery(), "@bravo @ray")).toEqual({ targets: [ASSIGNEE, PM], note: null });
+    expect(recipientsDecision(delivery({ ownerLinkId: null }), "@triage")).toEqual({ targets: [ASKER], note: null });
+  });
 
-describe("defaultDecision asker precedence", () => {
-  it("prefers asker over project manager and assignee on a new thread", () => {
-    expect(defaultDecision(delivery(), null)).toEqual({ targets: [ASKER], note: null, registers: true });
-    expect(defaultDecision(delivery({ askerLinkId: null }), null)).toEqual({ targets: [PM], note: null, registers: true });
-    expect(defaultDecision(delivery({ askerLinkId: null, projectManagerLinkId: null }), null)).toEqual({
+  it("shows only live agents: a mention or owner that is not live is not previewed as a recipient", () => {
+    const gone = { ...OTHER, state: "unresolved" as const };
+    expect(recipientsDecision(delivery({ targets: [ASKER, PM, ASSIGNEE, gone] }), "@nimbus @ghost")).toEqual({
       targets: [ASSIGNEE],
       note: null,
-      registers: true,
+    });
+    const ownerGone = { ...ASSIGNEE, state: "unavailable" as const };
+    expect(recipientsDecision(delivery({ targets: [ASKER, PM, ownerGone, OTHER] }), "@nimbus")).toEqual({
+      targets: [OTHER],
+      note: null,
     });
   });
 
-  it("prefers asker on an empty thread with known removals, and skips asker when explicitly removed", () => {
-    expect(defaultDecision(delivery(), threadState())).toEqual({ targets: [ASKER], note: null, registers: true });
-    const removedAsker = threadState({
-      removedRecipients: [{ ...ASKER.recipient, id: "r1", label: ASKER.label, removed: true }],
-    });
-    expect(defaultDecision(delivery(), removedAsker)).toEqual({ targets: [PM], note: null, registers: true });
-    const removedBoth = threadState({
-      removedRecipients: [
-        { ...ASKER.recipient, id: "r1", label: ASKER.label, removed: true },
-        { ...PM.recipient, id: "r2", label: PM.label, removed: true },
-      ],
-    });
-    expect(defaultDecision(delivery(), removedBoth)).toEqual({ targets: [ASSIGNEE], note: null, registers: true });
-    const removedAll = threadState({
-      removedRecipients: [
-        { ...ASKER.recipient, id: "r1", label: ASKER.label, removed: true },
-        { ...PM.recipient, id: "r2", label: PM.label, removed: true },
-        { ...ASSIGNEE.recipient, id: "r3", label: ASSIGNEE.label, removed: true },
-      ],
-    });
-    expect(defaultDecision(delivery(), removedAll)).toEqual(SAVE_ONLY);
-  });
-
-  it("never offers asker when removals are unknown or when a registered recipient already exists", () => {
-    expect(defaultDecision(delivery(), threadState({ removalsKnown: false }))).toEqual({
-      targets: undefined,
-      note: REMOVALS_UNKNOWN,
-      registers: false,
-    });
-    const registered = threadState({
-      recipients: [{ ...ASSIGNEE.recipient, id: "r1", label: ASSIGNEE.label, removed: false }],
-    });
-    expect(defaultDecision(delivery(), registered)).toEqual({ targets: [ASSIGNEE], note: null, registers: false });
+  it("waits only while the delivery loads; with no delivery it is Save only", () => {
+    expect(recipientsDecision(delivery({ loading: true }), "@nimbus")).toEqual(WAITING);
+    expect(recipientsDecision(null, "@nimbus")).toEqual(SAVE_ONLY);
   });
 });

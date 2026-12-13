@@ -14,6 +14,8 @@ vi.mock("@/ports/usage/UsagePort", () => ({
 }));
 
 const commentPort = vi.hoisted(() => ({ current: null as unknown }));
+const buildFeatures = vi.hoisted(() => ({ egregoreChatEnabled: true }));
+vi.mock("@/lib/buildFeatures", () => buildFeatures);
 const waiting = vi.hoisted(() => ({ rows: [] as WaitingAgentRequest[] }));
 vi.mock("@/ports/comments/runtimeCommentsPort", () => ({ useRuntimeCommentsPort: () => commentPort.current }));
 
@@ -276,6 +278,8 @@ import {
 } from "@/ui/extensions/host";
 import { extensionSubViewFor, requestExtensionSubView } from "@/ui/extensions/host";
 import { ProjectsDashboardSurface } from "./ProjectsDashboardSurface";
+import { registerProjectDashboardWidgets } from "./ProjectDashboardWidgets";
+import { ActionBoardRail } from "../action-board/ActionBoardRail";
 
 /**
  * "Agents and channels" lives in the Projects bar and is off the Overview by
@@ -289,6 +293,7 @@ function seedAgentsWidgetAdded() {
 describe("ProjectsDashboardSurface navigation", () => {
   afterEach(() => {
     cleanup();
+    buildFeatures.egregoreChatEnabled = true;
   });
 
   beforeEach(() => {
@@ -1415,6 +1420,45 @@ describe("ProjectsDashboardSurface navigation", () => {
     }
 
     const renderProject = () => render(projectSurface());
+
+    it.each(["glance", "widgets"])("hides native chat in the Nexus %s overview and project actions", async layout => {
+      buildFeatures.egregoreChatEnabled = false;
+      storageState.set("overview:layout:v1", layout);
+      const sessions = [session("local", { agent_name: "Local worker", is_running: true })];
+      mockGetProject.mockResolvedValue({ project, resources: [], runtime_links: [], sessions });
+      mockListSessions.mockResolvedValue({ sessions });
+      renderProject();
+      await screen.findByRole("heading", { name: "Nexus", level: 1 });
+      expect(screen.queryAllByRole("button", { name: /New session|Local worker/ })).toHaveLength(0);
+      const more = () => fireEvent.keyDown(screen.getByRole("button", { name: "More project actions" }), { key: "Enter" });
+      more();
+      const menu = await screen.findByRole("menu");
+      expect(within(menu).queryByRole("menuitem", { name: /New session|Concierge/ })).toBeNull();
+      fireEvent.keyDown(menu, { key: "Escape" });
+      fireEvent.click(screen.getByRole("tab", { name: /comment threads/i }));
+      more();
+      const actions = within(await screen.findByRole("menu"));
+      expect(actions.getAllByRole("menuitem").map(row => row.textContent)).toEqual([
+        "Documents", "Coding mode", "Projects Center", "Edit",
+      ]);
+    });
+
+    it("keeps Fleet and the project board available without native chat in Nexus", () => {
+      buildFeatures.egregoreChatEnabled = false;
+      const register = vi.fn();
+      registerProjectDashboardWidgets({ dashboardWidgets: { register } } as never);
+      const widgets = register.mock.calls.map(([widget]) => widget.id);
+      expect(widgets).toContain("fleet");
+      expect(widgets).not.toContain("sessions");
+      render(<ActionBoardRail
+        activePane={{ params: {} } as never}
+        contribution={{ id: "action-board-rail" } as never}
+        contract={{ capabilities: { project: { available: true, projects: [project] } } } as never}
+        extension={{ id: "lens.action-board" } as never}
+      />);
+      expect(screen.getByRole("button", { name: "Nexus" })).toBeTruthy();
+      expect(screen.queryByRole("button", { name: "New chat in Nexus" })).toBeNull();
+    });
 
     it("opens the project at a glance with Folders before Metrics and Activity last", async () => {
       storageState.delete("overview:layout:v1");

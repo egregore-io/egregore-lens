@@ -789,17 +789,19 @@ describe("useCommentThreads: the latch opens only with an adopted page, and stal
     const hook = renderHook(({ filter }) => useCommentThreads(a.port, file, "panel", filter), {
       initialProps: { filter: aSection },
     });
-    const known = (id: string) => hook.result.current.state.threads.find(row => row.thread.id === id)?.membershipKnown;
-    await waitFor(() => expect(known("t1")).toBe(true));
+    const reads = (id: string) => vi.mocked(a.port.listRecipients).mock.calls.filter(([threadId]) => threadId === id).length;
+    const loaded = (id: string) => hook.result.current.state.threads.find(row => row.thread.id === id)?.recipientsLoaded;
+    await waitFor(() => expect(loaded("t1")).toBe(true));
     hook.rerender({ filter: bSection });
-    await waitFor(() => expect(known("t2")).toBe(true));
+    await waitFor(() => expect(loaded("t2")).toBe(true));
+    const before = reads("t1");
     await act(async () => {
       const notify = vi.mocked(a.port.subscribe).mock.calls[0]![0];
       notify({ subjectKind: "file", subjectKey: file.path, threadId: "t1", change: "recipient_removed" });
     });
-    expect(known("t1")).toBe(false);
     hook.rerender({ filter: aSection });
-    await waitFor(() => expect(known("t1")).toBe(true));
+    // Its recipient rows (display data) are read again once it is visible.
+    await waitFor(() => expect(reads("t1")).toBeGreaterThan(before));
     hook.unmount();
   });
 
@@ -840,8 +842,6 @@ describe("useCommentThreads: the latch opens only with an adopted page, and stal
     await waitFor(() => expect(hook.result.current.state.phase).toBe("ready"));
     const row = hook.result.current.state.threads[0]!;
     expect(row.recipientsLoaded).toBe(true);
-    expect(row.membershipKnown).toBe(true);
-    expect(row.removalsKnown).toBe(true);
     expect(row.recipients).toEqual([inlineRecipient]);
     expect(row.removedRecipients).toEqual([inlineRemoved]);
     expect(row.repliers).toEqual([inlineReplier]);
@@ -892,6 +892,167 @@ describe("useCommentThreads: the latch opens only with an adopted page, and stal
 
     await act(async () => probe.resolve({ threads: [], olderThreads: null }));
     await waitFor(() => expect(hook.result.current.state.hasOlderMatch).toBe(false));
+    hook.unmount();
+  });
+});
+
+// T-981 (Owner 2026-12-10): Send saves the comment, then resolves who it goes to from the host's
+// delivery AT THAT MOMENT (owner by exact id, then each @mention) and hands it to Nexus once
+// per recipient. The outcomes stay on the comment; nothing is retried.
+describe("useCommentThreads: Send resolves who it goes to at the click and sends once each", () => {
+  const GATEWAY = "http://127.0.0.1:4100";
+  function rosterAgent(name: string, agent: string, state: "online" | "unresolved" = "online") {
+    const direct = { providerId: "lens.nexus", gatewayUrl: GATEWAY, agentId: agent, node: null };
+    return {
+      linkId: `direct:${agent}`,
+      label: name,
+      recipient: { projectId: "", kind: "direct-agent:lens.nexus", source: GATEWAY, targetId: JSON.stringify([agent, null]) },
+      direct,
+      unlinked: true,
+      state,
+    };
+  }
+  function deliveryOf(agents: ReturnType<typeof rosterAgent>[], ownerId: string | null, send: ReturnType<typeof vi.fn>) {
+    const owner = agents.find((agent) => agent.direct.agentId === ownerId) ?? null;
+    return {
+      targets: [],
+      rosterTargets: agents,
+      ownerLinkId: owner?.linkId ?? null,
+      ownerId,
+      unavailableReason: null,
+      send,
+    } as unknown as import("@/ports/comments/CommentDeliveryPort").CommentDelivery;
+  }
+  function sendingPort() {
+    const made = makePort();
+    let snapshots = 0;
+    const port = made.port as CommentsPort & Record<string, unknown>;
+    port.addressEntry = vi.fn(async (entryId: string, recipients: readonly { recipient: import("@/ports/comments/CommentsPort").CommentRecipientInput; label: string }[]) => ({
+      entryId,
+      entryAlias: "TH-1#1",
+      recipients: recipients.map((item) => ({
+        snapshotId: `snap-${(snapshots += 1)}`,
+        recipient: item.recipient,
+        label: item.label,
+        deliveryState: null,
+        message: `envelope:${item.label}`,
+      })),
+    }));
+    port.recordReceipt = vi.fn(async () => undefined);
+    return made;
+  }
+
+  it("reads the host's delivery when the comment is sent, not when it was typed: a replaced worker gets it, a gone worker gets nothing", async () => {
+    const a = sendingPort();
+    const send = vi.fn(async () => ({ status: "accepted" as const, providerId: "lens.nexus", messageId: "m" }));
+    let current = deliveryOf([rosterAgent("bravo", "a_bravo_old")], null, send);
+    const saved = deferred<CommentEntryView>();
+    vi.mocked(a.port.appendComment).mockReturnValueOnce(saved.promise);
+    const hook = renderHook(() => useCommentThreads(a.port, subjectA));
+    await waitFor(() => expect(hook.result.current.state.phase).toBe("ready"));
+    let outcomes!: Promise<unknown>;
+    act(() => {
+      void hook.result.current.appendTo("t1", "@bravo look", {
+        delivery: () => current,
+        typed: "@bravo look",
+        onSent: (sent) => {
+          outcomes = sent;
+        },
+      });
+    });
+    // Between typing and Send landing, another agent now answers to "bravo".
+    current = deliveryOf([rosterAgent("bravo", "a_bravo_new")], null, send);
+    await act(async () => {
+      saved.resolve(entry);
+    });
+    await act(async () => {
+      await outcomes;
+    });
+    expect(send).toHaveBeenCalledTimes(1);
+    expect((send.mock.calls[0] as unknown[])[0]).toMatchObject({ direct: { agentId: "a_bravo_new" } });
+    expect(hook.result.current.state.threads[0]!.sendOutcomes.e1).toEqual([{ label: "bravo", role: "mention", ok: true, error: null }]);
+
+    // Bravo gone by the next Send: nothing is sent, and it says so.
+    current = deliveryOf([], null, send);
+    let second!: Promise<unknown>;
+    await act(async () => {
+      await hook.result.current.appendTo("t1", "@bravo again", {
+        delivery: () => current,
+        typed: "@bravo again",
+        onSent: (sent) => {
+          second = sent;
+        },
+      });
+      await second;
+    });
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(await second).toEqual([{ label: "bravo", role: "mention", ok: false, error: "@bravo isn't a live agent." }]);
+    hook.unmount();
+  });
+
+  it("keeps Nexus's error for that recipient, still sends the others, and never sends again", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const a = sendingPort();
+      const send = vi.fn(async (target: { label: string }) =>
+        target.label === "bravo"
+          ? { status: "refused" as const, reason: "agent not found" }
+          : { status: "accepted" as const, providerId: "lens.nexus", messageId: "m" });
+      const delivery = deliveryOf([rosterAgent("triage", "a_triage"), rosterAgent("bravo", "a_bravo"), rosterAgent("atlas", "a_atlas")], "a_triage", send);
+      const hook = renderHook(() => useCommentThreads(a.port, subjectA));
+      await waitFor(() => expect(hook.result.current.state.phase).toBe("ready"));
+      let sent!: Promise<unknown>;
+      await act(async () => {
+        await hook.result.current.appendTo("t1", "@triage @bravo @atlas @ghost", {
+          delivery: () => delivery,
+          typed: "@bravo @atlas @ghost",
+          onSent: (outcomes) => {
+            sent = outcomes;
+          },
+        });
+        await sent;
+      });
+      expect(send.mock.calls.map(([target]) => (target as { label: string }).label)).toEqual(["triage", "bravo", "atlas"]);
+      expect(hook.result.current.state.threads[0]!.sendOutcomes.e1).toEqual([
+        { label: "triage", role: "owner", ok: true, error: null },
+        { label: "bravo", role: "mention", ok: false, error: "agent not found" },
+        { label: "atlas", role: "mention", ok: true, error: null },
+        { label: "ghost", role: "mention", ok: false, error: "@ghost isn't a live agent." },
+      ]);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(120_000);
+      });
+      hook.rerender();
+      expect(send).toHaveBeenCalledTimes(3);
+      expect(Object.keys(hook.result.current)).not.toEqual(expect.arrayContaining(["deliver", "resetDelivery", "retargetDelivery"]));
+      hook.unmount();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("an owner id that is not live gets nothing, even when a live agent has the owner's old name", async () => {
+    const a = sendingPort();
+    const send = vi.fn(async () => ({ status: "accepted" as const, providerId: "lens.nexus", messageId: "m" }));
+    // The stored owner is a_triage_old; the live "triage" is another agent.
+    const delivery = deliveryOf([rosterAgent("triage", "a_triage_new")], "a_triage_old", send);
+    const hook = renderHook(() => useCommentThreads(a.port, subjectA));
+    await waitFor(() => expect(hook.result.current.state.phase).toBe("ready"));
+    let sent!: Promise<unknown>;
+    await act(async () => {
+      await hook.result.current.appendTo("t1", "please look", {
+        delivery: () => delivery,
+        typed: "please look",
+        onSent: (outcomes) => {
+          sent = outcomes;
+        },
+      });
+      await sent;
+    });
+    expect(send).not.toHaveBeenCalled();
+    expect(await sent).toEqual([
+      { label: "Unknown agent", role: "owner", ok: false, error: "The owner Unknown agent isn't a live agent, so it was not sent to them.", title: "a_triage_old" },
+    ]);
     hook.unmount();
   });
 });

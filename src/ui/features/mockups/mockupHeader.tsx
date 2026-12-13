@@ -186,6 +186,7 @@ export function mockupHeaderDeclaration(
     if (state.canvasMode && state.onSelectLook && state.onSelectNote) {
       items.push({
         id: "canvas-tool",
+        fold: 2,
         kind: "tool",
         label: "Canvas tool",
         options: [

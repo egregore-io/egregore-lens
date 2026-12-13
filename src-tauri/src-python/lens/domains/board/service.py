@@ -5,6 +5,7 @@ from typing import TYPE_CHECKING, Any
 
 from pydantic import BaseModel, ConfigDict
 
+from lens.domains.board import attribution as board_attribution
 from lens.domains.board import delivery as board_delivery
 from lens.domains.board import hooks as board_hooks
 from lens.domains.board import store as board_store
@@ -15,6 +16,11 @@ if TYPE_CHECKING:
 
 
 register_wire_domain("board", owner="lens.action-board")
+
+# IPC commands on BoardService are only reachable from the local authenticated Lens UI
+# (operator session). Never trust client-supplied actor/actorRole for authorization.
+_IPC_OPERATOR_ACTOR = "earl"
+_IPC_OPERATOR_ROLE = "operator"
 
 
 class _AnyArgs(BaseModel):
@@ -90,7 +96,150 @@ class BoardService(CommandService):
         ):
             if wire_k in d:
                 kwargs[py_k] = d[wire_k]
+        if "actorRole" in d or "actor_role" in d:
+            kwargs["actor_role"] = d.get("actorRole") or d.get("actor_role")
+        if "parkCurrent" in d or "park_current" in d:
+            kwargs["park_current"] = bool(d.get("parkCurrent", d.get("park_current", False)))
         return board_store.update_item(str(d.get("id") or d.get("itemId") or ""), **kwargs)
+
+    @register_command
+    async def item_start(self, body: _AnyArgs, app_handle: "AppHandle") -> dict[str, Any]:
+        """wire: board.item_start"""
+        d = body.model_dump()
+        item_id = str(d.get("itemId") or d.get("id") or "")
+        park_id = d.get("parkCurrentItemId") or d.get("park_current_item_id")
+        try:
+            item = board_store.start_item(
+                item_id=item_id,
+                agent_id=d.get("agentId") or d.get("agent_id"),
+                park_current_item_id=str(park_id) if isinstance(park_id, str) and park_id.strip() else None,
+                actor=_IPC_OPERATOR_ACTOR,
+                actor_role=_IPC_OPERATOR_ROLE,
+            )
+            return {
+                "ok": True,
+                "item": item,
+                "parkedItem": item.get("parkedItem"),
+                "event": item.get("event"),
+            }
+        except board_store.PmOnlyError as exc:
+            return {"ok": False, "code": exc.code, "message": str(exc), "conflict": exc.conflict}
+        except (board_store.AlreadyInProgressError, board_store.StaleConflictError) as exc:
+            return {"ok": False, "code": exc.code, "message": str(exc), "conflict": exc.conflict}
+        except ValueError as exc:
+            return {"ok": False, "code": "NOT_FOUND", "message": str(exc)}
+
+    @register_command
+    async def item_pause(self, body: _AnyArgs, app_handle: "AppHandle") -> dict[str, Any]:
+        """wire: board.item_pause"""
+        d = body.model_dump()
+        item_id = str(d.get("itemId") or d.get("id") or "")
+        try:
+            item = board_store.pause_item(
+                item_id=item_id,
+                actor=_IPC_OPERATOR_ACTOR,
+                actor_role=_IPC_OPERATOR_ROLE,
+                reason=str(d.get("reason") or ""),
+            )
+            return {"ok": True, "item": item, "event": item.get("event")}
+        except board_store.PmOnlyError as exc:
+            return {"ok": False, "code": exc.code, "message": str(exc)}
+        except ValueError as exc:
+            return {"ok": False, "code": "NOT_FOUND", "message": str(exc)}
+
+    @register_command
+    async def item_close(self, body: _AnyArgs, app_handle: "AppHandle") -> dict[str, Any]:
+        """wire: board.item_close"""
+        d = body.model_dump()
+        item_id = str(d.get("itemId") or d.get("id") or "")
+        exp_updated = d.get("expectedUpdatedAt") if "expectedUpdatedAt" in d else d.get("expected_updated_at")
+        exp_project = d.get("expectedProjectId") if "expectedProjectId" in d else d.get("expected_project_id")
+        try:
+            item = board_store.close_item(
+                item_id=item_id,
+                actor=_IPC_OPERATOR_ACTOR,
+                actor_role=_IPC_OPERATOR_ROLE,
+                reason=str(d.get("reason") or ""),
+                expected_updated_at=exp_updated,
+                expected_project_id=exp_project,
+            )
+            return {
+                "ok": True,
+                "item": item,
+                "canonicalItem": item.get("canonicalItem"),
+                "event": item.get("event"),
+            }
+        except board_store.StaleConflictError as exc:
+            return {"ok": False, "code": exc.code, "message": str(exc), "conflict": exc.conflict}
+        except board_store.NotReadyToCloseError as exc:
+            return {"ok": False, "code": exc.code, "message": str(exc)}
+        except board_store.ClosePolicyRefusedError as exc:
+            return {
+                "ok": False,
+                "code": exc.code,
+                "message": str(exc),
+                "allowedClosers": exc.allowed_closers,
+            }
+        except ValueError as exc:
+            return {"ok": False, "code": "NOT_FOUND", "message": str(exc)}
+
+    @register_command
+    async def close_policy_get(self, body: _AnyArgs, app_handle: "AppHandle") -> dict[str, Any]:
+        """wire: board.close_policy_get"""
+        d = body.model_dump()
+        res = board_store.get_close_policy(d.get("projectId") or d.get("project_id"))
+        return {"ok": True, **res}
+
+    @register_command
+    async def close_policy_set(self, body: _AnyArgs, app_handle: "AppHandle") -> dict[str, Any]:
+        """wire: board.close_policy_set"""
+        d = body.model_dump()
+        policy = d.get("policy")
+        if not isinstance(policy, dict):
+            return {"ok": False, "code": "INVALID_INPUT", "message": "policy object is required"}
+        try:
+            return board_store.set_close_policy(
+                project_id=d.get("projectId") or d.get("project_id"),
+                policy=policy,
+                actor=_IPC_OPERATOR_ACTOR,
+                actor_role=_IPC_OPERATOR_ROLE,
+            )
+        except board_store.PmOnlyError as exc:
+            return {"ok": False, "code": exc.code, "message": str(exc)}
+
+    @register_command
+    async def sync_config_get(self, body: _AnyArgs, app_handle: "AppHandle") -> dict[str, Any]:
+        """wire: board.sync_config_get"""
+        d = body.model_dump()
+        return board_store.get_sync_config(d.get("pluginId") or d.get("plugin_id"))
+
+    @register_command
+    async def sync_config_set(self, body: _AnyArgs, app_handle: "AppHandle") -> dict[str, Any]:
+        """wire: board.sync_config_set"""
+        d = body.model_dump()
+        try:
+            return board_store.set_sync_config(
+                plugin_id=d.get("pluginId") or d.get("plugin_id"),
+                mode=str(d.get("mode") or ""),
+                actor=_IPC_OPERATOR_ACTOR,
+                actor_role=_IPC_OPERATOR_ROLE,
+            )
+        except board_store.PmOnlyError as exc:
+            return {"ok": False, "code": exc.code, "message": str(exc)}
+        except ValueError as exc:
+            return {"ok": False, "code": "INVALID_INPUT", "message": str(exc)}
+
+    @register_command
+    async def switch_request(self, body: _AnyArgs, app_handle: "AppHandle") -> dict[str, Any]:
+        """wire: board.switch_request"""
+        d = body.model_dump()
+        return board_store.request_ticket_switch(
+            from_item_id=str(d.get("fromItemId") or d.get("from_item_id") or ""),
+            to_item_id=str(d.get("toItemId") or d.get("to_item_id") or ""),
+            agent_id=str(d.get("agentId") or d.get("agent_id") or d.get("actor") or ""),
+            reason=str(d.get("reason") or ""),
+            actor=d.get("actor"),
+        )
 
     @register_command
     async def link_add(self, body: _AnyArgs, app_handle: "AppHandle") -> dict[str, Any]:
@@ -104,7 +253,25 @@ class BoardService(CommandService):
             to_version=d.get("toVersion") or d.get("to_version"),
             metadata=d.get("metadata"),
             actor=str(d.get("actor") or "user"),
+            origin=str(d.get("origin") or "manual"),
+            rule=d.get("rule"),
+            doc_state=d.get("docState") or d.get("doc_state"),
         )
+
+    @register_command
+    async def link_remove(self, body: _AnyArgs, app_handle: "AppHandle") -> dict[str, Any]:
+        """wire: board.link_remove"""
+        d = body.model_dump()
+        try:
+            res = board_store.remove_link(
+                item_id=str(d.get("itemId") or d.get("item_id") or ""),
+                link_id=str(d.get("linkId") or d.get("link_id") or ""),
+                suppress_auto=bool(d.get("suppressAuto", d.get("suppress_auto", True))),
+                actor=_IPC_OPERATOR_ACTOR,
+            )
+            return {"ok": True, **res}
+        except ValueError as exc:
+            return {"ok": False, "code": "NOT_FOUND", "message": str(exc)}
 
     @register_command
     async def links_list(self, body: _AnyArgs, app_handle: "AppHandle") -> dict[str, Any]:
@@ -121,12 +288,20 @@ class BoardService(CommandService):
     async def review_round_start(self, body: _AnyArgs, app_handle: "AppHandle") -> dict[str, Any]:
         """wire: board.review_round_start"""
         d = body.model_dump()
-        return board_store.start_review_round(
+        result = board_store.start_review_round(
             item_id=str(d.get("itemId") or d.get("item_id") or ""),
             reviewer_id=d.get("reviewerId") or d.get("reviewer_id"),
             pin=d.get("pin"),
             actor=str(d.get("actor") or "user"),
         )
+        # R2: non-blocking deterministic reminder if zero branch/worktree/doc links at handoff
+        reminder = board_attribution.evaluate_r2_missing_link_at_handoff(
+            item_id=str(d.get("itemId") or d.get("item_id") or ""),
+            session_id=str(d.get("sessionId") or d.get("actor") or "_"),
+        )
+        if reminder is not None:
+            result["reminder"] = reminder
+        return result
 
     @register_command
     async def review_verdict_record(self, body: _AnyArgs, app_handle: "AppHandle") -> dict[str, Any]:
@@ -280,3 +455,77 @@ class BoardService(CommandService):
         from lens.domains.board.scheduler import default_board_scheduler
 
         return default_board_scheduler().status()
+
+    @register_command
+    async def activity_list(self, body: _AnyArgs, app_handle: "AppHandle") -> dict[str, Any]:
+        """wire: board.activity_list"""
+        d = body.model_dump()
+        return board_attribution.list_activity(
+            str(d.get("itemId") or d.get("item_id") or ""),
+            cursor=d.get("cursor"),
+            limit=int(d.get("limit") or 50),
+            kinds=d.get("kinds"),
+        )
+
+    @register_command
+    async def unattributed_list(self, body: _AnyArgs, app_handle: "AppHandle") -> dict[str, Any]:
+        """wire: board.unattributed_list"""
+        d = body.model_dump()
+        return {
+            "items": board_attribution.list_unattributed(
+                include_within_grace=bool(d.get("includeWithinGrace", False)),
+                limit=int(d.get("limit") or 100),
+            )
+        }
+
+    @register_command
+    async def unattributed_resolve(self, body: _AnyArgs, app_handle: "AppHandle") -> dict[str, Any]:
+        """wire: board.unattributed_resolve"""
+        d = body.model_dump()
+        try:
+            res = board_attribution.resolve_unattributed(
+                entry_id=str(d.get("id") or d.get("entryId") or ""),
+                action=str(d.get("action") or ""),
+                item_id=d.get("itemId") or d.get("item_id"),
+                actor=_IPC_OPERATOR_ACTOR,
+            )
+            return {"ok": True, **res}
+        except ValueError as exc:
+            msg = str(exc)
+            code = "NOT_FOUND" if msg.startswith("Unknown ") else "INVALID_INPUT"
+            return {"ok": False, "code": code, "message": msg}
+
+    @register_command
+    async def attribution_ingest(self, body: _AnyArgs, app_handle: "AppHandle") -> dict[str, Any]:
+        """wire: board.attribution_ingest"""
+        d = body.model_dump()
+        envelope = d.get("envelope") if isinstance(d.get("envelope"), dict) else d
+        return board_attribution.ingest_event(envelope)
+
+    @register_command
+    async def audit_run(self, body: _AnyArgs, app_handle: "AppHandle") -> dict[str, Any]:
+        """wire: board.audit_run"""
+        from pathlib import Path
+
+        d = body.model_dump()
+        raw_root = d.get("nerveCenterRoot") or d.get("nerve_center_root")
+        root = Path(str(raw_root)) if raw_root else None
+        return board_attribution.run_deterministic_audit(nerve_center_root=root)
+
+    @register_command
+    async def reminder_check(self, body: _AnyArgs, app_handle: "AppHandle") -> dict[str, Any]:
+        """wire: board.reminder_check"""
+        d = body.model_dump()
+        trigger = str(d.get("trigger") or "R3").upper()
+        if trigger == "R2":
+            rem = board_attribution.evaluate_r2_missing_link_at_handoff(
+                item_id=str(d.get("itemId") or d.get("item_id") or ""),
+                session_id=str(d.get("sessionId") or "_"),
+            )
+        else:
+            rem = board_attribution.evaluate_r3_unlinked_work_on_idle(
+                agent_id=str(d.get("agentId") or d.get("agent_id") or ""),
+                session_id=str(d.get("sessionId") or "_"),
+                had_edits_or_commits=bool(d.get("hadEditsOrCommits", True)),
+            )
+        return {"reminder": rem}

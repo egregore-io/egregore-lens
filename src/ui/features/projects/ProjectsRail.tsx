@@ -1,4 +1,6 @@
-import { usePhonePage } from "@/lib/phoneHistory";
+import { egregoreChatEnabled } from "@/lib/buildFeatures";
+import { usePhonePreview } from "@/lib/phoneHistory";
+import { MoreDrawerEdge, PhoneFilesGrip } from "@/ui/workbench/layout/PhoneFilesGrip";
 import {
   PROJECTS_CENTER_TITLE,
   projectsDashboardViewRef,
@@ -51,6 +53,7 @@ import { usePhoneLayout } from "@/ui/design/utils/phonePeek";
 import { useLayoutPort } from "@/stores/workbench/layout";
 import { requestNarrowRightRailHide, useNarrowRightRailStashed } from "@/stores/workbench/layout/narrowRightRail";
 import { revealPhoneFiles } from "@/ui/workbench/routing/openWorkspaceFilesPane";
+import { openMockupInPane } from "@/ui/workbench/routing/openMockup";
 import { FILES_IN_CENTER_TITLE } from "@/ui/features/files/filesSurface";
 import {
   resolveRegionExit,
@@ -171,10 +174,12 @@ export function ProjectsRail({
   const shell = useRailShell();
   const phone = usePhoneLayout();
   const [phoneChats, setPhoneChats] = useState(false);
-  usePhonePage("panel", phone ? shell.peek ? phoneChats ? "chats" : "more" : "" : null, key => {
-    setPhoneChats(key === "chats");
-    setRailShellMode(key ? "expanded" : "spine");
-  });
+  const leftDrawer = phone && shell.peek;
+  const showMore = () => {
+    setPhoneChats(false);
+    setRailShellMode("expanded");
+  };
+  usePhonePreview(!!leftDrawer, closeRailPeek);
   useEffect(() => {
     if (!shell.peek) setPhoneChats(false);
   }, [shell.peek]);
@@ -215,7 +220,7 @@ export function ProjectsRail({
   const pluginsActive =
     rail.activePaneContributionId === "extensions";
   const chatActive =
-    activeMainSurface?.kind === "chat" || nexusConversationActive;
+    (egregoreChatEnabled && activeMainSurface?.kind === "chat") || nexusConversationActive;
   // One Files pane (T-1019 files-v5a): the center shortcut is active whenever
   // that pane is the main surface, whichever sub-tab it shows.
   const editorActive = activeMainSurface?.kind === "files";
@@ -379,7 +384,8 @@ export function ProjectsRail({
       onOpenProjectPlace={openProjectPlace}
       onOpenFiles={() => {
         finishNarrowNav();
-        rail.openFilesSurface();
+        if (phone) revealPhoneFiles(layout);
+        else rail.openFilesSurface();
       }}
       activeDashboardProjectId={
         projectsConsoleActive
@@ -497,6 +503,7 @@ export function ProjectsRail({
         );
       }
     }
+    if (domain === "ext:lens.nexus") return <div className="lens-rail-meta">Nexus unavailable</div>;
     return (
       <div className="lens-rail-domain-panel" data-rail-domain="sessions">
         {renderProjectsSections()}
@@ -507,7 +514,7 @@ export function ProjectsRail({
   const renderWorkspaceDoors = () => {
     const nerveTargetProjectId =
       activeProject?.id ?? rail.projects[0]?.id ?? null;
-    const filesActive = activeMainSurface?.kind === "files" && !editorActive;
+    const filesActive = phone ? phoneFilesActive : activeMainSurface?.kind === "files" && !editorActive;
     const browserActive = activeMainSurface?.kind === "browser";
     const jobsActive =
       nexusActive && activeMainSurface?.params?.view === "loops";
@@ -533,12 +540,22 @@ export function ProjectsRail({
           aria-current={filesActive ? "page" : undefined}
           onClick={() => {
             finishNarrowNav();
-            rail.openFilesSurface();
+            if (phone) revealPhoneFiles(layout);
+            else rail.openFilesSurface();
           }}
         >
           <FolderOpen className="lens-rail-icon-sm" aria-hidden="true" />
           <span className="lens-rl-row-txt">Files</span>
         </button>
+        {phone && (
+          <button type="button" className="lens-rl-row" onClick={() => {
+            finishNarrowNav();
+            openMockupInPane(null);
+          }}>
+            <LayoutGrid className="lens-rail-icon-sm" aria-hidden="true" />
+            <span className="lens-rl-row-txt">Mock-ups</span>
+          </button>
+        )}
         <button
           type="button"
           className={`lens-rl-row${browserActive ? " is-active" : ""}`}
@@ -680,7 +697,7 @@ export function ProjectsRail({
           </div>
         ) : null}
         {renderProjectsSections()}
-        {renderWorkspaceDoors()}
+        {!phone && renderWorkspaceDoors()}
       </div>
     );
   };
@@ -697,7 +714,7 @@ export function ProjectsRail({
       <nav className="lens-phone-nav" aria-label="Workspace" data-narrow-rail-control="">
         <button aria-current={(shell.peek ? phoneChats : !phoneFilesActive && (chatActive || nexusActive)) ? "page" : undefined}
           onClick={() => {
-            requestNarrowRightRailHide();
+            if (leftDrawer && phoneChats) return closeRailPeek();
             setPhoneChats(true);
             setRailShellMode("expanded");
           }}>
@@ -707,19 +724,20 @@ export function ProjectsRail({
           onClick={() => { requestNarrowRightRailHide(); openActionBoard(); }}>
           <ClipboardList />Board
         </button>}
-        <button aria-current={!shell.peek && phoneFilesActive ? "page" : undefined} onClick={() => revealPhoneFiles(layout)}>
-          <FolderOpen />Files
+        <button aria-current={!shell.peek && !phoneFilesActive && projectsConsoleActive ? "page" : undefined}
+          onClick={() => { requestNarrowRightRailHide(); openProjectsCenter(null); }}>
+          <FolderKanban />Projects
         </button>
-        <button aria-expanded={!!shell.peek && !phoneChats} onClick={() => {
-          requestNarrowRightRailHide();
-          setPhoneChats(false);
-          setRailShellMode("expanded");
-        }}><LayoutGrid />More</button>
+        <button aria-expanded={!!leftDrawer && !phoneChats} onClick={leftDrawer && !phoneChats ? closeRailPeek : showMore}><LayoutGrid />More</button>
       </nav>, document.body)}
+    {phone && !shell.peek && createPortal(<MoreDrawerEdge open={showMore} />, document.body)}
+    {leftDrawer && createPortal(<div className="lens-more-scrim" data-narrow-rail-control="" onClick={closeRailPeek} />, document.body)}
     <div
       className="lens-projects-rail lens-rail-root lens-rail-shell"
+      data-phone-more-drawer={leftDrawer || undefined}
       data-rail-mode={shell.mode}
     >
+      {leftDrawer && <PhoneFilesGrip title={phoneChats ? "Workspace" : "More"} onClose={closeRailPeek} />}
       {shell.mode === "spine" ? (
         <RailSpine
           shell={shell}
@@ -926,7 +944,7 @@ export function ProjectsRail({
                 </button>
               )}
             </ProjectsNeedsBadge>
-            <button
+            {egregoreChatEnabled && <button
               type="button"
               className={`lens-rl-row lens-rl-nav-row${
                 chatActive ? " is-active" : ""
@@ -939,7 +957,7 @@ export function ProjectsRail({
                 aria-hidden="true"
               />
               <span className="lens-rl-row-txt">Chat</span>
-            </button>
+            </button>}
             {!phone && <ContextMenu>
               <ContextMenuTrigger asChild>
                 <button
@@ -1002,7 +1020,12 @@ export function ProjectsRail({
 
           {/* Middle scrollable region */}
           <div className="lens-rl-body">
-            {phoneChats ? renderPeekDomain(nexusAvailable ? "ext:lens.nexus" : "sessions") : renderMergedMiddle()}
+            {phoneChats ? renderPeekDomain("ext:lens.nexus") : (
+              <>
+                {phone && renderWorkspaceDoors()}
+                {renderMergedMiddle()}
+              </>
+            )}
           </div>
 
           {/* Sticky footer: generic footer plugin seat + Settings row */}

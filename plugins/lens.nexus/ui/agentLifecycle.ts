@@ -440,6 +440,40 @@ const VALID_MEMORY_UNAVAILABLE_REASONS: ReadonlySet<string> = new Set([
   "idle_not_confirmed",
 ]);
 
+const BUSY_RESTART_CONFLICT_REASONS: ReadonlySet<RuntimeLifecycleReason> = new Set([
+  "busy",
+  "pending_input",
+  "draft_present",
+  "unobservable",
+  "subagents",
+  "approval_pending",
+  "wait_timed_out",
+  "exit_unconfirmed",
+]);
+
+const BUSY_RESTART_ERROR_PATTERN =
+  /conflict|active(?: native)? turn|in flight|in progress|held|subagent|draft|busy|not idle|teardown|unresponsive/i;
+
+/**
+ * T-795: Whether a failed Restart operation failed because the agent was busy,
+ * mid-turn, holding a prompt, or wedged — making the operator-only "Restart now?"
+ * force path (kill + resume same session) appropriate.
+ */
+export function isBusyRestartConflict(
+  operation: AgentLifecycleOperation | null | undefined,
+): boolean {
+  if (!operation || operation.action !== "restart" || operation.phase !== "failed") {
+    return false;
+  }
+  if (operation.reason && BUSY_RESTART_CONFLICT_REASONS.has(operation.reason)) {
+    return true;
+  }
+  if (operation.reason && !BUSY_RESTART_CONFLICT_REASONS.has(operation.reason)) {
+    return false;
+  }
+  return Boolean(operation.error && BUSY_RESTART_ERROR_PATTERN.test(operation.error));
+}
+
 const INCARNATION_ID_RE = /^ri_[0-9a-f]{64}$/;
 
 export function isValidIncarnationId(value: unknown): value is string {

@@ -23,6 +23,8 @@ import {
   subscribePanelDragActive,
 } from "@/ui/workbench/routing/panelDragSignals";
 import { ChatFileOpenContext } from "@/ui/workbench/routing/openChatFile";
+import { usePhoneLayout } from "@/ui/design/utils/phonePeek";
+import { BlockReplyEditor } from "./quotes/BlockReplyEditor";
 import { ChatTicketReferenceTarget, TicketReferenceTarget } from "@/ui/features/references/ReferenceScope";
 import { useSurfaceFrameUnderAppHeader } from "@/ui/workbench/frame/surfaceHeader";
 import { PanelSurface } from "@/ui/design/patterns";
@@ -167,7 +169,13 @@ export function ChatPanel({
   }, []);
   // An item reply's answer line, found by its row id (never a selector built
   // from the id, which may hold any character).
-  const focusItem = useCallback((id: string) => {
+  const phone = usePhoneLayout();
+  const [editing, edit] = useState<{ id: string; anchor: Element } | null>(null);
+  const focusItem = useCallback((id: string, anchor?: Element) => {
+    if (phone && anchor) {
+      edit({ id, anchor });
+      return;
+    }
     window.requestAnimationFrame(() => {
       const rows = bottomChromeRef.current?.querySelectorAll<HTMLElement>("[data-item-reply-id]") ?? [];
       for (const row of rows) {
@@ -176,12 +184,18 @@ export function ChatPanel({
         return;
       }
     });
-  }, []);
+  }, [phone]);
   const revealRow = useCallback(
     (rowId: string) => rowReveal.reveal(rowId),
     [rowReveal],
   );
   const chatQuotes = useChatQuotes({ contract, focusComposer, focusItem, revealRow });
+  const currentReply = phone && editing && composer != null
+    ? chatQuotes.items.find(item => item.id === editing.id) : null;
+  useLayoutEffect(() => {
+    if (!currentReply && editing) edit(null);
+  }, [currentReply, editing]);
+  const trayItems = useMemo(() => phone ? [] : chatQuotes.items, [phone, chatQuotes.items]);
   const submitMessage = contract.core.composer.submit;
   const retryOutgoing = contract.core.composer.retryOutgoing;
   const rowActionsValue = useMemo(
@@ -200,7 +214,7 @@ export function ChatPanel({
     ownerId: composerOwnerId,
     quotes: chatQuotes.quotes,
     replyTarget: chatQuotes.replyTarget,
-    items: chatQuotes.items,
+    items: trayItems,
     removeQuote: chatQuotes.removeQuote,
     clearReply: chatQuotes.clearReply,
     setItemAnswer: chatQuotes.setItemAnswer,
@@ -352,10 +366,23 @@ export function ChatPanel({
     <ChatContractProvider contract={chatQuotes.quotedContract}>
     <PanelSurface
       className={`lens-chat-shell-root u-relative ${className}`.trim()}
+      onClick={phone ? event => {
+        if (event.defaultPrevented || window.getSelection()?.toString()) return;
+        const target = event.target as Element;
+        if (target.closest("button,a,input,textarea,select,pre,code,[contenteditable],[role=button],[role=link]")) return;
+        const block = target.closest("[data-list-item-reply]");
+        block?.querySelector<HTMLButtonElement>(":scope > .lens-list-item-reply")?.click();
+      } : undefined}
       style={style}
       {...rest}
     >
       {overlays}
+      {currentReply && editing && <BlockReplyEditor key={currentReply.instance}
+        item={currentReply} anchor={editing.anchor} onChange={chatQuotes.setItemAnswer}
+        onClose={() => {
+          edit(null);
+          if (!currentReply.answer.trim()) chatQuotes.removeItem(currentReply.id);
+        }} />}
       {header ? (
         <div
           ref={headerRef}
@@ -418,7 +445,7 @@ export function ChatPanel({
         >
           {composer != null &&
           auxQuoteSlot.claimedBy === null &&
-          (chatQuotes.replyTarget != null || chatQuotes.quotes.length > 0 || chatQuotes.items.length > 0) ? (
+          (chatQuotes.replyTarget != null || chatQuotes.quotes.length > 0 || trayItems.length > 0) ? (
             <div className="lens-chat-quote-tray-seat">
               <ChatReplyChip
                 reply={chatQuotes.replyTarget}
@@ -429,7 +456,7 @@ export function ChatPanel({
                 quotes={chatQuotes.quotes}
               />
               <ChatItemReplyTray
-                items={chatQuotes.items}
+                items={trayItems}
                 onAdvance={chatQuotes.advanceItem}
                 onAnswer={chatQuotes.setItemAnswer}
                 onRemove={chatQuotes.removeItem}

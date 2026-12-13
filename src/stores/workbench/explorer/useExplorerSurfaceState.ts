@@ -317,12 +317,11 @@ export function useExplorerSurfaceState(input?: ExplorerSurfaceStateInput) {
     [explorer],
   );
 
-  // A session switch swaps the scaffold underneath this hook. The preview
-  // cache is keyed by path alone, so without a reset the previous session's
-  // file content would be served on a cache hit in the new session — and the
-  // active selection would point at a file the new tree may not contain.
-  // When preview placement is "pinned", shield open tabs, active file, and
-  // live edits across chat/session switches.
+  // A session switch swaps the scaffold underneath this hook. Clear the
+  // per-session preview cache and advance the edit visit so unsaved drafts and
+  // grants stay fenced per session, while preserving the operator's open file
+  // tabs, active selection, and expanded folders in instanceState.
+  // When preview placement is "pinned", shield activeFile and live edits too.
   const lastSessionRef = useRef(sessionId);
   const sessionChanged = lastSessionRef.current !== sessionId && !isPinned;
   useEffect(() => {
@@ -334,11 +333,10 @@ export function useExplorerSurfaceState(input?: ExplorerSurfaceStateInput) {
     selectedPathsRef.current.clear();
     nextFileVisit();
     setActiveFile(null);
-    binding.instanceState.reset();
     setPreviewCache({});
     setFileLoading(false);
     setFileError(null);
-  }, [binding.instanceState, nextFileVisit, sessionId]);
+  }, [nextFileVisit, sessionId]);
   const contextOpenFiles = useMemo(
     () =>
       collectFileBlocks(state?.files).map(({ key, block }) => {

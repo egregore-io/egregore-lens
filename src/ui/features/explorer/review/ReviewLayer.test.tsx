@@ -89,6 +89,8 @@ function setup(overrides: Partial<ReviewLayerProps> = {}) {
     onDelete: vi.fn().mockResolvedValue(undefined),
     onKeep: vi.fn().mockResolvedValue(undefined),
     onSend: vi.fn().mockResolvedValue(undefined),
+    // T-1035 slice 1: the host says who each waiting note goes to (the Send island's chips).
+    sendRoutes: [{ key: "triage", label: "Triage", seed: "triage", noteIds: ["a", "b"] }],
     onSaveEdits: vi.fn().mockResolvedValue(undefined),
     ...overrides,
   };
@@ -96,6 +98,63 @@ function setup(overrides: Partial<ReviewLayerProps> = {}) {
   return { props, view };
 }
 const button = (name: string | RegExp) => screen.getByRole("button", { name });
+
+it.each(["desktop", "phone"] as const)("docks mock-up notes on %s, orients pin and row selections and marks missing targets", (mockupDock) => {
+  const { view, props } = setup({
+    mockupDock,
+    onNotesOpenChange: vi.fn(),
+    notesLayout: "floating",
+    notesOpen: true,
+    hideFloatingCardWhenNotesOpen: true,
+    renderCanvas: (p) => <>
+      <TestCanvas {...p} />
+      <button onClick={() => p.onMissingNotes?.(["a"])}>Report missing</button>
+      <button onClick={() => p.onMissingNotes?.([])}>Report found</button>
+    </>,
+  });
+  const layer = view.container.querySelector(".review-layer")!;
+  expect(layer.getAttribute("data-mockup-dock")).toBe(mockupDock);
+  if (mockupDock === "phone") expect(screen.queryByRole("button", {name: /^(Float|Dock) notes$/})).toBeNull();
+  fireEvent.click(button("Toggle note a"));
+  expect(view.container.querySelector("output")?.textContent).toContain("a note");
+  fireEvent.click(button("Report missing"));
+  expect(button(/Comment a/).textContent).toContain("Not in this version");
+  expect(button(/Comment b/).textContent).not.toContain("Not in this version");
+  fireEvent.click(button(/Comment b/));
+  expect(view.container.querySelector("output")?.textContent).toContain("b note");
+  expect(view.container.querySelector(".review-rail-thread [aria-label='Note 2']")).toBeTruthy();
+  expect(document.activeElement?.getAttribute("aria-label")).toBe(mockupDock === "phone" ? "Note 2" : "Reply");
+  fireEvent.click(button("Report found"));
+  expect(screen.queryByText("Not in this version")).toBeNull();
+  view.rerender(<ReviewLayer {...props} notesOpen={false} />);
+  expect(layer.hasAttribute("data-mockup-dock")).toBe(false);
+  expect(screen.queryByRole("complementary", { name: "Notes" })).toBeNull();
+  expect(screen.queryByRole("dialog")).toBeNull();
+  fireEvent.click(button("Toggle note a"));
+  expect(props.onNotesOpenChange).toHaveBeenCalledWith(true);
+});
+
+it("remembers floating Notes, keeps jumps and hands the thread back to the pin on close", () => {
+  const { view, props } = setup({
+    mockupDock: "desktop", notesLayout: "floating", notesOpen: true,
+    hideFloatingCardWhenNotesOpen: true, onNotesOpenChange: vi.fn(),
+  });
+  fireEvent.click(button("Float notes"));
+  expect(view.container.querySelector("[data-mockup-dock]")).toBeNull();
+  fireEvent.click(button(/Comment a/));
+  expect(view.container.querySelector("output")?.textContent).toContain("a note");
+  fireEvent.click(button("Close notes"));
+  expect(props.onNotesOpenChange).toHaveBeenCalledWith(false);
+  view.rerender(<ReviewLayer {...props} notesOpen={false} />);
+  expect(screen.getByRole("dialog", {name:"Note 1"})).toBeTruthy();
+  fireEvent.click(button("Toggle note b"));
+  expect(view.container.querySelector("output")?.textContent).toContain("b note");
+  expect(props.onNotesOpenChange).not.toHaveBeenCalledWith(true);
+  view.unmount();
+  const next = setup(props);
+  fireEvent.click(button("Dock notes"));
+  expect(next.view.container.querySelector("[data-mockup-dock='desktop']")).toBeTruthy();
+});
 
 it("creates a region note only after its required text is saved; cancel drops it", async () => {
   const { props } = setup();
@@ -142,23 +201,48 @@ it("routes replies, resolution, reopening and deletion to the selected thread", 
   fireEvent.click(button("Delete"));
   await waitFor(() => expect(props.onDelete).toHaveBeenCalledWith("a"));
 });
-it("sends without a screenshot unless the camera toggle is on, then turns it off again", async () => {
-  const { props } = setup({ screenshotOption: true } as Partial<ReviewLayerProps>);
-  const toggle = () => button("Include screenshot");
-  expect(toggle().getAttribute("aria-pressed")).toBe("false");
-  expect(toggle().getAttribute("title")).toMatch(/screenshot/i);
-  fireEvent.click(button("Send 1 to Triage"));
-  await waitFor(() => expect(props.onSend).toHaveBeenLastCalledWith(["a"], { includeScreenshot: false }));
-  fireEvent.click(toggle());
-  expect(toggle().getAttribute("aria-pressed")).toBe("true");
-  fireEvent.click(button("Send 1 to Triage"));
-  await waitFor(() => expect(props.onSend).toHaveBeenLastCalledWith(["a"], { includeScreenshot: true }));
-  expect(props.onSend).toHaveBeenCalledTimes(2);
-  await waitFor(() => expect(toggle().getAttribute("aria-pressed")).toBe("false"));
-});
-it("offers no screenshot toggle where a send cannot carry one", () => {
-  setup();
+it("the Send island has no camera; it sends the waiting notes and shows Nexus's answer per recipient", async () => {
+  const { props, view } = setup({
+    onSend: vi.fn().mockResolvedValue({
+      sent: ["Triage"],
+      failed: [{ label: "bravo", error: "Gateway refused: session closed" }],
+      notices: ["@zed isn't a live agent."],
+    }),
+  });
   expect(screen.queryByRole("button", { name: "Include screenshot" })).toBeNull();
+  fireEvent.click(button("Send 1 to Triage"));
+  await waitFor(() => expect(props.onSend).toHaveBeenCalledExactlyOnceWith(["a"]));
+  view.rerender(<ReviewLayer {...props} notes={[{ ...a, state: "sent" }, b]} />);
+  const island = await screen.findByRole("group", { name: "Send waiting notes" });
+  expect(within(island).getByRole("status").textContent).toBe("Sent to @Triage");
+  expect(within(island).getAllByRole("alert").map((line) => line.textContent)).toEqual([
+    "Not sent to @bravo: Gateway refused: session closed",
+    "@zed isn't a live agent.",
+  ]);
+  // No Retry anywhere: what was not sent stays said, and nothing sends again by itself.
+  expect(screen.queryByRole("button", { name: /retry/i })).toBeNull();
+  expect(props.onSend).toHaveBeenCalledTimes(1);
+});
+it("no comment box offers a screenshot", () => {
+  setup();
+  fireEvent.click(button("Select region"));
+  expect(screen.queryByRole("button", { name: "Include screenshot" })).toBeNull();
+});
+it("the working banner lists every recipient it was sent to, owner first, as Sent to chips", () => {
+  const { props, view } = setup();
+  view.rerender(
+    <ReviewLayer
+      {...props}
+      notes={[{ ...a, state: "working", sentTo: [{ label: "bravo", seed: "a_bravo" }, { label: "Triage", seed: "a_triage" }] }, b]}
+    />,
+  );
+  const banner = screen.getByLabelText("Delivered to Triage, bravo");
+  expect([...banner.querySelectorAll(".lens-comments-mention-chip")].map((chip) => chip.textContent)).toEqual([
+    "@Triage",
+    "@bravo",
+  ]);
+  expect(screen.getByText("Waiting for v2")).toBeTruthy();
+  expect(view.container.querySelector(".review-spinner")).toBeNull();
 });
 it("sends only eligible notes and reflects working and returned versions from the controller", async () => {
   const { props, view } = setup();
@@ -167,13 +251,15 @@ it("sends only eligible notes and reflects working and returned versions from th
   view.rerender(
     <ReviewLayer {...props} notes={[{ ...a, state: "working" }, b]} />,
   );
-  expect(screen.getByText(/Sent to Trisha · awaiting v2/)).toBeTruthy();
+  expect(screen.getByText("Delivered to @Triage")).toBeTruthy();
+  expect(screen.getByText("Waiting for v2")).toBeTruthy();
   expect(screen.getByText("Waiting for Triage")).toBeTruthy();
   fireEvent.click(button(/Comment a/));
   expect(
     within(screen.getByRole("dialog")).getByText("Waiting for Triage"),
   ).toBeTruthy();
-  expect((button("Send to Triage") as HTMLButtonElement).disabled).toBe(true);
+  // T-1035 slice 1: nothing waits, so there is no Send to press (the island confirms, then leaves).
+  expect(screen.queryByRole("button", { name: /^Send \d/ })).toBeNull();
   view.rerender(
     <ReviewLayer
       {...props}
@@ -677,15 +763,11 @@ it("freezes mention mutations while Save is held", async () => {
         finishSave = resolve;
       }),
   );
-  const onPick = vi.fn();
-  const onRemove = vi.fn();
   const mentions: CommentMentionControl = {
     candidates: [
       { key: "link-triage", label: "triage", seed: "triage", pm: true, projectId: "p1" },
     ],
     reachOf: () => ({ notified: false, reason: "Save only" }),
-    onPick,
-    onRemove,
   };
   const { view, props } = setup({ onCreateNote, mentions });
 
@@ -693,18 +775,23 @@ it("freezes mention mutations while Save is held", async () => {
   const draftField = screen.getByRole("textbox", { name: /what should change/i }) as HTMLTextAreaElement;
   fireEvent.change(draftField, { target: { value: "Please ask @triage" } });
   const mentionBtn = screen.getByRole("button", { name: "Mention an agent" }) as HTMLButtonElement;
-  const removeBtn = screen.getByRole("button", { name: "Remove mention of triage" }) as HTMLButtonElement;
+  // T-981: the mention is the chip inside the field (there is no chip row with a remove button).
+  const inField = () => [...draftField.closest(".lens-comments-mention-field")!
+    .querySelectorAll(".lens-comments-mention-ink .lens-comments-mention-chip")].map((chip) => chip.getAttribute("data-mention"));
   expect(mentionBtn.disabled).toBe(false);
-  expect(removeBtn.disabled).toBe(false);
+  expect(inField()).toEqual(["triage"]);
+
+  // Owner 2026-12-10: a typed @name is the route itself (read from the saved text at Send; no pick).
+  expect(draftField.value).toBe("Please ask @triage");
 
   fireEvent.click(button("Save"));
   expect(mentionBtn.disabled).toBe(true);
-  expect(removeBtn.disabled).toBe(true);
   fireEvent.click(mentionBtn);
-  fireEvent.click(removeBtn);
+  fireEvent.change(draftField, { target: { value: "Please ask" } });
   expect(draftField.value).toBe("Please ask @triage");
-  expect(onPick).not.toHaveBeenCalled();
-  expect(onRemove).not.toHaveBeenCalled();
+  expect(inField()).toEqual(["triage"]);
+  // Held: one Save is out and nothing else is written while it is.
+  expect(onCreateNote).toHaveBeenCalledTimes(1);
 
   const savedNote: ReviewNote = {
     ...note("saved-mention", 3, "Owner"),

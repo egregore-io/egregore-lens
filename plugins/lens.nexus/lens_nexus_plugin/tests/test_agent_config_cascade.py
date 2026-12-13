@@ -454,21 +454,13 @@ def test_agent_lifecycle_resume_and_restart_carry_resolved_agent_launch_config(
 
     monkeypatch.setattr(backend, "_lifecycle_operation_client", fake_lifecycle_client)
 
-    expected_launch_config = {
-        "version": LAUNCH_CONFIG_VERSION,
-        "settings": {
-            "promptSuggestionEnabled": False,
-            "projectFlag": True,
-            "agentOverride": "strict",
-        },
-        "hubGrants": [
-            {"target": "chrome_devtools", "effect": "allow"},
-            {"target": "playwright", "effect": "allow"},
-        ],
-        "skills": [{"name": "buildbox-ops", "content": "# Buildbox\n"}],
-    }
+    # Strict Gateway contract (Nexus 8.3.17 agentLifecycleSchema.strict()):
+    # POST /api/v1/agents/:agentId/lifecycle ONLY accepts {"sessionId", "action"}
+    # (plus optional "node" for remote routing) — NEVER "launchConfig", even when
+    # per-agent launchConfig is configured in AgentConfigStore.
+    allowed_keys = {"sessionId", "action"}
 
-    # 1. Resume without explicit harness: discovers harness via agents.show and sends 4-level config (incl. agent:a_nimbus).
+    # 1. Resume must omit launchConfig and not require an extra agents.show round-trip.
     _run(
         backend.agent_lifecycle_submit(
             NexusAgentLifecycleSubmitArgs(
@@ -479,14 +471,14 @@ def test_agent_lifecycle_resume_and_restart_carry_resolved_agent_launch_config(
             object(),
         )
     )
-    assert len(show_calls) == 1
+    assert len(show_calls) == 0
     assert seen_posts[-1][1] == {
         "sessionId": "s_nimbus",
         "action": "resume",
-        "launchConfig": expected_launch_config,
     }
+    assert set(seen_posts[-1][1].keys()) <= allowed_keys
 
-    # 2. Restart with explicit harness: sends 4-level config without extra agents.show round-trip.
+    # 2. Restart with explicit harness also omits launchConfig to satisfy Gateway strict schema.
     _run(
         backend.agent_lifecycle_submit(
             NexusAgentLifecycleSubmitArgs(
@@ -498,14 +490,14 @@ def test_agent_lifecycle_resume_and_restart_carry_resolved_agent_launch_config(
             object(),
         )
     )
-    assert len(show_calls) == 1
+    assert len(show_calls) == 0
     assert seen_posts[-1][1] == {
         "sessionId": "s_nimbus",
         "action": "restart",
-        "launchConfig": expected_launch_config,
     }
+    assert set(seen_posts[-1][1].keys()) <= allowed_keys
 
-    # 3. Stop must NOT resolve or send launchConfig and must NOT call agents.show.
+    # 3. Stop must NOT send launchConfig and must NOT call agents.show.
     _run(
         backend.agent_lifecycle_submit(
             NexusAgentLifecycleSubmitArgs(
@@ -516,13 +508,14 @@ def test_agent_lifecycle_resume_and_restart_carry_resolved_agent_launch_config(
             object(),
         )
     )
-    assert len(show_calls) == 1
+    assert len(show_calls) == 0
     assert seen_posts[-1][1] == {
         "sessionId": "s_nimbus",
         "action": "stop",
     }
+    assert set(seen_posts[-1][1].keys()) <= allowed_keys
 
-    # 4. Resume for a session_id not present in agents.show runtimes omits launchConfig (no guessing runtimes[0]).
+    # 4. Resume for any session_id omits launchConfig.
     _run(
         backend.agent_lifecycle_submit(
             NexusAgentLifecycleSubmitArgs(
@@ -533,11 +526,12 @@ def test_agent_lifecycle_resume_and_restart_carry_resolved_agent_launch_config(
             object(),
         )
     )
-    assert len(show_calls) == 2
+    assert len(show_calls) == 0
     assert seen_posts[-1][1] == {
         "sessionId": "s_other_unmatched",
         "action": "resume",
     }
+    assert set(seen_posts[-1][1].keys()) <= allowed_keys
 
 
 def test_separate_storage_instances_serialize_agent_config_and_bearer_writes(tmp_path: Path):

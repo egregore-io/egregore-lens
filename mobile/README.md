@@ -17,17 +17,26 @@ outside the checkout with the approved test certificate. Keep the keystore
 and password outside the build container and source tree. Verify the signed
 artifact with `apksigner verify --verbose --print-certs`.
 
-The RP host must associate `io.egregorelabs.lens.phone` and the signing
-certificate via `delegate_permission/common.get_login_creds` in
-`/.well-known/assetlinks.json`. No URL-handling grant is needed. The node
-is pinned in Relay.java. Sign in as a paired owner in this WebView; it has
-its own cookie store. The app never extracts a session from Chrome.
+There is no default node. Enter the UUID or exact HTTPS node address, paste
+the node's Copy for Lens text, or scan its pairing QR from the camera or a
+saved image. Check the node and choose Connect. Lens remembers only that
+selection. A bare pairing code without a node cannot identify the destination.
+
+On the node's Lens login redirect, Continue with passkey opens a Custom Tab.
+Complete the passkey prompt and select Return to Lens within 60 seconds.
+The app accepts only the active attempt's one-time callback and completes
+the PKCE exchange directly with the selected HTTPS node. The Gateway must
+support this flow. Browser cookies are never imported. If the app exited
+during the browser step, start again. Switch node discards the pending flow.
+The previous WebView passkey path is opt-in at build time only, using
+`-PlensWebViewPasskey=true` with a compatible WebView and credentials DAL.
 
 Device check on mobile data: sign in, send to a busy chat, check the
 delivery state, open a ticket, comment on a file, and test chip tap,
 double-tap, hold and Back. Rotate with the keyboard open. Reconnect after
 backgrounding and verify a send is not duplicated.
 
-For the standalone routing check, compile `tests/RelayTest.java` together
-with `android/app/src/main/java/io/egregorelabs/lens/phone/Relay.java`
-and run `io.egregorelabs.lens.phone.RelayTest` with assertions enabled.
+For the standalone routing checks, compile `tests/{RelayTest,PasskeyTest}.java`
+together with `android/app/src/main/java/io/egregorelabs/lens/phone/{Relay,RelayQr,Passkey}.java`
+and the Gradle Gson, ZXing core and Tink classes, then run both test classes under
+`io.egregorelabs.lens.phone` with assertions enabled.

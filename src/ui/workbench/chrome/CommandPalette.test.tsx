@@ -14,6 +14,7 @@ import React from "react";
 // ── mock port hooks ────────────────────────────────────────────────────────────
 
 const {
+  buildFeatures,
   mockFireUserAction,
   mockListSessions,
   mockNewChat,
@@ -33,6 +34,7 @@ const {
     is_current: false,
   };
   return {
+    buildFeatures: { egregoreChatEnabled: true },
     mockFireUserAction: vi.fn((action: () => Promise<unknown> | unknown) => {
       void action();
     }),
@@ -45,6 +47,8 @@ const {
     stableSession: session,
   };
 });
+
+vi.mock("@/lib/buildFeatures", () => buildFeatures);
 
 vi.mock("@/stores/session/sessions", () => ({
   useChatPort: () => ({
@@ -136,6 +140,7 @@ import {
 
 afterEach(() => {
   cleanup();
+  buildFeatures.egregoreChatEnabled = true;
   __resetPaletteStoreForTest();
 });
 
@@ -211,6 +216,33 @@ describe("CommandPalette app-page navigation", () => {
 });
 
 describe("CommandPalette session navigation", () => {
+  it("starts a new conversation by keyboard when Egregore chat is enabled", () => {
+    render(<CommandPalette close={closeMock} overlayRef={overlayRef} />);
+    const input = screen.getByTestId("palette-input");
+    fireEvent.change(input, { target: { value: "New conversation" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(mockNewChat).toHaveBeenCalledOnce();
+  });
+
+  it("omits native chat commands and archive reads but keeps contributed conversations", () => {
+    buildFeatures.egregoreChatEnabled = false;
+    const open = vi.fn();
+    registerPaletteItemSource("lens.nexus", {
+      getSnapshot: () => [{ id: "agent:rover", kind: "person", label: "rover", run: open }],
+      subscribe: () => () => {},
+    });
+    render(<CommandPalette close={closeMock} overlayRef={overlayRef} />);
+    const input = screen.getByTestId("palette-input");
+    expect(mockListSessions).not.toHaveBeenCalled();
+    expect(input.getAttribute("placeholder")).not.toContain("session");
+    expect(screen.queryByText("New conversation")).toBeNull();
+    expect(screen.queryByText(/Open session:/)).toBeNull();
+    fireEvent.change(input, { target: { value: "rover" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(open).toHaveBeenCalledOnce();
+    expect(mockNewChat).not.toHaveBeenCalled();
+  });
+
   it("records a session navigation when a session palette item is chosen", async () => {
     render(React.createElement(CommandPalette, { close: closeMock, overlayRef }));
 

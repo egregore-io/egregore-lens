@@ -1,5 +1,32 @@
 import assert from "node:assert/strict";
 
+async function checkTouchDismiss(page, row) {
+  const sheet = page.locator(".lens-phone-sheet:visible");
+  const close = sheet.locator('.lens-phone-sheet-head [aria-label="Close"]');
+  const cdp = await page.context().newCDPSession(page);
+  try {
+    for (const method of ["X", "backdrop", "X with thumb movement"]) {
+      await row.tap();
+      await close.waitFor({ timeout: 1800 });
+      const box = await close.boundingBox();
+      assert(box && box.width >= 44 && box.height >= 44);
+      if (method === "X") await page.touchscreen.tap(box.x + box.width / 2, box.y + box.height / 2);
+      else if (method === "backdrop") await page.touchscreen.tap(32, 64);
+      else {
+        // Keep the entire touch within the button, including a small drift.
+        const point = dy => [{ x: box.x + box.width / 2, y: box.y + box.height / 2 + dy }];
+        await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: point(0) });
+        await cdp.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: point(7) });
+        await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+      }
+      await sheet.waitFor({ state: "hidden", timeout: 1200 }).catch(() => assert.fail(method + " didn't close the agent sheet"));
+      await row.waitFor({ timeout: 1800 });
+    }
+  } finally {
+    await cdp.detach();
+  }
+}
+
 // Exercise the real responsive surfaces under phone-sized visual viewports.
 // The reduced portrait height models Android's interactive-widget=resizes-content.
 async function inspect(page, width, name) {
@@ -10,6 +37,8 @@ async function inspect(page, width, name) {
     await page.setViewportSize({ width: w, height: h });
     await page.waitForFunction(() => document.body.clientHeight <= visualViewport.height + 1 &&
       document.body.clientHeight >= visualViewport.height - 1);
+    // Measure the painted frame after the viewport ResizeObserver has fired.
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
     const issues = await page.evaluate(screen => {
       const issues = [];
       const visible = selector => [...document.querySelectorAll(selector)].filter(el => el.clientWidth > 0);
@@ -17,7 +46,7 @@ async function inspect(page, width, name) {
       if (!nav) return ["No bottom navigation"];
       const navBox = nav.getBoundingClientRect();
       if (document.documentElement.scrollWidth > innerWidth || document.body.scrollWidth > innerWidth) issues.push("page overflow");
-      for (const button of visible(".lens-phone-nav button, .lens-phone-head > button")) {
+      for (const button of visible(".lens-phone-nav button, .lens-phone-head > button, .lens-phone-title-slot button")) {
         const { top, bottom, left, right } = button.getBoundingClientRect();
         if (top < -1 || bottom > innerHeight + 1 || left < -1 || right > innerWidth + 1) {
           issues.push("Clipped " + (button.innerText || button.ariaLabel));
@@ -44,7 +73,10 @@ async function inspect(page, width, name) {
         }
         if (composer.getBoundingClientRect().bottom > navBox.top + 1) issues.push("navigation overlaps composer");
         const last = [...history.querySelectorAll("*")].find(node => !node.children.length && node.textContent === "Latest submission");
-        if (!last || last.getBoundingClientRect().bottom > box.bottom + 1) issues.push("last message not visible");
+        if (!last || last.getBoundingClientRect().bottom > box.bottom + 1) {
+          issues.push("last message not visible, gap=" + (history.scrollHeight - history.scrollTop - history.clientHeight)
+            + ", detached=" + !!history.querySelector("[data-lens-jump-to-latest]"));
+        }
         if (visible(".lens-surface-frame-identity").some(e => e.innerText.includes("River"))) issues.push("duplicate identity");
       }
       return issues;
@@ -71,13 +103,17 @@ export async function auditPhoneLayout(page, width, name) {
   }
   await inspect(page, width, name);
   if (name === "Chats") {
-    const river = page.locator("[data-phone-chats]").getByText("River", { exact: true });
+    const row = page.locator("[data-phone-chats]").getByText("River", { exact: true });
+    await row.tap();
+    await row.waitFor({ state: "hidden", timeout: 1800 });
+    const chip = page.locator(".nx-main:visible").getByRole("button", { name: /@Lake/ }).first();
+    await chip.waitFor();
     // The first tap opens the sheet immediately. Tap the same screen point,
-    // just as a finger does, even though the sheet now covers the row.
-    const box = await river.boundingBox();
+    // just as a finger does, even though the sheet now covers the chip.
+    const box = await chip.boundingBox();
     assert(box);
     // Measure in the renderer, without including the Playwright round trip.
-    await river.evaluate(element => {
+    await chip.evaluate(element => {
       element.addEventListener("pointerup", () => {
         const start = performance.now();
         const observeFrame = () => {
@@ -101,16 +137,36 @@ export async function auditPhoneLayout(page, width, name) {
       !sheet.querySelector(".lens-agent-peek-roles,.lens-phone-peek-metrics,.lens-phone-peek-turn,.lens-phone-peek-hint"));
     assert(compact, "phone peek should open at most half-height without desktop detail");
     await tap();
+    await page.locator(".lens-phone-sheet").waitFor({ state: "hidden", timeout: 1800 });
+    await page.locator(".lens-phone-identity:visible").filter({hasText:"Lake"}).waitFor();
     await page.locator(".nx-main:visible").getByText("Latest submission", { exact: true }).waitFor();
     await inspect(page, width, "River");
     if (width === 390) {
       const sheet = page.locator(".lens-phone-sheet:visible");
+      const river = page.locator(".lens-phone-identity:visible").filter({ hasText: "River" });
+      const lake = page.locator(".lens-phone-identity:visible").filter({ hasText: "Lake" });
+      const arrow = name => page.locator(".lens-phone-head").getByRole("button", { name, exact: true });
       await page.evaluate(() => history.back());
+      await river.waitFor();
+      assert.equal(await sheet.count(), 0);
+      await chip.tap();
       await sheet.waitFor({ timeout: 1800 });
       await page.evaluate(() => window.dispatchEvent(new Event("lens:android-back", { cancelable: true })));
       await sheet.waitFor({ state: "hidden", timeout: 1800 });
-      await river.waitFor({ timeout: 1800 });
-      await page.locator('.lens-phone-head button[aria-label="Forward"]').click({ timeout: 1800 });
+      await river.waitFor();
+      await arrow("Forward").tap();
+      await lake.waitFor();
+      assert.equal(await sheet.count(), 0);
+      await arrow("Back").tap();
+      await river.waitFor();
+      const onRiver = await page.evaluate(() => history.state.at);
+      await chip.tap();
+      await sheet.waitFor();
+      await page.evaluate(() => history.back());
+      await sheet.waitFor({ state: "hidden" });
+      await page.waitForFunction(at => history.state.at === at, onRiver);
+      assert(await river.isVisible(), "Back should dismiss only the peek");
+      await chip.tap();
       await sheet.waitFor({ timeout: 1800 });
       const cdp = await page.context().newCDPSession(page);
       try {
@@ -124,15 +180,49 @@ export async function auditPhoneLayout(page, width, name) {
         };
         await swipe(".lens-phone-sheet-grip", -96);
         await page.locator('.lens-phone-sheet[data-tall]').waitFor({ timeout: 1800 });
-        await swipe(".lens-phone-sheet-head", 240);
+        await swipe(".lens-peek-shell-head", 240);
         await sheet.waitFor({ state: "hidden", timeout: 1800 });
-        await page.locator('.lens-phone-head button[aria-label="Forward"]').tap({ timeout: 1800 });
-        await sheet.waitFor({ timeout: 1800 });
       } finally {
         await cdp.detach();
       }
       await page.evaluate(() => history.forward());
+      await sheet.waitFor({ state: "hidden", timeout: 1800 });
+      await page.locator(".lens-phone-identity:visible").filter({ hasText: "Lake" }).waitFor();
       await page.locator(".nx-main:visible").getByText("Latest submission", { exact: true }).waitFor({ timeout: 1800 });
+      // Exercise fresh opens after the cold first-paint and history checks.
+      await checkTouchDismiss(page, chip);
+      // The same chat is already active underneath Workspace. Its transcript
+      // remains mounted even if the panel incorrectly keeps covering it.
+      await chip.tap();
+      await sheet.getByRole("button", { name: "Open chat", exact: true }).tap();
+      await sheet.waitFor({ state: "hidden", timeout: 1800 });
+      await lake.waitFor();
+      await arrow("Back").tap();
+      await river.waitFor();
+      assert.equal(await sheet.count(), 0);
+      await arrow("Forward").tap();
+      await lake.waitFor();
+      assert.equal(await sheet.count(), 0);
+      await row.waitFor({ state: "hidden", timeout: 1800 });
+      await page.locator(".lens-phone-nav").getByRole("button", { name: "Chats" }).tap();
+      await page.locator("[data-phone-chats]").getByText("Lake", { exact: true }).tap();
+      await row.waitFor({ state: "hidden", timeout: 1800 });
+      const chat = page.locator(".nx-main:visible");
+      await chat.getByText("Latest submission", { exact: true }).waitFor({ timeout: 1800 });
+      assert(await chat.evaluate(el => {
+        const box = el.getBoundingClientRect();
+        return el.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2));
+      }), "Open chat must reveal the conversation, not leave it behind Workspace");
+      await chat.getByRole("link", { name: "Guide" }).first().tap();
+      const drawer = page.getByRole("region", { name: "Browser drawer" });
+      await drawer.waitFor({ timeout: 1800 });
+      await drawer.frameLocator("iframe").getByText("Guide content").waitFor();
+      await drawer.evaluate(node => Promise.all(node.getAnimations().map(animation => animation.finished)));
+      const rect = await drawer.boundingBox();
+      assert(rect.x > 0 && Math.abs(rect.x + rect.width - width) < 1, "Browser link opens on the right: " + JSON.stringify(rect));
+      await page.evaluate(() => history.back());
+      await drawer.waitFor({ state: "hidden", timeout: 1800 });
+      await chat.getByText("Latest submission", { exact: true }).waitFor();
     }
   }
 }

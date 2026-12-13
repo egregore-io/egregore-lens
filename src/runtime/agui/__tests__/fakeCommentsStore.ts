@@ -518,95 +518,50 @@ export function createFakeCommentsStore({
         }
         return clone(recipient);
       }
-      case "comments.entry_admit": {
-        const recipients = (Array.isArray(args.recipients) ? args.recipients : []) as Array<{
-          thread_recipient_id: string;
+      case "comments.entry_address": {
+        // T-981 (Owner 12-10): records who a comment went to and returns each message. No
+        // admission, freeze, membership or link proof: the renderer resolved them at Send.
+        const asked = (Array.isArray(args.recipients) ? args.recipients : []) as Array<{
+          recipient: CommentThreadRecipient["recipient"];
           label: string;
+          agent_id?: string;
         }>;
-        const directRecipients = (Array.isArray(args.direct_recipients) ? args.direct_recipients : []) as Array<{
-          endpoint: { provider_id: string; gateway_url: string; agent_id: string; node: string | null };
-          label: string;
-        }>;
-        const totalRecipients = recipients.length + directRecipients.length;
-        if (totalRecipients < 1 || totalRecipients > 32) fail(command, "admission takes 1 to 32 recipients");
+        if (asked.length < 1 || asked.length > 32) fail(command, "a comment goes to 1 to 32 recipients");
         const { thread, entry } = findEntry(command, String(args.entry_id ?? ""));
         if (entry.source !== "local_user" || (entry.kind !== "note" && entry.kind !== "ask")) {
-          fail(command, "only local note and ask comments are delivered");
+          fail(command, "only local note and ask comments are sent");
         }
-        requireDecision(command, thread);
-        const digest = JSON.stringify({ recipients, directRecipients });
-        const existing = admissions.get(entry.id);
-        // A NEW admission only: a frozen replay is never refused.
-        if (!existing && recipients.length > 0) requireMembership(command, thread, args.expected_membership);
-        if (!existing && recipients.length > 0) {
-          const written = recipients.flatMap((item) => {
-            const row = thread.recipients.find((candidate) => candidate.id === item.thread_recipient_id);
-            return row ? [row.recipient] : [];
-          });
-          requireLinks(command, args.expected_links, written);
-        }
-        let replayed = false;
-        if (existing) {
-          if (existing !== digest) fail(command, "comment already admitted; its recipient snapshot is frozen");
-          replayed = true;
-        } else {
-          if (thread.state !== "open") fail(command, `comment thread is closed: ${thread.id}`);
-          const rows = recipients.map((item) => {
-            const active = thread.recipients.find(
-              (candidate) => candidate.id === item.thread_recipient_id && candidate.removed_at === null,
-            );
-            if (!active) fail(command, `recipient ${item.thread_recipient_id} is not an active recipient of this thread`);
-            return { item, active };
-          });
-          for (const { item, active } of rows) {
+        if (thread.state !== "open") fail(command, `comment thread is closed: ${thread.id}`);
+        const rows = [] as typeof entry.recipients;
+        for (const item of asked) {
+          const key = identityKey(item.recipient);
+          let row = entry.recipients.find((candidate) => identityKey(candidate.recipient) === key);
+          if (!row) {
             counters.snapshot += 1;
-            const snapshotId = `snap-${counters.snapshot}`;
-            entry.recipients.push({
-              id: snapshotId,
+            row = {
+              id: `snap-${counters.snapshot}`,
               origin: "thread",
-              thread_recipient_id: active.id,
+              thread_recipient_id: "",
               mention_ordinal: null,
-              link_id: links.current?.get(identityKey(active.recipient)) ?? `link-${active.recipient.target_id}`,
+              link_id: item.recipient.project_id ? links.current?.get(key) ?? null : null,
               label: item.label,
-              recipient: clone(active.recipient),
-              agent_id: null,
+              recipient: clone(item.recipient),
+              agent_id: item.agent_id ?? null,
               session_id: null,
               admitted_at: now(),
               delivery: null,
-            });
+            };
+            entry.recipients.push(row);
           }
-          for (const direct of directRecipients) {
-            counters.snapshot += 1;
-            const snapshotId = `snap-${counters.snapshot}`;
-            entry.recipients.push({
-              id: snapshotId,
-              origin: "thread",
-              thread_recipient_id: null,
-              mention_ordinal: null,
-              link_id: null,
-              label: direct.label,
-              recipient: {
-                project_id: "",
-                kind: `direct-agent:${direct.endpoint.provider_id}`,
-                source: direct.endpoint.gateway_url,
-                target_id: JSON.stringify([direct.endpoint.agent_id, direct.endpoint.node ?? null]),
-              },
-              agent_id: direct.endpoint.agent_id,
-              session_id: null,
-              admitted_at: now(),
-              delivery: null,
-            });
-          }
-          admissions.set(entry.id, digest);
-          changed(thread, "admitted", { entryId: entry.id });
+          if (!rows.includes(row)) rows.push(row);
         }
+        changed(thread, "addressed", { entryId: entry.id });
         const discussionId = `${thread.subject_ref}/${thread.ref}`;
         const threadCommand = "python3 -I /test/lens_thread.py --home /test/data";
         return {
           entry_id: entry.id,
           entry_ref: entry.ref,
-          replayed,
-          recipients: entry.recipients.map((snapshot) => ({
+          recipients: rows.map((snapshot) => ({
             snapshot_id: snapshot.id,
             recipient: clone(snapshot.recipient),
             label: snapshot.label,
@@ -624,121 +579,6 @@ export function createFakeCommentsStore({
               },
             }),
           })),
-        };
-      }
-      case "comments.entry_reset_delivery": {
-        const { thread, entry } = findEntry(command, String(args.entry_id ?? ""));
-        if (thread.state !== "open") fail(command, `comment thread is closed: ${thread.id}`);
-        if (!entry.recipients.length && !admissions.has(entry.id)) {
-          return { entry_id: entry.id, cleared: false };
-        }
-        const allowUnknown = args.allow_unknown === true;
-        for (const snap of entry.recipients) {
-          const state = snap.delivery?.state ?? null;
-          if (state === "accepted_by_bus") {
-            fail(command, "This comment was already sent and cannot be cleared or retargeted.");
-          }
-          if ((state === null || state === "unknown") && !allowUnknown) {
-            fail(command, "This comment may already have been sent; confirm clearing before retargeting.");
-          }
-        }
-        entry.recipients = [];
-        admissions.delete(entry.id);
-        changed(thread, "delivery_reset", { entryId: entry.id });
-        return { entry_id: entry.id, cleared: true };
-      }
-      case "comments.entry_retarget_recipient": {
-        const { thread, entry } = findEntry(command, String(args.entry_id ?? ""));
-        if (thread.state !== "open") fail(command, `comment thread is closed: ${thread.id}`);
-        if (!admissions.has(entry.id)) fail(command, "comment has no active admission to retarget");
-        const snapshotId = String(args.snapshot_id ?? "");
-        const idx = entry.recipients.findIndex((s) => s.id === snapshotId);
-        if (idx === -1) fail(command, `comment recipient not found: ${snapshotId}`);
-        const oldSnap = entry.recipients[idx]!;
-        const allowUnknown = args.allow_unknown === true;
-        const oldState = oldSnap.delivery?.state ?? null;
-        if (oldState === "accepted_by_bus") {
-          fail(command, "This comment was already sent and cannot be cleared or retargeted.");
-        }
-        if ((oldState === null || oldState === "unknown") && !allowUnknown) {
-          fail(command, "This comment may already have been sent; confirm clearing before retargeting.");
-        }
-        if (args.expected_membership !== undefined) {
-          requireMembership(command, thread, args.expected_membership);
-        }
-        const replacement = args.recipient as { thread_recipient_id: string; label: string } | undefined;
-        if (!replacement) fail(command, "retarget requires recipient");
-        const activeRow = thread.recipients.find(
-          (row) => row.id === replacement.thread_recipient_id && row.removed_at === null,
-        );
-        if (!activeRow) fail(command, `recipient ${replacement.thread_recipient_id} is not active`);
-        if (args.expected_links !== undefined) {
-          requireLinks(command, args.expected_links, [activeRow.recipient]);
-        }
-        counters.snapshot += 1;
-        const newSnapshotId = `snap-${counters.snapshot}`;
-        const newSnap = {
-          id: newSnapshotId,
-          origin: "thread" as const,
-          thread_recipient_id: activeRow.id,
-          mention_ordinal: null,
-          link_id: links.current?.get(identityKey(activeRow.recipient)) ?? `link-${activeRow.recipient.target_id}`,
-          label: replacement.label,
-          recipient: clone(activeRow.recipient),
-          agent_id: null,
-          session_id: null,
-          admitted_at: now(),
-          delivery: null,
-        };
-        entry.recipients.splice(idx, 1, newSnap);
-        // Recompute digest over updated active recipients so subsequent replays match.
-        const allLinked = entry.recipients
-          .filter((s) => s.thread_recipient_id !== null)
-          .map((s) => ({
-            identity: [s.recipient.project_id, s.recipient.kind, s.recipient.source, s.recipient.target_id],
-            thread_recipient_id: s.thread_recipient_id,
-            label: s.label,
-          }));
-        const allDirect = entry.recipients
-          .filter((s) => s.thread_recipient_id === null && s.recipient.kind.startsWith("direct-agent:"))
-          .map((s) => ({
-            identity: [s.recipient.project_id, s.recipient.kind, s.recipient.source, s.recipient.target_id],
-            label: s.label,
-          }));
-        admissions.set(
-          entry.id,
-          JSON.stringify({
-            entry_id: entry.id,
-            recipients: [...allLinked, ...allDirect].sort((a, b) =>
-              JSON.stringify(a.identity).localeCompare(JSON.stringify(b.identity)),
-            ),
-          }),
-        );
-        changed(thread, "delivery_retargeted", { entryId: entry.id, recipientId: newSnapshotId });
-        const discussionId = `${thread.subject_ref}/${thread.ref}`;
-        const threadCommand = "python3 -I /test/lens_thread.py --home /test/data";
-        return {
-          entry_id: entry.id,
-          entry_ref: entry.ref,
-          replaced_snapshot_id: snapshotId,
-          recipient: {
-            snapshot_id: newSnap.id,
-            recipient: clone(newSnap.recipient),
-            label: newSnap.label,
-            delivery_state: null,
-            message: JSON.stringify({
-              type: "message-thread",
-              source: "action-board",
-              payload: {
-                id: discussionId,
-                type: thread.subject_kind,
-                seq: entry.number - 1,
-                content: entry.body,
-                reply: `${threadCommand} reply ${discussionId} "<your reply>"`,
-                history: `${threadCommand} history ${discussionId}`,
-              },
-            }),
-          },
         };
       }
       case "comments.receipt_record": {
@@ -989,7 +829,7 @@ export function createFakeCommentsStore({
                   recorded_at: now(),
                 },
         }));
-        changed(thread, "admitted", { entryId });
+        changed(thread, "addressed", { entryId });
       }
     },
     /** Every receipt recorded, in order. */

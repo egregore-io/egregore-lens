@@ -336,7 +336,7 @@ function isRegionLayout(value: unknown): value is RegionLayout {
  * not v2, structurally broken, or violates the `main` invariant — callers then
  * start from the default v2 layout.
  */
-export function deserializeLayout(raw: string | null): WorkbenchLayoutState | null {
+export function deserializeLayout(raw: string | null, { resumeActivePage = false } = {}): WorkbenchLayoutState | null {
   if (!raw) return null;
   let parsed: unknown;
   try {
@@ -414,7 +414,7 @@ export function deserializeLayout(raw: string | null): WorkbenchLayoutState | nu
   // moves a Shell left in the retired drawer into the work area's bottom split.
   return withDrawerShellsInWorkArea(
     withoutSessionShellProjections(
-      keepMainPaneShownAndDeliberateTabs(normalizePersistedLayout(candidate as WorkbenchLayoutState)),
+      keepMainPaneShownAndDeliberateTabs(normalizePersistedLayout(candidate as WorkbenchLayoutState, resumeActivePage)),
     ),
   );
 }
@@ -462,6 +462,7 @@ function replaceTreeLeaf(node: TileNode, leafId: string, next: TileLeaf): TileNo
 
 function normalizePersistedLayout(
   state: WorkbenchLayoutState,
+  resumeActivePage: boolean,
 ): WorkbenchLayoutState {
   // Backfill `detachable` first: snapshots serialized before the
   // window-placement contract carry no such field, so a restored surface would
@@ -491,8 +492,12 @@ function normalizePersistedLayout(
   // opens INTO it (session brief / side chat / inspector), never by restore.
   // The stack survives as previousTree so reopening the rail by hand brings
   // the user's tabs back.
+  // A phone asset replacement continues the current full-screen page,
+  // not a fresh launch. Never revive a background or closed pane.
+  const continuing = resumeActivePage && state.activeRegionId === "right" &&
+    withTree.mode === "open" && withTree.activeSurfaceId === state.activeSurfaceId;
   const nextRight =
-    withTree.mode !== "closed"
+    !continuing && withTree.mode !== "closed"
       ? {
           ...withTree,
           mode: "closed" as const,

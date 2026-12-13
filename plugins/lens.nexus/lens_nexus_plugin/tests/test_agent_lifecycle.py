@@ -671,3 +671,63 @@ def test_incarnation_memory_and_whoami_witness():
             await client.agents.lifecycle_status("a_rover", "cmd_stop_bad", "s_rover", expected_action="stop")
 
     asyncio.run(exercise())
+
+
+def test_lifecycle_request_body_matches_strict_gateway_schema():
+    """Contract test against Nexus 8.3.17 Gateway `agentLifecycleSchema.strict()`.
+
+    POST /api/v1/agents/:agentId/lifecycle ONLY permits `sessionId` and `action`
+    (for restart/stop/resume). Sending any extra key such as `launchConfig` causes
+    Gateway 400 `Unrecognized key: "launchConfig"`.
+    """
+    seen: list[dict] = []
+
+    def strict_gateway_handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "POST" and request.url.path == "/api/v1/agents/a_triage/lifecycle":
+            body = json.loads(request.content)
+            extra = set(body.keys()) - {"sessionId", "action"}
+            if extra:
+                return httpx.Response(
+                    400,
+                    json={
+                        "error": {
+                            "code": "bad_request",
+                            "message": f'invalid request body: <root>: Unrecognized key: "{sorted(extra)[0]}"',
+                        }
+                    },
+                )
+            seen.append(body)
+            return httpx.Response(
+                202,
+                json={
+                    "commandId": f"cmd_{len(seen)}",
+                    "status": "pending",
+                    "createdAt": 1700000000000,
+                    "revision": 1,
+                    "seq": len(seen),
+                },
+            )
+        return httpx.Response(404, json={"error": {"code": "not_found"}})
+
+    client = Nexus(
+        gateway=GATEWAY,
+        auth=NexusAuth(bearer="op-tok", gateway=GATEWAY),
+        client_transport=httpx.MockTransport(strict_gateway_handler),
+    )
+
+    async def exercise():
+        for action in ("resume", "restart", "stop"):
+            receipt = await client.agents.submit_lifecycle(
+                "a_triage",
+                "s_triage",
+                action,
+                launch_config={"version": 1, "settings": {"promptSuggestionEnabled": False}},
+            )
+            assert receipt.status == "pending"
+
+    asyncio.run(exercise())
+    assert seen == [
+        {"sessionId": "s_triage", "action": "resume"},
+        {"sessionId": "s_triage", "action": "restart"},
+        {"sessionId": "s_triage", "action": "stop"},
+    ]

@@ -52,6 +52,8 @@
   border-radius: var(--lens-radius-control);
 }
 .lens-peek-discussion form:focus-within { border-color: var(--lens-border-strong); }
+.lens-peek-discussion .lens-comments-mention-field { flex: 1; }
+.lens-peek-discussion .lens-comments-mention-field input { width: 100%; }
 .lens-peek-discussion input { flex: 1; min-width: 0; height: 30px; padding: 0 8px; border: 0; background: transparent; color: var(--lens-text-primary); }
 .lens-peek-discussion form button { width: 28px; height: 28px; display: grid; place-items: center; }
 .lens-peek-discussion form button:disabled { color: var(--lens-text-faint); }

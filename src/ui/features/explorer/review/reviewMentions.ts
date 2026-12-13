@@ -1,8 +1,17 @@
-import type { CommentDeliveryTarget } from "@/ports/comments/CommentDeliveryPort";
-import type { CommentMentionControl, MentionCandidate } from "@/ui/features/comments/CommentMentions";
-import type { ReviewEntry } from "./reviewTypes";
+import type { CommentDelivery, CommentDeliveryTarget } from "@/ports/comments/CommentDeliveryPort";
+import {
+  MENTION_END,
+  MENTION_START,
+  mentionSpans,
+  type CommentMentionControl,
+  type MentionCandidate,
+} from "@/ui/features/comments/CommentMentions";
+import { allTargetsOf, resolveCommentRecipients } from "@/ui/features/comments/sendComment";
+import type { ReviewEntry, ReviewSendRoute, ReviewSentTo } from "./reviewTypes";
+import type { CommentEntry } from "@/runtime/types/comments";
 
-export const REVIEW_MENTION_HINT = "To send to an agent, type @";
+// T-1035 / T-981: Save never sends; the page's Send sends each note to its owner and mentions.
+export const REVIEW_MENTION_HINT = "Mention @agent to route this note; Send sends all waiting notes";
 
 export function reviewMentionCandidates(
   targets: readonly CommentDeliveryTarget[],
@@ -37,8 +46,6 @@ export function buildReviewMentionControl(
   return {
     candidates,
     reachOf: () => ({ notified: true, reason: null }),
-    onPick: () => {},
-    onRemove: () => {},
   };
 }
 
@@ -82,17 +89,55 @@ export function resolveReviewMentionTarget(
 }
 
 /**
- * A review comment is admitted for exactly one agent (C40 direct review
- * admission). When it mentions more, say plainly who did not get it.
+ * The text a person typed in a saved review note: the stored body without the owner's lead
+ * mention that Save adds (`withOwnerLead`), so the owner is reached only by its exact id,
+ * never by name (T-981, Owner 12-10). `ownerLabel` is the owner's name as Save wrote it.
  */
-export function unsentReviewMentionsNotice(
-  body: string,
-  targets: readonly CommentDeliveryTarget[],
-): string | null {
-  const others = resolveReviewMentionTargets(body, targets).slice(1);
-  if (!others.length) return null;
-  const names = others.map((target) => `@${target.label}`).join(", ");
-  return `Not sent to ${names}. A comment goes to one agent; add a separate comment for each other agent.`;
+export function typedReviewText(body: string, ownerLabel: string | null | undefined): string {
+  const label = ownerLabel?.trim();
+  if (!label) return body;
+  const lead = `@${label} `;
+  return body.toLowerCase().startsWith(lead.toLowerCase()) ? body.slice(lead.length) : body;
+}
+
+/** The owner's display name in `delivery` (by its link, live or not), for `typedReviewText`. */
+export function reviewOwnerLabel(delivery: CommentDelivery | null | undefined): string | null {
+  if (!delivery?.ownerLinkId) return null;
+  return allTargetsOf(delivery).find((target) => target.linkId === delivery.ownerLinkId)?.label ?? null;
+}
+
+/**
+ * The Send island's chips: who each waiting note goes to with the delivery shown NOW (the
+ * owner, then the agents the note mentions). Display only: Send resolves again at the click.
+ * A note with no owner and no mention is `unrouted`.
+ */
+export function reviewSendRoutes<T>(
+  items: readonly T[],
+  idOf: (item: T) => string,
+  textOf: (item: T) => string,
+  delivery: CommentDelivery | null | undefined,
+): { routes: ReviewSendRoute[]; unrouted: T[] } {
+  const routes: ReviewSendRoute[] = [];
+  const unrouted: T[] = [];
+  const owner = reviewOwnerLabel(delivery);
+  for (const item of items) {
+    const { recipients, unreachable } = resolveCommentRecipients(delivery, typedReviewText(textOf(item), owner));
+    if (!recipients.length && !unreachable.length) {
+      unrouted.push(item);
+      continue;
+    }
+    for (const { target } of recipients) {
+      const route = routes.find((known) => known.key === target.linkId);
+      if (route) route.noteIds.push(idOf(item));
+      else routes.push({
+        key: target.linkId,
+        label: target.label,
+        seed: target.direct?.agentId || target.recipient.targetId || target.label,
+        noteIds: [idOf(item)],
+      });
+    }
+  }
+  return { routes, unrouted };
 }
 
 export type ExtractedNoteMention = Readonly<{
@@ -101,18 +146,16 @@ export type ExtractedNoteMention = Readonly<{
   projectId: string | null;
 }>;
 
-const MENTION_PREFIX = "(?:^|[\\s(\\[{<\"'`])";
-const MENTION_END = "(?![\\w@-]|\\.+[\\w@-])";
-const FALLBACK_MENTION_RE =
-  /(?:^|[\s(\[{<"'`])@([a-zA-Z0-9](?:[a-zA-Z0-9_-]|\.(?=[a-zA-Z0-9_-])){0,31})(?![\w@-]|\.+[\w@-])/g;
-const escapeRegExp = (text: string) =>
-  text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+// H2: the shared tokenizer's rules (CommentMentions), also for names no agent has.
+const FALLBACK_MENTION_RE = new RegExp(
+  `${MENTION_START}@([a-zA-Z0-9](?:[a-zA-Z0-9_-]|\\.(?=[a-zA-Z0-9_-])){0,31})${MENTION_END}`,
+  "g",
+);
 
 /**
- * Extract unique `@mentions` across a review note's entries. Matches known
- * `candidates` first (longest label first, rejecting qualified handles like
- * `@bravo.ops@agent-box` via `MENTION_END`), masks matched spans, then falls
- * back to bare `@name` tokens with the same boundary rules.
+ * Extract unique `@mentions` across a review note's entries. Known `candidates` are found
+ * by the shared tokenizer (`mentionSpans`, the chip's and the route's: H2), their spans
+ * masked, then bare `@name` tokens by the same rules.
  */
 export function extractNoteMentions(
   entries: readonly Pick<ReviewEntry, "body">[],
@@ -130,9 +173,6 @@ function scanNoteMentions(
 ): ScannedNoteMention[] {
   const result: ScannedNoteMention[] = [];
   const seen = new Set<string>();
-  const sortedCandidates = [...candidates].sort(
-    (a, b) => b.label.length - a.label.length,
-  );
   const candidateByLower = new Map(
     candidates.map((candidate) => [candidate.label.toLowerCase(), candidate]),
   );
@@ -140,32 +180,17 @@ function scanNoteMentions(
   for (const entry of entries) {
     if (!entry.body.includes("@")) continue;
     let fallbackBody = entry.body;
-    for (const candidate of sortedCandidates) {
-      const candidateRe = new RegExp(
-        `(${MENTION_PREFIX})@${escapeRegExp(candidate.label)}${MENTION_END}`,
-        "gi",
-      );
-      let at = -1;
-      fallbackBody = fallbackBody.replace(
-        candidateRe,
-        (full: string, prefix: string, offset: number) => {
-          if (at < 0) at = offset + prefix.length;
-          return prefix + " ".repeat(full.length - prefix.length);
-        },
-      );
-      if (at < 0) continue;
+    for (const { at, end, candidate } of mentionSpans(entry.body, candidates)) {
+      fallbackBody = fallbackBody.slice(0, at) + " ".repeat(end - at) + fallbackBody.slice(end);
       const key = candidate.label.toLowerCase();
       if (seen.has(key)) continue;
       seen.add(key);
-      result.push({
-        mention: { label: candidate.label, seed: candidate.seed, projectId: candidate.projectId },
-        at,
-      });
+      result.push({ mention: { label: candidate.label, seed: candidate.seed, projectId: candidate.projectId }, at });
     }
     FALLBACK_MENTION_RE.lastIndex = 0;
     let match: RegExpExecArray | null;
     while ((match = FALLBACK_MENTION_RE.exec(fallbackBody)) !== null) {
-      const raw = match[1];
+      const raw = match[2];
       if (!raw) continue;
       const key = raw.toLowerCase();
       if (seen.has(key)) continue;
@@ -180,4 +205,34 @@ function scanNoteMentions(
     }
   }
   return result;
+}
+
+/**
+ * Who a review note's newest sent comment went to, from its stored rows (T-981): every
+ * recipient Nexus accepted, in the order it was sent (owner first). The same data the comment
+ * threads' "Sent to" line reads.
+ */
+export function reviewNoteSentTo(entries: readonly CommentEntry[]): ReviewSentTo[] {
+  for (const entry of [...entries].reverse()) {
+    if (entry.author.type !== "user" || (entry.kind !== "note" && entry.kind !== "ask")) continue;
+    const accepted = entry.recipients.filter((row) => row.delivery?.state === "accepted_by_bus");
+    if (!accepted.length) continue;
+    const out: ReviewSentTo[] = [];
+    for (const row of accepted) {
+      const label = (row.label ?? "").replace(/^@/, "").trim() || "Agent";
+      if (!out.some((known) => known.label === label)) out.push({ label, seed: row.agent_id ?? row.recipient.target_id });
+    }
+    return out;
+  }
+  return [];
+}
+
+/** Every recipient of the notes now being worked on, owner first, each once. */
+export function reviewSentToAll(notes: readonly { sentTo?: readonly ReviewSentTo[] }[], owner?: string): ReviewSentTo[] {
+  const out: ReviewSentTo[] = [];
+  for (const note of notes) {
+    for (const who of note.sentTo ?? []) if (!out.some((known) => known.label === who.label)) out.push(who);
+  }
+  const lead = owner ? out.findIndex((who) => who.label.toLowerCase() === owner.replace(/^@/, "").toLowerCase()) : -1;
+  return lead > 0 ? [out[lead]!, ...out.slice(0, lead), ...out.slice(lead + 1)] : out;
 }

@@ -19,10 +19,11 @@ import { isImeComposing } from "@/ui/design/utils/composerKeys";
 import { formatRelativeTime } from "@/ui/design/utils/relativeTime";
 import { CommentThreads, PeekFor, type CommentThreadsProps } from "@/ui/extensions/host";
 import type { ActionItemManualUpdateKind, ActionItemUpdate } from "@/runtime/types/projects";
-import type { ActionItem } from "./actionBoardModel";
 import { useActionItemUpdates } from "./actionBoardStore";
 import { MANUAL_UPDATE_KINDS, updateKindSpec } from "./ActionBoardLatestUpdateMark";
 import { usePhoneBoard } from "./usePhoneBoard";
+import { TicketOwnerNamesSource, useTicketOwnerDisplay } from "./ticketOwnerNames";
+import { ownerChangeText, type ActionItem } from "./actionBoardModel";
 
 const DEFAULT_VISIBLE_UPDATES = 3;
 
@@ -77,6 +78,9 @@ function UpdateEntryRow({
   const age = formatRelativeTime(entry.createdAt);
   const exact = formatExactTimestamp(entry.createdAt);
   const findingCount = entry.findings.length;
+  // T-981 r3 (real-app D): an owner change names the owner, never the stored id.
+  const ownerDisplay = useTicketOwnerDisplay();
+  const line = ownerChangeText(entry.kind, entry.body, (id) => ownerDisplay(projectId, id));
 
   return (
     <li
@@ -94,7 +98,7 @@ function UpdateEntryRow({
       <div className="lens-upd-body">
         {phone && entry.author && <strong className="lens-board-mobile-author">{entry.author}</strong>}
         <div className="lens-upd-line">
-          <span>{entry.body}</span>
+          <span title={line.title}>{line.text}</span>
           {findingCount > 0 ? (
             <button
               type="button"
@@ -134,12 +138,12 @@ function UpdateEntryRow({
   );
 }
 
-export function ActionBoardUpdates({ item }: { item: Pick<ActionItem, "id" | "ref" | "egregoreProjectId"> }) {
+export function ActionBoardUpdates({ item, composeOnly }: { composeOnly?: boolean; item: Pick<ActionItem, "id" | "ref" | "egregoreProjectId"> }) {
   const phone = usePhoneBoard();
-  const { updates, loading, error, addUpdate } = useActionItemUpdates(item.id);
   const [showAll, setShowAll] = useState(false);
   const [expandedFindings, setExpandedFindings] = useState<Record<string, boolean>>({});
   const [composing, setComposing] = useState(false);
+  const { updates, loading, error, addUpdate } = useActionItemUpdates(composeOnly && !composing ? null : item.id);
   const [kind, setKind] = useState<ActionItemManualUpdateKind>("note");
   const [body, setBody] = useState("");
   const [findingsText, setFindingsText] = useState("");
@@ -220,9 +224,10 @@ export function ActionBoardUpdates({ item }: { item: Pick<ActionItem, "id" | "re
 
   return (
     <section className="lens-task-section lens-upd-sec" aria-label="Updates">
+      <TicketOwnerNamesSource projectIds={[item.egregoreProjectId]} />
       <header className="lens-task-section-head lens-upd-head">
-        <span className="lens-task-section-label">Updates</span>
-        {updates.length > 0 ? <span className="lens-task-count">{updates.length}</span> : null}
+        <span className="lens-task-section-label">{composeOnly ? "Progress" : "Updates"}</span>
+        {!composeOnly && updates.length > 0 ? <span className="lens-task-count">{updates.length}</span> : null}
         <button
           type="button"
           className="lens-upd-add"
@@ -330,7 +335,7 @@ export function ActionBoardUpdates({ item }: { item: Pick<ActionItem, "id" | "re
         </p>
       ) : null}
 
-      {visibleUpdates.length > 0 ? (
+      {!composeOnly && visibleUpdates.length > 0 ? (
         <ul className="lens-upd-log" aria-label="Ticket updates">
           {visibleUpdates.map((entry) => (
             <UpdateEntryRow
@@ -347,7 +352,7 @@ export function ActionBoardUpdates({ item }: { item: Pick<ActionItem, "id" | "re
         </ul>
       ) : null}
 
-      {hiddenCount > 0 ? (
+      {!composeOnly && hiddenCount > 0 ? (
         <button
           type="button"
           className="lens-upd-more"
@@ -420,7 +425,7 @@ export function ActionBoardDiscussion(props: CommentThreadsProps) {
       {emptyReady ? (
         <section className="lens-task-section lens-upd-disc-empty" aria-label="Discussion">
           <div className="lens-upd-disc-one">
-            <span className="lens-task-section-label">Discussion</span>
+            <span className="lens-task-section-label">{props.label === "Ticket comments" ? "Comments" : "Discussion"}</span>
             <span className="lens-upd-disc-count" aria-label="No comments">0</span>
             <span className="lens-upd-disc-faint">No comments yet.</span>
           </div>

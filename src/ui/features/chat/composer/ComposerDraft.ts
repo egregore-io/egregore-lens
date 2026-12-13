@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef } from "react";
+import type { ChatInput } from "@/ports/chat/ChatPort";
 import {
   revokeAttachmentPreview,
   type ComposerImageAttachment,
@@ -17,6 +18,7 @@ export class ComposerDraft {
   private attemptCount = 0;
   private listeners = new Set<() => void>();
   private retired = false;
+  voiceContext?: ChatInput["voiceContext"];
   private state = {
     text: "",
     attachments: [] as ComposerImageAttachment[],
@@ -39,6 +41,7 @@ export class ComposerDraft {
   }
 
   setText(text: string) {
+    this.voiceContext = undefined;
     this.update({ text, textRevision: this.state.textRevision + 1 });
   }
 
@@ -76,6 +79,7 @@ export class ComposerDraft {
   }
 
   dispose() {
+    this.voiceContext = undefined;
     this.retired = true;
     this.state.attachments.forEach(revokeAttachmentPreview);
     this.state = { text: "", attachments: [], textRevision: this.state.textRevision + 1, submitting: false, attachmentError: null };

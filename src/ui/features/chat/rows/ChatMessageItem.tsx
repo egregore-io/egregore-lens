@@ -9,8 +9,24 @@
 //   "bubble-end"   — user-side turn
 //
 // Row kinds compose this; none of them re-own message chrome.
-import type { ReactElement, ReactNode } from "react";
+import { createContext, useContext, useMemo, type ReactElement, type ReactNode } from "react";
+import type { AssistantMarkdownComponents } from "../rendering/StreamdownMarkdown";
 import "./rows.css";
+
+/** Optional display control next to Copy, independent of composer permissions. */
+type MessageAccessory = {
+  action: ReactNode;
+  paragraphs?: AssistantMarkdownComponents;
+  plain?: () => ReactNode;
+};
+type MessageAccessoryFactory = (body: string, role: string, authorKind?: string) => MessageAccessory | undefined;
+export const ChatMessageAccessoryContext = createContext<MessageAccessoryFactory | null>(null);
+
+export function useMessageAccessory(body: string, settled: boolean, role: string, authorKind?: string) {
+  const create = useContext(ChatMessageAccessoryContext);
+  return useMemo(() => settled && body.trim() ? create?.(body, role, authorKind) : undefined,
+    [create, body, settled, role, authorKind]);
+}
 
 export type ChatItemAuthor = {
   id: string;

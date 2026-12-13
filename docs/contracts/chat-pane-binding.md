@@ -1,5 +1,17 @@
 # Chat Pane Binding Contract — standard-contract spec
 
+## Authored mentions (T-981)
+
+On desktop and phone, Nexus channel and DM inputs and their block-answer
+fields use C40's mention grammar and chips. At Send only the author's text
+and answers are routing input, never generated quotes, headers or attachment
+metadata. One primary send carries the combined message. Its accepted
+receipt permits one additional Nexus DM per unique live mentioned agent not
+already addressed, with only the authored text. No additional send on
+refusal, uncertain receipt, or changed authority. Missing or ambiguous names
+are reported separately; secondary errors do not retry the primary.
+Agent session inputs (including their peeks) stay literal under T-1303.
+
 Status: SPEC IN PROGRESS (2026-07-06)
 Tracker row: C13 in /home/developer/Projects/egregore-lens/docs/contracts/00-index.md
 Origin: side-chat panes mirrored the active chat because pane identity was inferred from ambient session state or mutable params instead of an explicit chat target.
@@ -97,6 +109,34 @@ visit when the chat supplies a source witness: retained rows on a
 replacement Gateway cannot contribute, and an outgoing message carrying a
 quote or a reply is fenced to that source. Previously sent quotes and replies
 still render on every surface.
+
+### Settled message accessory (T-1311)
+
+A chat owner may supply `ChatMessageAccessoryContext` beside Copy. The
+optional renderer receives the role, author kind if present, and settled message body, excluding reply
+and quote cards and attachment metadata. It grants no composer, reply or
+execution authority. Without a provider, rows stay unchanged.
+
+One Play/Stop button beside Copy reads the full settled assistant reply,
+including agent channel and DM posts. No paragraph controls or menu shortcut.
+Read prose, list items, table cells and code in source order. Highlight only
+the sounding block with a subtle fill. Human, notice, system and tool rows
+never offer playback. One successor may synthesize ahead; Stop cancels both.
+The realtime peer drains PCM independently of playback (60 seconds maximum
+per turn), so a later transcript cannot discard frames waiting on the client.
+Visibility may pre-connect one short-lived desktop Codex realtime peer without
+message text or microphone access. Only an explicit click selects a binding and
+sends plain text by name and revision to `model_speak` in sentence order,
+at most 240 characters per segment. `model_pull` returns bounded WAV
+frames or progress, never a whole-message blob. Audio is unlocked on tap
+and scheduled on the playback clock. Stop, replacement and disposal retire
+pending replies and release playback. Only the managed Kokoro default can
+prefer Codex realtime; cold or failed starts use Kokoro without replaying audio.
+Codex receives delimited passage data. Final assistant transcripts are checked
+after streaming: over 5% word edits or missing text disables Codex read-aloud
+for this Lens provider session, without logging content or replaying heard audio.
+Shutdown retires active, connecting and idle peers and their child processes.
+Only failure of the resulting route shows “Voice unavailable”.
 
 ## 1. Resolver id law
 
@@ -253,6 +293,9 @@ attention toast and Projects Needs you rows. Those seats suppress countdowns
 and pane shortcuts. URL elicitations expose a sign-in link and use the same
 guarded responder for confirmation or decline. Offer replacement unmounts
 the previous offer's controls and drafts.
+Permission toasts show the intersection of provider options and allowed control
+actions in provider order, with their original scope labels. Session grants
+must be offered explicitly; never infer them from persistent grants.
 
 A plugin conversation can supply `addOns.controlRequests.requests` and an optional `addOns.controlRequests.settledNotice` through its chat plane. The composer shows unresolved entries for its bound session (with a queue pager when multiple requests wait) and a quiet auto-retiring settled line once no pending request remains. Each control row and action button is keyed by its full offer identity (including gateway, agent, session, runtime, stream incarnation, offer sequence, request ID, and monotonic open instance) and guarded against held pointer/keyboard press releases across request replacement or reconnect reuse, so settling or replacing one request can never leak drafts or activate its replacement without a fresh press. Each entry owns its action labels, optional tones/shortcuts, deadline, expandable details, optional structured form prompt (`kind: "form"`, `formPrompt` fields supporting single-select, multi-select, paired `_other` text companions, boolean, text, and number inputs with per-request draft isolation and required/non-empty Accept gating), submission state and responder. Multi-question sets carry an explicit `formPrompt.layout = "questions"` signal (shared between chat and Needs you) and render one question per page—grouping unpaired `<id>_other` write-in companions onto their base question page—using the shared keyboard-safe `AuxActionCardPager` with page state and held-press guards keyed by exact `${key}\0${requestId}` identity, Enter advancing with focus moved to the next page's control, and user focus preserved outside the card; single-question cards and ordinary multi-field MCP forms (`layout: "form"` or omitted) remain unpaged with all fields and submit visible immediately. Keyboard shortcuts `1`–`4` fire only when no text input or dialog is focused and stay scoped to the owning pane. A click passes the offered action ID (and structured `content` payload for form accepts) to that responder. The provider must verify that the captured request, lane and source still match before delivering the answer. Native sessions continue to consume the session control store.
 
@@ -363,6 +406,15 @@ stable presentation row ID. The source must recheck its exact lane, operation,
 and current viewer before admitting it. An unconfirmed outcome never opens a
 fresh send. The retry keeps the row and must not consume the current draft.
 
+## Reading during streaming
+
+The shared message view follows a newly opened conversation to its latest
+row. Once the reader moves away from the bottom, the view stays detached.
+Neither incoming tokens, submitted rows, layout measurements nor a shorter
+document imply an intent to follow. The reader can return to the actual
+bottom or choose **Jump to latest**. This applies to both desktop and touch
+input, including momentum after release. See `tests/browser/chat-follow.mjs`.
+
 ## Composer event routing
 
 `lens:composer-set-draft` and `lens:composer-focus` route to one exact owning,
@@ -391,3 +443,50 @@ sharing a `sessionId` or `surfaceId`.
   primary scope, most recent interaction, then mount order).
 - Deferred `requestAnimationFrame` focus revalidates exact ownership and
   display state when the callback executes, not only when scheduling it.
+
+## Global permission attention
+
+Needs You, inline chat controls and the waiting overlay share one authenticated
+permissions snapshot per renderer. No mounted chat, roster membership, online
+status or specific harness is required for local requests. A fresh snapshot
+supersedes pending rows; preserve an in-flight answer only for the same offer.
+Never replay an answer after a gap, change of authority or reconnect.
+
+## Draft edit actions (T-1311)
+
+On phones with speech input, an empty idle draft replaces the disabled
+Send icon in place with Record. Recording exposes Stop. Text, attachments,
+pending sends and session Stop retain their normal actions.
+The shared desktop composer accepts an optional `draftAction` beside Send for a
+writable, store-backed draft. A captured selection belongs to that displayed
+composer and that draft's exact text and revision. A replacement is a normal
+text edit, not a send, an attachment or a command. An intervening edit (even
+edit-and-undo), submission, owner change or hidden composer invalidates it.
+
+Nexus supplies a microphone action. Phone dictation defaults to Android SpeechRecognizer
+or browser SpeechRecognition, started on the tap without a model probe. Interim words
+preview only; the final transcript is inserted raw. The draft guard
+still applies. No implicit switch to another audio provider.
+
+On desktop or with High quality selected on phone, a tap captures the draft, obtains a
+registry entry for speech-to-text and only after `model_ready` requests microphone access.
+The local tracked supervisor can return a warming indication on binding.
+While warming, both controls show “Voice starting…” and repeat only the
+binding check for up to 15 minutes. Cancel or a changed binding stops the
+operation. Do not capture, queue or replay media while warming. Continue
+the original tap once ready. Fresh profiles use the desktop supervisor;
+an explicitly saved list, including an empty list, overrides these defaults.
+The plugin binds `model_listen` to the model name and revision. Ordered
+`model_upload` frames stream as recorded. Finishing, or reaching 60 seconds,
+requests `model_finish`; only a current draft may accept the final result.
+Managed Whisper receives terminology and up to 800 characters of recent prose
+from the originating conversation. Only explicit Send of a dictated draft tags
+the primary session prompt or bus message with `metadata.origin = "voice"`
+and `voiceContext` (cue “sorry”, up to 1024 characters each before, in and after
+the captured selection). Gateway owns cleanup at send time. Ordinary typed
+sends omit this metadata. Dictation never submits the draft.
+Cancel, unmount or backgrounding discards capture and invalidates late results.
+Background interruption, including during warm-up, leaves a visible retry
+prompt on the mounted composer. Recording requires a fresh tap.
+Audio stays transient, with a 6 MiB binary limit.
+The operator reviews the inserted text and sends it separately.

@@ -658,8 +658,18 @@ export function createNexusAgentPeekSession(
     stopped = false;
     const laneKey = runtime.sessionLaneKey(memberName, authority);
     let lastStream = runtime.sessionStream.getSnapshot(laneKey);
-    const releaseObserver = runtime.retainSessionObserver?.(memberName, authority.sessionId, authority);
-    const releaseHookWatch = runtime.hookRequests.watchLane(authority);
+    let releaseObserver: (() => void) | undefined;
+    let releaseHookWatch: (() => void) | undefined;
+    const beginLive = () => {
+      if (stopped) return;
+      releaseObserver = runtime.retainSessionObserver?.(memberName, authority.sessionId, authority);
+      releaseHookWatch = runtime.hookRequests.watchLane(authority);
+      void runtime.bootstrapSession?.(memberName, authority.sessionId, true, authority)?.catch(() => undefined);
+    };
+    // Render cached rows immediately. A second tap opens the full conversation,
+    // which owns the live observer and history request in that case.
+    const phone = typeof document !== "undefined" && document.documentElement.hasAttribute("data-lens-phone");
+    const timer = phone ? setTimeout(() => { if (currentOpenMember()) beginLive(); }, 300) : undefined;
     const offStore = runtime.store.subscribe(recompute);
     const offStream = runtime.sessionStream.subscribe(() => {
       const nextStream = runtime.sessionStream.getSnapshot(laneKey);
@@ -669,6 +679,7 @@ export function createNexusAgentPeekSession(
     });
     const offHooks = runtime.hookRequests.subscribe(recompute);
     cleanupFns = [
+      () => clearTimeout(timer),
       () => releaseObserver?.(),
       () => releaseHookWatch?.(),
       offStore,
@@ -676,7 +687,7 @@ export function createNexusAgentPeekSession(
       offHooks,
     ];
     void runtime.restoreKeptSession?.(memberName, authority)?.catch(() => undefined);
-    void runtime.bootstrapSession?.(memberName, authority.sessionId, true, authority)?.catch(() => undefined);
+    if (!phone) beginLive();
     currentSnapshot = buildSnapshot();
   };
 

@@ -6,6 +6,7 @@ import {
 import { FILES_SURFACE_ID, FILES_SURFACE_TITLE } from "@/ui/features/files/filesSurface";
 import { BROWSER_SURFACE_ID, BROWSER_SURFACE_TITLE } from "@/ui/features/browser/browserSurface";
 import { LOCAL_ELECTRON_TERMINAL_PROVIDER_ID } from "@/ui/terminal/provider/electronTerminalProvider";
+import { egregoreChatEnabled } from "@/lib/buildFeatures";
 
 export function registerNativePanePickerContributions(): void {
   if (nativePanePickerContributionsRegistered()) return;
@@ -78,15 +79,17 @@ export function registerNativePanePickerContributions(): void {
     },
   });
 
-  registerPanePickerContribution({
-    id: "core.side-chat",
-    owner: "core",
-    title: "Side chat",
-    description: "Start a side conversation",
-    icon: "MessageSquarePlus",
-    category: "core",
-    open: { surfaceId: "chat" },
-  });
+  if (egregoreChatEnabled) {
+    registerPanePickerContribution({
+      id: "core.side-chat",
+      owner: "core",
+      title: "Side chat",
+      description: "Start a side conversation",
+      icon: "MessageSquarePlus",
+      category: "core",
+      open: { surfaceId: "chat" },
+    });
+  }
 
   registerPanePickerContribution({
     id: "core.notes",

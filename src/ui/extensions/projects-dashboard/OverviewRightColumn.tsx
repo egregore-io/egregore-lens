@@ -1,4 +1,5 @@
 import { useEffect, useState, type ReactNode } from "react";
+import { egregoreChatEnabled } from "@/lib/buildFeatures";
 import { ChevronDown, ChevronUp, FileText, Folder, UserRound } from "lucide-react";
 import { useLensRuntimeOptional } from "@/runtime";
 import type { ProjectFleetCompaction } from "@/ports";
@@ -82,7 +83,7 @@ export function useOverviewFleet({ projectId, detail, sessions, onOpenSession }:
     if (connected) rows.push(row);
   }
   // A saved conversation alone makes no claim about an idle agent.
-  for (const session of sessions ?? []) {
+  for (const session of egregoreChatEnabled ? sessions ?? [] : []) {
     if (session.project_id !== projectId || session.archived_at || (!session.is_running && !session.awaiting_assistant)) continue;
     const label = session.agent_name?.trim() || session.profile_name?.trim() || session.title?.trim() || session.id;
     rows.push({ id: session.id, name: label, text: session.title !== label ? session.title || null : null,
@@ -90,7 +91,7 @@ export function useOverviewFleet({ projectId, detail, sessions, onOpenSession }:
   }
   if (manager) rows.sort((a, b) => Number(b === manager) - Number(a === manager));
   const working = rows.filter(row => row.state === "working").length;
-  const sourceUnknown = !project || sessions === null || (links.length > 0 && !hasFleetProvider);
+  const sourceUnknown = !project || (egregoreChatEnabled && sessions === null) || (links.length > 0 && !hasFleetProvider);
   const partial = sourceUnknown || members.some(member =>
     member.state === "unavailable" || member.state === "unresolved" || (member.state === "online" && !member.activity),
   );

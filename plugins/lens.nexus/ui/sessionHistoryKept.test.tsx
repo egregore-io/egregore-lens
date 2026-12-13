@@ -568,6 +568,31 @@ it("the last release publishes exact parking to the observer backend before warm
   }
 });
 
+it("regression backs off automatic model reads for an unreachable peer but lets a user retry", async () => {
+  let calls = 0;
+  const { ui } = setup(verb => {
+    if (verb === "models") {
+      calls++;
+      throw new Error("503 peer_unreachable");
+    }
+  });
+  await ui.store.refresh();
+  const automatic = () => ui.refreshSessionModelCatalog(target, authority, { reuseWarm: true });
+  await expect(automatic()).rejects.toThrow("peer_unreachable");
+  await automatic().catch(() => {});
+  expect(calls).toBe(1);
+  await expect(ui.refreshSessionModelCatalog(target, authority)).rejects.toThrow("peer_unreachable");
+  expect(calls).toBe(2);
+  vi.useFakeTimers();
+  try {
+    vi.advanceTimersByTime(61_000);
+    await expect(automatic()).rejects.toThrow("peer_unreachable");
+    expect(calls).toBe(3);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 it("deduplicates eager warm /models calls while keeping explicit refreshes fresh", async () => {
   let calls = 0;
   const { ui } = setup(verb => {

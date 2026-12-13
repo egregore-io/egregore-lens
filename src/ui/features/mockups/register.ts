@@ -2,6 +2,7 @@ import { LayoutTemplate } from "lucide-react";
 import { registerPaneContribution, type PaneContribution } from "@/ui/workbench/protocol";
 import { MockupsSurface } from "./MockupsSurface";
 import { MOCKUPS_SURFACE_ID, MOCKUPS_SURFACE_TITLE } from "./mockupsSurface";
+import { mockupsSurfaceState } from "./mockupsSurfaceState";
 
 // Opened only by opening a mock-up (C47 P2): there is deliberately no
 // New pane picker contribution for this pane.
@@ -23,6 +24,7 @@ export const mockupsPaneContribution: PaneContribution = {
   cardinality: 1,
   headerInset: "offset",
   detachable: true,
+  instanceState: mockupsSurfaceState,
   Render: MockupsSurface,
 };
 

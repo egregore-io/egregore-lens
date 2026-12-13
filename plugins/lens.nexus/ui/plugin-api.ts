@@ -284,6 +284,7 @@ export type ProjectActionItemsSource = {
 
 /** Copy of the host's comment delivery request (C35/C40): frozen plain data. */
 export type ProjectCommentDeliveryInput = Readonly<{
+  voiceContext?: import("@/ports/chat/ChatPort").ChatInput["voiceContext"];
   link: ProjectIntegrationRuntimeLink;
   message: string;
   idempotencyKey: string;
@@ -305,6 +306,7 @@ export type ProjectFileOwnerAgent = Readonly<{
 
 export type ProjectFileOwnerDeliveryInput = Readonly<
   Pick<ProjectFileOwnerAgent, "gatewayUrl" | "agentId" | "node"> & {
+    voiceContext?: import("@/ports/chat/ChatPort").ChatInput["voiceContext"];
     label?: string;
     message: string;
     idempotencyKey: string;

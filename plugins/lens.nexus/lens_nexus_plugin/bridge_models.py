@@ -437,7 +437,29 @@ class NexusActiveAgentsResult(_Camel):
     agents: list[NexusActiveAgent] = Field(default_factory=list)
 
 
-class NexusDmAgentArgs(_Camel):
+class NexusVoiceContext(_Camel):
+    model_config = ConfigDict(extra="forbid")
+    before: StrictStr = Field(default="", max_length=1024)
+    selection: StrictStr = Field(default="", max_length=1024)
+    after: StrictStr = Field(default="", max_length=1024)
+    cue: Literal["sorry"] = "sorry"
+
+
+class NexusVoiceMetadata(_Camel):
+    model_config = ConfigDict(extra="forbid")
+    origin: Literal["voice"]
+    voice_context: NexusVoiceContext = Field(alias="voiceContext")
+
+
+class _VoiceSendArgs(_Camel):
+    metadata: NexusVoiceMetadata | None = None
+
+    def voice_options(self) -> dict[str, Any]:
+        # Leave ordinary sends (including the portable SDK call) unchanged.
+        return {"metadata": self.metadata.model_dump(by_alias=True)} if self.metadata else {}
+
+
+class NexusDmAgentArgs(_VoiceSendArgs):
     """One DM to one agent by its stable id, for a Lens comment delivery.
 
     ``expectedGatewayUrl`` is the runtime link's captured source: the DM is
@@ -795,7 +817,7 @@ class NexusThreadHistoryCachedArgs(NexusHistoryArgs, _GatewaySelectorArgs):
     expected_gateway_url: StrictStr = Field(alias="expectedGatewayUrl")
 
 
-class NexusPostArgs(_GatewaySelectorArgs):
+class NexusPostArgs(_GatewaySelectorArgs, _VoiceSendArgs):
     thread: str
     message: str
     client_message_id: StrictStr | None = Field(default=None, alias="clientMessageId", pattern=r"^[A-Za-z0-9._:-]{1,128}$")
@@ -811,12 +833,12 @@ class NexusDmHistoryArgs(NexusHistoryArgs, _GatewaySelectorArgs):
     pass
 
 
-class NexusDmArgs(_GatewaySelectorArgs):
+class NexusDmArgs(_GatewaySelectorArgs, _VoiceSendArgs):
     name: str
     message: str
 
 
-class NexusPromptArgs(_ExactSessionMutationArgs):
+class NexusPromptArgs(_ExactSessionMutationArgs, _VoiceSendArgs):
     message: StrictStr
     client_message_id: StrictStr | None = Field(
         default=None,

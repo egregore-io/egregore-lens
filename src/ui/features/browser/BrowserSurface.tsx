@@ -13,11 +13,14 @@ import {
   useBrowserUrlOpenRequest,
 } from "@/stores/workbench/browser";
 import type { PaneContribution, PaneContributionRenderProps } from "@/ui/workbench/protocol";
+import { usePhoneDrawerClose } from "@/ui/workbench/layout/PhoneDrawerContext";
+import { BrowserDrawerControls } from "./BrowserDrawerControls";
 import { BROWSER_SURFACE_ID, BROWSER_SURFACE_TITLE } from "./browserSurface";
 import {
   browserSurfaceState,
   isAllowedBrowserUrl,
   readBrowserSurfaceState,
+  type BrowserTabScrollPosition,
 } from "./browserSurfaceState";
 import { httpFallbackFor, normalizeBrowserUrl, sameOrigin } from "./browserUrl";
 import "@/ui/features/explorer/ExplorerSurface.css";
@@ -45,6 +48,7 @@ export const browserPaneContribution: PaneContribution = {
 };
 
 const NEW_TAB_ID = "browser:new-tab";
+export const PHONE_MAX_MOUNTED_IFRAMES = 3;
 
 export function BrowserSurface({
   contract,
@@ -52,13 +56,41 @@ export function BrowserSurface({
 }: Partial<PaneContributionRenderProps>) {
   const surfaceContract = requireBrowserContract(contract);
   const sectionRef = useRef<HTMLElement>(null);
-  const { tabs, activeTabId, draftOpen } = readBrowserSurfaceState(surfaceContract.instanceState);
+  const { tabs, activeTabId, draftOpen, scrollByTabId = {} } = readBrowserSurfaceState(surfaceContract.instanceState);
   const activeTab = draftOpen ? null : tabs.find((tab) => tab.id === activeTabId) ?? tabs[0] ?? null;
   const paneId = pane?.id ?? surfaceContract.identity.surfaceId;
   // Explicit opt-in suspension for inactive tabs: never silently destroy a
   // stateful background tab on tab-count changes; users can suspend inactive
   // tabs on demand, clearly signalled in the tab strip, and reload on click.
   const [suspendedTabIds, setSuspendedTabIds] = useState<ReadonlySet<string>>(() => new Set());
+  // Bounded LRU of mounted phone iframes so switching A -> B -> A preserves
+  // guests without keeping unbounded hidden iframes alive on mobile.
+  const [phoneLruIds, setPhoneLruIds] = useState<readonly string[]>(() =>
+    activeTab ? [activeTab.id] : [],
+  );
+
+  useEffect(() => {
+    const currentId = activeTab?.id;
+    const validIds = new Set(tabs.map((tab) => tab.id));
+    setPhoneLruIds((prev) => {
+      const filtered = prev.filter((id) => validIds.has(id) && id !== currentId);
+      const next = currentId ? [currentId, ...filtered] : filtered;
+      const capped = next.slice(0, PHONE_MAX_MOUNTED_IFRAMES);
+      if (capped.length === prev.length && capped.every((id, i) => id === prev[i])) {
+        return prev;
+      }
+      return capped;
+    });
+  }, [activeTab?.id, tabs]);
+
+  const phoneMountedSet = new Set<string>(phoneLruIds.slice(0, PHONE_MAX_MOUNTED_IFRAMES));
+  if (activeTab) {
+    if (!phoneMountedSet.has(activeTab.id) && phoneMountedSet.size >= PHONE_MAX_MOUNTED_IFRAMES) {
+      const last = [...phoneMountedSet].at(-1);
+      if (last) phoneMountedSet.delete(last);
+    }
+    phoneMountedSet.add(activeTab.id);
+  }
 
   const presentTabIds = new Set(tabs.map((tab) => tab.id));
   const effectiveSuspendedTabIds = new Set<string>();
@@ -142,7 +174,29 @@ export function BrowserSurface({
       : current.activeTabId;
     clearSuspendedTab(id);
     clearSuspendedTab(nextActiveTabId);
-    surfaceContract.instanceState.patch({ tabs: remaining, activeTabId: nextActiveTabId });
+    const currentScroll = current.scrollByTabId ?? {};
+    const nextScroll = { ...currentScroll };
+    delete nextScroll[id];
+    surfaceContract.instanceState.patch({
+      tabs: remaining,
+      activeTabId: nextActiveTabId,
+      ...(Object.keys(currentScroll).length > 0 ? { scrollByTabId: nextScroll } : {}),
+    });
+  }
+
+  function recordTabScroll(tabId: string, position: BrowserTabScrollPosition) {
+    const current = readBrowserSurfaceState(surfaceContract.instanceState);
+    if (!current.tabs.some((tab) => tab.id === tabId)) return;
+    const currentScroll = current.scrollByTabId ?? {};
+    const prev = currentScroll[tabId];
+    const nextPos = {
+      x: Math.max(0, Math.round(position.x)),
+      y: Math.max(0, Math.round(position.y)),
+    };
+    if (prev && prev.x === nextPos.x && prev.y === nextPos.y) return;
+    surfaceContract.instanceState.patch({
+      scrollByTabId: { ...currentScroll, [tabId]: nextPos },
+    });
   }
 
   function openNewTab() {
@@ -187,45 +241,107 @@ export function BrowserSurface({
     setActiveBrowserTab(tab.id, existing ? current.tabs : [...current.tabs, tab]);
   };
 
+  const mobile = typeof document !== "undefined" && document.documentElement.hasAttribute("data-lens-mobile");
+  const closeDrawer = usePhoneDrawerClose();
+  const [reload, setReload] = useState(0);
+  const address = (
+    <AddressBar
+      key={draftOpen ? "new-tab" : "website"}
+      ariaLabel="Web URL"
+      autoFocus={draftOpen}
+      errorMessage="Enter a valid URL."
+      initialValue={activeTab?.source.url ?? ""}
+      leading={mobile || closeDrawer ? null : <BrowserNavigationControls webview={activeTab ? webviewKey(paneId, activeTab.id) : null} />}
+      onSubmit={openUrl}
+      placeholder="https://example.com"
+      submitLabel="Open web URL"
+      validate={isValidUrlInput}
+    />
+  );
   return (
-    <section className="browser-surface" ref={sectionRef}>
-      <AddressBar
-        key={draftOpen ? "new-tab" : "website"}
-        ariaLabel="Web URL"
-        autoFocus={draftOpen}
-        errorMessage="Enter a valid URL."
-        initialValue={activeTab?.source.url ?? ""}
-        leading={<BrowserNavigationControls webview={activeTab ? webviewKey(paneId, activeTab.id) : null} />}
-        onSubmit={openUrl}
-        placeholder="https://example.com"
-        submitLabel="Open web URL"
-        validate={isValidUrlInput}
-      />
-      <BrowserMainTabs hasWebTabs={tabs.length > 0 || draftOpen} onSelect={() => {
-        if (activeTab) setActiveBrowserTab(activeTab.id);
-      }} />
-      <BrowserWebsiteTabs
-        activeId={draftOpen ? NEW_TAB_ID : activeTab?.id ?? null}
-        contract={surfaceContract}
-        draftOpen={draftOpen}
-        hasSuspendableInactiveTabs={hasSuspendableInactiveTabs}
-        onClose={closeBrowserTab}
-        onNewTab={openNewTab}
-        onSelect={(id) => id === NEW_TAB_ID ? openNewTab() : setActiveBrowserTab(id)}
-        onSuspendInactive={suspendInactiveTabs}
-        suspendedTabIds={effectiveSuspendedTabIds}
-        tabs={tabs}
-      />
+    <section className={closeDrawer ? "browser-surface browser-drawer" : "browser-surface"} ref={sectionRef}>
+      {closeDrawer ? (
+        <BrowserDrawerControls
+          address={address}
+          activeTab={activeTab}
+          draftId={draftOpen ? NEW_TAB_ID : null}
+          tabs={tabs}
+          onClose={closeDrawer}
+          onCloseTab={closeBrowserTab}
+          onNewTab={openNewTab}
+          onSelect={setActiveBrowserTab}
+          onReload={() => setReload(value => value + 1)}
+        />
+      ) : <>
+        {address}
+        <BrowserMainTabs hasWebTabs={tabs.length > 0 || draftOpen} onSelect={() => {
+          if (activeTab) setActiveBrowserTab(activeTab.id);
+        }} />
+        <BrowserWebsiteTabs
+          activeId={draftOpen ? NEW_TAB_ID : activeTab?.id ?? null}
+          contract={surfaceContract}
+          draftOpen={draftOpen}
+          hasSuspendableInactiveTabs={hasSuspendableInactiveTabs}
+          onClose={closeBrowserTab}
+          onNewTab={openNewTab}
+          onSelect={(id) => id === NEW_TAB_ID ? openNewTab() : setActiveBrowserTab(id)}
+          onSuspendInactive={suspendInactiveTabs}
+          suspendedTabIds={effectiveSuspendedTabIds}
+          tabs={tabs}
+        />
+      </>}
       <div className="browser-content" data-testid="browser-content">
-        {tabs.length > 0 ? (
+        {mobile || closeDrawer ? (
+          tabs.length > 0 ? (
+            <>
+              {tabs
+                .filter(
+                  (tab) =>
+                    tab.id === activeTab?.id ||
+                    (!effectiveSuspendedTabIds.has(tab.id) && phoneMountedSet.has(tab.id)),
+                )
+                .map((tab) => {
+                  const isActive = tab.id === activeTab?.id;
+                  const canEmbed = isAllowedBrowserUrl(tab.source.url) && tab.source.url.startsWith("https://");
+                  return (
+                    <div
+                      key={tab.id}
+                      className="browser-phone-preview"
+                      aria-hidden={!isActive || undefined}
+                      hidden={!isActive}
+                      style={!isActive ? { display: "none" } : undefined}
+                    >
+                      {canEmbed && (
+                        <iframe
+                          key={`${reload}:${tab.id}`}
+                          className="browser-webview"
+                          title={isActive ? "Linked page" : undefined}
+                          sandbox="allow-scripts"
+                          referrerPolicy="no-referrer"
+                          src={tab.source.url}
+                        />
+                      )}
+                      {isActive && (!closeDrawer || !canEmbed) && (
+                        <a href={tab.source.url} target="_blank" rel="noopener noreferrer">
+                          Open in browser <ExternalLink size={16} />
+                        </a>
+                      )}
+                    </div>
+                  );
+                })}
+            </>
+          ) : null
+        ) : tabs.length > 0 ? (
           <BrowserTabContent
             activeTabId={activeTab?.id ?? null}
             onOpenAddress={(previousId, url) => {
               const current = readBrowserSurfaceState(surfaceContract.instanceState);
               replaceBrowserTab(previousId, freshBrowserTab(url, current.tabs));
             }}
+            onScrollCapture={recordTabScroll}
             onTabChange={updateBrowserTab}
             paneId={paneId}
+            scrollByTabId={scrollByTabId}
             suspendedTabIds={effectiveSuspendedTabIds}
             tabs={tabs}
           />
@@ -440,15 +556,19 @@ type OpenAddress = (previousId: string, url: string) => void;
 function BrowserTabContent({
   activeTabId,
   onOpenAddress,
+  onScrollCapture,
   onTabChange,
   paneId,
+  scrollByTabId,
   suspendedTabIds,
   tabs,
 }: {
   activeTabId: string | null;
   onOpenAddress: OpenAddress;
+  onScrollCapture: (tabId: string, position: BrowserTabScrollPosition) => void;
   onTabChange: (previousId: string, tab: BrowserTab) => void;
   paneId?: string;
+  scrollByTabId: Readonly<Record<string, BrowserTabScrollPosition>>;
   suspendedTabIds: ReadonlySet<string>;
   tabs: readonly BrowserTab[];
 }) {
@@ -461,8 +581,10 @@ function BrowserTabContent({
             active={tab.id === activeTabId}
             key={tab.id}
             onOpenAddress={onOpenAddress}
+            onScrollCapture={onScrollCapture}
             onTabChange={onTabChange}
             paneId={paneId}
+            savedScroll={scrollByTabId[tab.id]}
             tab={tab}
           />
         ))}
@@ -473,15 +595,19 @@ function BrowserTabContent({
 function BrowserWebView({
   active,
   onOpenAddress,
+  onScrollCapture,
   onTabChange,
   paneId,
+  savedScroll,
   tab,
 }: {
   active: boolean;
   /** Open another site's address in this tab's place (a webview and session of its own). */
   onOpenAddress: OpenAddress;
+  onScrollCapture: (tabId: string, position: BrowserTabScrollPosition) => void;
   onTabChange: (previousId: string, tab: BrowserTab) => void;
   paneId?: string;
+  savedScroll?: BrowserTabScrollPosition;
   tab: BrowserTab;
 }) {
   const ref = useRef<BrowserWebviewElement | null>(null);
@@ -657,6 +783,32 @@ function BrowserWebView({
       const owned = ownedRef.current;
       if (owned && owned.request === requestRef.current && owned.started) owned.target = hop.url;
     };
+    const restoreSavedScroll = () => {
+      if (!savedScroll || (savedScroll.x === 0 && savedScroll.y === 0)) return;
+      if (typeof webview.executeJavaScript !== "function") return;
+      void webview
+        .executeJavaScript(`window.scrollTo(${Math.round(savedScroll.x)}, ${Math.round(savedScroll.y)});`)
+        .catch(() => {});
+    };
+    const captureScroll = () => {
+      if (typeof webview.executeJavaScript !== "function") return;
+      void webview
+        .executeJavaScript("({ x: window.scrollX || 0, y: window.scrollY || 0 })")
+        .then((pos: unknown) => {
+          if (
+            pos &&
+            typeof pos === "object" &&
+            typeof (pos as { x?: unknown }).x === "number" &&
+            typeof (pos as { y?: unknown }).y === "number"
+          ) {
+            onScrollCapture(tab.id, {
+              x: (pos as { x: number }).x,
+              y: (pos as { y: number }).y,
+            });
+          }
+        })
+        .catch(() => {});
+    };
     navigators.set(surfaceId, navigate);
     webview.addEventListener("did-start-navigation", navigating);
     webview.addEventListener("did-redirect-navigation", redirected);
@@ -667,7 +819,10 @@ function BrowserWebView({
     webview.addEventListener("page-title-updated", commitNavigation);
     webview.addEventListener("did-fail-load", failed);
     webview.addEventListener("did-start-loading", started);
+    webview.addEventListener("dom-ready", restoreSavedScroll);
+    webview.addEventListener("did-stop-loading", restoreSavedScroll);
     return () => {
+      captureScroll();
       if (navigators.get(surfaceId) === navigate) navigators.delete(surfaceId);
       unregisterBrowserWebview(surfaceId, webview);
       webview.removeEventListener("did-start-navigation", navigating);
@@ -679,8 +834,10 @@ function BrowserWebView({
       webview.removeEventListener("page-title-updated", commitNavigation);
       webview.removeEventListener("did-fail-load", failed);
       webview.removeEventListener("did-start-loading", started);
+      webview.removeEventListener("dom-ready", restoreSavedScroll);
+      webview.removeEventListener("did-stop-loading", restoreSavedScroll);
     };
-  }, [guestHandle, onTabChange, surfaceId, tab]);
+  }, [guestHandle, onScrollCapture, onTabChange, savedScroll, surfaceId, tab]);
 
   // Electron fixes a webview's partition at first navigation. Mounting it
   // before host authorization creates a rejected guest that cannot recover
@@ -815,6 +972,7 @@ function unregisterBrowserWebview(id: string, webview: BrowserWebviewElement) {
 }
 
 type BrowserWebviewElement = HTMLElement & {
+  executeJavaScript?: (code: string) => Promise<unknown>;
   getTitle?: () => string;
   getURL?: () => string;
   goBack?: () => void;

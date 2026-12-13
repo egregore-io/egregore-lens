@@ -1,4 +1,5 @@
 import { type KeyboardEvent, useEffect, useRef, useState } from "react";
+import { MobileMockupFrame } from "./MobileMockupFrame";
 
 export type ComparePane = Readonly<{
   label: string;
@@ -140,7 +141,7 @@ function ComparePaneColumn({
       {pane.status === "ready" && pane.url && pane.partition ? (
         <div className="mockups-compare-stage">
           <div className="mockups-artboard" style={{ width, height }}>
-            <webview
+            {pane.partition === "lens-mobile" ? <MobileMockupFrame key={pane.url} url={pane.url} name="Compare mock-up" /> : <webview
               allowpopups={false}
               aria-label={pane.label}
               className="mockups-webview"
@@ -150,7 +151,7 @@ function ComparePaneColumn({
                 webviewRef.current = element;
               }}
               src={pane.url}
-            />
+            />}
           </div>
         </div>
       ) : (

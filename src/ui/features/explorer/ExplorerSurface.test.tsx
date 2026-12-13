@@ -482,6 +482,19 @@ describe("ExplorerSurface file-owned opens", () => {
     mockOpenPaths = [notesPath];
   };
 
+  it("desktop keeps one tree beside the draft even when Files is revealed again", () => {
+    openNotes();
+    render(<FaceHarness />);
+    const tree = screen.getByRole("region", { name: "Project files" });
+    const draft = screen.getByRole("textbox", { name: "Draft text" });
+    fireEvent.change(draft, { target: { value: "unsaved" } });
+    fireEvent.click(screen.getByRole("button", { name: "Rail Files shortcut" }));
+    expect(screen.getByRole("region", { name: "Project files" })).toBe(tree);
+    expect(screen.getByRole("textbox", { name: "Draft text" })).toBe(draft);
+    expect((draft as HTMLTextAreaElement).value).toBe("unsaved");
+    expect(openSurface).not.toHaveBeenCalled();
+  });
+
   it("opens the browser upload's host path through the existing Files pane only", async () => {
     info.kind = "remote";
     pickFilePath.mockResolvedValueOnce("/uploads/my notes.md");
@@ -492,6 +505,8 @@ describe("ExplorerSurface file-owned opens", () => {
   });
 
   it("does not let a late upload replace the file selected in the meantime", async () => {
+    document.documentElement.dataset.lensMobile = "1";
+    vi.stubGlobal("matchMedia", () => ({ matches: true, addEventListener() {}, removeEventListener() {} }));
     info.kind = "remote";
     openNotes();
     let complete!: (path: string) => void;
@@ -506,6 +521,8 @@ describe("ExplorerSurface file-owned opens", () => {
   });
 
   it("v5a: All files and an open file are sub-tabs of one Files pane that keeps its draft and title", () => {
+    document.documentElement.dataset.lensMobile = "1";
+    vi.stubGlobal("matchMedia", () => ({ matches: true, addEventListener() {}, removeEventListener() {} }));
     openNotes();
     render(<FaceHarness />);
 
@@ -534,6 +551,8 @@ describe("ExplorerSurface file-owned opens", () => {
   });
 
   it("v5a: with no open file the body is All files, and a tree click opens the file as a sub-tab in place", async () => {
+    document.documentElement.dataset.lensMobile = "1";
+    vi.stubGlobal("matchMedia", () => ({ matches: true, addEventListener() {}, removeEventListener() {} }));
     render(<FaceHarness />);
 
     expect(screen.getByRole("region", { name: "All files" })).toBeTruthy();
@@ -558,6 +577,8 @@ describe("ExplorerSurface file-owned opens", () => {
   });
 
   it("keeps a file confirmation reachable if the rail Files shortcut is used while it is pending", () => {
+    document.documentElement.dataset.lensMobile = "1";
+    vi.stubGlobal("matchMedia", () => ({ matches: true, addEventListener() {}, removeEventListener() {} }));
     openNotes();
     render(<FaceHarness />);
     fireEvent.click(screen.getByRole("button", { name: "Hold editor confirmation" }));
@@ -570,6 +591,8 @@ describe("ExplorerSurface file-owned opens", () => {
   });
 
   it("v5a: Up from a file shows it in All files with its folder revealed, then Up leaves that folder", () => {
+    document.documentElement.dataset.lensMobile = "1";
+    vi.stubGlobal("matchMedia", () => ({ matches: true, addEventListener() {}, removeEventListener() {} }));
     openNotes();
     render(<FaceHarness />);
     fireEvent.click(screen.getByRole("button", { name: "Show this file in All files" }));
@@ -629,13 +652,13 @@ describe("ExplorerSurface file-owned opens", () => {
   it("regression v5a: the tree can sit beside an open file and close again", () => {
     openNotes();
     render(<FaceHarness />);
-    fireEvent.click(screen.getByRole("button", { name: "Show file tree" }));
-
     const side = screen.getByRole("region", { name: "File tree" });
     expect(within(side).getByRole("region", { name: "Project files" })).toBeTruthy();
     expect(screen.getByRole("region", { name: "Open file" })).toBeTruthy();
     fireEvent.click(within(side).getByRole("button", { name: "Hide file tree" }));
     expect(screen.queryByRole("region", { name: "File tree" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Show file tree" }));
+    expect(screen.getByRole("region", { name: "File tree" })).toBeTruthy();
   });
   it("v5a: a pane saved as \"Editor\" is renamed Files and keeps showing its open file", () => {
     openNotes();

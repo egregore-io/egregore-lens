@@ -55,6 +55,7 @@ import { semanticDestination } from "./ActionBoardViews";
 import { linkActivation } from "@/ui/design/utils/linkActivation";
 import { isRepeatTicketClick, openTicketOnDoubleClick, ticketTargetOf, type TicketTarget } from "./actionBoardTicketOpen";
 import { useActionBoardVirtualList } from "./useActionBoardVirtualList";
+import { TicketOwnerNamesSource, useTicketOwnerDisplay } from "./ticketOwnerNames";
 import "./action-board-list.css";
 import "./action-board-i2.css";
 
@@ -191,12 +192,14 @@ export function ActionBoardList({
   const kept = useMemo(() => filterListItems(items, filter, ctx), [items, filter, ctx]);
   const includeEmpty = Boolean(onQuickCreate && !hideEmptyGroups && !search.trim() && !listFilterActive(filter));
   const filtering = Boolean(search.trim()) || listFilterActive(filter) || items.length !== whole.length;
+  const ownerDisplay = useTicketOwnerDisplay();
   const groups = useMemo(() => {
-    if (grouping === "assignee") return assigneeGroups(kept);
+    // T-981 r2.1: one group per stored id, labelled (and sorted) by the owner's name.
+    if (grouping === "assignee") return assigneeGroups(kept, (item) => ownerDisplay(item.egregoreProjectId, item.assignee.id).name);
     if (grouping === "priority") return priorityGroups(kept);
     if (grouping === "story") return storyGroups(kept, whole, filtering);
     return statusGroups(kept, ctx, includeEmpty);
-  }, [grouping, kept, whole, filtering, ctx, includeEmpty, columnsRevision]);
+  }, [grouping, kept, whole, filtering, ctx, includeEmpty, columnsRevision, ownerDisplay]);
   // Group into a story (C-107): the loose tickets picked (each with the
   // revision it was picked at), and the story's name. One submit at a time:
   // a repeat while one is in flight sends nothing, and the write door
@@ -343,6 +346,7 @@ export function ActionBoardList({
 
   const list = (
     <div className="lens-abl" data-variant={variant} data-grouping={grouping}>
+      <TicketOwnerNamesSource projectIds={scope === null ? whole.map((item) => item.egregoreProjectId) : [scope]} />
       {!hideSummary && <SummaryAndFilters counts={counts} filter={filter} setFilter={setFilter} items={whole} variant={variant} />}
       {error ? <p className="lens-board-columns-error" role="alert">{error}</p> : null}
       {rowClose.noticeBanner}
@@ -440,12 +444,16 @@ function GroupHeader({ group, folded, scope, onToggle, onOpen, quickAdd, groupin
   onToggle(): void;
   onOpen?: RowProps["onOpen"];
 }) {
+  const ownerDisplay = useTicketOwnerDisplay();
   if (group.kind === "story" && group.story) return <StoryHeader group={group} story={group.story} folded={folded} onToggle={onToggle} onOpen={onOpen} />;
   const lead = group.status ? <StatusRing status={group.status} scope={scope ?? ""} />
     : group.priority ? <PriorityGlyph quiet priority={group.priority} />
     : group.assignee ? <Identicon tone="neutral" seed={isPersonAssignee(group.assignee) ? "You" : group.assignee} className="lens-abl-av" />
     : <span className="lens-abl-av lens-abl-av-none" aria-hidden="true" />;
-  const label = <span className="lens-abl-gn" title={group.label}>{group.label}</span>;
+  // T-981 r2.1: an owner group reads by name; an unknown agent shows its id only on hover.
+  const owner = group.kind === "assignee" && group.assignee && !isPersonAssignee(group.assignee)
+    ? ownerDisplay(group.rows[0]?.egregoreProjectId ?? scope, group.assignee) : null;
+  const label = <span className="lens-abl-gn" title={owner?.title ?? group.label}>{group.label}</span>;
   return (
     <header className="lens-abl-gh" onClick={onToggle}>
       <Button variant="quiet" size="xs" type="button" className="lens-abl-gcar" aria-expanded={!folded}
@@ -454,7 +462,7 @@ function GroupHeader({ group, folded, scope, onToggle, onOpen, quickAdd, groupin
         <ChevronRight aria-hidden="true" />
       </Button>
       {scope && group.kind === "assignee" && group.assignee && !isPersonAssignee(group.assignee) ? (
-        <PeekFor openOnClick person={{ name: group.assignee, role: "Task owner", projectId: scope }}>
+        <PeekFor openOnClick person={{ name: owner && !owner.unknown ? owner.name : group.assignee, role: "Task owner", projectId: scope }}>
           <span className="lens-abl-own">{lead}{label}</span>
         </PeekFor>
       ) : <>{lead}{label}</>}
@@ -610,6 +618,9 @@ export function SummaryAndFilters({ counts, filter, setFilter, items, variant }:
     </Button>
   );
   const options = useMemo(() => filterOptions(items), [items]);
+  // T-981 r2.1: an owner filter value (a stored id) reads by name.
+  const ownerDisplay = useTicketOwnerDisplay();
+  const ownerName = (value: string) => ownerDisplay(items.find((item) => item.assignee.id === value)?.egregoreProjectId, value).name;
   const signals: ReadonlyArray<{ key: SummaryFilter; n: number; word: string; pill: ReactNode }> = [
     { key: "you", n: counts.needYou, word: "need you", pill: chip("you", <UserRound className="lens-abl-human-avatar" aria-hidden="true" />, counts.needYou, "need you") },
     { key: "review", n: counts.inReview, word: "in review", pill: chip("review", <Eye aria-hidden="true" className="lens-abl-i" />, counts.inReview, "in review") },
@@ -642,17 +653,17 @@ export function SummaryAndFilters({ counts, filter, setFilter, items, variant }:
               name={(value) => value === NO_TYPE ? "No type" : value.charAt(0).toUpperCase() + value.slice(1)}
               chosen={filter.types} onChange={(types) => setFilter({ ...filter, types })} />
             <FilterMenu label="Assignee" icon={<User aria-hidden="true" className="lens-abl-i" />} values={options.assignees}
-              name={(value) => value === "" ? "No one" : isPersonAssignee(value) ? `${value} (you)` : value}
+              name={(value) => value === "" ? "No one" : isPersonAssignee(value) ? `${value} (you)` : ownerName(value)}
               chosen={filter.assignees} onChange={(assignees) => setFilter({ ...filter, assignees })} />
             <FilterMenu label="Priority" icon={<Flag aria-hidden="true" className="lens-abl-i" />} values={options.priorities}
               name={(value) => PRIORITY_LABEL[value as ActionPriority]}
               chosen={filter.priorities as ReadonlySet<string>} onChange={(priorities) => setFilter({ ...filter, priorities: priorities as ReadonlySet<ActionPriority> })} />
             <FilterMenu label="Tags" icon={<Tag aria-hidden="true" className="lens-abl-i" />} values={options.tags}
               name={(value) => value} chosen={filter.tags} onChange={(tags) => setFilter({ ...filter, tags })} />
-            <FilterMenu all label="Filter" icon={<Filter aria-hidden="true" className="lens-abl-i" />} filter={filter} options={options} setFilter={setFilter} />
+            <FilterMenu all label="Filter" icon={<Filter aria-hidden="true" className="lens-abl-i" />} filter={filter} options={options} setFilter={setFilter} ownerName={ownerName} />
           </>
         ) : variant === "toolbar" ? (
-          <FilterMenu all label="Filter" icon={<Filter aria-hidden="true" className="lens-abl-i" />} filter={filter} options={options} setFilter={setFilter} quick={quick} />
+          <FilterMenu all label="Filter" icon={<Filter aria-hidden="true" className="lens-abl-i" />} filter={filter} options={options} setFilter={setFilter} quick={quick} ownerName={ownerName} />
         ) : null}
         {listFilterActive(filter) && (
           <Button variant="quiet" size="xs" type="button" className="lens-abl-clear" aria-label="Clear filters" onClick={() => setFilter(EMPTY_LIST_FILTER)}>
@@ -728,6 +739,8 @@ function usePillFold(enabled: boolean, total: number) {
 type FilterMenuProps =
   | { all?: false; label: string; icon: ReactNode; values: readonly string[]; name(value: string): string; chosen: ReadonlySet<string>; onChange(next: ReadonlySet<string>): void }
   | { all: true; label: string; icon: ReactNode; filter: ListFilter; options: ReturnType<typeof filterOptions>; setFilter(next: ListFilter): void;
+      /** An owner value (a stored id) as it reads (T-981 r2.1). */
+      ownerName?(value: string): string;
       /** Quick pills that did not fit the toolbar's row, offered here instead. */
       quick?: ReadonlyArray<{ key: string; label: string; checked: boolean; select(): void }> };
 
@@ -749,7 +762,7 @@ function FilterMenu(props: FilterMenuProps) {
         set: (tags: ReadonlySet<string>) => props.setFilter({ ...props.filter, tags }) },
       { label: "Type", values: props.options.types, chosen: props.filter.types, name: (v: string) => (v === NO_TYPE ? "No type" : v),
         set: (next: ReadonlySet<string>) => props.setFilter({ ...props.filter, types: next }) },
-      { label: "Assignee", values: props.options.assignees, chosen: props.filter.assignees, name: (v: string) => v || "No one",
+      { label: "Assignee", values: props.options.assignees, chosen: props.filter.assignees, name: (v: string) => v ? (props.ownerName?.(v) ?? v) : "No one",
         set: (next: ReadonlySet<string>) => props.setFilter({ ...props.filter, assignees: next }) },
       { label: "Priority", values: props.options.priorities, chosen: props.filter.priorities as ReadonlySet<string>,
         name: (v: string) => PRIORITY_LABEL[v as ActionPriority],
@@ -968,6 +981,7 @@ export function Talk({ taskId, discussion }: { taskId: string; discussion: Discu
 }
 
 export function Owner({ item, reviewing }: { item: ActionItem; reviewing: boolean }) {
+  const ownerDisplay = useTicketOwnerDisplay();
   const id = item.assignee.id;
   const linkedReviewer = item.activeReview?.reviewerId?.trim() || "";
   if (!id && !linkedReviewer) {
@@ -991,11 +1005,14 @@ export function Owner({ item, reviewing }: { item: ActionItem; reviewing: boolea
   ) : null;
   if (!id && reviewerBadge) return reviewerBadge;
   const you = isPersonAssignee(id);
-  const name = you ? "you" : id;
+  // T-981 r2.1: an agent owner reads by name; an unknown agent shows its id only on hover.
+  const shown = you ? null : ownerDisplay(item.egregoreProjectId, id);
+  const name = you ? "you" : shown!.name;
+  const hover = you ? name : shown!.title;
   // Legacy fallback when no reviewed_by link exists yet.
   const eye = reviewing && !you && !linkedReviewer;
   const face = (
-    <span className="lens-abl-own" title={eye ? `In review with ${name}` : `Owner: ${name}`}>
+    <span className="lens-abl-own" title={eye ? `In review with ${hover}` : `Owner: ${hover}`}>
       <span className="lens-abl-oav">
         <Identicon tone="neutral" seed={you ? "You" : id} className="lens-abl-av" />
         {eye ? <i className="lens-abl-rv lens-identity-signal" aria-hidden="true"><Eye /></i> : null}
@@ -1004,7 +1021,7 @@ export function Owner({ item, reviewing }: { item: ActionItem; reviewing: boolea
     </span>
   );
   const ownerNode = you ? face : (
-    <PeekFor openOnClick person={{ name: id, role: "Owner of this task", projectId: item.egregoreProjectId || null }}>
+    <PeekFor openOnClick person={{ name: shown!.unknown ? id : shown!.name, role: "Owner of this task", projectId: item.egregoreProjectId || null }}>
       {face}
     </PeekFor>
   );

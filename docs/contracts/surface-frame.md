@@ -31,7 +31,8 @@ surface supplies only its INDIVIDUAL items, as data. One row, about 36 px:
 - v23 rail header: the right rail's tab strip is its header. A lone rail
   pane (no pair, not expanded) has its row seated at the end of the strip,
   without its identity (the tab names it): the pane's items, then the
-  corner capsule. It draws no second row of its own. When two rail panes
+  corner capsule. Mock-ups keeps its toolbar below the strip to preserve tab navigation.
+  When two rail panes
   are paired in a split, each draws its own row; an expanded rail pane
   draws its own row too, so Restore is on it.
 - v23 rail pair: Split right / Split down in the right rail pair the pane
@@ -140,7 +141,7 @@ A surface declares, from inside its render, with a memoised value:
 
 ```ts
 useSurfaceHeader({
-  identity?: { mark?, title?, crumb?, card? },        // card: details on hover/click
+  identity?: { mark?, title?, crumb?, card?, phoneAgent? }, // phoneAgent: bound sheet identity, settings and inbox
   items?: [{ id, label, icon?, state?, tone?, kind?: "item" | "tool",
              display?: "chip" | "text" | "icon", onSelect?, pressed?,
              options?: [{ id, label, icon?, selected, onSelect, disabled? }],
@@ -188,14 +189,16 @@ useSurfaceHeader({
 | Ticket, rail and pop-up (`actionBoardTicketHeader.tsx`) | status ring, number | title (folds first), owner picker, priority, update age, Edit | the ticket's own Pop out; the pop-up's Dock and Link; the body keeps its reading title, status and type chips. Its owner, priority, age and Edit appear only in the frame |
 | File viewer (`FileViewer.tsx`) | path crumb, file name (in the Files rail: the pane's own "Files"; the path and owner move to the hover strip, T-1019) | saved state while editing, Find opens the mounted source editor's search field in either keymap | frame-row Read \| Edit; the labeled switch is always in the file pane, including the right rail |
 
-**T-1019 — Files is one rail element (files-v5a).** There is no separate
-Editor. The Files pane has one sub-tab row: Up and **All files** at the left
-edge, then one tab per open file. The body shows what is highlighted: All
-files shows the project tree (open files carry a dot); a file tab shows that
-file, read or edited in place, NERDTree style. The tree can also sit beside an
-open file, collapsible from the file's left edge. Up with a file highlighted
-shows that file in All files with its folder revealed; Up in All files leaves
-the current folder. The path (editable) and the file owner sit in a strip that
+**T-1271 — Files owns the editor.** Desktop Files shows the project and
+working-folder tree beside the active editor by default. Up reveals the
+file, All files focuses the tree, and collapsing it leaves the same editor
+mounted. On phones All files and the selected file share the full width
+in turn. Code, Markdown, PDF, contributed editors including Slides, and plain HTML
+use the same Files header tabs. C47 mock-ups open in their own right drawer. The tree follows
+the selected path on each visit without undoing later manual folder changes.
+Files retains open paths, folder expansion and up to 32 recent tree and reader
+scroll offsets in its surface snapshot. Reader offsets belong to a path and view.
+The path (editable) and the file owner sit in a strip that
 shows on hover under the sub-tabs and docks when pinned; the frame row keeps
 the pane's own identity, "Files", with the file tools. The pane is always
 titled Files; layouts saved with the old "Editor" title still restore to the

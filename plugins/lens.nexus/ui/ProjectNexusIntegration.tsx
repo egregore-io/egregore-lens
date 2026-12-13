@@ -168,6 +168,7 @@ export type ProjectNexusUi = {
    * receipt (`nexus.dm_agent`). Absent on a UI that cannot send comments.
    */
   sendAgentDm?(input: {
+    voiceContext?: ProjectCommentDeliveryInput["voiceContext"];
     agentId: string;
     name: string;
     node?: string;
@@ -741,6 +742,7 @@ export async function sendProjectNexusComment(
       agentId: resolved.member.agentId!,
       name: resolved.member.name,
       message: input.message,
+      ...(input.voiceContext && { voiceContext: input.voiceContext }),
       idempotencyKey: input.idempotencyKey,
       gatewayUrl: input.link.source!,
     });
@@ -845,6 +847,7 @@ async function sendNexusFileOwnerComment(
       name: row.label,
       ...(row.node ? { node: row.node } : {}),
       message: input.message,
+      ...(input.voiceContext && { voiceContext: input.voiceContext }),
       idempotencyKey: input.idempotencyKey,
       gatewayUrl: row.gatewayUrl,
     }));

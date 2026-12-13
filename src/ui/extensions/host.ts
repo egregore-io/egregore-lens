@@ -1,4 +1,6 @@
 import { lazy } from "react";
+export { useEmbeddedSurface } from "@/plugin/registerManifestPlugins";
+import { phoneStorage, subscribePhoneCacheReset } from "@/lib/phoneCache";
 import "@/stores/extensions/extensionPaneContributions";
 export {
   getActiveProfile,
@@ -262,6 +264,10 @@ export {
 // where a project's task comments can be sent, built by the extension host
 // from the project's linked agents and their provider (C35). Not a plugin grant.
 export { useProjectCommentDelivery } from "@/stores/extensions/commentDelivery";
+export { useDocumentNoteMentions } from "@/ui/features/comments/DocumentNote";
+export { ReplyField as DocumentNoteField } from "@/ui/features/chat/quotes/ReplyField";
+export type { CommentMentionControl } from "@/ui/features/comments/CommentMentions";
+export { useProjectLinkedTargets } from "@/stores/extensions/projectLinkedTargets";
 export {
   isTicketClosed,
   useTicketCloseAction,
@@ -374,16 +380,23 @@ export function flushExtensionStorage(): void {
   }
 }
 
-export function createExtensionStorage(namespace: string) {
+export function createExtensionStorage(namespace: string, options?: { phoneScoped: boolean }) {
+  // Select by transport, not persistence availability. A private/expired
+  // phone session must never fall through to plaintext or another owner.
+  const phoneScoped = !!options?.phoneScoped && typeof document !== "undefined" &&
+    document.documentElement.hasAttribute("data-lens-mobile");
+  const storage = () => phoneScoped ? phoneStorage : window.localStorage;
   const storageKey = (key: string) =>
     `${EXTENSION_STORAGE_PREFIX}:${namespace}:${key}`;
   const eventName = (key: string) => `${storageKey(key)}:changed`;
 
   return {
+    phoneScoped,
+    onPhoneReset: phoneScoped ? subscribePhoneCacheReset : undefined,
     readJson<T>(key: string, fallback: T): T {
       if (typeof window === "undefined") return fallback;
       try {
-        const raw = window.localStorage.getItem(storageKey(key));
+        const raw = storage().getItem(storageKey(key));
         if (!raw) return fallback;
         return JSON.parse(raw) as T;
       } catch {
@@ -392,31 +405,33 @@ export function createExtensionStorage(namespace: string) {
     },
     readText(key: string): string | null {
       if (typeof window === "undefined") return null;
-      return window.localStorage.getItem(storageKey(key));
+      return storage().getItem(storageKey(key));
     },
     remove(key: string): void {
       if (typeof window === "undefined") return;
-      window.localStorage.removeItem(storageKey(key));
+      storage().removeItem(storageKey(key));
       window.dispatchEvent(new CustomEvent(eventName(key), { detail: null }));
     },
     subscribe(key: string, refresh: () => void): () => void {
       if (typeof window === "undefined") return () => {};
       const event = eventName(key);
       window.addEventListener(event, refresh);
-      window.addEventListener("storage", refresh);
+      if (!phoneScoped) window.addEventListener("storage", refresh);
+      const forget = phoneScoped ? subscribePhoneCacheReset(refresh) : undefined;
       return () => {
         window.removeEventListener(event, refresh);
-        window.removeEventListener("storage", refresh);
+        if (!phoneScoped) window.removeEventListener("storage", refresh);
+        forget?.();
       };
     },
     writeJson(key: string, value: unknown): void {
       if (typeof window === "undefined") return;
-      window.localStorage.setItem(storageKey(key), JSON.stringify(value));
+      storage().setItem(storageKey(key), JSON.stringify(value));
       window.dispatchEvent(new CustomEvent(eventName(key), { detail: value }));
     },
     writeText(key: string, value: string): void {
       if (typeof window === "undefined") return;
-      window.localStorage.setItem(storageKey(key), value);
+      storage().setItem(storageKey(key), value);
       window.dispatchEvent(new CustomEvent(eventName(key), { detail: value }));
     },
   };

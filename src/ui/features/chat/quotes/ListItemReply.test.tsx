@@ -12,7 +12,7 @@ import {
   ListItemReplyScope,
   type ChatListItemReplies,
 } from "./ListItemReply";
-import type { ListItemSourceText } from "./listItemSource";
+import { listItemMatches, type ListItemSourceText } from "./listItemSource";
 
 afterEach(cleanup);
 
@@ -43,7 +43,7 @@ const BODY = [
   "- same",
 ].join("\n");
 
-function mount(options: { body?: string; original?: string; enabled?: boolean; selected?: (start: number) => boolean } = {}) {
+function mount(options: { body?: string; original?: string; enabled?: boolean; selected?: (start: number) => boolean; voice?: boolean } = {}) {
   const added: ListItemSourceText[] = [];
   const replies: ChatListItemReplies = {
     enabled: options.enabled ?? true,
@@ -57,7 +57,8 @@ function mount(options: { body?: string; original?: string; enabled?: boolean; s
   const view = render(
     <ChatListItemRepliesContext.Provider value={replies}>
       <div className="markdown-body" data-testid="body">
-        <ListItemReplyScope messageId="m_7c41d2e9" visible={body} original={options.original ?? body}>
+        <ListItemReplyScope messageId="m_7c41d2e9" visible={body} original={options.original ?? body}
+          paragraph={options.voice ? ({ node, ...props }) => <p {...props} data-voice={node?.tagName} /> : undefined}>
           <AssistantMarkdown
             content={body}
             components={LIST_ITEM_REPLY_COMPONENTS}
@@ -75,6 +76,40 @@ async function buttons() {
 }
 
 describe("list item reply buttons", () => {
+  it("briefly reveals the phone reply hint on the tapped block without adding a reply", async () => {
+    const {added} = mount({body:"Read **this**.", voice:true});
+    const reply = await screen.findByRole("button", {name:/Reply to paragraph/});
+    const block = reply.closest("p")!;
+    document.documentElement.setAttribute("data-lens-phone", "");
+    vi.useFakeTimers();
+    try {
+      fireEvent.click(block.querySelector("strong")!);
+      expect(block.hasAttribute("data-reply-hint")).toBe(true);
+      expect(added).toHaveLength(0);
+      vi.advanceTimersByTime(2000);
+      expect(block.hasAttribute("data-reply-hint")).toBe(false);
+    } finally {
+      document.documentElement.removeAttribute("data-lens-phone");
+      vi.useRealTimers();
+    }
+  });
+  it("keeps voice paragraphs and quotes original blocks without nested or quoted duplicates", async () => {
+    const body = "## Choices\n\nSee /home/x/a.ts\nand **decide**.\n\n> ### Quoted\n>\n> Skip\n\n- First\n\n  Still first\n\n- Second";
+    const { added } = mount({ body, voice: true });
+    const heading = await screen.findByRole("button", { name: /^Reply to heading / });
+    const paragraph = screen.getByRole("button", { name: /^Reply to paragraph / });
+    expect(paragraph.closest("p[data-voice=p][data-list-item-reply]")).not.toBeNull();
+    expect(screen.getAllByRole("button", { name: /^Reply to / })).toHaveLength(4);
+    fireEvent.click(heading);
+    fireEvent.click(paragraph);
+    expect(added).toMatchObject([
+      { kind: "heading", start: 1, end: 1, text: "## Choices" },
+      { kind: "paragraph", start: 3, end: 4, text: "See /home/x/a.ts\nand **decide**." },
+    ]);
+    expect(listItemMatches(body, added[1]!)).toBe(true);
+    expect(listItemMatches(body.replace("decide", "wait"), added[1]!)).toBe(false);
+  });
+
   it("offers one keyboard-reachable button per top-level and one-level-nested item, none inside a blockquote", async () => {
     const { added } = mount();
     const found = await buttons();
@@ -120,7 +155,7 @@ describe("list item reply buttons", () => {
     mount({ original: "something else entirely" });
     await screen.findByText(/Three options/);
     await waitFor(() => expect(screen.getAllByRole("listitem").length).toBeGreaterThan(0));
-    expect(screen.queryAllByRole("button", { name: /^Reply to item / })).toEqual([]);
+    expect(screen.queryAllByRole("button", { name: /^Reply to / })).toEqual([]);
   });
 
   it("draws the list as the plain renderer does when replies are off, but for its unstyled Tailwind names", async () => {

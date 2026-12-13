@@ -1,6 +1,8 @@
 "use strict";
 
 const { randomUUID } = require("node:crypto");
+const { mobileMockups } = require("./mobileMockups.cjs");
+const { resolveMockupRoot } = require("./mockupHostCore.cjs");
 const fs = require("node:fs/promises");
 const os = require("node:os");
 const path = require("node:path");
@@ -52,10 +54,20 @@ function createMobileDesktop({ createHost, invoke, tempRoot, sessionsRoot, maxIm
   return {
     close() {
       witness = null;
+      mobileMockups.closeOwner(sender.id);
       terminal.retire(sender, true);
     },
     async invoke(command, args) {
       switch (command) {
+        case "mockupOpen": {
+          const resolved = await resolveMockupRoot(args.filePath);
+          if (!resolved || !witness || mobileMockups.size() >= 32) throw new Error("Mock-up unavailable.");
+          const registration = mobileMockups.open({ ...resolved, html: args.html, owner: sender.id });
+          return { ...registration, partition: "lens-mobile", scripts: mobileMockups.scripts };
+        }
+        case "mockupClose":
+          mobileMockups.close(args.token, sender.id);
+          return null;
         case "getUserHomePath": return os.homedir();
         case "writeImageAttachment": return upload(args, tempRoot, true);
         case "writeFileAttachment": return upload(args, tempRoot, false);

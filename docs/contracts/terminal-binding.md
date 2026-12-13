@@ -283,7 +283,11 @@ Selecting the action opens a terminal main pane titled for the selected agent.
 The terminal pane owns its endpoint binding; moving, tabbing, floating, or
 detaching it later must not change the endpoint.
 
-Nexus terminals are writable and declare `resizePty: true`. The latest active
+On phones the Nexus agent terminal is a passive viewer: both `writable`
+and `resizePty` are false. Pan the source grid inside the viewer without
+focusing the system keyboard or changing the remote terminal geometry.
+
+Desktop Nexus terminals are writable and declare `resizePty: true`. The latest active
 viewer owns the PTY geometry. A focused Lens pane claims it on activation or
 human input, and an active pane fits the PTY when its viewport changes. An
 unmatched size broadcast, including one at equal dimensions, retires the

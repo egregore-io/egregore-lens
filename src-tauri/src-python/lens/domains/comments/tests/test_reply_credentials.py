@@ -268,11 +268,13 @@ def test_a_cloned_data_home_refuses_the_original_capability(store, monkeypatch, 
     assert len(os.listdir(_credentials_dir(clone))) == 2
     _refused("invalid_capability", lambda: reply(clone_db, peer_rec.request_id, paul_token))
     _refused("invalid_capability", lambda: reply(clone_db, carol.request_id, carol_token, "Answered in A."))
-    # The admission's normalised request includes the profile binding, so the
-    # clone cannot replay it (and never mints): it is frozen.
-    with pytest.raises(RuntimeError, match="frozen"):
-        admit(clone_db, s["entry"].id, defaults(s, "prism", "bravo"))
-    # The first comment operation in the clone reconciled: the copied files
+    # T-981: a Send in the clone (stale verdict: the old frozen-replay refusal) goes to the
+    # same agents' rows and mints nothing.
+    from lens.domains.comments.tests.test_comment_admission import address, identity
+
+    resent = address(s["entry"].id, [(identity(s["project"].id, "prism"), "Prism")])
+    assert resent.recipients[0].snapshot_id == peer_rec.snapshot_id
+    # The first reply-door operation in the clone reconciled: the copied files
     # carry no authority here and were removed; no row changed.
     assert os.listdir(_credentials_dir(clone)) == []
     assert _reconcile().removed == 0

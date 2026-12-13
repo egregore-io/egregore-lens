@@ -1,3 +1,4 @@
+import { egregoreChatEnabled } from "@/lib/buildFeatures";
 import { useProjectsDashboardPlace } from "@/ui/extensions/projects-dashboard/projectsDashboardNavigation";
 import type { DashboardPlace } from "@/ui/extensions/projects-dashboard/projectsDashboardSubView";
 import type { ProjectWikiKind } from "@/ui/extensions/project-wiki/projectWikiModel";
@@ -331,7 +332,7 @@ export function ProjectsRailSections({
           )}
         </div>
       )}
-      {bandSet.has("sessions") && (
+      {egregoreChatEnabled && bandSet.has("sessions") && (
         <div
           data-rail-band="sessions"
           data-open={sessionsOpen ? "true" : "false"}
@@ -653,6 +654,7 @@ function ProjectScopedRail({
   const accentStyle = projectAccentStyle(scope.project);
   const switchProjects = projects.filter((project) => project.id !== projectId);
   const projectSessionTree = buildSessionTree(scope.sessions);
+  const visibleRunning = egregoreChatEnabled ? scope.runningSessions : NO_SESSIONS;
   const links = useSessionProjectLinks();
   const place = useProjectsDashboardPlace(projectId, dashboardActive);
   const nerve = useProjectNerveIndex(projectId);
@@ -683,7 +685,7 @@ function ProjectScopedRail({
   const pickerHost = useMemo<ProjectLinkPickerHost | null>(() => {
     if (!links) return null;
     const { index } = links;
-    const sessions = allSessions
+    const sessions = (egregoreChatEnabled ? allSessions : NO_SESSIONS)
       .filter((session) => !session.archived_at)
       .slice()
       .sort((left, right) => Number(Boolean(right.is_running)) - Number(Boolean(left.is_running)) || right.updated_at - left.updated_at)
@@ -748,7 +750,7 @@ function ProjectScopedRail({
             <span className="u-min-w-0 u-truncate">{scope.project.name}</span>
           </button>
           <div className="lens-rail-project-scope-actions">
-            <IconButton
+            {egregoreChatEnabled && <IconButton
               variant="ghost"
               size="icon-xs"
               title="New agent session in project"
@@ -756,7 +758,7 @@ function ProjectScopedRail({
               onClick={() => onNewChatInProject(scope.project)}
             >
               <MessageSquarePlus className="lens-rail-icon-sm" />
-            </IconButton>
+            </IconButton>}
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
                 <IconButton
@@ -861,20 +863,20 @@ function ProjectScopedRail({
             <>
               {/* Everything listed below: running sessions and linked agents. */}
               <RunningCount
-                count={scope.runningSessions.length}
-                total={scope.runningSessions.length + linkedFleet.members.length}
+                count={visibleRunning.length}
+                total={visibleRunning.length + linkedFleet.members.length}
               />
               {agentsChannels.header}
             </>
           }
         />
         <div className="lens-rail-section-body u-stack">
-          {scope.runningSessions.length === 0 && linkedFleet.members.length === 0 && !agentsChannels.ready ? (
+          {visibleRunning.length === 0 && linkedFleet.members.length === 0 && !agentsChannels.ready ? (
             <div className="lens-rail-meta lens-rail-note lens-rail-muted">
               No working agents in this project.
             </div>
           ) : (
-            scope.runningSessions.map((session) => (
+            visibleRunning.map((session) => (
               <SessionRow
                 key={session.id}
                 session={session}
@@ -908,7 +910,7 @@ function ProjectScopedRail({
         </div>
       </section>
 
-      <section className="lens-rail-project-band" aria-label="Agent sessions" data-rail-band="project-sessions">
+      {egregoreChatEnabled && <section className="lens-rail-project-band" aria-label="Agent sessions" data-rail-band="project-sessions">
         <SectionHeader label="Sessions" count={scope.sessions.length + linkedSessions.length} />
         <div className="lens-rail-section-body u-stack">
           {scope.sessions.length === 0 && linkedSessions.length === 0 ? (
@@ -972,7 +974,7 @@ function ProjectScopedRail({
             </div>
           ) : null}
         </div>
-      </section>
+      </section>}
 
       <section className="lens-rail-project-band" aria-label="Sources" data-rail-band="project-sources">
         <SectionHeader

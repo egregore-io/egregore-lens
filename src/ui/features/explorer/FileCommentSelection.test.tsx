@@ -115,6 +115,30 @@ function anchor(start: number, end: number) {
 }
 
 describe("comments on selected words in the rendered reader", () => {
+  it("offers a phone pill and handles Android Comment without a pointer release", async () => {
+    document.documentElement.dataset.lensPhone = "true";
+    try {
+      const onFocus = vi.fn();
+      const { container } = render(<Reader onFocus={onFocus} />);
+      await screen.findByRole("button", { name: "Comment on this list (L3–5)" });
+      const { node, offset } = textAt(container, "after_receipt");
+      const range = document.createRange();
+      range.setStart(node, offset);
+      range.setEnd(node, offset + "after_receipt".length);
+      window.getSelection()!.addRange(range);
+      fireEvent(document, new Event("selectionchange"));
+      const pill = await screen.findByRole("button", { name: "Comment on the selected words" });
+      expect(pill.dataset.placement).toBe("below");
+      const dispatch = (name: string) => fireEvent(window, new Event(name, { cancelable: true }));
+      expect(dispatch("lens:can-comment")).toBe(false);
+      expect(onFocus).not.toHaveBeenCalled();
+      expect(dispatch("lens:comment-selection")).toBe(false);
+      expect(placedOn(onFocus).placement).toMatchObject({ startLine: 3, quote: "after_receipt" });
+      expect(dispatch("lens:comment-selection")).toBe(true);
+    } finally {
+      delete document.documentElement.dataset.lensPhone;
+    }
+  });
   it("places words with an underscore on the line that holds them, not on the whole list", async () => {
     const onFocus = vi.fn();
     const { container } = render(<Reader onFocus={onFocus} />);

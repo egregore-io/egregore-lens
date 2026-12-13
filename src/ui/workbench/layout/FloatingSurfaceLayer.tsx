@@ -7,6 +7,7 @@ import {
 } from "react";
 import type { LayoutPort } from "@/ports";
 import { SurfaceFrame } from "@/ui/workbench/frame/SurfaceFrame";
+import { surfaceForDisplay } from "@/ui/workbench/surfaces/surfaceForDisplay";
 import { SurfaceMark } from "@/ui/workbench/frame/SurfaceMark";
 import { surfaceFramePolicyFor } from "@/ui/workbench/frame/surfaceFrameLayout";
 import {
@@ -57,7 +58,7 @@ export function FloatingSurfaceLayer({
   return (
     <div className="lens-floating-surface-layer">
       {overlays.map((overlay) => {
-        const surface = port.state.surfaces[overlay.ref.surfaceId];
+        const surface = surfaceForDisplay(port.state.surfaces[overlay.ref.surfaceId]);
         if (!surface) return null;
         return (
           <FloatingWindow

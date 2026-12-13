@@ -8,6 +8,7 @@ import type { ProjectActionItemsReadStatus, ProjectActionItemsReadWitness } from
 import { registerBundledExtension } from "@/ui/extensions/host";
 import type { PaneContributionRenderProps } from "@/ui/workbench/protocol";
 import { SurfaceFrame } from "@/ui/workbench/frame/SurfaceFrame";
+import { PhoneDrawerContext } from "@/ui/workbench/layout/PhoneDrawerContext";
 import { resetSurfaceHeadersForTest } from "@/ui/workbench/frame/surfaceHeader";
 import { requestMockupOpen } from "@/stores/workbench/mockups";
 import { mockupHeaderDeclaration, type MockupHeaderState } from "./mockupHeader";
@@ -149,6 +150,87 @@ function sampleHeaderState(overrides: Partial<MockupHeaderState> = {}): MockupHe
 }
 
 describe("MockupsSurface (C47)", () => {
+  function folderWith(...names: string[]) {
+    const root = "/real/topic-mockups";
+    fixture.runtime = { workspace: { readTree: vi.fn(async () => ({
+      root: {
+        path: root, is_dir: true,
+        children: [
+          ...names.map(name => ({ name, path: root + "/" + name, is_dir: false })),
+          { name: "escaped.html", path: "/other/escaped.html", is_dir: false },
+          { name: "folder.html", path: root + "/folder.html", is_dir: true },
+        ],
+      },
+    })) } };
+    fixture.headerState = sampleHeaderState();
+  }
+
+  it.each(["desktop", "phone"])("%s opens a native non-reviewable index and returns from a page", async (device) => {
+    folderWith("index.html", "menu.htm", "Brief.html", "Channel.html", "notes.md", ".hidden.html");
+    const pane = <MockupsSurface active contract={contract} />;
+    render(device === "phone" ? <PhoneDrawerContext.Provider value={vi.fn()}>{pane}</PhoneDrawerContext.Provider> :
+      <SurfaceFrame frameKey="surface-mockups" placement="main" title="Mock-ups"
+        policy={() => ({ placement: "main", title: "Mock-ups", handlers: {} })}>{pane}</SurfaceFrame>);
+    await act(async () => requestMockupOpen("/alias/topic-mockups/index.html", { sourceAgent: "Bravo" }));
+    const menu = await screen.findByRole("navigation", { name: "Mock-up pages" });
+    expect(within(menu).getAllByRole("button").map(button => button.textContent)).toEqual(["Brief", "Channel"]);
+    expect(screen.queryByTestId("mockup-review")).toBeNull();
+    expect(screen.queryByRole("button", { name: /^(Note|Edit text|Approve)$/ })).toBeNull();
+    fireEvent.click(within(menu).getByText("Brief"));
+    const review = await screen.findByTestId("mockup-review");
+    expect(review.textContent).toContain("/real/topic-mockups/Brief.html");
+    expect(review.dataset.sourceAgent).toBe("Bravo");
+    fireEvent.click(await screen.findByRole("button", { name: "Back to menu" }));
+    expect(screen.queryByTestId("mockup-review")).toBeNull();
+    expect(screen.queryByRole("button", { name: /^(Note|Edit text|Approve)$/ })).toBeNull();
+    expect(screen.getByRole("navigation", { name: "Mock-up pages" })).toBeTruthy();
+    fireEvent.click(screen.getByText("Channel"));
+    expect((await screen.findByTestId("mockup-review")).getAttribute("data-source-agent")).not.toBe("Bravo");
+    await openMockup("/real/topic-mockups/Channel.html");
+    expect(screen.getByTestId("mockup-review").textContent).toContain("Channel.html");
+  });
+
+  it.each([["index.html"], ["index.html", "Actual.html"]])("skips the menu with only one reviewable page: %s", async (...names) => {
+    folderWith(...names);
+    render(<MockupsSurface active contract={contract} />);
+    await openMockup("/real/topic-mockups/index.html");
+    expect((await screen.findByTestId("mockup-review")).textContent).toContain(names.at(-1));
+    expect(screen.queryByRole("navigation", { name: "Mock-up pages" })).toBeNull();
+  });
+
+  it("does not review an unresolved index on discovery failure and retries in place", async () => {
+    folderWith("menu.htm", "A.html", "B.html");
+    const workspace = fixture.runtime!.workspace as { readTree: ReturnType<typeof vi.fn> };
+    workspace.readTree.mockRejectedValueOnce(new Error("temporarily unavailable"));
+    render(<MockupsSurface active contract={contract} />);
+    await openMockup("/alias/topic-mockups/menu.htm");
+    fireEvent.click(await screen.findByRole("button", { name: "Try again" }));
+    expect(await screen.findByRole("navigation", { name: "Mock-up pages" })).toBeTruthy();
+    expect(screen.queryByTestId("mockup-review")).toBeNull();
+  });
+
+  it("phone drawer reopens the catalog and keeps its own header and close action", async () => {
+    const close = vi.fn();
+    fixture.headerState = sampleHeaderState();
+    const { container } = render(
+      <PhoneDrawerContext.Provider value={close}>
+        <MockupsSurface active contract={contract} />
+      </PhoneDrawerContext.Provider>,
+    );
+    await openMockup("/work/topic-mockups/test.html");
+    expect(await screen.findByRole("button", { name: "Approve" })).toBeTruthy();
+    expect(screen.getByText("test")).toBeTruthy();
+    expect(screen.queryByText("Sandboxed")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "All mock-ups" }));
+    expect(container.querySelector(".mockups-list-view")).toBeTruthy();
+    await openMockup("/work/topic-mockups/other.html");
+    expect(screen.getByText("other")).toBeTruthy();
+    act(() => requestMockupOpen(null, { targetSurfaceId: "surface-mockups" }));
+    expect(container.querySelector(".mockups-list-view")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Close mock-ups drawer" }));
+    expect(close).toHaveBeenCalledOnce();
+  });
+
   it("waits for a mock-up, then reviews it", async () => {
     render(<MockupsSurface active contract={contract} />);
     expect(screen.getByText("Open a mock-up from a chat, a ticket or Files.")).toBeTruthy();

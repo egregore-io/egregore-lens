@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { egregoreChatEnabled } from "@/lib/buildFeatures";
 import {
   Activity,
   BarChart3,
@@ -30,13 +31,15 @@ export function registerProjectDashboardWidgets(host: ExtensionHost): void {
     Icon: FolderKanban,
     Render: ProjectsWidget,
   });
-  host.dashboardWidgets.register({
-    id: "sessions",
-    title: "Sessions",
-    defaultSpan: "half",
-    Icon: MessageSquarePlus,
-    Render: SessionsWidget,
-  });
+  if (egregoreChatEnabled) {
+    host.dashboardWidgets.register({
+      id: "sessions",
+      title: "Sessions",
+      defaultSpan: "half",
+      Icon: MessageSquarePlus,
+      Render: SessionsWidget,
+    });
+  }
   host.dashboardWidgets.register({
     id: "fleet",
     title: "Fleet",

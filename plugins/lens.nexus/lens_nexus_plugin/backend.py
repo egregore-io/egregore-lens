@@ -19,6 +19,7 @@ from collections import OrderedDict
 from collections.abc import Callable
 from contextlib import asynccontextmanager, closing, contextmanager, nullcontext
 from copy import deepcopy
+from functools import wraps
 import json
 import logging
 import os
@@ -93,6 +94,7 @@ def _lease_reader(reader: Any, observers: Any = None):
 
 from lens.plugin import BackendHost, PluginCommandError
 from lens_nexus import Nexus, NexusAuth
+from lens_nexus.send_timing import SendTiming, current_send, logger as send_logger
 from lens_nexus.models.hook_requests import (
     AsksListArgs,
     AsksListResult,
@@ -108,9 +110,9 @@ from lens_nexus.models.hook_requests import (
     HookWire,
 )
 from lens_nexus.transport.hook_requests import read_hook_response, send_hook_reply
-from lens_nexus.transport.websocket import SessionTarget
 from lens_nexus_plugin.hook_rule_commands import RuleGateway, RuleId, RuleList, RuleResult, RuleToggle, apply_offer, management_scope
 from lens_nexus_plugin.hook_watches import HookWatchRegistry
+from lens_nexus_plugin.global_permissions import GlobalPermissions, GlobalPermissionScope, permission_denied, read_permissions
 from lens_nexus_plugin.asks import LANE_ASKS, AsksLedger
 from lens_nexus.errors import (
     NexusAuthError,
@@ -131,6 +133,8 @@ from lens_nexus_plugin.channel_history import (
     CHANNEL_HISTORY_LIMIT, ChannelHistoryStore, channel_viewer, encode_cursor, is_after,
 )
 from lens_nexus_plugin.loop_commands import LoopCommands
+from lens_nexus_plugin.voice_commands import VoiceCommands
+from lens_nexus_plugin.model_hub import ModelHub
 from lens_nexus_plugin import lane_history
 from lens_nexus_plugin import read_marks as rail_marks
 from lens_nexus_plugin.recording_auth import LocalOperatorUnavailable, RecordingAuth, RecordingAuthError, RecordingAuthScope, TransientAuthError
@@ -353,6 +357,47 @@ if TYPE_CHECKING:
     from pytauri import AppHandle
 
 logger = logging.getLogger(__name__)
+
+
+def _timed_send(send):
+    """Trace the existing outcome; an unknown admission never implies refusal."""
+    @wraps(send)
+    async def timed(self, body, app_handle):
+        if not send_logger.isEnabledFor(logging.INFO):
+            return await send(self, body, app_handle)
+        timing = SendTiming(send.__name__, getattr(body, "client_message_id", None)
+                            or getattr(body, "idempotency_key", None))
+        token = current_send.set(timing)
+        timing.emit("start")
+        try:
+            result = await send(self, body, app_handle)
+        except BaseException:
+            timing.emit("unknown")
+            raise
+        finally:
+            current_send.reset(token)
+        if isinstance(result, NexusDmAgentResult):
+            timing.receipt(result.message_id)
+            timing.emit({"accepted": "accepted", "refused": "rejected"}.get(result.status, "unknown"))
+        elif isinstance(result, NexusPromptOutcome):
+            receipt = result.receipt or result.terminal or result.queue_terminal
+            stage = "unknown"
+            if result.disposition == "acknowledged" and receipt:
+                stage = receipt.state if receipt.state in ("failed", "cancelled") else "accepted"
+            timing.emit(stage, receipt.command_id if receipt else None)
+        elif isinstance(result, NexusPromptRejection):
+            timing.emit("rejected")
+        elif isinstance(result, NexusSteerResult):
+            timing.emit("accepted" if result.accepted else "rejected")
+        else:
+            timing.emit("accepted" if isinstance(result, NexusOkResult) and result.ok else "unknown")
+        return result
+    return timed
+
+
+def _retry_suppressed():
+    if timing := current_send.get():
+        timing.emit("retry_suppressed")
 
 
 def _member_has_nature(member: NexusMember, nature: str) -> bool:
@@ -1625,6 +1670,8 @@ class NexusBackend:
 
     async def shutdown(self) -> None:
         self.close()
+        if provider := getattr(self, "_speech_provider", None):
+            await provider.shutdown()
 
     async def _nexus(self) -> Nexus:
         """One portable client per resolved Gateway/auth scope."""
@@ -2413,6 +2460,8 @@ class NexusBackend:
                     await self._check_control_scope(scope, bearer)
                     if sent_auth != "Bearer " + bearer:
                         return
+                    if re.fullmatch(r"/api/v1/(permissions|agents/[^/]+/permissions/auto-approve)", response.request.url.path):
+                        raise permission_denied()
                     if (
                         response.request is not None
                         and response.request.url.path.startswith("/api/v1/links")
@@ -3270,6 +3319,7 @@ class NexusBackend:
             page.model_dump(by_alias=True)
         )
 
+    @_timed_send
     async def dm(
         self, body: NexusDmArgs, app_handle: "AppHandle"
     ) -> NexusOkResult:
@@ -3286,7 +3336,7 @@ class NexusBackend:
                 body.expected_gateway_url,
                 mismatch="dm gateway no longer matches the captured gateway",
             )
-        await client.messages.dm(body.name, body.message)
+        await client.messages.dm(body.name, body.message, **body.voice_options())
         return NexusOkResult()
 
     async def notify_quota(
@@ -3369,6 +3419,7 @@ class NexusBackend:
         """Core active-agent inventory seat contributor."""
         return await self.list_active_agents(NexusActiveAgentsArgs(provider=provider), app_handle)
 
+    @_timed_send
     async def dm_agent(
         self, body: NexusDmAgentArgs, app_handle: "AppHandle"
     ) -> NexusDmAgentResult:
@@ -3407,6 +3458,7 @@ class NexusBackend:
                 body.message,
                 name=body.name,
                 idempotency_key=body.idempotency_key,
+                **body.voice_options(),
             )
         except (PluginCommandError, NexusUpstreamError) as error:
             return _dm_outcome_for_error(error)
@@ -3679,20 +3731,7 @@ class NexusBackend:
         gateway, auth = await self._hook_source(body)
         self._asks_ledger()
 
-        async def auto_reply(reply: HookReply):
-            try:
-                result = await self._hook_http(reply, reply=reply, auto_auth=auth)
-                if (result.first_winner and result.state == "settled"
-                        and result.selected_option_id in (None, reply.outcome.option_id)):
-                    logger.info("Auto-approved permission agent=%s session=%s request=%s",
-                                reply.agent_id, reply.session_id, reply.request_id)
-                    self._hook_watches.note_settled(reply, gateway, result, outcome="allow_once")
-            except (PluginCommandError, ValueError):
-                logger.warning("Could not confirm auto-approval agent=%s session=%s request=%s",
-                               reply.agent_id, reply.session_id, reply.request_id)
-
-        self._hook_watches.start(body, gateway, auth, lambda event: app_handle.emit("nexus:hook-requests", event),
-                                 auto_reply=auto_reply)
+        self._hook_watches.start(body, gateway, auth, lambda event: app_handle.emit("nexus:hook-requests", event))
         return NexusOkResult()
 
     async def hook_requests_unwatch(self, body: HookUnwatch, app_handle: "AppHandle") -> NexusOkResult:
@@ -3700,7 +3739,20 @@ class NexusBackend:
         self._hook_watches.stop(body.watch_id)
         return NexusOkResult()
 
-    async def _hook_http(self, body: HookScope, *, reply: HookReply | None = None, auto_auth: NexusAuth | None = None):
+    async def hook_requests_global(self, body: GlobalPermissionScope, app_handle: "AppHandle") -> GlobalPermissions:
+        gateway, auth = await self._hook_source(body)
+        seq = self._hook_watches.begin_permissions()
+        client, url = await self._client()
+        async with client:
+            self._check_captured_http_auth(client, url, (gateway, auth))
+            try:
+                items = await read_permissions(client)
+            except NexusProtocolError as error:
+                raise PluginCommandError(str(error), kind="upstream") from None
+        await self._check_captured_source(gateway, auth)
+        return self._hook_watches.project_permissions(seq, gateway, auth, items)
+
+    async def _hook_http(self, body: HookScope, *, reply: HookReply | None = None):
         gateway, auth = await self._hook_source(body)
         client, url = await self._client()
         claim = None
@@ -3709,15 +3761,16 @@ class NexusBackend:
                 self._check_captured_http_auth(client, url, (gateway, auth))
                 if reply is not None:
                     self._require_portable_session_write_auth(gateway)
-                    if auto_auth is not None:
-                        target = SessionTarget(gateway, body.agent_id, body.session_id, node=body.node)
-                        if auth != auto_auth or not self._hook_watches.auto_approve_enabled(target, auth):
-                            raise PluginCommandError("Auto-approval is no longer enabled", kind="user")
                     settled, claim = self._hook_watches.claim_reply(reply, gateway, auth)
                     if settled is not None:
                         return HookReplyReceipt.from_receipt(settled, first_winner=False)
                 try:
                     if reply is not None:
+                        if reply.watch_id.startswith("global."):
+                            fresh = await read_permissions(client)
+                            await self._check_captured_source(gateway, auth)
+                            self._check_captured_http_auth(client, url, (gateway, auth))
+                            self._hook_watches.confirm_permission(reply, gateway, auth, fresh)
                         evidence = await send_hook_reply(client, reply)
                         result = HookReplyReceipt.from_receipt(
                             evidence.receipt,
@@ -3728,7 +3781,9 @@ class NexusBackend:
                 except NexusProtocolError as error:
                     raise PluginCommandError(str(error), kind="upstream") from None
             await self._check_captured_source(gateway, auth)
-            if reply is not None and isinstance(result, HookReceipt) and result.state == "delivery_unknown":
+            if reply is not None and isinstance(result, HookReceipt) and (
+                reply.watch_id.startswith("global.") or result.state == "delivery_unknown"
+            ):
                 self._hook_watches.record_receipt(reply, gateway, auth, result)
             return result
         finally:
@@ -3737,22 +3792,51 @@ class NexusBackend:
     async def agent_auto_approve_get(self, body: HookScope, app_handle: "AppHandle") -> AgentAutoApproveState:
         if app_handle is not None:
             self._auto_approve_app = app_handle
-        gateway, auth = await self._hook_source(body)
-        target = SessionTarget(gateway, body.agent_id, body.session_id, node=body.node)
-        enabled, revision = self._hook_watches.auto_approve_state(target, auth)
-        return AgentAutoApproveState(enabled=enabled, revision=revision)
+        return await self._agent_auto_approve(body)
 
     async def agent_auto_approve_set(self, body: AgentAutoApproveToggle, app_handle: "AppHandle") -> AgentAutoApproveState:
+        return await self._agent_auto_approve(body)
+
+    async def _agent_auto_approve(self, body: HookScope) -> AgentAutoApproveState:
+        # This endpoint is local to the chosen Gateway; never mutate a local
+        # namesake when the selected lane belongs to a different node.
+        if body.node is not None or body.agent_id in (".", "..") or "/" in body.agent_id:
+            raise PluginCommandError("Auto-approve needs a local agent", kind="user")
+        revision = self._hook_watches.auto_approve_revision()
+        write = isinstance(body, AgentAutoApproveToggle)
         gateway, auth = await self._hook_source(body)
-        self._require_portable_session_write_auth(gateway)
-        target = SessionTarget(gateway, body.agent_id, body.session_id, node=body.node)
+        path = f"/api/v1/agents/{quote(body.agent_id, safe='')}/permissions/auto-approve"
+
+        def check_revision():
+            if revision != self._hook_watches.auto_approve_revision() or (write and body.revision != revision):
+                raise PluginCommandError("Auto-approve authority changed", kind="user")
+
+        check_revision()
+        client, url = await self._client()
         try:
-            enabled, revision = self._hook_watches.update_auto_approve(
-                target, auth, body.enabled, revision=body.revision,
-            )
-        except ValueError as error:
-            raise PluginCommandError(str(error), kind="user") from None
-        return AgentAutoApproveState(enabled=enabled, revision=revision)
+            async with client:
+                await self._check_captured_source(gateway, auth)
+                self._check_captured_http_auth(client, url, (gateway, auth))
+                check_revision()
+                if write:
+                    self._require_portable_session_write_auth(gateway)
+                    response = await client.put(path, json={"enabled": body.enabled}, follow_redirects=False)
+                else:
+                    response = await client.get(path, follow_redirects=False)
+            await self._check_captured_source(gateway, auth)
+            check_revision()
+            if response.status_code == 403:
+                raise permission_denied()
+            if response.status_code != 200 or len(response.content) > 65536:
+                raise ValueError
+            result = response.json()
+            if (not isinstance(result, dict) or not isinstance(result.get("enabled"), bool)
+                    or result.get("ok", True) is not True
+                    or result.get("agentId", body.agent_id) != body.agent_id):
+                raise ValueError
+        except (httpx.HTTPError, ValueError, RecursionError):
+            raise PluginCommandError("Gateway auto-approve policy unavailable", kind="upstream") from None
+        return AgentAutoApproveState(enabled=result["enabled"], revision=revision)
 
     async def hook_requests_snapshot(self, body: HookScope, app_handle: "AppHandle") -> HookSnapshot:
         return await self._hook_http(body)
@@ -4053,6 +4137,9 @@ class NexusBackend:
                 self._check_captured_http_auth(client, url, captured_scope)
                 if dispatch_guard is not None:
                     dispatch_guard()
+                timing = current_send.get() if path == "/api/v1/messages" else None
+                if timing:
+                    timing.emit("submit")
                 response = await client.post(
                     path,
                     json=payload,
@@ -4080,7 +4167,10 @@ class NexusBackend:
                     f"nexus gateway returned unexpected status {response.status_code} on {path}",
                     kind="upstream",
                 )
-        return response.json() if response.content else {}
+        answer = response.json() if response.content else {}
+        if timing and isinstance(answer, dict):
+            timing.receipt(answer.get("messageId"))
+        return answer
 
     async def _patch_json(self, path: str, payload: dict[str, Any], *, captured_scope=None) -> Any:
         client, url = await self._client()
@@ -4358,6 +4448,7 @@ class NexusBackend:
         await client.threads.set_metadata(body.name, metadata)
         return NexusOkResult()
 
+    @_timed_send
     async def post(
         self, body: NexusPostArgs, app_handle: "AppHandle"
     ) -> NexusOkResult | NexusDmAgentResult:
@@ -4370,7 +4461,7 @@ class NexusBackend:
         reported, never retried."""
         if body.client_message_id is None:
             client = await self._source_client(body.expected_gateway_url)
-            await client.messages.post(body.thread, body.message)
+            await client.messages.post(body.thread, body.message, **body.voice_options())
             return NexusOkResult()
         if body.expected_gateway_url is None or getattr(self, "_login_in_progress", 0) > 0:
             return _dm_refused("Channel source could not be verified; nothing was sent")
@@ -4386,6 +4477,7 @@ class NexusBackend:
                 body.thread, body.message, client_message_id=body.client_message_id,
                 idempotency_key=f"lens-post:{body.client_message_id}",
                 expected_thread_id=body.expected_thread_id,
+                **body.voice_options(),
             )
         except (PluginCommandError, NexusUpstreamError) as error:
             return _dm_outcome_for_error(error)
@@ -5115,6 +5207,7 @@ class NexusBackend:
         reader = self._observers.ensure(url, headers, name, protocols=protocols)
         return reader
 
+    @_timed_send
     async def prompt(
         self, body: NexusPromptArgs, app_handle: "AppHandle"
     ) -> NexusPromptOutcome | NexusPromptRejection:
@@ -5144,6 +5237,7 @@ class NexusBackend:
                 if not fresh:
                     # The first process may have died before OR after enqueue.
                     # Neither case permits replaying the stored request.
+                    _retry_suppressed()
                     return NexusPromptOutcome(disposition="ack_pending_uncertain",
                         sessionId=body.session_id, clientMessageId=client_message_id,
                         sourceGeneration=source_generation)
@@ -5154,6 +5248,7 @@ class NexusBackend:
                 **({"node": body_node} if body_node else {}),
             )
         except SubmissionConflict:
+            _retry_suppressed()
             return NexusPromptOutcome(disposition="ack_pending_uncertain",
                 sessionId=body.session_id, clientMessageId=client_message_id,
                 sourceGeneration=source_generation)
@@ -5169,6 +5264,7 @@ class NexusBackend:
                 body.message,
                 client_message_id=client_message_id,
                 model_selection=selection,
+                **body.voice_options(),
             )
         except RuntimeError as err:
             raise PluginCommandError(
@@ -5678,6 +5774,7 @@ class NexusBackend:
                 kind="upstream",
             )
 
+    @_timed_send
     async def steer(
         self, body: NexusSteerArgs, app_handle: "AppHandle"
     ) -> NexusSteerResult | NexusPromptOutcome | NexusPromptRejection:
@@ -5699,10 +5796,12 @@ class NexusBackend:
                     client_message_id, "steer", body.message, now=int(time.time() * 1000),
                 )
                 if not fresh:
+                    _retry_suppressed()
                     return NexusPromptOutcome(disposition="ack_pending_uncertain",
                         sessionId=body.session_id, clientMessageId=client_message_id,
                         sourceGeneration=generation)
         except SubmissionConflict:
+            _retry_suppressed()
             return NexusPromptOutcome(disposition="ack_pending_uncertain",
                 sessionId=body.session_id, clientMessageId=client_message_id,
                 sourceGeneration=generation)
@@ -7751,39 +7850,10 @@ class NexusBackend:
             expected_source_generation=body.expected_source_generation,
         )
         dispatch_guard()
-        resolved_launch_config: dict[str, Any] | None = None
-        if body.action in ("resume", "restart"):
-            harness = body.harness
-            if harness is None:
-                try:
-                    envelope = await client.agents.show(body.agent_id)
-                except NexusError:
-                    envelope = None
-                if envelope is not None and envelope.runtimes:
-                    matched = next(
-                        (rt for rt in envelope.runtimes if rt.runtime_id == body.session_id),
-                        None,
-                    )
-                    if matched is not None:
-                        harness = matched.harness
-            if harness:
-                storage = getattr(getattr(self, "_host", None), "storage", None)
-                project = body.project or (storage.get("project") if storage is not None else None)
-                try:
-                    resolved_launch_config = self.resolve_agent_launch_config(
-                        harness=harness,
-                        project=project,
-                        agent_id=body.agent_id,
-                    )
-                except ValueError as error:
-                    raise PluginCommandError(str(error), kind="user") from error
-            dispatch_guard()
         try:
             submit_kwargs: dict[str, Any] = {"idempotency_key": body.idempotency_key}
             if body.node is not None:
                 submit_kwargs["node"] = body.node
-            if resolved_launch_config is not None:
-                submit_kwargs["launch_config"] = resolved_launch_config
             receipt = await client.agents.submit_lifecycle(
                 body.agent_id,
                 body.session_id,
@@ -9327,6 +9397,18 @@ def register(host: BackendHost) -> None:
     host.command(loops.loops_set_enabled)
     host.command(loops.loops_history)
     host.command(loops.loops_delete)
+    voice = VoiceCommands(host)
+    from lens_nexus_plugin.codex_speech import Provider
+    backend._speech_provider = Provider()
+    hub = ModelHub(voice, realtime=backend._speech_provider)
+    for command in (hub.model_registry, hub.model_ready, hub.model_speak, hub.model_listen,
+                    hub.model_upload, hub.model_finish, hub.model_pull, hub.model_cancel, hub.model_cleanup):
+        host.command(command)
+    host.command(voice.voice_models)
+    host.command(voice.voice_configure)
+    host.command(voice.voice_binding)
+    host.command(voice.voice_transcribe)
+    host.command(voice.voice_speak)
     host.command(backend.status)
     host.command(backend.set_gateway_url)
     host.command(backend.threads)
@@ -9343,6 +9425,7 @@ def register(host: BackendHost) -> None:
     host.command(backend.hook_requests_capacity)
     host.command(backend.asks_list)
     host.command(backend.hook_requests_snapshot)
+    host.command(backend.hook_requests_global)
     host.command(backend.hook_request_reply)
     host.command(backend.hook_request_try_rule)
     host.command(backend.hook_request_always_allow)

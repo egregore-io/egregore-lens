@@ -8,34 +8,80 @@
 const PICKER_WORLD = 1003;
 
 // Runs in the guest's isolated world. Keep it self-contained.
-function mockupPicker(nonce, picking) {
+function mockupPicker(nonce, picking, targets = [], focusKey) {
   const state = (globalThis.__lensMockupPicker ||= {});
   if (state.cleanup) state.cleanup();
   state.cleanup = null;
   const report = (value) => console.debug(nonce + JSON.stringify(value));
   const pageHeight = () =>
     Math.max(1, document.documentElement.scrollHeight, document.body ? document.body.scrollHeight : 0);
+  const quoteOf = el => (el.innerText || el.textContent || "").trim().replace(/\s+/g, " ").slice(0, 280);
+  const clamp01 = (n) => Math.min(1, Math.max(0, n));
+  function resolve({ key, quote }) {
+    let el = document.body;
+    for (const index of key.slice("element:".length).split(".")) {
+      el = el?.childNodes[Number(index)];
+      if (!el) return null;
+    }
+    // The same path can now refer to a different element after a version change.
+    return el instanceof Element && (!quote || quoteOf(el) === quote) ? el : null;
+  }
+  const focused = targets.find(t => t.key === focusKey);
+  if (focused) resolve(focused)?.scrollIntoView({ block: "center", inline: "nearest", behavior: "instant" });
+  let lastAnchors = "";
   let lastSize = "";
   let frame = 0;
   const sendSize = () => {
     frame = 0;
     const size = { type: "size", width: Math.max(1, document.documentElement.clientWidth), height: pageHeight() };
     const text = size.width + "x" + size.height;
-    if (text === lastSize) return;
-    lastSize = text;
-    report(size);
+    if (text !== lastSize) {
+      lastSize = text;
+      report(size);
+    }
+    if (!targets.length) return;
+    const anchors = targets.map(target => {
+      const r = resolve(target)?.getBoundingClientRect();
+      return {
+        key: target.key,
+        rect: r?.width && r.height ? [
+          clamp01((r.left + scrollX) / size.width), clamp01((r.top + scrollY) / size.height),
+          clamp01(r.width / size.width), clamp01(r.height / size.height),
+        ] : null,
+      };
+    });
+    const snapshot = JSON.stringify(anchors);
+    if (snapshot !== lastAnchors) {
+      lastAnchors = snapshot;
+      report({ type: "anchors", anchors });
+    }
   };
-  const resized = new ResizeObserver(() => {
+  const schedule = () => {
     if (!frame) frame = requestAnimationFrame(sendSize);
-  });
+  };
+  const resized = new ResizeObserver(schedule);
   resized.observe(document.documentElement);
   if (document.body) resized.observe(document.body);
+  const changed = new MutationObserver(schedule);
+  if (targets.length && document.body) {
+    changed.observe(document.body, { attributes: true, characterData: true, childList: true, subtree: true });
+    for (const target of targets) {
+      const el = resolve(target);
+      if (el) resized.observe(el);
+    }
+    window.addEventListener("scroll", schedule, true);
+    window.addEventListener("resize", schedule);
+  }
+  const stopMeasurements = () => {
+    resized.disconnect();
+    changed.disconnect();
+    window.removeEventListener("scroll", schedule, true);
+    window.removeEventListener("resize", schedule);
+    if (frame) cancelAnimationFrame(frame);
+  };
   sendSize();
   if (!picking) {
-    state.cleanup = () => {
-      resized.disconnect();
-      if (frame) cancelAnimationFrame(frame);
-    };
+    state.cleanup = stopMeasurements;
     return true;
   }
   const keyOf = (node) => {
@@ -82,7 +128,6 @@ function mockupPicker(nonce, picking) {
     });
     tag.textContent = labelOf(el);
   };
-  const clamp01 = (n) => Math.min(1, Math.max(0, n));
   const onClick = (event) => {
     if (
       event.target instanceof Node &&
@@ -103,7 +148,7 @@ function mockupPicker(nonce, picking) {
       type: "pick",
       key,
       label: labelOf(el),
-      quote: (el.innerText || el.textContent || "").trim().replace(/\s+/g, " ").slice(0, 280),
+      quote: quoteOf(el),
       rect: {
         x: clamp01((r.left + scrollX) / w),
         y: clamp01((r.top + scrollY) / h),
@@ -132,8 +177,7 @@ function mockupPicker(nonce, picking) {
   for (const type of SUPPRESSED_EVENTS) window.addEventListener(type, onSuppress, true);
   document.addEventListener("mouseleave", onLeave, true);
   state.cleanup = () => {
-    resized.disconnect();
-    if (frame) cancelAnimationFrame(frame);
+    stopMeasurements();
     window.removeEventListener("mousemove", onMove, true);
     window.removeEventListener("click", onClick, true);
     for (const type of SUPPRESSED_EVENTS) window.removeEventListener(type, onSuppress, true);
@@ -143,8 +187,10 @@ function mockupPicker(nonce, picking) {
   return true;
 }
 
-// Only well-formed reports reach the renderer: {type: "size", width, height} in CSS pixels, or
-// {type: "pick", key, label, quote, rect}.
+const validKey = key => typeof key === "string" && /^element:\d{1,6}(\.\d{1,6}){0,200}$/.test(key);
+const MAX_TARGETS = 512;
+
+// Only well-formed size, live anchor measurements and pick reports reach the renderer.
 function parseReport(text) {
   let value;
   try {
@@ -158,12 +204,21 @@ function parseReport(text) {
       ? { type: "size", width: value.width, height: value.height }
       : null;
   }
-  if (!value || value.type !== "pick") return null;
   const fraction = (n) => typeof n === "number" && Number.isFinite(n) && n >= 0 && n <= 1;
+  if (value?.type === "anchors") {
+    if (!Array.isArray(value.anchors) || value.anchors.length > MAX_TARGETS) return null;
+    const anchors = [];
+    for (const anchor of value.anchors) {
+      if (!validKey(anchor?.key)) return null;
+      const { key, rect } = anchor;
+      if (rect !== null && !(Array.isArray(rect) && rect.length === 4 && rect.every(fraction))) return null;
+      anchors.push({ key, rect });
+    }
+    return { type: "anchors", anchors };
+  }
+  if (!value || value.type !== "pick") return null;
   if (
-    !value ||
-    typeof value.key !== "string" ||
-    !/^element:\d{1,6}(\.\d{1,6}){0,200}$/.test(value.key) ||
+    !validKey(value.key) ||
     typeof value.label !== "string" ||
     value.label.length > 80 ||
     typeof value.quote !== "string" ||
@@ -186,23 +241,34 @@ function createMockupPicking({ randomNonce }) {
   const guests = new Map();
 
   function arm(guest, entry) {
+    entry.nonce = "lens-pick:" + randomNonce() + ":";
+    const args = JSON.stringify([entry.nonce, entry.picking, entry.targets, entry.focusKey]);
     return guest
       .executeJavaScriptInIsolatedWorld(PICKER_WORLD, [
-        { code: `(${mockupPicker.toString()})(${JSON.stringify(entry.nonce)}, ${entry.picking})` },
+        { code: `(${mockupPicker.toString()})(...${args})` },
       ])
       .catch(() => false);
   }
 
-  function set(guest, picking, onReport) {
+  function set(guest, picking, onReport, targets, focusKey) {
     let entry = guests.get(guest.id);
     if (!entry) {
-      entry = { nonce: "lens-pick:" + randomNonce() + ":", picking: false, onReport };
+      entry = {};
       // One parameter: Electron 37 puts the message on the event; older builds pass it after.
       const onConsole = function (event) {
         const text = typeof event?.message === "string" ? event.message : consoleText(arguments[1], arguments[2]);
         if (!text.startsWith(entry.nonce)) return;
         const report = parseReport(text.slice(entry.nonce.length));
-        if (report && (report.type === "size" || entry.picking)) entry.onReport(report);
+        if (!report) return;
+        if (report.type === "size") {
+          // The canvas applies the guest's own zoom to these dimensions. Its CSS
+          // pixels are also scaled by the workbench zoom, independently of the
+          // guest. Without this conversion a 100dvh guest feeds that extra scale
+          // back through ResizeObserver on every frame. Pick rects are fractions.
+          const zoom = guest.hostWebContents?.getZoomFactor() ?? 1;
+          const pixels = n => Math.max(1, Math.round(n / zoom));
+          entry.onReport({ type: "size", width: pixels(report.width), height: pixels(report.height) });
+        } else if (report.type === "anchors" || entry.picking) entry.onReport(report);
       };
       const onLoad = () => void arm(guest, entry);
       guest.on("console-message", onConsole);
@@ -211,6 +277,10 @@ function createMockupPicking({ randomNonce }) {
       guests.set(guest.id, entry);
     }
     entry.picking = picking;
+    entry.targets = Array.isArray(targets) ? targets.slice(0, MAX_TARGETS)
+      .filter(t => validKey(t?.key))
+      .map(t => ({ key: t.key, quote: typeof t.quote === "string" ? t.quote.slice(0, 280) : "" })) : [];
+    entry.focusKey = validKey(focusKey) ? focusKey : undefined;
     entry.onReport = onReport;
     return arm(guest, entry);
   }

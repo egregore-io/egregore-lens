@@ -5,6 +5,10 @@ import { inspectGestureDetail, mainInspectLane } from "./inspectGesture";
 import "./nexus.css";
 import "./compactionStrip.css";
 import { registerChatRowRenderer } from "@/ui/features/chat/rendering/chatRenderRegistry";
+import { registerCommentVoice } from "@/ui/features/comments/commentVoice";
+import { PhoneDraftActionFallback } from "@/ui/features/chat/composer/ComposerInput";
+import { usePhoneLayout } from "@/ui/design/utils/phonePeek";
+import { VoiceInput } from "./components/VoiceInput";
 import { ASK_USER_ELEMENT_TYPE, askUserElementType } from "@/ui/features/chat/askUser/AskUserElement";
 import { InteractiveElementTurn, InteractiveElementReferenceTurn } from "@/ui/features/chat/interactive/InteractiveElementFrame";
 import { registerInteractiveElementType } from "@/ui/features/chat/interactive/interactiveElementRegistry";
@@ -58,6 +62,7 @@ import { createNexusTerminalProvider } from "./terminalProvider";
 import { createProjectNexusIntegrationBinding } from "./ProjectNexusIntegration";
 import { bindNexusChat } from "./interop";
 import { createNexusReferenceOwners, loadedMessagesOf } from "./nexusReferences";
+import { channelPeekRuntime } from "./nexusChannelPeek";
 import { createWaitingRequestSource } from "./waitingRequests";
 import { createAgentHealthSource } from "./agentHealth";
 import { createPaletteItemSource } from "./paletteItems";
@@ -80,6 +85,7 @@ let disposeWaitingRequests: (() => void) | null = null;
 let disposePaletteItems: (() => void) | null = null;
 let activeUi: NexusUi | null = null;
 let unregisterRoleDriver: (() => void) | null = null;
+let unregisterCommentVoice: (() => void) | null = null;
 
 const plugin: LensPlugin = {
   activate(ctx) {
@@ -115,6 +121,17 @@ const plugin: LensPlugin = {
     activeUi?.dispose();
     const ui = new NexusUi(ctx);
     activeUi = ui;
+    unregisterCommentVoice?.();
+    unregisterCommentVoice = registerCommentVoice(function TicketVoice({ capture, fallback }) {
+      const phone = usePhoneLayout();
+      return (
+        <span className="lens-comments-voice" data-phone-composer={phone || undefined}>
+          <PhoneDraftActionFallback.Provider value={phone ? fallback : null}>
+            <VoiceInput capture={capture} backend={ctx.backend} />
+          </PhoneDraftActionFallback.Provider>
+        </span>
+      );
+    });
     // The Control Center's Roles tab acts on agents through this seat (T-646).
     unregisterRoleDriver?.();
     unregisterRoleDriver = registerRoleAgentDriver(createNexusRoleDriver(ui));
@@ -360,7 +377,7 @@ const plugin: LensPlugin = {
             ...(expectedSourceGeneration ? { expectedSourceGeneration } : {}),
           }),
         agentPeek: ui,
-        channelPeek: ui,
+        channelPeek: channelPeekRuntime(ui),
       });
       ctx.references.bind("agent", owners.agent);
       ctx.references.bind("channel", owners.channel);
@@ -387,6 +404,8 @@ const plugin: LensPlugin = {
     return bindNexusChat(ctx);
   },
   deactivate() {
+    unregisterCommentVoice?.();
+    unregisterCommentVoice = null;
     for (const dispose of interactiveDisposers.splice(0)) dispose();
     unregisterRecordingEvidence?.();
     unregisterRecordingEvidence = null;

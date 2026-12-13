@@ -222,8 +222,8 @@ export function WaitingAgentToast({
   const total = ordered.length;
   const select = (key: string) => setSelection({ ...current, active: key });
   const step = (direction: number) => select(ordered[(index + direction + total) % total]!.key);
-  const inline = (request.kind === "command" || request.kind === "edit") && request.quickActions
-    && (request.quickActions.allow || request.quickActions.deny);
+  const permission = request.kind === "command" || request.kind === "edit" || request.kind === "permission";
+  const inline = permission && (request.toastActions?.length || request.quickActions?.allow || request.quickActions?.deny);
   const guardedOpenProps = (action: "see" | "answer") => ({
     onPointerDown: () => pressGuard.beginPress(request.key, action, { kind: "pointer" }),
     onMouseDown: () => pressGuard.beginPress(request.key, action, { kind: "pointer" }),
@@ -297,7 +297,8 @@ export function WaitingAgentToast({
       <div className="lens-waiting-toast-actions">
         {inline ? (
           <>
-            <WaitingControlRequest request={request.control} pressGuard={pressGuard} quickActions={request.quickActions} />
+            <WaitingControlRequest request={request.control} pressGuard={pressGuard}
+              quickActions={request.toastActions?.length ? { offered: request.toastActions } : request.quickActions} />
             <span className="lens-waiting-spacer" />
             <IconButton
               key={`${request.key}:see`}

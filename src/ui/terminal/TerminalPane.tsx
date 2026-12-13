@@ -83,6 +83,7 @@ function TerminalPaneView({ pane, sessionId }: { pane: WorkbenchPane; sessionId?
     <div
       className={exit ? "terminal-pane terminal-pane--exited" : "terminal-pane"}
       data-testid="terminal-pane"
+      data-read-only={binding?.endpoint.writable === false || undefined}
       data-lens-session-id={sessionId}
       title={sessionId ? `Session ID: ${sessionId}` : undefined}
     >

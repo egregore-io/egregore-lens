@@ -1,7 +1,7 @@
 "use strict";
 
 const { once } = require("node:events");
-const { randomUUID } = require("node:crypto");
+const { createHash, randomUUID } = require("node:crypto");
 const fs = require("node:fs");
 const http = require("node:http");
 const os = require("node:os");
@@ -76,10 +76,81 @@ function isGateway(req) {
   return req.headers.host === "localhost" && req.headers.origin === undefined;
 }
 
-async function serve(dist, req, res) {
+// Same immutable namespace as Android's Relay.asset. Never recover an entry
+// document, a data file, or an arbitrary file from another release.
+const hashedAsset = /^[A-Za-z0-9_-][A-Za-z0-9_.-]*-[A-Za-z0-9_-]{8}\.(?:js|mjs|css|woff2|wasm|png|svg|webp)$/;
+const graceMs = 24 * 60 * 60 * 1000;
+
+// The socket owner rotates the snapshot. A packager upgrading a pre-snapshot
+// host can also seed this once from the outgoing renderer while Lens is down.
+async function seedMobileAssets(dist, socketPath) {
+  const io = fs.promises;
+  const entry = path.join(dist, "index.html");
+  if (await io.realpath(entry) !== entry || !(await io.lstat(entry)).isFile()) {
+    throw new Error("Invalid mobile renderer entry.");
+  }
+  const root = socketPath + ".assets";
+  for (const dir of [path.dirname(socketPath), root]) {
+    if (dir === root) await io.mkdir(dir, { recursive: true, mode: 0o700 });
+    const stat = await io.lstat(dir);
+    if (!stat.isDirectory() || stat.uid !== process.getuid() || (stat.mode & 0o777) !== 0o700 ||
+        await io.realpath(dir) !== dir) throw new Error("Invalid mobile asset cache.");
+  }
+  const source = path.join(dist, "assets");
+  const files = [];
+  if (fs.lstatSync(source, { throwIfNoEntry: false })?.isDirectory()) {
+    for (const file of await io.readdir(source, { withFileTypes: true })) {
+      if (file.isFile() && hashedAsset.test(file.name)) files.push(file.name);
+    }
+  }
+  if (files.length > 4096) throw new Error("Too many mobile assets.");
+  const id = createHash("sha256").update(await io.readFile(entry))
+    .update(JSON.stringify(files.sort())).digest("hex");
+  const active = path.join(root, "active-" + id);
+  const stage = path.join(root, "staging");
+  let old, previous;
+  for (const name of await io.readdir(root)) {
+    const file = path.join(root, name);
+    if (/^active-[a-f0-9]{64}$/.test(name)) old = file;
+    if (/^previous-\d{13}$/.test(name)) {
+      previous = { dir: file, expires: Number(name.slice(9)) };
+    }
+  }
+  if (previous && (old !== active || previous.expires <= Date.now())) {
+    await io.rm(previous.dir, { recursive: true, force: true });
+    previous = null;
+  }
+  if (old === active) return previous;
+  await io.rm(stage, { recursive: true, force: true });
+  await io.mkdir(stage, { mode: 0o700 });
+  try {
+    let bytes = 0;
+    for (const name of files) {
+      const file = path.join(source, name);
+      const stat = await io.lstat(file);
+      bytes += stat.size;
+      if (bytes > 64 * 1024 * 1024) throw new Error("Mobile assets exceed snapshot limit.");
+      if (!stat.isFile() || await io.realpath(file) !== file) continue;
+      await io.copyFile(file, path.join(stage, name), fs.constants.COPYFILE_FICLONE);
+    }
+    if (old) {
+      const expires = Date.now() + graceMs;
+      previous = { dir: path.join(root, "previous-" + expires), expires };
+      await io.rename(old, previous.dir);
+    }
+    await io.rename(stage, active);
+    return previous;
+  } finally {
+    await io.rm(stage, { recursive: true, force: true });
+  }
+}
+
+async function serve(dist, grace, req, res) {
   if (!isGateway(req)) return res.writeHead(403).end();
   if (req.method !== "GET" && req.method !== "HEAD") return res.writeHead(405).end();
   try {
+    const { prefix, serveMockup } = require("./mobileMockups.cjs");
+    if (req.url.startsWith(prefix)) return await serveMockup(req, res);
     const url = decodeURIComponent(req.url.split("?")[0]);
     if (!url.startsWith("/lens/")) return res.writeHead(404).end();
     const relative = url.slice(6) || "index.html";
@@ -87,8 +158,17 @@ async function serve(dist, req, res) {
     if (!type || relative.includes("\\") || relative.split("/").some(p => !p || p.startsWith("."))) {
       return res.writeHead(404).end();
     }
-    const file = path.join(dist, relative);
-    if (await fs.promises.realpath(file) !== file) return res.writeHead(404).end();
+    let file = path.join(dist, relative);
+    try {
+      if (await fs.promises.realpath(file) !== file) return res.writeHead(404).end();
+    } catch (error) {
+      const name = relative.slice(7);
+      if (error.code !== "ENOENT" || !relative.startsWith("assets/") || !hashedAsset.test(name)) throw error;
+      const previous = await grace;
+      if (!previous || Date.now() >= previous.expires) throw error;
+      file = path.join(previous.dir, name);
+      if (await fs.promises.realpath(file) !== file) throw error;
+    }
     const stat = await fs.promises.stat(file);
     if (!stat.isFile()) return res.writeHead(404).end();
     res.writeHead(200, {
@@ -141,7 +221,8 @@ async function startMobileServer(options) {
   }
   const dist = mobileDist(options.dist);
   if (!fs.lstatSync(path.join(dist, "index.html")).isFile()) throw new Error("Missing Lens build.");
-  const server = http.createServer((req, res) => void serve(dist, req, res));
+  let grace;
+  const server = http.createServer((req, res) => void serve(dist, grace, req, res));
   server.maxConnections = 32;
   server.setTimeout(30_000);
   const sockets = new WebSocketServer({ noServer: true, maxPayload: MAX_FRAME, perMessageDeflate: false });
@@ -162,6 +243,11 @@ async function startMobileServer(options) {
   try {
     fs.chmodSync(socketPath, 0o600);
     syncAndroidAppLink(env, true);
+    grace = seedMobileAssets(dist, socketPath).catch(error => {
+      console.warn("Mobile asset retention unavailable:", error.code ?? error.message);
+      return null;
+    });
+    await grace;
   } catch (error) {
     server.close();
     throw error;
@@ -183,4 +269,4 @@ async function startMobileServer(options) {
   };
 }
 
-module.exports = { startMobileServer };
+module.exports = { startMobileServer, seedMobileAssets };

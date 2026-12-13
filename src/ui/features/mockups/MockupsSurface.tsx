@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
-import { LayoutGrid, ShieldCheck } from "lucide-react";
+import { ArrowLeft, LayoutGrid, MessagesSquare, ShieldCheck, X } from "lucide-react";
+import { MockupPageMenu, useMockupPages } from "./MockupPageMenu";
+import { usePhoneDrawerClose } from "@/ui/workbench/layout/PhoneDrawerContext";
 import { lensRuntimeVisitFor, useLensRuntimeOptional } from "@/runtime";
 import type { PersistedActionItem } from "@/runtime/types/projects";
 import { useSessionStore } from "@/stores/session/store/sessionStore";
@@ -32,6 +34,12 @@ import {
   type MockupDocument,
   type MockupHeaderState,
 } from "./mockupHeader";
+import {
+  readMockupsSurfaceState,
+  type MockupsCanvasMode,
+  type MockupsReviewTool,
+  type MockupsViewMode,
+} from "./mockupsSurfaceState";
 import "./mockups.css";
 
 // T-332 (C47): the Mock-ups pane. Lens serves the mock-up itself (electron/mockupHost.cjs) and the
@@ -66,6 +74,7 @@ const noItemRead = () => null;
 const subscribeNever = () => () => {};
 
 export function MockupsSurface({ contract }: Partial<PaneContributionRenderProps>) {
+  const closeDrawer = usePhoneDrawerClose();
   const surfaceId = contract?.identity.surfaceId;
   const runtime = useLensRuntimeOptional();
   const visit = lensRuntimeVisitFor(runtime);
@@ -83,9 +92,80 @@ export function MockupsSurface({ contract }: Partial<PaneContributionRenderProps
   const activeProjectId = useActiveMockupProjectId();
   const projectMockups = useProjectMockups(activeProjectId, visit, currentWitness !== null, ticketSource);
 
-  const [doc, setDoc] = useState<MockupDocument | null>(null);
-  const [view, setView] = useState<"canvas" | "list">("canvas");
+  const instanceState = contract?.instanceState;
+  const persistedState = readMockupsSurfaceState(instanceState);
+  const [localDoc, setLocalDoc] = useState<MockupDocument | null>(() => persistedState.doc);
+  const [localView, setLocalView] = useState<MockupsViewMode>(() => persistedState.view);
+  const [localReviewState, setLocalReviewState] = useState<{
+    notesOpen: boolean;
+    canvasMode: MockupsCanvasMode;
+    reviewTool: MockupsReviewTool;
+  }>(() => ({
+    notesOpen: persistedState.notesOpen,
+    canvasMode: persistedState.canvasMode,
+    reviewTool: persistedState.reviewTool,
+  }));
+
+  const doc = instanceState ? persistedState.doc : localDoc;
+  const view = instanceState ? persistedState.view : localView;
+  const persistedNotesOpen = instanceState ? persistedState.notesOpen : localReviewState.notesOpen;
+  const persistedCanvasMode = instanceState ? persistedState.canvasMode : localReviewState.canvasMode;
+  const persistedReviewTool = instanceState ? persistedState.reviewTool : localReviewState.reviewTool;
+
+  const setDoc = useCallback(
+    (next: MockupDocument | null | ((prev: MockupDocument | null) => MockupDocument | null)) => {
+      if (instanceState) {
+        const current = readMockupsSurfaceState(instanceState).doc;
+        const resolved = typeof next === "function" ? next(current) : next;
+        instanceState.patch({ doc: resolved });
+      } else {
+        setLocalDoc(next);
+      }
+    },
+    [instanceState],
+  );
+
+  const setView = useCallback(
+    (next: MockupsViewMode) => {
+      if (instanceState) {
+        instanceState.patch({ view: next });
+      } else {
+        setLocalView(next);
+      }
+    },
+    [instanceState],
+  );
+
+  const handleReviewStateChange = useCallback(
+    (next: { notesOpen: boolean; canvasMode: MockupsCanvasMode; reviewTool: MockupsReviewTool }) => {
+      if (instanceState) {
+        const current = readMockupsSurfaceState(instanceState);
+        if (
+          current.notesOpen === next.notesOpen &&
+          current.canvasMode === next.canvasMode &&
+          current.reviewTool === next.reviewTool
+        ) {
+          return;
+        }
+        instanceState.patch({
+          notesOpen: next.notesOpen,
+          canvasMode: next.canvasMode,
+          reviewTool: next.reviewTool,
+        });
+      } else {
+        setLocalReviewState(next);
+      }
+    },
+    [instanceState],
+  );
+  const { pages, index, pending, failed, retry } = useMockupPages(doc?.path, visit);
+  const loadingIndex = index && (pending || failed || pages.length === 1);
+  const inMenu = pages.length > 1 && (index || view === "pages");
   const [headerState, setHeaderState] = useState<MockupHeaderState | null>(null);
+  useEffect(() => {
+    if (!index || pages.length !== 1) return;
+    setDoc((current) => current && current === doc ? { ...current, path: pages[0]! } : current);
+  }, [doc, index, pages]);
   const [lookedUp, setLookedUp] = useState<{ ref: string; visit: number; ticket: PersistedActionItem } | null>(null);
 
   // Chat, tickets and Files open a mock-up here through the request store.
@@ -94,6 +174,10 @@ export function MockupsSurface({ contract }: Partial<PaneContributionRenderProps
     if (!request) return;
     if (request.targetSurfaceId && request.targetSurfaceId !== surfaceId) return;
     if (!consumeMockupOpenRequest(request.nonce)) return;
+    if (request.path === null) {
+      setView("list");
+      return;
+    }
     if (doc?.path !== request.path) setHeaderState(null);
     setDoc({
       path: request.path,
@@ -226,6 +310,19 @@ export function MockupsSurface({ contract }: Partial<PaneContributionRenderProps
         },
       });
     }
+    if (doc && (inMenu || loadingIndex)) {
+      return {
+        identity: {
+          title: mockupFolder(doc.path),
+          leading: (
+            <button type="button" className="lens-surface-frame-item-button mockups-list-toggle"
+              aria-label="All mock-ups" title="All mock-ups" onClick={() => setView("list")}>
+              <LayoutGrid aria-hidden size={14} />
+            </button>
+          ),
+        },
+      };
+    }
     if (doc) {
       const ticketLabel = linkedTicket
         ? `${linkedTicket.ref ?? linkedTicket.id} · ${linkedTicket.title}`
@@ -237,7 +334,7 @@ export function MockupsSurface({ contract }: Partial<PaneContributionRenderProps
           : reviewState === "superseded" && approval
             ? `Superseded (approved ${approval.version})`
             : undefined;
-      return mockupHeaderDeclaration(doc, headerState, {
+      const pageHeader = mockupHeaderDeclaration(doc, headerState, {
         listOpen: false,
         onToggleList: () => setView("list"),
         switcher: (
@@ -268,6 +365,21 @@ export function MockupsSurface({ contract }: Partial<PaneContributionRenderProps
         ticketLabel,
         approvalSummary,
       });
+      if (pages.length > 1 && pageHeader.identity) {
+        return {
+          ...pageHeader,
+          identity: {
+            ...pageHeader.identity,
+            leading: (
+              <button type="button" className="lens-surface-frame-item-button mockups-list-toggle"
+                aria-label="Back to menu" title="Back to menu" onClick={() => setView("pages")}>
+                <ArrowLeft aria-hidden size={16} />
+              </button>
+            ),
+          },
+        };
+      }
+      return pageHeader;
     }
     if (hasBrowsableProject) {
       return {
@@ -291,6 +403,9 @@ export function MockupsSurface({ contract }: Partial<PaneContributionRenderProps
     return { identity: { title: "Mock-ups" } };
   }, [
     view,
+    inMenu,
+    loadingIndex,
+    pages.length,
     projectMockups.selectedProjectName,
     projectMockups.catalog,
     doc,
@@ -310,6 +425,22 @@ export function MockupsSurface({ contract }: Partial<PaneContributionRenderProps
 
   return (
     <section aria-label="Mock-ups" className="mockups-surface" data-testid="mockups-surface">
+      {closeDrawer && (
+        <header data-phone-drawer-header="mockups">
+          {doc && view !== "list" && header.identity?.leading}
+          <strong>{view !== "list" && doc ? header.identity?.title : "Mock-ups"}</strong>
+          {view === "canvas" && doc && !inMenu && !loadingIndex && headerState && (
+            <button type="button" aria-label="Notes" aria-pressed={headerState.notesOpen}
+              onClick={headerState.onToggleNotes}>
+              <MessagesSquare aria-hidden size={18} />
+            </button>
+          )}
+          {view === "canvas" && header.items?.find(item => item.id === "approve")?.content}
+          <button type="button" aria-label="Close mock-ups drawer" onClick={closeDrawer}>
+            <X aria-hidden="true" size={18} />
+          </button>
+        </header>
+      )}
       {view === "list" ? (
         <MockupsListView
           currentPath={doc?.path ?? null}
@@ -321,11 +452,34 @@ export function MockupsSurface({ contract }: Partial<PaneContributionRenderProps
           projects={projectMockups.projects}
           selectedProjectId={projectMockups.selectedProjectId}
         />
+      ) : index && failed ? (
+        <div className="mockups-empty">
+          <p role="alert">Could not list mock-up pages.</p>
+          <button className="mockups-empty-browse" onClick={retry} type="button">Try again</button>
+        </div>
+      ) : loadingIndex ? (
+        <p role="status" className="mockups-empty">Opening mock-up…</p>
+      ) : doc && inMenu ? (
+        <MockupPageMenu pages={pages} onOpen={(path) => {
+          setHeaderState(null);
+          // A sibling may belong to another ticket. Never carry an individual
+          // page's approval target or author across to a different document.
+          const entry = projectMockups.catalog.find(item => item.path === path);
+          if (!index && path !== doc.path) {
+            if (entry) openCatalogEntry(entry);
+            else setDoc({ path });
+          } else setDoc({ ...doc, path });
+          setView("canvas");
+        }} />
       ) : doc ? (
         <MockupReviewHost
-          inSurfaceFrame={hasFrameHeader}
+          inSurfaceFrame={hasFrameHeader || !!closeDrawer}
+          initialCanvasMode={persistedCanvasMode}
+          initialNotesOpen={persistedNotesOpen}
+          initialReviewTool={persistedReviewTool}
           name={mockupName(doc.path)}
           onHeaderChange={setHeaderState}
+          onReviewStateChange={handleReviewStateChange}
           onSelectPath={(nextPath) => {
             if (nextPath !== doc.path) {
               setHeaderState(null);
@@ -345,7 +499,7 @@ export function MockupsSurface({ contract }: Partial<PaneContributionRenderProps
           ) : null}
         </div>
       )}
-      {doc && view === "canvas" ? (
+      {!closeDrawer && doc && view === "canvas" && !loadingIndex && !inMenu ? (
         <div className="mockups-dock">
           {hasFrameHeader && headerState ? (
             <div aria-label="Zoom" className="mockups-island mockups-zoom-island" role="group">

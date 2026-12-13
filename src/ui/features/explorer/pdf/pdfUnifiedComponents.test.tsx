@@ -224,7 +224,7 @@ describe("unified PDF components", () => {
     expect(onSend).toHaveBeenCalledWith("Make the heading clearer", TARGETS[1]);
   });
 
-  it("sends a PDF mark only when an agent is @mentioned (no Send-to checkbox or owner setup) with the @ hint", async () => {
+  it("s1: a PDF note is saved, never sent, with or without an @mention (no Send-to checkbox or owner setup) with the @ hint", async () => {
     const stageRef = createRef<HTMLDivElement>();
     const scrollRef = createRef<HTMLDivElement>();
     const onCreateMark = vi.fn();
@@ -259,24 +259,28 @@ describe("unified PDF components", () => {
     );
     expect(screen.queryByRole("checkbox", { name: /Send to/i })).toBeNull();
     expect(screen.queryByRole("combobox", { name: "Agent recipient for new note" })).toBeNull();
-    expect(screen.getByText("To send to an agent, type @")).toBeTruthy();
+    // r1.1 #5 (Owner: visual, not wordy): no hint line in the comment box; the field's tooltip says it.
+    expect(screen.queryByText("Mention @agent to route this note; Send sends all waiting notes")).toBeNull();
 
     const editor = screen.getByRole("textbox", { name: "What should change, and how?" });
-    expect(editor.getAttribute("title")).toBe("To send to an agent, type @");
+    expect(editor.getAttribute("title")).toBe("Mention @agent to route this note; Send sends all waiting notes");
 
     // Plain note without @mention saves locally without sending.
     fireEvent.change(editor, { target: { value: "Local note only" } });
-    expect(screen.getByRole("button", { name: "Save note" })).toBeTruthy();
-    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Save note" })));
-    expect(onCreateMark).toHaveBeenLastCalledWith(anchor, "Local note only", null);
+    expect(screen.getByRole("button", { name: "Save" })).toBeTruthy();
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Save" })));
+    // T-981: the comment box has no camera; Save hands over the text only.
+    expect(onCreateMark).toHaveBeenLastCalledWith(anchor, "Local note only");
+    expect(screen.queryByRole("button", { name: /Include screenshot/ })).toBeNull();
 
     // Explicit @mention sends directly to that agent without any owner setup.
     fireEvent.change(editor, { target: { value: "@triage review this section" } });
     // T-1128: a mention send carries no screenshot, so the hint no longer promises one.
-    expect(screen.getByText("Will send to @triage")).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Save & Send" })).toBeTruthy();
-    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Save & Send" })));
-    expect(onCreateMark).toHaveBeenLastCalledWith(anchor, "@triage review this section", TARGETS[0]);
+    // A mention only says who gets the note; the page's Send island sends it.
+    expect(screen.queryByText(/Will send to/)).toBeNull();
+    expect(screen.queryByRole("button", { name: "Save & Send" })).toBeNull();
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Save" })));
+    expect(onCreateMark).toHaveBeenLastCalledWith(anchor, "@triage review this section");
   });
 
   it("renders PdfHistoryDrawer with Unified Undo Stack, merged quick saves, pending AI count, and Restore", () => {
@@ -381,7 +385,7 @@ describe("unified PDF components", () => {
     expect(onRestoreVersion).toHaveBeenCalledWith(1);
   });
 
-  it("renders numbered mark pins and movable/minimisable PdfMarkFloatingCard with @agent reply & Saves first", () => {
+  it("renders numbered mark pins and movable/minimisable PdfMarkFloatingCard with an @agent reply that is saved, not sent", () => {
     const stageRef = createRef<HTMLDivElement>();
     const scrollRef = createRef<HTMLDivElement>();
     const onSelectMark = vi.fn();
@@ -472,11 +476,12 @@ describe("unified PDF components", () => {
 
     const replyInput = screen.getByLabelText("Reply to comment thread") as HTMLInputElement;
     fireEvent.change(replyInput, { target: { value: "@triage please verify" } });
-    expect(screen.getByText("Will send to @triage")).toBeTruthy();
-    expect(screen.getByText("Saves first")).toBeTruthy();
+    // Save never sends, so there is no "Will send to" or "Saves first" on the card.
+    expect(screen.queryByText(/Will send to/)).toBeNull();
+    expect(screen.queryByText("Saves first")).toBeNull();
 
     fireEvent.submit(replyInput.closest("form")!);
-    expect(onReplyMark).toHaveBeenCalledWith(mark, "@triage please verify", TARGETS[0]);
+    expect(onReplyMark).toHaveBeenCalledWith(mark, "@triage please verify");
 
     // Minimized state renders pin badge
     rerender(

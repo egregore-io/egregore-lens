@@ -43,6 +43,7 @@ import {
 
 import { useActionCardDrag } from "./useActionCardDrag";
 import { ActionCardFace, ActionItemMeta } from "./ActionBoardCard";
+import { TicketOwnerNamesSource } from "./ticketOwnerNames";
 import { BoardTicketCard } from "./ActionBoardTicketCard";
 import { UncountedTag, useListContext } from "./ActionBoardList";
 import { listSignals } from "./actionBoardListModel";
@@ -231,6 +232,7 @@ function useFoldChoices(key: string, scope: string | null, foldedByDefault: (sta
 }
 
 export function TickTickActionList({
+  phoneToolbar,
   inline,
   compact = false,
   items,
@@ -242,6 +244,7 @@ export function TickTickActionList({
   allItems,
   onCreateSubtask,
 }: {
+  phoneToolbar?: { searching: boolean; render: (statuses: ReactNode) => ReactNode };
   inline?: InlineTask;
   compact?: boolean;
   items: ActionItem[];
@@ -282,7 +285,8 @@ export function TickTickActionList({
   const [phoneFilter, setPhoneFilter] = useState<{ scope: string | null; status: string } | null>(null);
   const active = phone && phoneFilter?.scope === scope
     ? groups.find(group => group.status === phoneFilter.status) : undefined;
-  const visibleGroups = active ? [active] : groups;
+  const visibleGroups = active ? [active] :
+    phone && phoneToolbar?.searching && phoneFilter?.scope === scope ? [] : groups;
 
   type TriageGroup = (typeof groups)[number];
   type TriageVirtualEntry =
@@ -361,9 +365,7 @@ export function TickTickActionList({
     </div>
   );
 
-  return (
-    <>
-    {phone && (
+  const statuses = phone && (
       <div role="group" aria-label="Filter tickets by status" className="lens-board-mobile-filters">
         <button type="button" aria-pressed={!active} onClick={() => setPhoneFilter(null)}>
           All {countedActionItems(cards).length}
@@ -375,8 +377,15 @@ export function TickTickActionList({
           </button>
         ))}
       </div>
-    )}
+    );
+  return (
+    <>
+    {phone && phoneToolbar ? phoneToolbar.render(statuses) : statuses}
     <div ref={containerRef} className="lens-board-triage" data-phone-list={phone || undefined}>
+      {phone && phoneToolbar && !visibleGroups.length && (
+        <p role="status">{phoneToolbar.searching ? "No matching tickets" : "No tickets yet"}</p>
+      )}
+      <TicketOwnerNamesSource projectIds={scope === null ? items.map((item) => item.egregoreProjectId) : [scope]} />
       {error ? <p className="lens-board-columns-error" role="alert">{error}</p> : null}
       {rowClose.noticeBanner}
       {pendingProbe ? null : virtualize ? (
@@ -643,6 +652,7 @@ export function KanbanBoard({
     .map((entry) => entry.status));
   return (
     <ProjectReferenceScope inActionBoard ticketTarget="rail" projectId={scope}>
+    <TicketOwnerNamesSource projectIds={scope === null ? items.map((item) => item.egregoreProjectId) : [scope]} />
     {error ? <p className="lens-board-columns-error" role="alert">{error}</p> : null}
     {cardClose.noticeBanner}
     {cardClose.dialog}

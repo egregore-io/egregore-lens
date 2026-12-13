@@ -34,6 +34,7 @@ import {
 } from "../references";
 import { hasAgentPeekDraft, subscribeAgentPeekDraft } from "./agentPeekDrafts";
 import { useChipActivation } from "./chipViewport";
+import { documentPresentation, type DocumentChipProps } from "./documentChip";
 import { isReferenceDataFresh, useReferenceData } from "./referenceData";
 import {
   FILE_METADATA_TTL_MS,
@@ -350,6 +351,10 @@ const EMPTY_CANDIDATES: readonly string[] = [];
  * is named; dashed when nothing is at the path now.
  */
 export function FileChip({
+  documentKind,
+  reviewer,
+  verdict,
+  round,
   path,
   line,
   written,
@@ -373,7 +378,7 @@ export function FileChip({
   trailingPunct?: string;
   className?: string;
   onClick?: (event: MouseEvent<HTMLAnchorElement>) => void;
-}) {
+} & DocumentChipProps) {
   const projectId = useReferenceScope()?.projectId ?? null;
   const fromChat = useContext(ChatFileOpenContext);
   const sourceAgent = useContext(ChatFileSourceAgentContext);
@@ -430,6 +435,7 @@ export function FileChip({
       : (href ?? path);
   const missing = state?.status === "missing";
   const folder = state?.status === "ready" && state.data.folder;
+  const doc = missing || folder ? null : documentPresentation(effectivePath, { documentKind, reviewer, verdict, round });
   // Synchronous expiry guard at action time (Enter, stationary click, peek Open, context menu):
   // never open a stale candidate fallback before revalidating under the shared four-slot cap.
   const isCandidateResolutionStale = () =>
@@ -498,11 +504,14 @@ export function FileChip({
           as="a"
           kind="file"
           written={effectiveWritten}
-          label={label ?? fileChipLabel(effectivePath)}
+          label={doc?.label ?? label ?? fileChipLabel(effectivePath)}
+          data-document-kind={doc?.kind}
+          data-verdict={doc?.verdict}
           {...(line && !label ? { suffix: `:${line}` } : {})}
-          mark={<FileMark type={missing ? "missing" : folder ? "folder" : fileMarkType(effectivePath)} />}
+          mark={doc ? <doc.icon className="lens-refchip-icon" aria-hidden="true" strokeWidth={1.75} /> :
+            <FileMark type={missing ? "missing" : folder ? "folder" : fileMarkType(effectivePath)} />}
           state={missing ? "missing" : null}
-          description={missing ? "not found" : undefined}
+          description={missing ? "not found" : doc?.label ?? doc?.description}
           className={["lens-markdown-link lens-markdown-link-local", className].filter(Boolean).join(" ")}
           data-lens-local-path-link="true"
           onPointerEnter={activation.engage}

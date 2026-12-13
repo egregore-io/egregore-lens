@@ -12,6 +12,7 @@ import {
 } from "./chatQuotes";
 import type { ChatMessageReplyTarget, ParsedChatReply } from "./chatReplies";
 import "./chat-quotes.css";
+import { ItemReplyField } from "./ReplyField";
 
 /** How a quote card reaches the message it quotes in the open transcript. */
 export type ChatQuoteNavigation = {
@@ -113,7 +114,7 @@ export function ChatItemReplyTray({
             <div className="lens-chat-item-reply-quote" title={item.quote.text}>
               <QuoteAvatar kind={item.quote.authorKind} name={item.quote.author} />
               <span className="lens-chat-quote-chip-author">{item.quote.author}</span>
-              <span className="lens-chat-quote-chip-text">{label}</span>
+              <span className="lens-chat-quote-chip-text">{label.replace(/^[-*+]\s+/, "")}</span>
               <button
                 aria-label={`Remove reply to ${label}`}
                 className="lens-chat-quote-chip-remove"
@@ -124,10 +125,10 @@ export function ChatItemReplyTray({
                 <X aria-hidden size={12} />
               </button>
             </div>
-            <textarea
+            <ItemReplyField
               aria-label={`Your reply to ${label}`}
-              className="lens-chat-item-reply-answer"
-              onChange={(event) => onAnswer(item.id, event.target.value)}
+              onDone={() => onAdvance(item.id)}
+              onAnswer={answer => onAnswer(item.id, answer)}
               onKeyDown={(event) => {
                 if (
                   event.key !== "Enter" ||

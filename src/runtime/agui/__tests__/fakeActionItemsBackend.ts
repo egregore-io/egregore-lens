@@ -205,17 +205,13 @@ export function domainCommentsRuntime(): LensCommentsRuntime {
     listRecipients: domain.listCommentRecipients,
     addRecipient: domain.addCommentRecipient,
     removeRecipient: domain.removeCommentRecipient,
-    admit: domain.admitComment,
+    address: domain.addressComment,
     recordReceipt: domain.recordCommentReceipt,
-    resetDelivery: domain.resetCommentEntryDelivery,
-    retargetRecipient: domain.retargetCommentEntryRecipient,
     observeFile: domain.observeCommentFile,
     listFileChanges: domain.listCommentFileChanges,
     getFileOwner: domain.getCommentFileOwner,
     setFileOwner: domain.setCommentFileOwner,
     listFileUnsent: domain.listCommentFileUnsent,
-    prepareDeliveryBatch: domain.prepareCommentDeliveryBatch,
-    recordBatchReceipt: domain.recordCommentBatchReceipt,
   };
 }
 

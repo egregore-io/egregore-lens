@@ -86,12 +86,13 @@ def close(thread_id: str) -> Any:
     return run(comment_thread_close_impl(CommentThreadStateArgs(thread_id=thread_id), _FakeHandle()))
 
 
-def entry_admit(entry_id: str, recipient_id: str, label: str = "triage") -> Any:
-    from lens.domains.comments.delivery import comment_entry_admit_impl
-    from lens.schemas import CommentEntryAdmitArgs
+def entry_send(entry_id: str, recipient: Any, label: str = "triage") -> Any:
+    """``comments.entry_address``: the Send of a saved comment to one resolved agent identity."""
+    from lens.domains.comments.delivery import comment_entry_address_impl
+    from lens.schemas import CommentEntryAddressArgs
 
-    body = CommentEntryAdmitArgs(entry_id=entry_id, recipients=[{"thread_recipient_id": recipient_id, "label": label}])
-    return run(comment_entry_admit_impl(body, _FakeHandle()))
+    body = CommentEntryAddressArgs(entry_id=entry_id, recipients=[{"recipient": recipient, "label": label}])
+    return run(comment_entry_address_impl(body, _FakeHandle()))
 
 
 def forget_decision(db: Path, decision_id: str) -> None:
@@ -305,7 +306,7 @@ def test_a_decision_comment_is_sent_as_the_task_envelope_with_type_decision(stor
 
     s = _linked_decision_thread()
     discussion = f"{s['decision'].ref}/{s['thread'].ref}"
-    result = entry_admit(s["entry"].id, s["recipient"].id)
+    result = entry_send(s["entry"].id, s["recipient"].recipient.model_dump())
     (recipient,) = result.recipients
     command = ["python3", "-I", str(Path(script).resolve()), "--home", str(Path(store["home"]).resolve())]
     assert json.loads(recipient.message) == {"type": "message-thread", "source": "action-board", "payload": {
@@ -315,18 +316,16 @@ def test_a_decision_comment_is_sent_as_the_task_envelope_with_type_decision(stor
     }}
 
 
-def test_a_recipient_of_another_project_is_never_admitted_on_a_decision_thread(store) -> None:
+def test_an_agent_of_another_project_mentioned_on_a_decision_thread_is_sent_to_as_resolved(store) -> None:
+    """Replaces 'a recipient of another project is never admitted': the Send goes to the
+    identity the renderer resolved from live data; no project or link proof (T-981)."""
     s = _linked_decision_thread()
     other = project("Lens")
     link(other.id, "a_ray")
-    entry = append(s["thread"].id, "Ray?", kind="note")
-    from lens.domains.comments.threads import comment_recipient_add_impl
-    from lens.schemas import CommentRecipientAddArgs
-
-    added = run(comment_recipient_add_impl(
-        CommentRecipientAddArgs(thread_id=s["thread"].id, recipient=identity(other.id, "a_ray")), _FakeHandle()))
-    with pytest.raises(RuntimeError, match="not in the thread's project"):
-        entry_admit(entry.id, added.id, label="ray")
+    entry = append(s["thread"].id, "@ray?", kind="note")
+    (row,) = entry_send(entry.id, identity(other.id, "a_ray"), label="ray").recipients
+    assert (row.recipient.project_id, row.recipient.target_id, row.label) == (other.id, "a_ray", "ray")
+    assert json.loads(row.message)["payload"]["type"] == "decision"
     assert db_rows(store["db"], "comment_entry_admissions") == []
 
 
@@ -336,7 +335,7 @@ def test_a_decision_that_is_gone_refuses_appends_and_sends_and_writes_nothing(st
     with pytest.raises(RuntimeError, match=f"action decision not found: {s['decision'].id}"):
         append(s["thread"].id, "Still there?")
     with pytest.raises(RuntimeError, match=f"action decision not found: {s['decision'].id}"):
-        entry_admit(s["entry"].id, s["recipient"].id)
+        entry_send(s["entry"].id, s["recipient"].recipient.model_dump())
     assert [row[0] for row in db_rows(store["db"], "comment_entries")] == [s["entry"].id]
     assert db_rows(store["db"], "comment_entry_admissions") == []
     assert db_rows(store["db"], "comment_entry_recipients") == []
@@ -348,7 +347,7 @@ def test_an_enveloped_agent_reply_files_on_the_decision_thread(store) -> None:
 
     s = _linked_decision_thread()
     discussion = f"{s['decision'].ref}/{s['thread'].ref}"
-    (recipient,) = entry_admit(s["entry"].id, s["recipient"].id).recipients
+    (recipient,) = entry_send(s["entry"].id, s["recipient"].recipient.model_dump()).recipients
     run(comment_receipt_record_impl(CommentReceiptArgs(
         entry_recipient_id=recipient.snapshot_id, state="accepted_by_bus",
         provider_id="lens.nexus", message_id="sent-1"), _FakeHandle()))

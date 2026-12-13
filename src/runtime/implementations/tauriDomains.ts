@@ -1169,41 +1169,6 @@ export interface CommentFileUnsentListResult {
   items: CommentFileUnsentItem[];
 }
 
-export interface CommentDeliveryBatchMemberInput {
-  entry_recipient_id: string;
-  thread_id: string;
-  entry_id: string;
-}
-
-export interface CommentDeliveryBatchMember {
-  ordinal: number;
-  entry_recipient_id: string;
-  thread_id: string;
-  entry_id: string;
-}
-
-export interface CommentDeliveryBatch {
-  id: string;
-  path: string;
-  idempotency_key: string;
-  recipient: CommentRecipientIdentity;
-  recipient_label: string;
-  message_body: string;
-  state: "pending" | "accepted_by_bus" | "failed" | "unknown";
-  provider_id: string | null;
-  message_id: string | null;
-  detail: string;
-  members: CommentDeliveryBatchMember[];
-  created_at: number;
-  updated_at: number;
-}
-
-export interface CommentDeliveryBatchPrepareResult {
-  batch: CommentDeliveryBatch | null;
-  replayed: boolean;
-  resumable?: boolean;
-}
-
 /** An opaque project runtime-link identity; stored verbatim, never resolved. */
 export interface CommentRecipientIdentity {
   project_id: string;
@@ -1428,7 +1393,7 @@ export interface CommentThreadsChangedPayload {
     | "reopened"
     | "recipient_added"
     | "recipient_removed"
-    | "admitted"
+    | "addressed"
     | "receipt"
     | "reply"
     | "subject_deleted"
@@ -1843,6 +1808,56 @@ export async function listActionItemAssociations(
   return invokeBackend<ActionItemAssociationsResult>("projects.action_item_associations_list", {
     item_id,
   });
+}
+
+/** Board v2 links, review rounds and event facts. Its timestamps are epoch
+ * seconds, unlike the legacy projects.action_item_updates_list projection. */
+export interface BoardLink {
+  id: string;
+  fromId: string;
+  kind: string;
+  toType: string;
+  toRef: string;
+  toVersion: string | null;
+  state: string;
+  metadata: Record<string, unknown>;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface BoardReviewRound {
+  linkId: string;
+  roundRef: string;
+  round: number;
+  reviewerId: string | null;
+  verdict: string | null;
+  pin: string | null;
+  receipt: string | null;
+  repro: string | null;
+  state: string;
+  body: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface BoardEvent {
+  id: string;
+  type: string;
+  key: string;
+  payload: Record<string, unknown>;
+  createdAt: number;
+}
+
+export function listBoardLinks(itemId: string) {
+  return invokeBackend<{ links: BoardLink[] }>("board.links_list", { itemId });
+}
+
+export function listReviewRounds(itemId: string) {
+  return invokeBackend<{ rounds: BoardReviewRound[] }>("board.review_rounds_list", { itemId });
+}
+
+export function listBoardEvents(itemId: string) {
+  return invokeBackend<{ events: BoardEvent[] }>("board.events_list", { itemId, limit: 500 });
 }
 
 export async function listActionItemUpdates(
@@ -2537,12 +2552,6 @@ export async function removeCommentRecipient(
   });
 }
 
-/** One active thread recipient to admit a comment for, with its frozen label. */
-export interface CommentAdmitRecipient {
-  thread_recipient_id: string;
-  label: string;
-}
-
 /** The serialized discussion message and its captured recipient. */
 export interface CommentDeliveryRecipient {
   snapshot_id: string;
@@ -2553,12 +2562,11 @@ export interface CommentDeliveryRecipient {
   message: string;
 }
 
-export interface CommentEntryAdmitResult {
+export interface CommentEntryAddressResult {
   entry_id: string;
   /** `TH-<n>#<m>`. */
   entry_ref: string;
-  /** True when an identical earlier admission was returned unchanged. */
-  replayed: boolean;
+  /** In request order, one per distinct recipient. */
   recipients: CommentDeliveryRecipient[];
 }
 
@@ -2567,42 +2575,33 @@ export type CommentReceiptInput =
   | { state: "accepted_by_bus"; provider_id: string; message_id: string; detail?: string }
   | { state: "not_sent" | "failed" | "unknown"; detail?: string; provider_id?: string };
 
+/** One agent a comment is addressed to, as the renderer resolved it from live data at Send. */
+export interface CommentAddressRecipient {
+  recipient: CommentRecipientIdentity;
+  label: string;
+  agent_id?: string;
+}
+
 /**
- * Admit a saved local comment for delivery to explicit thread recipients
- * (`comments.entry_admit`, the user's Send). The backend builds the authority
- * itself. The provider sends the serialized message after admission.
+ * Record who a saved local comment is sent to and get each one's message
+ * (`comments.entry_address`, the user's Send; T-981, Owner 12-10). It sends,
+ * freezes and refuses nothing: the renderer hands each message to Nexus.
  */
-export async function admitComment(
+export async function addressComment(
   entry_id: string,
-  recipients: CommentAdmitRecipient[],
-  expected_membership?: CommentExpectedMembership,
-  expected_links?: CommentExpectedLink[],
-  for_batch?: boolean,
-  file_owner?: CommentFileOwnerEndpoint,
-  direct_recipients?: Array<{ endpoint: CommentFileOwnerEndpoint; label: string }>,
-  expected_file_owner?: CommentFileOwnerEndpoint,
-  expected_file_owner_label?: string,
-  direct_recipient?: { endpoint: CommentFileOwnerEndpoint; label: string },
-): Promise<CommentEntryAdmitResult> {
-  const result = (await invokeBackend<CommentEntryAdmitResult>("comments.entry_admit", {
+  recipients: CommentAddressRecipient[],
+): Promise<CommentEntryAddressResult> {
+  const result = (await invokeBackend<CommentEntryAddressResult>("comments.entry_address", {
     entry_id,
-    recipients: recipients.map((recipient) => ({
-      thread_recipient_id: recipient.thread_recipient_id,
-      label: recipient.label,
+    recipients: recipients.map((item) => ({
+      recipient: item.recipient,
+      label: item.label,
+      ...(item.agent_id ? { agent_id: item.agent_id } : {}),
     })),
-    ...(expected_membership ? { expected_membership } : {}),
-    ...(expected_links ? { expected_links } : {}),
-    ...(for_batch ? { for_batch: true } : {}),
-    ...(file_owner ? { file_owner } : {}),
-    ...(expected_file_owner ? { expected_file_owner } : {}),
-    ...(expected_file_owner_label ? { expected_file_owner_label } : {}),
-    ...(direct_recipients && direct_recipients.length ? { direct_recipients } : {}),
-    ...(direct_recipient ? { direct_recipient } : {}),
-  })) as Partial<CommentEntryAdmitResult> | null;
+  })) as Partial<CommentEntryAddressResult> | null;
   return {
     entry_id: result?.entry_id ?? entry_id,
     entry_ref: typeof result?.entry_ref === "string" ? result.entry_ref : "",
-    replayed: result?.replayed === true,
     recipients: Array.isArray(result?.recipients) ? result.recipients : [],
   };
 }
@@ -2615,52 +2614,6 @@ export async function recordCommentReceipt(
   return invokeBackend<CommentReceipt>("comments.receipt_record", {
     entry_recipient_id,
     ...definedArgs(receipt as Record<string, unknown>),
-  });
-}
-
-/** Clear a stuck non-accepted delivery snapshot so the entry can be retargeted or left as a draft. */
-export async function resetCommentEntryDelivery(
-  entry_id: string,
-  options: { allow_unknown?: boolean } = {},
-): Promise<{ entry_id: string; cleared: boolean }> {
-  return invokeBackend<{ entry_id: string; cleared: boolean }>("comments.entry_reset_delivery", {
-    entry_id,
-    ...(options.allow_unknown ? { allow_unknown: true } : {}),
-  });
-}
-
-/** Atomically replace ONE non-accepted snapshot on an admitted comment while preserving all other recipients (L4/L5). */
-export async function retargetCommentEntryRecipient(
-  entry_id: string,
-  snapshot_id: string,
-  options: {
-    recipient?: CommentAdmitRecipient;
-    direct_recipient?: { endpoint: CommentFileOwnerEndpoint; label: string };
-    expected_membership?: CommentExpectedMembership;
-    expected_links?: CommentExpectedLink[];
-    allow_unknown?: boolean;
-  },
-): Promise<{
-  entry_id: string;
-  entry_ref: string;
-  replaced_snapshot_id: string;
-  recipient: CommentEntryAdmitResult["recipients"][number];
-}> {
-  return invokeBackend("comments.entry_retarget_recipient", {
-    entry_id,
-    snapshot_id,
-    ...(options.recipient
-      ? {
-          recipient: {
-            thread_recipient_id: options.recipient.thread_recipient_id,
-            label: options.recipient.label,
-          },
-        }
-      : {}),
-    ...(options.direct_recipient ? { direct_recipient: options.direct_recipient } : {}),
-    ...(options.expected_membership ? { expected_membership: options.expected_membership } : {}),
-    ...(options.expected_links ? { expected_links: options.expected_links } : {}),
-    ...(options.allow_unknown ? { allow_unknown: true } : {}),
   });
 }
 
@@ -2713,30 +2666,6 @@ export function listCommentFileUnsent(
   return invokeBackend<CommentFileUnsentListResult>("comments.file_unsent_list", {
     path,
     ...definedArgs(options),
-  });
-}
-
-/** Ratify or replay one immutable durable batch delivery attempt for admitted file comments. */
-export function prepareCommentDeliveryBatch(args: {
-  path: string;
-  recipient: CommentRecipientIdentity;
-  recipient_label: string;
-  message_body: string;
-  members: CommentDeliveryBatchMemberInput[];
-  replay_only?: boolean;
-  review_snapshot?: { sha256: string | null; requested?: boolean };
-}): Promise<CommentDeliveryBatchPrepareResult> {
-  return invokeBackend<CommentDeliveryBatchPrepareResult>("comments.batch_prepare", args);
-}
-
-/** Atomically link one delivery outcome to every member snapshot of a durable batch. */
-export function recordCommentBatchReceipt(
-  batch_id: string,
-  receipt: CommentReceiptInput,
-): Promise<CommentDeliveryBatch> {
-  return invokeBackend<CommentDeliveryBatch>("comments.batch_record_receipt", {
-    batch_id,
-    ...receipt,
   });
 }
 

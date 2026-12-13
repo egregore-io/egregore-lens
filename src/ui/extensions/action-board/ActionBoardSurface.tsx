@@ -16,7 +16,7 @@ import "./action-board.css";
 import { usePhoneBoard } from "./usePhoneBoard";
 import { usePhonePage } from "@/lib/phoneHistory";
 import { startTransition, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
-import { Columns3, CalendarDays, List, Plus, Search, Sparkles } from "lucide-react";
+import { Columns3, CalendarDays, List, Plus, Search, Sparkles, X } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Input } from "@/ui/design/primitives";
 import { SectionHeaderCount } from "@/ui/design/patterns";
@@ -573,6 +573,7 @@ function ActionBoard({ historyOwner, active = true, params, setParams, selection
   const [listFilter, setListFilter] = useState(EMPTY_LIST_FILTER);
   // Ideas of the board shown: its project's, the loose tickets' on "No project", else every project's.
   const ideaScope = lockedProject?.id ?? (routeProjectId || (filter === "noproject" ? "" : null));
+  const phoneList = phone && !lockedProject && view === "list";
   const grouping = listGrouping(params.group);
 
   useTicketOpenCue();
@@ -677,13 +678,13 @@ function ActionBoard({ historyOwner, active = true, params, setParams, selection
                       />
                     )}
                   </ProjectBoardFilters>
-                ) : filteredItems.length === 0 &&
+                ) : !phoneList && filteredItems.length === 0 &&
                   routeProjectId &&
                   trackTab !== "all" ? (
                   <p className="lens-board-track-note lens-board-track-empty">
                     {trackTab === "none" ? "Every task in this project has a track." : "No tasks in this track yet."}
                   </p>
-                ) : filteredItems.length === 0 ? (
+                ) : !phoneList && filteredItems.length === 0 ? (
                   <EmptyActionBoard
                     onCreate={() => createAction(captureShown)}
                     onCreateLinear={() => createAction(captureShown, "linear")}
@@ -691,6 +692,18 @@ function ActionBoard({ historyOwner, active = true, params, setParams, selection
                 ) : view === "list" ? (
                   // The global board keeps its list (the redesign is the project's tab, Owner 2026-11-25).
                   <TickTickActionList
+                    phoneToolbar={phoneList ? {
+                      searching: !!deferredSearch.trim(),
+                      render: statuses => (
+                        <PhoneBoardToolbar search={search} onSearch={q => setParams({ q })}>
+                          {statuses}
+                          <IdeasDoor view={view} count={ideasOf(storeItems, ideaScope).length}
+                            onChoose={next => setParams({ view: next })} />
+                          <ActionBoardViewToggles compact toggles={VIEW_TOGGLES} view={view}
+                            onChoose={next => setParams({ view: next })} />
+                        </PhoneBoardToolbar>
+                      ),
+                    } : undefined}
                     items={filteredItems}
                     projects={projects}
                     selectedId={selectedId}
@@ -828,6 +841,9 @@ export function ActionBoardHeaderControls({
     },
     [contract, updateParams],
   );
+  const phone = usePhoneBoard();
+  const route = boardRoute(surfaceParams, null);
+  if (phone && route.view === "list" && route.routeTrack !== "overview") return null;
   return <ActionBoardControls params={surfaceParams} writeParams={writeParams} />;
 }
 
@@ -871,6 +887,30 @@ function useDeferredSearchInput(externalValue: string, onCommit: (next: string) 
   );
 
   return [value, onChange] as const;
+}
+
+function PhoneBoardToolbar({ search, onSearch, children }: {
+  search: string; onSearch(value: string): void; children: ReactNode;
+}) {
+  const [open, setOpen] = useState(Boolean(search));
+  const [value, change] = useDeferredSearchInput(search, onSearch);
+  const close = () => {
+    change("");
+    setOpen(false);
+  };
+  return (
+    <div className="lens-board-phone-toolbar">
+      {open ? <>
+        <Input autoFocus aria-label="Search tickets" placeholder="Search tickets…" value={value}
+          onChange={event => change(event.target.value)}
+          onKeyDown={event => { if (event.key === "Escape") { event.stopPropagation(); close(); } }} />
+        <button type="button" aria-label="Close search" onClick={close}><X size={20} /></button>
+      </> : <>
+        <div className="lens-board-phone-options">{children}</div>
+        <button type="button" aria-label="Search tickets" onClick={() => setOpen(true)}><Search size={20} /></button>
+      </>}
+    </div>
+  );
 }
 
 /** The global board's pane header: title, count (by the one counting rule), search, the Ideas door and the view switch. */

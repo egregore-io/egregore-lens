@@ -11,6 +11,16 @@ import {
   type WorkbenchLayoutState,
 } from "@/ui/workbench/protocol";
 
+export const SURFACE_STATE_STORAGE_KEY = "egregore-lens.surface-instance-state.v1";
+
+/** Singleton right-drawer surface definition keys whose state persists across
+ * remounts, tab closes/reopens, and Lens restarts. */
+export const PERSISTED_SINGLETON_SURFACE_KEYS: ReadonlySet<string> = new Set([
+  "native:browser",
+  "native:files",
+  "native:mockups",
+]);
+
 export type SurfaceStateRecord = {
   definition: SurfaceInstanceStateDefinition | null;
   initial: JsonObject;
@@ -22,8 +32,18 @@ export type SurfaceStateDefinitionResolver = (
   surface: SurfaceInstance,
 ) => SurfaceInstanceStateDefinition | null;
 
+type PersistedSurfaceStateEnvelope = {
+  schemaVersion: 1;
+  byId: Record<string, JsonObject>;
+  byKey: Record<string, JsonObject>;
+};
+
 export type SurfaceStateStoreState = {
   records: Record<string, SurfaceStateRecord>;
+  /** Last-known snapshots for persisted singleton surfaces (keyed by surfaceKey). */
+  retainedByKey: Record<string, JsonObject>;
+  /** Pending persisted snapshots loaded from storage before initial reconcile. */
+  hydratedById: Record<string, JsonObject>;
   reconcile(
     layout: WorkbenchLayoutState,
     resolve: SurfaceStateDefinitionResolver,
@@ -32,6 +52,10 @@ export type SurfaceStateStoreState = {
   reset(surfaceId: string): void;
   /** Adopt a checked native transfer without changing registered reset defaults. */
   hydrate(surfaceId: string, snapshot: JsonObject): void;
+  /** Load persisted snapshots from JSON (e.g. localStorage on boot). */
+  loadPersistedSnapshots(raw: string | null): void;
+  /** Serialize current persisted snapshots for storage. */
+  serializePersistedSnapshots(): string;
 };
 
 export type SurfaceStateStore = StoreApi<SurfaceStateStoreState>;
@@ -47,13 +71,163 @@ function disposeRecord(surfaceId: string, record: SurfaceStateRecord): void {
   }
 }
 
+const SENSITIVE_URL_PARAM_EXACT = new Set([
+  "token",
+  "access_token",
+  "refresh_token",
+  "id_token",
+  "auth",
+  "authorization",
+  "key",
+  "api_key",
+  "apikey",
+  "secret",
+  "password",
+  "passwd",
+  "pwd",
+  "code",
+  "sig",
+  "signature",
+  "session",
+  "session_id",
+  "jwt",
+  "bearer",
+  "cookie",
+  "credential",
+  "x-amz-signature",
+  "x-amz-credential",
+  "x-amz-security-token",
+]);
+
+function isSensitiveUrlParamName(name: string): boolean {
+  const lower = name.toLowerCase();
+  if (SENSITIVE_URL_PARAM_EXACT.has(lower)) return true;
+  return (
+    lower.endsWith("_token") ||
+    lower.endsWith("_key") ||
+    lower.endsWith("_secret") ||
+    lower.endsWith("_sig") ||
+    lower.endsWith("_signature")
+  );
+}
+
+/** Strip URL userinfo and sensitive query/hash parameters before persisting to localStorage. */
+export function sanitizePersistedBrowserUrl(rawUrl: string): string {
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return rawUrl;
+    parsed.username = "";
+    parsed.password = "";
+    const keysToDelete: string[] = [];
+    for (const [key] of parsed.searchParams) {
+      if (isSensitiveUrlParamName(key)) keysToDelete.push(key);
+    }
+    for (const key of keysToDelete) {
+      parsed.searchParams.delete(key);
+    }
+    if (parsed.hash && parsed.hash.length > 1) {
+      const rawHash = parsed.hash.slice(1);
+      const hashParams = new URLSearchParams(rawHash);
+      let hasSensitiveHash = false;
+      for (const [key] of hashParams) {
+        if (isSensitiveUrlParamName(key)) {
+          hasSensitiveHash = true;
+          break;
+        }
+      }
+      if (hasSensitiveHash) {
+        for (const [key] of [...hashParams.entries()]) {
+          if (isSensitiveUrlParamName(key)) hashParams.delete(key);
+        }
+        const remaining = hashParams.toString();
+        parsed.hash = remaining ? `#${remaining}` : "";
+      }
+    }
+    return parsed.href;
+  } catch {
+    return rawUrl;
+  }
+}
+
+function sanitizeBrowserSnapshotForPersistence(snapshot: JsonObject): JsonObject {
+  if (!Array.isArray(snapshot.tabs)) return snapshot;
+  const idRemap = new Map<string, string>();
+  const sanitizedTabs = snapshot.tabs.map((rawTab) => {
+    if (!rawTab || typeof rawTab !== "object" || Array.isArray(rawTab)) return rawTab;
+    const tab = rawTab as Record<string, unknown>;
+    const source = tab.source;
+    if (!source || typeof source !== "object" || Array.isArray(source)) return rawTab;
+    const srcObj = source as Record<string, unknown>;
+    if (srcObj.kind !== "url" || typeof srcObj.url !== "string") return rawTab;
+    const cleanUrl = sanitizePersistedBrowserUrl(srcObj.url);
+    if (cleanUrl === srcObj.url) return rawTab;
+    let nextId = tab.id;
+    if (typeof tab.id === "string" && tab.id.startsWith("url:")) {
+      const suffixMatch = /(#\d+)$/.exec(tab.id);
+      const suffix = suffixMatch ? suffixMatch[1] : "";
+      const candidateId = `url:${cleanUrl}${suffix}`;
+      idRemap.set(tab.id, candidateId);
+      nextId = candidateId;
+    }
+    return {
+      ...tab,
+      id: nextId,
+      source: { ...srcObj, url: cleanUrl },
+    };
+  });
+  const nextActiveTabId =
+    typeof snapshot.activeTabId === "string"
+      ? (idRemap.get(snapshot.activeTabId) ?? snapshot.activeTabId)
+      : snapshot.activeTabId;
+  let nextScrollByTabId = snapshot.scrollByTabId;
+  if (
+    nextScrollByTabId &&
+    typeof nextScrollByTabId === "object" &&
+    !Array.isArray(nextScrollByTabId) &&
+    idRemap.size > 0
+  ) {
+    const remapped: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(nextScrollByTabId as Record<string, unknown>)) {
+      remapped[idRemap.get(k) ?? k] = v;
+    }
+    nextScrollByTabId = remapped as JsonObject;
+  }
+  return {
+    ...snapshot,
+    tabs: sanitizedTabs,
+    activeTabId: nextActiveTabId,
+    ...(nextScrollByTabId !== undefined ? { scrollByTabId: nextScrollByTabId } : {}),
+  } as JsonObject;
+}
+
+function sanitizeSnapshotForPersistence(surfaceKey: string, snapshot: JsonObject): JsonObject {
+  if (surfaceKey === "native:browser") {
+    return sanitizeBrowserSnapshotForPersistence(snapshot);
+  }
+  return snapshot;
+}
+
+function safeCloneJsonObject(value: unknown): JsonObject | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  try {
+    return cloneAndValidateSurfaceState(value as JsonObject);
+  } catch {
+    return null;
+  }
+}
+
 export function createSurfaceStateStore(): SurfaceStateStore {
   return createStore<SurfaceStateStoreState>((set, get) => ({
     records: {},
+    retainedByKey: {},
+    hydratedById: {},
 
     reconcile(layout, resolve) {
-      const current = get().records;
+      const state = get();
+      const current = state.records;
       const next = { ...current };
+      const nextRetainedByKey = { ...state.retainedByKey };
+      const nextHydratedById = { ...state.hydratedById };
       const provisionalIds: string[] = [];
       let changed = false;
 
@@ -64,18 +238,36 @@ export function createSurfaceStateStore(): SurfaceStateStore {
         for (const surface of Object.values(layout.surfaces)) {
           if (current[surface.id]) continue;
           const definition = resolve(surface);
+          const surfaceKey = surfaceDefinitionKey(surface);
           const initial = cloneAndValidateSurfaceState(
             definition?.create({
               surface,
               regionId: surface.regionAffinity,
             }) ?? {},
           );
+          let snapshot = initial;
+          const hasExistingOfSameKey = Object.values(next).some(
+            (record) => record.surfaceKey === surfaceKey,
+          );
+          const persisted =
+            nextHydratedById[surface.id] ??
+            (PERSISTED_SINGLETON_SURFACE_KEYS.has(surfaceKey) && !hasExistingOfSameKey
+              ? nextRetainedByKey[surfaceKey]
+              : undefined);
+          if (persisted) {
+            const merged = safeCloneJsonObject({ ...initial, ...persisted });
+            if (merged) snapshot = merged;
+            delete nextHydratedById[surface.id];
+          }
           next[surface.id] = {
             definition,
             initial,
-            snapshot: initial,
-            surfaceKey: surfaceDefinitionKey(surface),
+            snapshot,
+            surfaceKey,
           };
+          if (PERSISTED_SINGLETON_SURFACE_KEYS.has(surfaceKey) && !hasExistingOfSameKey) {
+            nextRetainedByKey[surfaceKey] = snapshot;
+          }
           provisionalIds.push(surface.id);
           changed = true;
         }
@@ -91,16 +283,26 @@ export function createSurfaceStateStore(): SurfaceStateStore {
       );
       for (const surfaceId of removed) {
         const record = current[surfaceId]!;
+        if (PERSISTED_SINGLETON_SURFACE_KEYS.has(record.surfaceKey)) {
+          nextRetainedByKey[record.surfaceKey] = record.snapshot;
+        }
         disposeRecord(surfaceId, record);
         delete next[surfaceId];
         changed = true;
       }
 
-      if (changed) set({ records: next });
+      if (changed) {
+        set({
+          records: next,
+          retainedByKey: nextRetainedByKey,
+          hydratedById: nextHydratedById,
+        });
+      }
     },
 
     patch(surfaceId, patch) {
-      const current = get().records;
+      const state = get();
+      const current = state.records;
       const record = current[surfaceId];
       if (!record) {
         throw new Error(`Missing reconciled surface state: ${surfaceId}`);
@@ -110,35 +312,119 @@ export function createSurfaceStateStore(): SurfaceStateStore {
         ...record.snapshot,
         ...checkedPatch,
       });
+      const nextRetainedByKey = PERSISTED_SINGLETON_SURFACE_KEYS.has(record.surfaceKey)
+        ? { ...state.retainedByKey, [record.surfaceKey]: snapshot }
+        : state.retainedByKey;
       set({
         records: {
           ...current,
           [surfaceId]: { ...record, snapshot },
         },
+        retainedByKey: nextRetainedByKey,
       });
     },
 
     reset(surfaceId) {
-      const current = get().records;
+      const state = get();
+      const current = state.records;
       const record = current[surfaceId];
       if (!record) {
         throw new Error(`Missing reconciled surface state: ${surfaceId}`);
       }
       if (record.snapshot === record.initial) return;
+      const nextRetainedByKey = PERSISTED_SINGLETON_SURFACE_KEYS.has(record.surfaceKey)
+        ? { ...state.retainedByKey, [record.surfaceKey]: record.initial }
+        : state.retainedByKey;
       set({
         records: {
           ...current,
           [surfaceId]: { ...record, snapshot: record.initial },
         },
+        retainedByKey: nextRetainedByKey,
       });
     },
 
     hydrate(surfaceId, value) {
-      const current = get().records;
+      const state = get();
+      const current = state.records;
       const record = current[surfaceId];
       if (!record) throw new Error(`Missing reconciled surface state: ${surfaceId}`);
       const snapshot = cloneAndValidateSurfaceState(value);
-      set({ records: { ...current, [surfaceId]: { ...record, snapshot } } });
+      const nextRetainedByKey = PERSISTED_SINGLETON_SURFACE_KEYS.has(record.surfaceKey)
+        ? { ...state.retainedByKey, [record.surfaceKey]: snapshot }
+        : state.retainedByKey;
+      set({
+        records: { ...current, [surfaceId]: { ...record, snapshot } },
+        retainedByKey: nextRetainedByKey,
+      });
+    },
+
+    loadPersistedSnapshots(raw) {
+      if (!raw) return;
+      try {
+        const parsed = JSON.parse(raw) as Partial<PersistedSurfaceStateEnvelope>;
+        if (!parsed || typeof parsed !== "object" || parsed.schemaVersion !== 1) return;
+        const byId: Record<string, JsonObject> = {};
+        if (parsed.byId && typeof parsed.byId === "object") {
+          for (const [id, value] of Object.entries(parsed.byId)) {
+            const checked = safeCloneJsonObject(value);
+            if (checked) byId[id] = checked;
+          }
+        }
+        const byKey: Record<string, JsonObject> = {};
+        if (parsed.byKey && typeof parsed.byKey === "object") {
+          for (const [key, value] of Object.entries(parsed.byKey)) {
+            if (!PERSISTED_SINGLETON_SURFACE_KEYS.has(key)) continue;
+            const checked = safeCloneJsonObject(value);
+            if (checked) byKey[key] = checked;
+          }
+        }
+        const state = get();
+        const nextRecords = { ...state.records };
+        let recordsChanged = false;
+        for (const [surfaceId, record] of Object.entries(state.records)) {
+          const persisted =
+            byId[surfaceId] ??
+            (PERSISTED_SINGLETON_SURFACE_KEYS.has(record.surfaceKey)
+              ? byKey[record.surfaceKey]
+              : undefined);
+          if (!persisted) continue;
+          const merged = safeCloneJsonObject({ ...record.initial, ...persisted });
+          if (merged) {
+            nextRecords[surfaceId] = { ...record, snapshot: merged };
+            recordsChanged = true;
+          }
+        }
+        set({
+          records: recordsChanged ? nextRecords : state.records,
+          hydratedById: { ...state.hydratedById, ...byId },
+          retainedByKey: { ...state.retainedByKey, ...byKey },
+        });
+      } catch {
+        // Ignore corrupt persisted surface state.
+      }
+    },
+
+    serializePersistedSnapshots() {
+      const state = get();
+      const byId: Record<string, JsonObject> = {};
+      const byKey: Record<string, JsonObject> = {};
+      for (const [key, snap] of Object.entries(state.retainedByKey)) {
+        if (!PERSISTED_SINGLETON_SURFACE_KEYS.has(key)) continue;
+        byKey[key] = sanitizeSnapshotForPersistence(key, snap);
+      }
+      for (const [surfaceId, record] of Object.entries(state.records)) {
+        if (!PERSISTED_SINGLETON_SURFACE_KEYS.has(record.surfaceKey)) continue;
+        const clean = sanitizeSnapshotForPersistence(record.surfaceKey, record.snapshot);
+        byId[surfaceId] = clean;
+        byKey[record.surfaceKey] = clean;
+      }
+      const envelope: PersistedSurfaceStateEnvelope = {
+        schemaVersion: 1,
+        byId,
+        byKey,
+      };
+      return JSON.stringify(envelope);
     },
   }));
 }

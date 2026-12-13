@@ -14,19 +14,11 @@ from lens.schemas.reviews import (
 from lens.schemas import (
     CommentAgentReplyArgs,
     CommentDecisionSummariesArgs,
-    CommentDeliveryBatch,
-    CommentDeliveryBatchPrepareArgs,
-    CommentDeliveryBatchPrepareResult,
-    CommentDeliveryBatchReceiptArgs,
     CommentEntriesListArgs,
     CommentEntriesListResult,
     CommentEntry,
-    CommentEntryAdmitArgs,
-    CommentEntryAdmitResult,
-    CommentEntryResetDeliveryArgs,
-    CommentEntryResetDeliveryResult,
-    CommentEntryRetargetRecipientArgs,
-    CommentEntryRetargetRecipientResult,
+    CommentEntryAddressArgs,
+    CommentEntryAddressResult,
     CommentEntryAppendArgs,
     CommentFileChangesListArgs,
     CommentFileChangesListResult,
@@ -60,9 +52,9 @@ if TYPE_CHECKING:
 
 class CommentsService(CommandService):
     """Typed-subject comment threads. No verb edits or deletes a comment or
-    writes a relayed comment. ``entry_admit`` admits a saved comment for
-    delivery under the host's own authority and ``receipt_record`` records
-    returned evidence. ``agent_reply`` preserves the local script's explicit
+    writes a relayed comment. ``entry_address`` records who a saved comment
+    was sent to and returns each one's message; ``receipt_record`` records
+    Nexus's answer. ``agent_reply`` preserves the local script's explicit
     agent attribution and lifecycle rules through this host-owned door."""
 
     name = "comments"
@@ -154,32 +146,16 @@ class CommentsService(CommandService):
         return await comment_recipient_remove_impl(body, app_handle)
 
     @register_command
-    async def entry_admit(self, body: CommentEntryAdmitArgs, app_handle: "AppHandle") -> CommentEntryAdmitResult:
-        """wire: comments.entry_admit (the user's explicit Send; host authority)"""
-        from lens.domains.comments.delivery import comment_entry_admit_impl
-        return await comment_entry_admit_impl(body, app_handle)
+    async def entry_address(self, body: CommentEntryAddressArgs, app_handle: "AppHandle") -> CommentEntryAddressResult:
+        """wire: comments.entry_address (who the user's Send went to, and each one's message)"""
+        from lens.domains.comments.delivery import comment_entry_address_impl
+        return await comment_entry_address_impl(body, app_handle)
 
     @register_command
     async def receipt_record(self, body: CommentReceiptArgs, app_handle: "AppHandle") -> CommentReceipt:
         """wire: comments.receipt_record (the provider's returned evidence)"""
         from lens.domains.comments.delivery import comment_receipt_record_impl
         return await comment_receipt_record_impl(body, app_handle)
-
-    @register_command
-    async def entry_reset_delivery(
-        self, body: CommentEntryResetDeliveryArgs, app_handle: "AppHandle",
-    ) -> CommentEntryResetDeliveryResult:
-        """wire: comments.entry_reset_delivery (clear/unlock a stuck non-accepted delivery)"""
-        from lens.domains.comments.delivery import comment_entry_reset_delivery_impl
-        return await comment_entry_reset_delivery_impl(body, app_handle)
-
-    @register_command
-    async def entry_retarget_recipient(
-        self, body: CommentEntryRetargetRecipientArgs, app_handle: "AppHandle",
-    ) -> CommentEntryRetargetRecipientResult:
-        """wire: comments.entry_retarget_recipient (atomically replace one non-accepted snapshot)"""
-        from lens.domains.comments.delivery import comment_entry_retarget_recipient_impl
-        return await comment_entry_retarget_recipient_impl(body, app_handle)
 
     @register_command
     async def file_observe(self, body: CommentFileObserveArgs, app_handle: "AppHandle") -> CommentFileObserveResult:
@@ -218,22 +194,6 @@ class CommentsService(CommandService):
         """wire: comments.file_unsent_list"""
         from lens.domains.comments.file_ownership import comment_file_unsent_list_impl
         return await comment_file_unsent_list_impl(body, app_handle)
-
-    @register_command
-    async def batch_prepare(
-        self, body: CommentDeliveryBatchPrepareArgs, app_handle: "AppHandle",
-    ) -> CommentDeliveryBatchPrepareResult:
-        """wire: comments.batch_prepare"""
-        from lens.domains.comments.file_ownership import comment_batch_prepare_impl
-        return await comment_batch_prepare_impl(body, app_handle)
-
-    @register_command
-    async def batch_record_receipt(
-        self, body: CommentDeliveryBatchReceiptArgs, app_handle: "AppHandle",
-    ) -> CommentDeliveryBatch:
-        """wire: comments.batch_record_receipt"""
-        from lens.domains.comments.file_ownership import comment_batch_record_receipt_impl
-        return await comment_batch_record_receipt_impl(body, app_handle)
 
     @register_command
     async def review_open(self, body: ReviewOpenArgs, app_handle: "AppHandle") -> ReviewFile:

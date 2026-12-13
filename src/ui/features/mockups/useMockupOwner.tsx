@@ -83,7 +83,7 @@ export type MockupOwner = {
   /** Recipients for notes and @mentions, as Files offers them for this file. */
   delivery: CommentDelivery | null;
   ownership: FileOwnershipController;
-  /** Where Send all goes: the owner, else (in a project) its manager. */
+  /** The mock-up's owner: every note goes to it plus whom the note @mentions (no other default). */
   target: CommentDeliveryTarget | null;
   chip: ReactNode;
 };
@@ -117,13 +117,27 @@ export function useMockupOwner({
     allowHandleOnlyOwnerResolution: !standalone,
   });
   const ownerTarget = ownership.saving ? null : ownership.ownerTarget;
+  const storedOwner = ownership.ownership?.owner ?? null;
+  // T-981 (Operator 12-10): the owner is the stored exact id (never the project manager, never a
+  // name); Send resolves it against the live delivery at the click.
+  const ownerId = ownership.saving
+    ? null
+    : ownerTarget
+      ? ownerTarget.direct?.agentId ?? (ownerTarget.recipient.targetId || null)
+      : storedOwner?.kind === "agent" && ownership.ownership?.source === "record"
+        ? storedOwner.direct?.agentId ?? storedOwner.id
+        : null;
   const delivery = useMemo<CommentDelivery | null>(() => {
-    if (!standalone || !ownerDelivery) return ownerDelivery;
+    if (!ownerDelivery) return null;
     return {
       ...ownerDelivery,
-      targets: ownerDelivery.targets.filter((target) => !target.shadowedByRoster || target === ownerTarget),
+      targets: standalone
+        ? ownerDelivery.targets.filter((target) => !target.shadowedByRoster || target === ownerTarget)
+        : ownerDelivery.targets,
+      ownerLinkId: ownerTarget?.linkId ?? null,
+      ownerId,
     };
-  }, [standalone, ownerDelivery, ownerTarget]);
+  }, [standalone, ownerDelivery, ownerTarget, ownerId]);
 
   // The default is saved once per visit, through the same store the chip writes: a standalone
   // mock-up's notes are delivered only to a stored owner.
@@ -147,8 +161,8 @@ export function useMockupOwner({
     void setOwner(fileOwnerForTarget(defaultTarget));
   }, [defaultTarget, path, setOwner]);
 
-  const owner = ownership.ownership?.owner ?? null;
-  const target = ownerTarget ?? (!standalone && owner?.kind !== "human" ? ownership.pmTarget : null);
+  // Operator 2026-12-10: no project-manager fallback; with no owner a note goes only to whom it mentions.
+  const target = ownerTarget;
 
   const [chipOpen, setChipOpen] = useState(false);
   const selectOwner = useCallback((next: CommentFileOwnerView | null) => void setOwner(next), [setOwner]);

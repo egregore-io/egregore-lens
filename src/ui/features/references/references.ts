@@ -17,6 +17,7 @@ import {
   scanBareLocalFilePaths,
   splitTrailingPathPunctuation,
 } from "@/ui/features/chat/rendering/localFileLink";
+import type { CommentMentionControl } from "@/ui/features/comments/CommentMentions";
 
 /** One reference: its kind, the text as written, and the value its kind resolves. */
 export type Reference = {
@@ -226,6 +227,7 @@ export type AgentPeekSession = Readonly<{
 /** Live state projected by an interactive channel peek session. */
 export type ChannelPeekLiveState = Readonly<{
   name: string;
+  mentions?: CommentMentionControl;
   members: number;
   memberNames?: readonly string[];
   messages: readonly ReferencePeekMessage[];

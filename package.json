@@ -39,6 +39,7 @@
     "test:terminal-render": "node --test tests/browser/terminal-render.test.mjs"
   },
   "dependencies": {
+    "playwright-core": "1.60.0",
     "@ag-ui/client": "^0.0.57",
     "@ag-ui/core": "^0.0.57",
     "@cantoo/pdf-lib": "^2.11.1",
@@ -63,6 +64,8 @@
     "lucide-react": "^1.14.0",
     "marked": "^18.0.3",
     "mdast-util-from-markdown": "^2.0.3",
+    "mdast-util-gfm-table": "^2.0.0",
+    "micromark-extension-gfm-table": "^2.1.1",
     "micromark-util-character": "^2.1.1",
     "node-pty": "^1.1.0",
     "pdfjs-dist": "^6.1.200",

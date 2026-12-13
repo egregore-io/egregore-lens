@@ -11,7 +11,7 @@ const { list, get, readTree, useRuntime } = vi.hoisted(() => ({
   readTree: vi.fn(),
   useRuntime: vi.fn(),
 }));
-vi.mock("@/runtime", () => ({ useLensRuntimeOptional: useRuntime }));
+vi.mock("@/runtime", () => ({ useLensRuntimeOptional: useRuntime, lensRuntimeVisit: () => 1 }));
 
 function resource(projectId: string, label: string, path: string, overrides = {}) {
   return { id: label, project_id: projectId, label, path, kind: "folder", role: "supporting", metadata: {}, ...overrides };
@@ -35,7 +35,7 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe("Editor project files", () => {
-  it("keeps folders as disclosures and peeks a file under its linked project before opening", async () => {
+  it("keeps folders as disclosures and opens a file directly under its linked project", async () => {
     document.documentElement.dataset.lensMobile = "true";
     vi.stubGlobal("matchMedia", () => ({ matches: true, addEventListener() {}, removeEventListener() {} }));
     try {
@@ -49,12 +49,8 @@ describe("Editor project files", () => {
       fireEvent.click(await screen.findByRole("button", { name: "Alpha" }));
       const file = await screen.findByRole("button", { name: "README.md" });
       fireEvent.click(file);
-      expect(onOpenFile).not.toHaveBeenCalled();
-      const preview = await screen.findByRole("dialog");
-      expect(await within(preview).findByText("A project note")).toBeTruthy();
-      expect(readFile.mock.calls[0].at(-1)).toBe("alpha");
-      expect(onOpenFile).not.toHaveBeenCalled();
-      fireEvent.click(within(preview).getByRole("button", { name: /^Open( in app| file)?$/ }));
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(readFile).not.toHaveBeenCalled();
       expect(onOpenFile.mock.calls).toEqual([[path]]);
     } finally {
       delete document.documentElement.dataset.lensMobile;
@@ -155,6 +151,73 @@ describe("Editor project files", () => {
 });
 
 describe("Files rail tree navigation (files-v5a)", () => {
+  it("follows each visit down to the file without undoing manual collapse on unrelated renders", async () => {
+    get.mockImplementation(async (id: string) => ({
+      project: { id }, resources: [resource(id, id + " folder", "/" + id)],
+    }));
+    readTree.mockImplementation(async (path: string) => path === "/alpha"
+      ? tree(path, child("/alpha/src", true))
+      : tree(path, child(path + "/index.ts")));
+    const previous = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "scrollIntoView");
+    const scroll = vi.fn();
+    Object.defineProperty(HTMLElement.prototype, "scrollIntoView", { configurable: true, value: scroll });
+    try {
+      const onOpenFile = vi.fn();
+      const view = (path: string, visit: number) => (
+        <ProjectFilesTree onOpenFile={onOpenFile} activePath={path} followVisit={visit} />
+      );
+      const { rerender } = render(view("/alpha/src/index.ts", 1));
+      const active = () => screen.findByRole("button", { current: true });
+      expect((await active()).textContent).toBe("index.ts");
+      expect(scroll.mock.contexts.at(-1)).toBe(await active());
+      click("src");
+      rerender(view("/alpha/src/index.ts", 1));
+      expect(screen.queryByRole("button", { current: true })).toBeNull();
+      rerender(view("/alpha/src/index.ts", 2));
+      expect((await active()).textContent).toBe("index.ts");
+      rerender(view("/beta/index.ts", 3));
+      expect((await active()).closest("li")?.parentElement?.closest("li")?.textContent).toContain("beta folder");
+      expect(scroll.mock.contexts.at(-1)).toBe(await active());
+      expect(onOpenFile).not.toHaveBeenCalled();
+    } finally {
+      if (previous) Object.defineProperty(HTMLElement.prototype, "scrollIntoView", previous);
+      else Reflect.deleteProperty(HTMLElement.prototype, "scrollIntoView");
+    }
+  });
+
+  it("does not wait for a stalled project or open its stale match after switching tabs", async () => {
+    const alpha = { project: { id: "alpha" }, resources: [resource("alpha", "Alpha folder", "/alpha")] };
+    const beta = { project: { id: "beta" }, resources: [resource("beta", "Beta folder", "/beta")] };
+    let finish!: (detail: typeof alpha) => void;
+    const slow = new Promise<typeof alpha>((resolve) => { finish = resolve; });
+    get.mockImplementation((id: string) => id === "alpha" ? slow : Promise.resolve(beta));
+    readTree.mockResolvedValue(tree("/beta", child("/beta/b.md")));
+    const { rerender } = render(<ProjectFilesTree onOpenFile={vi.fn()} activePath="/alpha/a.md" followVisit={1} />);
+    await waitFor(() => expect(get).toHaveBeenCalledWith("alpha"));
+    rerender(<ProjectFilesTree onOpenFile={vi.fn()} activePath="/beta/b.md" followVisit={2} />);
+    expect((await screen.findByRole("button", { current: true })).textContent).toBe("b.md");
+    await act(async () => { finish(alpha); });
+    expect(screen.getByRole("button", { name: "Alpha" }).getAttribute("aria-expanded")).toBe("false");
+  });
+
+  it("opens a drawer row on the first tap without opening a peek", async () => {
+    document.documentElement.dataset.lensMobile = "true";
+    vi.stubGlobal("matchMedia", () => ({ matches: true, addEventListener() {}, removeEventListener() {} }));
+    try {
+      const onOpenFile = vi.fn();
+      get.mockResolvedValue({ project: { id: "alpha" }, resources: [resource("alpha", "Alpha folder", "/alpha")] });
+      readTree.mockResolvedValue(tree("/alpha", child("/alpha/a.md")));
+      render(<ProjectFilesTree onOpenFile={onOpenFile} directOpenOnTap />);
+      fireEvent.click(await screen.findByRole("button", { name: "Alpha" }));
+      fireEvent.click(await screen.findByRole("button", { name: "a.md" }));
+      expect(onOpenFile.mock.calls).toEqual([["/alpha/a.md"]]);
+      expect(screen.queryByRole("dialog")).toBeNull();
+    } finally {
+      delete document.documentElement.dataset.lensMobile;
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("reveals a file: opens its project and every folder above it, and marks open files with a dot", async () => {
     get.mockImplementation(async (id: string) => id === "alpha"
       ? { project: { id: "alpha" }, resources: [resource("alpha", "Alpha folder", "/alpha")] }

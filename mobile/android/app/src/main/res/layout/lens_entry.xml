@@ -1,0 +1,31 @@
+<ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent" android:layout_height="match_parent"
+    android:background="@android:color/black" android:fillViewport="true"
+    android:clickable="true" android:focusable="true">
+    <LinearLayout
+        android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:orientation="vertical" android:gravity="center" android:padding="24dp">
+        <ImageView android:layout_width="88dp" android:layout_height="88dp"
+            android:src="@drawable/lens" android:importantForAccessibility="no"/>
+        <TextView android:id="@+id/lens_title" android:layout_width="match_parent"
+            android:layout_height="wrap_content" android:textSize="28sp"
+            android:gravity="center" android:textStyle="bold" android:layout_marginTop="20dp"/>
+        <TextView android:id="@+id/lens_detail" android:layout_width="match_parent"
+            android:layout_height="wrap_content" android:textSize="16sp" android:gravity="center"
+            android:accessibilityLiveRegion="polite" android:layout_marginTop="8dp"/>
+        <EditText android:id="@+id/lens_address" android:layout_width="match_parent"
+            android:layout_height="wrap_content" android:layout_marginTop="16dp"
+            android:importantForAutofill="no" android:saveEnabled="false"
+            android:hint="Node ID, address or pairing code" android:singleLine="true"
+            android:inputType="textUri|textNoSuggestions" android:imeOptions="actionGo|flagNoPersonalizedLearning"
+            android:textSize="16sp" android:minHeight="52dp"/>
+        <Button android:id="@+id/lens_continue" android:layout_width="match_parent"
+            android:layout_height="wrap_content" android:minHeight="52dp"
+            android:layout_marginTop="20dp" android:textAllCaps="false"
+            android:backgroundTint="@android:color/white" android:textColor="@android:color/black"
+            android:textSize="16sp"/>
+        <Button android:id="@+id/lens_alternate" android:layout_width="match_parent"
+            android:layout_height="wrap_content" android:minHeight="48dp"
+            android:textAllCaps="false" android:textSize="16sp" style="?android:attr/borderlessButtonStyle"/>
+    </LinearLayout>
+</ScrollView>

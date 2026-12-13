@@ -127,6 +127,12 @@
   background: var(--lens-bg-active);
   color: var(--lens-text-primary);
 }
+/* T-1035c: the camera reads as on at a glance, wherever it sits (rail footer or comment box). */
+.review-layer .review-screenshot-toggle[aria-pressed="true"] {
+  background: var(--lens-accent-faint);
+  box-shadow: inset 0 0 0 var(--lens-border-width) var(--lens-accent);
+  color: var(--lens-text-primary);
+}
 
 .review-segments {
   display: inline-flex;
@@ -369,7 +375,8 @@
   margin: 0;
 }
 .review-card-meta {
-  flex: 1;
+  /* "v3" (and "page N"): short, so it keeps its width beside the head's badge and buttons. */
+  flex: 1 0 auto;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -628,8 +635,51 @@
   max-height: 100%;
   min-height: 0;
 }
+.review-rail-placement,
 .review-rail-close {
   margin-left: auto;
+}
+.review-rail-placement + .review-rail-close {
+  margin-left: 0;
+}
+
+/* C47: keep the guest in the same grid cell across toggles. The remaining
+   track width is its real viewport, so responsive mock-ups reflow. */
+.review-layer[data-mockup-dock="desktop"] {
+  grid-template-columns: minmax(0, 1fr) min(50%, clamp(252px, 30%, 344px));
+}
+.review-layer[data-mockup-dock="desktop"] > .review-floating-notes {
+  position: static;
+  width: auto;
+  max-height: none;
+  min-width: 0;
+  min-height: 0;
+  border: 0;
+  border-left: 1px solid var(--lens-border-subtle);
+  border-radius: 0;
+  box-shadow: none;
+}
+.review-layer[data-mockup-dock] .review-floating-notes > .review-rail {
+  flex: 1;
+}
+.review-layer[data-mockup-dock="phone"] > .review-floating-notes {
+  inset: auto 0 0;
+  width: auto;
+  height: 40%;
+  max-height: none;
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+  box-sizing: border-box;
+  border-radius: var(--lens-radius-lg) var(--lens-radius-lg) 0 0;
+}
+.review-layer[data-mockup-dock="phone"] .review-send-island {
+  bottom: calc(40% + var(--lens-space-3));
+}
+.review-layer[data-mockup-dock="phone"] .review-rail-close {
+  width: 44px;
+  height: 44px;
+}
+.review-layer[data-mockup-dock="phone"] .review-list {
+  overscroll-behavior: contain;
 }
 
 .review-state-tag {
@@ -698,19 +748,19 @@
   gap: var(--lens-space-2);
   width: 100%;
 }
-.review-mention-hint {
-  color: var(--lens-text-muted);
-  font-size: var(--lens-text-xs);
-  line-height: 1.3;
-}
-.review-reply-form .review-mention-hint {
-  margin-top: var(--lens-space-1);
-  padding-inline: var(--lens-space-1);
-}
-.review-reply-form .lens-comments-mentions,
-.review-draft .lens-comments-mentions {
+/* T-981: the review fields sit in the mention holder (chips inside the field). */
+.review-draft > .lens-comments-mention-field {
   width: 100%;
-  margin-bottom: var(--lens-space-1);
+}
+.review-reply > .lens-comments-mention-field {
+  flex: 1;
+  min-width: 0;
+}
+.review-reply > .lens-comments-mention-field > input {
+  width: 100%;
+}
+.review-reply-form .lens-comments-mention-hint {
+  padding-inline: var(--lens-space-1);
 }
 
 .review-note-mentions {
@@ -741,4 +791,188 @@
   color: var(--lens-warning);
   font: 550 10.5px/16px var(--lens-font-code);
   white-space: nowrap;
+}
+
+/* The pane's floating island (Mockups tools, zoom, Sandboxed), shared with the review Send island. */
+.mockups-island {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--lens-space-1);
+  height: 32px;
+  padding: 0 var(--lens-space-1);
+  border: 1px solid var(--lens-border-default);
+  border-radius: var(--lens-radius-lg);
+  background: var(--lens-surface-raised);
+  color: var(--lens-text-secondary);
+  font-size: var(--lens-text-xs);
+  box-shadow: var(--lens-shadow-elevated);
+}
+
+/* T-1035 slice 1: the ONE Send control, bottom right of the page, only while notes wait. */
+.review-viewer {
+  position: relative;
+}
+.review-send-island {
+  position: absolute;
+  right: var(--lens-space-3);
+  bottom: var(--lens-space-3);
+  z-index: 7;
+  height: 36px;
+  padding: 0 4px;
+  gap: 5px;
+}
+.review-send-island > .review-action {
+  min-height: 26px;
+}
+.review-send-island > .review-action svg {
+  width: 13px;
+  height: 13px;
+}
+.review-send-to {
+  color: var(--lens-text-muted);
+  font-size: 11.5px;
+}
+.review-send-island .lens-comments-mention-chip {
+  padding: 1px 6px 1px 3px;
+  font-size: 11.5px;
+  white-space: nowrap;
+}
+.review-send-n {
+  font: 600 10.5px var(--lens-font-code);
+  color: var(--lens-text-muted);
+}
+.review-send-why {
+  color: var(--lens-warning);
+  font-size: 11.5px;
+  padding-right: 2px;
+}
+.review-send-island[data-state="sent"] {
+  height: auto;
+  min-height: 36px;
+  padding: 6px 10px;
+}
+/* T-981: what the last send did, per recipient, in Nexus's words. Above the island while notes wait. */
+.review-send-result {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  max-width: 420px;
+}
+.review-send-island[data-state="ready"] > .review-send-result,
+.review-send-island[data-state="sending"] > .review-send-result {
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + 8px);
+  padding: 6px 10px;
+  border: 1px solid var(--lens-border-default);
+  border-radius: var(--lens-radius-lg);
+  background: var(--lens-surface-raised);
+  box-shadow: var(--lens-shadow-popover);
+}
+.review-send-problem {
+  color: var(--lens-warning);
+  font-size: 11.5px;
+  overflow-wrap: anywhere;
+}
+.review-send-done {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--lens-success, var(--lens-text-primary));
+  font-weight: 550;
+  font-size: 12px;
+}
+.review-send-spin {
+  width: 13px;
+  height: 13px;
+}
+/* Hover shows what goes to whom. */
+.review-send-pop {
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + 8px);
+  min-width: 190px;
+  padding: 8px 10px;
+  display: none;
+  flex-direction: column;
+  gap: 7px;
+  border: 1px solid var(--lens-border-default);
+  border-radius: var(--lens-radius-lg);
+  background: var(--lens-surface-raised);
+  box-shadow: var(--lens-shadow-popover);
+}
+.review-send-island:is(:hover, :focus-within)[data-state="ready"] .review-send-pop {
+  display: flex;
+}
+.review-send-island:is(:hover, :focus-within)[data-state="ready"] > .review-send-result {
+  display: none;
+}
+.review-send-pop-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+}
+.review-send-pop-notes {
+  display: inline-flex;
+  gap: 4px;
+}
+.review-send-pop-notes .review-number {
+  margin: 0;
+}
+/* The working banner's "Sent to" chips (T-981): every recipient, owner first. */
+.review-wait-version {
+  color: var(--lens-text-secondary);
+  white-space: nowrap;
+}
+.review-bar:has(.review-wait-version) {
+  flex-wrap: wrap;
+}
+.review-sent-to {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+}
+
+/* Narrow panes: avatars only. */
+@container (max-width: 520px) {
+  .review-send-island .lens-comments-mention-chip > .review-send-label,
+  .review-send-to {
+    display: none;
+  }
+}
+/* A send's screenshot shows the page and its marks, not the Send island. */
+[data-review-snapshot-capturing="true"] .review-send-island {
+  visibility: hidden;
+}
+
+/* Unsent pin: a small dot. Sent pins are plain. */
+.review-page-mark-group[data-state="unsent"] .review-page-pin::after,
+.pdf-mark-group[data-state="unsent"] .pdf-mark-pin::after {
+  content: "";
+  position: absolute;
+  right: -3px;
+  top: -3px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--lens-warning);
+  box-shadow: 0 0 0 1.5px var(--lens-bg-primary);
+}
+.review-sent-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 0 6px;
+  border: 1px solid var(--lens-border-default);
+  border-radius: var(--lens-radius-full);
+  color: var(--lens-text-muted);
+  font: 550 10.5px/16px var(--lens-font-code);
+  white-space: nowrap;
+}
+.review-card-head .review-not-sent-badge,
+.review-card-head .review-sent-badge {
+  flex: none;
 }

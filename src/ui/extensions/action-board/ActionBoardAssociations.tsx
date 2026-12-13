@@ -7,6 +7,7 @@ import {
   useState,
   type DragEvent,
   type KeyboardEvent,
+  type MutableRefObject,
   type ReactNode,
 } from "react";
 import {
@@ -25,8 +26,8 @@ import {
 } from "lucide-react";
 import { IconButton } from "@/ui/design/primitives";
 import {
-  MarkdownPathLink,
-  PeekFor,
+  MarkdownPathLink, FileChip, TicketChip,
+  currentActionItemsVisit,
   openFileInApp,
   parseLocalFileLink,
   useOpenTaskTabOptional,
@@ -40,7 +41,8 @@ import { readActionBoardItems, useActionItemAssociations } from "./actionBoardSt
 import { StatusRing } from "./ActionBoardShared";
 import { linkActivation } from "@/ui/design/utils/linkActivation";
 import { openLinkedTicketPopup } from "./actionBoardTicketOpen";
-import { TaskOwnerMark } from "./ActionBoardTaskOpen";
+import { TaskOwnerMark, TaskOwnerPeek } from "./ActionBoardTaskOpen";
+import { TicketOwnerNamesSource } from "./ticketOwnerNames";
 
 /**
  * A document row's link: a local path keeps the row's own drawing and opens in Files
@@ -195,17 +197,31 @@ type UndoLinkState = {
   displayRef: string;
 };
 
-export function ActionBoardAssociations({
-  item,
-  allItems,
-  onOpenTask,
-  externalDropRequest = null,
-}: {
+type AssociationProps = {
+  ticketPage?: boolean;
   item: ActionItem;
   allItems?: readonly ActionItem[];
   onOpenTask?: (target: ActionItem) => void;
   externalDropRequest?: { path: string; nonce: number } | null;
-}) {
+};
+
+export function ActionBoardAssociations(props: AssociationProps) {
+  // A new runtime must read its own document IDs before requesting images.
+  // Keep the consumed drop outside that visit so it can never be replayed.
+  const lastDropNonceRef = useRef<number | null>(null);
+  const visit = currentActionItemsVisit();
+  return <AssociationVisit key={visit} {...props} visit={visit} lastDropNonceRef={lastDropNonceRef} />;
+}
+
+function AssociationVisit({
+  ticketPage,
+  item,
+  allItems,
+  onOpenTask,
+  externalDropRequest = null,
+  visit,
+  lastDropNonceRef,
+}: AssociationProps & { visit: number; lastDropNonceRef: MutableRefObject<number | null> }) {
   const {
     associations,
     error,
@@ -217,6 +233,9 @@ export function ActionBoardAssociations({
     updateLink,
     removeLink,
   } = useActionItemAssociations(item.id);
+  const [showDocs, setDocs] = useState(false);
+  const [showRelated, setRelated] = useState(false);
+  useEffect(() => { if (externalDropRequest) setDocs(true); }, [externalDropRequest]);
   const openTaskTab = useOpenTaskTabOptional();
 
   // Strict async fencing: every async handler captures (itemId, gen) before
@@ -228,6 +247,7 @@ export function ActionBoardAssociations({
     [],
   );
 
+  const requestedThumbs = useRef(new Set<string>());
   const [thumbMap, setThumbMap] = useState<Readonly<Record<string, string>>>({});
   const [thumbFailed, setThumbFailed] = useState<ReadonlySet<string>>(() => new Set());
   const [showAllDocs, setShowAllDocs] = useState(false);
@@ -270,6 +290,7 @@ export function ActionBoardAssociations({
     setUndoLink(null);
     setKindMenuLinkId(null);
     setShowAllLinks(false);
+    return () => { requestedThumbs.current = new Set(); };
   }, [item.id]);
 
   // Auto-dismiss inline Undo rows after UNDO_TIMEOUT_MS (cleared on unmount / switch / manual action).
@@ -314,26 +335,26 @@ export function ActionBoardAssociations({
   const hiddenDocCount = nonImageDocs.length - visibleNonImageDocs.length;
 
   const imageDocs = useMemo(() => documents.filter((d) => d.is_image), [documents]);
-  const visibleImageDocs = showAllThumbs ? imageDocs : imageDocs.slice(0, MAX_VISIBLE_THUMBS);
+  const visibleImageDocs = useMemo(
+    () => showAllThumbs ? imageDocs : imageDocs.slice(0, MAX_VISIBLE_THUMBS),
+    [imageDocs, showAllThumbs],
+  );
   const hiddenThumbCount = imageDocs.length - visibleImageDocs.length;
 
   const visibleLinks = showAllLinks ? links : links.slice(0, MAX_VISIBLE_LINKS);
   const hiddenLinkCount = links.length - visibleLinks.length;
 
-  // Fetch bounded image thumbnails through readDocumentImage(doc.id) — never file://.
+  // A request belongs to this ticket visit, not to a particular grid render.
   useEffect(() => {
-    const expectedId = item.id;
-    const expectedGen = activeRef.current.gen;
-    const toLoad = imageDocs.filter(
-      (doc) => doc.exists && !thumbMap[doc.id] && !thumbFailed.has(doc.id),
-    );
-    if (toLoad.length === 0) return;
-
-    let cancelled = false;
-    for (const doc of toLoad) {
+    const requested = requestedThumbs.current;
+    const current = () => requested === requestedThumbs.current && currentActionItemsVisit() === visit;
+    if (!current()) return;
+    for (const doc of visibleImageDocs) {
+      if (!doc.exists || requested.has(doc.id)) continue;
+      requested.add(doc.id);
       void readDocumentImage(doc.id).then(
         (res) => {
-          if (cancelled || !isCurrent(expectedId, expectedGen)) return;
+          if (!current()) return;
           if (!res.data_url || !res.data_url.startsWith("data:image/")) {
             setThumbFailed((prev) => new Set(prev).add(doc.id));
             return;
@@ -341,15 +362,12 @@ export function ActionBoardAssociations({
           setThumbMap((prev) => (prev[doc.id] === res.data_url ? prev : { ...prev, [doc.id]: res.data_url }));
         },
         () => {
-          if (cancelled || !isCurrent(expectedId, expectedGen)) return;
+          if (!current()) return;
           setThumbFailed((prev) => new Set(prev).add(doc.id));
         },
       );
     }
-    return () => {
-      cancelled = true;
-    };
-  }, [imageDocs, isCurrent, item.id, readDocumentImage, thumbFailed, thumbMap]);
+  }, [visibleImageDocs, item.id, visit, readDocumentImage]);
 
   const submitDocumentTarget = useCallback(
     async (raw: string, label?: string) => {
@@ -376,12 +394,11 @@ export function ActionBoardAssociations({
   );
 
   // Handle card-level file drop forwarded from ActionBoardDetail.
-  const lastDropNonceRef = useRef<number | null>(null);
   useEffect(() => {
     if (!externalDropRequest || externalDropRequest.nonce === lastDropNonceRef.current) return;
     lastDropNonceRef.current = externalDropRequest.nonce;
     void submitDocumentTarget(externalDropRequest.path);
-  }, [externalDropRequest, submitDocumentTarget]);
+  }, [externalDropRequest, lastDropNonceRef, submitDocumentTarget]);
 
   const handleRemoveDoc = useCallback(
     async (doc: ActionItemDocument) => {
@@ -620,7 +637,8 @@ export function ActionBoardAssociations({
 
   return (
     <>
-      <section
+      {ticketPage && <button className="ticket-fold ticket-docs" type="button" aria-expanded={showDocs} onClick={()=>setDocs(!showDocs)}>Documents <small>{documents.length}</small></button>}
+      <section hidden={ticketPage && !showDocs}
         className="lens-task-section lens-assoc-section"
         aria-label="Documents"
         data-section="documents"
@@ -630,8 +648,8 @@ export function ActionBoardAssociations({
         onDrop={handleDrop}
       >
         <div className="lens-task-section-head">
-          <span className="lens-task-section-label">Documents</span>
-          {documents.length > 0 ? <span className="lens-task-count">{documents.length}</span> : null}
+          {ticketPage ? null : <span className="lens-task-section-label">Documents</span>}
+          {!ticketPage && documents.length > 0 ? <span className="lens-task-count">{documents.length}</span> : null}
           <IconButton
             className="lens-task-icon lens-assoc-section-add"
             title="Link a document"
@@ -727,6 +745,7 @@ export function ActionBoardAssociations({
                         {content}
                       </div>
                     ) : (
+                      ticketPage && doc.kind === "file" ? <FileChip path={doc.target} written={doc.target} label={name}/> :
                       <DocLink href={doc.target} className="lens-assoc-row-main">
                         {content}
                       </DocLink>
@@ -852,10 +871,11 @@ export function ActionBoardAssociations({
         ) : null}
       </section>
 
-      <section className="lens-task-section lens-assoc-section" aria-label="Related" data-section="related">
+      {ticketPage && <button type="button" className="ticket-fold ticket-related" aria-expanded={showRelated} onClick={()=>setRelated(!showRelated)}>Related <small>{links.length}</small></button>}
+      <section hidden={ticketPage && !showRelated} className="lens-task-section lens-assoc-section" aria-label="Related" data-section="related">
         <div className="lens-task-section-head">
-          <span className="lens-task-section-label">Related</span>
-          {links.length > 0 ? <span className="lens-task-count">{links.length}</span> : null}
+          {ticketPage ? null : <span className="lens-task-section-label">Related</span>}
+          {!ticketPage && links.length > 0 ? <span className="lens-task-count">{links.length}</span> : null}
           <IconButton
             className="lens-task-icon lens-assoc-section-add"
             title="Link a ticket"
@@ -927,6 +947,7 @@ export function ActionBoardAssociations({
 
         {visibleLinks.length > 0 ? (
           <ul className="lens-assoc-list" aria-label="Related tickets">
+            <TicketOwnerNamesSource projectIds={visibleLinks.map((link) => link.target_project_id)} />
             {visibleLinks.map((link) => {
               const Icon = kindIcon(link.kind);
               const done = isLinkTargetDone(link);
@@ -987,21 +1008,20 @@ export function ActionBoardAssociations({
                       ) : null}
                     </div>
 
+                    {ticketPage && link.target_ref ? <TicketChip alias={link.target_ref}/> : null}
                     <button
                       type="button"
                       className="lens-assoc-row-main"
                       {...linkActivation((alternate, from) => handleOpenLinkedTicket(link, alternate, from))}
                     >
-                      <StatusRing status={link.target_status} scope={link.target_project_id} />
-                      {link.target_ref ? <span className="lens-assoc-ticket-ref">{link.target_ref}</span> : null}
+                      {!ticketPage && <StatusRing status={link.target_status} scope={link.target_project_id} />}
+                      {!ticketPage && link.target_ref ? <span className="lens-assoc-ticket-ref">{link.target_ref}</span> : null}
                       <span className="lens-assoc-ticket-title" data-struck={done ? "true" : undefined}>
                         {link.target_title}
                       </span>
                     </button>
                     {link.target_assignee?.id ? (
-                      <PeekFor openOnClick person={{ name: link.target_assignee.id, role: "Owner of this task", projectId: link.target_project_id }}>
-                        <span className="lens-task-owner-peek" title={link.target_assignee.id}><TaskOwnerMark id={link.target_assignee.id} /></span>
-                      </PeekFor>
+                      <TaskOwnerPeek id={link.target_assignee.id} projectId={link.target_project_id} role="Owner of this task" />
                     ) : <TaskOwnerMark id="" />}
 
                     <button
@@ -1052,6 +1072,7 @@ export function ActionBoardAssociations({
         ) : null}
       </section>
 
+      {ticketPage && <button className="ticket-add" type="button" onClick={()=>{setRelated(true);setAddingLink(true);}}>+ Add link</button>}
       {previewDoc && previewDataUrl ? (
         <div
           className="lens-assoc-modal-backdrop"

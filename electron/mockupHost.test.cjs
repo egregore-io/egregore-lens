@@ -129,6 +129,29 @@ if (!process.versions.electron) {
         assert.equal(afterPickingOff.title, "page click", "with picking off, the page gets its own clicks");
         assert.equal(afterPickingOff.pointerdown, "fired", "with picking off, pointerdown reaches the page");
         assert.equal(afterPickingOff.mousedown, "fired", "with picking off, mousedown reaches the page");
+        // A dock resize reflows the guest without a new pick. A selected element
+        // may be deep inside a mock-up's own scroll container.
+        const run = code => win.webContents.executeJavaScriptInIsolatedWorld(1003, [{ code }]);
+        await run(`document.body.innerHTML =
+          '<section style="height:200px;overflow:auto"><div style="height:800px"></div>' +
+          '<p style="margin:0;width:100px;height:20px">Chosen</p><div style="height:800px"></div></section>'`);
+        const key = "element:0.1";
+        const reports = [];
+        const onAnchors = report => {
+          if (report.type === "anchors") reports.push(report.anchors[0].rect);
+        };
+        const until = async predicate => {
+          for (let i = 0; i < 40 && !predicate(); i++) await wait(50);
+          assert.ok(predicate(), "expected updated guest geometry");
+        };
+        await picking.set(win.webContents, false, onAnchors, [{ key, quote: "Chosen" }], key);
+        await until(() => reports.at(-1));
+        assert.equal(await run('document.querySelector("section").scrollTop'), 710);
+        const oldWidth = reports.at(-1)[2];
+        win.setContentSize(400, 600);
+        await until(() => reports.at(-1)?.[2] > oldWidth);
+        await run('document.querySelector("p").remove()');
+        await until(() => reports.at(-1) === null);
         win.destroy();
         mockups.host.closeOwner(1);
         assert.equal(mockups.host.size(), 0);

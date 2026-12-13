@@ -2,9 +2,9 @@
 
 A comment thread hangs off a typed SUBJECT (a task, a range of a file, later
 other kinds). Its comments are append-only. Its recipients are an explicit
-selection stored on the thread. Delivery is a frozen per-comment recipient
-snapshot (admitted under the host's authority) plus append-only receipts
-per snapshot row. The backend never sends anything itself. Storing or
+selection stored on the thread. Delivery is one row per recipient a
+comment was sent to (``comments.entry_address``, T-981) plus Nexus's
+append-only answers per row. The backend never sends anything itself. Storing or
 listing a thread never reads files, sends messages or edits anything.
 """
 
@@ -85,10 +85,9 @@ class CommentReceipt(BaseModel):
 
 
 class CommentEntryRecipient(BaseModel):
-    """A recipient frozen into one comment's delivery snapshot at send admission.
-
-    Copied from the thread recipient at that moment, with the agent/session
-    evidence the sender resolved. Later thread recipient changes never touch it.
+    """One agent a comment was sent to (``comments.entry_address``; legacy rows were
+    frozen at a send admission), with the identity and evidence the sender resolved at
+    Send. Later thread recipient changes never touch it.
     """
 
     id: str
@@ -96,7 +95,7 @@ class CommentEntryRecipient(BaseModel):
     origin: str = "thread"
     thread_recipient_id: str | None = None
     mention_ordinal: int | None = None
-    #: The project runtime link a mention matched at admission.
+    #: The project's runtime link for the identity at Send (None for a direct agent).
     link_id: str | None = None
     recipient: CommentRecipientIdentity
     #: Frozen display label (display only, never identity); None on legacy rows.
@@ -133,8 +132,8 @@ class CommentEntry(BaseModel):
     local board script, with no bus receipt), or ``local_reply_door`` (a valid local reply capability
     presented by a same-user peer under this data home: the author is the
     capability's captured recipient, never caller-supplied, and this is not
-    broker-authenticated proof of authorship). ``recipients`` is the frozen
-    delivery snapshot, empty until the comment is admitted for sending.
+    broker-authenticated proof of authorship). ``recipients`` are the
+    agents the comment was sent to (one row each), empty until it is sent.
     ``metadata`` is the comment's immutable v1 metadata (legacy comments read
     as empty).
     """
@@ -426,44 +425,9 @@ class CommentRecipientRemoveArgs(BaseModel):
     recipient_id: str
 
 
-class CommentAdmissionRecipient(BaseModel):
-    """One default (thread) recipient admitted for a comment, with its frozen
-    label and resolved evidence."""
-
-    model_config = ConfigDict(extra="forbid")
-
-    thread_recipient_id: str
-    label: str
-    agent_id: str | None = None
-    session_id: str | None = None
-
-
-class CommentMentionEvidence(BaseModel):
-    """Resolved evidence for the comment's mention at ``ordinal`` (1-based)."""
-
-    model_config = ConfigDict(extra="forbid")
-
-    ordinal: int
-    agent_id: str | None = None
-    session_id: str | None = None
-
-
-class CommentAdmissionArgs(BaseModel):
-    """Freeze a comment's recipient snapshot (send-side; not a wire verb).
-
-    The snapshot is the defaults plus the comment's mentions, deduplicated.
-    """
-
-    model_config = ConfigDict(extra="forbid")
-
-    entry_id: str
-    recipients: list[CommentAdmissionRecipient] = []
-    mentions: list[CommentMentionEvidence] = []
-
-
 class CommentAdmittedRecipient(BaseModel):
-    """One admitted recipient and its reply capability. Never carries the
-    secret or its digest."""
+    """One recipient of a legacy (pre-T-981) admission and its reply capability, as the
+    local reply door's stored rows read. Never carries the secret or its digest."""
 
     snapshot_id: str
     origin: str
@@ -497,15 +461,6 @@ class CommentReplyReceipt(BaseModel):
     accepted_at_ms: int
 
 
-class CommentEntryAdmitRecipient(BaseModel):
-    """One active thread recipient to admit, with the label replies are filed under."""
-
-    model_config = ConfigDict(extra="forbid")
-
-    thread_recipient_id: str
-    label: str
-
-
 class CommentFileOwnerEndpoint(BaseModel):
     """Exact provider roster identity of a standalone file's agent owner."""
 
@@ -517,84 +472,8 @@ class CommentFileOwnerEndpoint(BaseModel):
     node: str | None = None
 
 
-class CommentDirectRecipient(BaseModel):
-    """Explicit live-roster agent routed directly without requiring a project link (T-1073 / T-1055)."""
-
-    model_config = ConfigDict(extra="forbid")
-
-    endpoint: CommentFileOwnerEndpoint
-    label: str
-
-
-class CommentDirectReviewRecipient(BaseModel):
-    """Explicit standalone PDF/HTML review ``@mention`` recipient (no stored file owner needed)."""
-
-    model_config = ConfigDict(extra="forbid")
-
-    endpoint: CommentFileOwnerEndpoint
-    label: str
-
-
-class CommentEntryAdmitArgs(BaseModel):
-    """``comments.entry_admit``: admit a saved local comment for delivery to
-    1 to 32 explicit thread/direct recipients, one standalone file's stored owner,
-    or one explicitly ``@mentioned`` standalone PDF/HTML review recipient.
-    The caller supplies no authority, evidence or mention fields."""
-
-    model_config = ConfigDict(extra="forbid")
-
-    entry_id: str
-    recipients: list[CommentEntryAdmitRecipient] = Field(default_factory=list, max_length=32)
-    direct_recipients: list[CommentDirectRecipient] = Field(default_factory=list, max_length=32, exclude=True)
-    file_owner: CommentFileOwnerEndpoint | None = Field(default=None, exclude=True)
-    #: Expected stored file-owner endpoint & label captured before healing (L3 CAS).
-    #: Required whenever ``file_owner`` differs from the currently stored owner.
-    expected_file_owner: CommentFileOwnerEndpoint | None = Field(default=None, exclude=True)
-    expected_file_owner_label: str | None = Field(default=None, exclude=True)
-    direct_recipient: CommentDirectReviewRecipient | None = Field(default=None, exclude=True)
-    #: Optional precondition for a NEW admission (a frozen admission's replay
-    #: ignores it): the membership the send was decided on. A precondition,
-    #: not part of the admission request: never dumped.
-    expected_membership: CommentExpectedMembership | None = Field(default=None, exclude=True)
-    #: Optional precondition for a NEW admission, as on recipient_add: every
-    #: admitted row has its chosen link, still current. Never dumped.
-    expected_links: list[CommentExpectedLink] | None = Field(default=None, exclude=True, max_length=32)
-    #: When True, admission prepares C39 snapshots for an immediately following
-    #: ``comments.batch_prepare`` claim instead of claiming a standalone key.
-    for_batch: bool = Field(default=False, exclude=True)
-
-    @model_validator(mode="after")
-    def _one_audience(self) -> CommentEntryAdmitArgs:
-        if self.file_owner is not None and self.direct_recipient is not None:
-            raise ValueError("comment admission cannot combine file_owner and direct_recipient")
-        if self.direct_recipient is not None and not self.for_batch:
-            raise ValueError("direct review admission requires for_batch=True")
-        if self.file_owner is None and (
-            self.expected_file_owner is not None or self.expected_file_owner_label is not None
-        ):
-            raise ValueError("expected_file_owner is only valid for file-owner admission")
-        if self.file_owner is None and self.direct_recipient is None:
-            total = len(self.recipients) + len(self.direct_recipients)
-            if total < 1:
-                raise ValueError("comment admission needs at least one recipient")
-            if total > 32:
-                raise ValueError("comment admission takes at most 32 recipients")
-        elif (
-            self.recipients
-            or self.direct_recipients
-            or self.expected_membership is not None
-            or self.expected_links is not None
-        ):
-            raise ValueError(
-                "file-owner admission cannot include project recipients or link proofs"
-                if self.file_owner is not None
-                else "direct file admission cannot include project recipients or link proofs"
-            )
-        return self
-
-
 class CommentDeliveryRecipient(BaseModel):
-    """Frozen delivery target and the exact message to hand to its provider."""
+    """One recipient a comment is sent to (its row) and the exact message to hand to Nexus."""
 
     snapshot_id: str
     recipient: CommentRecipientIdentity
@@ -605,12 +484,37 @@ class CommentDeliveryRecipient(BaseModel):
     message: str
 
 
-class CommentEntryAdmitResult(BaseModel):
+class CommentEntryAddressRecipient(BaseModel):
+    """One agent a comment is addressed to, resolved by the renderer at Send (T-981, Owner 12-10).
+
+    ``recipient`` is the exact identity the renderer sends through: a project runtime link
+    ``(project_id, kind, source, target_id)``, or a direct roster agent (``project_id`` empty,
+    ``kind`` ``direct-agent:<provider>``). Stored verbatim as data; never resolved or refused here.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    recipient: CommentRecipientIdentity
+    label: str
+    agent_id: str | None = None
+
+
+class CommentEntryAddressArgs(BaseModel):
+    """``comments.entry_address``: record who a saved local comment is sent to (1 to 32
+    agents: the owner first, then its @mentions) and return each one's message. Sends nothing,
+    freezes nothing and refuses no recipient: Nexus owns delivery."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    entry_id: str
+    recipients: list[CommentEntryAddressRecipient] = Field(min_length=1, max_length=32)
+
+
+class CommentEntryAddressResult(BaseModel):
     entry_id: str
     #: The comment's display alias ``TH-<n>#<m>``.
     entry_ref: str
-    #: True when an identical earlier admission was returned unchanged.
-    replayed: bool = False
+    #: In request order, one per distinct recipient.
     recipients: list[CommentDeliveryRecipient] = []
 
 
@@ -625,50 +529,6 @@ class CommentReceiptArgs(BaseModel):
     provider_id: str | None = None
     message_id: str | None = None
     detail: str = ""
-
-
-class CommentEntryResetDeliveryArgs(BaseModel):
-    """``comments.entry_reset_delivery``: clear a non-accepted stuck delivery
-    snapshot so the comment can be retargeted or left as an unsent draft."""
-
-    model_config = ConfigDict(extra="forbid")
-
-    entry_id: str
-    allow_unknown: bool = False
-
-
-class CommentEntryResetDeliveryResult(BaseModel):
-    entry_id: str
-    cleared: bool
-
-
-class CommentEntryRetargetRecipientArgs(BaseModel):
-    """``comments.entry_retarget_recipient``: atomically replace ONE non-accepted
-    snapshot on an admitted comment while preserving every other recipient's
-    frozen snapshot, receipts, claims, and retry state (L4 / L5)."""
-
-    model_config = ConfigDict(extra="forbid")
-
-    entry_id: str
-    snapshot_id: str
-    recipient: CommentEntryAdmitRecipient | None = None
-    direct_recipient: CommentDirectRecipient | None = Field(default=None, exclude=True)
-    expected_membership: CommentExpectedMembership | None = Field(default=None, exclude=True)
-    expected_links: list[CommentExpectedLink] | None = Field(default=None, exclude=True, max_length=32)
-    allow_unknown: bool = False
-
-    @model_validator(mode="after")
-    def _exactly_one_replacement(self) -> CommentEntryRetargetRecipientArgs:
-        if (self.recipient is None) == (self.direct_recipient is None):
-            raise ValueError("retarget requires exactly one linked recipient or one direct_recipient")
-        return self
-
-
-class CommentEntryRetargetRecipientResult(BaseModel):
-    entry_id: str
-    entry_ref: str
-    replaced_snapshot_id: str
-    recipient: CommentDeliveryRecipient
 
 
 class CommentFileObserveArgs(BaseModel):
@@ -810,81 +670,3 @@ class CommentFileUnsentItem(BaseModel):
 class CommentFileUnsentListResult(BaseModel):
     path: str
     items: list[CommentFileUnsentItem] = []
-
-
-class CommentDeliveryBatchMemberInput(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    entry_recipient_id: str
-    thread_id: str
-    entry_id: str
-
-
-class CommentDeliveryBatchMember(BaseModel):
-    ordinal: int
-    entry_recipient_id: str
-    thread_id: str
-    entry_id: str
-
-
-class CommentReviewBatchSnapshot(BaseModel):
-    """A verified Appspace PNG hash, or explicit text-only review delivery."""
-
-    model_config = ConfigDict(extra="forbid")
-
-    sha256: str | None = Field(pattern=r"^[0-9a-f]{64}$")
-    #: T-1128: the operator asked for a screenshot. Only then is an owner who
-    #: cannot open a local file told the image was not delivered.
-    requested: bool = False
-
-
-class CommentDeliveryBatchPrepareArgs(BaseModel):
-    """``comments.batch_prepare``: ratify or replay one immutable durable batch delivery attempt."""
-
-    model_config = ConfigDict(extra="forbid")
-
-    path: str
-    recipient: CommentRecipientIdentity
-    recipient_label: str
-    message_body: str = ""
-    members: list[CommentDeliveryBatchMemberInput]
-    replay_only: bool = False
-    #: If present the host builds the complete message from stored review notes.
-    review_snapshot: CommentReviewBatchSnapshot | None = None
-
-
-class CommentDeliveryBatch(BaseModel):
-    id: str
-    path: str
-    idempotency_key: str
-    recipient: CommentRecipientIdentity
-    recipient_label: str
-    message_body: str
-    state: str
-    provider_id: str | None = None
-    message_id: str | None = None
-    detail: str = ""
-    members: list[CommentDeliveryBatchMember] = []
-    created_at: int
-    updated_at: int
-
-
-class CommentDeliveryBatchPrepareResult(BaseModel):
-    batch: CommentDeliveryBatch | None = None
-    replayed: bool
-    #: True only when replay_only found no batch AND every member snapshot is an
-    #: open review-mark admission with zero dispatch claims or receipts (i.e., an
-    #: interrupted marked-batch prepare that may resume without duplicating notes).
-    resumable: bool = False
-
-
-class CommentDeliveryBatchReceiptArgs(BaseModel):
-    """``comments.batch_record_receipt``: atomically link one delivery outcome to every member of a batch."""
-
-    model_config = ConfigDict(extra="forbid")
-
-    batch_id: str
-    state: str
-    provider_id: str | None = None
-    message_id: str | None = None
-    detail: str = ""

@@ -1,12 +1,10 @@
 // @vitest-environment jsdom
-import { readFileSync } from "node:fs";
-import { resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useEffect, useState } from "react";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { PDFDocument, StandardFonts } from "@cantoo/pdf-lib";
 import type { CommentDelivery, CommentDeliveryTarget } from "@/ports/comments/CommentDeliveryPort";
-import { fileOwnerRecipient, type CommentDeliveryBatchView, type CommentRecipientView } from "@/ports/comments/CommentsPort";
+import { fileOwnerRecipient, type CommentAddressInput, type CommentRecipientView } from "@/ports/comments/CommentsPort";
 import type {
   ReviewFile,
   ReviewMark,
@@ -28,7 +26,6 @@ import { LaneInbox, useLaneInboxState } from "../../../../../plugins/lens.nexus/
 import { rowInboxItems, type InboxItem, type InboxReads } from "../../../../../plugins/lens.nexus/ui/laneInbox";
 import { isFileDiscussion } from "../../../../../plugins/lens.nexus/ui/messageThread";
 
-const pdfStyles = readFileSync(resolve(__dirname, "./PdfEditor.css"), "utf8");
 
 const mocks = vi.hoisted(() => ({
   defaultSend: vi.fn<CommentDelivery["send"]>(async () => ({ status: "accepted", providerId: "nexus", messageId: "m1" })),
@@ -40,11 +37,13 @@ const mocks = vi.hoisted(() => ({
     reopenThread: vi.fn(),
     listRecipients: vi.fn(async (_threadId: string): Promise<CommentRecipientView[]> => []),
     addRecipient: vi.fn(),
-    admitForDelivery: vi.fn(),
+    // T-981 (Owner 12-10): the store records who a comment went to and Nexus's answer; no batch.
+    addressEntry: vi.fn(),
     recordReceipt: vi.fn(),
-    prepareDeliveryBatch: vi.fn(),
-    recordBatchReceipt: vi.fn(),
   },
+  /** Every harness's marks, so the store fakes find an entry whichever PDF it is on. */
+  harnessMarks: [] as ReviewMark[][],
+  callOrders: [] as string[][],
   targets: [
     {
       linkId: "link-triage",
@@ -72,8 +71,7 @@ vi.mock("@/stores/extensions/commentDelivery", () => ({
     loading: false,
     unavailableReason: null,
     storedRecipientLabel: () => null,
-    askerLinkId: null,
-    assigneeLinkId: null,
+    ownerLinkId: null,
     send: mocks.defaultSend,
   }),
 }));
@@ -300,6 +298,8 @@ async function createUnifiedHarness(options: {
   });
 
   const callOrder: string[] = [];
+  mocks.harnessMarks.push(marks);
+  mocks.callOrders.push(callOrder);
 
   const reviewApi = {
     open: vi.fn(async () => snapshotReview()),
@@ -519,57 +519,6 @@ async function createUnifiedHarness(options: {
     addedRecipients.set(threadId, [...(addedRecipients.get(threadId) ?? []), row]);
     return row;
   });
-  mocks.port.admitForDelivery.mockImplementation(
-    async (
-      entryId: string,
-      recipients: readonly { threadRecipientId: string; label: string }[],
-      options?: { fileOwner?: { providerId: string; gatewayUrl: string; agentId: string; node: string | null }; directRecipient?: { endpoint: { providerId: string; gatewayUrl: string; agentId: string; node: string | null }; label: string }; expectedLinks?: readonly { recipient: CommentRecipientView }[] },
-    ) => {
-      const directEp = options?.directRecipient?.endpoint ?? options?.fileOwner;
-      const recipient = directEp
-        ? fileOwnerRecipient(directEp)
-        : options?.expectedLinks?.[0]?.recipient ?? mocks.targets[0]!.recipient;
-      const label = options?.directRecipient?.label ?? recipients[0]?.label ?? recipient.targetId;
-      return {
-        entryId,
-        entryAlias: "TH-1#1",
-        replayed: false,
-        recipients: [{ snapshotId: `snap-${entryId}`, recipient, label, deliveryState: null, message: "" }],
-      };
-    },
-  );
-  mocks.port.prepareDeliveryBatch.mockImplementation(
-    async (args: { path: string; recipient: CommentRecipientView; recipientLabel: string; members: readonly { threadId: string; entryId: string; entryRecipientId: string }[]; reviewSnapshot?: { sha256: string | null } }) => {
-      callOrder.push("sendReviewSnapshot");
-      const sha = args.reviewSnapshot?.sha256;
-      const trailer = sha
-        ? `\n\nAttachments:\n- Review snapshot: /lens/review-snapshots/${sha}.png\n  thumbnail: /lens/review-snapshots/${sha}.png`
-        : ""; // T-1128: a local owner's text-only batch has no image line.
-      return {
-        replayed: false,
-        batch: {
-          id: `batch-${args.members[0]?.entryId ?? "1"}`,
-          path: args.path,
-          recipient: args.recipient,
-          recipientLabel: args.recipientLabel,
-          messageBody: `PDF review comments on ${args.path}:${trailer}`,
-          idempotencyKey: `lens-comment-review-batch:${args.members[0]?.entryRecipientId ?? "1"}`,
-          state: "pending",
-          providerId: null,
-          messageId: null,
-          detail: "",
-          members: args.members.map((m, idx) => ({ ordinal: idx + 1, ...m })),
-          createdAt: 1,
-          updatedAt: 1,
-        },
-      };
-    },
-  );
-  mocks.port.recordBatchReceipt.mockImplementation(async (batchId: string) => ({
-    id: batchId,
-    state: "accepted_by_bus",
-  }));
-
   const saveBinaryFileCopy = vi.fn(async ({ bytes }: { bytes: Uint8Array }) => ({
     path: "/repo/brief copy.pdf",
     status: "saved" as const,
@@ -653,6 +602,15 @@ async function createUnifiedHarness(options: {
   };
 }
 
+/** T-1035 slice 1: the page's one Send control (it replaced the toolbar's Send marked pages and camera). */
+const sendIslandEl = () => screen.getByRole("group", { name: "Send waiting notes" });
+const islandSend = () => within(sendIslandEl()).getByRole<HTMLButtonElement>("button", { name: /^Send \d/ });
+/** What the island says the last send did: its "Sent to …" line and each not-sent line. */
+const islandReport = () => ({
+  sent: within(sendIslandEl()).queryByRole("status")?.textContent ?? null,
+  problems: within(sendIslandEl()).queryAllByRole("alert").map((line) => line.textContent),
+});
+
 describe("Unified PDF Editor mounted suite", () => {
   beforeEach(() => {
     mocks.defaultSend.mockReset().mockResolvedValue({ status: "accepted", providerId: "nexus", messageId: "m1" });
@@ -662,9 +620,48 @@ describe("Unified PDF Editor mounted suite", () => {
     mocks.port.closeThread.mockReset();
     mocks.port.reopenThread.mockReset();
     mocks.port.addRecipient.mockReset();
-    mocks.port.admitForDelivery.mockReset();
-    mocks.port.prepareDeliveryBatch.mockReset();
-    mocks.port.recordBatchReceipt.mockReset();
+    mocks.harnessMarks.length = 0;
+    mocks.callOrders.length = 0;
+    const entryById = (entryId: string) => {
+      for (const marks of mocks.harnessMarks) {
+        for (const mark of marks) {
+          const entry = mark.entries.find((e) => e.id === entryId);
+          if (entry) return entry;
+        }
+      }
+      return null;
+    };
+    // The store's addressEntry: one row per recipient on the entry, each handed the comment's text.
+    mocks.port.addressEntry.mockReset().mockImplementation(async (entryId: string, recipients: readonly CommentAddressInput[]) => {
+      for (const order of mocks.callOrders) order.push("addressEntry");
+      const entry = entryById(entryId);
+      const rows = recipients.map((asked) => ({
+        id: `${entryId}:${asked.label}`, link_id: null, thread_recipient_id: null,
+        recipient: {
+          project_id: asked.recipient.projectId, kind: asked.recipient.kind,
+          source: asked.recipient.source, target_id: asked.recipient.targetId,
+        },
+        agent_id: asked.agentId ?? null, session_id: null, admitted_at: 1, delivery: null,
+      }));
+      if (entry) entry.recipients = [...entry.recipients, ...rows] as typeof entry.recipients;
+      return {
+        entryId, entryAlias: "TH-1#1",
+        recipients: recipients.map((asked) => ({
+          snapshotId: `${entryId}:${asked.label}`, recipient: asked.recipient, label: asked.label,
+          deliveryState: null, message: entry?.body ?? "",
+        })),
+      };
+    });
+    mocks.port.recordReceipt.mockReset().mockImplementation(async (snapshotId: string, receipt: { state: string }) => {
+      for (const marks of mocks.harnessMarks) {
+        for (const mark of marks) {
+          for (const entry of mark.entries) {
+            const row = entry.recipients.find((r) => r.id === snapshotId);
+            if (row) Object.assign(row, { delivery: { state: receipt.state } });
+          }
+        }
+      }
+    });
     mocks.port.subscribe.mockImplementation(() => () => {});
   });
 
@@ -673,41 +670,20 @@ describe("Unified PDF Editor mounted suite", () => {
     vi.clearAllMocks();
   });
 
-  describe("marked PDF snapshot delivery", () => {
-    const sha256 = "a".repeat(64);
-    const image = `/lens/review-snapshots/${sha256}.png`;
+  describe("the PDF Send island (simple send)", () => {
     const target = (label: string): CommentDeliveryTarget => {
       const direct = { providerId: "lens.nexus", gatewayUrl: "http://127.0.0.1:4123", agentId: label.toLowerCase(), node: null };
       return { linkId: label, label, state: "online", recipient: fileOwnerRecipient(direct), direct };
     };
     const original = target("Owner A");
-    const replacement = target("Owner B");
-    const batchFor = (path: string): CommentDeliveryBatchView => ({
-      id: "saved-batch", path, recipient: original.recipient, recipientLabel: original.label,
-      messageBody: `Frozen note body\n\nAttachments:\n- Review snapshot: ${image}\n  thumbnail: ${image}`,
-      idempotencyKey: "lens-comment-review-batch:original", state: "pending", providerId: null,
-      messageId: null, detail: "", members: [{ ordinal: 1, threadId: "th-1", entryId: "ent-th-1-1", entryRecipientId: "snapshot-a" }],
-      createdAt: 1, updatedAt: 1,
-    });
     const routeFor = (...targets: CommentDeliveryTarget[]): CommentDelivery => ({
-      targets, projectManagerLinkId: null, assigneeLinkId: null, unavailableReason: null,
+      targets, projectManagerLinkId: null, ownerLinkId: null, unavailableReason: null,
       send: vi.fn(async () => ({ status: "accepted" as const, providerId: "lens.nexus", messageId: "message-a" })),
     });
     const ownerState = (path: string, delivery: CommentDelivery, target: CommentDeliveryTarget | null): StandaloneFileAgent => ({
       path, delivery, target, saving: false, selectOwner: vi.fn(),
     });
-    const awaitingCapture = () => {
-      let finish!: () => void;
-      const promise = new Promise<{ sha256: string }>((resolve) => { finish = () => resolve({ sha256 }); });
-      const capture = vi.fn(() => promise);
-      vi.stubGlobal("lensElectron", { captureReviewSnapshot: capture });
-      return { capture, finish };
-    };
-
     beforeEach(() => {
-      mocks.port.admitForDelivery.mockReset();
-      mocks.port.prepareDeliveryBatch.mockReset();
-      mocks.port.recordBatchReceipt.mockReset();
       vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({} as CanvasRenderingContext2D);
     });
 
@@ -734,210 +710,112 @@ describe("Unified PDF Editor mounted suite", () => {
       return { root, stage };
     }
 
-    it("Send marked pages sends the comments without a screenshot unless the camera toggle is on", async () => {
-      const h = await createUnifiedHarness({ projectId: null });
-      await h.reviewApi.note({ page: 1, rect: [0.2, 0.2, 0.3, 0.08], body: "Mark the text" });
-      const delivery = routeFor(original);
-      const { container } = h.renderViewer(ownerState(h.path, delivery, original));
-      await screen.findByRole("button", { name: "Comment thread 1" });
-      await bindGeometry(container);
-      const plain = { ...batchFor(h.path), messageBody: "Frozen note body\nHistory (TH-1): lens-thread history TH-1" };
-      mocks.port.admitForDelivery.mockResolvedValue({ recipients: [{ snapshotId: "snapshot-a", recipient: original.recipient }] });
-      mocks.port.prepareDeliveryBatch.mockResolvedValue({ batch: plain, replayed: false });
-      mocks.port.recordBatchReceipt.mockResolvedValue(plain);
-      const { capture } = awaitingCapture();
-      expect(screen.getByRole("button", { name: "Include screenshot" }).getAttribute("aria-pressed")).toBe("false");
-      fireEvent.click(screen.getByRole("button", { name: "Send marked pages" }));
-      expect(await screen.findByText("Sent the comments.")).toBeTruthy();
-      expect(capture).not.toHaveBeenCalled();
-      expect(mocks.port.prepareDeliveryBatch).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
-        recipient: original.recipient, reviewSnapshot: { sha256: null },
-      }));
-      expect(delivery.send).toHaveBeenCalledExactlyOnceWith(original, { text: plain.messageBody, key: plain.idempotencyKey });
-    });
+    // T-981 (Owner 12-10): the island sends each waiting note to its owner (the file owner, by exact
+    // id) plus the agents the note itself mentions, resolved at the click; one ordinary Nexus send
+    // each, the note's text only. No camera, no screenshot, no batch, no Retry.
+    const agent = (label: string, agentId = label, state: CommentDeliveryTarget["state"] = "online"): CommentDeliveryTarget => {
+      const direct = { providerId: "lens.nexus", gatewayUrl: "http://127.0.0.1:4123", agentId, node: null };
+      return { linkId: `roster:${agentId}`, label, state, recipient: fileOwnerRecipient(direct), direct };
+    };
+    const nexus = (refuse: Record<string, string> = {}) => vi.fn<CommentDelivery["send"]>(async (to) => (refuse[to.label]
+      ? { status: "refused", reason: refuse[to.label]! }
+      : { status: "accepted", providerId: "lens.nexus", messageId: `m-${to.label}` }));
+    const sentTo = (send: ReturnType<typeof nexus>) =>
+      send.mock.calls.map(([to, message]) => [to.direct?.agentId ?? to.label, message.text]);
 
-    it.each(["scroll and return", "zoom", "open History"])("discards a native screenshot if the user changes %s while capture is pending", async (change) => {
-      const h = await createUnifiedHarness({ projectId: null, initialPages: 2 });
-      await h.reviewApi.note({ page: 1, rect: [0.2, 0.2, 0.3, 0.08], body: "First marked page" });
-      await h.reviewApi.note({ page: 2, rect: [0.2, 0.2, 0.3, 0.08], body: "Another marked page" });
-      const delivery = routeFor(original);
-      const { container } = h.renderViewer(ownerState(h.path, delivery, original));
+    it("a waiting note goes to its owner then to the agent it mentions, one send each with its text; the owner once; nothing captured or attached", async () => {
+      const h = await createUnifiedHarness({ projectId: null });
+      // As Save stores them: the owner's lead mention, then what was typed.
+      await h.reviewApi.note({ page: 1, rect: [0.2, 0.2, 0.3, 0.08], body: "@triage ask @bravo to tighten this" });
+      await h.reviewApi.note({ page: 1, rect: [0.2, 0.6, 0.3, 0.08], body: "@bravo and @triage, check the date" });
+      const coordinator = agent("triage");
+      const worker = agent("bravo");
+      const send = nexus();
+      const delivery = { ...routeFor(coordinator, worker), send };
+      const capture = vi.fn(async () => ({ sha256: "a".repeat(64) }));
+      vi.stubGlobal("lensElectron", { captureReviewSnapshot: capture });
+      h.renderViewer(ownerState(h.path, delivery, coordinator));
       await screen.findByRole("button", { name: "Comment thread 2" });
-      const { root, stage } = await bindGeometry(container);
-      const { capture, finish } = awaitingCapture();
-      fireEvent.click(screen.getByRole("button", { name: "Include screenshot" }));
-      fireEvent.click(screen.getByRole("button", { name: "Send marked pages" }));
-      await waitFor(() => expect(capture).toHaveBeenCalledExactlyOnceWith({ x: 30, y: 60, width: 500, height: 460 }));
-      expect(root.hasAttribute("data-review-snapshot-capturing")).toBe(true);
-
-      if (change === "scroll and return") {
-        stage.scrollTop = 510;
-        fireEvent.scroll(stage);
-        stage.scrollTop = 0;
-        fireEvent.scroll(stage);
-      } else if (change === "zoom") {
-        fireEvent.click(within(screen.getByRole("group", { name: "PDF zoom" })).getByRole("button", { name: "125%" }));
-        await waitFor(() => expect(stage.querySelector<HTMLElement>("[data-pdf-page-id]")?.style.width).toBe("840px"));
-      } else {
-        fireEvent.click(screen.getByRole("button", { name: /^History/ }));
-        expect(screen.getByRole("complementary", { name: "History and unified undo" })).toBeTruthy();
-      }
-      await act(async () => finish());
-
-      expect(await screen.findByText("The marked PDF viewport changed during capture. Try again.")).toBeTruthy();
-      expect(root.hasAttribute("data-review-snapshot-capturing")).toBe(false);
-      expect(h.reviewApi.sendEntry).not.toHaveBeenCalled();
-      expect(mocks.port.admitForDelivery).not.toHaveBeenCalled();
-      expect(mocks.port.prepareDeliveryBatch).not.toHaveBeenCalled();
-      expect(delivery.send).not.toHaveBeenCalled();
-    });
-
-    it("masks live deletion controls and an open History drawer but preserves actual markup and pins during native capture", async () => {
-      const h = await createUnifiedHarness({ projectId: null });
-      await h.reviewApi.note({ page: 1, rect: [0.2, 0.2, 0.3, 0.08], body: "Mark the text" });
-      const delivery = routeFor(original);
-      const { container } = h.renderViewer(ownerState(h.path, delivery, original));
-      await screen.findByRole("button", { name: "Comment thread 1" });
-      const { root, stage } = await bindGeometry(container);
-      const overlay = stage.querySelector<HTMLElement>(".pdf-overlay-layer")!;
-      for (const tool of ["Highlight", "Draw"]) {
-        fireEvent.click(screen.getByRole("button", { name: tool }));
-        fireEvent.pointerDown(overlay, { button: 0, clientX: 90, clientY: 110 });
-        fireEvent.pointerMove(overlay, { button: 0, clientX: 300, clientY: 160 });
-        fireEvent.pointerUp(overlay, { button: 0, clientX: 300, clientY: 160 });
-        await waitFor(() => expect(stage.querySelector(tool === "Highlight" ? ".pdf-atlas-highlight" : ".pdf-draw-path:not(.is-live)")).toBeTruthy());
-      }
-      fireEvent.click(screen.getByRole("button", { name: /^History/ }));
-      const cover = root.querySelector(".pdf-history-backdrop")!;
-      const drawer = screen.getByRole("complementary", { name: "History and unified undo" });
-      const remove = screen.getByRole("button", { name: "Remove highlight" });
-      const content = Array.from(stage.querySelectorAll(".pdf-atlas-highlight,.pdf-draw-path:not(.is-live),.pdf-mark-pin"));
-      expect(content).toHaveLength(3);
-      // jsdom doesn't lay out container queries. Apply the production capture
-      // rule itself to the actual mounted controls while native capture waits.
-      const captureRule = pdfStyles.match(/\.pdf-editor-root\[data-review-snapshot-capturing\] :is\([\s\S]*?\)\s*\{[^}]+\}/)?.[0];
-      expect(captureRule).toBeTruthy();
-      const style = document.createElement("style");
-      style.textContent = captureRule!;
-      root.append(style);
-      const chrome = [cover, drawer, remove];
-      expect(chrome.map((element) => getComputedStyle(element).visibility)).toEqual(["visible", "visible", "visible"]);
-      const batch = batchFor(h.path);
-      mocks.port.admitForDelivery.mockResolvedValue({ recipients: [{ snapshotId: "snapshot-a", recipient: original.recipient }] });
-      mocks.port.prepareDeliveryBatch.mockResolvedValue({ batch, replayed: false });
-      mocks.port.recordBatchReceipt.mockResolvedValue(batch);
-      const { capture, finish } = awaitingCapture();
-      fireEvent.click(screen.getByRole("button", { name: "Include screenshot" }));
-      fireEvent.click(screen.getByRole("button", { name: "Send marked pages" }));
-      await waitFor(() => expect(capture).toHaveBeenCalledOnce());
-      expect(chrome.map((element) => getComputedStyle(element).visibility)).toEqual(["hidden", "hidden", "hidden"]);
-      expect(content.map((element) => getComputedStyle(element).visibility)).toEqual(["visible", "visible", "visible"]);
-      await act(async () => finish());
-      expect(await screen.findByText("Sent the marked PDF screenshot.")).toBeTruthy();
-      expect(getComputedStyle(drawer).visibility).toBe("visible");
-      expect(delivery.send).toHaveBeenCalledExactlyOnceWith(original, { text: batch.messageBody, key: batch.idempotencyKey });
-    });
-
-    it("regression the screenshot shows each sent comment's box on its rect and its numbered pin", async () => {
-      const h = await createUnifiedHarness({ projectId: null });
-      const rects: [number, number, number, number][] = [[0.2, 0.2, 0.3, 0.08], [0.5, 0.6, 0.2, 0.1]];
-      for (const [index, rect] of rects.entries()) await h.reviewApi.note({ page: 1, rect, body: `Comment ${index + 1}` });
-      const delivery = routeFor(original);
-      const { container } = h.renderViewer(ownerState(h.path, delivery, original));
-      await screen.findByRole("button", { name: "Comment thread 2" });
-      const { root, stage } = await bindGeometry(container);
-      const captureRule = pdfStyles.match(/\.pdf-editor-root\[data-review-snapshot-capturing\] :is\([\s\S]*?\)\s*\{[^}]+\}/)?.[0];
-      expect(captureRule).toBeTruthy();
-      const style = document.createElement("style");
-      style.textContent = captureRule!;
-      root.append(style);
-      const batch = batchFor(h.path);
-      mocks.port.admitForDelivery.mockResolvedValue({ recipients: [{ snapshotId: "snapshot-a", recipient: original.recipient }] });
-      mocks.port.prepareDeliveryBatch.mockResolvedValue({ batch, replayed: false });
-      mocks.port.recordBatchReceipt.mockResolvedValue(batch);
-      const { capture, finish } = awaitingCapture();
-      fireEvent.click(screen.getByRole("button", { name: "Include screenshot" }));
-      fireEvent.click(screen.getByRole("button", { name: "Send marked pages" }));
-      await waitFor(() => expect(capture).toHaveBeenCalledOnce());
-      const bounds = (capture.mock.calls[0] as unknown as [{ x: number; y: number; width: number; height: number }])[0];
-      const seen = Array.from(stage.querySelectorAll<HTMLElement>("[data-pdf-mark-pin]")).map((pin) => {
-        const box = pin.parentElement!.querySelector<HTMLElement>(".pdf-mark-rect")!;
-        const r = pin.getBoundingClientRect();
-        const cx = r.x + r.width / 2;
-        const cy = r.y + r.height / 2;
-        return {
-          number: pin.textContent,
-          box: [box.style.left, box.style.top, box.style.width, box.style.height],
-          visible: [getComputedStyle(pin).visibility, getComputedStyle(box).visibility],
-          inside: cx >= bounds.x && cx < bounds.x + bounds.width && cy >= bounds.y && cy < bounds.y + bounds.height,
-        };
-      });
-      expect(seen).toEqual(rects.map((rect, index) => ({
-        number: String(index + 1),
-        box: rect.map((n) => `${n * 100}%`),
-        visible: ["visible", "visible"],
-        inside: true,
-      })));
-      await act(async () => finish());
-      expect(await screen.findByText("Sent the marked PDF screenshot.")).toBeTruthy();
-      expect(mocks.port.prepareDeliveryBatch).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
-        reviewSnapshot: { sha256 },
-        members: [expect.objectContaining({ threadId: expect.any(String) }), expect.objectContaining({ threadId: expect.any(String) })],
-      }));
-    });
-
-    it.each([replacement, null])("retries frozen Owner A without recapture after the current owner becomes $label", async (current) => {
-      const h = await createUnifiedHarness({ projectId: null });
-      const saved = await h.reviewApi.note({ page: 1, rect: [0.2, 0.2, 0.3, 0.08], body: "Frozen note body" });
-      const { kind, source, targetId } = original.recipient;
-      saved.marks[0].entries[0].recipients = [{
-        id: "snapshot-a", link_id: original.linkId, thread_recipient_id: null,
-        recipient: { project_id: "", kind, source, target_id: targetId },
-        agent_id: null, session_id: null, admitted_at: 1, delivery: null,
-      }];
-      await h.reviewApi.note({ page: 1, rect: [0.2, 0.6, 0.3, 0.08], body: "Fresh unsent comment" });
-      const batch = batchFor(h.path);
-      mocks.port.prepareDeliveryBatch.mockResolvedValue({ batch, replayed: true });
-      mocks.port.recordBatchReceipt.mockResolvedValue(batch);
-      const { capture } = awaitingCapture();
-      const resolveFileOwnerRetry = vi.fn(() => original);
-      const home = { ...routeFor(original), resolveFileOwnerRetry };
-      const reassigned = { ...routeFor(...(current ? [current] : [])), resolveFileOwnerRetry };
-      const { rerenderOwner } = h.renderViewer(ownerState(h.path, home, original));
-      await screen.findByRole("button", { name: "Retry saved send to Owner A" });
-      rerenderOwner(ownerState(h.path, reassigned, current));
-      expect(Boolean(screen.queryByRole("button", { name: "Send marked pages" }))).toBe(Boolean(current));
-      fireEvent.click(screen.getByRole("button", { name: "Retry saved send to Owner A" }));
-
-      expect(await screen.findByText("Saved marked PDF send confirmed. New comments were not sent.")).toBeTruthy();
-      expect(resolveFileOwnerRetry).toHaveBeenCalledWith(original.recipient);
-      expect(mocks.port.prepareDeliveryBatch).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
-        recipient: original.recipient, replayOnly: true, reviewSnapshot: { sha256: null },
-        members: [{ threadId: "th-1", entryId: "ent-th-1-1", entryRecipientId: "snapshot-a" }],
-      }));
-      expect(reassigned.send).toHaveBeenCalledExactlyOnceWith(original, { text: batch.messageBody, key: batch.idempotencyKey });
-      expect(home.send).not.toHaveBeenCalled();
+      expect(within(sendIslandEl()).queryByRole("button", { name: "Include screenshot" })).toBeNull();
+      await waitFor(() => expect(islandSend().disabled).toBe(false));
+      fireEvent.click(islandSend());
+      await waitFor(() => expect(islandReport().sent).toBe("Sent to @triage @bravo"));
+      expect(sentTo(send)).toEqual([
+        ["triage", "@triage ask @bravo to tighten this"],
+        ["bravo", "@triage ask @bravo to tighten this"],
+        ["triage", "@bravo and @triage, check the date"],
+        ["bravo", "@bravo and @triage, check the date"],
+      ]);
+      expect(islandReport().problems).toEqual([]);
       expect(capture).not.toHaveBeenCalled();
-      expect(h.reviewApi.sendEntry).not.toHaveBeenCalled();
-      expect(mocks.port.admitForDelivery).not.toHaveBeenCalled();
+      for (const [, message] of send.mock.calls) expect(message.text).not.toMatch(/Attachments|Review snapshot/);
+      expect(mocks.port.addressEntry).toHaveBeenCalledTimes(2);
     });
 
-    it("TH-394: single @mention comment on standalone PDF (no owner setup) sends without a screenshot; plain note stays local", async () => {
+    it("Nexus's error for one recipient is shown in its words; the other is still sent; no Retry, and nothing sends again", async () => {
       const h = await createUnifiedHarness({ projectId: null });
-      const coordinator = target("triage");
-      const coordinatorSend = vi.fn<CommentDelivery["send"]>(async () => ({
-        status: "accepted",
-        providerId: "lens.nexus",
-        messageId: "m-t1035",
+      await h.reviewApi.note({ page: 1, rect: [0.2, 0.2, 0.3, 0.08], body: "@triage @bravo fix the header" });
+      const coordinator = agent("triage");
+      const worker = agent("bravo");
+      const send = nexus({ coordinator: "Gateway refused: session closed" });
+      h.renderViewer(ownerState(h.path, { ...routeFor(coordinator, worker), send }, coordinator));
+      await screen.findByRole("button", { name: "Comment thread 1" });
+      await waitFor(() => expect(islandSend().disabled).toBe(false));
+      fireEvent.click(islandSend());
+      await waitFor(() => expect(islandReport()).toEqual({
+        sent: "Sent to @bravo",
+        problems: ["Not sent to @triage: Gateway refused: session closed"],
       }));
-      const delivery: CommentDelivery = { ...routeFor(coordinator), send: coordinatorSend };
-      const { capture } = awaitingCapture();
+      expect(sentTo(send).map(([to]) => to)).toEqual(["triage", "bravo"]);
+      expect(screen.queryByRole("button", { name: /retry/i })).toBeNull();
+      await act(async () => { await new Promise((resolve) => setTimeout(resolve, 30)); });
+      expect(send).toHaveBeenCalledTimes(2);
+    });
 
-      // Standalone PDF with NO owner assigned (target: null)!
-      const { container } = h.renderViewer(ownerState(h.path, delivery, null));
+    it("an owner id that is not a live agent gets nothing and is said unreachable; the mentioned agent still gets it; an unknown @name is not a live agent", async () => {
+      const h = await createUnifiedHarness({ projectId: null });
+      await h.reviewApi.note({ page: 1, rect: [0.2, 0.2, 0.3, 0.08], body: "@triage @bravo fix the header, cc @zed" });
+      const gone = agent("triage", "triage", "unavailable");
+      const worker = agent("bravo");
+      const send = nexus();
+      h.renderViewer(ownerState(h.path, { ...routeFor(gone, worker), send }, gone));
+      await screen.findByRole("button", { name: "Comment thread 1" });
+      await waitFor(() => expect(islandSend().disabled).toBe(false));
+      fireEvent.click(islandSend());
+      await waitFor(() => expect(islandReport()).toEqual({
+        sent: "Sent to @bravo",
+        problems: [
+          "The owner triage isn't a live agent, so it was not sent to them.",
+          "@zed isn't a live agent.",
+        ],
+      }));
+      expect(sentTo(send).map(([to]) => to)).toEqual(["bravo"]);
+    });
+
+    it("who a note goes to is resolved at the click: worker replaced by another agent named worker after Save reaches the live worker", async () => {
+      const h = await createUnifiedHarness({ projectId: null });
+      await h.reviewApi.note({ page: 1, rect: [0.2, 0.2, 0.3, 0.08], body: "@triage ask @bravo to tighten this" });
+      const coordinator = agent("triage");
+      const before = { ...routeFor(coordinator, agent("bravo", "bravo-old")), send: nexus() };
+      const after = { ...routeFor(coordinator, agent("bravo", "bravo-new")), send: nexus() };
+      const { rerenderOwner } = h.renderViewer(ownerState(h.path, before, coordinator));
+      await screen.findByRole("button", { name: "Comment thread 1" });
+      rerenderOwner(ownerState(h.path, after, coordinator));
+      await waitFor(() => expect(islandSend().disabled).toBe(false));
+      fireEvent.click(islandSend());
+      await waitFor(() => expect(islandReport().sent).toBe("Sent to @triage @bravo"));
+      expect(sentTo(after.send).map(([to]) => to)).toEqual(["triage", "bravo-new"]);
+      expect(before.send).not.toHaveBeenCalled();
+    });
+
+    it("no camera on the Send island or on the PDF comment box", async () => {
+      const h = await createUnifiedHarness({ projectId: null });
+      await h.reviewApi.note({ page: 1, rect: [0.2, 0.2, 0.3, 0.08], body: "@triage tighten this" });
+      const coordinator = agent("triage");
+      const { container } = h.renderViewer(ownerState(h.path, routeFor(coordinator), coordinator));
+      await screen.findByRole("button", { name: "Comment thread 1" });
+      expect(within(sendIslandEl()).queryByRole("button", { name: "Include screenshot" })).toBeNull();
       await bindGeometry(container);
-
-      // Click on page 1 in Comment tool (or create a draft mark by pointer drag on page 1)
       fireEvent.click(screen.getByRole("button", { name: "Comment" }));
       const overlay = container.querySelector<HTMLElement>(".pdf-overlay-layer")!;
       vi.spyOn(overlay, "getBoundingClientRect").mockReturnValue({
@@ -946,169 +824,238 @@ describe("Unified PDF Editor mounted suite", () => {
       fireEvent.pointerDown(overlay, { button: 0, clientX: 80, clientY: 120 });
       fireEvent.pointerMove(overlay, { button: 0, clientX: 260, clientY: 200 });
       fireEvent.pointerUp(overlay, { button: 0, clientX: 260, clientY: 200 });
-
-      const draftCard = await screen.findByRole("dialog", { name: "New note 1" });
-      expect(within(draftCard).queryByRole("checkbox", { name: /Send to/i })).toBeNull();
-      expect(within(draftCard).getByText("To send to an agent, type @")).toBeTruthy();
-
-      const textarea = within(draftCard).getByRole("textbox", { name: "What should change, and how?" });
-      expect(textarea.getAttribute("title")).toBe("To send to an agent, type @");
-
-      // 1) Plain note without @mention saves locally without capturing or sending!
-      fireEvent.change(textarea, { target: { value: "Just a personal note" } });
-      fireEvent.click(within(draftCard).getByRole("button", { name: "Save note" }));
-      await screen.findByRole("button", { name: "Comment thread 1" });
-      expect(capture).not.toHaveBeenCalled();
-      expect(mocks.port.prepareDeliveryBatch).not.toHaveBeenCalled();
-      expect(coordinatorSend).not.toHaveBeenCalled();
-
-      // 2) Replying with @triage on Comment thread 1 sends the comment using directRecipient
-      //    (no stored file owner needed). T-1128: no screenshot by default.
-      const threadCard = await screen.findByRole("dialog", { name: "Comment thread 1" });
-      expect(within(threadCard).queryByRole("checkbox", { name: /Send to/i })).toBeNull();
-      expect(within(threadCard).getByText("To send to an agent, type @")).toBeTruthy();
-
-      // Give the newly rendered pin a visible bounding rect inside page 1.
-      const pinEl = container.querySelector<HTMLElement>('[data-pdf-mark-pin="th-1"]')!;
-      vi.spyOn(pinEl, "getBoundingClientRect").mockReturnValue({
-        x: 120, y: 180, left: 120, top: 180, width: 24, height: 24, right: 144, bottom: 204, toJSON: () => ({}),
-      });
-
-      const replyInput = within(threadCard).getByRole("textbox", { name: "Reply to comment thread" });
-      fireEvent.change(replyInput, { target: { value: "@triage make this blue" } });
-      expect(within(threadCard).getByText(/Will send to @triage/i).textContent).toBe("Will send to @triage");
-      fireEvent.click(within(threadCard).getByRole("button", { name: "Send reply to agent" }));
-
-      expect(await screen.findByText("Sent the comments.")).toBeTruthy();
-      expect(capture).not.toHaveBeenCalled();
-      expect(mocks.port.admitForDelivery).toHaveBeenCalledWith(
-        "ent-th-1-2",
-        [],
-        { directRecipient: { endpoint: coordinator.direct, label: "triage" }, forBatch: true },
-      );
-      expect(mocks.port.prepareDeliveryBatch).toHaveBeenCalledWith(expect.objectContaining({
-        path: h.path,
-        recipient: coordinator.recipient,
-        recipientLabel: "triage",
-        reviewSnapshot: { sha256: null },
-      }));
-      expect(coordinatorSend).toHaveBeenCalledTimes(1);
-      expect(coordinatorSend.mock.calls[0]![0]).toEqual(coordinator);
-      expect(coordinatorSend.mock.calls[0]![1].text).not.toContain("Review snapshot");
+      const draftCard = await screen.findByRole("dialog", { name: "New note 2" });
+      expect(within(draftCard).queryByRole("button", { name: "Include screenshot" })).toBeNull();
+      expect(screen.queryByRole("button", { name: /Include screenshot/ })).toBeNull();
     });
 
-    it("regression PDF @mention binds exact appended entry under a concurrent local note and retries after prepare failure without duplicating", async () => {
+    it("/ TH-394: on a standalone PDF with no owner, a plain note stays local and an @mention reply is sent to that agent alone, text only", async () => {
       const h = await createUnifiedHarness({ projectId: null });
-      const coordinator = target("triage");
-      const coordinatorSend = vi.fn<CommentDelivery["send"]>(async () => ({
-        status: "accepted",
-        providerId: "lens.nexus",
-        messageId: "m-t1035-r2",
-      }));
-      const resolveFileOwnerRetry = vi.fn(() => coordinator);
-      const delivery: CommentDelivery = { ...routeFor(coordinator), send: coordinatorSend, resolveFileOwnerRetry };
-
-      // Pre-seed thread 1 with a plain initial note.
-      const seeded = await h.reviewApi.note({
-        page: 1,
-        rect: [0.15, 0.2, 0.3, 0.08],
-        body: "Initial local PDF note",
-      });
-      const mark = seeded.marks[0]!;
-      const concurrentNote = {
-        ...mark.entries[0]!,
-        id: "ent-th-1-concurrent",
-        number: 3,
-        body: "Concurrent private local note",
-        recipients: [],
-      };
-      // When the user submits their @triage reply, simulate a concurrent local note landing on the same thread!
-      const origAppend = mocks.port.appendComment.getMockImplementation()!;
-      mocks.port.appendComment.mockImplementation(async (threadId: string, body: string) => {
-        const created = await origAppend(threadId, body);
-        const latest = await h.reviewApi.open();
-        const targetMark = latest.marks.find((m) => m.thread.id === threadId);
-        targetMark?.entries.push(concurrentNote);
-        return created;
-      });
-      // Freeze the admitted recipient onto the admitted entry so Retry renders after prepareDeliveryBatch fails.
-      const origAdmit = mocks.port.admitForDelivery.getMockImplementation()!;
-      mocks.port.admitForDelivery.mockImplementation(async (entryId: string, recipients: readonly { threadRecipientId: string; label: string }[], options?: Parameters<typeof origAdmit>[2]) => {
-        const res = await origAdmit(entryId, recipients, options);
-        const latest = await h.reviewApi.open();
-        for (const m of latest.marks) {
-          for (const e of m.entries) {
-            if (e.id === entryId) {
-              e.recipients = [{
-                id: res.recipients[0]!.snapshotId,
-                thread_recipient_id: null,
-                link_id: null,
-                recipient: {
-                  project_id: coordinator.recipient.projectId,
-                  kind: coordinator.recipient.kind,
-                  source: coordinator.recipient.source,
-                  target_id: coordinator.recipient.targetId,
-                },
-                agent_id: null,
-                session_id: null,
-                admitted_at: Date.now(),
-                delivery: null,
-              }];
-            }
-          }
-        }
-        return res;
-      });
-      // Fail first prepareDeliveryBatch after admission, then allow Retry to probe resumable:true and prepare!
-      const origPrepare = mocks.port.prepareDeliveryBatch.getMockImplementation()!;
-      mocks.port.prepareDeliveryBatch
-        .mockRejectedValueOnce(new Error("Transient PDF batch prepare failure"))
-        .mockResolvedValueOnce({ batch: null, replayed: false, resumable: true })
-        .mockImplementationOnce(origPrepare);
-
-      const capture = vi.fn(async () => ({ sha256 }));
+      const coordinator = agent("triage");
+      const coordinatorSend = nexus();
+      const delivery: CommentDelivery = { ...routeFor(coordinator), send: coordinatorSend };
+      const capture = vi.fn(async () => ({ sha256: "a".repeat(64) }));
       vi.stubGlobal("lensElectron", { captureReviewSnapshot: capture });
-
       const { container } = h.renderViewer(ownerState(h.path, delivery, null));
       await bindGeometry(container);
-
-      const pinBtn = await screen.findByRole("button", { name: "Comment thread 1" });
-      const pinEl = container.querySelector<HTMLElement>('[data-pdf-mark-pin="th-1"]')!;
-      vi.spyOn(pinEl, "getBoundingClientRect").mockReturnValue({
-        x: 120, y: 180, left: 120, top: 180, width: 24, height: 24, right: 144, bottom: 204, toJSON: () => ({}),
+      fireEvent.click(screen.getByRole("button", { name: "Comment" }));
+      const overlay = container.querySelector<HTMLElement>(".pdf-overlay-layer")!;
+      vi.spyOn(overlay, "getBoundingClientRect").mockReturnValue({
+        x: 0, y: 0, left: 0, top: 0, width: 680, height: 880, right: 680, bottom: 880, toJSON: () => ({}),
       });
-      fireEvent.click(pinBtn);
+      fireEvent.pointerDown(overlay, { button: 0, clientX: 80, clientY: 120 });
+      fireEvent.pointerMove(overlay, { button: 0, clientX: 260, clientY: 200 });
+      fireEvent.pointerUp(overlay, { button: 0, clientX: 260, clientY: 200 });
+      const draftCard = await screen.findByRole("dialog", { name: "New note 1" });
+      expect(within(draftCard).queryByRole("checkbox", { name: /Send to/i })).toBeNull();
+      // r1.1 #5 (Owner: visual, not wordy): no hint line in the comment box; the field's tooltip says it.
+      expect(within(draftCard).queryByText("Mention @agent to route this note; Send sends all waiting notes")).toBeNull();
+      const textarea = within(draftCard).getByRole("textbox", { name: "What should change, and how?" });
+      expect(textarea.getAttribute("title")).toBe("Mention @agent to route this note; Send sends all waiting notes");
+      // 1) A plain note is only saved: nothing is addressed or sent, and with no owner it cannot be sent.
+      fireEvent.change(textarea, { target: { value: "Just a personal note" } });
+      fireEvent.click(within(draftCard).getByRole("button", { name: "Save" }));
+      await screen.findByRole("button", { name: "Comment thread 1" });
+      expect(mocks.port.addressEntry).not.toHaveBeenCalled();
+      expect(coordinatorSend).not.toHaveBeenCalled();
+      // 2) A reply naming @triage is saved too; the island sends it to triage.
       const threadCard = await screen.findByRole("dialog", { name: "Comment thread 1" });
       const replyInput = within(threadCard).getByRole("textbox", { name: "Reply to comment thread" });
-      fireEvent.change(replyInput, { target: { value: "@triage fix this header" } });
-      fireEvent.click(within(threadCard).getByRole("button", { name: "Send reply to agent" }));
-
-      // 1) Exact entry ent-th-1-2 was sent to sendEntry & admitForDelivery (NEVER ent-th-1-concurrent)!
-      await waitFor(() => expect(within(threadCard).getByText("Transient PDF batch prepare failure")).toBeTruthy());
-      expect(h.reviewApi.sendEntry).toHaveBeenCalledWith(h.path, "th-1", 1, "ent-th-1-2");
-      expect(mocks.port.admitForDelivery).toHaveBeenCalledWith(
-        "ent-th-1-2",
-        [],
-        { directRecipient: { endpoint: coordinator.direct, label: "triage" }, forBatch: true },
-      );
+      expect(replyInput.getAttribute("title")).toBe("Mention @agent to route this note; Send sends all waiting notes");
+      expect(replyInput.getAttribute("placeholder")).toBe("Reply");
+      fireEvent.change(replyInput, { target: { value: "@triage make this blue" } });
+      expect(within(threadCard).queryByText(/Will send to/i)).toBeNull();
+      fireEvent.click(within(threadCard).getByRole("button", { name: "Save reply" }));
+      await waitFor(() => expect(islandSend().disabled).toBe(false));
       expect(coordinatorSend).not.toHaveBeenCalled();
-
-      // 2) Retry button resumes exact ent-th-1-2 + triage without duplicating appendComment or re-admitting!
-      const retryBtn = await screen.findByRole("button", { name: /Retry saved send to trisha/i });
-      fireEvent.click(retryBtn);
-      expect(await screen.findByText("Sent the comments.")).toBeTruthy();
+      fireEvent.click(islandSend());
+      await waitFor(() => expect(islandReport().sent).toBe("Sent to @triage"));
+      expect(mocks.port.addressEntry).toHaveBeenCalledExactlyOnceWith("ent-th-1-2", [expect.objectContaining({ label: "triage" })]);
+      expect(sentTo(coordinatorSend)).toEqual([["triage", "@triage make this blue"]]);
       expect(capture).not.toHaveBeenCalled();
-      expect(mocks.port.appendComment).toHaveBeenCalledTimes(1);
-      expect(mocks.port.admitForDelivery).toHaveBeenCalledTimes(1);
-      expect(mocks.port.prepareDeliveryBatch).toHaveBeenLastCalledWith(expect.objectContaining({
-        path: h.path,
-        recipient: coordinator.recipient,
-        reviewSnapshot: { sha256: null },
-        members: [{ entryRecipientId: "snap-ent-th-1-2", threadId: "th-1", entryId: "ent-th-1-2" }],
-      }));
-      expect(coordinatorSend).toHaveBeenCalledTimes(1);
-      expect(coordinatorSend.mock.calls[0]![0]).toEqual(coordinator);
     });
+
+    // Two PDFs in one Files pane (FileViewer reuses one PdfFileViewer across them): A has a waiting
+    // note created through its harness, B a stored waiting note. `held()` is a provider whose answer
+    // the test settles. The viewer's fileVisit defaults to 1 for A and 2 for B.
+    async function twoPdfFiles(pathA: string, pathB: string) {
+      const hA = await createUnifiedHarness({ projectId: null, path: pathA });
+      await hA.reviewApi.note({ page: 1, rect: [0.2, 0.2, 0.3, 0.08], body: "Note on A" });
+      const hB = await createUnifiedHarness({
+        projectId: null,
+        path: pathB,
+        initialMarks: [{
+          number: 1, version: 1, page: 1, rect: [0.2, 0.4, 0.3, 0.08], key: null, quote: null,
+          kept_version: null, addressed_version: null, sent: false, working: false, agent: null,
+          thread: {
+            id: "th-b1", ref: "thread:th-b1", subject_kind: "file_mark", subject_key: pathB,
+            subject: { kind: "file_mark" } as unknown as ReviewMark["thread"]["subject"], subject_ref: null,
+            project_id: null, title: null, state: "open", entry_count: 1, created_at: 1000, closed_at: null,
+          },
+          entries: [{
+            id: "ent-th-b1-1", ref: "entry:ent-th-b1-1", thread_id: "th-b1", number: 1, kind: "note",
+            author: { type: "user", id: "owner", label: "Owner" }, source: "local_user", relay: null,
+            body: "Note on B", created_at: 1000, recipients: [],
+          }],
+        }],
+      });
+      // One runtime that serves each file from its own harness.
+      const pick = (arg: unknown) =>
+        ((typeof arg === "string" ? arg : (arg as { path?: string } | undefined)?.path) === pathB ? hB : hA);
+      const review = Object.fromEntries(Object.keys(hA.reviewApi).map((name) => [
+        name,
+        (...args: unknown[]) => (pick(args[0]).reviewApi as unknown as Record<string, (...a: unknown[]) => unknown>)[name]!(...args),
+      ])) as unknown as typeof hA.reviewApi;
+      const base = createTestRuntime();
+      const runtime = createTestRuntime({
+        workspace: {
+          ...base.workspace,
+          readBinaryFile: (p: string) => pick(p).runtime.workspace.readBinaryFile(p),
+          beginBinaryFileEdit: hA.beginBinaryFileEdit,
+          saveBinaryFileEdit: hA.saveBinaryFileEdit,
+          saveBinaryFileCopy: hA.saveBinaryFileCopy,
+        },
+        comments: { ...base.comments, review },
+      });
+      const held = () => {
+        let settle!: (answer: Awaited<ReturnType<CommentDelivery["send"]>>) => void;
+        const send = vi.fn<CommentDelivery["send"]>(() => new Promise((resolve) => { settle = resolve; }));
+        return { delivery: { ...routeFor(original), send }, settle: (answer: Awaited<ReturnType<CommentDelivery["send"]>>) => settle(answer) };
+      };
+      const viewer = (path: string, delivery: CommentDelivery, fileVisit = path === pathA ? 1 : 2) => (
+        <LensRuntimeProvider runtime={runtime}>
+          <FileViewer
+            file={{ path, contents: "", lines: 0, tokens: 0, size_bytes: 1000, truncated: false, binary: true }}
+            projectRoot="/repo"
+            projectId="proj-1"
+            standaloneAgent={ownerState(path, delivery, original)}
+            openPaths={[pathA, pathB]}
+            activePath={path}
+            loading={false}
+            error={null}
+            treeOpen={false}
+            onToggleTree={vi.fn()}
+            onSelectFile={vi.fn()}
+            onCloseFile={vi.fn()}
+            canEditFile={true}
+            fileVisit={fileVisit}
+            fileEditOwner="pane-unified-r11"
+            renderReview={() => <div data-testid="legacy-review-host" />}
+          />
+        </LensRuntimeProvider>
+      );
+      return { hA, hB, held, viewer };
+    }
+
+    // Timber r1.1 #3: FileViewer reuses one PdfFileViewer across files. A send on PDF A that settles
+    // after a switch to PDF B must not touch B's island: B starts with its own island, and A's
+    // success or failure never replaces B's sending phase or its report. A's own answer is still
+    // recorded for A. (T-981: no camera; the island's report is the send's result.)
+    it.each(["accepted", "refused"] as const)("a PDF send that settles (%s) after a switch to another PDF leaves that PDF's island alone", async (outcome) => {
+      const pathA = `/repo/brief-${outcome}.pdf`;
+      const pathB = `/repo/other-${outcome}.pdf`;
+      const { held, viewer } = await twoPdfFiles(pathA, pathB);
+      const sendA = held();
+      const sendB = held();
+      const { rerender } = render(viewer(pathA, sendA.delivery));
+      await screen.findByRole("button", { name: "Comment thread 1" });
+      await waitFor(() => expect(islandSend().disabled).toBe(false));
+      fireEvent.click(islandSend());
+      await waitFor(() => expect(sendA.delivery.send).toHaveBeenCalledOnce());
+      expect(sendIslandEl().getAttribute("data-state")).toBe("sending");
+
+      // Switch to B while A's provider has not answered: B's island is B's own.
+      rerender(viewer(pathB, sendB.delivery));
+      await waitFor(() => expect(islandSend().disabled).toBe(false));
+      expect(islandSend().getAttribute("aria-label")).toBe("Send 1 to Owner A");
+      fireEvent.click(islandSend());
+      await waitFor(() => expect(sendB.delivery.send).toHaveBeenCalledOnce());
+      expect(sendIslandEl().getAttribute("data-state")).toBe("sending");
+
+      // A settles. Its answer is recorded for A; B keeps sending.
+      await act(async () => sendA.settle(outcome === "accepted"
+        ? { status: "accepted", providerId: "lens.nexus", messageId: "message-a" }
+        : { status: "refused", reason: "The provider refused A." }));
+      await waitFor(() => expect(mocks.port.recordReceipt).toHaveBeenCalledWith("ent-th-1-1:Owner A", expect.anything()));
+      await act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)); });
+      expect(sendIslandEl().getAttribute("data-state")).toBe("sending");
+      expect(within(sendIslandEl()).getByRole("button", { name: /^Sending 1/ })).toBeTruthy();
+      expect(screen.queryByText(/The provider refused A/)).toBeNull();
+
+      // B's own completion presents on B.
+      await act(async () => sendB.settle({ status: "accepted", providerId: "lens.nexus", messageId: "message-b" }));
+      await waitFor(() => expect(islandReport().sent).toBe("Sent to @Owner A"));
+      expect(mocks.port.recordReceipt).toHaveBeenCalledWith("ent-th-b1-1:Owner A", expect.anything());
+    });
+
+    // Timber r1.2 (policy): the island belongs to the FILE under review, by path, not to fileVisit.
+    // Re-selecting the same PDF advances fileVisit and keeps the island and its in-flight send,
+    // which then completes it with Nexus's answer.
+    it.each(["accepted", "refused"] as const)("re-selecting the same PDF (fileVisit advanced) while its send is pending keeps the island; that send completes it (%s)", async (outcome) => {
+      const pathA = `/repo/same-${outcome}.pdf`;
+      const pathB = `/repo/same-other-${outcome}.pdf`;
+      const { held, viewer } = await twoPdfFiles(pathA, pathB);
+      const sendA = held();
+      const { rerender } = render(viewer(pathA, sendA.delivery, 1));
+      await screen.findByRole("button", { name: "Comment thread 1" });
+      await waitFor(() => expect(islandSend().disabled).toBe(false));
+      fireEvent.click(islandSend());
+      await waitFor(() => expect(sendA.delivery.send).toHaveBeenCalledOnce());
+      expect(sendIslandEl().getAttribute("data-state")).toBe("sending");
+
+      rerender(viewer(pathA, sendA.delivery, 2));
+      await act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)); });
+      expect(sendIslandEl().getAttribute("data-state")).toBe("sending");
+      expect(within(sendIslandEl()).getByRole("button", { name: "Sending 1 to Owner A" })).toBeTruthy();
+
+      await act(async () => sendA.settle(outcome === "accepted"
+        ? { status: "accepted", providerId: "lens.nexus", messageId: "message-a" }
+        : { status: "refused", reason: "The provider refused A." }));
+      await waitFor(() => expect(mocks.port.recordReceipt).toHaveBeenCalledWith("ent-th-1-1:Owner A", expect.anything()));
+      if (outcome === "accepted") {
+        await waitFor(() => expect(islandReport()).toEqual({ sent: "Sent to @Owner A", problems: [] }));
+      } else {
+        // Refused for everyone: the note still waits, the island says why, and Send is the plain Send.
+        await waitFor(() => expect(islandReport()).toEqual({ sent: null, problems: ["Not sent to @Owner A: The provider refused A."] }));
+        await waitFor(() => expect(sendIslandEl().getAttribute("data-state")).toBe("ready"));
+        expect(islandSend().disabled).toBe(false);
+      }
+      expect(screen.queryByRole("button", { name: /retry/i })).toBeNull();
+      expect(sendA.delivery.send).toHaveBeenCalledOnce();
+    });
+
+    // Timber r1.2 (policy): another path is another review. Switching to PDF B while A's send is
+    // pending gives B an idle island; when A settles, B's island and report do not change.
+    it.each(["accepted", "refused"] as const)("switching to another PDF while a send is pending gives it an idle island that the old send never changes (%s)", async (outcome) => {
+      const pathA = `/repo/idle-a-${outcome}.pdf`;
+      const pathB = `/repo/idle-b-${outcome}.pdf`;
+      const { held, viewer } = await twoPdfFiles(pathA, pathB);
+      const sendA = held();
+      const sendB = held();
+      const { rerender } = render(viewer(pathA, sendA.delivery));
+      await screen.findByRole("button", { name: "Comment thread 1" });
+      await waitFor(() => expect(islandSend().disabled).toBe(false));
+      fireEvent.click(islandSend());
+      await waitFor(() => expect(sendA.delivery.send).toHaveBeenCalledOnce());
+      expect(sendIslandEl().getAttribute("data-state")).toBe("sending");
+
+      rerender(viewer(pathB, sendB.delivery));
+      await waitFor(() => expect(islandSend().disabled).toBe(false));
+      expect(sendIslandEl().getAttribute("data-state")).toBe("ready");
+      expect(islandSend().getAttribute("aria-label")).toBe("Send 1 to Owner A");
+
+      await act(async () => sendA.settle(outcome === "accepted"
+        ? { status: "accepted", providerId: "lens.nexus", messageId: "message-a" }
+        : { status: "refused", reason: "The provider refused A." }));
+      await waitFor(() => expect(mocks.port.recordReceipt).toHaveBeenCalledWith("ent-th-1-1:Owner A", expect.anything()));
+      await act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)); });
+      expect(sendIslandEl().getAttribute("data-state")).toBe("ready");
+      expect(islandSend().getAttribute("aria-label")).toBe("Send 1 to Owner A");
+      expect(islandSend().disabled).toBe(false);
+      expect(islandReport()).toEqual({ sent: null, problems: [] });
+      expect(sendB.delivery.send).not.toHaveBeenCalled();
+    });
+
   });
 
   it("1. renders ONE unified surface on open with zero Review file toggle, zero Read/Edit wall, manual tools, History, and ambient AI bar", async () => {
@@ -1176,15 +1123,15 @@ describe("Unified PDF Editor mounted suite", () => {
     await waitFor(() => {
       expect(within(popover).getByRole("alert").textContent).toContain("Disk is read-only");
     });
-    expect(mocks.port.prepareDeliveryBatch).not.toHaveBeenCalled();
+    expect(mocks.port.addressEntry).not.toHaveBeenCalled();
     expect(promptInput.value).toBe("Verify SLA number");
 
-    // Allow save to succeed and retry Send -> saves BEFORE calling sendReviewSnapshot
+    // Allow save to succeed and retry Send -> saves BEFORE addressing the comment
     h.setFailSave(false);
     fireEvent.submit(promptInput.closest("form")!);
 
     await waitFor(() => {
-      expect(mocks.port.prepareDeliveryBatch).toHaveBeenCalledTimes(1);
+      expect(mocks.port.addressEntry).toHaveBeenCalledTimes(1);
     });
     expect(h.callOrder).toEqual([
       "saveBinaryFileEdit", // failed first attempt
@@ -1192,7 +1139,7 @@ describe("Unified PDF Editor mounted suite", () => {
       "recordSave:auto_before_send",
       "review.note",
       "review.sendEntry",
-      "sendReviewSnapshot",
+      "addressEntry",
     ]);
     // Popover closes after successful send
     await waitFor(() => expect(screen.queryByRole("dialog", { name: "Ask AI about selection" })).toBeNull());
@@ -1228,7 +1175,7 @@ describe("Unified PDF Editor mounted suite", () => {
       delivery: {
         targets: [mocks.targets[0], target],
         projectManagerLinkId: null,
-        assigneeLinkId: null,
+        ownerLinkId: null,
         unavailableReason: null,
         send: standaloneSend,
       },
@@ -1248,89 +1195,91 @@ describe("Unified PDF Editor mounted suite", () => {
     expect(h.reviewApi.note.mock.calls[0][0]).not.toHaveProperty("project_id");
   });
 
-  it("keeps a historical project pin's exact audience while new standalone notes use the file owner", async () => {
-    const h = await createUnifiedHarness({ projectId: null, activeProjectId: "different-project" });
-    const ownerDirect = { providerId: "lens.nexus", gatewayUrl: "https://nexus.test", agentId: "peer-owner", node: "peer" };
+  // T-981 r2 (Timber S3): C40 / C47 N1: a saved reply keeps the owner-leading text, as a new note does.
+  it("a PDF reply saved under the file owner is led by the owner's @name, Save only", async () => {
+    const h = await createUnifiedHarness({ projectId: null });
     const owner: CommentDeliveryTarget = {
       linkId: "standalone-owner",
-      label: "Box@peer",
-      recipient: fileOwnerRecipient(ownerDirect),
-      direct: ownerDirect,
+      label: "Orbit",
+      recipient: { projectId: "", kind: "fixture-direct", source: "nexus", targetId: "fixture-orbit" },
       state: "online",
     };
-    const legacy: CommentDeliveryTarget = {
-      linkId: "exact-legacy-link",
-      label: "Original agent",
-      recipient: { projectId: "old-project", kind: "nexus_agent", source: "https://nexus.test", targetId: "original" },
-      state: "online",
+    const ownerSend = vi.fn<CommentDelivery["send"]>(async () => ({ status: "accepted", providerId: "nexus", messageId: "m-orbit" }));
+    const { container } = h.renderViewer({
+      path: h.path,
+      delivery: { targets: [owner], projectManagerLinkId: null, ownerLinkId: null, unavailableReason: null, send: ownerSend },
+      target: owner,
+      saving: false,
+      selectOwner: vi.fn(),
+    });
+    await waitFor(() => expect(screen.getByText("Pages · 1")).toBeTruthy());
+    const overlay = container.querySelector<HTMLElement>(".pdf-overlay-layer")!;
+    fireEvent.pointerDown(overlay, { button: 0, clientX: 60, clientY: 100 });
+    fireEvent.pointerUp(overlay, { button: 0, clientX: 200, clientY: 150 });
+    fireEvent.click(within(await screen.findByRole("dialog", { name: "Ask AI about selection" })).getByRole("button", { name: "Comment" }));
+    const draftCard = await screen.findByRole("dialog", { name: "New note 1" });
+    fireEvent.change(within(draftCard).getByLabelText("What should change, and how?"), { target: { value: "Check the cap" } });
+    fireEvent.click(within(draftCard).getByRole("button", { name: "Save" }));
+    const threadCard = await screen.findByRole("dialog", { name: "Comment thread 1" });
+    // The new note is led by the owner (the shared rule); its reply must be too.
+    expect(h.reviewApi.note).toHaveBeenCalledWith(expect.objectContaining({ body: "@Orbit Check the cap" }));
+    mocks.port.appendComment.mockClear();
+    const reply = within(threadCard).getByLabelText("Reply to comment thread");
+    fireEvent.change(reply, { target: { value: "tighten this" } });
+    fireEvent.submit(reply.closest("form")!);
+    await waitFor(() => expect(mocks.port.appendComment).toHaveBeenCalledTimes(1));
+    expect(mocks.port.appendComment.mock.calls[0]!.slice(1)).toEqual(["@Orbit tighten this"]);
+    expect(mocks.port.addressEntry).not.toHaveBeenCalled();
+    expect(ownerSend).not.toHaveBeenCalled();
+  });
+
+  // T-981 (Owner 12-10): a note saved under an old project on a now-standalone PDF has no stored
+  // route of its own any more: like every note on the file it goes to the file's owner (exact id)
+  // plus whom it mentions, through the file's current delivery. The ask bar goes to the owner.
+  it("a historical project note on a standalone PDF goes to the file owner plus whom it mentions; the ask bar goes to the owner", async () => {
+    const h = await createUnifiedHarness({ projectId: null, activeProjectId: "different-project" });
+    const ownerDirect = { providerId: "lens.nexus", gatewayUrl: "https://nexus.test", agentId: "peer-owner", node: null };
+    const owner: CommentDeliveryTarget = {
+      linkId: "standalone-owner", label: "Box", recipient: fileOwnerRecipient(ownerDirect), direct: ownerDirect, state: "online",
     };
-    const projectManager: CommentDeliveryTarget = {
-      ...legacy, linkId: "legacy-pm", label: "Unrelated manager",
-      recipient: { ...legacy.recipient, targetId: "different-agent" },
+    const originalDirect = { providerId: "lens.nexus", gatewayUrl: "https://nexus.test", agentId: "original", node: null };
+    const original: CommentDeliveryTarget = {
+      linkId: "roster:original", label: "Original agent", recipient: fileOwnerRecipient(originalDirect), direct: originalDirect, state: "online",
     };
-    const archived = await h.reviewApi.note({
+    await h.reviewApi.note({
       page: 1, rect: [0.2, 0.2, 0.3, 0.08], body: "Original project note", project_id: "old-project",
     });
-    const history = archived.marks[0].entries[0];
-    history.recipients = [{
-      id: "historical-snapshot",
-      thread_recipient_id: "exact-membership",
-      link_id: legacy.linkId,
-      recipient: { project_id: "old-project", kind: legacy.recipient.kind,
-        source: legacy.recipient.source, target_id: legacy.recipient.targetId },
-      agent_id: null, session_id: null, admitted_at: 1, delivery: null,
-    }];
-    const row: CommentRecipientView = { ...legacy.recipient, id: "exact-membership", label: legacy.label, removed: false };
-    mocks.port.listRecipients.mockResolvedValue([row]);
     const legacySend = vi.fn<CommentDelivery["send"]>(async () => ({ status: "accepted", providerId: "lens.nexus", messageId: "m-leg" }));
-    const legacyDelivery: CommentDelivery = {
-      targets: [projectManager, legacy],
-      projectManagerLinkId: projectManager.linkId,
-      assigneeLinkId: null,
-      unavailableReason: null,
-      send: legacySend,
-    };
-    mocks.projectDeliveryFor.mockImplementation((projectId) => projectId === "old-project" ? legacyDelivery : undefined);
-    const ownerSend = vi.fn<CommentDelivery["send"]>(async () => ({ status: "accepted", providerId: "lens.nexus", messageId: "m-own" }));
+    mocks.projectDeliveryFor.mockImplementation(() => ({
+      targets: [], projectManagerLinkId: null, ownerLinkId: null, unavailableReason: null, send: legacySend,
+    }));
+    const ownerSend = vi.fn<CommentDelivery["send"]>(async (to) => ({ status: "accepted", providerId: "lens.nexus", messageId: `m-${to.label}` }));
     const ownerDelivery: CommentDelivery = {
-      targets: [owner], projectManagerLinkId: null, assigneeLinkId: null,
-      unavailableReason: null, send: ownerSend,
+      targets: [owner, original], projectManagerLinkId: null, ownerLinkId: null, unavailableReason: null, send: ownerSend,
     };
     const selectOwner = vi.fn();
     h.renderViewer({ path: h.path, delivery: ownerDelivery, target: owner, saving: false, selectOwner });
     fireEvent.click(await screen.findByRole("button", { name: "Comment thread 1" }));
     const pin = await screen.findByRole("dialog", { name: "Comment thread 1" });
-    // Historical project mark scopes @mentions to its stored project target (never unrelated managers or standalone owner).
-    expect(within(pin).queryByRole("checkbox", { name: /Send to/i })).toBeNull();
     fireEvent.change(within(pin).getByLabelText("Reply to comment thread"), { target: { value: "@Original agent reply to the original agent" } });
-    fireEvent.click(within(pin).getByRole("button", { name: "Send reply to agent" }));
-    await waitFor(() => expect(legacySend).toHaveBeenCalledTimes(1));
-    expect(mocks.port.appendComment).toHaveBeenCalledWith("th-1", "@Original agent reply to the original agent");
-    expect(legacySend.mock.calls[0]![0]).toEqual(legacy);
+    fireEvent.click(within(pin).getByRole("button", { name: "Save reply" }));
+    await waitFor(() => expect(islandSend().disabled).toBe(false));
+    fireEvent.click(islandSend());
+    await waitFor(() => expect(ownerSend).toHaveBeenCalledTimes(2));
+    // Saved owner-led (withOwnerLead); the owner is reached by its id, the mention by name.
+    expect(mocks.port.appendComment).toHaveBeenCalledWith("th-1", "@Box @Original agent reply to the original agent");
+    expect(ownerSend.mock.calls.map(([to]) => to.label)).toEqual(["Box", "Original agent"]);
+    expect(legacySend).not.toHaveBeenCalled();
     expect(mocks.projectDeliveryFor).not.toHaveBeenCalledWith("different-project");
 
     const editor = screen.getByRole("textbox", { name: "Ask AI about this PDF" });
     fireEvent.change(editor, { target: { value: "New document edit" } });
     fireEvent.submit(editor.closest("form")!);
-    await waitFor(() => expect(ownerSend).toHaveBeenCalledTimes(1));
-    expect(ownerSend.mock.calls[0]![0]).toEqual(owner);
+    await waitFor(() => expect(ownerSend).toHaveBeenCalledTimes(3));
+    expect(ownerSend.mock.calls[2]![0]).toEqual(owner);
     expect(h.reviewApi.note.mock.calls.at(-1)?.[0]).not.toHaveProperty("project_id");
     expect(await screen.findByRole("button", { name: "Comment thread 2" })).toBeTruthy();
     expect(selectOwner).not.toHaveBeenCalled();
-
-    // Simulate membership removal since the pane's last read. The stale
-    // @mention must not save a dirty file or append a new reply.
-    mocks.port.listRecipients.mockResolvedValue([{ ...row, removed: true }]);
-    fireEvent.click(screen.getByRole("button", { name: "Insert blank page" }));
-    await waitFor(() => expect(screen.getByText("Pages · 2")).toBeTruthy());
-    const oldPin = screen.getByRole("dialog", { name: "Comment thread 1" });
-    fireEvent.change(within(oldPin).getByLabelText("Reply to comment thread"), { target: { value: "@Original agent Do not save this reply" } });
-    fireEvent.click(within(oldPin).getByRole("button", { name: "Send reply to agent" }));
-    await waitFor(() => expect(within(oldPin).getByText("This note’s linked recipient is unavailable.")).toBeTruthy());
-    expect(mocks.port.appendComment).toHaveBeenCalledTimes(1);
-    expect(h.saveBinaryFileEdit).not.toHaveBeenCalled();
-    expect(legacySend).toHaveBeenCalledTimes(1);
-    expect(ownerSend).toHaveBeenCalledTimes(1);
   });
 
   it("3. renders tracked suggestions, interleaves Accept/Reject with manual edits in the SAME Undo/Redo stack (Cmd+Z / Shift+Cmd+Z), and syncs SQLite", async () => {
@@ -1531,7 +1480,7 @@ describe("Unified PDF Editor mounted suite", () => {
     const draftCard = await screen.findByRole("dialog", { name: "New note 1" });
     const draftInput = within(draftCard).getByLabelText("What should change, and how?");
     fireEvent.change(draftInput, { target: { value: "Check indemnity cap" } });
-    fireEvent.click(within(draftCard).getByRole("button", { name: "Save note" }));
+    fireEvent.click(within(draftCard).getByRole("button", { name: "Save" }));
 
     await waitFor(() => {
       expect(screen.getByRole("button", { name: "Comment thread 1" })).toBeTruthy();
@@ -1544,21 +1493,24 @@ describe("Unified PDF Editor mounted suite", () => {
     fireEvent.click(restoreBtn);
     const threadCard = screen.getByRole("dialog", { name: "Comment thread 1" });
 
-    // Make a manual edit so PDF is dirty, then reply with @triage -> saves first before sending!
+    // Make a manual edit so PDF is dirty, then reply with @triage: the reply is saved, and the
+    // Send island saves the PDF before the batch goes out (T-1035 slice 1).
     fireEvent.click(screen.getByRole("button", { name: "Insert blank page" }));
     await waitFor(() => expect(screen.getByText("Pages · 2")).toBeTruthy());
 
     const replyInput = within(threadCard).getByLabelText("Reply to comment thread");
     fireEvent.change(replyInput, { target: { value: "@triage please double check" } });
-    expect(within(threadCard).getByText("Saves first")).toBeTruthy();
     fireEvent.submit(replyInput.closest("form")!);
+    await waitFor(() => expect(islandSend().disabled).toBe(false));
+    expect(mocks.port.addressEntry).not.toHaveBeenCalled();
+    fireEvent.click(islandSend());
 
     await waitFor(() => {
-      expect(mocks.port.prepareDeliveryBatch).toHaveBeenCalledTimes(1);
+      expect(mocks.port.addressEntry).toHaveBeenCalledTimes(1);
       expect(h.saveBinaryFileEdit).toHaveBeenCalledTimes(1);
     });
     expect(h.callOrder.indexOf("saveBinaryFileEdit")).toBeLessThan(
-      h.callOrder.indexOf("sendReviewSnapshot"),
+      h.callOrder.indexOf("addressEntry"),
     );
   });
 
@@ -1587,7 +1539,7 @@ describe("Unified PDF Editor mounted suite", () => {
           body: "Summarize executive risk",
         }),
       );
-      expect(mocks.port.prepareDeliveryBatch).toHaveBeenCalledTimes(1);
+      expect(mocks.port.addressEntry).toHaveBeenCalledTimes(1);
     });
   });
 
@@ -2054,7 +2006,7 @@ describe("Unified PDF Editor mounted suite", () => {
     );
     expect(h.saveBinaryFileEdit).toHaveBeenCalledTimes(1);
     expect(h.reviewApi.note).not.toHaveBeenCalledWith(expect.objectContaining({ version: 1 }));
-    expect(mocks.port.prepareDeliveryBatch).not.toHaveBeenCalled();
+    expect(mocks.port.addressEntry).not.toHaveBeenCalled();
     expect(input.value).toBe("Review the newly inserted page");
 
     // C30 already saved, so the second click is a clean-state retry. History
@@ -2068,7 +2020,7 @@ describe("Unified PDF Editor mounted suite", () => {
       ).toBe(true),
     );
     expect(h.reviewApi.note).not.toHaveBeenCalled();
-    expect(mocks.port.prepareDeliveryBatch).not.toHaveBeenCalled();
+    expect(mocks.port.addressEntry).not.toHaveBeenCalled();
     expect(h.saveBinaryFileEdit).toHaveBeenCalledTimes(1);
   });
 

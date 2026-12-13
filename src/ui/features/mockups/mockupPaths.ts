@@ -1,6 +1,5 @@
 // C47: which files open in the Mock-ups pane when opened from a link (chat, tickets, references).
-// The host's rule also accepts a folder holding a .mockup-owner file; that case is reached with
-// Files' "Open in Mock-ups", since a link only carries the path.
+// routeFileOpen also checks for .mockup-owner through the workspace port.
 
 /** A `<topic>-mockups` folder: one topic's mock-ups and their versions. */
 const TOPIC_MOCKUPS = /.-mockups$/;

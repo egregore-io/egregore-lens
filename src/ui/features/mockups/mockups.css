@@ -14,6 +14,50 @@
   min-height: 0;
 }
 
+.mockups-surface:has(> [data-phone-drawer-header]) {
+  grid-template-rows: auto minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr);
+  & .mockups-canvas { padding: 0; overflow: hidden; }
+  & .mockups-artboard:has(iframe.mockups-webview) {
+    /* The phone guest owns scrolling, not the desktop zoom canvas. */
+    width: 100% !important;
+    height: 100% !important;
+    border-radius: 0;
+    box-shadow: none;
+  }
+  & iframe.mockups-webview { display: block; }
+  & .mockups-list-view { padding: var(--lens-space-3); }
+  & .mockups-list-grid { grid-template-columns: minmax(0, 1fr); }
+  & .mockups-list-tabs { overflow-x: auto; flex-wrap: nowrap; }
+  & .mockups-list-project-select, & .mockups-list-tab { min-height: 44px; max-width: 100%; }
+}
+
+[data-phone-drawer-header="mockups"] {
+  display: flex;
+  align-items: center;
+  min-height: 48px;
+  padding-inline-start: 28px;
+  border-bottom: 1px solid var(--lens-border-default);
+  & strong {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+    font-size: var(--lens-text-sm);
+  }
+  & button {
+    display: inline-flex;
+    justify-content: center;
+    align-items: center;
+    min-width: 44px;
+    min-height: 44px;
+    background: transparent;
+    border: none;
+    color: var(--lens-text-primary);
+  }
+}
+
 .mockups-stage {
   position: relative;
   height: 100%;
@@ -64,6 +108,20 @@
   pointer-events: auto;
 }
 
+.mockups-marks [data-selected="true"] .review-page-mark {
+  outline: 2px solid var(--lens-accent);
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .mockups-marks [data-orient="true"] .review-page-pin {
+    animation: mockups-locate 650ms ease-out;
+  }
+}
+@keyframes mockups-locate {
+  35% { scale: 1.25; box-shadow: 0 0 0 6px color-mix(in srgb, white 25%, transparent); }
+}
+
 .mockups-empty {
   align-self: center;
   justify-self: center;
@@ -101,19 +159,7 @@
   font-variant-numeric: tabular-nums;
 }
 
-.mockups-island {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--lens-space-1);
-  height: 32px;
-  padding: 0 var(--lens-space-1);
-  border: 1px solid var(--lens-border-default);
-  border-radius: var(--lens-radius-lg);
-  background: var(--lens-surface-raised);
-  color: var(--lens-text-secondary);
-  font-size: var(--lens-text-xs);
-  box-shadow: var(--lens-shadow-elevated);
-}
+/* .mockups-island (the pane's floating island) lives in explorer/review/ReviewLayer.css: the review Send island is one too. */
 
 .mockups-sandboxed {
   padding: 0 var(--lens-space-3);
@@ -794,4 +840,18 @@
 /* A send's screenshot shows the mock-up and its numbered pins, not the pane's floating controls. */
 [data-review-snapshot-capturing="true"] :is(.mockups-island, .review-floating-notes) {
   visibility: hidden;
+}
+
+/* The review toolbar may scroll independently of the rail tabs. Keep
+   All mock-ups / Back to menu reachable before shortening the title. */
+[data-surface-frame-row="rail"]:has(.mockups-list-toggle) {
+  overflow-x: auto;
+  scrollbar-width: none;
+
+  & [data-frame-identity] { min-width: var(--lens-space-7); }
+
+  &:is([data-fold-level="2"], [data-fold-level="3"], [data-fold-level="4"]) {
+    & .lens-file-owner-prefix,
+    & .lens-file-owner-label { display: none; }
+  }
 }

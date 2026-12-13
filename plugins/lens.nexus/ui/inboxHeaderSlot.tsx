@@ -8,6 +8,12 @@
 import { useSyncExternalStore } from "react";
 
 const slots = new Map<string, HTMLElement>();
+const openers = new Map<string, () => void>();
+export function registerInboxOpener(key: string, open: () => void) {
+  openers.set(key, open);
+  return () => { if (openers.get(key) === open) openers.delete(key); };
+}
+export function openLaneInbox(key: string) { openers.get(key)?.(); }
 const listeners = new Set<() => void>();
 
 function register(owner: string, element: HTMLElement | null) {

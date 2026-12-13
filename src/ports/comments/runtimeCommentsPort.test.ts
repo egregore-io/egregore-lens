@@ -499,14 +499,11 @@ describe("comments port: mapping stored rows", () => {
     ]);
   });
 
-  it("maps a delivery's frozen label, its snapshot, thread recipient and receipt message id", async () => {
+  it("maps a delivery's label, its snapshot and receipt message id once addressed at Send", async () => {
     const thread = await port.openThread(taskSubject);
-    const added = await port.addRecipient(thread.id, coordinator);
     const entry = await port.appendComment(thread.id, "Check the redirect");
-    const admitted = await port.admitForDelivery(entry.id, [
-      { threadRecipientId: added.id, label: "triage" },
-    ]);
-    await port.recordReceipt(admitted.recipients[0].snapshotId, {
+    const addressed = await port.addressEntry(entry.id, [{ recipient: coordinator, label: "triage" }]);
+    await port.recordReceipt(addressed.recipients[0].snapshotId, {
       state: "accepted_by_bus",
       providerId: "lens.nexus",
       messageId: "m_42",
@@ -514,8 +511,8 @@ describe("comments port: mapping stored rows", () => {
     const [page] = (await port.listThreads(taskSubject)).threads;
     expect(page.entries[0].delivery).toEqual([
       {
-        snapshotId: admitted.recipients[0].snapshotId,
-        threadRecipientId: added.id,
+        snapshotId: addressed.recipients[0].snapshotId,
+        threadRecipientId: page.entries[0].delivery[0].threadRecipientId,
         recipientLabel: "triage",
         targetId: "a_triage",
         recipient: coordinator,
@@ -535,27 +532,34 @@ const coordinator = {
 };
 
 describe("comments port: the send side", () => {
-  it("admits a comment for explicit recipients and maps the message and receipt state", async () => {
+  it("addresses a comment to the recipients resolved at Send and maps each message", async () => {
     const thread = await port.openThread(taskSubject);
-    const added = await port.addRecipient(thread.id, coordinator);
     const entry = await port.appendComment(thread.id, "Check the redirect");
 
-    const admitted = await port.admitForDelivery(entry.id, [
-      { threadRecipientId: added.id, label: "triage" },
+    const addressed = await port.addressEntry(entry.id, [
+      { recipient: coordinator, label: "triage" },
+      { recipient: { ...coordinator, projectId: "", kind: "direct-agent:lens.nexus", targetId: '["a_bravo",null]' }, label: "bravo", agentId: "a_bravo" },
     ]);
 
-    expect(wire("comments.entry_admit")).toEqual([
-      { entry_id: entry.id, recipients: [{ thread_recipient_id: added.id, label: "triage" }] },
+    expect(wire("comments.entry_address")).toEqual([
+      {
+        entry_id: entry.id,
+        recipients: [
+          { recipient: { project_id: "p1", kind: "nexus-agent", source: "http://127.0.0.1:4100", target_id: "a_triage" }, label: "triage" },
+          {
+            recipient: { project_id: "", kind: "direct-agent:lens.nexus", source: "http://127.0.0.1:4100", target_id: '["a_bravo",null]' },
+            label: "bravo",
+            agent_id: "a_bravo",
+          },
+        ],
+      },
     ]);
-    expect(admitted.entryId).toBe(entry.id);
-    expect(admitted.entryAlias).toBe("TH-1#1");
-    expect(admitted.replayed).toBe(false);
-    const [recipient] = admitted.recipients;
-    expect(recipient).toMatchObject({
-      label: "triage",
-      recipient: coordinator,
-      deliveryState: null,
-    });
+    expect(wire("comments.entry_admit")).toEqual([]);
+    expect(addressed.entryId).toBe(entry.id);
+    expect(addressed.entryAlias).toBe("TH-1#1");
+    expect(addressed.recipients.map((row) => row.label)).toEqual(["triage", "bravo"]);
+    const [recipient] = addressed.recipients;
+    expect(recipient).toMatchObject({ label: "triage", recipient: coordinator, deliveryState: null });
     expect(JSON.parse(recipient.message)).toEqual({
       type: "message-thread",
       source: "action-board",
@@ -565,33 +569,17 @@ describe("comments port: the send side", () => {
         history: "python3 -I /test/lens_thread.py --home /test/data history T-4/TH-1",
       },
     });
-    // No wire field and no capability id or secret crosses the port.
+    // No wire field and no capability id or secret crosses the port; nothing is "replayed".
+    expect(Object.keys(addressed).sort()).toEqual(["entryAlias", "entryId", "recipients"]);
     expect(Object.keys(recipient).sort()).toEqual(
       ["deliveryState", "label", "message", "recipient", "snapshotId"].sort(),
     );
   });
 
-  it("returns the same message and snapshot when admission is replayed", async () => {
-    const thread = await port.openThread(taskSubject);
-    const added = await port.addRecipient(thread.id, coordinator);
-    const entry = await port.appendComment(thread.id, "Check the redirect");
-    const first = await port.admitForDelivery(entry.id, [{ threadRecipientId: added.id, label: "triage" }]);
-    backend.comments.stopReplyDoor();
-
-    const again = await port.admitForDelivery(entry.id, [{ threadRecipientId: added.id, label: "triage" }]);
-
-    expect(again.replayed).toBe(true);
-    expect(again.recipients[0].snapshotId).toBe(first.recipients[0].snapshotId);
-    expect(again.recipients[0].message).toBe(first.recipients[0].message);
-  });
-
   it("records receipts with only the fields of their state", async () => {
     const thread = await port.openThread(taskSubject);
-    const added = await port.addRecipient(thread.id, coordinator);
     const entry = await port.appendComment(thread.id, "Ping");
-    const { recipients } = await port.admitForDelivery(entry.id, [
-      { threadRecipientId: added.id, label: "triage" },
-    ]);
+    const { recipients } = await port.addressEntry(entry.id, [{ recipient: coordinator, label: "triage" }]);
     const snapshotId = recipients[0].snapshotId;
 
     await port.recordReceipt(snapshotId, { state: "failed", detail: "Nexus is not connected" });
@@ -605,12 +593,11 @@ describe("comments port: the send side", () => {
     ]);
   });
 
-  it("admits a comment with no reply listener", async () => {
+  it("addresses a comment with no reply listener", async () => {
     backend.comments.stopReplyDoor();
     const thread = await port.openThread(taskSubject);
-    const added = await port.addRecipient(thread.id, coordinator);
     const entry = await port.appendComment(thread.id, "Ping");
-    const result = await port.admitForDelivery(entry.id, [{ threadRecipientId: added.id, label: "triage" }]);
+    const result = await port.addressEntry(entry.id, [{ recipient: coordinator, label: "triage" }]);
     expect(result.recipients[0].message).toContain('"content":"Ping"');
   });
 });

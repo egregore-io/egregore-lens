@@ -27,6 +27,8 @@ vi.mock("@/ui/extensions/host", async (original) => {
     useOpenTaskTabOptional: () => openRail,
     useOpenTaskTabReplacing: () => openRail,
     useProjectCommentDelivery: () => ({ targets: [{ label: "Mara", recipient: { targetId: "a-42" } }] }),
+    // T-981 r3: owner names come from the read-only linked-targets hook (the same linked agent).
+    useProjectLinkedTargets: () => ({ runtime: {}, loading: false, targets: [{ label: "Mara", recipient: { targetId: "a-42" } }] }),
   };
 });
 const backend = createFakeActionItemsBackend();
@@ -47,8 +49,10 @@ beforeEach(() => {
   backend.tracks.set("tr1", { id: "tr1", ref: "TR-1", project_id: "p1", name: "Launch", summary: "",
     position: 0, state: "active", created_at: 1, updated_at: 1 });
   backend.table.set("parent", { ...EMPTY_DRAFT, id: "parent", ref: "T-4", title: "Parent",
-    project: "One", egregoreProjectId: "p1", createdAt: 1, updatedAt: 1, labels: ["board"], assignee: { type: "user", id: "Mara" } });
+    project: "One", egregoreProjectId: "p1", createdAt: 1, updatedAt: 1, labels: ["board"], assignee: { type: "user", id: "a-42" } });
 });
+// T-981 r2: the Owner picker stores a linked agent by its exact target id (Mara is a-42), the
+// comment owner's key; it is shown by name in the picker, the form and the task's owner chip.
 afterEach(async () => { cleanup(); await act(async () => undefined); delete window.lensElectron; });
 
 it.each(["project tab", "Overview"])("opens + New from %s in the right rail, cancels or opens the saved alias", async (source) => {
@@ -91,13 +95,13 @@ it.each(["project tab", "Overview"])("opens + New from %s in the right rail, can
     expect(openRail.mock.calls.at(-1)?.[0]).toBe("T-27");
     expect(create).toHaveBeenCalledTimes(1);
     expect([...backend.table.values()].find(item => item.title === "Real ticket")).toMatchObject({
-      description: "Evidence", project: "One", egregoreProjectId: "p1", parent_id: "parent", assignee: { type: "user", id: "Mara" },
+      description: "Evidence", project: "One", egregoreProjectId: "p1", parent_id: "parent", assignee: { type: "user", id: "a-42" },
       status: "in_progress", priority: "high", trackId: "tr1", labels: ["type:bug", "board"],
     });
     const rows = [...backend.table.values()].map(item => normalizeActionItem(item)!);
-    expect(filterOptions(rows).assignees).toEqual(["Mara"]);
-    expect(assigneeGroups(rows).map(group => [group.label, group.rows.length])).toEqual([["Mara", 2]]);
-    expect(filterListItems(rows, { ...EMPTY_LIST_FILTER, assignees: new Set(["Mara"]) },
+    expect(filterOptions(rows).assignees).toEqual(["a-42"]);
+    expect(assigneeGroups(rows).map(group => [group.label, group.rows.length])).toEqual([["a-42", 2]]);
+    expect(filterListItems(rows, { ...EMPTY_LIST_FILTER, assignees: new Set(["a-42"]) },
       { now: Date.now(), scope: "p1", discussions: new Map() })).toHaveLength(2);
   } finally {
     cleanup();
@@ -115,11 +119,12 @@ it("detail assigns the same linked owner as New", async () => {
   </LayoutStoreProvider></WorkbenchEngineProvider>);
   fireEvent.keyDown(await screen.findByRole("button", { name: "Change owner: none" }), { key: "Enter" });
   fireEvent.click(await screen.findByRole("menuitem", { name: "Mara" }));
-  await waitFor(() => expect(backend.table.get("parent")?.assignee).toEqual({ type: "user", id: "Mara" }));
+  await waitFor(() => expect(backend.table.get("parent")?.assignee).toEqual({ type: "user", id: "a-42" }));
+  expect(await screen.findByRole("button", { name: "Change owner: Mara" })).toBeTruthy();
 });
 
 it.each([
-  ["Mara", { type: "user", id: "Mara" }],
+  ["Mara", { type: "user", id: "a-42" }],
   ["Mara (profile)", { type: "profile", id: "Mara" }],
   ["QA", { type: "squad", id: "QA" }],
 ] as const)("persists the selected owner %s when a linked agent and a stored profile share a name", async (label, expected) => {

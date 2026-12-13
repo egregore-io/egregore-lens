@@ -3,38 +3,33 @@ import { MessageSquarePlus, MousePointer2 } from "lucide-react";
 import { useLensRuntimeOptional } from "@/runtime";
 import type { ReviewFile, ReviewMark, ReviewVersion as StoredVersion } from "@/runtime/types/reviews";
 import { useRuntimeCommentsPort } from "@/ports/comments/runtimeCommentsPort";
-import type { CommentDelivery, CommentDeliveryTarget } from "@/ports/comments/CommentDeliveryPort";
-import type { CommentEntry } from "@/runtime/types/comments";
 import { useOperatorIdentity } from "@/stores/extensions/operatorIdentity";
 import { formatRelativeTime } from "@/ui/design/utils/relativeTime";
-import { canDeliver } from "@/ui/features/comments/useCommentThreads";
-import { captureReviewSnapshot } from "@/ui/features/explorer/review/captureReviewSnapshot";
+import { canSend } from "@/ui/features/comments/sendComment";
 import { reviewEntryAuthor } from "@/ui/features/explorer/review/reviewAuthor";
 import { ReviewLayer } from "@/ui/features/explorer/review/ReviewLayer";
 import {
   buildReviewMentionControl,
-  resolveReviewMentionTarget,
-  unsentReviewMentionsNotice,
   REVIEW_MENTION_HINT,
+  reviewNoteSentTo,
+  reviewSendRoutes,
 } from "@/ui/features/explorer/review/reviewMentions";
-import { reviewSnapshotViewport, withReviewSnapshotOverlay } from "@/ui/features/explorer/review/reviewSnapshotViewport";
 import type { ReviewNote } from "@/ui/features/explorer/review/reviewTypes";
-import {
-  reviewSnapshotItems,
-  sendReviewSnapshot,
-  type ReviewSnapshotItem,
-} from "@/ui/features/explorer/review/sendReviewSnapshot";
+import { sendWaitingReviewNotes } from "@/ui/features/explorer/review/sendReviewNote";
+import { reviewSnapshotItems } from "@/ui/features/explorer/review/sendReviewSnapshot";
 import { MockupCanvas } from "./MockupCanvas";
 import { MockupCompareView, type ComparePane } from "./MockupCompareView";
 import type { MockupHeaderState, MockupHeaderVersionOption } from "./mockupHeader";
 import { countChangedTextRuns, useSiblingMockupVersions } from "./mockupVersions";
 import { useMockupOwner } from "./useMockupOwner";
+import { withOwnerLead } from "@/ui/features/comments/CommentMentions";
 
 // T-332 (C47 N1): review a mock-up with the file review's own store and layer. Notes, replies,
 // resolve, keep, delete and text edits go through comments.review exactly as Files does; only the
-// canvas differs (the live mock-up, served by Lens). T-1172 (C47 N2): Send all and @mentions go to
-// the mock-up's owner through Files' marked-page batch (sendReviewSnapshot), with the visible
-// canvas as the screenshot.
+// canvas differs (the live mock-up, served by Lens). T-1172 (C47 N2): notes go to the mock-up's
+// owner. T-1035 slice 1: Save never sends; the page's one Send island sends. T-981 (Operator 12-10):
+// each waiting note goes to the owner plus the agents it @mentions, one ordinary Nexus send each,
+// the note's text only (no screenshot).
 
 const LATEST_VERSION_HINT = "Switch to the latest version to send.";
 
@@ -46,6 +41,14 @@ export type MockupReviewHostProps = Readonly<{
   path: string;
   name: string;
   inSurfaceFrame?: boolean;
+  initialNotesOpen?: boolean;
+  initialCanvasMode?: "look" | "note";
+  initialReviewTool?: "note" | "edit";
+  onReviewStateChange?: (state: {
+    notesOpen: boolean;
+    canvasMode: "look" | "note";
+    reviewTool: "note" | "edit";
+  }) => void;
   onHeaderChange?: (state: MockupHeaderState | null) => void;
   onSelectPath?: (path: string) => void;
   /** The agent whose chat message opened the mock-up: its default owner (T-1172). */
@@ -95,6 +98,7 @@ export function mockupNoteView(
     addressedVersion: mark.addressed_version ?? undefined,
     outdated: changed && !addressed && (mark.kept_version ?? 0) < shown.number,
     agent: mark.agent ?? undefined,
+    sentTo: reviewNoteSentTo(mark.entries),
     sendable: false,
   };
 }
@@ -177,24 +181,14 @@ export function MockupReviewHost(props: MockupReviewHostProps) {
   return <MockupReviewVisit key={props.path} {...props} />;
 }
 
-function sentMessage(
-  count: number, label: string, attached: boolean, withheld: boolean, warning?: string, notice?: string | null,
-): string {
-  const notes = `${count} ${count === 1 ? "note" : "notes"}`;
-  return [
-    attached ? `Sent ${notes} to ${label} with a screenshot of the mock-up.` : `Sent ${notes} to ${label}.`,
-    withheld ? "The image was not delivered because the owner cannot open a file from this machine." : null,
-    notice,
-    warning,
-  ]
-    .filter(Boolean)
-    .join(" ");
-}
-
 function MockupReviewVisit({
   path,
   name,
   inSurfaceFrame,
+  initialNotesOpen = false,
+  initialCanvasMode = "note",
+  initialReviewTool = "note",
+  onReviewStateChange,
   onHeaderChange,
   onSelectPath,
   sourceAgent = null,
@@ -206,15 +200,19 @@ function MockupReviewVisit({
   const [readError, setReadError] = useState("");
   const [chosenVersion, setChosenVersion] = useState<number | null>(null);
   const [editingVersion, setEditingVersion] = useState<number | null>(null);
-  const [canvasMode, setCanvasMode] = useState<"look" | "note">("note");
-  const [reviewTool, setReviewTool] = useState<"note" | "edit">("note");
-  const [notesOpen, setNotesOpen] = useState(false);
+  const [canvasMode, setCanvasMode] = useState<"look" | "note">(initialCanvasMode);
+  const [reviewTool, setReviewTool] = useState<"note" | "edit">(initialReviewTool);
+  const [notesOpen, setNotesOpen] = useState(initialNotesOpen);
+  const onReviewStateChangeRef = useRef(onReviewStateChange);
+  onReviewStateChangeRef.current = onReviewStateChange;
+  useEffect(() => {
+    onReviewStateChangeRef.current?.({ notesOpen, canvasMode, reviewTool });
+  }, [notesOpen, canvasMode, reviewTool]);
   const [comparing, setComparing] = useState(false);
   const [compareLeftId, setCompareLeftId] = useState<string | null>(null);
   const [compareRightId, setCompareRightId] = useState<string | null>(null);
   const [zoom, setZoom] = useState(1);
   const [fitZoom, setFitZoom] = useState(true);
-  const [sendStatus, setSendStatus] = useState<{ message: string; error?: boolean } | null>(null);
   const [sending, setSending] = useState(false);
   const sendOperation = useRef<object | null>(null);
   const host = useRef<HTMLDivElement>(null);
@@ -329,6 +327,9 @@ function MockupReviewVisit({
   const snapshotItems = useMemo(() => (file ? reviewSnapshotItems(file.marks) : []), [file]);
   const owner = useMockupOwner({ path, file, sourceAgent, hasDrafts: snapshotItems.length > 0 });
   const { project, standalone, delivery } = owner;
+  // Send reads the delivery current at the click, never one captured while typing.
+  const deliveryNow = useRef(delivery);
+  deliveryNow.current = delivery;
   // @mentions offer the same recipients Files offers for this file (its project, or the roster).
   const mentionControl = useMemo(
     () => buildReviewMentionControl(delivery?.targets ?? [], delivery?.projectManagerLinkId ?? null),
@@ -630,146 +631,25 @@ function MockupReviewVisit({
   }));
   const ready = served?.status === "ready" && served.hash === `${shown.number}:${shown.source_hash}` ? served : null;
   const target = owner.target;
+  const waitingItems = snapshotItems.filter(({ mark }) => sendableIds.has(mark.thread.id));
+  const routing = reviewSendRoutes(waitingItems, ({ mark }) => mark.thread.id, ({ entry }) => entry.body, delivery);
   let sendUnavailable: string | undefined;
-  if (!canDeliver(port)) sendUnavailable = "Agent delivery is unavailable";
+  if (!canSend(port)) sendUnavailable = "Agent delivery is unavailable";
   else if (!project && !standalone) sendUnavailable = "Choose a project to send notes";
   else if (!delivery) sendUnavailable = "Agent delivery is unavailable";
   else if (owner.ownership.saving) sendUnavailable = "Saving file owner…";
   else if (delivery.loading || owner.ownership.loading) sendUnavailable = "Loading recipients…";
-  else if (!target) {
+  else if (waitingItems.length && routing.unrouted.length === waitingItems.length) {
     sendUnavailable =
       delivery.unavailableReason ||
-      (delivery.targets.length ? "Choose a file owner to send." : "No agents available for this mock-up.");
+      (delivery.targets.length ? "Choose a file owner" : "No agents available for this mock-up.");
   }
   if (historical) sendUnavailable = LATEST_VERSION_HINT;
   else if (sending) sendUnavailable = "Sending notes…";
 
-  /** Files' marked-page batch: admit each note for the recipient, capture the visible canvas, send once. */
-  const deliver = async (
-    items: readonly ReviewSnapshotItem[],
-    recipient: CommentDeliveryTarget,
-    route: CommentDelivery,
-    { exactEntry = false, notice = null, ...options }: {
-      directWithoutOwner?: boolean; mentionTriggered?: boolean; exactEntry?: boolean; includeScreenshot?: boolean;
-      /** Said after a successful send, e.g. which other mentioned agents were not sent. */
-      notice?: string | null;
-    } = {},
-  ) => {
-    const root = host.current;
-    if (!root || !canDeliver(port)) throw new Error("Agent delivery is unavailable");
-    if (sendOperation.current) throw new Error("A send is already running.");
-    const operation = {};
-    const renditionPath = canonical.current;
-    const version = shown.number;
-    const hash = shown.hash;
-    sendOperation.current = operation;
-    setSending(true);
-    setSendStatus(null);
-    const requireCurrent = () => {
-      if (sendOperation.current !== operation || canonical.current !== renditionPath || !root.isConnected) {
-        throw new Error("The mock-up or its recipient changed before sending. Try again.");
-      }
-    };
-    try {
-      const result = await sendReviewSnapshot({
-        path: renditionPath,
-        items,
-        port,
-        delivery: route,
-        target: recipient,
-        requireCurrent,
-        ...options,
-        prepare: async (attach) => {
-          let sha256: string | null = null;
-          if (attach) {
-            const stage = root.querySelector<HTMLElement>(".mockups-canvas");
-            if (!stage) throw new Error("Show the mock-up on the canvas before sending.");
-            // T-1128: the screenshot is the visible canvas, so it must show the box and number of
-            // every note it carries; otherwise the agent cannot tell what a note is about.
-            const markedViewport = () => {
-              const viewport = reviewSnapshotViewport(stage, ".mockups-artboard");
-              if (!viewport) throw new Error("Show the mock-up on the canvas before sending.");
-              const pins = Array.from(stage.querySelectorAll<HTMLElement>("[data-review-pin]"));
-              const unmarked = items.find(({ mark }) => !pins.some((pin) =>
-                pin.isConnected && pin.dataset.reviewPin === mark.thread.id && viewport.hasVisiblePin(pin)));
-              if (unmarked) {
-                throw new Error(`Scroll so note ${unmarked.mark.number} is on the canvas to send it with a screenshot.`);
-              }
-              return viewport;
-            };
-            markedViewport();
-            // Hide the pane's floating controls too, not only the review chrome.
-            const overlay = root.closest<HTMLElement>(".mockups-surface") ?? root;
-            sha256 = (
-              await withReviewSnapshotOverlay(overlay, async () => captureReviewSnapshot(markedViewport().bounds))
-            ).sha256;
-          }
-          requireCurrent();
-          const current = await api.open(path);
-          requireCurrent();
-          const newest = current.versions.at(-1);
-          if (current.path !== renditionPath || newest?.number !== version || newest.hash !== hash) {
-            saved(current);
-            throw new Error(LATEST_VERSION_HINT);
-          }
-          return { sha256, version };
-        },
-        prepareEntry: async ({ mark, entry: chosen }, sendVersion) => {
-          requireCurrent();
-          // A mention sends the exact entry it was written in, already marked for this version.
-          if (exactEntry) return chosen;
-          const entry = await api.sendEntry(path, mark.thread.id, sendVersion);
-          requireCurrent();
-          return entry;
-        },
-      });
-      if (root.isConnected) {
-        setSendStatus({
-          message: sentMessage(
-            result.count, recipient.label, result.attached, result.screenshotWithheld, result.warning, notice,
-          ),
-        });
-      }
-    } finally {
-      if (sendOperation.current === operation) sendOperation.current = null;
-      if (root.isConnected) {
-        setSending(false);
-        await refresh();
-      }
-    }
-  };
-  /** A note or reply naming an agent goes to that agent at once, as in Files. */
-  const deliverMention = async (mark: ReviewMark, entryId: string, body: string) => {
-    if (historical || !delivery || !canDeliver(port)) return;
-    const mentioned = resolveReviewMentionTarget(body, delivery.targets);
-    if (!mentioned) return;
-    try {
-      const entry: CommentEntry = await api.sendEntry(path, mark.thread.id, shown.number, entryId);
-      if (entry.id !== entryId) throw new Error("A concurrent comment changed this thread before sending.");
-      await deliver([{ mark, entry }], mentioned, delivery, {
-        directWithoutOwner: Boolean(standalone && mentioned.direct),
-        mentionTriggered: true,
-        exactEntry: true,
-        notice: unsentReviewMentionsNotice(body, delivery.targets),
-      });
-    } catch (error) {
-      if (host.current?.isConnected) {
-        setSendStatus({
-          message: error instanceof Error ? error.message : "Could not send the note.",
-          error: true,
-        });
-      }
-    }
-  };
-
   return (
     <div className="review-host mockups-review" onKeyDownCapture={handleKeyDown} ref={host}>
       {!inSurfaceFrame && ownerControl ? <div className="mockups-owner-row">{ownerControl}</div> : null}
-      {sendStatus ? (
-        <p className="review-host-status" role={sendStatus.error ? "alert" : "status"}>
-          {sendStatus.message}
-        </p>
-      ) : null}
       {readError && (
         <div className="review-error" role="alert">
           {readError} {retry}
@@ -790,6 +670,8 @@ function MockupReviewVisit({
         />
       ) : (
         <ReviewLayer
+        mockupDock={inSurfaceFrame ? (ready?.partition === "lens-mobile" ? "phone" : "desktop") : undefined}
+        notesOperator={operator?.name}
         fileName={name}
         kind="html"
         versions={file.versions}
@@ -811,10 +693,10 @@ function MockupReviewVisit({
         hideFloatingCardWhenNotesOpen={true}
         mentions={mentionControl}
         mentionHint={REVIEW_MENTION_HINT}
-        screenshotOption
         renderCanvas={(controls) =>
           ready ? (
             <MockupCanvas
+              key={ready.url}
               {...controls}
               path={path}
               name={name}
@@ -863,27 +745,20 @@ function MockupReviewVisit({
             rect: [anchor.x, anchor.y, anchor.width, anchor.height],
             key: anchor.key,
             quote: anchor.quote,
-            body,
+            // T-981: the owner's @name leads the note unless the text already mentions them.
+            body: withOwnerLead(body, target),
             project_id: project ?? undefined,
           });
           saved(next);
           if (!next.created_thread_id) throw new Error("Saved note has no discussion ID.");
-          const created = next.marks.find((m) => m.thread.id === next.created_thread_id);
-          const entryId = created?.entries.find((e) => e.number === 1)?.id ?? created?.entries[0]?.id;
-          if (created && entryId) await deliverMention(created, entryId, body);
           return next.created_thread_id;
         }}
         onReply={async (id, body) => {
+          // T-1035 slice 1: a reply is saved like a note and waits for Send.
           if (markFor(id).thread.state === "closed") await port.reopenThread(id);
           try {
-            const appended = await port.appendComment(id, body);
-            const entryId = appended?.id;
-            if (entryId && resolveReviewMentionTarget(body, delivery?.targets ?? [])) {
-              const latestFile = await api.open(path);
-              saved(latestFile);
-              const fresh = latestFile.marks.find((m) => m.thread.id === id) ?? markFor(id);
-              await deliverMention(fresh, entryId, body);
-            }
+            // T-981 r2 (C47 N1): the owner's @name leads a saved reply, as it leads a new note.
+            await port.appendComment(id, withOwnerLead(body, target));
           } finally {
             await refresh();
           }
@@ -898,14 +773,40 @@ function MockupReviewVisit({
           saved(await api.edit({ path, version: shown.number, edits }));
           setChosenVersion(null);
         }}
-        onSend={async (ids, sendOptions) => {
-          if (sendUnavailable || !target || !delivery) throw new Error(sendUnavailable ?? "Choose a file owner to send.");
-          const chosen = new Set(ids);
-          const items = snapshotItems.filter(
-            ({ mark }) => chosen.has(mark.thread.id) && sendableIds.has(mark.thread.id),
-          );
-          if (!items.length) throw new Error("Nothing new to send.");
-          await deliver(items, target, delivery, { includeScreenshot: Boolean(sendOptions?.includeScreenshot) });
+        sendRoutes={routing.routes}
+        onSend={async (ids) => {
+          if (sendUnavailable || !canSend(port)) throw new Error(sendUnavailable ?? "Agent delivery is unavailable");
+          if (sendOperation.current) throw new Error("A send is already running.");
+          const notes = waitingItems
+            .filter(({ mark }) => ids.includes(mark.thread.id))
+            .map(({ mark }) => ({ threadId: mark.thread.id, number: mark.number }));
+          if (!notes.length) throw new Error("Nothing new to send.");
+          const operation = {};
+          const version = shown.number;
+          sendOperation.current = operation;
+          setSending(true);
+          try {
+            // A note is sent against the newest version, the one shown.
+            const current = await api.open(path);
+            const newest = current.versions.at(-1);
+            if (newest?.number !== version || newest.hash !== shown.hash) {
+              saved(current);
+              throw new Error(LATEST_VERSION_HINT);
+            }
+            // T-981 (Operator 12-10): each note to its owner plus whom it mentions, resolved now.
+            return await sendWaitingReviewNotes({
+              port,
+              notes,
+              deliveryNow: () => deliveryNow.current,
+              entryFor: ({ threadId }) => api.sendEntry(path, threadId, version),
+            });
+          } finally {
+            if (sendOperation.current === operation) sendOperation.current = null;
+            if (host.current?.isConnected) {
+              setSending(false);
+              await refresh();
+            }
+          }
         }}
         />
       )}

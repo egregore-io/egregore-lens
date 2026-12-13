@@ -55,6 +55,13 @@ import { buildExtensionSurfaceOpenInputs } from "@/stores/extensions/extensionSt
 import { surfaceToPane } from "@/ui/workbench/surfaces/surfacePaneBridge";
 import { WorkbenchTileRowExtras } from "./WorkbenchTileRowExtras";
 import { useChatTabOpeners } from "./chatTabOpeners";
+import { egregoreChatEnabled } from "@/lib/buildFeatures";
+import { surfaceForDisplay, WORKSPACE_TITLE } from "@/ui/workbench/surfaces/surfaceForDisplay";
+
+function NativeLaneWake() {
+  useAgentLaneWakeAutoOpen();
+  return null;
+}
 
 export function WorkbenchShell({ toasts }: { toasts?: ReactNode }) {
   const { activeProfileName, sessionCycle, sessionTitle } = useAppChromePort();
@@ -332,7 +339,7 @@ function WorkbenchShellFrame({
   const navigation = useNavigation();
   const activeChatSessionId = useActiveChatSessionId();
   const [lastChat, setLastChat] = useState<LastChatTarget | null>(null);
-  const activeSurface = layout.state.surfaces[layout.state.activeSurfaceId];
+  const activeSurface = surfaceForDisplay(layout.state.surfaces[layout.state.activeSurfaceId]);
   const activeContribution = activeSurface
     ? resolvePaneContribution(surfaceToPane(activeSurface, true))
     : null;
@@ -340,7 +347,7 @@ function WorkbenchShellFrame({
     () =>
       buildTitlebarContract({
         activeContribution,
-        activeProfileName,
+        activeProfileName: egregoreChatEnabled ? activeProfileName : null,
         activeSurface: activeSurface ?? null,
         cwd: null,
         leftOpen: leftRailLocked
@@ -350,8 +357,8 @@ function WorkbenchShellFrame({
         leftLocked: leftRailLocked,
         rightOpen: layout.state.regions.right.mode === "open",
         session: {
-          cycle: episode,
-          title: sessionTitle,
+          cycle: egregoreChatEnabled ? episode : null,
+          title: egregoreChatEnabled ? sessionTitle : WORKSPACE_TITLE,
         },
       }),
     [activeContribution, activeProfileName, activeSurface, episode, layout.state, leftRailLocked, railShell.mode, sessionTitle],
@@ -371,11 +378,11 @@ function WorkbenchShellFrame({
     () =>
       lastChat ??
       capturedChat ??
-      fallbackLastChatTarget({
+      (egregoreChatEnabled ? fallbackLastChatTarget({
         activeChatSessionId: activeChatSessionId ?? null,
         activeSessionTitle: sessionTitle,
         activeProfileName,
-      }),
+      }) : null),
     [activeProfileName, capturedChat, activeChatSessionId, lastChat, sessionTitle],
   );
 
@@ -395,8 +402,6 @@ function WorkbenchShellFrame({
   useSurfaceFrameHotkeys(layout);
   useWorkbenchViewActivationEvents();
   usePaneActivationEvents();
-  // A non-main agent waking on the active session opens its lane surface.
-  useAgentLaneWakeAutoOpen();
 
   const layoutRef = useRef(layout);
   layoutRef.current = layout;
@@ -451,10 +456,10 @@ function WorkbenchShellFrame({
   const rightActiveSurface =
     layout.state.regions.right.mode === "open" &&
     layout.state.regions.right.activeSurfaceId
-      ? layout.state.surfaces[layout.state.regions.right.activeSurfaceId] ?? null
+      ? surfaceForDisplay(layout.state.surfaces[layout.state.regions.right.activeSurfaceId]) ?? null
       : null;
   const mainActiveSurface = layout.state.regions.main.activeSurfaceId
-    ? layout.state.surfaces[layout.state.regions.main.activeSurfaceId] ?? null
+    ? surfaceForDisplay(layout.state.surfaces[layout.state.regions.main.activeSurfaceId]) ?? null
     : null;
   const mainContribution = mainActiveSurface
     ? resolvePaneContribution(surfaceToPane(mainActiveSurface, true))
@@ -471,7 +476,7 @@ function WorkbenchShellFrame({
     [activeProfileName, activeChatSessionId, mainActiveSurface, mainContribution, sessionTitle],
   );
   const maximizedSurface = layout.state.maximized
-    ? layout.state.surfaces[layout.state.maximized.surfaceId] ?? null
+    ? surfaceForDisplay(layout.state.surfaces[layout.state.maximized.surfaceId]) ?? null
     : null;
   // Hide the corner trigger when a chat surface is maximized (or when the
   // docked right region already shows a chat / main already displays the same
@@ -488,6 +493,7 @@ function WorkbenchShellFrame({
 
   return (
     <div className="lens-app-shell">
+      {egregoreChatEnabled && <NativeLaneWake />}
       <TitleBar contract={titlebarContract} />
       {document.documentElement.dataset.lensMobile && <MobileHeader />}
       <div className="u-relative u-stack u-min-h-0 u-flex-1">

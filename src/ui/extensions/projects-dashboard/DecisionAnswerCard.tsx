@@ -1,7 +1,7 @@
 import { DecisionNotificationMark } from "./DecisionNotificationMark";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { Star, X } from "lucide-react";
-import { Button } from "@/ui/design/primitives";
+import { Button, Identicon } from "@/ui/design/primitives";
 import { formatRelativeTime } from "@/ui/design/utils/relativeTime";
 import { PeekFor } from "@/ui/extensions/host";
 import {
@@ -30,7 +30,16 @@ const BOX: Record<Mode, (ref: string) => Readonly<{ label: string; placeholder: 
   change: (ref) => ({ label: `Your answer to ${ref}`, placeholder: "Your answer, in your own words." }),
 };
 
-type Status = (Omit<DecisionNotice, "tone"> & {tone: "info" | "error" | "done"}) | null;
+/**
+ * `sentTo`: a Discuss note's recipients Nexus accepted, owner first, shown as avatar chips before
+ * `text`; `notSent`: one line per recipient Nexus did not accept (its own words) or that is not a
+ * live agent at Send (T-981, Owner 12-10). Nothing is retried.
+ */
+type Status = (Omit<DecisionNotice, "tone"> & {
+  tone: "info" | "error" | "done";
+  sentTo?: readonly string[];
+  notSent?: readonly string[];
+}) | null;
 
 /**
  * One open decision the user can act on, in the shape of the original
@@ -83,6 +92,10 @@ export function DecisionAnswerCard({
   const running = useRef(false);
   const recommended = decision.options.find((option) => option.recommended) ?? null;
   const recipient = sender?.recipientLabel ?? null;
+  // T-981 (Owner 12-10): a Discuss note goes to the owner plus the agents it mentions. Who that
+  // is NOW shows on its Send as a preview only: Send resolves it again from live data.
+  const audience = mode === "discuss" && sender?.audience ? sender.audience(note) : null;
+  const discussNames = audience ? (audience.labels.length ? audience.labels.join(", ") : null) : recipient;
   const showBox = mode !== "approve" || noteOpen;
   useEffect(() => {
     if (focusBox) box.current?.focus();
@@ -119,14 +132,12 @@ export function DecisionAnswerCard({
       setStatus({ tone: "error", text: decision.options.length ? "Pick an option first." : "Use Change and write your answer." });
       return;
     }
-    // What the person saw when they clicked: who it goes to, and through what.
-    // Nothing after an await may send to anyone else, or to anyone at all if
-    // there was nobody then.
-    const who = mode === "discuss" ? recipient : sender?.outcomeRecipientLabel === undefined ? recipient : sender.outcomeRecipientLabel;
-    const key = mode === "discuss" || sender?.outcomeRecipientKey === undefined ? sender?.recipientKey : sender.outcomeRecipientKey;
+    // A recorded answer's outcome: who the person saw when they clicked, and nobody else.
+    const who = sender?.outcomeRecipientLabel === undefined ? recipient : sender.outcomeRecipientLabel;
+    const key = sender?.outcomeRecipientKey === undefined ? sender?.recipientKey : sender.outcomeRecipientKey;
     const clicked = who && sender ? { sender, recipient: who, key: key ?? null } : null;
-    if (mode === "discuss" && !clicked) {
-      setStatus({ tone: "error", text: sender?.reason ?? "There is no agent to send this to. Use the thread below." });
+    if (mode === "discuss" && !sender) {
+      setStatus({ tone: "error", text: "There is no agent to send this to. Use the thread below." });
       return;
     }
     running.current = true;
@@ -134,10 +145,25 @@ export function DecisionAnswerCard({
     try {
       if (mode === "discuss") {
         setStatus({ tone: "info", text: "Sending…" });
-        const sent = await clicked!.sender.send(words, { recipientKey: clicked!.key });
+        // Who it goes to is resolved by the send itself, from live data at this click.
+        const sent = await sender!.send(words);
         if (sent.ok) {
           reset();
-          setStatus({ tone: "done", text: `Sent to ${clicked!.recipient} (${sent.threadRef}). The decision stays open.` });
+          // Per recipient, Nexus's own answer: accepted (avatar chips, owner first), its error
+          // text, or not a live agent. No Retry.
+          const sentTo = sent.sentTo ?? [];
+          const notSent = [
+            ...(sent.notSent ?? []).map(({ label, error }) => `Not sent to @${label}: ${error}`),
+            ...(sent.unreachable ?? []).map(({ reason }) => reason),
+          ];
+          setStatus({
+            tone: notSent.length ? "error" : "done",
+            ...(sentTo.length ? { sentTo } : {}),
+            ...(notSent.length ? { notSent } : {}),
+            text: sentTo.length
+              ? `(${sent.threadRef}). The decision stays open.`
+              : `Saved in the thread (${sent.threadRef}), not sent to anyone. The decision stays open.`,
+          });
         } else {
           // Saved in the thread: the words are there, so the card starts again on Approve.
           if (sent.saved) reset();
@@ -223,16 +249,13 @@ export function DecisionAnswerCard({
     }
   }, [decision, onRecorded, remove]);
 
-  const adds = Boolean(recipient && sender?.adds);
   const withNote = note.trim() ? ", with note" : "";
   const target = decision.options.find((option) => option.key === picked) ?? recommended;
   // What Send will do, said before it is pressed.
   const sendLabel =
     mode === "discuss"
-      ? recipient
-        ? adds
-          ? `Add ${recipient} to thread and ask, keep open`
-          : `Ask ${recipient}, keep open`
+      ? discussNames
+        ? `Ask ${discussNames}, keep open`
         : "Ask, keep open"
       : mode === "change"
         ? "Record my answer"
@@ -243,10 +266,7 @@ export function DecisionAnswerCard({
             : "Use Change to answer";
   const cannotSend = mode === "approve" && !target;
   // Said under the controls: who a recorded answer also reaches, or why nobody.
-  const hint =
-    mode !== "discuss" && adds
-      ? `${recipient} will be added to this decision's thread.`
-      : mode !== "discuss" && recipient
+  const hint = mode !== "discuss" && recipient
         ? `${recipient} is told once it is recorded.`
         : !recipient && sender?.reason
           ? sender.reason
@@ -390,7 +410,22 @@ export function DecisionAnswerCard({
           data-tone={status?.tone}
           role={status?.tone === "error" ? "alert" : "status"}
         >
+          {status?.sentTo ? (
+            <>
+              {"Sent to "}
+              {status.sentTo.map((name) => (
+                <span key={name} className="lens-decision-recipient" data-recipient={name}>
+                  <Identicon seed={name} className="lens-decision-recipient-avatar" />@{name}
+                </span>
+              ))}{" "}
+            </>
+          ) : null}
           {status?.text ?? ""}
+          {status?.notSent?.map((line) => (
+            <span key={line} className="lens-decision-not-sent" data-not-sent="">
+              {" "}{line}
+            </span>
+          ))}
           {status?.notification && <DecisionNotificationMark notification={status.notification} onRetried={setStatus} />}
         </p>
       </div>

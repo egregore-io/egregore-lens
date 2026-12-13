@@ -79,6 +79,17 @@ describe("the lane's terminal door (v23 A-056..A-063, B-117..B-121)", () => {
       resizePty: true,
     });
   });
+
+  it("keeps the same exact endpoint on phones without input or resize authority", () => {
+    const lane = { gatewayUrl: "http://gw", agentId: "a_triage", sessionId: "s_triage" };
+    const desktop = agentTerminalEndpoint("triage", lane);
+    document.documentElement.setAttribute("data-lens-phone", "");
+    try {
+      expect(agentTerminalEndpoint("triage", lane)).toEqual({ ...desktop, writable: false, resizePty: false });
+    } finally {
+      document.documentElement.removeAttribute("data-lens-phone");
+    }
+  });
 });
 
 describe("the lane's identity and state", () => {
@@ -543,7 +554,7 @@ it.each(["fresh capability", "explicit reselect"])("same-name session replacemen
   }
 });
 
-it("shows a quiet auto-approve chip in the agent header only when enabled", () => {
+it("keeps approval settings out of the header", () => {
   const base = {
     member: member(),
     runtime: runtime(),
@@ -553,11 +564,77 @@ it("shows a quiet auto-approve chip in the agent header only when enabled", () =
     onInterrupt: () => {},
     avatarSeed: "triage",
   };
-  const offHeader = buildLaneHeader({ ...base, autoApproveEnabled: false });
-  expect(offHeader.items.find((item) => item.id === "auto-approve")).toBeUndefined();
+  expect(buildLaneHeader(base).items.some(item => item.id === "auto-approve")).toBe(false);
+});
 
-  const onHeader = buildLaneHeader({ ...base, autoApproveEnabled: true });
-  const chip = onHeader.items.find((item) => item.id === "auto-approve");
-  expect(chip).toBeDefined();
-  expect(chip?.label).toBe("Auto-approve on");
+it("exposes Restart/Stop/Resume/Kill in chat header overflow only for authorized operators", () => {
+  const onRestart = vi.fn();
+  const onStop = vi.fn();
+  const onResume = vi.fn();
+  const onKill = vi.fn();
+  const base = {
+    member: member({ name: "Bravo", agent: "codex" }),
+    runtime: runtime(),
+    turnActive: false,
+    face: "chat" as const,
+    setFace: () => {},
+    onInterrupt: () => {},
+    avatarSeed: "bravo",
+  };
+
+  // Unauthorized / non-operator (no lifecycleActions): never offered.
+  const unauthorized = buildLaneHeader(base);
+  for (const id of ["restart-agent", "stop-agent", "resume-agent", "kill-agent"]) {
+    expect(unauthorized.items.find((item) => item.id === id)).toBeUndefined();
+  }
+
+  // Authorized operator on live Codex agent: Restart, Stop, Kill in overflow (`fold: "always"`).
+  const liveHeader = buildLaneHeader({
+    ...base,
+    lifecycleActions: {
+      canRestart: true,
+      canStop: true,
+      canResume: false,
+      canKill: true,
+      onRestart,
+      onStop,
+      onResume,
+      onKill,
+    },
+  } as Parameters<typeof buildLaneHeader>[0]);
+  const restartItem = liveHeader.items.find((item) => item.id === "restart-agent");
+  const stopItem = liveHeader.items.find((item) => item.id === "stop-agent");
+  const killItem = liveHeader.items.find((item) => item.id === "kill-agent");
+  expect(restartItem).toMatchObject({ label: "Restart agent", fold: "always" });
+  expect(stopItem).toMatchObject({ label: "Stop agent", fold: "always" });
+  expect(killItem).toMatchObject({ label: "Kill runtime", fold: "always" });
+  expect(liveHeader.items.find((item) => item.id === "resume-agent")).toBeUndefined();
+
+  restartItem?.onSelect?.();
+  stopItem?.onSelect?.();
+  killItem?.onSelect?.();
+  expect(onRestart).toHaveBeenCalledTimes(1);
+  expect(onStop).toHaveBeenCalledTimes(1);
+  expect(onKill).toHaveBeenCalledTimes(1);
+
+  // Authorized operator on stopped agent: Resume in overflow, Restart/Stop omitted.
+  const stoppedHeader = buildLaneHeader({
+    ...base,
+    lifecycleActions: {
+      canRestart: false,
+      canStop: false,
+      canResume: true,
+      canKill: false,
+      onRestart,
+      onStop,
+      onResume,
+      onKill,
+    },
+  } as Parameters<typeof buildLaneHeader>[0]);
+  const resumeItem = stoppedHeader.items.find((item) => item.id === "resume-agent");
+  expect(resumeItem).toMatchObject({ label: "Resume agent", fold: "always" });
+  expect(stoppedHeader.items.find((item) => item.id === "restart-agent")).toBeUndefined();
+  expect(stoppedHeader.items.find((item) => item.id === "stop-agent")).toBeUndefined();
+  resumeItem?.onSelect?.();
+  expect(onResume).toHaveBeenCalledTimes(1);
 });

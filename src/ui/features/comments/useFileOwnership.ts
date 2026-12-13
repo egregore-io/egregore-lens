@@ -1,11 +1,11 @@
-// Per-file synthetic ownership state, exact owner-target resolution, and batch
-// comment routing (T-660).
+// Per-file synthetic ownership state, exact owner-target resolution, and the Send of a
+// file's waiting comments (T-660; simplified T-981, Owner 12-10).
 //
 // Ownership lives exclusively in Lens's own store (plus read-only legacy
-// .mockup-owner fallback) and never writes to any file on disk. When a stored
-// owner carries an exact recipient identity, resolution fails closed on missing
-// targets rather than retargeting to a namesake. Unsent comments are enumerated
-// across ALL open entries via `port.listFileUnsent`.
+// .mockup-owner fallback) and never writes to any file on disk. A stored owner
+// with an exact identity resolves to that identity only: never to a namesake.
+// Waiting comments are enumerated across ALL open entries via `port.listFileUnsent`;
+// Send hands each to `sendComment` (owner plus its own @mentions, resolved at the click).
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type {
   CommentDelivery,
@@ -20,14 +20,16 @@ import {
   type CommentsPort,
 } from "@/ports/comments/CommentsPort";
 import {
-  partitionUnsentFileComments,
-  sendFileCommentsBatch,
+  isWaitingFileComment,
+  sendFileComments,
   unsentFileComments,
-  type FileBatchSendResult,
+  type FileCommentSendResult,
   type UnsentFileComment,
-} from "./batchSendFileComments";
+} from "./sendFileComments";
 import type { FileCommentMark } from "./useFileComments";
-import { canDeliver, sameRecipient } from "./useCommentThreads";
+import { sameRecipient } from "./useCommentThreads";
+import { canSend } from "./sendComment";
+import { deliveryTargetsOf } from "./recipientDecision";
 
 export const HUMAN_OWNER_DEFAULT: CommentFileOwnerView = {
   kind: "human",
@@ -38,13 +40,9 @@ export const HUMAN_OWNER_DEFAULT: CommentFileOwnerView = {
 
 /**
  * Resolve an agent file owner against delivery targets:
- * - Persisted exact recipient/direct identity: matches that exact recipient first.
- * - If the original `targetId`/`agentId` is gone (agent relinked or relaunched),
- *   falls back to a unique live target with the same clean name within the EXACT
- *   same scope (`projectId + kind + normalized source` for project links;
- *   `providerId + normalized gatewayUrl + node === null` for standalone local
- *   owners). Cross-project, cross-Gateway, remote peer, and ambiguous same-name
- *   matches always fail closed (`null`).
+ * - Persisted exact recipient/direct identity: matches that exact identity ONLY. If it is
+ *   gone (relinked, relaunched), the owner is not reachable: never a namesake (T-981, Owner
+ *   12-10: "no way to address an outdated owner").
  * - Unbound handle-only record (e.g. legacy `.mockup-owner`): matches only a
  *   unique ID or unique label within the active project's linked targets, and
  *   returns `null` when `allowHandleOnly === false`.
@@ -55,43 +53,12 @@ export function resolveOwnerTarget(
   options?: { allowHandleOnly?: boolean },
 ): CommentDeliveryTarget | null {
   if (!owner || owner.kind !== "agent") return null;
-  const cleanHandle = (owner.label || owner.id).replace(/^@/, "").trim().toLowerCase();
   if (owner.direct) {
     const identity = fileOwnerRecipient(owner.direct);
-    const exact = targets.find((target) => target.direct && sameRecipient(target.recipient, identity));
-    if (exact) return exact;
-    if (owner.direct.node === null && cleanHandle && !cleanHandle.includes("@")) {
-      const expectedGateway = normalizeSourceUrl(owner.direct.gatewayUrl);
-      const sameScope = targets.filter(
-        (target) =>
-          Boolean(target.direct) &&
-          target.direct!.providerId === owner.direct!.providerId &&
-          normalizeSourceUrl(target.direct!.gatewayUrl) === expectedGateway &&
-          target.direct!.node === null &&
-          target.state !== "unresolved" &&
-          target.label.replace(/^@/, "").trim().toLowerCase() === cleanHandle,
-      );
-      if (sameScope.length === 1) return sameScope[0]!;
-    }
-    return null;
+    return targets.find((target) => target.direct && sameRecipient(target.recipient, identity)) ?? null;
   }
   if (owner.recipient) {
-    const exact = targets.find((target) => !target.direct && sameRecipient(target.recipient, owner.recipient!));
-    if (exact) return exact;
-    if (cleanHandle && !cleanHandle.includes("@")) {
-      const expectedSource = normalizeSourceUrl(owner.recipient.source);
-      const sameScope = targets.filter(
-        (target) =>
-          !target.direct &&
-          target.state !== "unresolved" &&
-          target.recipient.projectId === owner.recipient!.projectId &&
-          target.recipient.kind === owner.recipient!.kind &&
-          normalizeSourceUrl(target.recipient.source) === expectedSource &&
-          target.label.replace(/^@/, "").trim().toLowerCase() === cleanHandle,
-      );
-      if (sameScope.length === 1) return sameScope[0]!;
-    }
-    return null;
+    return targets.find((target) => !target.direct && sameRecipient(target.recipient, owner.recipient!)) ?? null;
   }
   if (options?.allowHandleOnly === false) {
     return null;
@@ -240,28 +207,28 @@ export type FileOwnershipController = {
   ownerTarget: CommentDeliveryTarget | null;
   /** Project manager fallback target when linked in the active project. */
   pmTarget: CommentDeliveryTarget | null;
-  /** All open, unsent local user comments on this file (including earlier drafts on multi-entry threads). */
+  /** The file's waiting comments: open local user comments never sent (earlier drafts included). */
   unsent: readonly UnsentFileComment[];
-  /** Fresh unadmitted drafts eligible for a new batch send. */
-  freshCount: number;
-  /** Already-frozen same-owner attempts (existing batch or individual claim) awaiting retry. */
-  retryCount: number;
-  /** Already-frozen attempts started for a different agent. */
-  otherOwnerCount: number;
-  /** Confirmed-failed stuck attempts for a retired/other agent that can be safely cleared or retargeted. */
-  retargetableOtherCount: number;
-  /** Number of comments already sent in the latest batch round (cleared when new drafts appear or file changes). */
-  lastBatchSent: { count: number; ownerLabel: string; humanLocal: boolean; entryIds: readonly string[] } | null;
-  batchSending: boolean;
-  batchError: string | null;
-  /** Delivery wrapper whose default recipient follows the file owner (never auto-pings on Owner/unassigned/missing). */
+  /** The latest Send (or local save for Owner): per comment, what happened. Cleared when new drafts appear. */
+  lastSend: FileLastSend | null;
+  sending: boolean;
+  sendError: string | null;
+  /** Delivery wrapper whose owner is the file owner (never the project's manager). */
   ownerDelivery: CommentDelivery | null;
   setOwner: (owner: CommentFileOwnerView | null) => Promise<boolean>;
   assignPm: () => Promise<boolean>;
-  sendBatch: () => Promise<FileBatchSendResult | null>;
-  clearStuckBatch: () => Promise<boolean>;
-  retargetAndSendBatch: () => Promise<FileBatchSendResult | null>;
+  /** Send each waiting comment to the file owner plus its own @mentions (resolved now). */
+  sendWaiting: () => Promise<FileCommentSendResult[] | null>;
   saveLocalForHuman: () => void;
+};
+
+export type FileLastSend = {
+  humanLocal: boolean;
+  count: number;
+  ownerLabel: string;
+  entryIds: readonly string[];
+  /** Per comment, for an agent send (empty for a local save). */
+  results: readonly FileCommentSendResult[];
 };
 
 type Visit = { readonly port: CommentsPort | null; readonly path: string | null };
@@ -297,9 +264,9 @@ export function useFileOwnership({
     saving: boolean;
     error: string | null;
     listedUnsent: readonly UnsentFileComment[] | null;
-    batchSending: boolean;
-    batchError: string | null;
-    lastBatchSent: { count: number; ownerLabel: string; humanLocal: boolean; entryIds: readonly string[] } | null;
+    sending: boolean;
+    sendError: string | null;
+    lastSend: FileLastSend | null;
   }>({
     visit: null,
     ownership: null,
@@ -308,9 +275,9 @@ export function useFileOwnership({
     saving: false,
     error: null,
     listedUnsent: null,
-    batchSending: false,
-    batchError: null,
-    lastBatchSent: null,
+    sending: false,
+    sendError: null,
+    lastSend: null,
   });
 
   const own = state.visit === visit
@@ -323,9 +290,9 @@ export function useFileOwnership({
         saving: false,
         error: null,
         listedUnsent: null,
-        batchSending: false,
-        batchError: null,
-        lastBatchSent: null,
+        sending: false,
+        sendError: null,
+        lastSend: null,
       };
 
   const publish = useCallback(
@@ -343,9 +310,9 @@ export function useFileOwnership({
                 saving: false,
                 error: null,
                 listedUnsent: null,
-                batchSending: false,
-                batchError: null,
-                lastBatchSent: null,
+                sending: false,
+                sendError: null,
+                lastSend: null,
               },
         ),
       );
@@ -522,52 +489,49 @@ export function useFileOwnership({
   );
 
   const fallbackUnsent = useMemo(() => unsentFileComments(marks), [marks]);
-  const unsent = own.listedUnsent ?? fallbackUnsent;
-  const unsentPartition = useMemo(
-    () => partitionUnsentFileComments(unsent, ownerTarget),
-    [ownerTarget, unsent],
+  // The store lists every comment not accepted yet; a comment already sent (accepted or
+  // not) keeps its recorded result in its thread and is not offered again.
+  const unsent = useMemo(
+    () => (own.listedUnsent ? own.listedUnsent.filter(isWaitingFileComment) : fallbackUnsent),
+    [fallbackUnsent, own.listedUnsent],
   );
 
-  // Clear "sent" banner only when a genuinely new unsent draft appears (not
-  // before the post-send refresh finishes, and not for local Owner saves).
+  // Clear the "sent" record only when a genuinely new waiting draft appears.
   useEffect(() => {
-    if (own.lastBatchSent === null) return;
-    const hasNewDraft = unsent.some((item) => !own.lastBatchSent!.entryIds.includes(item.entry.id));
+    if (own.lastSend === null) return;
+    const hasNewDraft = unsent.some((item) => !own.lastSend!.entryIds.includes(item.entry.id));
     if (hasNewDraft) {
-      publish(visit, (current) => ({ ...current, lastBatchSent: null }));
+      publish(visit, (current) => ({ ...current, lastSend: null }));
     }
-  }, [own.lastBatchSent, publish, unsent, visit]);
+  }, [own.lastSend, publish, unsent, visit]);
 
-  // Wrap CommentDelivery so individual composers in FileCommentPanel default
-  // ONLY to the file's resolved agent owner once ownership is known. While the
-  // owner read is pending or failed, or when settled as Owner / Unassigned /
-  // unlinked, automatic routing stays disabled so a new thread never defaults
-  // to the PM; ambient PM/assignee defaults are also cleared when an exact
-  // agent owner is known so removing that owner from a thread cannot fall back
-  // to the PM or assignee.
+  // The file's comments have the file's agent owner as their owner (Owner 12-10: each
+  // comment goes to the owner plus whom it @mentions; the owner's chip leads). The owner
+  // is its stored exact id (`ownerId`); `ownerLinkId` names it only while that exact
+  // identity is among the targets. With no agent owner (pending/failed read, Owner,
+  // Unassigned) there is no owner: a comment goes only to whom it mentions. The
+  // project's owner (its manager) is never the file's.
+  const storedOwner = own.ownership?.owner ?? null;
+  const ownerId = storedOwner?.kind === "agent"
+    ? storedOwner.direct?.agentId ?? storedOwner.recipient?.targetId ?? storedOwner.id
+    : null;
   const ownerDelivery = useMemo<CommentDelivery | null>(() => {
     if (!delivery) return null;
     if (ownerTarget?.direct || (!ownerTarget &&
-      (own.ownership?.owner?.direct || delivery.targets.some((target) => target.direct)))) {
-      const storedDirect = own.ownership?.owner?.direct ?? null;
-      const healedDirect =
-        storedDirect &&
-        ownerTarget?.direct &&
-        (storedDirect.agentId !== ownerTarget.direct.agentId ||
-          storedDirect.gatewayUrl !== ownerTarget.direct.gatewayUrl ||
-          storedDirect.providerId !== ownerTarget.direct.providerId ||
-          storedDirect.node !== ownerTarget.direct.node)
-          ? { endpoint: storedDirect, label: own.ownership!.owner!.label }
-          : null;
+      (storedOwner?.direct || delivery.targets.some((target) => target.direct)))) {
+      // T-981 r3 (real-app C): the owner leads, and every other live roster agent can be
+      // @mentioned as on any thread (the shared mention targets read `rosterTargets`).
+      const roster = deliveryTargetsOf(delivery).filter((target) =>
+        target.direct && target.linkId !== ownerTarget?.linkId);
       return {
         ...delivery,
         fileOwnerOnly: true,
-        ...(healedDirect ? { expectedFileOwner: healedDirect } : {}),
         targets: ownerTarget ? [ownerTarget] : [],
-        askerLinkId: ownerTarget?.linkId ?? null,
+        rosterTargets: roster.filter((target, index) => roster.findIndex((other) => other.linkId === target.linkId) === index),
         projectManagerLinkId: null,
-        assigneeLinkId: null,
-        unavailableReason: ownerTarget ? null : own.ownership?.owner?.kind === "agent"
+        ownerLinkId: ownerTarget?.linkId ?? null,
+        ownerId: own.ownership !== null ? ownerId : null,
+        unavailableReason: ownerTarget ? null : storedOwner?.kind === "agent"
           ? "The assigned file owner is unavailable." : "Assign a file owner to send to an agent.",
       };
     }
@@ -575,24 +539,29 @@ export function useFileOwnership({
       return {
         ...delivery,
         targets: delivery.targets.filter((target) => !target.direct),
-        askerLinkId: ownerTarget.linkId,
         projectManagerLinkId: null,
-        assigneeLinkId: null,
+        ownerLinkId: ownerTarget.linkId,
+        ownerId,
       };
     }
     return {
       ...delivery,
-      askerLinkId: null,
       projectManagerLinkId: null,
-      assigneeLinkId: null,
+      ownerLinkId: null,
+      ownerId: own.ownership !== null ? ownerId : null,
     };
-  }, [delivery, own.ownership, ownerTarget]);
+  }, [delivery, own.ownership, ownerId, ownerTarget, storedOwner]);
+  // The Send reads the delivery as it is at the click (never a copy from an earlier render).
+  const latestDelivery = useRef(ownerDelivery);
+  latestDelivery.current = ownerDelivery;
+  const ownerLabels = useRef<(string | null | undefined)[]>([]);
+  ownerLabels.current = [ownerTarget?.label, owner?.label, owner?.id];
 
   const setOwner = useCallback(
     async (nextOwner: CommentFileOwnerView | null): Promise<boolean> => {
       const { port: writer, path: shown } = visit;
       if (!writer || !shown || typeof writer.setFileOwner !== "function") return false;
-      publish(visit, (current) => ({ ...current, saving: true, error: null, batchError: null }));
+      publish(visit, (current) => ({ ...current, saving: true, error: null, sendError: null }));
       try {
         const result = await writer.setFileOwner(shown, nextOwner);
         publish(visit, (current) => ({
@@ -601,7 +570,7 @@ export function useFileOwnership({
           locallyCleared: nextOwner === null,
           saving: false,
           error: null,
-          lastBatchSent: null,
+          lastSend: null,
         }));
         return true;
       } catch (err) {
@@ -631,110 +600,63 @@ export function useFileOwnership({
     if (count === 0) return;
     publish(visit, (current) => ({
       ...current,
-      batchError: null,
-      lastBatchSent: {
+      sendError: null,
+      lastSend: {
+        humanLocal: true,
         count,
         ownerLabel: owner?.label || "Earl",
-        humanLocal: true,
         entryIds: unsent.map((item) => item.entry.id),
+        results: [],
       },
     }));
   }, [owner?.label, publish, unsent, visit]);
 
-  const batchSendingRef = useRef(false);
-  const sendBatch = useCallback(async (): Promise<FileBatchSendResult | null> => {
+  const sendingRef = useRef(false);
+  const sendWaiting = useCallback(async (): Promise<FileCommentSendResult[] | null> => {
     const { port: sender, path: shown } = visit;
-    if (!sender || !shown || !delivery || !ownerTarget || !canDeliver(sender)) {
-      return null;
-    }
-    if (batchSendingRef.current || own.batchSending) return null;
-    batchSendingRef.current = true;
-    publish(visit, (current) => ({ ...current, batchSending: true, batchError: null }));
+    if (!sender || !shown || !latestDelivery.current || !canSend(sender)) return null;
+    if (sendingRef.current) return null;
+    sendingRef.current = true;
+    publish(visit, (current) => ({ ...current, sending: true, sendError: null }));
     try {
-      const pending =
+      const listed =
         typeof sender.listFileUnsent === "function"
-          ? await sender.listFileUnsent(shown)
+          ? (await sender.listFileUnsent(shown)).filter(isWaitingFileComment)
           : unsentFileComments(marks);
-      if (!pending.length) {
-        publish(visit, (current) => ({ ...current, batchSending: false }));
+      if (!listed.length) {
+        publish(visit, (current) => ({ ...current, sending: false }));
         return null;
       }
-      const result = await sendFileCommentsBatch({
-        path: shown,
-        items: pending,
+      const results = await sendFileComments({
         port: sender,
-        delivery: ownerDelivery ?? delivery,
-        target: ownerTarget,
+        delivery: () => latestDelivery.current,
+        items: listed,
+        ownerLabels: ownerLabels.current,
       });
       publish(visit, (current) => ({
         ...current,
-        batchSending: false,
-        batchError: result.error,
-        lastBatchSent:
-          result.status === "accepted" && result.sentCount > 0
-            ? {
-                count: result.sentCount,
-                ownerLabel: formatOwnerDisplay(owner),
-                humanLocal: false,
-                entryIds: pending.map((item) => item.entry.id),
-              }
-            : current.lastBatchSent,
+        sending: false,
+        lastSend: {
+          humanLocal: false,
+          count: results.filter((result) => result.sent.length > 0).length,
+          ownerLabel: formatOwnerDisplay(owner),
+          entryIds: listed.map((item) => item.entry.id),
+          results,
+        },
       }));
       if (typeof sender.listFileUnsent === "function") {
         void readUnsent(visit);
       }
       onCommentsUpdated?.();
-      return result;
+      return results;
     } catch (err) {
       const message = err instanceof Error ? err.message : "Could not send comments.";
-      publish(visit, (current) => ({
-        ...current,
-        batchSending: false,
-        batchError: message,
-      }));
-      return {
-        status: "refused",
-        sentCount: 0,
-        admittedCount: 0,
-        error: message,
-        skippedMismatchedAliases: [],
-      };
+      publish(visit, (current) => ({ ...current, sending: false, sendError: message }));
+      return null;
     } finally {
-      batchSendingRef.current = false;
+      sendingRef.current = false;
     }
-  }, [delivery, marks, onCommentsUpdated, own.batchSending, owner, ownerDelivery, ownerTarget, publish, readUnsent, visit]);
-
-  const clearStuckBatch = useCallback(async (): Promise<boolean> => {
-    const { port: sender, path: shown } = visit;
-    if (!sender || !shown || typeof sender.resetDelivery !== "function") return false;
-    const stuck = unsentPartition.retargetableMismatched;
-    if (!stuck.length) return false;
-    publish(visit, (current) => ({ ...current, batchSending: true, batchError: null }));
-    try {
-      for (const item of stuck) {
-        await sender.resetDelivery(item.entry.id);
-      }
-      publish(visit, (current) => ({ ...current, batchSending: false, batchError: null }));
-      if (typeof sender.listFileUnsent === "function") {
-        await readUnsent(visit);
-      }
-      onCommentsUpdated?.();
-      return true;
-    } catch (err) {
-      publish(visit, (current) => ({
-        ...current,
-        batchSending: false,
-        batchError: err instanceof Error ? err.message : "Could not clear stuck comments.",
-      }));
-      return false;
-    }
-  }, [onCommentsUpdated, publish, readUnsent, unsentPartition.retargetableMismatched, visit]);
-
-  const retargetAndSendBatch = useCallback(async (): Promise<FileBatchSendResult | null> => {
-    const cleared = await clearStuckBatch();
-    if (!cleared) return null;
-    return sendBatch();
-  }, [clearStuckBatch, sendBatch]);
+  }, [marks, onCommentsUpdated, owner, publish, readUnsent, visit]);
 
   return {
     path,
@@ -746,19 +668,13 @@ export function useFileOwnership({
     ownerTarget,
     pmTarget,
     unsent,
-    freshCount: unsentPartition.freshItems.length,
-    retryCount: unsentPartition.frozenSameOwner.length,
-    otherOwnerCount: unsentPartition.mismatchedItems.length,
-    retargetableOtherCount: unsentPartition.retargetableMismatched.length,
-    lastBatchSent: own.lastBatchSent,
-    batchSending: own.batchSending,
-    batchError: own.batchError,
+    lastSend: own.lastSend,
+    sending: own.sending,
+    sendError: own.sendError,
     ownerDelivery,
     setOwner,
     assignPm,
-    sendBatch,
-    clearStuckBatch,
-    retargetAndSendBatch,
+    sendWaiting,
     saveLocalForHuman,
   };
 }

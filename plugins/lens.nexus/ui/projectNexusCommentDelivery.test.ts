@@ -84,6 +84,19 @@ async function deliver(responses: Record<string, unknown>, target = link()) {
 }
 
 describe("Nexus comment delivery", () => {
+  it("tags a dictated DM without rewriting its thread envelope or delivery key", async () => {
+    const { ctx, invoke } = fakeCtx(connected({ dm_agent: { status: "accepted", messageId: "m_voice" } }));
+    const voiceContext = { before: "before", selection: "", after: "", cue: "sorry" } as const;
+    const binding = createProjectNexusIntegrationBinding(new NexusUi(ctx));
+    await binding.commentDelivery!.send({
+      link: link(), message: MESSAGE, idempotencyKey: "lens-comment:snap-1", voiceContext,
+    });
+    expect(invoke).toHaveBeenCalledWith("dm_agent", {
+      agentId: "a_triage", name: "triage", expectedGatewayUrl: GATEWAY,
+      message: MESSAGE, idempotencyKey: "lens-comment:snap-1",
+      metadata: { origin: "voice", voiceContext },
+    });
+  });
   it("DMs the linked agent by its stable id on the link's Gateway and returns the receipt", async () => {
     const { result, dms } = await deliver(
       connected({ dm_agent: { status: "accepted", messageId: "m_42", reason: "" } }),

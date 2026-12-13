@@ -6,6 +6,8 @@
 // links are passed into this rail contribution, channels stay in the truthful
 // global group. Each Agent row opens the agent's SESSION (the operator's direct
 // line; there are no DMs).
+import { usePhoneLayout, usePhonePeekGesture } from "@/ui/design/utils/phonePeek";
+import { requestAgentSheet } from "../agentSheetIntent";
 import {
   memo,
   useCallback,
@@ -204,6 +206,7 @@ export function makeRailSection(ui: NexusUi) {
     // so a status update redraws only the single row that changed.
     const snapshot = useNexusFleetSnapshot(ui.store, filter.presence !== "online");
     const offline = Boolean(snapshot.gatewayOffline);
+    const previewGateway = ui.store.phoneRosterPreviewGateway;
     const compactionSubscribe = ui.sessionStream?.subscribeCompactionState;
     const getCompactionRevision = ui.sessionStream?.getCompactionLiveRevision;
     const fallbackSubscribe = ui.sessionStream?.subscribe ?? NOOP_SUBSCRIBE;
@@ -541,7 +544,32 @@ export function makeRailSection(ui: NexusUi) {
       });
     }, [ui.store]);
 
-    const handleOpenAgent = useCallback((member: NexusMember) => {
+    // Navigation only: avoid live-successor resolution, draft transfer and
+    // Brief opening. The linked conversation waits for the actual roster.
+    const previewAgent = useCallback((member: NexusMember) => {
+      const current = ui.store.getSnapshot();
+      if (!previewGateway || previewGateway !== ui.store.phoneRosterPreviewGateway ||
+          current.sourceEpoch !== capturedSourceEpoch || isRemoteMember(member) ||
+          !member.agentId?.trim() || !member.sessionId.trim()) return;
+      const matching = current.members.filter(row => !isRemoteMember(row) &&
+        row.agentId === member.agentId && row.sessionId === member.sessionId);
+      if (matching.length !== 1 || matching[0] !== member) return;
+      ui.openConversation("session", member.name, {
+        agentId: member.agentId, sessionId: member.sessionId, gatewayUrl: previewGateway,
+      }, { moveToRegion: true });
+    }, [ui, previewGateway, capturedSourceEpoch]);
+
+    const handleOpenAgent = useCallback((member: NexusMember, sheet?: SheetSource) => {
+      if (sheet) {
+        const target = resolveCurrentAgentOpenAuthority({
+          snapshot: ui.store.getSnapshot(), member,
+          capturedGatewayUrl: sheet.gatewayUrl, capturedSourceEpoch: sheet.epoch,
+        });
+        if (!target) return;
+        ui.openAgentSession(target.name, target.authority);
+        requestAgentSheet(target.authority, sheet.epoch);
+        return;
+      }
       const { offline: isOffline, peekGateway: gateway } = agentLatestRef.current;
       if (isOffline) {
         ui.openAgentSession(member.name, {
@@ -724,6 +752,7 @@ export function makeRailSection(ui: NexusUi) {
     }, []);
 
     const handleOpenChannel = useCallback((name: string) => {
+      if (ui.store.phoneRosterPreviewGateway) return;
       ui.openConversation("thread", name);
     }, [ui]);
 
@@ -921,7 +950,7 @@ export function makeRailSection(ui: NexusUi) {
             (lifecycleAvail.isOperatorStopped || lifecycleAvail.isStopped),
           )}
           renaming={rowRenaming}
-          onOpen={handleOpenAgent}
+          onOpen={previewGateway ? previewAgent : handleOpenAgent}
           onOpenBrief={
             typeof ui.openAgentBrief === "function"
               ? handleOpenAgentBrief
@@ -978,7 +1007,7 @@ export function makeRailSection(ui: NexusUi) {
                 data-testid="nexus-rail-new-agent"
                 title="New agent"
                 aria-label="New agent"
-                disabled={offline}
+                disabled={offline || Boolean(previewGateway)}
                 onClick={(event) => {
                   event.stopPropagation();
                   setLaunchOpen(true);
@@ -1114,7 +1143,7 @@ export function makeRailSection(ui: NexusUi) {
               className="nx-rail-add"
               title="New channel"
               aria-label="New channel"
-              disabled={offline}
+              disabled={offline || Boolean(previewGateway)}
               onClick={(event) => {
                 event.stopPropagation();
                 setModalOpen(true);
@@ -1153,7 +1182,7 @@ export function makeRailSection(ui: NexusUi) {
                       peekScope={peekScope}
                       memberCount={thread.members.length}
                       unreadMark={threadUnread}
-                      readOnly={offline}
+                      readOnly={offline || Boolean(previewGateway)}
                       renaming={
                         !offline && renaming?.name === thread.name
                           ? renaming
@@ -1534,6 +1563,7 @@ function EditChannelModal({
   );
 }
 
+type SheetSource = { gatewayUrl: string; epoch: number };
 type AgentRowProps = {
   member: NexusMember;
   runtime?: NexusRuntime | null;
@@ -1558,7 +1588,7 @@ type AgentRowProps = {
   operatorStopped?: boolean;
   stopped?: boolean;
   renaming: AgentRenameState;
-  onOpen: (member: NexusMember) => void;
+  onOpen: (member: NexusMember, sheet?: SheetSource) => void;
   onOpenBrief?: (member: NexusMember) => void;
   onOpenInMain: (member: NexusMember) => void;
   onOpenAsTabInMain: (member: NexusMember) => void;
@@ -1805,6 +1835,16 @@ const AgentRow = memo(function AgentRow({
     : initialActivityEnabled;
   const [menuOpen, setMenuOpen] = useState(false);
   const triggerBtnRef = useRef<HTMLButtonElement | null>(null);
+  const phone = usePhoneLayout();
+  const canHold = phone && !readOnly && allowRemoteOwner && !!gatewayUrl && !!member.agentId && !!member.sessionId;
+  const menuAnchor = useRef<HTMLSpanElement>(null);
+  const { gesture } = usePhonePeekGesture({
+    enabled: canHold, direct: true, open: false,
+    dismiss() {}, peek() {},
+    menu: () => {
+      if (gatewayUrl) onOpen(member, { gatewayUrl, epoch: sourceEpoch ?? 0 });
+    },
+  });
   const subscribeOwnLane = useCallback(
     (onStoreChange: () => void) => {
       if (!activityEnabled || !sessionStream || !laneKey) {
@@ -1900,9 +1940,10 @@ const AgentRow = memo(function AgentRow({
           suppressOpen={menuOpen}
           onSetJobRole={onSetJobRole ? (jobRoleId) => onSetJobRole(member, jobRoleId) : undefined}
         >
-        <ContextMenuTrigger asChild>
+        <ContextMenuTrigger asChild disabled={canHold}>
           <button
             ref={triggerBtnRef}
+            {...gesture}
             type="button"
             className="nx-sess-open nx-agent-card-row"
             data-unreachable={!readOnly && unreachable ? "true" : undefined}
@@ -2024,6 +2065,8 @@ const AgentRow = memo(function AgentRow({
           </button>
         </ContextMenuTrigger>
         </AgentDetailsPeek>
+        {/* Keep More, without a competing Radix long-press timer on the row. */}
+        {canHold && <ContextMenuTrigger asChild><span hidden ref={menuAnchor} /></ContextMenuTrigger>}
         {!readOnly && (
           <AgentContextMenuContent
             remote={remoteAgent}
@@ -2081,7 +2124,7 @@ const AgentRow = memo(function AgentRow({
           onClick={(event) => {
             event.stopPropagation();
             const rect = event.currentTarget.getBoundingClientRect();
-            triggerBtnRef.current?.dispatchEvent(
+            (menuAnchor.current ?? triggerBtnRef.current)?.dispatchEvent(
               new MouseEvent("contextmenu", {
                 bubbles: true,
                 cancelable: true,
@@ -2148,6 +2191,7 @@ const ChannelRow = memo(function ChannelRow({
   onRenameKeyDown,
   onRenameBlur,
 }: ChannelRowProps) {
+  const phone = usePhoneLayout();
   if (renaming?.name === name) {
     const errorId = `nx-chan-rename-error-${name}`;
     return (
@@ -2184,13 +2228,13 @@ const ChannelRow = memo(function ChannelRow({
   // B-039: Unread dot when unseen; member count in the same trailing slot otherwise.
   return (
     <div className="nx-chan-item">
-      <PeekFor channel={name} scope={peekScope}>
+      <PeekFor channel={phone ? undefined : name} scope={peekScope}>
         <button
           type="button"
           className="nx-chan-row"
           data-nxv-ch={name}
           onClick={() => onOpen(name)}
-          onContextMenu={(event) => onContextMenu(name, event)}
+          onContextMenu={(event) => readOnly ? event.preventDefault() : onContextMenu(name, event)}
         >
           <span className="nx-hash">#</span>
           <span className="nx-name">{name}</span>

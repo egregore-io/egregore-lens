@@ -12,12 +12,14 @@ import {
   type SurfaceInstance,
   type TileNode,
 } from "@/ui/workbench/protocol";
-import { placementForRegion } from "@/ui/workbench/frame/surfaceFrameLayout";
+import { placementForRegion, usesRailStripSeat } from "@/ui/workbench/frame/surfaceFrameLayout";
+import { surfaceForDisplay } from "@/ui/workbench/surfaces/surfaceForDisplay";
 
 import { SplitHandle } from "./SplitHandle";
 import { TileFrame } from "./TileFrame";
 import { PaneTabStrip } from "./PaneTabStrip";
 import { usePhoneLayout } from "@/ui/design/utils/phonePeek";
+import { usePhoneDrawerClose } from "./PhoneDrawerContext";
 import { leafTabIds, paneShowsTabStrip } from "@/ui/workbench/protocol/paneTabs";
 import { isPaneTabDragActive, subscribePaneTabDrag } from "./paneTabStripModel";
 import "./tiling.css";
@@ -116,6 +118,7 @@ export function TiledRegion({
 }) {
   const tabDragActive = useSyncExternalStore(subscribePaneTabDrag, isPaneTabDragActive, isPaneTabDragActive);
   const phone = usePhoneLayout();
+  const inDrawer = !!usePhoneDrawerClose();
   if (isTileLeaf(node)) {
     const tabSurfaceIds = leafSurfaceIds(node);
     const maximizedSurfaceId = port.state.maximized?.surfaceId;
@@ -128,7 +131,7 @@ export function TiledRegion({
         : activeSurfaceId && tabSurfaceIds.includes(activeSurfaceId)
           ? activeSurfaceId
           : node.surfaceId;
-    const surface = port.state.surfaces[visibleSurfaceId];
+    const surface = surfaceForDisplay(port.state.surfaces[visibleSurfaceId]);
     if (!surface) return null;
     const isMaximized = port.state.maximized?.surfaceId === surface.id;
     const placement = placementForRegion(renderContext.regionId, isRoot);
@@ -158,7 +161,7 @@ export function TiledRegion({
           // Alone in the right rail (no pair), the row is seated at the end
           // of the rail's tab strip, which is the rail's header (v23 B-074).
           // Expanded, a rail pane keeps its own row so Restore is on it.
-          seat={!phone && placement === "rail" && isRoot && !isMaximized ? "header" : "tile"}
+          seat={inDrawer || (!phone && placement === "rail" && isRoot && !isMaximized && usesRailStripSeat(surface)) ? "header" : "tile"}
           tabStrip={
             !phone && workArea && paneShowsTabStrip(port.state, node, tabDragActive) ? (
               <PaneTabStrip leaf={node} port={port} visibleSurfaceId={surface.id} />

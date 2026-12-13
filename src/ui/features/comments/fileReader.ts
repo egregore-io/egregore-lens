@@ -13,7 +13,7 @@ export {
   type CodeLineThread,
 } from "./codeLineComments";
 export { FileCommentMarks, type FileCommentMarksProps } from "./FileCommentMarks";
-export { FileCommentPanel, type FileCommentPanelProps } from "./FileCommentPanel";
+export { FileCommentPanel, FileNotesRail, type FileCommentPanelProps } from "./FileCommentPanel";
 export { FileOwnerChip, FileOwnerMenuContent, type FileOwnerChipProps, type FileOwnerMenuContentProps } from "./FileOwnerChip";
 export { FileOwnershipBar, type FileOwnershipBarProps } from "./FileOwnershipBar";
 export {
@@ -27,18 +27,17 @@ export {
   fileOwnerForTarget,
   type FileLastWriterHint,
   type FileOwnerAutoPickCandidate,
+  type FileLastSend,
   type FileOwnershipController,
 } from "./useFileOwnership";
 export {
-  batchIdempotencyKey,
-  formatBatchCommentMessage,
-  sendFileCommentsBatch,
+  isWaitingFileComment,
+  sendFileComments,
   unsentFileComments,
-  type AdmittedBatchItem,
-  type FileBatchSendResult,
+  type FileCommentSendResult,
   type UnsentFileComment,
-} from "./batchSendFileComments";
-export { canDeliver } from "./useCommentThreads";
+} from "./sendFileComments";
+export { canSend } from "./sendComment";
 export { useFileComments, type FileCommentMark, type FileCommentsState } from "./useFileComments";
 export {
   detachedListItem,

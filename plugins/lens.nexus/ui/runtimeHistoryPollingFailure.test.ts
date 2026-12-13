@@ -17,7 +17,8 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-function setup() {
+function setup(withLanes = false) {
+  const gaps = new Map<string, (reason: string) => void>();
   let sourceGeneration: string | undefined;
   let readHistory: (args: Record<string, unknown>) => Promise<unknown> = async () => { throw unavailable; };
   const listeners = new Map<string, (payload: unknown) => void>();
@@ -38,6 +39,12 @@ function setup() {
   });
   const fail = vi.fn();
   const ctx = { backend: { invoke }, fail,
+    lanes: withLanes ? {
+      async subscribe(lane: string, _listener: unknown, options: { onGap(reason: string): void }) {
+        gaps.set(lane, options.onGap);
+        return { ack: { ok: true }, close: () => gaps.delete(lane) };
+      },
+    } : undefined,
     events: { on: (stream: string, listener: (payload: unknown) => void) => {
       listeners.set(stream, listener);
       return () => { listeners.delete(stream); };
@@ -61,13 +68,31 @@ function setup() {
     });
     await vi.advanceTimersByTimeAsync(16);
   };
-  return { ui, invoke, fail, historyReads,
+  return { ui, invoke, fail, historyReads, gaps,
     setHistory: (read: typeof readHistory) => { readHistory = read; },
     setSourceGeneration: (value: string) => { sourceGeneration = value; },
     emit,
     pushTranscript,
   };
 }
+
+it("recovers a dropped phone history read on lane reset without Retry or new messages", async () => {
+  const { ui, fail, historyReads, gaps, setHistory } = setup(true);
+  const errors: Array<string | null> = [];
+  await ui.store.refresh();
+  ui.retainSessionObserver("one", one.sessionId, one);
+  ui.subscribeSessionHistory(ui.sessionLaneKey("one", one), error => errors.push(error));
+  setHistory(async () => { throw Object.assign(new Error("transport lost"), { code: "LENS_DISCONNECTED" }); });
+  await ui.bootstrapSession("one", one.sessionId, true, one).catch(fail);
+  expect(historyReads()).toHaveLength(1);
+  setHistory(async () => page);
+  gaps.get("lens.nexus/transcripts")!("reset");
+  await vi.advanceTimersByTimeAsync(20);
+  expect(historyReads()).toHaveLength(2);
+  expect(errors.filter(Boolean)).toEqual([]);
+  expect(fail).not.toHaveBeenCalled();
+  expect(ui.sessionConversationRows("one", "me", one).some(row => row.body === "Live one")).toBe(true);
+});
 
 it("reports a permanent push-driven read failure once and bounds reads while retaining inline and live state", async () => {
   const { ui, fail, historyReads, emit, pushTranscript, invoke } = setup();

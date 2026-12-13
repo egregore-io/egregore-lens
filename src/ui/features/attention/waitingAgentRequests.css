@@ -21,6 +21,24 @@
     min-width: 0;
   }
 
+  .lens-waiting-toast .lens-waiting-inline-actions {
+    flex-wrap: wrap;
+    max-height: 40dvh;
+    overflow-y: auto;
+  }
+
+  .lens-waiting-inline-actions .lens-composer-auxbar-control-btn {
+    max-width: 100%;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    height: auto;
+    min-height: 2rem;
+  }
+
+  @media (pointer: coarse) {
+    .lens-waiting-inline-actions .lens-composer-auxbar-control-btn { min-height: 44px; }
+  }
+
   .lens-waiting-switcher {
     gap: .15rem;
     margin: -.15rem -.2rem var(--lens-space-2) -.15rem;

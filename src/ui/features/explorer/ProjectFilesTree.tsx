@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useState } from "react";
+import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ChevronDown, ChevronRight, FileText, Folder, FolderGit2 } from "lucide-react";
 import { LENS_PROJECTS_REFRESH_EVENT } from "@/lib/protocol";
 import type { FileTreeNode } from "@/lib/types";
@@ -66,11 +66,15 @@ export interface ProjectFilesTreeNavigation {
   collapse?: ProjectFilesTreeRequest | null;
   /** Open files carry a dot in the tree (files-v5a). */
   openPaths?: readonly string[];
+  /** Expanded project ids & folder paths restored across remounts and restarts. */
+  expandedIds?: readonly string[];
+  /** Called when a project or folder branch is expanded or collapsed. */
+  onToggleExpanded?: (id: string, open: boolean) => void;
   /** A folder was opened (by the operator or a reveal) or closed. */
   onFolderChange?: (change: { path: string; open: boolean; linkedRoot: boolean }) => void;
 }
 
-const TreeNavigation = createContext<ProjectFilesTreeNavigation>({});
+const TreeNavigation = createContext<ProjectFilesTreeNavigation & { directOpenOnTap?: boolean }>({});
 
 /** True when `path` sits strictly below the folder `folder`. */
 export function isBelowFolder(path: string, folder: string): boolean {
@@ -82,9 +86,18 @@ export function ProjectFilesTree({
   onOpenFile,
   activePath,
   navigation,
-}: ProjectFilesTreeProps & { navigation?: ProjectFilesTreeNavigation }) {
+  followVisit,
+  directOpenOnTap,
+}: ProjectFilesTreeProps & {
+  navigation?: ProjectFilesTreeNavigation;
+  followVisit?: number;
+  directOpenOnTap?: boolean;
+}) {
+  // Leave disclosure state alone between visits, including after a manual collapse.
+  const follow = useMemo(() => activePath && followVisit !== undefined
+    ? { path: activePath, nonce: followVisit } : null, [activePath, followVisit]);
   return (
-    <TreeNavigation.Provider value={navigation ?? {}}>
+    <TreeNavigation.Provider value={{ ...navigation, reveal: navigation?.reveal ?? follow, directOpenOnTap }}>
       <ProjectFilesTreeRoot onOpenFile={onOpenFile} activePath={activePath} />
     </TreeNavigation.Provider>
   );
@@ -92,8 +105,15 @@ export function ProjectFilesTree({
 
 function ProjectFilesTreeRoot({ onOpenFile, activePath }: ProjectFilesTreeProps) {
   const runtime = useLensRuntimeOptional();
+  const { reveal, expandedIds, onToggleExpanded } = useContext(TreeNavigation);
   const [revision, setRevision] = useState(0);
-  const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set());
+  const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set(expandedIds ?? []));
+  // Persistence belongs to the latest committed host. A new callback or
+  // expansion snapshot must not reissue a reveal or undo a user's toggle.
+  const latest = useRef({ expanded, onToggleExpanded, reveal });
+  useLayoutEffect(() => {
+    latest.current = { expanded, onToggleExpanded, reveal };
+  }, [expanded, onToggleExpanded, reveal]);
   const canBrowse = typeof runtime?.projects?.list === "function"
     && typeof runtime?.projects?.get === "function"
     && typeof runtime?.workspace?.readTree === "function";
@@ -111,7 +131,6 @@ function ProjectFilesTreeRoot({ onOpenFile, activePath }: ProjectFilesTreeProps)
     return () => window.removeEventListener(LENS_PROJECTS_REFRESH_EVENT, refresh);
   }, []);
 
-  const { reveal } = useContext(TreeNavigation);
   const projects = state.status === "ready" ? state.value : null;
   const get = runtime?.projects?.get;
   useEffect(() => {
@@ -119,30 +138,31 @@ function ProjectFilesTreeRoot({ onOpenFile, activePath }: ProjectFilesTreeProps)
     let live = true;
     // Open each project that links a folder above the revealed path. A
     // project's own folders open themselves from the same reveal request.
-    void Promise.all(projects.map(async (project) => {
-      try {
-        const detail = await get(project.id);
-        const owns = detail.project.id === project.id && (detail.resources ?? []).some((resource) =>
-          isLinkedWorkspace(resource, project.id) && revealOpens(reveal, resource.path));
-        return owns ? project.id : null;
-      } catch {
-        return null;
-      }
-    })).then((ids) => {
-      const owning = ids.filter((id): id is string => Boolean(id));
-      if (!live || owning.length === 0) return;
-      setExpanded((previous) => new Set([...previous, ...owning]));
-    });
+    for (const project of projects) {
+      // A mounted ProjectFolders already follows the reveal via context.
+      if (latest.current.expanded.has(project.id)) continue;
+      void Promise.resolve().then(() => get(project.id)).then((detail) => {
+        if (!live || latest.current.reveal !== reveal ||
+            detail.project.id !== project.id || latest.current.expanded.has(project.id)) return;
+        if ((detail.resources ?? []).some((resource) =>
+          isLinkedWorkspace(resource, project.id) && revealOpens(reveal, resource.path))) {
+          setExpanded((previous) => previous.has(project.id) ? previous : new Set(previous).add(project.id));
+          latest.current.onToggleExpanded?.(project.id, true);
+        }
+      }).catch(() => { /* A failed lookup must not block a different project's reveal. */ });
+    }
     return () => { live = false; };
   }, [get, projects, reveal]);
 
   const toggleProject = (id: string) => {
+    const willOpen = !expanded.has(id);
     setExpanded((previous) => {
       const next = new Set(previous);
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
+      if (willOpen) next.add(id);
+      else next.delete(id);
       return next;
     });
+    onToggleExpanded?.(id, willOpen);
   };
 
   return (
@@ -229,21 +249,30 @@ function DirectoryBranch({
   path: string; name: string; projectId: string; readTree: ReadTree;
   linkedRoot?: boolean; repository?: boolean; initiallyOpen?: boolean;
 }) {
-  const { reveal, collapse, onFolderChange } = useContext(TreeNavigation);
+  const { reveal, collapse, expandedIds, onToggleExpanded, onFolderChange } = useContext(TreeNavigation);
   const [open, setOpenState] = useState(
-    Boolean(initiallyOpen) || revealOpens(reveal, path),
+    Boolean(initiallyOpen) ||
+      revealOpens(reveal, path) ||
+      Boolean(expandedIds?.includes(path)),
   );
   const setOpen = (next: boolean) => {
     setOpenState(next);
+    onToggleExpanded?.(path, next);
     onFolderChange?.({ path, open: next, linkedRoot });
   };
   useEffect(() => {
-    if (revealOpens(reveal, path)) setOpenState(true);
+    if (revealOpens(reveal, path)) {
+      setOpenState(true);
+      onToggleExpanded?.(path, true);
+    }
     // Only a new request moves the branch; the operator's toggles stay put.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [reveal]);
   useEffect(() => {
-    if (collapse && withoutTrailingSlash(collapse.path) === withoutTrailingSlash(path)) setOpenState(false);
+    if (collapse && withoutTrailingSlash(collapse.path) === withoutTrailingSlash(path)) {
+      setOpenState(false);
+      onToggleExpanded?.(path, false);
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [collapse]);
   return (
@@ -339,32 +368,37 @@ function DirectoryChildren({ path, projectId, readTree, linkedRoot, activePath, 
 function ProjectFile({ entry, phone, projectId, activePath, onOpenFile, open }: ProjectFilesTreeProps & {
   entry: FileTreeNode; phone: boolean; projectId: string; open?: boolean;
 }) {
+  const { reveal, directOpenOnTap } = useContext(TreeNavigation);
+  const rowRef = useRef<HTMLButtonElement>(null);
+  useLayoutEffect(() => {
+    if (reveal?.path === entry.path && activePath === entry.path) {
+      rowRef.current?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+    }
+  }, [activePath, entry.path, reveal]);
   const openFile = () => onOpenFile(entry.path);
   const button = (
-    <button type="button" className="editor-project-files-row editor-project-files-file"
+    <button ref={rowRef} type="button" className="editor-project-files-row editor-project-files-file"
       aria-current={entry.path === activePath ? "true" : undefined} title={entry.name} onClick={openFile}>
       <FileText aria-hidden="true" />
       <span>{entry.name}</span>
       {open && <i className="editor-project-files-open-dot" aria-label="Open" title="Open in a tab" />}
     </button>
   );
-  return (
-    <li>
-      {phone ? (
-        <FileRowPeek path={entry.path} projectId={projectId} onOpen={openFile}>
-          <ContextMenu>
-            <ContextMenuTrigger asChild>{button}</ContextMenuTrigger>
-            <ContextMenuContent>
-              <ContextMenuItem onSelect={openFile}>Open</ContextMenuItem>
-              <ContextMenuItem onSelect={() => void navigator.clipboard?.writeText(entry.path).catch(() => undefined)}>
-                Copy path
-              </ContextMenuItem>
-            </ContextMenuContent>
-          </ContextMenu>
-        </FileRowPeek>
-      ) : button}
-    </li>
+  if (!phone) return <li>{button}</li>;
+  const menu = (
+    <ContextMenu>
+      <ContextMenuTrigger asChild>{button}</ContextMenuTrigger>
+      <ContextMenuContent>
+        <ContextMenuItem onSelect={openFile}>Open</ContextMenuItem>
+        <ContextMenuItem onSelect={() => void navigator.clipboard?.writeText(entry.path).catch(() => undefined)}>
+          Copy path
+        </ContextMenuItem>
+      </ContextMenuContent>
+    </ContextMenu>
   );
+  return <li>{directOpenOnTap ? menu : (
+    <FileRowPeek path={entry.path} projectId={projectId} onOpen={openFile}>{menu}</FileRowPeek>
+  )}</li>;
 }
 
 function BranchButton({ name, open, repository, onClick }: {

@@ -172,7 +172,9 @@ BUILT_INS = [
     ("backlog", "not_started"),
     ("todo", "not_started"),
     ("in_progress", "active"),
+    ("paused", "waiting"),
     ("in_review", "review"),
+    ("ready", "review"),
     ("blocked", "waiting"),
     ("done", "done"),
     ("cancelled", "dropped"),
@@ -250,7 +252,7 @@ def test_status_writes_accept_only_this_scopes_columns(tmp_path: Path, events: A
         _create(egregoreProjectId=beta, status=qa)
     message = str(refused.value)
     assert qa in message or "choose one of" in message
-    assert "choose one of: backlog, todo, in_progress, in_review, blocked, done, cancelled" in message
+    assert "choose one of: backlog, todo, in_progress, paused, in_review, ready, blocked, done, cancelled" in message
     with pytest.raises(RuntimeError, match="choose one of"):
         _update(item.id, {"status": "finished"})
     assert _raw(tmp_path, item.id)[:2] == (qa, qa)

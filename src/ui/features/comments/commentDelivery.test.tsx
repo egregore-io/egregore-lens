@@ -11,7 +11,6 @@ import { createTestRuntime } from "@/runtime/implementations/testRuntime";
 import {
   addCommentRecipient,
   openCommentThread,
-  recordCommentReceipt,
   type PersistedActionItem,
 } from "@/runtime/implementations/tauriDomains";
 import {
@@ -19,7 +18,7 @@ import {
   domainActionItemsRuntime,
   domainCommentsRuntime,
 } from "@/runtime/agui/__tests__/fakeActionItemsBackend";
-import { fileOwnerRecipient, type CommentReceiptInputView, type CommentSubjectInput } from "@/ports/comments/CommentsPort";
+import { fileOwnerRecipient, type CommentSubjectInput } from "@/ports/comments/CommentsPort";
 import { createRuntimeCommentsPort } from "@/ports/comments/runtimeCommentsPort";
 import type {
   CommentDelivery,
@@ -50,7 +49,7 @@ type Send = (target: CommentDeliveryTarget, message: { text: string; key: string
 
 function delivery(fields: Partial<CommentDelivery> & { send?: Send } = {}): CommentDelivery & { send: ReturnType<typeof vi.fn> } {
   const send = vi.fn(fields.send ?? (async () => ({ status: "accepted", providerId: "lens.nexus", messageId: "m_42" })));
-  return { targets: [COORDINATOR, WORKER], projectManagerLinkId: null, assigneeLinkId: null, unavailableReason: null, ...fields, send } as never;
+  return { targets: [COORDINATOR, WORKER], projectManagerLinkId: null, ownerLinkId: null, unavailableReason: null, ...fields, send } as never;
 }
 
 function Bridge({ children }: { children?: ReactNode }) {
@@ -72,9 +71,48 @@ function row(alias: string) {
   return screen.getByRole("listitem", { name: `Comment ${alias}` });
 }
 
+/**
+ * T-981: who a comment goes to is chosen by @mention (the recipient picker is retired).
+ * Type `before` and "@query" into the field, the caret at the end, and pick the first
+ * match with Enter, as a person does.
+ */
+async function mentionIn(field: HTMLElement, before: string, query: string) {
+  const area = field as HTMLTextAreaElement;
+  const value = `${before}@${query}`;
+  fireEvent.change(area, { target: { value } });
+  area.setSelectionRange(value.length, value.length);
+  fireEvent.keyDown(area, { key: "Enter" });
+  await flush();
+}
+
+/**
+ * Owner 12-10: the owner's chip LEADS the field while writing (absent when there is no
+ * owner, or while the text itself mentions the owner).
+ */
+function leading(field: HTMLElement): (string | null)[] {
+  const holder = field.closest(".lens-comments-mention-field");
+  return [...(holder?.querySelectorAll<HTMLElement>(
+    ".lens-comments-mention-ink .lens-comments-mention-lead .lens-comments-mention-chip[data-owner='true']",
+  ) ?? [])].map((chip) => chip.getAttribute("data-mention"));
+}
+
 async function startThread(body: string, sendName: string) {
   fireEvent.change(await screen.findByRole("textbox", { name: "Start a comment thread" }), { target: { value: body } });
-  fireEvent.click(screen.getByRole("button", { name: sendName }));
+  fireEvent.click(sendName.startsWith("Save") ? screen.getByRole("button", { name: sendName }) : plainSend(sendName));
+}
+
+// Owner 12-10: no sticky membership. A mention sends this comment to the agent and never
+// makes them a standing recipient of the thread, so no Send says anyone joins it.
+const JOIN_WORDS = /later comments|joins/i;
+function checkPlain(button: HTMLElement): HTMLElement {
+  expect(button.getAttribute("title") ?? "").not.toMatch(JOIN_WORDS);
+  return button;
+}
+function plainSend(name: string | RegExp): HTMLElement {
+  return checkPlain(screen.getByRole("button", { name }));
+}
+async function findPlainSend(name: string | RegExp): Promise<HTMLElement> {
+  return checkPlain(await screen.findByRole("button", { name }));
 }
 
 beforeEach(() => {
@@ -102,10 +140,14 @@ afterEach(async () => {
 });
 
 describe("CommentThreads: choosing who a comment goes to", () => {
-  it("sends a standalone file comment to its exact owner without registering a project recipient", async () => {
+  it("a projectless file thread goes to its file owner plus its own mentions, owner first, one Nexus send each", async () => {
     const direct = { providerId: "lens.nexus", gatewayUrl: COORDINATOR.recipient.source, agentId: "a_box", node: "peer" };
-    const target: CommentDeliveryTarget = {
+    const owner: CommentDeliveryTarget = {
       linkId: "owner-box", label: "box@peer", recipient: fileOwnerRecipient(direct), direct, state: "online",
+    };
+    const workerDirect = { providerId: "lens.nexus", gatewayUrl: COORDINATOR.recipient.source, agentId: "a_bravo", node: null };
+    const rosterWorker: CommentDeliveryTarget = {
+      linkId: "direct-bravo", label: "bravo", recipient: fileOwnerRecipient(workerDirect), direct: workerDirect, unlinked: true, state: "online",
     };
     const projectless: CommentSubjectInput = {
       kind: "file", path: "/standalone/note.md",
@@ -113,110 +155,48 @@ describe("CommentThreads: choosing who a comment goes to", () => {
     };
     const store = createRuntimeCommentsPort(domainCommentsRuntime());
     const addRecipient = vi.fn(store.addRecipient);
-    const admitForDelivery = vi.fn(async (entryId: string) => ({
-      entryId, entryAlias: "TH-1#1", replayed: false,
-      recipients: [{ snapshotId: "direct-snapshot", recipient: target.recipient,
-        label: target.label, deliveryState: null, message: "file comment envelope" }],
-    }));
-    const recordReceipt = vi.fn(async () => {});
-    const host = delivery({ targets: [target], fileOwnerOnly: true, askerLinkId: target.linkId });
-    render(<CommentThreads subject={projectless} delivery={host}
-      port={{ ...store, addRecipient, admitForDelivery, recordReceipt }} />);
-    await startThread("Please edit this paragraph", "Send first comment of a new comment thread to box@peer");
-    await waitFor(() => expect(recordReceipt).toHaveBeenCalledWith("direct-snapshot", {
-      state: "accepted_by_bus", providerId: "lens.nexus", messageId: "m_42",
-    }));
-    expect(admitForDelivery).toHaveBeenCalledWith(expect.any(String), [], { fileOwner: direct });
+    const addressEntry = vi.fn(store.addressEntry);
+    const host = delivery({ targets: [owner], rosterTargets: [rosterWorker], fileOwnerOnly: true, ownerLinkId: owner.linkId, ownerId: "a_box" });
+    render(<CommentThreads subject={projectless} delivery={host} port={{ ...store, addRecipient, addressEntry }} />);
+    await startThread("@bravo @box@peer please edit this paragraph", "Send first comment of a new comment thread to box@peer and bravo");
+    await within(await screen.findByRole("listitem", { name: "Comment TH-1#1" })).findByText(/Sent to @box@peer @bob/);
+    expect(addressEntry).toHaveBeenCalledTimes(1);
+    expect(addressEntry.mock.calls[0]![1].map((item) => [item.label, item.agentId])).toEqual([["box@peer", "a_box"], ["bravo", "a_bravo"]]);
     expect(addRecipient).not.toHaveBeenCalled();
-    expect(host.send).toHaveBeenCalledWith(target, { key: "lens-comment:direct-snapshot", text: "file comment envelope" });
+    expect(host.send.mock.calls.map(([target]) => target.linkId)).toEqual(["owner-box", "direct-bravo"]);
+    for (const [, message] of host.send.mock.calls) {
+      expect(Object.keys(message).sort()).toEqual(["key", "text"]);
+      expect(JSON.parse(message.text)).toMatchObject({ type: "message-thread", payload: { content: "@bravo @box@peer please edit this paragraph" } });
+    }
   });
 
-  it.each(["unknown receipt", "receipt write failure"])("retries a frozen standalone send after changing owner (%s)", async (phase) => {
+  it("a file's owner changed since the last comment: the next Send goes to the owner as it is now; nothing is re-sent", async () => {
     const owner = (agentId: string, label: string, node: string | null): CommentDeliveryTarget => {
       const direct = { providerId: "lens.nexus", gatewayUrl: COORDINATOR.recipient.source, agentId, node };
       return { linkId: label, label, direct, recipient: fileOwnerRecipient(direct), state: "online" };
     };
     const original = owner("a_shared", "box@peer", "peer");
-    const next = owner("a_shared", "box", null);
+    const next = owner("a_next", "box", null);
     const projectless: CommentSubjectInput = {
       kind: "file", path: "/standalone/retry.md",
       placement: { startLine: 1, endLine: 1, block: "paragraph", anchor: "Editable text" },
     };
-    const store = createRuntimeCommentsPort(domainCommentsRuntime());
-    const snapshots = new Map<string, { target: CommentDeliveryTarget; snapshotId: string; message: string }>();
-    const receipts = new Map<string, CommentReceiptInputView>();
-    const port = {
-      ...store,
-      async listThreads(...args: Parameters<typeof store.listThreads>) {
-        const page = await store.listThreads(...args);
-        return { ...page, threads: page.threads.map((thread) => ({
-          ...thread, entries: thread.entries.map((entry) => {
-            const saved = snapshots.get(entry.id);
-            const receipt = saved && receipts.get(saved.snapshotId);
-            if (!saved || !receipt) return entry;
-            return { ...entry, delivery: [{
-              snapshotId: saved.snapshotId, threadRecipientId: `row-${saved.snapshotId}`,
-              recipient: saved.target.recipient, recipientLabel: saved.target.label,
-              targetId: saved.target.recipient.targetId, state: receipt.state,
-              detail: receipt.state === "accepted_by_bus" ? "" : receipt.detail,
-              messageId: receipt.state === "accepted_by_bus" ? receipt.messageId : null,
-            }] };
-          }),
-        })) };
-      },
-      admitForDelivery: vi.fn<typeof store.admitForDelivery>(async (entryId, recipients, options) => {
-        expect(recipients).toEqual([]);
-        const target = options?.fileOwner?.node === "peer" ? original : next;
-        const prior = snapshots.get(entryId);
-        if (prior && prior.target !== target) throw new Error("The original recipient is frozen");
-        const saved = prior ?? { target, snapshotId: `snap-${entryId}`, message: `file envelope ${entryId}` };
-        snapshots.set(entryId, saved);
-        return { entryId, entryAlias: "", replayed: Boolean(prior), recipients: [{
-          snapshotId: saved.snapshotId, recipient: saved.target.recipient, label: saved.target.label,
-          deliveryState: receipts.get(saved.snapshotId)?.state ?? null, message: saved.message,
-        }] };
-      }),
-      recordReceipt: vi.fn(async (snapshotId: string, receipt: CommentReceiptInputView) => {
-        if (phase === "receipt write failure" && !receipts.size && receipt.state !== "accepted_by_bus") {
-          throw new Error("Receipt write interrupted");
-        }
-        receipts.set(snapshotId, receipt);
-      }),
-    };
-    const resolveFileOwnerRetry = vi.fn((identity: CommentDeliveryTarget["recipient"]) =>
-      identity.targetId === original.recipient.targetId ? original : null);
-    const host = delivery({ fileOwnerOnly: true, targets: [original], askerLinkId: original.linkId, resolveFileOwnerRetry });
+    const host = delivery({ fileOwnerOnly: true, targets: [original], ownerLinkId: original.linkId, ownerId: "a_shared" });
     host.send.mockResolvedValueOnce({ status: "unknown", reason: "Reply lost" });
-    const renderOwner = (target: CommentDeliveryTarget) => <CommentThreads subject={projectless}
-      port={port} delivery={{ ...host, targets: [target], askerLinkId: target.linkId }} />;
-    const { rerender } = render(renderOwner(original));
+    const renderOwner = (target: CommentDeliveryTarget, ownerId: string) => <CommentThreads subject={projectless}
+      delivery={{ ...host, targets: [target], ownerLinkId: target.linkId, ownerId }} />;
+    const { rerender } = render(renderOwner(original, "a_shared"));
     await startThread("First note", "Send first comment of a new comment thread to box@peer");
-    const retry = await screen.findByRole("button", { name: "Send TH-1#1 to box@peer again" });
-    expect(host.send).toHaveBeenCalledTimes(1);
-    expect(resolveFileOwnerRetry).not.toHaveBeenCalled();
+    const first = await screen.findByRole("listitem", { name: "Comment TH-1#1" });
+    await within(first).findByText("Not sent to @box@peer: Reply lost");
+    expect(within(first).queryByRole("button", { name: /again|retry/i })).toBeNull();
 
-    rerender(renderOwner(next));
-    if (phase === "unknown receipt") {
-      resolveFileOwnerRetry.mockReturnValueOnce(null);
-      fireEvent.click(retry);
-      await screen.findByTitle("The comment’s original file owner is no longer available.");
-      expect(host.send).toHaveBeenCalledTimes(1);
-    }
-    fireEvent.click(screen.getByRole("button", { name: "Send TH-1#1 to box@peer again" }));
-    await waitFor(() => expect(host.send).toHaveBeenCalledTimes(2));
-    expect(resolveFileOwnerRetry).toHaveBeenCalledWith(original.recipient);
-    expect(host.send.mock.calls[1]).toEqual(host.send.mock.calls[0]);
-    expect(port.admitForDelivery.mock.calls[1]).toEqual(port.admitForDelivery.mock.calls[0]);
-    await waitFor(() => expect(port.recordReceipt).toHaveBeenLastCalledWith(
-      host.send.mock.calls[0][1].key.replace("lens-comment:", ""),
-      { state: "accepted_by_bus", messageId: "m_42", providerId: "lens.nexus" },
-    ));
-
+    rerender(renderOwner(next, "a_next"));
     const input = await screen.findByRole("textbox", { name: "Comment on TH-1" });
     fireEvent.change(input, { target: { value: "New note" } });
     fireEvent.click(screen.getByRole("button", { name: "Send comment on TH-1 to box" }));
-    await waitFor(() => expect(host.send).toHaveBeenCalledTimes(3));
-    expect(host.send.mock.calls[2][0]).toEqual(next);
+    await waitFor(() => expect(host.send).toHaveBeenCalledTimes(2));
+    expect(host.send.mock.calls[1][0]).toEqual(next);
   });
 
   it("shows the selected agent's name from its own project link, with its id only on hover", async () => {
@@ -242,7 +222,9 @@ describe("CommentThreads: choosing who a comment goes to", () => {
     expect(wire("comments.reply_status")).toEqual([]);
   });
 
-  it("keeps a new draft editable until its project default is known", async () => {
+  // Owner 12-10: who it goes to is the owner (a task's assignee) plus its mentions; the
+  // draft waits, editable, until the delivery (and so its owner) is known.
+  it("keeps a new draft editable until its owner is known", async () => {
     const emptyReason = "No agent is linked to this project yet.";
     const host = delivery({ targets: [], loading: true, unavailableReason: emptyReason });
     const { rerender } = render(<CommentThreads subject={subject} delivery={host} />);
@@ -254,7 +236,7 @@ describe("CommentThreads: choosing who a comment goes to", () => {
     expect(wire("comments.thread_open")).toEqual([]);
     expect((draft as HTMLTextAreaElement).value).toBe("Check the release");
 
-    rerender(<CommentThreads subject={subject} delivery={{ ...host, loading: false, targets: [COORDINATOR], projectManagerLinkId: COORDINATOR.linkId }} />);
+    rerender(<CommentThreads subject={subject} delivery={{ ...host, loading: false, targets: [COORDINATOR], ownerLinkId: COORDINATOR.linkId }} />);
     fireEvent.keyDown(draft, { key: "Enter", ctrlKey: true });
     await waitFor(() => expect(host.send).toHaveBeenCalledTimes(1));
     expect(host.send.mock.calls[0][0]).toEqual(COORDINATOR);
@@ -263,14 +245,18 @@ describe("CommentThreads: choosing who a comment goes to", () => {
   it("allows an explicit Save only while waiting for the project's targets", async () => {
     const host = delivery({ targets: [], loading: true });
     render(<CommentThreads subject={subject} delivery={host} />);
-    const choice = await screen.findByRole("combobox", { name: "Send to" });
-    fireEvent.change(choice, { target: { value: "" } });
-    await startThread("For my notes", "Send first comment of a new comment thread");
+    // T-981: no recipient picker; while who it goes to is not known, the composer's own Save only stays.
+    const draft = await screen.findByRole("textbox", { name: "Start a comment thread" });
+    expect(screen.queryByRole("combobox")).toBeNull();
+    fireEvent.change(draft, { target: { value: "For my notes" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save only" }));
     await screen.findByText("Saved as TH-1#1. Not sent to an agent yet.");
     expect(host.send).not.toHaveBeenCalled();
   });
 
-  it.each([false, true])("waits for the initial thread recipient unless the picker overrides it (override %s)", async (override) => {
+  // T-981 (Owner 12-10): a thread's registered row (bravo's) is no default, and the send does not
+  // wait for the thread's rows: the comment goes to the owner plus its mentions at once.
+  it("does not wait for the thread's rows: the owner gets it while they are still being read, never the row's agent", async () => {
     const thread = await openCommentThread({ kind: "task", v: 1, taskId: "a1" });
     await addCommentRecipient(thread.id, {
       project_id: "p1", kind: WORKER.recipient.kind, source: WORKER.recipient.source, target_id: WORKER.recipient.targetId,
@@ -285,42 +271,36 @@ describe("CommentThreads: choosing who a comment goes to", () => {
         return runtime.listRecipients(...args);
       },
     });
-    const host = delivery({ projectManagerLinkId: COORDINATOR.linkId });
+    const host = delivery({ ownerLinkId: COORDINATOR.linkId });
     render(<CommentThreads subject={subject} delivery={host} port={port} />);
     const draft = await screen.findByRole("textbox", { name: "Comment on TH-1" });
     fireEvent.change(draft, { target: { value: "Check the thread" } });
     fireEvent.keyDown(draft, { key: "Enter", ctrlKey: true });
-    await flush();
-    expect(wire("comments.entry_append")).toEqual([]);
-
-    if (override) {
-      // Adapted (explicit-choice cut, Bravo 2026-11-24): while who the thread
-      // goes to is unknown there is no one to pick, and nothing is sent.
-      expect(screen.getByRole("combobox", { name: "Send to" }).querySelector(`option[value="${COORDINATOR.linkId}"]`)).toBeNull();
-      fireEvent.keyDown(draft, { key: "Enter", ctrlKey: true });
-      await flush();
-      expect(wire("comments.entry_append")).toEqual([]);
-    }
-    await act(async () => finish());
-    fireEvent.keyDown(draft, { key: "Enter", ctrlKey: true });
     await waitFor(() => expect(host.send).toHaveBeenCalledTimes(1));
-    expect(host.send.mock.calls[0][0]).toEqual(WORKER);
+    expect(host.send.mock.calls.map(([target]) => target)).toEqual([COORDINATOR]);
+    await act(async () => finish());
   });
 
-  it("defaults to the linked PM before the assignee and falls back when the PM is unlinked", async () => {
-    const host = delivery({ projectManagerLinkId: COORDINATOR.linkId, assigneeLinkId: WORKER.linkId });
+  // Owner 12-10: the owner (the task's assignee) leads; the linked PM is no default, and
+  // without an owner nobody is.
+  it("leads with the owner (the assignee), never the linked PM, and has no default without an owner", async () => {
+    const host = delivery({ projectManagerLinkId: COORDINATOR.linkId, ownerLinkId: WORKER.linkId });
     const { rerender } = render(<CommentThreads subject={subject} delivery={host} />);
-    const picker = (await screen.findByRole("combobox", { name: "Send to" })) as HTMLSelectElement;
-    expect(picker.value).toBe(COORDINATOR.linkId);
+    // The owner's chip leads inside the field.
+    const draft = await screen.findByRole("textbox", { name: "Start a comment thread" });
+    fireEvent.change(draft, { target: { value: "Check the release" } });
+    await waitFor(() => expect(leading(draft)).toEqual(["bravo"]));
 
     rerender(<CommentThreads subject={subject} delivery={{ ...host, targets: [WORKER] }} />);
-    expect(picker.value).toBe(WORKER.linkId);
-    rerender(<CommentThreads subject={subject} delivery={{ ...host, targets: [WORKER], assigneeLinkId: null }} />);
-    expect(picker.value).toBe("");
+    expect(leading(draft)).toEqual(["bravo"]);
+    rerender(<CommentThreads subject={subject} delivery={{ ...host, targets: [COORDINATOR, WORKER], ownerLinkId: null }} />);
+    expect(leading(draft)).toEqual([]);
     expect(host.send).not.toHaveBeenCalled();
   });
 
-  it("prefers the thread's single exact recipient, even with the same agent ID linked on two gateways", async () => {
+  // Owner 12-10: a thread's registered rows are no default (no sticky membership), and the
+  // project manager is never one in their place: with no owner and no mention, Save only.
+  it("never defaults to the thread's registered rows, even with the same agent ID linked on two gateways, nor to the PM in their place", async () => {
     const thread = await openCommentThread({ kind: "task", v: 1, taskId: "a1" });
     await addCommentRecipient(thread.id, {
       project_id: "p1", kind: WORKER.recipient.kind, source: WORKER.recipient.source, target_id: WORKER.recipient.targetId,
@@ -331,80 +311,71 @@ describe("CommentThreads: choosing who a comment goes to", () => {
     const otherWorker = { ...WORKER, linkId: "another-bravo", recipient: { ...WORKER.recipient, source: "other-gateway" } };
     const host = delivery({ projectManagerLinkId: COORDINATOR.linkId, targets: [COORDINATOR, otherWorker, WORKER] });
     const { rerender } = render(<CommentThreads subject={subject} delivery={host} />);
-    const picker = (await screen.findByRole("combobox", { name: "Send to" })) as HTMLSelectElement;
-    // Adapted (explicit-choice successor, Bravo 2026-11-24): the thread's
-    // registered rows are counted BEFORE filtering to linked agents, so two
-    // rows (one linked) ask for a choice: no default, and never the project
-    // manager in their place, whichever of them is linked.
-    await screen.findByText("Several agents are on this thread. Choose who this comment goes to.");
-    expect(picker.value).toBe(" ");
+    const draft = await screen.findByRole("textbox", { name: "Comment on TH-1" });
+    fireEvent.change(draft, { target: { value: "Which one?" } });
+    // No "choose" prompt either: nobody is asked to pick among the thread's rows.
+    await flush();
+    expect(screen.queryByText(/Several agents are on this thread/)).toBeNull();
+    expect(leading(draft)).toEqual([]);
     const restoredWorker = { ...otherWorker, recipient: { ...WORKER.recipient, source: "archived-gateway" } };
     rerender(<CommentThreads subject={subject} delivery={{ ...host, targets: [COORDINATOR, restoredWorker, WORKER] }} />);
-    expect(picker.value).toBe(" ");
+    expect(leading(draft)).toEqual([]);
     rerender(<CommentThreads subject={subject} delivery={{ ...host, targets: [COORDINATOR, otherWorker] }} />);
-    expect(picker.value).toBe(" ");
-    // Only the exact registered BRAVO can be chosen for this comment.
-    expect([...picker.options].map((option) => option.value)).toEqual([" ", ""]);
+    expect(leading(draft)).toEqual([]);
+    // Nothing goes anywhere until the person mentions someone: the comment is only saved.
+    fireEvent.keyDown(draft, { key: "Enter", ctrlKey: true });
+    await flush();
+    await flush();
+    expect(wire("comments.entry_append")).toHaveLength(1);
+    expect(wire("comments.entry_admit")).toEqual([]);
+    expect(host.send).not.toHaveBeenCalled();
   });
 
-  it("sends to the picked agent instead of the PM", async () => {
+  // Owner 12-10: the project manager is no default (only the owner is); a comment goes to
+  // whom it mentions, and the field's chips are who it goes to.
+  it("sends to the mentioned agent only; the PM, who is not the owner, does not get it", async () => {
     const host = delivery({ projectManagerLinkId: COORDINATOR.linkId });
     render(<CommentThreads subject={subject} delivery={host} />);
-    const picker = (await screen.findByRole("combobox", { name: "Send to" })) as HTMLSelectElement;
-    expect(picker.value).toBe(COORDINATOR.linkId);
-    fireEvent.change(picker, { target: { value: WORKER.linkId } });
-    await startThread("For Bravo", "Add bravo to thread and send (Send first comment of a new comment thread)");
+    const draft = await screen.findByRole("textbox", { name: "Start a comment thread" });
+    fireEvent.change(draft, { target: { value: "For Bravo" } });
+    await flush();
+    expect(leading(draft)).toEqual([]);
+    await mentionIn(draft, "For ", "bo");
+    expect(leading(draft)).toEqual([]);
+    fireEvent.click(plainSend("Send first comment of a new comment thread to bravo"));
     await waitFor(() => expect(host.send).toHaveBeenCalledTimes(1));
-    expect(host.send.mock.calls[0][0]).toEqual(WORKER);
+    expect(host.send.mock.calls.map(([target]) => target.label)).toEqual(["bravo"]);
   });
 
-  // Adapted (explicit-choice cut, Bravo 2026-11-24): a thread with a recipient
-  // offers its saved comment to that recipient through its row; the project
-  // manager is no shortcut there (a send never registers someone new).
-  it("honors Save only and lets the saved comment go to the thread's recipient in one click", async () => {
-    const thread = await openCommentThread({ kind: "task", v: 1, taskId: "a1" });
-    await addCommentRecipient(thread.id, {
-      project_id: "p1", kind: WORKER.recipient.kind, source: WORKER.recipient.source, target_id: WORKER.recipient.targetId,
-    });
-    const host = delivery({ projectManagerLinkId: COORDINATOR.linkId });
-    render(<CommentThreads subject={subject} delivery={host} />);
-    const picker = (await screen.findByRole("combobox", { name: "Send to" })) as HTMLSelectElement;
-    await waitFor(() => expect(picker.value).toBe(WORKER.linkId));
-    fireEvent.change(picker, { target: { value: "" } });
-    fireEvent.change(screen.getByRole("textbox", { name: "Comment on TH-1" }), { target: { value: "For later" } });
+  // T-981 (Owner 12-10): no resend in Lens. A comment saved without a send stays a saved,
+  // unsent comment: its row offers no later send, whoever the owner is now.
+  it("a saved, unsent comment offers no later send on its row", async () => {
+    await openCommentThread({ kind: "task", v: 1, taskId: "a1" });
+    const host = delivery({ projectManagerLinkId: COORDINATOR.linkId, ownerLinkId: WORKER.linkId });
+    const { rerender } = render(<CommentThreads subject={subject} delivery={null} />);
+    fireEvent.change(await screen.findByRole("textbox", { name: "Comment on TH-1" }), { target: { value: "For later" } });
     fireEvent.click(screen.getByRole("button", { name: "Send comment on TH-1" }));
     await screen.findByText("Saved as TH-1#1. Not sent to an agent yet.");
-    expect(host.send).not.toHaveBeenCalled();
-
-    const send = within(row("TH-1#1")).getByRole("button", { name: "Send TH-1#1 to bravo" });
-    expect(within(row("TH-1#1")).queryByRole("button", { name: "Send TH-1#1 to triage" })).toBeNull();
-    expect(send.textContent).toBe("Send to bravo");
+    rerender(<CommentThreads subject={subject} delivery={host} />);
+    const draft = screen.getByRole("textbox", { name: "Comment on TH-1" });
+    fireEvent.change(draft, { target: { value: "Next" } });
+    await waitFor(() => expect(leading(draft)).toEqual(["bravo"]));
     const saved = within(row("TH-1#1")).getByTitle("Saved here. Not sent to an agent yet.");
     expect(saved.textContent).toBe("not sent");
-    expect(saved.querySelector("svg")).not.toBeNull();
-    expect(saved.parentElement?.contains(send)).toBe(true);
-    const adds = wire("comments.recipient_add").length;
-    fireEvent.click(send);
-    await waitFor(() => expect(host.send).toHaveBeenCalledTimes(1));
-    expect(host.send.mock.calls[0][0]).toEqual(WORKER);
-    expect(wire("comments.entry_admit")).toEqual([
-      // The send carries the membership it was decided on: the store refuses it inside its write when that changed.
-      { entry_id: "entry-1", recipients: [{ thread_recipient_id: "recipient-1", label: "bravo" }], expected_membership: { active: ["recipient-1"], removed: [] },
-        // ... and the exact link chosen at the click (successor 4).
-        expected_links: [{ link_id: "link-b", recipient: { project_id: "p1", kind: "nexus-agent", source: "http://127.0.0.1:4100", target_id: "a_bravo" } }] },
-    ]);
-    expect(wire("comments.recipient_add")).toHaveLength(adds);
-    // The row's send left the draft's own default as it was.
-    expect(picker.value).toBe(WORKER.linkId);
+    expect(within(row("TH-1#1")).queryByRole("button", { name: /^Send TH-1#1/ })).toBeNull();
+    expect(host.send).not.toHaveBeenCalled();
   });
 
-  it("shows the target before sending: the exact assignee preselected, Save only first, presence words", async () => {
-    render(<CommentThreads subject={subject} delivery={delivery({ assigneeLinkId: "link-t" })} />);
+  // Owner 12-10: the exact assignee (the owner) is shown before sending as the chip
+  // leading the field, and on Send.
+  it("shows the target before sending: the exact assignee as the leading owner chip and on Send", async () => {
+    render(<CommentThreads subject={subject} delivery={delivery({ ownerLinkId: "link-t" })} />);
 
-    const picker = (await screen.findByRole("combobox", { name: "Send to" })) as HTMLSelectElement;
-    expect(picker.value).toBe("link-t");
-    expect([...picker.options].map((option) => option.text)).toEqual(["Save only", "triage", "bravo (offline)"]);
-    expect(screen.getByRole("button", { name: "Add triage to thread and send (Send first comment of a new comment thread)" })).toBeTruthy();
+    const draft = await screen.findByRole("textbox", { name: "Start a comment thread" });
+    fireEvent.change(draft, { target: { value: "Check this" } });
+    await waitFor(() => expect(leading(draft)).toEqual(["triage"]));
+    expect(screen.queryByRole("combobox")).toBeNull();
+    expect(plainSend("Send first comment of a new comment thread to triage")).toBeTruthy();
   });
 
   it("never picks a target silently: without an exact assignee, Send saves only", async () => {
@@ -414,10 +385,11 @@ describe("CommentThreads: choosing who a comment goes to", () => {
         <CommentThreads subject={subject} delivery={host} />
       </Bridge>,
     );
-    const picker = (await screen.findByRole("combobox", { name: "Send to" })) as HTMLSelectElement;
-    expect(picker.value).toBe("");
-
-    await startThread("Check the redirect", "Send first comment of a new comment thread");
+    // No owner, so no chip leads the field.
+    const draft = await screen.findByRole("textbox", { name: "Start a comment thread" });
+    fireEvent.change(draft, { target: { value: "Check the redirect" } });
+    expect(leading(draft)).toEqual([]);
+    fireEvent.click(screen.getByRole("button", { name: "Send first comment of a new comment thread" }));
     await screen.findByText("Saved as TH-1#1. Not sent to an agent yet.");
     expect(within(row("TH-1#1")).getByText(NOT_SENT_MARKER)).toBeTruthy();
     expect(wire("comments.entry_admit")).toEqual([]);
@@ -425,10 +397,15 @@ describe("CommentThreads: choosing who a comment goes to", () => {
     // No target chosen for this comment thread: the unsent comment offers no send.
     expect(within(row("TH-1#1")).queryByRole("button", { name: /^Send TH-1#1 to/ })).toBeNull();
 
-    // Choosing a target offers it on the saved comment, explicitly.
-    fireEvent.change(screen.getByRole("combobox", { name: "Send to" }), { target: { value: "link-b" } });
-    fireEvent.click(within(row("TH-1#1")).getByRole("button", { name: "Add bravo to thread and send TH-1#1" }));
-    await waitFor(() => expect(within(row("TH-1#1")).getByTitle("bravo: Sent · m_42")).toBeTruthy());
+    // Owner 12-10: a mention in the next comment chooses that comment's target, explicitly;
+    // it never carries over to the saved one (which still offers no send).
+    const reply = screen.getByRole("textbox", { name: "Comment on TH-1" });
+    await mentionIn(reply, "", "bo");
+    expect(within(row("TH-1#1")).queryByRole("button", { name: /^Send TH-1#1 to/ })).toBeNull();
+    expect(host.send).not.toHaveBeenCalled();
+    fireEvent.change(reply, { target: { value: "@bravo please check the redirect" } });
+    fireEvent.click(plainSend("Send comment on TH-1 to bravo"));
+    await within(await screen.findByRole("listitem", { name: "Comment TH-1#2" })).findByText(/Sent to @bob/);
     expect(host.send).toHaveBeenCalledWith(WORKER, expect.objectContaining({ key: expect.stringMatching(/^lens-comment:snap-/) }));
   });
 
@@ -455,39 +432,42 @@ describe("CommentThreads: the recipient control in the compact panel (file and d
   const compact = (host: CommentDelivery) => (
     <CommentThreads subject={subject} delivery={host} presentation="discussion" marks />
   );
-  async function openPicker() {
-    fireEvent.click(await screen.findByRole("button", { name: /^Change recipient/ }));
-    return screen.findByRole("group", { name: "Send to" });
-  }
-  const checkbox = (group: HTMLElement, name: string) => within(group).getByRole("checkbox", { name }) as HTMLInputElement;
+  // T-981: the compact recipient control ("Change recipient", its checklist) is retired;
+  // who it goes to is the default (trailing chip in the field) plus the @mentioned agents.
+  const newDraft = () => screen.findByRole<HTMLTextAreaElement>("textbox", { name: "Start a comment thread" });
 
-  it("scratch: retries second recipient using the frozen complete admission", async () => {
+  it("a refused second recipient shows Nexus's words in the compact panel; there is no Retry and one address write", async () => {
     const host = delivery({ targets:[COORDINATOR, WORKER], projectManagerLinkId: COORDINATOR.linkId,
       send: async(target) => target === WORKER ? {status:"refused", reason:"fixture offline"} : {status:"accepted", providerId:"fake", messageId:"m1"} });
     render(<Bridge>{compact(host)}</Bridge>);
-    const group = await openPicker();
-    fireEvent.click(checkbox(group, "bravo"));
-    fireEvent.keyDown(group, {key:"Escape"});
-    await startThread("fixture", "Add triage and bravo to thread and send");
-    fireEvent.click(await screen.findByRole("button", {name:"Send TH-1#1 to bravo again"}));
-    await waitFor(() => expect(wire("comments.entry_admit")).toHaveLength(2));
-    expect(wire("comments.entry_admit").map(x => (x.recipients as unknown[]).length)).toEqual([2,2]);
+    const draft = await newDraft();
+    await mentionIn(draft, "fixture ", "tri");
+    await mentionIn(draft, "fixture @triage ", "bo");
+    fireEvent.click(plainSend("Send to triage and bravo"));
+    await screen.findByText("Not sent to @bravo: fixture offline");
+    expect(screen.queryByRole("button", { name: /again|retry/i })).toBeNull();
+    expect(wire("comments.entry_address")).toHaveLength(1);
+    expect((wire("comments.entry_address")[0]!.recipients as unknown[]).length).toBe(2);
+    expect(host.send).toHaveBeenCalledTimes(2);
   });
 
   it("scratch: unlinking the explicitly picked target does not substitute the manager", async () => {
     const host = delivery({ targets:[COORDINATOR, WORKER], projectManagerLinkId: COORDINATOR.linkId });
     const {rerender} = render(compact(host));
-    const group = await openPicker();
-    fireEvent.click(checkbox(group, "triage"));
-    fireEvent.click(checkbox(group, "bravo"));
-    fireEvent.keyDown(group, {key:"Escape"});
-    expect(await screen.findByRole("button", {name:"Add bravo to thread and send"})).toBeTruthy();
-    const draft = screen.getByRole("textbox", {name:"Start a comment thread"});
-    fireEvent.change(draft, {target:{value:"fixture for bravo"}});
+    const draft = await newDraft();
+    await mentionIn(draft, "fixture for ", "bo");
+    // The project manager is no default (Owner 12-10): the Send names bravo alone.
+    expect(await findPlainSend("Send to bravo")).toBeTruthy();
     rerender(compact({...host, targets:[COORDINATOR]}));
+    // Owner 12-10: who it goes to is read from the text each time. "@bravo" names no linked
+    // agent now, so the composer says it only saves; the manager is never put in his place.
+    expect(await screen.findByRole("button", { name: "Save comment" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /^Send to/ })).toBeNull();
     fireEvent.keyDown(draft, {key:"Enter",ctrlKey:true});
     await flush(); await flush();
     expect(host.send.mock.calls.map(([target]) => target.label)).toEqual([]);
+    expect(wire("comments.recipient_add")).toEqual([]);
+    expect(wire("comments.entry_admit")).toEqual([]);
   });
 
   it("scratch: stops further recipients after a store refusal", async () => {
@@ -495,28 +475,31 @@ describe("CommentThreads: the recipient control in the compact panel (file and d
       backend.comments.refuse("unknown comment schema"); return {status:"accepted",providerId:"fake",messageId:"m1"};
     }});
     render(<Bridge>{compact(host)}</Bridge>);
-    const group=await openPicker();
-    fireEvent.click(checkbox(group,"bravo"));
-    fireEvent.keyDown(group,{key:"Escape"});
-    await startThread("fixture","Add triage and bravo to thread and send");
+    const draft = await newDraft();
+    await mentionIn(draft, "fixture ", "tri");
+    await mentionIn(draft, "fixture @triage ", "bo");
+    fireEvent.click(plainSend("Send to triage and bravo"));
     await waitFor(() => expect(wire("comments.receipt_record").length).toBeGreaterThan(0));
     await flush(); await flush();
     expect(host.send.mock.calls.map(([target]) => target.label)).toEqual(["triage"]);
   });
 
   it("scratch: a fresh thread does not inherit the previous draft override", async () => {
-    const host=delivery({targets:[COORDINATOR, WORKER],projectManagerLinkId:COORDINATOR.linkId});
+    const host=delivery({targets:[COORDINATOR, WORKER],projectManagerLinkId:COORDINATOR.linkId, ownerLinkId: COORDINATOR.linkId});
     render(compact(host));
-    const group=await openPicker();
-    fireEvent.click(checkbox(group,"triage")); fireEvent.click(checkbox(group,"bravo"));
-    fireEvent.keyDown(group,{key:"Escape"});
-    await startThread("comment for bravo","Add bravo to thread and send");
-    await waitFor(() => expect(host.send).toHaveBeenCalledTimes(1));
+    await mentionIn(await newDraft(), "comment for ", "bo");
+    fireEvent.click(plainSend("Send to triage and bravo"));
+    await waitFor(() => expect(host.send.mock.calls.map(([target]) => target.label)).toContain("bravo"));
     fireEvent.click(await screen.findByRole("button",{name:"New comment thread"}));
-    expect(screen.getByRole("button",{name:/^Change recipient/}).getAttribute("aria-label")).toEqual("Change recipient: triage");
+    // The new thread's draft starts from the owner again (triage), not the earlier mention.
+    const fresh = await screen.findByRole<HTMLTextAreaElement>("textbox", { name: "First comment of a new comment thread" });
+    expect(fresh.value).toBe("");
+    fireEvent.change(fresh, { target: { value: "next" } });
+    await waitFor(() => expect(leading(fresh)).toEqual(["triage"]));
+    expect(plainSend("Send to triage")).toBeTruthy();
   });
 
-  it("scratch: full picker shows every recipient used for reply", async () => {
+  it("scratch: the full panel sends a reply only to the registered recipient mentioned", async () => {
     const thread=await openCommentThread({kind:"task", v:1,taskId:"a1"});
     for (const target of [COORDINATOR,WORKER]) {
       await addCommentRecipient(thread.id,{project_id:"p1", kind:target.recipient.kind, source:target.recipient.source,target_id:target.recipient.targetId});
@@ -525,103 +508,105 @@ describe("CommentThreads: the recipient control in the compact panel (file and d
     render(<CommentThreads subject={subject} delivery={host}/>);
     const draft=await screen.findByRole("textbox",{name:"Comment on TH-1"});
     fireEvent.change(draft,{target:{value:"fixture for selected"}});
-    // Adapted (explicit-choice cut, Bravo 2026-11-24): two registered recipients
-    // ask for a choice per comment (no group send, no substitute manager);
-    // what the selector shows is what is sent.
-    const selector = await screen.findByRole<HTMLSelectElement>("combobox", { name: "Send to" });
-    await waitFor(() => expect(selector.querySelectorAll("option[value='link-b']").length).toBe(1));
+    // Owner 12-10: the thread's registered rows are no group send and no default, nor is
+    // the manager; a comment that mentions nobody (and has no owner) is only saved. What
+    // a comment mentions is what is sent, through the agent's existing row.
+    await flush();
+    expect(screen.queryByText(/Several agents are on this thread/)).toBeNull();
+    expect(screen.queryByRole("combobox")).toBeNull();
     fireEvent.keyDown(draft,{key:"Enter",ctrlKey:true});
     await flush(); await flush();
     expect(host.send).not.toHaveBeenCalled();
-    fireEvent.change(selector, { target: { value: COORDINATOR.linkId } });
+    const adds = wire("comments.recipient_add").length;
+    await mentionIn(draft, "fixture for selected ", "tri");
     await screen.findByRole("button", { name: /to trisha$/ });
     fireEvent.keyDown(draft,{key:"Enter",ctrlKey:true});
     await flush(); await flush();
     expect(host.send.mock.calls.map(([target]) => target.label)).toEqual(["triage"]);
+    expect(wire("comments.recipient_add")).toHaveLength(adds);
   });
 
-  it("shows who it goes to (the project manager by default), listed first and marked", async () => {
+  // Owner 12-10: the project manager is no default (no chip leads for them), but the
+  // @ list still has them first and marked.
+  it("shows who it goes to (nobody by default: the PM is no default); the @ list has the PM first and marked", async () => {
     const host = delivery({ targets: [WORKER, RAY, COORDINATOR], projectManagerLinkId: COORDINATOR.linkId });
     render(compact(host));
-    const control = await screen.findByRole("button", { name: /^Change recipient/ });
-    expect(control.textContent).toContain("triage");
-    const group = await openPicker();
-    const names = within(group).getAllByRole("checkbox").map((box) => box.getAttribute("aria-label"));
+    const draft = await newDraft();
+    fireEvent.change(draft, { target: { value: "Who takes this?" } });
+    await flush();
+    expect(leading(draft)).toEqual([]);
+    expect(screen.queryByRole("button", { name: /^Change recipient/ })).toBeNull();
+    const value = "Who takes this? @";
+    fireEvent.change(draft, { target: { value } });
+    draft.setSelectionRange(value.length, value.length);
+    const list = await screen.findByRole("listbox", { name: "Mention an agent" });
+    const names = within(list).getAllByRole("option").map((option) => option.querySelector(".lens-comments-mention-name")?.textContent);
     expect(names).toEqual(["triage", "bravo", "ray"]);
-    expect(checkbox(group, "triage").checked).toBe(true);
-    expect(checkbox(group, "bravo").checked).toBe(false);
-    expect(within(group).getByTitle("Project manager")).toBeTruthy();
+    expect(within(list).getByTitle("Project manager")).toBeTruthy();
+    expect(host.send).not.toHaveBeenCalled();
   });
 
-  it("sends to one other chosen agent instead", async () => {
-    const host = delivery({ targets: [COORDINATOR, WORKER, RAY], projectManagerLinkId: COORDINATOR.linkId });
+  // T-981: choosing another agent INSTEAD of the default was the retired picker's;
+  // with no default, the mentioned agent is the only one it goes to.
+  it("sends to the one mentioned agent when there is no default", async () => {
+    const host = delivery({ targets: [COORDINATOR, WORKER, RAY], projectManagerLinkId: null });
     render(compact(host));
-    const group = await openPicker();
-    fireEvent.click(checkbox(group, "triage"));
-    fireEvent.click(checkbox(group, "ray"));
-    fireEvent.keyDown(group, { key: "Escape" });
-    expect((await screen.findByRole("button", { name: /^Change recipient/ })).textContent).toContain("ray");
-    await startThread("For Ray", "Add ray to thread and send");
+    const draft = await newDraft();
+    fireEvent.change(draft, { target: { value: "For Ray" } });
+    expect(leading(draft)).toEqual([]);
+    await mentionIn(draft, "For ", "ra");
+    fireEvent.click(await findPlainSend("Send to ray"));
     await waitFor(() => expect(host.send).toHaveBeenCalledTimes(1));
     expect(host.send.mock.calls[0][0]).toEqual(RAY);
-    expect(wire("comments.entry_admit")).toHaveLength(1);
+    expect(wire("comments.entry_address")).toHaveLength(1);
   });
 
-  it("sends one comment to several chosen agents in one admission", async () => {
+  it("sends one comment to several mentioned agents: one address write, one send each", async () => {
     const host = delivery({ targets: [COORDINATOR, WORKER, RAY], projectManagerLinkId: COORDINATOR.linkId });
     render(compact(host));
-    const group = await openPicker();
-    fireEvent.click(checkbox(group, "ray"));
-    fireEvent.keyDown(group, { key: "Escape" });
-    await startThread("For both", "Add triage and ray to thread and send");
+    const draft = await newDraft();
+    await mentionIn(draft, "For both ", "tri");
+    await mentionIn(draft, "For both @triage ", "ra");
+    fireEvent.click(plainSend("Send to triage and ray"));
     await waitFor(() => expect(host.send).toHaveBeenCalledTimes(2));
     expect(host.send.mock.calls.map((call) => call[0].label).sort()).toEqual(["ray", "triage"]);
-    const admits = wire("comments.entry_admit");
+    const admits = wire("comments.entry_address");
     expect(admits).toHaveLength(1);
     expect((admits[0]!.recipients as unknown[]).length).toBe(2);
     const keys = host.send.mock.calls.map((call) => call[1].key);
     expect(new Set(keys).size).toBe(2);
   });
 
-  // Adapted (explicit-choice cut, Bravo 2026-11-24): a new recipient joins only
-  // through the explicit, durable "Add <name> to thread" (it sends nothing);
-  // the comment then goes to the one ticked for it. Never a hidden add.
-  it("an existing thread shows its recipients on the same control; adding one is explicit, then the comment goes there", async () => {
+  // Owner 12-10: the owner (here also on the thread) gets every comment; an @mention of an
+  // agent not on the thread sends this comment to them too (their row is only the store's
+  // admission key), and the Send names them. Never a hidden send, never a standing join.
+  it("the owner is the default; a mention sends this comment to another as well, and the Send names them", async () => {
     const thread = await openCommentThread({ kind: "task", v: 1, taskId: "a1" });
     await addCommentRecipient(thread.id, {
       project_id: "p1", kind: WORKER.recipient.kind, source: WORKER.recipient.source, target_id: WORKER.recipient.targetId,
     });
-    const host = delivery({ targets: [COORDINATOR, WORKER, RAY], projectManagerLinkId: COORDINATOR.linkId });
+    const host = delivery({ targets: [COORDINATOR, WORKER, RAY], projectManagerLinkId: COORDINATOR.linkId, ownerLinkId: WORKER.linkId });
     render(compact(host));
-    const control = await waitFor(() => {
-      const button = screen.getByRole("button", { name: /^Change recipient/ });
-      expect(button.textContent).toContain("bravo");
-      return button;
-    });
-    fireEvent.click(control);
-    const group = await screen.findByRole("group", { name: "Send to" });
-    expect(checkbox(group, "bravo").checked).toBe(true);
-    fireEvent.click(within(group).getByRole("button", { name: "Add ray to thread" }));
-    await waitFor(() =>
-      expect(wire("comments.recipient_add").map((args) => (args.recipient as { target_id: string }).target_id)).toContain("a_ray"));
-    expect(host.send).not.toHaveBeenCalled();
-    const after = await screen.findByRole("group", { name: "Send to" });
-    await waitFor(() => expect(checkbox(after, "ray").disabled).toBe(false));
-    fireEvent.click(checkbox(after, "ray"));
-    fireEvent.keyDown(after, { key: "Escape" });
-    const draft = await screen.findByRole("textbox", { name: "Comment on TH-1" });
+    const draft = await screen.findByRole<HTMLTextAreaElement>("textbox", { name: "Comment on TH-1" });
     fireEvent.change(draft, { target: { value: "Ray, take this" } });
-    fireEvent.keyDown(draft, { key: "Enter", ctrlKey: true });
-    await waitFor(() => expect(host.send).toHaveBeenCalledTimes(1));
-    expect(host.send.mock.calls[0][0]).toEqual(RAY);
+    await waitFor(() => expect(leading(draft)).toEqual(["bravo"]));
+    expect(screen.queryByRole("button", { name: /^Change recipient/ })).toBeNull();
+    const adds = wire("comments.recipient_add").length;
+    await mentionIn(draft, "Ray, take this ", "ra");
+    expect(wire("comments.recipient_add")).toHaveLength(adds);
+    expect(host.send).not.toHaveBeenCalled();
+    fireEvent.click(await findPlainSend("Send to bravo and ray"));
+    await waitFor(() => expect(host.send).toHaveBeenCalledTimes(2));
+    expect(host.send.mock.calls.map(([target]) => target.label).sort()).toEqual(["bravo", "ray"]);
+    // Nobody joins the thread by being sent a comment.
+    expect(wire("comments.recipient_add")).toHaveLength(adds);
   });
 
   it("Save only when nothing is chosen", async () => {
-    const host = delivery({ targets: [COORDINATOR, WORKER], projectManagerLinkId: COORDINATOR.linkId });
+    // T-981: nothing chosen = no default and no @mention (unticking the default was the retired picker's).
+    const host = delivery({ targets: [COORDINATOR, WORKER], projectManagerLinkId: null });
     render(compact(host));
-    const group = await openPicker();
-    fireEvent.click(checkbox(group, "triage"));
-    fireEvent.keyDown(group, { key: "Escape" });
+    expect(screen.queryByRole("button", { name: /^Change recipient/ })).toBeNull();
     await startThread("Just a note", "Save comment");
     await flush();
     await flush();
@@ -633,13 +618,10 @@ describe("CommentThreads: an explicit recipient choice is never replaced", () =>
   const compactWith = (host: CommentDelivery, port?: ReturnType<typeof createRuntimeCommentsPort>) => (
     <CommentThreads subject={subject} delivery={host} presentation="discussion" marks {...(port ? { port } : {})} />
   );
-  async function choose(names: { untick?: string[]; tick?: string[] }) {
-    fireEvent.click(await screen.findByRole("button", { name: /^Change recipient/ }));
-    const group = await screen.findByRole("group", { name: "Send to" });
-    for (const name of names.untick ?? []) fireEvent.click(within(group).getByRole("checkbox", { name }));
-    for (const name of names.tick ?? []) fireEvent.click(within(group).getByRole("checkbox", { name }));
-    fireEvent.keyDown(group, { key: "Escape" });
-  }
+  // T-981: the explicit choice is an @mention (the recipient control is retired).
+  const inField = (field: HTMLElement) => [...(field.closest(".lens-comments-mention-field")
+    ?.querySelectorAll<HTMLElement>(".lens-comments-mention-ink .lens-comments-mention-chip") ?? [])]
+    .map((chip) => [chip.getAttribute("data-mention"), chip.getAttribute("data-owner")]);
 
   it("a first comment that failed after its thread opened keeps its explicit recipient for the retry", async () => {
     const runtime = domainCommentsRuntime();
@@ -654,20 +636,24 @@ describe("CommentThreads: an explicit recipient choice is never replaced", () =>
         return runtime.append(...args);
       },
     });
-    const host = delivery({ targets: [COORDINATOR, WORKER], projectManagerLinkId: COORDINATOR.linkId });
+    // No default (no manager): without the carried choice the retry would only save.
+    const host = delivery({ targets: [COORDINATOR, WORKER], projectManagerLinkId: null });
     render(compactWith(host, port));
-    await choose({ untick: ["triage"], tick: ["bravo"] });
-    await startThread("For Bravo only", "Add bravo to thread and send");
+    await mentionIn(await screen.findByRole("textbox", { name: "Start a comment thread" }), "For Bravo only ", "bo");
+    fireEvent.click(plainSend("Send to bravo"));
     // The thread exists; its first comment did not save and its text moved to it.
     const reply = await screen.findByRole("textbox", { name: "Comment on TH-1" });
-    expect((reply as HTMLTextAreaElement).value).toBe("For Bravo only");
+    expect((reply as HTMLTextAreaElement).value).toBe("For Bravo only @bravo ");
+    expect(inField(reply)).toEqual([["bravo", null]]);
     // Once its (empty) membership is read, the explicit choice stands for the retry.
-    await waitFor(() => expect(screen.getByRole("button", { name: /^Change recipient/ }).getAttribute("aria-label")).toBe("Change recipient: bravo"));
+    await findPlainSend("Send to bravo");
     fireEvent.keyDown(reply, { key: "Enter", ctrlKey: true });
     await waitFor(() => expect(host.send).toHaveBeenCalledTimes(1));
     expect(host.send.mock.calls[0][0]).toEqual(WORKER);
   });
 
+  // T-981: an explicit Save only while a default exists was the retired picker's;
+  // with no default, Save carries over to the retry (nothing is sent).
   it("an explicit Save only also carries over to the retry (nothing is sent)", async () => {
     const runtime = domainCommentsRuntime();
     let failOnce = true;
@@ -681,9 +667,9 @@ describe("CommentThreads: an explicit recipient choice is never replaced", () =>
         return runtime.append(...args);
       },
     });
-    const host = delivery({ targets: [COORDINATOR, WORKER], projectManagerLinkId: COORDINATOR.linkId });
+    const host = delivery({ targets: [COORDINATOR, WORKER], projectManagerLinkId: null });
     render(compactWith(host, port));
-    await choose({ untick: ["triage"] });
+    expect(screen.queryByRole("button", { name: /^Change recipient/ })).toBeNull();
     await startThread("A note", "Save comment");
     const reply = await screen.findByRole("textbox", { name: "Comment on TH-1" });
     fireEvent.keyDown(reply, { key: "Enter", ctrlKey: true });
@@ -693,73 +679,183 @@ describe("CommentThreads: an explicit recipient choice is never replaced", () =>
     expect(host.send).not.toHaveBeenCalled();
   });
 
-  it("when the only chosen agent is unlinked, the control stays and offers an explicit Save only", async () => {
+  it("when the only mentioned agent is unlinked, nothing is sent and the composer offers an explicit Save only", async () => {
     const host = delivery({ targets: [WORKER], projectManagerLinkId: null });
     const { rerender } = render(compactWith(host));
-    await choose({ tick: ["bravo"] });
     const draft = await screen.findByRole("textbox", { name: "Start a comment thread" });
-    fireEvent.change(draft, { target: { value: "Was for bravo" } });
+    await mentionIn(draft, "Was for ", "bo");
+    await findPlainSend("Send to bravo");
     rerender(compactWith({ ...host, targets: [] }));
-    fireEvent.keyDown(draft, { key: "Enter", ctrlKey: true });
     await flush();
+    // Owner 12-10: the route is read from the text; with "@bravo" unlinked it names nobody,
+    // so the composer's own action is an explicit Save only, and nothing has opened yet.
     expect(wire("comments.thread_open")).toEqual([]);
-    // Still choosable: Save only, explicitly, without sending.
-    fireEvent.click(screen.getByRole("button", { name: /^Change recipient/ }));
-    fireEvent.click(within(await screen.findByRole("group", { name: "Send to" })).getByRole("button", { name: "Save only" }));
     expect(host.send).not.toHaveBeenCalled();
-    expect(wire("comments.thread_open")).toEqual([]);
+    expect(screen.queryByRole("button", { name: /^Send to/ })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Save comment" }));
     await waitFor(() => expect(wire("comments.entry_append")).toHaveLength(1));
+    expect(wire("comments.entry_admit")).toEqual([]);
     expect(host.send).not.toHaveBeenCalled();
   });
 });
 
+// T-981 (Owner 2026-12-10): "this is just supposed to be a parser: check how many are
+// mentioned, send them all in nexus". Send saves the comment, then resolves its owner (exact
+// id) and every @mention from the host's delivery AT THE CLICK, and hands it to Nexus once per
+// recipient. Each recipient's line is only Nexus's own answer; there is no Retry.
 describe("CommentThreads: sending to an agent", () => {
-  it("shows sending, then the receipt; the agent gets the exact message with a stable key", async () => {
+  const COORDINATOR_OWNER = { ownerLinkId: "link-t", ownerId: "a_triage" };
+
+  it("saves, then sends the owner and each mentioned agent ONE Nexus send of the comment's envelope, owner first", async () => {
     let answer: (outcome: CommentDeliveryOutcome) => void = () => undefined;
     const host = delivery({
-      assigneeLinkId: "link-t",
-      send: () => new Promise<CommentDeliveryOutcome>((resolve) => (answer = resolve)),
+      ...COORDINATOR_OWNER,
+      send: (target) =>
+        target.label === "triage"
+          ? new Promise<CommentDeliveryOutcome>((resolve) => (answer = resolve))
+          : Promise.resolve({ status: "accepted", providerId: "lens.nexus", messageId: "m_bravo" }),
     });
-    render(
-      <Bridge>
-        <CommentThreads subject={subject} delivery={host} />
-      </Bridge>,
-    );
+    render(<Bridge><CommentThreads subject={subject} delivery={host} /></Bridge>);
 
-    await startThread("Can you check the query string?", "Add triage to thread and send (Send first comment of a new comment thread)");
+    await startThread("@bravo can you check the query string? @triage", "Send first comment of a new comment thread to triage and bravo");
     await screen.findByText("Saved as TH-1#1.");
-    await waitFor(() => expect(within(row("TH-1#1")).getByRole("status").textContent).toBe("Sending to triage…"));
-
-    // Registration and admission carry the membership they were decided on (an empty thread, then its own row).
-    // ... and the exact link chosen at the click (successor 4).
-    const COORDINATOR_LINK = { link_id: "link-t", recipient: { project_id: "p1", kind: "nexus-agent", source: "http://127.0.0.1:4100", target_id: "a_triage" } };
-    expect(wire("comments.recipient_add")).toEqual([{ thread_id: "thread-1", recipient: {
-      project_id: "p1", kind: "nexus-agent", source: "http://127.0.0.1:4100", target_id: "a_triage",
-    }, expected_membership: { active: [], removed: [] }, expected_links: [COORDINATOR_LINK] }]);
-    expect(wire("comments.entry_admit")).toEqual([
-      { entry_id: "entry-1", recipients: [{ thread_recipient_id: "recipient-1", label: "triage" }], expected_membership: { active: ["recipient-1"], removed: [] }, expected_links: [COORDINATOR_LINK] },
-    ]);
-    const [target, message] = host.send.mock.calls[0];
-    expect(target).toEqual(COORDINATOR);
-    expect(message.key).toBe("lens-comment:snap-1");
-    expect(JSON.parse(message.text)).toEqual({
-      type: "message-thread",
-      source: "action-board",
-      payload: {
-        id: "T-1/TH-1", type: "task", seq: 0, content: "Can you check the query string?",
-        reply: 'python3 -I /test/lens_thread.py --home /test/data reply T-1/TH-1 "<your reply>"',
-        history: "python3 -I /test/lens_thread.py --home /test/data history T-1/TH-1",
-      },
-    });
-    expect(wire("comments.receipt_record")).toEqual([]);
+    await waitFor(() => expect(within(row("TH-1#1")).getByRole("status").textContent).toBe("Sending to triage, bravo…"));
+    // One store write records who it goes to; no membership, admission or link proof.
+    expect(wire("comments.entry_address")).toEqual([{
+      entry_id: "entry-1",
+      recipients: [
+        { recipient: { project_id: "p1", kind: "nexus-agent", source: "http://127.0.0.1:4100", target_id: "a_triage" }, label: "triage" },
+        { recipient: { project_id: "p1", kind: "nexus-agent", source: "http://127.0.0.1:4100", target_id: "a_bravo" }, label: "bravo" },
+      ],
+    }]);
+    expect(wire("comments.entry_admit")).toEqual([]);
+    expect(wire("comments.recipient_add")).toEqual([]);
 
     await act(async () => answer({ status: "accepted", providerId: "lens.nexus", messageId: "m_42" }));
-    await waitFor(() => expect(within(row("TH-1#1")).getByTitle("triage: Sent · m_42")).toBeTruthy());
-    expect(wire("comments.receipt_record")).toEqual([
-      { entry_recipient_id: "snap-1", state: "accepted_by_bus", provider_id: "lens.nexus", message_id: "m_42" },
-    ]);
+    await within(await screen.findByRole("listitem", { name: "Comment TH-1#1" })).findByText(/Sent to @trisha @bob/);
+    expect(host.send).toHaveBeenCalledTimes(2);
+    expect(host.send.mock.calls.map(([target]) => target)).toEqual([COORDINATOR, WORKER]);
+    for (const [, message] of host.send.mock.calls) {
+      // The comment's text in its message-thread envelope; nothing else is attached.
+      expect(Object.keys(message).sort()).toEqual(["key", "text"]);
+      expect(message.key).toMatch(/^lens-comment:snap-\d+:/);
+      expect(JSON.parse(message.text)).toMatchObject({
+        type: "message-thread",
+        source: "action-board",
+        payload: { id: "T-1/TH-1", type: "task", content: "@bravo can you check the query string? @triage" },
+      });
+    }
+    expect(wire("comments.receipt_record").map(({ state }) => state).sort()).toEqual(["accepted_by_bus", "accepted_by_bus"]);
     expect(within(row("TH-1#1")).queryByText(NOT_SENT_MARKER)).toBeNull();
+  });
+
+  it("the owner's @name leads the saved text when the comment does not mention them", async () => {
+    const host = delivery(COORDINATOR_OWNER);
+    render(<CommentThreads subject={subject} delivery={host} />);
+    await startThread("Can you check the query string?", "Send first comment of a new comment thread to triage");
+    await within(await screen.findByRole("listitem", { name: "Comment TH-1#1" })).findByText(/Sent to @trisha/);
+    expect(host.send).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(host.send.mock.calls[0][1].text).payload.content).toBe("@triage Can you check the query string?");
+  });
+
+  it("shows Nexus's error for that recipient, still sends the others, and offers no Retry; nothing is sent again", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const host = delivery({
+        ...COORDINATOR_OWNER,
+        send: async (target) =>
+          target.label === "bravo"
+            ? { status: "refused", reason: "agent not found" }
+            : { status: "accepted", providerId: "lens.nexus", messageId: "m_t" },
+      });
+      const { rerender } = render(<CommentThreads subject={subject} delivery={host} />);
+      await startThread("@bravo ping", "Send first comment of a new comment thread to triage and bravo");
+      const record = await screen.findByRole("listitem", { name: "Comment TH-1#1" });
+      await within(record).findByText("Not sent to @bravo: agent not found");
+      expect(within(record).getByText(/Sent to @trisha/)).toBeTruthy();
+      expect(within(record).queryByRole("button", { name: /retry|again|retarget|clear/i })).toBeNull();
+      expect(record.textContent).not.toMatch(/Retry|Retarget|stuck/);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(120_000);
+      });
+      rerender(<CommentThreads subject={subject} delivery={{ ...host }} />);
+      await flush();
+      expect(host.send).toHaveBeenCalledTimes(2);
+      expect(wire("comments.entry_address")).toHaveLength(1);
+      expect(wire("comments.receipt_record").find(({ state }) => state === "failed")).toMatchObject({ detail: "agent not found" });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("an @name with no live agent says it isn't a live agent; the others are still sent", async () => {
+    const host = delivery(COORDINATOR_OWNER);
+    render(<CommentThreads subject={subject} delivery={host} />);
+    await startThread("@ghost and @bravo please look", "Send first comment of a new comment thread to triage and bravo");
+    const record = await screen.findByRole("listitem", { name: "Comment TH-1#1" });
+    await within(record).findByText("Not sent to @ghost: @ghost isn't a live agent.");
+    expect(within(record).getByText(/Sent to @trisha @bob/)).toBeTruthy();
+    expect(host.send.mock.calls.map(([target]) => target.label)).toEqual(["triage", "bravo"]);
+  });
+
+  it("never falls back to a name: an owner id that is not live gets nothing and the panel says so", async () => {
+    // The task's owner is a_triage_old; the live agent named triage is another agent.
+    const host = delivery({ ownerLinkId: null, ownerId: "a_triage_old" });
+    render(<CommentThreads subject={subject} delivery={host} />);
+    await startThread("please look", "Send first comment of a new comment thread");
+    const record = await screen.findByRole("listitem", { name: "Comment TH-1#1" });
+    // Never the raw id inline (coordinator 12-10): "Unknown agent", the id only on hover.
+    const line = await within(record).findByText("Not sent to Unknown agent: The owner Unknown agent isn't a live agent, so it was not sent to them.");
+    expect(line.closest("[title]")?.getAttribute("title")).toBe("a_triage_old");
+    expect(record.textContent).not.toContain("a_triage_old");
+    expect(host.send).not.toHaveBeenCalled();
+    expect(wire("comments.entry_address")).toEqual([]);
+  });
+
+  it("resolves at Send from the host's CURRENT delivery: a worker replaced after typing gets it; a gone worker gets nothing", async () => {
+    const host = delivery({});
+    const { rerender } = render(<CommentThreads subject={subject} delivery={host} />);
+    fireEvent.change(await screen.findByRole("textbox", { name: "Start a comment thread" }), { target: { value: "@bravo hi" } });
+    await screen.findByRole("button", { name: "Send first comment of a new comment thread to bravo" });
+    // Typed against the old bravo; another agent is bravo when Send is pressed.
+    const NEW_WORKER: CommentDeliveryTarget = {
+      ...WORKER, linkId: "link-b2", state: "online", recipient: { ...WORKER.recipient, targetId: "a_bravo_2" },
+    };
+    const renamed = { ...host, targets: [COORDINATOR, { ...WORKER, label: "robert" }, NEW_WORKER] };
+    rerender(<CommentThreads subject={subject} delivery={renamed} />);
+    fireEvent.click(screen.getByRole("button", { name: "Send first comment of a new comment thread to bravo" }));
+    await within(await screen.findByRole("listitem", { name: "Comment TH-1#1" })).findByText(/Sent to @bob/);
+    expect(host.send).toHaveBeenCalledTimes(1);
+    expect(host.send.mock.calls[0][0]).toEqual(NEW_WORKER);
+
+    // Bravo is gone by the next Send: nothing goes, and it says so.
+    rerender(<CommentThreads subject={subject} delivery={{ ...host, targets: [COORDINATOR] }} />);
+    const reply = screen.getByRole("textbox", { name: "Comment on TH-1" });
+    fireEvent.change(reply, { target: { value: "@bravo again" } });
+    fireEvent.click(screen.getByRole("button", { name: "Send comment on TH-1" }));
+    await within(await screen.findByRole("listitem", { name: "Comment TH-1#2" })).findByText(
+      "Not sent to @bravo: @bravo isn't a live agent.",
+    );
+    expect(host.send).toHaveBeenCalledTimes(1);
+  });
+
+  it("after a reload, the stored record says Sent to for accepted ones and Nexus's recorded error for failed ones, with no button", async () => {
+    const port = createRuntimeCommentsPort(domainCommentsRuntime());
+    const thread = await port.openThread(subject);
+    const entry = await port.appendComment(thread.id, "@bravo An older comment");
+    const addressed = await port.addressEntry(entry.id, [
+      { recipient: COORDINATOR.recipient, label: "triage" },
+      { recipient: WORKER.recipient, label: "bravo" },
+    ]);
+    await port.recordReceipt(addressed.recipients[0]!.snapshotId, { state: "accepted_by_bus", providerId: "lens.nexus", messageId: "m_1" });
+    await port.recordReceipt(addressed.recipients[1]!.snapshotId, { state: "failed", detail: "agent not found" });
+    const host = delivery(COORDINATOR_OWNER);
+    render(<CommentThreads subject={subject} delivery={host} port={port} />);
+    const record = await screen.findByRole("listitem", { name: "Comment TH-1#1" });
+    await within(record).findByText(/Sent to trisha/);
+    expect(within(record).getByText("Not sent to bravo: agent not found")).toBeTruthy();
+    expect(within(record).queryByRole("button", { name: /^Send |again|retry/i })).toBeNull();
+    expect(host.send).not.toHaveBeenCalled();
   });
 
   it("a comment's text links the tickets it names (references on the comment surface)", async () => {
@@ -772,182 +868,46 @@ describe("CommentThreads: sending to an agent", () => {
     expect(record.textContent).toContain("Blocked until T-31 lands.");
   });
 
-  it("names a historical receipt from its exact link and keeps its original label for replay", async () => {
-    const port = createRuntimeCommentsPort(domainCommentsRuntime());
-    const thread = await port.openThread(subject);
-    const selected = await port.addRecipient(thread.id, WORKER.recipient);
-    const entry = await port.appendComment(thread.id, "An older comment");
-    const admission = await port.admitForDelivery(entry.id, [{ threadRecipientId: selected.id, label: WORKER.recipient.targetId }]);
-    await port.recordReceipt(admission.recipients[0].snapshotId, { state: "unknown", detail: "No confirmation" });
-    let accept!: (value: CommentDeliveryOutcome) => void;
-    const host = delivery({ send: () => new Promise((resolve) => { accept = resolve; }) });
-    const { container } = render(<CommentThreads subject={subject} delivery={host} port={port} />);
-    const record = await screen.findByRole("listitem", { name: "Comment TH-1#1" });
-    expect(record.textContent).not.toContain(WORKER.recipient.targetId);
-    expect(within(record).getByText("bravo: Delivery unknown")).toBeTruthy();
-    fireEvent.click(within(record).getByRole("button", { name: "Send TH-1#1 to bravo again" }));
-    await waitFor(() => expect(host.send).toHaveBeenCalledTimes(1));
-    expect(record.textContent).toContain("Sending to bravo");
-    expect(container.textContent).not.toContain(WORKER.recipient.targetId);
-    await act(async () => accept({ status: "accepted", providerId: "lens.nexus", messageId: "m_retry" }));
-    await within(record).findByTitle("bravo: Sent · m_retry");
-    expect(wire("comments.entry_admit").at(-1)).toEqual({
-      entry_id: entry.id, recipients: [{ thread_recipient_id: selected.id, label: WORKER.recipient.targetId }],
-    });
-  });
-
-  it("shows a refusal with its reason, and Retry sends the same message with the same key", async () => {
-    const answers: CommentDeliveryOutcome[] = [
-      { status: "refused", reason: "Nexus is not connected." },
-      { status: "accepted", providerId: "lens.nexus", messageId: "m_43" },
-    ];
-    const host = delivery({ assigneeLinkId: "link-t", send: async () => answers.shift()! });
-    render(
-      <Bridge>
-        <CommentThreads subject={subject} delivery={host} />
-      </Bridge>,
-    );
-    await startThread("Ping", "Add triage to thread and send (Send first comment of a new comment thread)");
-    const failed = await within(await screen.findByRole("listitem", { name: "Comment TH-1#1" })).findByTitle("Nexus is not connected.");
-    expect(failed.textContent).toBe("Not sent");
-    expect(failed.querySelector("svg")).not.toBeNull();
-    expect(row("TH-1#1").textContent).not.toContain("Nexus is not connected.");
-    fireEvent.click(within(row("TH-1#1")).getByRole("button", { name: "Details" }));
-    expect(within(row("TH-1#1")).getByText("Nexus is not connected.")).toBeTruthy();
-
-    fireEvent.click(within(row("TH-1#1")).getByRole("button", { name: "Send TH-1#1 to triage again" }));
-    await waitFor(() => expect(within(row("TH-1#1")).getByTitle("triage: Sent · m_43")).toBeTruthy());
-
-    expect(host.send).toHaveBeenCalledTimes(2);
-    expect(host.send.mock.calls[1][1]).toEqual(host.send.mock.calls[0][1]);
-    // The retry replayed the frozen admission: one snapshot.
-    expect(wire("comments.entry_admit")).toHaveLength(2);
-    expect(host.send.mock.calls[1][1].key).toBe("lens-comment:snap-1");
-    expect(wire("comments.receipt_record").map((args) => args.state)).toEqual(["failed", "accepted_by_bus"]);
-  });
-
-  it("records an unconfirmed send as unknown, never as sent, and offers Retry", async () => {
-    const host = delivery({
-      assigneeLinkId: "link-t",
-      // A provider answer without a message id is not a receipt.
-      send: async () => ({ status: "accepted" }) as unknown as CommentDeliveryOutcome,
-    });
-    render(<CommentThreads subject={subject} delivery={host} />);
-    await startThread("Ping", "Add triage to thread and send (Send first comment of a new comment thread)");
-    await waitFor(() => expect(within(row("TH-1#1")).getByText("triage: Delivery unknown")).toBeTruthy());
-    expect(within(row("TH-1#1")).getByRole("button", { name: "Send TH-1#1 to triage again" })).toBeTruthy();
-    expect(wire("comments.receipt_record")[0]).toMatchObject({ state: "unknown" });
-  });
-
-  it("keeps a refused admission on its row and retries the same recipient after recovery", async () => {
-    const host = delivery({ assigneeLinkId: "link-t" });
-    const port = createRuntimeCommentsPort(domainCommentsRuntime());
-    vi.spyOn(port, "admitForDelivery").mockRejectedValueOnce(new Error("The agent link is unavailable."));
-    render(<CommentThreads subject={subject} port={port} delivery={host} />);
-    await startThread("Ping", "Add triage to thread and send (Send first comment of a new comment thread)");
-
-    const entry = await screen.findByRole("listitem", { name: "Comment TH-1#1" });
-    const warning = await within(entry).findByTitle(/agent link is unavailable/);
-    expect(warning.textContent).toBe("Not sent");
-    expect(warning.querySelector("svg")).not.toBeNull();
-    expect(entry.textContent).not.toContain(warning.title);
-    fireEvent.click(within(entry).getByRole("button", { name: "Details" }));
-    expect(within(entry).getByText(warning.title)).toBeTruthy();
-    fireEvent.click(within(entry).getByRole("button", { name: "Details" }));
-    expect(host.send).not.toHaveBeenCalled();
-    expect(wire("comments.receipt_record")).toEqual([]);
-
-    fireEvent.change(screen.getByRole("combobox", { name: "Send to" }), { target: { value: WORKER.linkId } });
-    fireEvent.click(within(entry).getByRole("button", { name: "Send TH-1#1 to triage again" }));
-    await within(entry).findByTitle("triage: Sent · m_42");
-    expect(host.send).toHaveBeenCalledTimes(1);
-    expect(host.send.mock.calls[0][0]).toEqual(COORDINATOR);
-    expect(wire("comments.entry_append")).toHaveLength(1);
-  });
-
   it("sends to the agent while the reply door is stopped", async () => {
     backend.comments.stopReplyDoor();
-    const host = delivery({ assigneeLinkId: "link-t" });
+    const host = delivery(COORDINATOR_OWNER);
     render(<CommentThreads subject={subject} delivery={host} />);
-    await startThread("Ping", "Add triage to thread and send (Send first comment of a new comment thread)");
+    await startThread("Ping", "Send first comment of a new comment thread to triage");
     const entry = await screen.findByRole("listitem", { name: "Comment TH-1#1" });
-    await within(entry).findByTitle("triage: Sent · m_42");
+    await within(entry).findByText(/Sent to @trisha/);
     expect(host.send).toHaveBeenCalledTimes(1);
     expect(host.send.mock.calls[0][0]).toEqual(COORDINATOR);
   });
 
-  it("says when the provider accepted it but the receipt could not be saved, and never shows it as sent", async () => {
+  it("an accepted send whose receipt could not be saved is still Nexus's accepted answer (data only)", async () => {
     const host = delivery({
-      assigneeLinkId: "link-t",
+      ...COORDINATOR_OWNER,
       send: async () => {
         backend.comments.refuse("the disk is full");
         return { status: "accepted", providerId: "lens.nexus", messageId: "m_44" };
       },
     });
     render(<Bridge><CommentThreads subject={subject} delivery={host} /></Bridge>);
-    await startThread("Ping", "Add triage to thread and send (Send first comment of a new comment thread)");
-
-    await waitFor(() => expect(within(row("TH-1#1")).getByTitle(/accepted it \(m_44\), but Lens could not save the receipt/)).toBeTruthy());
-    expect(within(row("TH-1#1")).queryByText(/Accepted by the bus/)).toBeNull();
-    expect(screen.getByText(STORE_READ_ONLY_TEXT)).toBeTruthy();
-
-    backend.comments.restore();
-    await act(async () => {
-      await recordCommentReceipt("snap-1", { state: "accepted_by_bus", provider_id: "lens.nexus", message_id: "m_44" });
-    });
-    await within(row("TH-1#1")).findByTitle("triage: Sent · m_44");
-    expect(within(row("TH-1#1")).queryByText("Receipt unavailable")).toBeNull();
+    await startThread("Ping", "Send first comment of a new comment thread to triage");
+    await within(await screen.findByRole("listitem", { name: "Comment TH-1#1" })).findByText(/Sent to @trisha/);
     expect(host.send).toHaveBeenCalledTimes(1);
   });
 
-  it("keeps the provider's refusal in Details when the failed receipt also cannot be saved", async () => {
-    const host = delivery({
-      assigneeLinkId: "link-t",
-      send: async () => {
-        backend.comments.refuse("the disk is full");
-        return { status: "refused", reason: "The gateway is offline." };
-      },
-    });
-    render(<CommentThreads subject={subject} delivery={host} />);
-    await startThread("Ping", "Add triage to thread and send (Send first comment of a new comment thread)");
-    const entry = await screen.findByRole("listitem", { name: "Comment TH-1#1" });
-    const status = await within(entry).findByTitle(/The gateway is offline/);
-    expect(status.textContent).toBe("Not sent");
-    expect(status.title).toContain("the disk is full");
-    expect(entry.textContent).not.toMatch(/gateway|disk is full/);
-    fireEvent.click(within(entry).getByRole("button", { name: "Details" }));
-    expect(within(entry).getByText(status.title)).toBeTruthy();
-  });
-
   it("sends nothing once the comment store is refused: the panel goes read-only", async () => {
-    const host = delivery();
-    render(
-      <Bridge>
-        <CommentThreads subject={subject} delivery={host} />
-      </Bridge>,
-    );
-    await startThread("Ping", "Send first comment of a new comment thread");
-    await screen.findByText("Saved as TH-1#1. Not sent to an agent yet.");
-    fireEvent.change(screen.getByRole("combobox", { name: "Send to" }), { target: { value: "link-t" } });
-
+    const host = delivery(COORDINATOR_OWNER);
+    render(<Bridge><CommentThreads subject={subject} delivery={host} /></Bridge>);
     backend.comments.refuse("unknown comment schema");
-    fireEvent.click(within(row("TH-1#1")).getByRole("button", { name: "Add triage to thread and send TH-1#1" }));
-
+    await startThread("Ping", "Send first comment of a new comment thread to triage");
     await screen.findByText(STORE_READ_ONLY_TEXT);
     expect(host.send).not.toHaveBeenCalled();
-    expect(wire("comments.entry_admit")).toEqual([]);
-    expect(within(row("TH-1#1")).queryByRole("button", { name: /^Send TH-1#1/ })).toBeNull();
+    expect(wire("comments.entry_address")).toEqual([]);
   });
 
   it("shows the agent's reply in the same thread with authenticated relay provenance", async () => {
-    const host = delivery({ assigneeLinkId: "link-t" });
-    render(
-      <Bridge>
-        <CommentThreads subject={subject} delivery={host} />
-      </Bridge>,
-    );
-    await startThread("Can you check the query string?", "Add triage to thread and send (Send first comment of a new comment thread)");
-    await waitFor(() => expect(within(row("TH-1#1")).getByTitle("triage: Sent · m_42")).toBeTruthy());
+    const host = delivery(COORDINATOR_OWNER);
+    render(<Bridge><CommentThreads subject={subject} delivery={host} /></Bridge>);
+    await startThread("Can you check the query string?", "Send first comment of a new comment thread to triage");
+    await within(await screen.findByRole("listitem", { name: "Comment TH-1#1" })).findByText(/Sent to @trisha/);
 
     act(() => {
       backend.comments.relayEntry("thread-1", { author: { type: "agent", id: "a_triage", label: "triage" }, body: "Checked: the redirect drops it." });
@@ -961,18 +921,5 @@ describe("CommentThreads: sending to an agent", () => {
     expect(reply.getAttribute("data-author")).toBe("agent");
     expect(within(reply).queryByText(NOT_SENT_MARKER)).toBeNull();
     expect(within(reply).queryByRole("button", { name: /^Send / })).toBeNull();
-  });
-
-  it("offers no send or retry on a closed thread", async () => {
-    const host = delivery({ assigneeLinkId: "link-t", send: async () => ({ status: "refused", reason: "No." }) });
-    render(
-      <Bridge>
-        <CommentThreads subject={subject} delivery={host} />
-      </Bridge>,
-    );
-    await startThread("Ping", "Add triage to thread and send (Send first comment of a new comment thread)");
-    await waitFor(() => expect(within(row("TH-1#1")).getByTitle("No.")).toBeTruthy());
-    fireEvent.click(screen.getByRole("button", { name: "Close comment thread TH-1" }));
-    await waitFor(() => expect(screen.queryByRole("button", { name: "Send TH-1#1 to triage again" })).toBeNull());
   });
 });

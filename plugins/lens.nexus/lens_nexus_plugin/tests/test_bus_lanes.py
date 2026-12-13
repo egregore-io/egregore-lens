@@ -30,7 +30,9 @@ def test_manifest_declares_the_nexus_lanes():
     manifest = json.loads(MANIFEST.read_text())
     lanes = {lane["name"]: lane for lane in manifest["lanes"]}
     # T-1170 B2 adds lens.nexus/asks (its own test is in test_asks_lane.py).
-    assert set(lanes) == {"link", "agents", "messages", "transcripts", "asks"}
+    assert set(lanes) == {"link", "agents", "messages", "transcripts", "asks", "models"}
+    assert lanes["models"]["kind"] == "now"
+    assert set(lanes["models"]["types"]) == {"registry.changed"}
     assert lanes["messages"]["kind"] == "event"
     assert {lanes[n]["kind"] for n in ("link", "agents", "transcripts")} == {"now"}
 

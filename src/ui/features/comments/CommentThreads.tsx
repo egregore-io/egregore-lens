@@ -7,12 +7,12 @@ import {
   useRef,
   useState,
   useSyncExternalStore,
-  type ReactNode,
+
   type RefObject,
 } from "react";
-import { ChevronRight, CircleCheck, MessageSquarePlus, Send, UserPlus, Users } from "lucide-react";
+import { ChevronRight, CircleCheck, MessageSquarePlus, Send } from "lucide-react";
 import { lensRuntimeVisit, useLensRuntimeOptional } from "@/runtime";
-import { Button, Identicon, Popover, PopoverContent, PopoverTrigger } from "@/ui/design/primitives";
+import { Button } from "@/ui/design/primitives";
 import type {
   CommentCursor,
   CommentEntryView,
@@ -29,20 +29,19 @@ import {
   readCommentDraft,
   settleCommentDraft,
   type CommentDrafts,
+  type CommentVoiceContext,
 } from "./commentDrafts";
 import {
   CommentPanelUiSeat,
   getCommentPanelUiSeat,
   useCommentPanelStateOwner,
-  type CommentChoice,
 } from "./commentPanelState";
-import { NOT_SENT_TOOLTIP, SAVE_ONLY_OPTION, SEND_TO_LABEL, unavailableText } from "./commentFormat";
+import { NOT_SENT_TOOLTIP, unavailableText } from "./commentFormat";
 import {
   CommentCardEntry,
   CommentComposer,
   CommentDeliveryNote,
   CommentKeptDraft,
-  CommentMembershipChecklist,
   CommentLinkedAgentsProvider,
   type CommentLinkedAgents,
   CommentMarksProvider,
@@ -50,26 +49,20 @@ import {
   CommentStoreAnnouncer,
   CommentStoreReadOnly,
   CommentSubjectChip,
-  CommentRecipientsFace,
   CommentReplyLine,
-  CommentTargetChecklist,
-  CommentTargetPicker,
   CommentThreadCard,
   CommentThreadScope,
   CommentUnavailableLine,
   commentCountLabel,
   focusWithRing,
-  joinsThreadText,
-  targetsInPickerOrder,
   useFocusRequest,
   type ExplainButtonHandle,
 } from "./CommentThreadParts";
 import {
-  isMentioned,
-  MENTION_NOT_IN_SEND_TO,
-  MENTION_NOT_ON_THREAD,
+  MENTION_OWNER_THREAD,
   MENTION_PENDING,
   MENTION_SAVE_ONLY,
+  withOwnerLead,
   type CommentMentionControl,
 } from "./CommentMentions";
 import { CommentThreadsBoundary } from "./commentThreadsBoundary";
@@ -82,17 +75,13 @@ import {
   type CommentWriteResult,
 } from "./useCommentThreads";
 import {
-  NOT_LINKED_HERE,
   SAVE_ONLY,
-  WAITING,
-  defaultDecision,
-  linkedTargetOf,
-  membersOf as membersOfThread,
-  membershipUnread,
-  registeredOf as registeredRowsOf,
-  removedFrom,
+  mentionTargetsOf,
+  ownerOf,
+  recipientsDecision,
   type RecipientDecision,
 } from "./recipientDecision";
+import { canSend } from "./sendComment";
 
 export type CommentThreadsProps = {
   /** What the threads are about. */
@@ -163,35 +152,13 @@ export type CommentThreadsProps = {
    * thread. Drafts are kept either way.
    */
   composeRequest?: { create: boolean } | null;
-  /** Optional inline one-click owner picker rendered on unsent drafts with no recipients. */
-  renderDraftOwnerPicker?: () => ReactNode;
 };
 
 // undefined while initial reads are pending, [] for Save only.
 type ComposerTarget = readonly CommentDeliveryTarget[] | undefined;
 
-/** An explicitly chosen agent is no longer linked: the draft waits for a new choice. */
-const CHOOSE_AGAIN = "An agent you chose is no longer linked to this project. Choose who it goes to again.";
 /** A click whose authority ended (comments refused, even if recovered, or the panel moved on) before it was sent. */
 const STALE_CLICK = "Comments became read-only or this panel moved on before this was sent: nothing was sent. Send again.";
-/** Said in the recipient list while who the thread goes to is not known: never "no one". */
-const MEMBERS_PENDING = "Reading who this thread goes to.";
-const MEMBERS_FAILED = "Lens could not read who this thread goes to.";
-
-/**
- * One explicit pick for one comment: the agent's link and exact identity,
- * and the thread recipient row it was picked as (`null`: picked to join a
- * thread with no recipient, or a new thread's first recipient).
- */
-type Choice = CommentChoice;
-
-/** The recipients @mentions put in one draft's Send to, and whether a choice stood before them. */
-type MentionPicks = { hadChoice: boolean; added: readonly string[] };
-
-/** One recipient identity as a key. */
-function identityKey(recipient: CommentRecipientInput): string {
-  return [recipient.projectId, recipient.kind, recipient.source, recipient.targetId].join("\u0000");
-}
 
 /** "triage", "triage and ray", "triage, ray and bravo". */
 function namesOf(targets: readonly CommentDeliveryTarget[]): string {
@@ -240,7 +207,6 @@ function CommentThreadsPanel({
   newThreadBlocked = null,
   checkBeforeNew,
   composeRequest = null,
-  renderDraftOwnerPicker,
 }: CommentThreadsProps) {
   const seatOwner = useCommentPanelStateOwner();
   const runtime = useLensRuntimeOptional();
@@ -264,20 +230,12 @@ function CommentThreadsPanel({
   const localSeat = useMemo(() => new CommentPanelUiSeat(), []);
   const uiSeat = sharedOwner ? getCommentPanelUiSeat(sharedOwner, seatKey) : localSeat;
   const uiState = useSyncExternalStore(uiSeat.subscribe, uiSeat.snapshot, uiSeat.snapshot);
-  const { drafts, choices, replyThreads, composingNew } = uiState;
+  const { drafts, replyThreads, composingNew } = uiState;
   const setDrafts = useCallback(
     (updater: (current: CommentDrafts) => CommentDrafts) =>
       uiSeat.update((current) => {
         const next = updater(current.drafts);
         return next === current.drafts ? current : { ...current, drafts: next };
-      }),
-    [uiSeat],
-  );
-  const setChoices = useCallback(
-    (updater: (current: Readonly<Record<string, readonly Choice[]>>) => Readonly<Record<string, readonly Choice[]>>) =>
-      uiSeat.update((current) => {
-        const next = updater(current.choices);
-        return next === current.choices ? current : { ...current, choices: next };
       }),
     [uiSeat],
   );
@@ -298,30 +256,6 @@ function CommentThreadsPanel({
     [uiSeat],
   );
   const [acks, setAcks] = useState<Readonly<Record<string, string>>>({});
-  // The agents a mention put in a draft's Send to (so removing the chip takes them out again).
-  // Kept apart from the person's own Send to picks: a recipient here is
-  // mention-derived and leaves Send to when its @name leaves the text (by the
-  // chip's ×, Backspace or any rewrite). One the person ticks by hand is not.
-  const [mentionPicks, setMentionPicks] = useState<Readonly<Record<string, MentionPicks>>>({});
-  const mentionPicksRef = useRef(mentionPicks);
-  mentionPicksRef.current = mentionPicks;
-  /** Take mention-derived recipients out of a draft's Send to (the manual picks stay). */
-  const dropMentionPicks = useCallback((key: string, linkIds: readonly string[]) => {
-    const mentioned = mentionPicksRef.current[key];
-    const gone = linkIds.filter((id) => mentioned?.added.includes(id));
-    if (!mentioned || !gone.length) return;
-    const added = mentioned.added.filter((id) => !gone.includes(id));
-    setChoices((current) => {
-      const choice = current[key];
-      if (!choice) return current;
-      const rest = choice.filter((pick) => !gone.includes(pick.linkId));
-      // Back to no choice when only mentions had made one (the default decides again).
-      return rest.length === 0 && !mentioned.hadChoice ? withoutKey(current, key) : { ...current, [key]: rest };
-    });
-    const next = added.length ? { ...mentionPicksRef.current, [key]: { ...mentioned, added } } : withoutKey(mentionPicksRef.current, key);
-    mentionPicksRef.current = next;
-    setMentionPicks(next);
-  }, [setChoices]);
   const card = presentation === "card";
   const compact = presentation === "discussion" || card;
   // The card: earlier comments shown, per thread.
@@ -346,9 +280,6 @@ function CommentThreadsPanel({
   // subject. A new port on the same subject is a new owner.
   const owner = useMemo<PanelOwner>(() => ({ port, identity }), [port, identity]);
   const sendIntent = useSendIntent(panelRef, owner);
-  // Each replier suggestion's exact identity as first shown, for this owner only.
-  const replierBindings = useRef<{ owner: PanelOwner; bound: Map<string, string> }>({ owner, bound: new Map() });
-  if (replierBindings.current.owner !== owner) replierBindings.current = { owner, bound: new Map() };
   useReadOnlyFocus({ latched: storeRefused !== null, owner, panelRef, titleRef, infoRef, sendIntent });
   const canPage = storeRefused === null;
   const loadedThreads = useMemo(() => state.threads.map((entry) => entry.thread), [state.threads]);
@@ -501,466 +432,67 @@ function CommentThreadsPanel({
     };
   }, [taskId, state.phase, state.threads, unavailable]);
 
-  // Sending to an agent needs the host's delivery and a port that admits.
-  const deliveryOn =
-    delivery !== null &&
-    port !== null &&
-    typeof port.admitForDelivery === "function" &&
-    typeof port.recordReceipt === "function";
+  // Sending to an agent needs the host's delivery and a port that can record who it went to.
+  const deliveryOn = delivery !== null && canSend(port);
   const targets = deliveryOn ? delivery.targets : [];
-  const rosterTargets = deliveryOn && !delivery.fileOwnerOnly ? (delivery.rosterTargets ?? []) : [];
+  const rosterTargets = deliveryOn ? (delivery.rosterTargets ?? []) : [];
   const allTargets = rosterTargets.length ? [...targets, ...rosterTargets] : targets;
   const nameForRecipient = (recipient: CommentRecipientInput) =>
     allTargets.find((candidate) => sameRecipient(candidate.recipient, recipient))?.label
     ?? delivery?.storedRecipientLabel?.(recipient) ?? "Agent";
-  // The roster as last rendered: a suggestion pressed later is checked against it.
-  const targetsRef = useRef(targets);
-  targetsRef.current = targets;
-  const allTargetsRef = useRef(allTargets);
-  allTargetsRef.current = allTargets;
-  // The host's CURRENT roster, read when a send checks it (not at the click):
-  // a picked link must still be linked, as that exact link, before anything
-  // is added or admitted for it (explicit-choice successor 3, Bravo 2026-11-24).
-  const roster = useMemo(() => ({
-    linked: (target: CommentDeliveryTarget) => allTargetsRef.current.some((candidate) =>
-      candidate.linkId === target.linkId && sameRecipient(candidate.recipient, target.recipient)),
-  }), []);
-  const linkedTarget = (recipient: CommentRecipientInput) => linkedTargetOf(targets, recipient);
-  /** The thread's registered recipients that are linked here, with their rows. */
-  const membersOf = (entry: CommentThreadState) => membersOfThread(targets, entry);
-  // Who a draft goes to (C40 as on b2dfeeb7, the explicit-choice cut and its
-  // successor, Bravo 2026-11-24):
-  // - With no delivery host (or a port that cannot send): Save only, always.
-  // - The person's explicit choice. On a thread with recipients, among its
-  //   registered rows: each pick must still be that exact identity AND that
-  //   row, or a fresh choice is needed (a subset changes no membership). A
-  //   pick to JOIN stands only while the thread has no recipient (or for a
-  //   new thread): the button says it adds them. A choice among registered
-  //   members never becomes an add-and-send. Save only always.
-  // - Else the registered rows, counted BEFORE filtering to linked agents:
-  //   several need a choice (never a group send or a substitute); one is the
-  //   default if linked here; none, with membership and removals KNOWN: the
-  //   project manager, then the assignee (not removed), offered as a visible
-  //   "Add <name> to thread and send", else Save only.
-  // - Pending, failed or incomplete evidence is never "none": no automatic
-  //   send and no saved-row shortcut; local Save only stays available.
-  // The default (no choice) is `defaultDecision`, shared with the decision
-  // note sender so a host's own Send never picks differently.
+  // The host's delivery as of its latest render, read AT SEND (T-981, Owner 12-10): who a
+  // comment goes to is resolved from it at the click, never from a copy taken while typing.
+  const deliveryRef = useRef(delivery);
+  deliveryRef.current = delivery;
+  const latestDelivery = useCallback(() => deliveryRef.current, []);
+  // Who a comment goes to (C40; Owner's rule of 2026-12-10): the owner first, then each agent
+  // its own text @mentions. The composer previews that (`recipientsDecision`); Send resolves
+  // it again from live data at the click. With no delivery host (or a port that cannot
+  // send): Save only. While the delivery is being read: not known yet.
   type Decision = RecipientDecision;
-  const decide = (key: string, entry: CommentThreadState | null): Decision => {
-    const choice = choices[key];
-    const chooseAgain: Decision = { targets: undefined, note: CHOOSE_AGAIN, registers: false };
-    if (!deliveryOn) return SAVE_ONLY;
-    if (delivery.fileOwnerOnly) {
-      if (choice?.length === 0) return SAVE_ONLY;
-      if (delivery.loading) return WAITING;
-      const owner = targets[0];
-      return owner?.direct
-        ? { targets: [owner], note: null, registers: false }
-        : SAVE_ONLY;
-    }
-    if (!choice) return defaultDecision(delivery, entry);
-    if (choice.length === 0) return SAVE_ONLY;
-    if (delivery.loading) return WAITING;
-    const resolve = (pick: Choice) =>
-      allTargets.find((target) => target.linkId === pick.linkId && identityKey(target.recipient) === pick.identity) ?? null;
-    const picked = choice.map(resolve);
-    const allLinked = (list: (CommentDeliveryTarget | null)[]): list is CommentDeliveryTarget[] => list.every(Boolean);
-    if (!entry) {
-      if (!allLinked(picked) || !choice.every((pick) => pick.rowId === null)) return chooseAgain;
-      const linkedJoins = picked.filter((target) => !target.direct);
-      return linkedJoins.length > 0
-        ? {
-            targets: picked,
-            note: null,
-            registers: true,
-            ...(linkedJoins.length < picked.length ? { joins: linkedJoins } : {}),
-          }
-        : { targets: picked, note: null, registers: false };
-    }
-    const unread = membershipUnread(entry);
-    if (unread) return unread;
-    if (!allLinked(picked)) return chooseAgain;
-    const isDirectPick = (pick: Choice) =>
-      Boolean(allTargets.find((target) => target.linkId === pick.linkId && identityKey(target.recipient) === pick.identity)?.direct);
-    const registered = (pick: Choice) =>
-      isDirectPick(pick) ||
-      (pick.rowId !== null &&
-        entry.recipients.some((row) => row.id === pick.rowId && identityKey(row) === pick.identity));
-    const asRegistered = choice.every(registered);
-    if (asRegistered) return { targets: picked, note: null, registers: false };
-    const joining = entry.recipients.length === 0 && choice.every((pick) => pick.rowId === null);
-    if (joining) {
-      const linkedJoins = picked.filter((target) => !target.direct);
-      return linkedJoins.length > 0
-        ? {
-            targets: picked,
-            note: null,
-            registers: true,
-            ...(linkedJoins.length < picked.length ? { joins: linkedJoins } : {}),
-          }
-        : { targets: picked, note: null, registers: false };
-    }
-    // An @mention of a linked agent not on the thread adds them to it with
-    // this send (T-968, TH-364): every other pick is a registered member or
-    // direct roster target, and each linked joiner is one the text still mentions.
-    const mentioned = mentionPicks[key]?.added ?? [];
-    const memberIds = new Set(membersOf(entry).map((member) => member.target.linkId));
-    const joiners = choice.filter((pick) => !registered(pick));
-    const mentionJoin = joiners.length > 0 && joiners.every((pick) =>
-      pick.rowId === null && mentioned.includes(pick.linkId) && !memberIds.has(pick.linkId)
-      && !entry.recipients.some((row) => identityKey(row) === pick.identity));
-    if (!mentionJoin) return chooseAgain;
-    const joins = picked.filter((target) => joiners.some((pick) => pick.linkId === target.linkId));
-    return { targets: picked, note: null, registers: true, joins };
-  };
-  /** link id → thread recipient row, for the thread's registered recipients (sent through their rows). */
-  const registeredOf = (entry: CommentThreadState | null): Record<string, string> => registeredRowsOf(targets, entry);
-  // Suggestions (Bravo 2026-11-24): an Add chip from source data: an agent
-  // whose reply names it (an UNVERIFIED match: "suggested from reply id" for
-  // a relay or reply-door author id, "suggested from reply name" for a script
-  // name; never "replied here"), the recipients of the newest other thread
-  // here, and the agent of the last accepted send (both exact identities).
-  // Each chip keeps the exact identity it was first shown for in this panel:
-  // replaced by a namesake (another source or agent), it disappears. Missing,
-  // ambiguous (a namesake) or unlinked: no chip. A chip adds; it never sends.
-  type Suggestion = { target: CommentDeliveryTarget; why: string };
-  // `chosen`: who the draft goes to now. An agent it already goes to is not
-  // offered again as a chip (it is the recipient control's face: one agent
-  // shown once, never twice).
-  const suggestionsOf = (entry: CommentThreadState, chosen: ComposerTarget): Suggestion[] => {
-    if (delivery?.fileOwnerOnly || !entry.membershipKnown || entry.recipientsError) return [];
-    const taken = new Set([
-      ...membersOf(entry).map((member) => member.target.linkId),
-      ...(chosen ?? []).map((target) => target.linkId),
-    ]);
-    const found = new Map<string, Suggestion>();
-    const offer = (target: CommentDeliveryTarget | null | undefined, why: string) => {
-      if (!target || taken.has(target.linkId) || found.has(target.linkId) || removedFrom(entry, target)) return;
-      found.set(target.linkId, { target, why });
-    };
-    const bindings = replierBindings.current.bound;
-    // Reply evidence is UNBOUND (Bravo 2026-11-24: no relay-time binding): a
-    // reply names an author id (relay, reply door) or a name (script), never
-    // a proven identity. It is offered only as an explicitly unverified match
-    // ("suggested from reply id" or "… name", never "replied here"), with the
-    // destination's own avatar and source shown before Add. A chip keeps the
-    // exact identity it was first shown for: when that identity is replaced
-    // (a namesake on another source), the chip disappears and a deliberate
-    // new choice is needed from the project's current agents.
-    for (const replier of entry.repliers) {
-      const script = replier.via === "script";
-      const why = script ? "suggested from reply name" : "suggested from reply id";
-      const bindingKey = [entry.thread.id, replier.via, replier.authorId].join("\u0000");
-      const bound = bindings.get(bindingKey);
-      if (bound !== undefined) {
-        offer(targets.find((target) => identityKey(target.recipient) === bound), why);
-        continue;
-      }
-      const matches = script
-        ? targets.filter((target) => target.label === replier.authorId)
-        : targets.filter((target) => target.recipient.targetId === replier.authorId);
-      if (matches.length !== 1) continue;
-      bindings.set(bindingKey, identityKey(matches[0]!.recipient));
-      offer(matches[0], why);
-    }
-    const other = state.threads.find((candidate) => candidate.thread.id !== entry.thread.id && candidate.membershipKnown);
-    if (other) for (const member of membersOf(other)) offer(member.target, "on another thread here");
-    if (state.lastSent) offer(linkedTarget(state.lastSent), "last sent");
-    return [...found.values()];
-  };
-  const addToThread = (entry: CommentThreadState, target: CommentDeliveryTarget) => {
-    // The exact identity shown: still linked now, or no action (never a namesake).
-    if (!targetsRef.current.some((candidate) => sameRecipient(candidate.recipient, target.recipient))) return;
-    void threads.addToThread(entry.thread.id, target.recipient, target.label);
-  };
-  const staleChoice = (key: string): boolean => {
-    const choice = choices[key];
-    return Boolean(choice?.length && !delivery?.loading
-      && choice.some((pick) => !allTargets.some((target) => target.linkId === pick.linkId && identityKey(target.recipient) === pick.identity)));
-  };
-  /** The picks of a choice that still stand (linked or live roster as that identity, and its row still there when picked as one). */
-  const standingPicks = (key: string, entry: CommentThreadState | null): readonly string[] =>
-    (choices[key] ?? [])
-      .filter((pick) => allTargets.some((target) => target.linkId === pick.linkId && identityKey(target.recipient) === pick.identity))
-      .filter((pick) => pick.rowId === null || Boolean(entry?.recipients.some((row) => row.id === pick.rowId)))
-      .map((pick) => pick.linkId);
-  /** The checklist's ticks: who it goes to, or the picks still standing of a choice that needs renewing. */
-  const pickerValueFor = (key: string, chosen: ComposerTarget, entry: CommentThreadState | null): readonly string[] | undefined => {
-    if (chosen) return chosen.map((target) => target.linkId);
-    return choices[key] ? standingPicks(key, entry) : undefined;
-  };
-  /** One pick, bound to the exact identity and, on a thread with recipients, its registered row. */
-  const pickOf = (target: CommentDeliveryTarget, entry: CommentThreadState | null): Choice => {
-    const row = !target.direct && entry && entry.recipients.length > 0
-      ? entry.recipients.find((recipient) => sameRecipient(recipient, target.recipient))
-      : undefined;
-    return { linkId: target.linkId, identity: identityKey(target.recipient), rowId: row?.id ?? null };
-  };
-  // @mentions (A-137 to A-140; T-968 from TH-364; T-1073 / T-1055 / T-978):
-  // Linked project agents appear first (PM first), followed by unlinked live
-  // Gateway agents (`rosterTargets`) so @mentions route even when an agent is
-  // not linked to the project or the task has no project.
-  // T-978: dedupe same-name targets (shadowed roster copies, cross-project
-  // duplicates, or stale unavailable records alongside a live identity) so a
-  // mention resolves to the single best live identity and never renders a
-  // second greyed "Not in Send to" chip.
-  const mentionsFor = (key: string, decision: Decision, entry: CommentThreadState | null): CommentMentionControl | null => {
-    if (!deliveryOn || delivery.fileOwnerOnly || !allTargets.length) return null;
-    const projectManager = delivery.projectManagerLinkId ?? null;
-    const unknown = Boolean(entry && (!entry.membershipKnown || entry.recipientsError));
-    const memberIds = entry && !unknown && entry.recipients.length > 0
-      ? new Set(membersOf(entry).map((member) => member.target.linkId))
-      : null;
-    const chosenIds = new Set((decision.targets ?? []).map((target) => target.linkId));
-    const outside = (linkId: string) => memberIds !== null && !memberIds.has(linkId);
-    const stateScore = (state: CommentDeliveryTarget["state"]): number => {
-      if (state === "online") return 100;
-      if (state === "offline") return 80;
-      if (state === "unresolved") return 10;
-      return 0;
-    };
-    const candidateScore = (target: CommentDeliveryTarget, isDirect: boolean): number => {
-      let score = stateScore(target.state);
-      if (chosenIds.has(target.linkId)) score += 1000;
-      if (memberIds?.has(target.linkId)) score += 200;
-      if (!target.shadowedByRoster) score += 40;
-      if (target.linkId === projectManager) score += 20;
-      if (!isDirect) score += 10;
-      return score;
-    };
-    const ordered: Array<{ target: CommentDeliveryTarget; isDirect: boolean }> = [
-      ...targetsInPickerOrder(targets, projectManager)
-        .filter((target) => !target.shadowedByRoster || chosenIds.has(target.linkId))
-        .map((target) => ({ target, isDirect: Boolean(target.direct) })),
-      ...rosterTargets.map((target) => ({ target, isDirect: true })),
-    ];
-    const bestByName = new Map<string, { index: number; score: number }>();
-    const deduped: Array<{ target: CommentDeliveryTarget; isDirect: boolean }> = [];
-    for (const item of ordered) {
-      const nameKey = item.target.label.replace(/^@/, "").trim().toLowerCase();
-      if (!nameKey) {
-        deduped.push(item);
-        continue;
-      }
-      const score = candidateScore(item.target, item.isDirect);
-      const prev = bestByName.get(nameKey);
-      if (!prev) {
-        bestByName.set(nameKey, { index: deduped.length, score });
-        deduped.push(item);
-      } else if (score > prev.score) {
-        deduped[prev.index] = item;
-        bestByName.set(nameKey, { index: prev.index, score });
-      }
-    }
-    const candidates = deduped.map(({ target, isDirect }) => ({
-      key: target.linkId,
-      label: target.label,
-      seed: target.direct?.agentId ?? target.recipient.targetId,
-      pm: !isDirect && target.linkId === projectManager,
-      projectId: isDirect ? null : target.recipient.projectId,
-      note: isDirect
-        ? (targets.some((candidate) => !candidate.direct) ? "direct · not in project" : null)
-        : (outside(target.linkId) ? "joins this thread" : null),
-    }));
+  // @mentions (A-137 to A-140; T-1073 / T-1055 / T-978): linked project agents first (PM
+  // first), then unlinked live Gateway agents (`rosterTargets`), so @mentions route even when
+  // an agent is not linked to the project or there is no project (a projectless task or
+  // file). T-978: same-name targets are deduped to the single best live identity.
+  const mentionTargets = useMemo(
+    () => (deliveryOn ? mentionTargetsOf(delivery) : []),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [deliveryOn, delivery, targets, rosterTargets],
+  );
+  const mentionCandidates = mentionTargets.map(({ candidate }) => candidate);
+  const commentOwner = deliveryOn ? ownerOf(delivery) : null;
+  const decide = (key: string): Decision =>
+    deliveryOn ? recipientsDecision(delivery, readCommentDraft(drafts, key)) : SAVE_ONLY;
+  const ownerCandidate = commentOwner ? mentionCandidates.find((candidate) => candidate.key === commentOwner.linkId) ?? null : null;
+  const mentionsFor = (decision: Decision): CommentMentionControl | null => {
+    if (!deliveryOn || !mentionCandidates.length) return null;
     return {
-      candidates,
+      candidates: mentionCandidates,
+      owner: ownerCandidate,
+      ownerTitle: MENTION_OWNER_THREAD,
       reachOf: (linkId) => {
         const chosen = decision.targets;
         if (chosen === undefined) return { notified: false, reason: MENTION_PENDING };
-        if (chosen.length === 0) return { notified: false, reason: MENTION_SAVE_ONLY };
-        if (chosen.some((target) => target.linkId === linkId)) return { notified: true, reason: null };
-        const isDirect = Boolean(allTargets.find((target) => target.linkId === linkId)?.direct);
-        return { notified: false, reason: !isDirect && outside(linkId) ? MENTION_NOT_ON_THREAD : MENTION_NOT_IN_SEND_TO };
+        // The chip's agent, by link or by its name (a namesake link of the same live agent).
+        const name = mentionCandidates.find((candidate) => candidate.key === linkId)?.label.toLowerCase() ?? null;
+        if (!chosen.some((target) => target.linkId === linkId || (name !== null && target.label.toLowerCase() === name))) {
+          return { notified: false, reason: MENTION_SAVE_ONLY };
+        }
+        return { notified: true, reason: null };
       },
-      onPick: (linkId) => {
-        // Linked non-members join the thread; unlinked live roster agents route directly.
-        const target = allTargets.find((candidate) => candidate.linkId === linkId);
-        if (!target || (unknown && !target.direct)) return;
-        const defaults = (decision.targets ?? []).map((chosen) => pickOf(chosen, entry));
-        const had = key in choices;
-        const base = choices[key] ?? defaults;
-        if (base.some((pick) => pick.linkId === linkId)) return;
-        setChoices((current) => ({ ...current, [key]: [...(current[key] ?? defaults), pickOf(target, entry)] }));
-        const current = mentionPicksRef.current;
-        const next = { ...current, [key]: { hadChoice: current[key]?.hadChoice ?? had, added: [...(current[key]?.added ?? []), linkId] } };
-        mentionPicksRef.current = next;
-        setMentionPicks(next);
-      },
-      // The chip's × also edits the text, which drops the pick (see `edit`); this covers a label the text cannot show.
-      onRemove: (linkId) => dropMentionPicks(key, [linkId]),
     };
   };
-  const picker = (key: string, chosen: ComposerTarget, entry: CommentThreadState | null) => {
-    // A stale choice keeps the control (even with no agent left), so it can be changed or made Save only.
-    if (!deliveryOn || (!allTargets.length && !delivery.loading && !staleChoice(key))) return null;
-    // A pick is bound to the exact identity and, on a thread with recipients, its registered row.
-    const choose = (linkIds: readonly string[]) => {
-      setChoices((current) => ({
-        ...current,
-        [key]: linkIds.flatMap((linkId): Choice[] => {
-          const target = allTargets.find((candidate) => candidate.linkId === linkId);
-          return target ? [pickOf(target, entry)] : [];
-        }),
-      }));
-      // A hand-made choice is the person's: mention picks it unticked are gone; any it ticks are manual.
-      const mentioned = mentionPicksRef.current[key];
-      if (mentioned) {
-        const added = mentioned.added.filter((id) => linkIds.includes(id));
-        const next = added.length ? { ...mentionPicksRef.current, [key]: { hadChoice: true, added } } : withoutKey(mentionPicksRef.current, key);
-        mentionPicksRef.current = next;
-        setMentionPicks(next);
-      }
-    };
-    // On a thread with recipients, this comment is for some of them; on a
-    // new thread or one with no recipient, any linked agent (it joins).
-    // While who the thread goes to is not known, there is no one to pick, and
-    // the list says why (never "no one").
-    const unknownMembers = Boolean(!delivery.fileOwnerOnly && entry && (!entry.membershipKnown || entry.recipientsError));
-    const members = !entry || delivery.fileOwnerOnly ? null
-      : unknownMembers ? []
-        : entry.recipients.length > 0 ? membersOf(entry).map((member) => member.target) : null;
-    const membersNote = !entry || delivery.fileOwnerOnly ? null
-      : entry.recipientsError ? MEMBERS_FAILED
-        : !entry.membershipKnown ? MEMBERS_PENDING
-          : members && members.length === 0 ? NOT_LINKED_HERE : null;
-    const value = pickerValueFor(key, chosen, entry);
-    const chosenIds = new Set((chosen ?? []).map((target) => target.linkId));
-    const visibleTargets = targets.filter((target) => !target.shadowedByRoster || chosenIds.has(target.linkId));
-    // The shared audience controls (ruling 2): who this comment goes to (one
-    // or several), and the durable Add and Remove. The compact panel opens
-    // them from its recipient control; the full panel from "Thread recipients".
-    const audience = entry && members ? (
-      <CommentMembershipChecklist
-        projectManagerLinkId={delivery?.projectManagerLinkId ?? null}
-        members={members}
-        others={visibleTargets.filter((target) => !members.includes(target))}
-        value={value ?? (entry.membershipKnown ? [] : undefined)}
-        busy={unknownMembers}
-        unknown={membersNote}
-        onChange={choose}
-        onSaveOnly={() => choose([])}
-        onAdd={(target) => addToThread(entry, target)}
-        onRemove={(target) => {
-          const row = entry.recipients.find((recipient) => sameRecipient(recipient, target.recipient));
-          if (row) void threads.removeFromThread(entry.thread.id, row.id, target.label);
-        }}
-      />
-    ) : (
-      <>
-        {/* A thread with no recipient: adding someone is also its own explicit action, on that agent's row. */}
-        <CommentTargetChecklist
-          targets={visibleTargets.length ? visibleTargets : rosterTargets}
-          projectManagerLinkId={delivery?.projectManagerLinkId ?? null}
-          value={value}
-          onChange={choose}
-          onAdd={entry && !delivery.fileOwnerOnly && visibleTargets.length > 0 ? (target) => addToThread(entry, target) : undefined}
-          addBusy={entry && !delivery.fileOwnerOnly ? !entry.membershipKnown : false}
-        />
-      </>
-    );
-    const who = chosen === undefined ? "" : chosen.length ? namesOf(chosen) : SAVE_ONLY_OPTION;
-    if (!compact) {
-      // One recipient per comment in the select (several chosen: shown as the group);
-      // the shared audience controls beside it.
-      return (
-        <>
-          <CommentTargetPicker
-            targets={members ?? (visibleTargets.length ? visibleTargets : rosterTargets)}
-            value={chosen === undefined ? undefined : chosen[0]?.linkId ?? ""}
-            groupLabel={chosen && chosen.length > 1 ? namesOf(chosen) : null}
-            onChange={(linkId) => choose(linkId ? [linkId] : [])}
-          />
-          {!delivery.fileOwnerOnly ? <Popover>
-            <PopoverTrigger asChild>
-              <Button
-                variant="ghost"
-                size="icon-xs"
-                className="lens-comments-recipient-control"
-                aria-label={who ? `Thread recipients: ${who}` : "Thread recipients"}
-                title="Thread recipients"
-              >
-                <Users aria-hidden="true" className="lens-comments-mark-icon" />
-              </Button>
-            </PopoverTrigger>
-            <PopoverContent align="start" aria-label="Thread recipients">{audience}</PopoverContent>
-          </Popover> : null}
-        </>
-      );
-    }
-    // The compact panel (file and document comments, task discussions): the
-    // control shows who it goes to and opens the picker as a checklist.
-    const suggestions = entry ? suggestionsOf(entry, chosen) : [];
-    return (
-      <>
-        {entry ? suggestions.map(({ target, why }) => (
-          <Button
-            key={`${identityKey(target.recipient)}\u0000${why}`}
-            variant="ghost"
-            size="xs"
-            className="lens-comments-suggestion"
-            aria-label={`Add ${target.label} to thread (${why})`}
-            // The destination and its source, before Add (an unverified match names both).
-            title={`${joinsThreadText(target.label)} (${why}: ${target.label} at ${target.recipient.source})`}
-            data-source={target.recipient.source}
-            onClick={() => addToThread(entry, target)}
-          >
-            <UserPlus aria-hidden="true" className="lens-comments-mark-icon" />
-            {/* The avatar of the exact identity (source and agent), so a namesake looks different. */}
-            <Identicon seed={identityKey(target.recipient)} className="lens-comments-avatar" />
-            {marks ? null : <span>{target.label}</span>}
-          </Button>
-        )) : null}
-        <Popover>
-          <PopoverTrigger asChild>
-            <Button
-              variant="ghost"
-              size="xs"
-              className="lens-comments-recipient-control"
-              aria-label={who ? `Change recipient: ${who}` : "Change recipient"}
-              title={who ? `${SEND_TO_LABEL} ${who}` : "Change recipient"}
-            >
-              <CommentRecipientsFace targets={chosen} />
-            </Button>
-          </PopoverTrigger>
-          <PopoverContent align="start" aria-label="Change recipient">{audience}</PopoverContent>
-        </Popover>
-      </>
-    );
-  };
-  // Names are on the Send button (marks included). A send that also adds
-  // someone to the thread says so on the button itself, "Add <name> to thread
-  // and send" (ruling 1, Bravo 2026-11-24): a hover is not consent to a lasting
-  // registration.
+  // Names are on the Send button (marks included): exactly this comment's recipients.
   const composerLabels = (base: string, decision: Decision) => {
     const chosen = decision.targets;
     const names = chosen?.length ? namesOf(chosen) : null;
-    const joinNames = decision.joins?.length ? namesOf(decision.joins) : names;
-    const adds = names && decision.registers
-      ? decision.joins?.length && decision.joins.length < (chosen?.length ?? 0)
-        ? `Add ${joinNames} to thread and send to ${names}`
-        : `Add ${names} to thread and send`
-      : null;
-    const sendTitle = adds ? `${joinsThreadText(joinNames!)}.` : undefined;
-    if (!compact) {
-      if (adds) {
-        return {
-          sendText: adds,
-          sendMark: <UserPlus aria-hidden="true" className="lens-comments-mark-icon" />,
-          sendLabel: `${adds} (${base})`,
-          targetFirst: true,
-          sendTitle,
-        };
-      }
-      return { sendLabel: names ? `${base} to ${names}` : base, sendTitle };
-    }
-    const sendText = adds ?? (names ? `Send to ${names}` : chosen ? "Save comment" : "Send");
+    const sendTitle = undefined;
+    if (!compact) return { sendLabel: names ? `${base} to ${names}` : base, sendTitle };
+    const sendText = names ? `Send to ${names}` : chosen ? "Save comment" : "Send";
     if (marks) {
       return {
         sendText: names ? sendText : chosen ? "Save" : "Send",
-        sendMark: adds
-          ? <UserPlus aria-hidden="true" className="lens-comments-mark-icon" />
-          : names ? <Send aria-hidden="true" className="lens-comments-mark-icon" /> : null,
+        sendMark: names ? <Send aria-hidden="true" className="lens-comments-mark-icon" /> : null,
         sendLabel: sendText,
         sendTitle,
         placeholder: names ? `Comment or ask ${names}` : "Write a comment",
@@ -972,23 +504,14 @@ function CommentThreadsPanel({
     };
   };
   const deliveryNote = deliveryOn && !delivery.loading && !allTargets.length ? delivery.unavailableReason : null;
-  const newDecision = decide(newKey, null);
+  const newDecision = decide(newKey);
   const newTarget = newDecision.targets;
 
-  const edit = useCallback((key: string, text: string) => {
-    setDrafts((current) => editCommentDraft(current, key, text));
+  const edit = useCallback((key: string, text: string, voiceContext?: CommentVoiceContext) => {
+    // Nothing is bound while typing (T-981, Owner 12-10): mentions are read again at Send.
+    setDrafts((current) => editCommentDraft(current, key, text, voiceContext));
     setAcks((current) => (key in current ? withoutKey(current, key) : current));
-    // A mention edited out of the text (Backspace, select-all and retype, the chip's ×)
-    // takes the recipient it added out of Send to; hand-made picks stay.
-    const mentioned = mentionPicksRef.current[key];
-    if (mentioned) {
-      const gone = mentioned.added.filter((id) => {
-        const target = allTargetsRef.current.find((candidate) => candidate.linkId === id);
-        return !target || !isMentioned(text, target.label);
-      });
-      if (gone.length) dropMentionPicks(key, gone);
-    }
-  }, [dropMentionPicks, setDrafts]);
+  }, [setDrafts]);
 
   // Saved, and (with a target) handed on to be sent: the row shows the send.
   const acknowledge = (key: string, entry: CommentEntryView | null, sending: boolean) => {
@@ -1000,49 +523,50 @@ function CommentThreadsPanel({
     setAcks((current) => ({ ...current, [key]: text }));
   };
 
-  const sendTo = async (entry: CommentThreadState, chosen: ComposerTarget) => {
-    const { thread } = entry;
-    const key = commentDraftKey(identity, thread.id);
-    const body = readCommentDraft(drafts, key);
-    if (!body.trim() || chosen === undefined) return;
-    const intent = sendIntent.capture();
-    // Registered recipients are sent through their rows: a send never changes membership.
-    const result = await threads.appendTo(
-      thread.id,
-      body,
-      chosen.length && delivery ? { targets: chosen, delivery, registered: registeredOf(entry), ...roster } : undefined,
-    );
-    sendIntent.settle(intent, result);
-    setDrafts((current) => settleCommentDraft(current, key, body, result.ok ? "saved" : "failed"));
-    // The choice belonged to that draft: the next one starts from the default again.
-    if (result.ok) setChoices((current) => (key in current ? withoutKey(current, key) : current));
-    if (result.ok && key in mentionPicksRef.current) {
-      mentionPicksRef.current = withoutKey(mentionPicksRef.current, key);
-      setMentionPicks(mentionPicksRef.current);
-    }
-    if (result.ok) acknowledge(key, result.entry, chosen.length > 0);
+  // The Send of a comment (T-981, Owner 12-10): it is saved, then handed to Nexus for the
+  // owner and every agent it @mentions, resolved from the host's delivery AT THIS CLICK.
+  const sendIntentFor = (key: string, written: string, saveOnly: boolean) => {
+    if (!deliveryOn || saveOnly) return undefined;
+    const draft = drafts[key];
+    const voice = typeof draft === "object" && draft.text === written ? { voiceContext: draft.voiceContext } : {};
+    return { delivery: latestDelivery, typed: written, ...voice };
   };
 
-  // `chosen`: Save only from the composer's own action ([]), else who the draft goes to.
-  const sendNew = async (chosen: ComposerTarget = newTarget) => {
-    const body = readCommentDraft(drafts, newKey);
+  // `chosen`: who the composer shows it goes to (undefined: not known yet); `saveOnly`: the
+  // composer's own Save action.
+  const sendTo = async (entry: CommentThreadState, chosen: ComposerTarget, saveOnly = false) => {
+    const { thread } = entry;
+    const key = commentDraftKey(identity, thread.id);
+    const written = readCommentDraft(drafts, key);
+    if (!written.trim() || (chosen === undefined && !saveOnly)) return;
+    // Owner 12-10: the owner leads the comment it is sent to them in ("@triage I need this to change").
+    const body = !saveOnly && chosen?.length ? withOwnerLead(written, commentOwner) : written;
+    const intent = sendIntent.capture();
+    const send = sendIntentFor(key, written, saveOnly);
+    const result = await threads.appendTo(thread.id, body, send);
+    sendIntent.settle(intent, result);
+    setDrafts((current) => settleCommentDraft(current, key, written, result.ok ? "saved" : "failed"));
+    if (result.ok) acknowledge(key, result.entry, Boolean(send && chosen?.length));
+  };
+
+  const sendNew = async (saveOnly = false) => {
+    const chosen = newTarget;
+    const written = readCommentDraft(drafts, newKey);
     // The host's refusal as of this render: checked again at the moment of saving.
-    if (!body.trim() || chosen === undefined || newThreadBlocked || checkingNew) return;
-    // The CLICK's authority, audience and owner, taken BEFORE any await (the
-    // host's preflight check included): after each await they are checked
-    // again, and a stale intent opens, appends, adds and sends nothing; the
-    // draft stays and a fresh click is needed.
+    if (!written.trim() || (chosen === undefined && !saveOnly) || newThreadBlocked || checkingNew) return;
+    // Owner 12-10: the owner leads the comment it is sent to them in.
+    const body = !saveOnly && chosen?.length ? withOwnerLead(written, commentOwner) : written;
+    // The CLICK's authority and owner, taken BEFORE any await (the host's
+    // preflight check included): after each await they are checked again,
+    // and a stale intent opens, appends and sends nothing; the draft stays
+    // and a fresh click is needed.
     const click = threads.captureClick();
-    const audience = chosen.map((target) => identityKey(target.recipient));
     const ownerAtStart = owner;
     const keyAtStart = newKey;
     const stale = (): string | null => {
       const now = latestRef.current;
       if (now.owner !== ownerAtStart || now.newKey !== keyAtStart || now.blocked) return "";
       if (!click || !click.live()) return STALE_CLICK;
-      // The exact targets chosen are still linked (or live on the roster), as those identities.
-      const linked = new Set(allTargetsRef.current.map((target) => identityKey(target.recipient)));
-      if (audience.some((key) => !linked.has(key))) return CHOOSE_AGAIN;
       return null;
     };
     if (checkBeforeNew) {
@@ -1067,7 +591,8 @@ function CommentThreadsPanel({
       if (reason) return;
     }
     const intent = sendIntent.capture();
-    const result = await threads.startThread(body, chosen.length && delivery ? { targets: chosen, delivery, ...roster } : undefined, click);
+    const send = sendIntentFor(newKey, written, saveOnly);
+    const result = await threads.startThread(body, send, click);
     sendIntent.settle(intent, result);
     if (compact && result.threadId) {
       const id = result.threadId;
@@ -1075,13 +600,8 @@ function CommentThreadsPanel({
     }
     if (result.ok) {
       const threadKey = commentDraftKey(identity, result.threadId);
-      setDrafts((current) => settleCommentDraft(current, newKey, body, "saved"));
-      setChoices((current) => (newKey in current ? withoutKey(current, newKey) : current));
-      if (newKey in mentionPicksRef.current) {
-        mentionPicksRef.current = withoutKey(mentionPicksRef.current, newKey);
-        setMentionPicks(mentionPicksRef.current);
-      }
-      acknowledge(threadKey, result.entry, chosen.length > 0);
+      setDrafts((current) => settleCommentDraft(current, newKey, written, "saved"));
+      acknowledge(threadKey, result.entry, Boolean(send && chosen?.length));
       setComposingNew((current) => (current === local ? null : current));
       focus.request(threadKey);
       return;
@@ -1090,12 +610,8 @@ function CommentThreadsPanel({
       // The thread exists but its first comment was not saved: the text
       // moves to that thread, where it can be sent again.
       const threadKey = commentDraftKey(identity, result.threadId);
-      setDrafts((current) => settleCommentDraft(current, newKey, body, "failed", threadKey));
-      // Its explicit recipients (an explicit Save only included) move with it:
-      // the retry is checked against them again, never given a default.
-      setChoices((current) => (newKey in current
-        ? { ...withoutKey(current, newKey), [threadKey]: current[newKey]! }
-        : current));
+      // Its recipients move with it: they are read from its own text again.
+      setDrafts((current) => settleCommentDraft(current, newKey, written, "failed", threadKey));
       setComposingNew((current) => (current === local ? null : current));
       focus.request(threadKey);
     }
@@ -1134,22 +650,8 @@ function CommentThreadsPanel({
   const renderThread = (entry: CommentThreadState, index: number) => {
     const { thread } = entry;
     const key = commentDraftKey(identity, thread.id);
-    const decision = decide(key, entry);
+    const decision = decide(key);
     const target = decision.targets;
-    // A saved row is sent to the thread's registered recipients through
-    // their rows; on a thread with no recipient (membership known), to the
-    // default (it registers them). Unknown membership offers nothing: no
-    // shortcut on it.
-    const members = entry.membershipKnown && !entry.recipientsError ? membersOf(entry) : null;
-    // No recipient yet: the draft's default or explicit choice (it joins).
-    const firstRecipients = members && entry.recipients.length === 0 ? target ?? [] : [];
-    const sendTargets = members === null ? [] : members.length
-      ? members.map(({ target: member, rowId }) => ({
-          target: member,
-          // A registered member's first send of this comment: a NEW admission, with the exact chosen link.
-          request: { kind: "member" as const, threadRecipientId: rowId, target: member },
-        }))
-      : firstRecipients.map((first) => ({ target: first, request: { kind: "target" as const, target: first } }));
     const open = thread.state === "open";
     const replyable = open || (subject.kind === "decision" && thread.closedReason === "decision decided" && !subjectClosed);
     const active = replyThread?.thread.id === thread.id && !showNewComposer;
@@ -1218,49 +720,26 @@ function CommentThreadsPanel({
             edit(key, text);
           }}
           onSend={() => void sendTo(entry, target)}
-          onSaveOnly={target === undefined ? () => void sendTo(entry, []) : undefined}
+          onSaveOnly={target === undefined ? () => void sendTo(entry, [], true) : undefined}
           saveOnlyBusy={entry.busy !== null}
-          target={picker(key, target, entry)}
-          mentions={mentionsFor(key, decision, entry)}
-          note={staleChoice(key) ? CHOOSE_AGAIN : decision.note ?? deliveryNote}
+          mentions={mentionsFor(decision)}
+          note={decision.note ?? deliveryNote}
         />
       ) : storeRefused ? (
         <CommentKeptDraft text={readCommentDraft(drafts, key)} />
       ) : null;
-    const canAct = canWrite && open && (!deliveryOn || members !== null);
-    const entryDelivery =
-      (deliveryOn && delivery) || renderDraftOwnerPicker
-        ? (comment: CommentEntryView) => (
-            <CommentDeliveryNote
-              entry={comment}
-              controls={{
-                nameForRecipient,
-                sendingTo: entry.sending[comment.id] ?? null,
-                notice: entry.deliveryNotices[comment.id] ?? null,
-                sendTargets: deliveryOn && delivery ? sendTargets : [],
-                canAct,
-                onDeliver: (request) => {
-                  if (deliveryOn && delivery) {
-                    void threads.deliver(thread.id, comment.id, request, delivery, roster);
-                  }
-                },
-                ...(deliveryOn && delivery && typeof port?.resetDelivery === "function"
-                  ? {
-                      retargetTargets: allTargets,
-                      onResetDelivery: (entryId, options) => {
-                        void threads.resetDelivery(thread.id, entryId, options);
-                      },
-                      onRetargetDelivery: (entryId, nextTarget, options) => {
-                        void threads.retargetDelivery(thread.id, entryId, nextTarget, delivery, roster, options);
-                      },
-                    }
-                  : {}),
-                draftOwnerPicker: canAct ? renderDraftOwnerPicker?.() : undefined,
-                recipientNotices: entry.recipientNotices[comment.id],
-              }}
-            />
-          )
-        : undefined;
+    const entryDelivery = deliveryOn
+      ? (comment: CommentEntryView) => (
+          <CommentDeliveryNote
+            entry={comment}
+            controls={{
+              nameForRecipient,
+              sendingTo: entry.sending[comment.id] ?? null,
+              outcomes: entry.sendOutcomes[comment.id] ?? null,
+            }}
+          />
+        )
+      : undefined;
     return (
       <li key={thread.id} className="lens-comments-thread-item" data-thread-id={thread.id}>
         <CommentThreadCard
@@ -1302,7 +781,6 @@ function CommentThreadsPanel({
       return {
         sendLabel: labels.sendLabel,
         sendTitle: labels.sendTitle ?? labels.sendLabel,
-        adds: Boolean(chosen?.length && decision.registers),
         saves: chosen !== undefined && chosen.length === 0,
         // Recipient-aware in both (A-136): "Comment or ask <who> about this", else "Write a comment".
         placeholder: tight ? "Comment" : labels.placeholder ?? (isNew ? "Write a comment" : "Reply"),
@@ -1311,18 +789,9 @@ function CommentThreadsPanel({
     const renderCardThread = (entry: CommentThreadState) => {
       const { thread } = entry;
       const key = commentDraftKey(identity, thread.id);
-      const decision = decide(key, entry);
+      const decision = decide(key);
       const target = decision.targets;
-      const members = entry.membershipKnown && !entry.recipientsError ? membersOf(entry) : null;
-      const firstRecipients = members && entry.recipients.length === 0 ? target ?? [] : [];
-      const sendTargets = members === null ? [] : members.length
-        ? members.map(({ target: member, rowId }) => ({
-            target: member,
-            request: { kind: "member" as const, threadRecipientId: rowId, target: member },
-          }))
-        : firstRecipients.map((first) => ({ target: first, request: { kind: "target" as const, target: first } }));
       const open = thread.state === "open" || (subject.kind === "decision" && thread.closedReason === "decision decided" && !subjectClosed);
-      const canAct = canWrite && open && (!deliveryOn || members !== null);
       const addressed = Boolean(initialThreadRef && initial?.thread.id === thread.id);
       const all = addressed || earlierShown[thread.id] === true;
       const latest = all ? entry.entries : entry.entries.slice(-2);
@@ -1353,34 +822,14 @@ function CommentThreadsPanel({
           </Button>
         )
       ) : null;
-      const entryDelivery = (deliveryOn && delivery) || renderDraftOwnerPicker
+      const entryDelivery = deliveryOn
         ? (comment: CommentEntryView) => (
             <CommentDeliveryNote
               entry={comment}
               controls={{
                 nameForRecipient,
                 sendingTo: entry.sending[comment.id] ?? null,
-                notice: entry.deliveryNotices[comment.id] ?? null,
-                sendTargets: deliveryOn && delivery ? sendTargets : [],
-                canAct,
-                onDeliver: (request) => {
-                  if (deliveryOn && delivery) {
-                    void threads.deliver(thread.id, comment.id, request, delivery, roster);
-                  }
-                },
-                ...(deliveryOn && delivery && typeof port?.resetDelivery === "function"
-                  ? {
-                      retargetTargets: allTargets,
-                      onResetDelivery: (entryId, options) => {
-                        void threads.resetDelivery(thread.id, entryId, options);
-                      },
-                      onRetargetDelivery: (entryId, nextTarget, options) => {
-                        void threads.retargetDelivery(thread.id, entryId, nextTarget, delivery, roster, options);
-                      },
-                    }
-                  : {}),
-                draftOwnerPicker: canAct ? renderDraftOwnerPicker?.() : undefined,
-                recipientNotices: entry.recipientNotices[comment.id],
+                outcomes: entry.sendOutcomes[comment.id] ?? null,
               }}
             />
           )
@@ -1389,7 +838,7 @@ function CommentThreadsPanel({
       return (
           <article className="lens-comments-card-thread" data-state={thread.state} aria-label={`Comment thread ${thread.alias}`}>
             <div className="lens-comments-card-head">
-              <span className="lens-comments-card-label">Discussion</span>
+              <span className="lens-comments-card-label">{label === "Ticket comments" ? "Comments" : "Discussion"}</span>
               <span className="lens-comments-card-count" title={`Comment thread ${thread.alias}`}>{thread.alias}</span>
               <span className="lens-comments-card-count" title={commentCountLabel(thread.entryCount)}>{thread.entryCount}</span>
               {open ? null : (
@@ -1431,21 +880,21 @@ function CommentThreadsPanel({
           {replying ? (
             <CommentReplyLine
               ref={focus.register(key)}
+              voiceScope={taskId ? key : undefined}
               label={`Comment on ${thread.alias}`}
               {...replyLabels(`Send comment on ${thread.alias}`, decision, false)}
               value={readCommentDraft(drafts, key)}
               busy={entry.busy !== null || target === undefined}
               acknowledgement={acks[key] ?? null}
-              onChange={(text) => {
+              onChange={(text, voiceContext) => {
                 if (replyThreads[local] !== thread.id) selectReply(thread.id);
-                edit(key, text);
+                edit(key, text, voiceContext);
               }}
               onSend={() => void sendTo(entry, target)}
-              onSaveOnly={target === undefined ? () => void sendTo(entry, []) : undefined}
+              onSaveOnly={target === undefined ? () => void sendTo(entry, [], true) : undefined}
               saveOnlyBusy={entry.busy !== null}
-              target={picker(key, target, entry)}
-              mentions={mentionsFor(key, decision, entry)}
-              note={staleChoice(key) ? CHOOSE_AGAIN : decision.note ?? deliveryNote}
+              mentions={mentionsFor(decision)}
+              note={decision.note ?? deliveryNote}
             />
           ) : storeRefused && open ? (
             <CommentKeptDraft text={readCommentDraft(drafts, key)} />
@@ -1477,21 +926,21 @@ function CommentThreadsPanel({
         {showNewComposer ? (
           <CommentReplyLine
             ref={focus.register(newKey)}
+            voiceScope={taskId ? newKey : undefined}
             label={visibleThreads.length ? "First comment of a new comment thread" : "Start a comment thread"}
             {...replyLabels("Send first comment of a new comment thread", newDecision, true)}
             value={readCommentDraft(drafts, newKey)}
             busy={state.openingThread || newTarget === undefined || Boolean(newThreadBlocked) || checkingNew}
             acknowledgement={null}
-            onChange={(text) => {
+            onChange={(text, voiceContext) => {
               setComposingNew(local);
-              edit(newKey, text);
+              edit(newKey, text, voiceContext);
             }}
             onSend={() => void sendNew()}
-            onSaveOnly={newTarget === undefined ? () => void sendNew([]) : undefined}
+            onSaveOnly={newTarget === undefined ? () => void sendNew(true) : undefined}
             saveOnlyBusy={state.openingThread || Boolean(newThreadBlocked) || checkingNew}
-            target={picker(newKey, newTarget, null)}
-            mentions={mentionsFor(newKey, newDecision, null)}
-            note={newThreadBlocked || (newRefusal?.key === newKey ? newRefusal.reason : null) || (staleChoice(newKey) ? CHOOSE_AGAIN : deliveryNote)}
+            mentions={mentionsFor(newDecision)}
+            note={newThreadBlocked || (newRefusal?.key === newKey ? newRefusal.reason : null) || newDecision.note || deliveryNote}
             onCancel={visibleThreads.length ? () => setComposingNew((current) => (current === local ? null : current)) : undefined}
           />
         ) : storeRefused && !shown ? (
@@ -1583,11 +1032,10 @@ function CommentThreadsPanel({
               edit(newKey, text);
             }}
             onSend={() => void sendNew()}
-            onSaveOnly={newTarget === undefined ? () => void sendNew([]) : undefined}
+            onSaveOnly={newTarget === undefined ? () => void sendNew(true) : undefined}
             saveOnlyBusy={state.openingThread || Boolean(newThreadBlocked) || checkingNew}
-            target={picker(newKey, newTarget, null)}
-            mentions={mentionsFor(newKey, newDecision, null)}
-            note={newThreadBlocked || (newRefusal?.key === newKey ? newRefusal.reason : null) || (staleChoice(newKey) ? CHOOSE_AGAIN : deliveryNote)}
+            mentions={mentionsFor(newDecision)}
+            note={newThreadBlocked || (newRefusal?.key === newKey ? newRefusal.reason : null) || newDecision.note || deliveryNote}
             onCancel={
               visibleThreads.length
                 ? () => setComposingNew((current) => (current === local ? null : current))

@@ -13,6 +13,7 @@ import { TaskTypeGlyph } from "./ActionBoardTaskOpen";
 import { ActionItemLatestUpdateMark } from "./ActionBoardLatestUpdateMark";
 import type { BoardIntent } from "./actionBoardColumns";
 import { descriptionPreviewText } from "./taskDescriptionText";
+import { useTicketOwnerDisplay } from "./ticketOwnerNames";
 
 type TaskMetaProps = {
   item: ActionItem;
@@ -26,6 +27,8 @@ type TaskMetaProps = {
 
 export function ActionItemMeta({ item, ownerLabelId, ageLabelId, subtasks, variant = "row" }: TaskMetaProps) {
   const assignee = item.assignee.id;
+  // T-981 r2.1: the owner reads by name; an unknown agent shows its id only on hover.
+  const owner = useTicketOwnerDisplay()(item.egregoreProjectId, assignee);
   const progress = subtasks ? storyProgress(subtasks) : null;
   return (
     <>
@@ -39,10 +42,10 @@ export function ActionItemMeta({ item, ownerLabelId, ageLabelId, subtasks, varia
       ) : null}
       <ActionItemAssociationMeta item={item} variant={variant} />
       {assignee && (
-        <PeekFor openOnClick person={{ name: assignee, role: "Owner of this task", projectId: item.egregoreProjectId || null }}>
-          <span className="lens-project-action-avatar" title={assignee}>
+        <PeekFor openOnClick person={{ name: owner.unknown ? assignee : owner.name, role: "Owner of this task", projectId: item.egregoreProjectId || null }}>
+          <span className="lens-project-action-avatar" title={owner.title}>
             <Identicon seed={assignee} className="lens-project-action-avatar-mark" />
-            <span id={ownerLabelId} className="lens-project-action-sr">{assignee}</span>
+            <span id={ownerLabelId} className="lens-project-action-sr">{owner.name}</span>
           </span>
         </PeekFor>
       )}

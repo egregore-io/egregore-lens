@@ -8,6 +8,7 @@ import { KanbanBoard, TickTickActionList, TriageRow } from "./ActionBoardViews";
 
 let restoreOverlay: (() => boolean) | undefined;
 vi.mock("@/lib/phoneHistory", () => ({
+  usePhonePreview() {},
   usePhoneOverlay(open: boolean, restore: () => boolean) {
     if (open) restoreOverlay = restore;
   },
@@ -84,10 +85,8 @@ describe("task aliases in rows", () => {
       fireEvent.click(title, { detail: 2 });
       expect(onSelect).toHaveBeenCalledWith(done.id);
       expect(onSelect).toHaveBeenCalledTimes(1);
-      act(() => { expect(restoreOverlay?.()).toBe(true); });
-      const returned = screen.getByRole("dialog");
-      expect(within(returned).getByText(done.title)).toBeTruthy();
-      fireEvent.click(within(returned).getByRole("button", { name: "Close" }));
+      expect(restoreOverlay).toBeUndefined();
+      expect(screen.queryByRole("dialog")).toBeNull();
       fireEvent.contextMenu(title);
       const menu = screen.getByRole("dialog");
       expect(within(menu).getByText("Reopen")).toBeTruthy();

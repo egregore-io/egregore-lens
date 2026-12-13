@@ -1,7 +1,7 @@
-"""Send-side wire verbs (C39 delivery slice): ``comments.entry_admit`` admits a
-saved comment for one explicit recipient under the host's own authority and
-returns the exact message to send; ``comments.receipt_record`` records the
-provider's returned evidence. Nothing here sends anything.
+"""Send-side wire verbs (T-981): ``comments.entry_address`` records who a saved
+comment is sent to and returns the exact message for each; ``comments.receipt_record``
+records Nexus's returned evidence. Nothing here sends anything, and nothing is
+admitted, frozen or replayed.
 """
 from __future__ import annotations
 
@@ -50,22 +50,24 @@ def _setup(title: str = "Fix the login redirect") -> dict[str, Any]:
     return {"project": proj, "task": work, "thread": thread, "entry": entry, "recipient": recipient}
 
 
-def _admit_args(s: dict[str, Any], label: str = "triage") -> Any:
-    from lens.schemas import CommentEntryAdmitArgs
+def _send_args(s: dict[str, Any], label: str = "triage") -> Any:
+    """The Send of ``s["entry"]`` to the thread's recipient, as the renderer resolves it."""
+    from lens.schemas import CommentEntryAddressArgs
 
-    return CommentEntryAdmitArgs(
+    r = s["recipient"].recipient
+    return CommentEntryAddressArgs(
         entry_id=s["entry"].id,
-        recipients=[{"thread_recipient_id": s["recipient"].id, "label": label}],
+        recipients=[{"recipient": r.model_dump(), "label": label}],
     )
 
 
-def _admit(body):
-    from lens.domains.comments.delivery import comment_entry_admit_impl
+def _send(body):
+    from lens.domains.comments.delivery import comment_entry_address_impl
 
-    return run(comment_entry_admit_impl(body, _FakeHandle()))
+    return run(comment_entry_address_impl(body, _FakeHandle()))
 
 
-def test_send_without_reply_door_freezes_recipients_and_returns_exact_envelope(store, monkeypatch):
+def test_send_records_recipients_and_returns_exact_envelope(store, monkeypatch):
     monkeypatch.chdir(store["tmp"])
     home = Path("owner's Lens $profile")
     db = use_data_home(home, monkeypatch)
@@ -74,8 +76,8 @@ def test_send_without_reply_door_freezes_recipients_and_returns_exact_envelope(s
     reply = shlex.join([*command, "reply", "T-1/TH-1"]) + ' "<your reply>"'
     history = shlex.join([*command, "history", "T-1/TH-1"])
     s = _setup()
-    result = _admit(_admit_args(s))
-    assert (result.entry_id, result.entry_ref, result.replayed) == (s["entry"].id, "TH-1#1", False)
+    result = _send(_send_args(s))
+    assert (result.entry_id, result.entry_ref) == (s["entry"].id, "TH-1#1")
     (recipient,) = result.recipients
     assert recipient.label == "triage" and recipient.recipient.target_id == "a_triage"
     assert recipient.delivery_state is None
@@ -87,15 +89,15 @@ def test_send_without_reply_door_freezes_recipients_and_returns_exact_envelope(s
     payload = json.loads(recipient.message)["payload"]
     assert shlex.split(payload["reply"]) == [*command, "reply", "T-1/TH-1", "<your reply>"]
     assert shlex.split(payload["history"]) == [*command, "history", "T-1/TH-1"]
-    assert "host_local_user" in db_rows(db, "comment_entry_admissions")[0]
+    assert db_rows(db, "comment_entry_admissions") == []
     assert db_rows(db, "comment_reply_capabilities") == []
     assert not (home / "comment-reply" / "credentials").exists()
 
     s["entry"] = append(s["thread"].id, 'line 1\n"line 2" \\ ✓')
-    # T-1073/T-979: entry #1 was admitted without an accepted receipt, so the
+    # T-1073/T-979: entry #1 was sent without an accepted receipt, so the
     # reply command stays present until the first actual accepted delivery.
     expected["payload"].update(seq=1, content=s["entry"].body)
-    second = _admit(_admit_args(s))
+    second = _send(_send_args(s))
     assert second.recipients[0].message == json.dumps(
         expected, ensure_ascii=False, separators=(",", ":"),
     )
@@ -113,81 +115,79 @@ def test_send_without_reply_door_freezes_recipients_and_returns_exact_envelope(s
     # messages stay minimal (history command only; it prints the reply command).
     expected["payload"].update(seq=2, content=s["entry"].body)
     del expected["payload"]["reply"]
-    assert _admit(_admit_args(s)).recipients[0].message == json.dumps(
+    assert _send(_send_args(s)).recipients[0].message == json.dumps(
         expected, ensure_ascii=False, separators=(",", ":"),
     )
 
 
-def test_an_identical_admit_replays_with_the_latest_receipt_and_never_remints(store):
+def test_a_repeat_send_reuses_the_row_with_its_latest_receipt_and_is_never_refused(store):
+    """Replaces the identical-admit replay test: no replay, no freeze, no mint."""
     from lens.domains.comments.delivery import comment_receipt_record_impl
     from lens.schemas import CommentReceiptArgs
 
     s = _setup()
-    first = _admit(_admit_args(s))
+    first = _send(_send_args(s))
     snapshot = first.recipients[0].snapshot_id
     run(comment_receipt_record_impl(CommentReceiptArgs(
         entry_recipient_id=snapshot, state="accepted_by_bus", provider_id="nexus", message_id="m_1",
     ), _FakeHandle()))
-    again = _admit(_admit_args(s))
+    again = _send(_send_args(s))
 
-    assert again.replayed is True
-    assert again.recipients[0].message == first.recipients[0].message
+    assert again.recipients[0].snapshot_id == snapshot
     assert again.recipients[0].delivery_state == "accepted_by_bus"
     assert db_rows(store["db"], "comment_reply_capabilities") == []
-    with pytest.raises(Exception, match="frozen"):
-        _admit(_admit_args(s, label="someone else"))
+    relabelled = _send(_send_args(s, label="someone else"))
+    assert relabelled.recipients[0].snapshot_id == snapshot, "a different label is the same agent's row"
 
 
-def test_retry_of_a_legacy_admission_reuses_the_snapshot_and_preserves_its_credential(store):
-    from lens.domains.comments.delivery import host_admission_authority
-    from lens.domains.comments.threads import admit_comment_for_delivery
-    from lens.schemas import CommentAdmissionArgs
+def test_a_send_after_a_legacy_admission_reuses_its_row_and_keeps_its_credential(store):
+    """Replaces the legacy-admission Retry test: the stored legacy row is the agent's row."""
+    from lens.domains.comments.tests.test_comment_admission import admit
 
     s = _setup()
-    args = _admit_args(s)
-    legacy = run(admit_comment_for_delivery(
-        CommentAdmissionArgs.model_validate(args.model_dump()), host_admission_authority(), _FakeHandle(),
-    )).recipients[0]
-    credential = Path(_credential(legacy.request_id))
+    legacy = admit(store["db"], s["entry"].id, [{"thread_recipient_id": s["recipient"].id, "label": "triage"}])
+    (legacy_row,) = legacy.recipients
+    credential = Path(_credential(legacy_row.request_id))
     before = credential.read_bytes()
-    result = _admit(args)
-    assert result.replayed is True
-    assert result.recipients[0].snapshot_id == legacy.snapshot_id
+    result = _send(_send_args(s))
+    assert result.recipients[0].snapshot_id == legacy_row.snapshot_id
     assert json.loads(result.recipients[0].message)["payload"]["content"] == s["entry"].body
     assert credential.read_bytes() == before
     assert len(db_rows(store["db"], "comment_reply_capabilities")) == 1
 
 
-def test_admit_refuses_a_recipient_that_is_not_a_runtime_link_and_mints_nothing(store):
+def test_a_send_to_a_recipient_that_is_not_a_runtime_link_is_recorded_without_one_and_mints_nothing(store):
+    """Replaces the not-a-runtime-link refusal: the renderer's resolved identity is recorded as is."""
     proj = project("Nexus")
     work = task(proj.id)
     thread = open_thread(work.id, [identity(proj.id, "a_unlinked")])
     entry = append(thread.id, "Hello", kind="note")
     (recipient,) = thread_recipients(thread.id)
-    from lens.schemas import CommentEntryAdmitArgs
+    (row,) = _send(_send_args({"entry": entry, "recipient": recipient}, label="ghost")).recipients
+    assert (row.recipient.target_id, row.label) == ("a_unlinked", "ghost")
+    import sqlite3
 
-    body = CommentEntryAdmitArgs(
-        entry_id=entry.id, recipients=[{"thread_recipient_id": recipient.id, "label": "ghost"}]
-    )
-    with pytest.raises(RuntimeError, match="does not match a runtime link"):
-        _admit(body)
+    conn = sqlite3.connect(store["db"])
+    try:
+        assert conn.execute("SELECT link_id FROM comment_entry_recipients").fetchall() == [(None,)]
+    finally:
+        conn.close()
     assert db_rows(store["db"], "comment_reply_capabilities") == []
 
 
-def test_admit_takes_one_to_thirty_two_recipients_and_no_caller_authority(store):
+def test_send_takes_one_to_thirty_two_recipients_and_no_caller_authority(store):
     from pydantic import ValidationError
 
-    from lens.schemas import CommentEntryAdmitArgs
+    from lens.schemas import CommentEntryAddressArgs
 
     s = _setup()
+    one = {"recipient": s["recipient"].recipient.model_dump(), "label": "x"}
     with pytest.raises(ValidationError):
-        CommentEntryAdmitArgs(entry_id=s["entry"].id, recipients=[])
+        CommentEntryAddressArgs(entry_id=s["entry"].id, recipients=[])
     with pytest.raises(ValidationError):
-        CommentEntryAdmitArgs(
-            entry_id=s["entry"].id,
-            recipients=[{"thread_recipient_id": s["recipient"].id, "label": "x"}],
-            authority={"kind": "host_local_user"},
-        )
+        CommentEntryAddressArgs(entry_id=s["entry"].id, recipients=[one] * 33)
+    with pytest.raises(ValidationError):
+        CommentEntryAddressArgs(entry_id=s["entry"].id, recipients=[one], authority={"kind": "host_local_user"})
 
 
 def test_receipt_record_appends_evidence_once_per_distinct_state(store):
@@ -195,7 +195,7 @@ def test_receipt_record_appends_evidence_once_per_distinct_state(store):
     from lens.schemas import CommentReceiptArgs
 
     s = _setup()
-    admitted = _admit(_admit_args(s))
+    admitted = _send(_send_args(s))
     snapshot = admitted.recipients[0].snapshot_id
     accepted = CommentReceiptArgs(
         entry_recipient_id=snapshot, state="accepted_by_bus", provider_id="nexus", message_id="m_9",
@@ -229,7 +229,7 @@ def _accepted(s):
     from lens.domains.comments.delivery import comment_receipt_record_impl
     from lens.schemas import CommentReceiptArgs
 
-    (recipient,) = _admit(_admit_args(s)).recipients
+    (recipient,) = _send(_send_args(s)).recipients
     return run(comment_receipt_record_impl(CommentReceiptArgs(
         entry_recipient_id=recipient.snapshot_id, state="accepted_by_bus",
         provider_id="lens.nexus", message_id="sent-" + s["entry"].id,
@@ -259,7 +259,7 @@ def _entries(thread):
 @pytest.mark.parametrize("header_only", [False, True], ids=["complete-json", "first-line-header"])
 def test_replay_after_the_first_receipt_files_a_previously_unmatched_message_once(store, header_only):
     s = _setup()
-    _admit(_admit_args(s))
+    _send(_send_args(s))
     message_id = "m_replay-17"
     content = '  first line\n\t"second line"  \n'
     body = _message() + "\n" + content if header_only else _message(content=content)
@@ -313,7 +313,7 @@ def test_only_an_accepted_send_to_a_current_link_admits_its_enveloped_reply(stor
 
     s = _setup()
     body = _message(content="Hello")
-    _admit(_admit_args(s))
+    _send(_send_args(s))
     assert not _receive("not-sent", body)
     _accepted(s)
     link(s["project"].id, "a_other")
@@ -354,7 +354,7 @@ def test_an_agent_reply_is_not_filed_on_a_discussion_its_done_ticket_closed(stor
     from lens.schemas import ActionItemUpdateArgs
 
     s = _setup()
-    _admit(_admit_args(s))
+    _send(_send_args(s))
     _accepted(s)
     run(action_item_update_impl(ActionItemUpdateArgs(id=s["task"].id, patch={"status": "done"}), _FakeHandle()))
     assert not _receive("late", _message(content="Too late"))

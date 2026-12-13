@@ -6,6 +6,7 @@ import { WorkbenchEngineProvider } from "@/stores/workbench/engine";
 import { LayoutStoreProvider, useLayoutPort } from "@/stores/workbench/layout";
 import { getRailShellState, resetRailShellForTests, setRailShellMode, setRailShellNarrowForTests } from "@/stores/workbench/railShell";
 import { notifySurfaceOpenRequested } from "@/stores/workbench/layout/surfaceReveal";
+import { setActiveViewSlotLocks } from "@/stores/workbench/layout/viewSlotLocks";
 import { getPhoneFilesDrawer, closePhoneFilesDrawer, reopenPhoneFilesDrawer } from "@/stores/workbench/layout/phoneFilesDrawer";
 import { openChatFileInRail } from "@/ui/workbench/routing/openChatFile";
 import { usePaneActivationEvents } from "@/ui/workbench/routing/paneActivation";
@@ -31,6 +32,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   cleanup();
+  setActiveViewSlotLocks({});
   delete document.documentElement.dataset.lensMobile;
   resetRailShellForTests();
   vi.unstubAllGlobals();
@@ -93,11 +95,55 @@ it("a phone shows Files full screen and returns to chat without a right rail or 
   expect(pages()[0]?.textContent).toContain("New conversation");
   expect(harness.layout.state.surfaces[files]).toBeDefined();
   expect(root.querySelector(".lens-pane-tabs")).toBeNull();
+  expect(root.querySelector("[data-frame-general]")).toBeNull();
   // Re-selecting this exact chat from the roster does not change the main ID.
   act(() => setRailShellMode("expanded"));
   expect(getRailShellState().peek).toBe(true);
   act(() => notifySurfaceOpenRequested({ surfaceId: chat }));
   expect(getRailShellState().peek).toBe(false);
+});
+
+it.each(["floating", "bottom"])("an existing %s Files pane fills the phone without window controls or a chat underneath", (seat) => {
+  document.documentElement.dataset.lensMobile = "1";
+  vi.stubGlobal("matchMedia", () => ({ matches: true, addEventListener() {}, removeEventListener() {} }));
+  const harness = mount(true);
+  const root = harness.view.container;
+  const chat = harness.layout.state.regions.main.activeSurfaceId!;
+  let id = "";
+  act(() => {
+    id = seat === "floating"
+      ? harness.layout.openFloatingSurface({ kind: "files", title: "Files", regionAffinity: "right" })
+      : harness.layout.openSurface({ kind: "files", title: "Files", regionAffinity: "bottom" });
+  });
+  const page = () => root.querySelectorAll(".lens-tiled-main:not([hidden])");
+  expect(root.querySelector("[data-floating-overlay], .lens-tiled-dock, [data-frame-general]")).toBeNull();
+  expect(page()).toHaveLength(1);
+  expect(page()[0]?.textContent).toContain("Files");
+  expect(page()[0]?.textContent).not.toContain("New conversation");
+  act(() => harness.layout.focusSurface(chat));
+  expect(page()[0]?.textContent).toContain("New conversation");
+  act(() => revealPhoneFiles(harness.layout));
+  expect(harness.layout.state.activeSurfaceId).toBe(id);
+  expect(harness.layout.state.regions.right.activeSurfaceId).toBe(id);
+  expect(page()).toHaveLength(1);
+  expect(page()[0]?.textContent).toContain("Files");
+  fireEvent.keyDown(window, { key: "k", ctrlKey: true });
+  fireEvent.keyDown(window, { key: "f", ctrlKey: true });
+  expect(harness.layout.state.floating).toHaveLength(0);
+});
+
+it("the Files button shows a full page when the right rail is locked closed", () => {
+  document.documentElement.dataset.lensMobile = "1";
+  vi.stubGlobal("matchMedia", () => ({ matches: true, addEventListener() {}, removeEventListener() {} }));
+  const harness = mount();
+  setActiveViewSlotLocks({ right: { mode: "locked-closed" } });
+  act(() => harness.layout.closeRegion("right"));
+  act(() => revealPhoneFiles(harness.layout));
+  const root = harness.view.container;
+  expect(harness.layout.state.regions.right.mode).toBe("closed");
+  expect(harness.layout.state.floating).toHaveLength(0);
+  expect(root.querySelector("[data-floating-overlay], [data-frame-general]")).toBeNull();
+  expect(root.querySelector(".lens-tiled-main:not([hidden])")?.textContent).toContain("Files");
 });
 
 it("a chat file redirects into the right Files drawer, while the Files tab fills the phone", () => {
@@ -112,6 +158,8 @@ it("a chat file redirects into the right Files drawer, while the Files tab fills
   const files = root.querySelector<HTMLElement>('[data-region="right-wrap"]')!;
   expect(harness.layout.state.surfaces[id]?.params?.filesMode).toBe("edit");
   expect(files.hasAttribute("data-phone-files-drawer")).toBe(true);
+  expect(files.querySelector(".lens-surface-frame-row")).toBeNull();
+  expect(files.querySelector("[data-frame-general]")).toBeNull();
   expect(chat.hidden).toBe(false);
   expect(files.hidden).toBe(false);
   expect(getPhoneFilesDrawer()).toBe(id);
@@ -129,6 +177,7 @@ it("a chat file redirects into the right Files drawer, while the Files tab fills
   expect(files.querySelector(".lens-tile-slot")).toBe(editor);
   act(() => revealPhoneFiles(harness.layout));
   expect(files.hasAttribute("data-phone-files-drawer")).toBe(false);
+  expect(files.querySelector(".lens-surface-frame-row")).not.toBeNull();
   expect(chat.hidden).toBe(true);
   expect(files.hidden).toBe(false);
   expect(harness.layout.state.regions.right.activeSurfaceId).toBe(id);

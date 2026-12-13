@@ -2042,6 +2042,90 @@ it("unified message identity: anchors headless ACP multi-chunk replies by itemId
   }
 });
 
+it.each(["split", "other-id", "changed", "explicit", "no-end"] as const)(
+  "Claude late MessageDisplay after turn_end: %s", async variant => {
+    const { ui } = setupCustom({ memberAgent: "claude" });
+    await ui.store.refresh();
+    const key = ui.sessionLaneKey("triage", authority);
+    const itemId = "display-uuid";
+    const first = "a".repeat(205) + "\n\n";
+    const last = "b".repeat(745);
+    const data = variant === "explicit" ? { itemId, occurrenceId: "separate" } : { itemId };
+    const saved = [
+      savedHookEvent(1, { kind: "text", data: { ...data, text: first } }, 32),
+      ...(variant === "no-end" ? [] : [savedHookEvent(2, { kind: "turn_end", data: {} }, 38)]),
+      savedHookEvent(3, { kind: "text", data: { ...data, text: last } }, 48),
+    ];
+    const live = [first, variant === "changed" ? "different" : last].map((text, i) => ({
+      id: "live-" + i, occurrenceId: "live-" + i, role: "agent", when: i ? 48 : 32,
+      messageId: i && variant === "other-id" ? "other" : itemId, text, settled: i === 0,
+    }));
+    ui.sessionStream.seed(key, [...saved, ...live] as never, true, 0, {
+      canonicalRowIds: saved.map(row => row.id), canonicalContent: saved as never,
+      liveRowIds: live.map(row => row.id), hasBefore: false, hasAfter: false,
+      beforeCursor: null, headRootId: "file-claude", headRevision: 3,
+    });
+    const replies = ui.sessionConversationRows("triage", "Owner", authority).filter(r => !r.evidence);
+    if (variant === "split") {
+      expect(replies.map(r => r.body.length)).toEqual([952]);
+      expect(replies[0]).toMatchObject({ body: first + last, messageId: itemId, recordedTurnEnded: true });
+      expect(replies[0]?.markdownSettled).not.toBe(true);
+    } else {
+      expect(replies.map(r => r.body)).toContain(live[1]!.text);
+      expect(replies.length).toBeGreaterThan(1);
+    }
+  },
+);
+
+it.each(["clientMessageId", "messageId"])("one operator bubble during compaction and after transcript reload (%s)", async field => {
+  const { ui } = setupCustom({ memberAgent: "claude" });
+  await ui.store.refresh();
+  const key = ui.sessionLaneKey("triage", authority);
+  const text = "Please check permissions";
+  const id = "cm_prompt_1";
+  const marker = (n: number, phase: string) => savedHookEvent(n,
+    { kind: "compaction", data: { operationId: "cmp-1", phase, trigger: "auto" } }, n);
+  const prompt = (n: number, nonce: string) => savedHookEvent(n,
+    { kind: "user_input", data: { [field]: nonce, text } }, n);
+  const seed = (saved: ReturnType<typeof savedHookEvent>[]) => {
+    ui.sessionStream.seed(key, saved as never, false, ui.sessionStream.getSnapshot(key).revision, {
+      canonicalRowIds: saved.map(row => row.id), canonicalContent: saved as never,
+      hasBefore: false, hasAfter: false, beforeCursor: null, headRootId: "file-claude", headRevision: saved.length,
+    });
+  };
+  const canonical = () => ui.sessionConversationRows("triage", "Owner", authority);
+  const shown = () => ui.sessionOutgoing.project(key, canonical(), "Owner").filter(row => row.mine);
+  seed([marker(1, "started")]);
+  ui.sessionOutgoing.begin(key, { ...authority, gateway, clientMessageId: id, text, canonical: canonical(), isCurrent: () => true });
+  expect(shown()).toHaveLength(1);
+  const optimisticKey = shown()[0]!.key;
+  seed([marker(1, "started"), marker(2, "ended"), prompt(3, id)]);
+  expect(shown().map(row => row.key)).toEqual([optimisticKey]);
+  // A replay at a fresh recording revision is not a second send. A new
+  // nonce with exactly the same words, on the other hand, must survive.
+  seed([marker(1, "started"), marker(2, "ended"), prompt(3, id), prompt(4, id), prompt(5, "cm_prompt_2")]);
+  ui.sessionOutgoing.clear();
+  for (const follow of [false, true]) {
+    ui.sessionStream.setFollowingHistory(key, follow);
+    expect(shown().map(row => row.body)).toEqual([text, text]);
+  }
+});
+
+it("never collapses identical unkeyed, synthetic or independently submitted prompts", async () => {
+  const { ui } = setupCustom({ memberAgent: "claude" });
+  await ui.store.refresh();
+  const key = ui.sessionLaneKey("triage", authority);
+  const saved = [
+    {}, {}, { messageId: "legacy:1" }, { messageId: "legacy:1" },
+    { messageId: "reused", clientMessageId: "a" }, { messageId: "reused", clientMessageId: "b" },
+  ].map((identity, i) => savedHookEvent(i + 1, { kind: "user_input", data: { text: "yes", ...identity } }, 10));
+  ui.sessionStream.seed(key, saved as never, false, 0, {
+    canonicalRowIds: saved.map(row => row.id), canonicalContent: saved as never,
+    hasBefore: false, hasAfter: false, beforeCursor: null, headRootId: "file-claude", headRevision: saved.length,
+  });
+  expect(ui.sessionConversationRows("triage", "Owner", authority).filter(row => row.mine)).toHaveLength(saved.length);
+});
+
 it("unified message identity: anchors all four kinds (user_input, thinking, tool_call, text) by stable ID without duplicates", async () => {
   const tool = { id: "call_acp_1", name: "Bash", status: "completed", args: "ls", result: "ok" };
   const savedEvents = [

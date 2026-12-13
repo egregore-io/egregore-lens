@@ -39,6 +39,17 @@ def test_manifest_declares_the_roster_and_peer_link_types():
     assert "peer-links.changed" in lanes["link"]["types"]
 
 
+def test_permission_invalidation_cannot_be_coalesced_out_by_fleet():
+    lanes = RecordingLanes()
+    for keys in (["permissions", "runtimes"], ["fleet-roster"]):
+        nexus_lanes.route_fleet_event(lanes, "http://gw", {"kind": "roster_changed", "keys": keys})
+    assert [(c[2], c[3]["keys"]) for c in lanes.calls] == [
+        ("permissions|http://gw", ["permissions"]),
+        ("roster|http://gw", ["runtimes"]),
+        ("roster|http://gw", ["fleet-roster"]),
+    ]
+
+
 def test_roster_change_goes_to_agents_and_peer_links_to_link():
     lanes = RecordingLanes()
     event = {"kind": "roster_changed", "keys": ["runtimes", "peer-links"], "gatewayUrl": "http://gw"}
@@ -96,7 +107,7 @@ def test_reader_turns_roster_changed_into_a_notice_and_resyncs_after_a_reconnect
 
         async def emit(event):
             emitted.append(event)
-            if len(emitted) == 2:
+            if len(emitted) == 3:
                 done.set()
 
         runner, port = await _serve(members)
@@ -110,9 +121,10 @@ def test_reader_turns_roster_changed_into_a_notice_and_resyncs_after_a_reconnect
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
             await runner.cleanup()
-        assert emitted[0] == {"kind": "roster_changed", "keys": ["peer-links"], "gatewayUrl": base}
+        assert emitted[0] == {"kind": "roster_changed", "keys": ["permissions"], "gatewayUrl": base}
+        assert emitted[1] == {"kind": "roster_changed", "keys": ["peer-links"], "gatewayUrl": base}
         # After a reconnect, changes may have been missed: re-read everything once.
-        assert emitted[1] == {"kind": "roster_changed", "keys": ["fleet-roster", "runtimes", "peer-links"],
+        assert emitted[2] == {"kind": "roster_changed", "keys": ["fleet-roster", "runtimes", "peer-links", "permissions"],
                               "gatewayUrl": base, "resync": True}
         assert seen_auth[0] == "Bearer t"
 
@@ -200,7 +212,8 @@ def test_a_refused_stream_retries_after_the_credentials_change(monkeypatch, stat
 
         async def emit(event):
             emitted.append(event)
-            done.set()
+            if event["keys"] == ["runtimes"]:
+                done.set()
 
         runner, port = await _serve(members)
         reader = _reader(monkeypatch, f"http://127.0.0.1:{port}", emit)
@@ -221,7 +234,7 @@ def test_a_refused_stream_retries_after_the_credentials_change(monkeypatch, stat
             await runner.cleanup()
         assert reader._member_headers_waiter is None
         assert calls == ["Bearer t", "Bearer fresh"]
-        assert emitted[0]["keys"] == ["runtimes"]
+        assert [item["keys"] for item in emitted] == [["permissions"], ["runtimes"]]
 
     asyncio.run(check())
 
@@ -314,7 +327,7 @@ def test_the_resync_survives_a_topic_socket_restart(monkeypatch):
         assert [e for e in emitted if e.get("resync")] == [
             {
                 "kind": "roster_changed",
-                "keys": ["fleet-roster", "runtimes", "peer-links"],
+                "keys": ["fleet-roster", "runtimes", "peer-links", "permissions"],
                 "gatewayUrl": f"http://127.0.0.1:{port}",
                 "resync": True,
             }

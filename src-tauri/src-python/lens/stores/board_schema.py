@@ -290,6 +290,83 @@ _DDL_STATEMENTS: tuple[str, ...] = (
         updated_at_ms INTEGER NOT NULL
     )
     """,
+    """
+    CREATE TABLE IF NOT EXISTS board_active_windows (
+        id TEXT PRIMARY KEY,
+        agent_id TEXT NOT NULL,
+        item_id TEXT NOT NULL,
+        started_at_ms INTEGER NOT NULL,
+        ended_at_ms INTEGER,
+        started_by TEXT NOT NULL,
+        ended_by TEXT,
+        end_reason TEXT
+    )
+    """,
+    "CREATE INDEX IF NOT EXISTS idx_board_active_windows_agent ON board_active_windows (agent_id, ended_at_ms, started_at_ms DESC)",
+    "CREATE INDEX IF NOT EXISTS idx_board_active_windows_item ON board_active_windows (item_id, ended_at_ms)",
+    """
+    CREATE TABLE IF NOT EXISTS board_link_tombstones (
+        item_id TEXT NOT NULL,
+        link_kind TEXT NOT NULL,
+        target_key TEXT NOT NULL,
+        removed_by TEXT NOT NULL,
+        removed_at_ms INTEGER NOT NULL,
+        PRIMARY KEY (item_id, link_kind, target_key)
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS board_activity_events (
+        event_id TEXT PRIMARY KEY,
+        idempotency_key TEXT NOT NULL UNIQUE,
+        item_id TEXT NOT NULL,
+        timestamp_ms INTEGER NOT NULL,
+        agent_id TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        summary TEXT NOT NULL,
+        detail_lines_json TEXT NOT NULL DEFAULT '[]',
+        exit_code INTEGER,
+        duration_ms INTEGER,
+        test_totals_json TEXT,
+        source TEXT NOT NULL DEFAULT '',
+        rule TEXT NOT NULL DEFAULT '',
+        created_at_ms INTEGER NOT NULL
+    )
+    """,
+    "CREATE INDEX IF NOT EXISTS idx_board_activity_item ON board_activity_events (item_id, timestamp_ms DESC, event_id DESC)",
+    """
+    CREATE TABLE IF NOT EXISTS board_unattributed_queue (
+        id TEXT PRIMARY KEY,
+        idempotency_key TEXT NOT NULL UNIQUE,
+        kind TEXT NOT NULL,
+        label TEXT NOT NULL,
+        path_or_ref TEXT NOT NULL,
+        agent_id TEXT NOT NULL,
+        seen_at_ms INTEGER NOT NULL,
+        reason TEXT NOT NULL,
+        envelope_json TEXT NOT NULL DEFAULT '{}',
+        state TEXT NOT NULL DEFAULT 'open' CHECK (state IN ('open', 'linked', 'dismissed')),
+        resolved_item_id TEXT,
+        resolved_by TEXT,
+        resolved_at_ms INTEGER
+    )
+    """,
+    "CREATE INDEX IF NOT EXISTS idx_board_unattributed_state ON board_unattributed_queue (state, seen_at_ms ASC)",
+    """
+    CREATE TABLE IF NOT EXISTS board_reminder_rate_limit (
+        session_id TEXT NOT NULL,
+        ticket_id TEXT NOT NULL,
+        trigger_id TEXT NOT NULL,
+        last_sent_at_ms INTEGER NOT NULL,
+        PRIMARY KEY (session_id, ticket_id, trigger_id)
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS board_audit_state (
+        id TEXT PRIMARY KEY,
+        last_run_at_ms INTEGER NOT NULL,
+        last_result_json TEXT NOT NULL DEFAULT '{}'
+    )
+    """,
 )
 
 
@@ -782,12 +859,18 @@ def repair_board_timestamps(conn: Any) -> int:
 def ensure_board_schema(conn: Any) -> None:
     """Create Action Board v2 tables/indexes/triggers and run zero-loss local migration
     inside a single BEGIN IMMEDIATE transaction when not yet applied."""
-    # Fast read-only check when already migrated and timestamp-repaired (including inbox tables).
+    # Fast read-only check when already migrated and timestamp-repaired (including inbox & §10 tables).
     if (
         _table_exists(conn, "board_meta")
         and _table_exists(conn, "board_items")
         and _table_exists(conn, "board_links")
         and _table_exists(conn, "board_inbox_messages")
+        and _table_exists(conn, "board_active_windows")
+        and _table_exists(conn, "board_link_tombstones")
+        and _table_exists(conn, "board_activity_events")
+        and _table_exists(conn, "board_unattributed_queue")
+        and _table_exists(conn, "board_reminder_rate_limit")
+        and _table_exists(conn, "board_audit_state")
     ):
         meta = dict(
             conn.execute(

@@ -5055,8 +5055,7 @@ button.nx-project-link-main:focus-visible {
 }
 
 .nx-remote-mode-chip,
-.nx-session-presence-chip,
-.nx-auto-approve-chip {
+.nx-session-presence-chip {
   display: inline-flex;
   align-items: center;
   gap: 5px;
@@ -5068,11 +5067,6 @@ button.nx-project-link-main:focus-visible {
   font-size: calc(var(--lens-font-ui-size) * 0.75);
   line-height: 1.4;
   white-space: nowrap;
-}
-
-.nx-auto-approve-chip {
-  border-color: var(--lens-warning-border, var(--lens-border-subtle));
-  color: var(--lens-warning-text, var(--lens-text-secondary));
 }
 
 .nx-lane-details-setting {
@@ -5092,9 +5086,43 @@ button.nx-project-link-main:focus-visible {
 .nx-auto-approve-label {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  min-height: 44px;
+  width: 44px;
+  justify-content: center;
   cursor: pointer;
 }
+
+.nx-auto-approve-label input[role="switch"] {
+  appearance: none;
+  margin: 0;
+  padding: 2px;
+  box-sizing: border-box;
+  width: 34px;
+  height: 20px;
+  border-radius: 10px;
+  border: 1px solid var(--lens-border-subtle);
+  background: var(--lens-bg-hover);
+  color: var(--lens-text-secondary);
+  cursor: inherit;
+}
+
+.nx-auto-approve-label input::before {
+  content: "";
+  display: block;
+  width: 14px;
+  height: 14px;
+  background: currentColor;
+  border-radius: 50%;
+}
+
+.nx-auto-approve-label input:checked {
+  color: var(--lens-success, var(--lens-text-primary));
+  border-color: currentColor;
+}
+
+.nx-auto-approve-label input:checked::before { transform: translateX(14px); }
+.nx-auto-approve-label input:disabled { opacity: 0.55; }
+.nx-auto-approve-label input:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
 
 .nx-auto-approve-error {
   font-size: calc(var(--lens-font-ui-size) * 0.75);
@@ -6098,6 +6126,12 @@ button.nx-session-presence-chip:hover {
 }
 
 [data-lens-phone] {
+  & .nx-lane-terminal { padding-top: 0; min-width: 0; overflow: hidden; }
+  & .nx-lane-terminal-strip { height: 52px; white-space: nowrap; }
+  & .nx-lane-terminal-strip strong { overflow: hidden; text-overflow: ellipsis; }
+  & .nx-lane-terminal-strip button { flex: none; height: 44px; }
+  /* Detach duplicates Back to chat on the small strip. */
+  & .nx-lane-terminal-strip .nx-lane-terminal-detach:last-child { display: none; }
   /* The phone header already shows the active chat's mark, title and
      presence. Keep the frame tools, inbox and menu accessible below it. */
   & .lens-surface-frame:has(> .lens-surface-frame-body .nx-chat-plane)

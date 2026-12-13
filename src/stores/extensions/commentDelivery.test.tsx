@@ -33,6 +33,7 @@ vi.mock("@/runtime", () => {
 });
 
 import { NO_AGENT_REASON, NO_PROJECT_REASON, NO_PROVIDER_REASON, useProjectCommentDelivery } from "./commentDelivery";
+import { resolveCommentRecipients } from "@/ui/features/comments/sendComment";
 
 function link(id: string, overrides: Partial<ProjectRuntimeLink> = {}): ProjectRuntimeLink {
   return {
@@ -86,7 +87,7 @@ beforeEach(() => {
 
 afterEach(cleanup);
 
-function renderDelivery(props: { projectId: string | null; assigneeId?: string | null; askerId?: string | null }) {
+function renderDelivery(props: { projectId: string | null; assigneeId?: string | null }) {
   return renderHook((current: typeof props) => useProjectCommentDelivery(current), { initialProps: props });
 }
 
@@ -144,21 +145,21 @@ describe("useProjectCommentDelivery", () => {
     expect(result.current!.storedRecipientLabel?.({ ...recipient, source: "another-gateway" })).toBeNull();
   });
 
-  it("preselects the assignee only by its exact agent id, never by a name", async () => {
+  it("makes a task's assignee its owner only by its exact agent id, never by a name", async () => {
     registry.integrations = [provider().entry];
     runtimeStub.get.mockResolvedValue({ project: { id: "p1" }, runtime_links: [link("t"), link("b")] });
     const { result, rerender } = renderDelivery({ projectId: "p1", assigneeId: "a_b" });
     await waitFor(() => expect(result.current?.targets).toHaveLength(2));
-    expect(result.current!.assigneeLinkId).toBe("b");
+    expect(result.current!.ownerLinkId).toBe("b");
     rerender({ projectId: "p1", assigneeId: " a_b " });
-    expect(result.current!.assigneeLinkId).toBeNull();
+    expect(result.current!.ownerLinkId).toBeNull();
     rerender({ projectId: "p1", assigneeId: "live-a_b" });
-    expect(result.current!.assigneeLinkId).toBeNull();
+    expect(result.current!.ownerLinkId).toBeNull();
     rerender({ projectId: "p1", assigneeId: "" });
-    expect(result.current!.assigneeLinkId).toBeNull();
+    expect(result.current!.ownerLinkId).toBeNull();
   });
 
-  it("preselects the asking agent only by its exact unambiguous target id, never by a name or duplicate", async () => {
+  it("matches the owner only by its exact unambiguous target id, never by a name or duplicate; the asker is no input", async () => {
     registry.integrations = [provider().entry];
     runtimeStub.get.mockResolvedValue({
       project: { id: "p1" },
@@ -169,17 +170,18 @@ describe("useProjectCommentDelivery", () => {
         link("dup-2", { target_id: "a_dup", source: "http://127.0.0.1:4200" }),
       ],
     });
-    const { result, rerender } = renderDelivery({ projectId: "p1", askerId: "a_b" });
+    const { result, rerender } = renderDelivery({ projectId: "p1", assigneeId: "a_b" });
     await waitFor(() => expect(result.current?.targets).toHaveLength(4));
-    expect(result.current!.askerLinkId).toBe("b");
-    rerender({ projectId: "p1", askerId: " a_b " });
-    expect(result.current!.askerLinkId).toBeNull();
-    rerender({ projectId: "p1", askerId: "live-a_b" });
-    expect(result.current!.askerLinkId).toBeNull();
-    rerender({ projectId: "p1", askerId: "a_dup" });
-    expect(result.current!.askerLinkId).toBeNull();
-    rerender({ projectId: "p1", askerId: "" });
-    expect(result.current!.askerLinkId).toBeNull();
+    expect(result.current!.ownerLinkId).toBe("b");
+    expect(result.current).not.toHaveProperty("askerLinkId");
+    rerender({ projectId: "p1", assigneeId: " a_b " });
+    expect(result.current!.ownerLinkId).toBeNull();
+    rerender({ projectId: "p1", assigneeId: "live-a_b" });
+    expect(result.current!.ownerLinkId).toBeNull();
+    rerender({ projectId: "p1", assigneeId: "a_dup" });
+    expect(result.current!.ownerLinkId).toBeNull();
+    rerender({ projectId: "p1", assigneeId: "" });
+    expect(result.current!.ownerLinkId).toBeNull();
   });
 
   const manager = {
@@ -254,7 +256,7 @@ describe("useProjectCommentDelivery", () => {
     runtimeStub.get.mockResolvedValue({ project: { id: "p1" }, runtime_links: [link("pm")] });
     runtimeStub.getManager.mockRejectedValue(new Error("manager unavailable"));
     const { result } = renderDelivery({ projectId: "p1", assigneeId: "a_pm" });
-    await waitFor(() => expect(result.current?.assigneeLinkId).toBe("pm"));
+    await waitFor(() => expect(result.current?.ownerLinkId).toBe("pm"));
     expect(result.current!.projectManagerLinkId).toBeNull();
   });
 
@@ -328,7 +330,9 @@ describe("useProjectCommentDelivery", () => {
     expect(result.current!.targets).toEqual([]);
   });
 
-  it("exposes live roster targets on projectless tasks, resolves assignee by name, and sends directly", async () => {
+  // T-981 r3 (prism R1): a projectless task's owner is its assignee by EXACT id only (Owner: no
+  // name matching anywhere, no migration); the stored id here is the live agent's.
+  it("exposes live roster targets on projectless tasks, resolves the assignee by exact id, and sends directly", async () => {
     const fileOwnerSend = vi.fn(async () => ({ status: "accepted" as const, messageId: "m_direct" }));
     const nexus = provider();
     (nexus.entry.integration.commentDelivery as Record<string, unknown>).fileOwners = {
@@ -342,10 +346,10 @@ describe("useProjectCommentDelivery", () => {
     };
     registry.integrations = [nexus.entry];
 
-    const { result } = renderDelivery({ projectId: null, assigneeId: "triage" });
+    const { result } = renderDelivery({ projectId: null, assigneeId: "a_triage_live" });
     await waitFor(() => expect(result.current?.rosterTargets).toHaveLength(2));
     expect(result.current!.unavailableReason).toBeNull();
-    expect(result.current!.assigneeLinkId).toBe(result.current!.rosterTargets![0]!.linkId);
+    expect(result.current!.ownerLinkId).toBe(result.current!.rosterTargets![0]!.linkId);
 
     const outcome = await result.current!.send(result.current!.rosterTargets![0]!, {
       text: "Hello @triage",
@@ -360,6 +364,29 @@ describe("useProjectCommentDelivery", () => {
       message: "Hello @triage",
       idempotencyKey: "lens-comment:snap-direct",
     });
+  });
+
+  it("review a legacy name is not an exact owner on a projectless task", async () => {
+    const nexus = provider();
+    (nexus.entry.integration.commentDelivery as Record<string, unknown>).fileOwners = {
+      getSnapshot: () => [
+        { gatewayUrl: "http://127.0.0.1:4100", agentId: "a_replacement", node: null, label: "triage", state: "online" },
+      ],
+      subscribe: () => () => undefined,
+      refresh: async () => undefined,
+      send: vi.fn(),
+    };
+    registry.integrations = [nexus.entry];
+
+    const { result, rerender } = renderDelivery({ projectId: null, assigneeId: "a_replacement" });
+    await waitFor(() => expect(result.current?.rosterTargets).toHaveLength(1));
+    const replacement = result.current!.rosterTargets![0]!;
+    expect(result.current?.ownerLinkId).toBe(replacement.linkId);
+
+    // Same roster, but only a legacy display name on the ticket: no owner.
+    rerender({ projectId: null, assigneeId: "triage" });
+    expect(result.current?.rosterTargets).toHaveLength(1);
+    expect(result.current?.ownerLinkId).toBeNull();
   });
 
   it("heals a stale runtime link once when a Fleet row resolves to a relaunched agentId", async () => {
@@ -388,7 +415,7 @@ describe("useProjectCommentDelivery", () => {
     expect(runtimeStub.relinkRuntimeLink).toHaveBeenCalledTimes(1);
   });
 
-  it("L1: direct send and resolveDirectRetry refuse when the roster replaces an admitted agentId with a same-name agent", async () => {
+  it("a send to a target the roster has since replaced with a same-name agent is refused; no retry resolver exists", async () => {
     let rosterRows = [
       { gatewayUrl: "http://127.0.0.1:4100", agentId: "a_triage_old", node: null, label: "triage", state: "online" as const },
     ];
@@ -431,7 +458,11 @@ describe("useProjectCommentDelivery", () => {
     });
     expect(outcome.status).toBe("refused");
     expect(fileOwnerSend).not.toHaveBeenCalled();
-    expect(result.current!.resolveDirectRetry?.(admittedTarget.recipient, "triage")).toBeNull();
+    expect("resolveDirectRetry" in result.current!).toBe(false);
+    expect("resolveFileOwnerRetry" in result.current!).toBe(false);
+    // Resolved again from the CURRENT delivery, @triage is the new agent.
+    const now = resolveCommentRecipients(result.current, "Hello @triage");
+    expect(now.recipients.map(({ target }) => target.direct?.agentId)).toEqual(["a_triage_new"]);
   });
 
   it("retries a transiently failed relink on a later provider refresh within the bounded attempt limit", async () => {
@@ -481,5 +512,97 @@ describe("useProjectCommentDelivery", () => {
       notify?.();
     });
     expect(runtimeStub.relinkRuntimeLink).toHaveBeenCalledTimes(2);
+  });
+
+  describe("the delivery follows its providers' change events, so Send resolves fresh", () => {
+    it("a linked agent's rename and removal in the Fleet reach the targets without a remount", async () => {
+      let fleetRows: Record<string, { label: string; state: "online" }> = {
+        "l-bravo": { label: "bravo", state: "online" },
+        "l-atlas": { label: "atlas", state: "online" },
+      };
+      let notify: (() => void) | null = null;
+      const nexus = provider("lens.nexus", undefined, (links) =>
+        links.flatMap((item) => {
+          const row = fleetRows[item.id];
+          return row ? [{ linkId: item.id, label: row.label, state: row.state }] : [];
+        }),
+      );
+      Object.assign(nexus.entry.integration.fleet!, {
+        subscribe: (listener: () => void) => {
+          notify = listener;
+          return () => {
+            notify = null;
+          };
+        },
+      });
+      registry.integrations = [nexus.entry];
+      runtimeStub.get.mockResolvedValue({ project: { id: "p1" }, runtime_links: [link("l-bravo"), link("l-atlas")] });
+
+      const { result } = renderDelivery({ projectId: "p1" });
+      await waitFor(() => expect(result.current?.targets.map((target) => target.label)).toEqual(["bravo", "atlas"]));
+      expect(resolveCommentRecipients(result.current, "@bravo look").recipients.map(({ target }) => target.linkId))
+        .toEqual(["l-bravo"]);
+
+      // Renamed in the Fleet: the next Send's @bravo is nobody, @robert is that agent.
+      fleetRows = { ...fleetRows, "l-bravo": { label: "robert", state: "online" } };
+      act(() => notify?.());
+      await waitFor(() => expect(result.current?.targets.map((target) => target.label)).toEqual(["robert", "atlas"]));
+      const renamed = resolveCommentRecipients(result.current, "@bravo @robert look");
+      expect(renamed.recipients.map(({ target }) => target.linkId)).toEqual(["l-bravo"]);
+      expect(renamed.unreachable).toEqual([{ role: "mention", name: "bravo", reason: "@bravo isn't a live agent." }]);
+
+      // Gone from the Fleet: no longer a live agent, so nothing goes to it.
+      fleetRows = { "l-atlas": fleetRows["l-atlas"]! };
+      act(() => notify?.());
+      await waitFor(() => expect(result.current?.targets.find((target) => target.linkId === "l-bravo")?.state)
+        .not.toBe("online"));
+      const removed = resolveCommentRecipients(result.current, "@atlas @robert look");
+      expect(removed.recipients.map(({ target }) => target.linkId)).toEqual(["l-atlas"]);
+      expect(removed.unreachable.map(({ name }) => name)).toEqual(["robert"]);
+    });
+
+    it("a roster agent's rename, replacement and removal reach rosterTargets without a remount", async () => {
+      let rosterRows = [
+        { gatewayUrl: "http://127.0.0.1:4100", agentId: "a_bravo", node: null, label: "bravo", state: "online" as const },
+      ];
+      let notify: (() => void) | null = null;
+      const nexus = provider("lens.nexus");
+      Object.assign(nexus.entry.integration.commentDelivery!, {
+        fileOwners: {
+          getSnapshot: () => rosterRows,
+          subscribe: (listener: () => void) => {
+            notify = listener;
+            return () => {
+              notify = null;
+            };
+          },
+          refresh: async () => undefined,
+          send: vi.fn(async () => ({ status: "accepted" as const, messageId: "m_1" })),
+        },
+      });
+      registry.integrations = [nexus.entry];
+
+      const { result } = renderDelivery({ projectId: null });
+      await waitFor(() => expect(result.current?.rosterTargets?.map((target) => target.direct?.agentId)).toEqual(["a_bravo"]));
+
+      // Another agent now answers to "bravo": the next Send's @bravo is that agent.
+      rosterRows = [{ ...rosterRows[0]!, agentId: "a_bravo_2" }];
+      act(() => notify?.());
+      await waitFor(() => expect(result.current?.rosterTargets?.map((target) => target.direct?.agentId)).toEqual(["a_bravo_2"]));
+      expect(resolveCommentRecipients(result.current, "@bravo hi").recipients.map(({ target }) => target.direct?.agentId))
+        .toEqual(["a_bravo_2"]);
+
+      // Renamed: @bravo is nobody now.
+      rosterRows = [{ ...rosterRows[0]!, label: "robert" }];
+      act(() => notify?.());
+      await waitFor(() => expect(result.current?.rosterTargets?.map((target) => target.label)).toEqual(["robert"]));
+      expect(resolveCommentRecipients(result.current, "@bravo hi").unreachable.map(({ name }) => name)).toEqual(["bravo"]);
+
+      // Gone.
+      rosterRows = [];
+      act(() => notify?.());
+      await waitFor(() => expect(result.current?.rosterTargets ?? []).toEqual([]));
+      expect(resolveCommentRecipients(result.current, "@robert hi").recipients).toEqual([]);
+    });
   });
 });

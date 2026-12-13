@@ -111,6 +111,7 @@ async function harness(options: {
           ],
         };
       }
+      case "model_registry": return { models: [] };
       case "threads":
         await options.holdThreads?.();
         return {
@@ -225,6 +226,37 @@ afterEach(() => {
 });
 
 describe("answering an agent's list item by item", () => {
+  it("phone floats at the block, numbers only answers and posts them in address order with the composer", async () => {
+    document.documentElement.setAttribute("data-lens-mobile", "");
+    vi.stubGlobal("matchMedia", () => ({ matches: true, addEventListener() {}, removeEventListener() {} }));
+    try {
+      const { Surface, invoke } = await harness();
+      render(<Surface params={{ mode: "thread", target: "Nexus" }} active updateParams={() => {}} />);
+      const [first, second, third] = await itemButtons(await rowWith("Three options for the build:"));
+      fireEvent.click(screen.getByText("Three options for the build:"));
+      expect(answerFor("Three options for the build:")).toBe(document.activeElement);
+      fireEvent.keyDown(answers()[0]!, { key: "Escape" });
+      expect(answers()).toHaveLength(0);
+      for (const [button, value] of [[first!, " "], [third!, "hold"], [second!, "@faye yes"], [third!, "hold it"]] as const) {
+        fireEvent.click(button);
+        expect(document.querySelector(".lens-chat-item-reply-tray")).toBeNull();
+        fireEvent.change(answers()[0]!, { target: { value } });
+        if (value.includes("@")) expect(answers()[0]!.getAttribute("data-mention-ink")).toBe("true");
+        fireEvent.click(screen.getByRole("button", { name: "Done editing reply" }));
+      }
+      expect(first!.textContent).toBe("");
+      expect(third!.textContent).toBe("1");
+      expect(second!.textContent).toBe("2");
+      expect(sent(invoke, "post")).toHaveLength(0);
+      fireEvent.change(screen.getByPlaceholderText(/^Message/), { target: { value: "overall" } });
+      fireEvent.click(sendButton());
+      await waitFor(() => expect(sent(invoke, "post")).toHaveLength(1));
+      expect(sent(invoke, "post")[0]?.message).toMatch(/Revert.*\n\nhold it[\s\S]+yes\n\noverall$/);
+      await waitFor(() => expect(third!.textContent).toBe(""));
+    } finally {
+      document.documentElement.removeAttribute("data-lens-mobile");
+    }
+  });
   it("ace review: arrival of B status with delayed fleet still starts the first bound B read after publication",async()=>{
     let gateway="http://A", hold=false;
     const threads={Nexus:[entry("a","triage",AT,LIST)]};
@@ -466,6 +498,7 @@ describe("answering an agent's list item by item", () => {
     await waitFor(() => expect(sent(invoke, "post")).toHaveLength(1));
     expect(sent(invoke, "post")[0]).toEqual({
       thread: "Nexus",
+      clientMessageId: expect.any(String),
       // Answers are posted only to the Gateway their transcript was read from.
       expectedGatewayUrl: "http://gateway",
       message: [HEADER, "> 1. Ship the fix now", "", "yes, today", "", HEADER, "> 3. Revert the references merge", "", "no, keep it held"].join("\n"),
@@ -538,7 +571,7 @@ describe("answering an agent's list item by item", () => {
     const { Surface, invoke } = await harness({
       post: async () => {
         attempt += 1;
-        if (attempt === 1) throw new Error("The Gateway refused the message: it exceeds the size limit");
+        if (attempt === 1) return { status: "refused", reason: "Channel temporarily unavailable" };
         await gate.promise;
         return { ok: true };
       },
@@ -552,10 +585,11 @@ describe("answering an agent's list item by item", () => {
     fireEvent.change(composer, { target: { value: "and one more thing" } });
     fireEvent.click(sendButton());
     await waitFor(() => expect(attempt).toBe(1));
-    await waitFor(() => expect(composer.value).toBe("and one more thing"));
-    expect(answerFor("1. Ship the fix now").value).toBe(long);
-    expect(sendButton().disabled).toBe(false);
-    fireEvent.click(sendButton());
+    // A refused post is owned by its outgoing bubble, not a second sendable draft.
+    const retry = await screen.findByRole("button", { name: "Retry" });
+    expect(composer.value).toBe("");
+    expect(sendButton().disabled).toBe(true);
+    fireEvent.click(retry);
     fireEvent.click(sendButton());
     fireEvent.keyDown(composer, { key: "Enter" });
     await waitFor(() => expect(attempt).toBe(2));
@@ -563,6 +597,7 @@ describe("answering an agent's list item by item", () => {
     await act(async () => gate.resolve());
     await waitFor(() => expect(answers()).toEqual([]));
     const [refused, accepted] = sent(invoke, "post");
+    expect(accepted!.clientMessageId).toBe(refused!.clientMessageId);
     expect(accepted!.message).toBe(refused!.message);
     expect(accepted!.message).toBe(`${HEADER}\n> 1. Ship the fix now\n\n${long}\n\nand one more thing`);
     expect(sent(invoke, "post")).toHaveLength(2);
@@ -666,6 +701,7 @@ describe("answering an agent's list item by item", () => {
     await waitFor(() => expect(sent(invoke, "post")).toHaveLength(1));
     expect(sent(invoke, "post")[0]).toEqual({
       thread: "Nexus",
+      clientMessageId: expect.any(String),
       expectedGatewayUrl: "http://gateway",
       message: `${HEADER}\n> 1. Ship the fix now\n\nyes, today`,
     });
@@ -851,6 +887,7 @@ describe("answering an agent's list item by item", () => {
     expect(accepted).toEqual([
       {
         gateway: "http://A",
+        clientMessageId: expect.any(String),
         thread: "Nexus",
         expectedGatewayUrl: "http://A",
         message: `${HEADER.replace("m_7c41d2e9", "m_A")}\n> 1. Ship the fix now\n\nsent on A`,
@@ -1006,6 +1043,7 @@ describe("answering an agent's list item by item", () => {
       expect(attempts).toEqual([
         {
           gateway: "http://A",
+          clientMessageId: expect.any(String),
           thread: "Nexus",
           expectedGatewayUrl: "http://A",
           message: `${HEADER.replace("m_7c41d2e9", "m_A")}\n> 1. Ship the fix now\n\nA1 sent`,
@@ -1056,7 +1094,8 @@ describe("answering an agent's list item by item", () => {
     fireEvent.change(composer, { target: { value: "plain words" } });
     fireEvent.click(sendButton());
     await waitFor(() => expect(sent(invoke, "post")).toHaveLength(1));
-    expect(sent(invoke, "post")[0]).toEqual({ thread: "Nexus", message: "plain words" });
+    expect(sent(invoke, "post")[0]).toEqual({ thread: "Nexus", message: "plain words",
+      clientMessageId: expect.any(String), expectedGatewayUrl: "http://A" });
     // The new epoch's rows are read bound again; a fresh answer posts once.
     const [again] = await itemButtons(await rowWith("Three options for the build:"));
     expect(answers()).toEqual([]);
@@ -1066,6 +1105,7 @@ describe("answering an agent's list item by item", () => {
     await waitFor(() => expect(sent(invoke, "post")).toHaveLength(2));
     expect(sent(invoke, "post")[1]).toEqual({
       thread: "Nexus",
+      clientMessageId: expect.any(String),
       expectedGatewayUrl: "http://A",
       message: `${HEADER}\n> 1. Ship the fix now\n\nfresh answer`,
     });

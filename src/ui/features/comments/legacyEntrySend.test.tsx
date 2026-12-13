@@ -1,11 +1,11 @@
 // @vitest-environment jsdom
-// TH-9's case (Bravo's Pin A control): a file comment saved with no project and
-// no recipient, opened with no active project once its file's project is
-// known. The person explicitly ticks one exact linked agent and sends THAT
-// saved comment: one recipient add, one admission, one send, its receipt
-// shown, and no new comment. Real comments port and runtime bindings, the
-// fake backend behind `window.lensElectron`.
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+// TH-9's case (Bravo's Pin A control), under T-981 (Owner 2026-12-10): a file comment saved
+// with no project and no recipient stays a saved, unsent comment; Lens has no later send,
+// retry or resend for it (delivery is Nexus's job, and only a Send hands a comment to Nexus).
+// The next comment that @mentions an agent goes to that live agent once, from the live data
+// at its Send, and nobody joins the thread. Real comments port and runtime bindings, the fake
+// backend behind `window.lensElectron`.
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { installLensRuntime } from "@/runtime/LensRuntimeProvider";
@@ -63,38 +63,38 @@ afterEach(async () => {
   vi.restoreAllMocks();
 });
 
-it("sends a saved project-less comment once to the agent explicitly chosen, and shows its receipt", async () => {
+it("a saved project-less comment offers no later send; the next comment's @worker goes to worker once", async () => {
   const thread = await openCommentThread({
     kind: "file", v: 1, path: PATH, startLine: 3, endLine: 3, block: "paragraph", anchor: ANCHOR,
   });
   expect(thread.project_id).toBeNull();
-  await appendComment(thread.id, { kind: "note", body: "Is the gate the right place?" });
+  await appendComment(thread.id, { kind: "note", body: "@bravo is the gate the right place?" });
   const send = vi.fn(async (_target: CommentDeliveryTarget, _message: { text: string; key: string }) =>
     ({ status: "accepted" as const, providerId: "lens.nexus", messageId: "m_7" }));
   const delivery: CommentDelivery = {
-    targets: [COORDINATOR, WORKER], projectManagerLinkId: COORDINATOR.linkId, assigneeLinkId: null, unavailableReason: null, send,
+    targets: [COORDINATOR, WORKER], projectManagerLinkId: COORDINATOR.linkId, ownerLinkId: null, unavailableReason: null, send,
   };
   render(<Bridge><CommentThreads subject={subject} delivery={delivery} presentation="discussion" marks /></Bridge>);
 
-  // The saved comment offers the project manager; the person picks bravo instead.
-  // Adapted (ruling 1, Bravo 2026-11-24): a send that adds the agent says so on the action.
-  expect(await screen.findByRole("button", { name: "Add triage to thread and send TH-1#1" })).toBeTruthy();
-  fireEvent.click(screen.getByRole("button", { name: /^Change recipient/ }));
-  const list = await screen.findByRole("group", { name: "Send to" });
-  fireEvent.click(within(list).getByRole("checkbox", { name: "bravo" }));
-  fireEvent.click(within(list).getByRole("checkbox", { name: "triage" }));
-  fireEvent.keyDown(list, { key: "Escape" });
-  fireEvent.click(await screen.findByRole("button", { name: "Add bravo to thread and send TH-1#1" }));
+  // The saved comment is shown as not sent, with no send, retry or picker on its row.
+  const saved = await screen.findByRole("listitem", { name: "Comment TH-1#1" });
+  expect(within(saved).queryByRole("button", { name: /^Send TH-1#1|again|retry/i })).toBeNull();
+  expect(screen.queryByRole("button", { name: /^(Change recipient|Thread recipients)/ })).toBeNull();
 
-  const row = await screen.findByRole("listitem", { name: "Comment TH-1#1" });
-  const records = await within(row).findByRole("list", { name: "Delivery records for TH-1#1" });
-  await waitFor(() => expect(within(records).getByTitle("bravo: Sent · m_7").textContent).toContain("bravo"));
+  const field = await screen.findByRole<HTMLTextAreaElement>("textbox", { name: "Comment on TH-1" });
+  fireEvent.change(field, { target: { value: "@bravo please check" } });
+  const sendWorker = await screen.findByRole("button", { name: "Send to bravo" });
+  expect(sendWorker.getAttribute("title") ?? "").not.toMatch(/later comments|joins/i);
+  fireEvent.click(sendWorker);
+
+  const row = await screen.findByRole("listitem", { name: "Comment TH-1#2" });
+  await within(row).findByText(/Sent to @bob/);
   expect(send).toHaveBeenCalledTimes(1);
   expect(send.mock.calls[0]![0]).toBe(WORKER);
-  expect(wire("comments.recipient_add").map((args) => (args.recipient as { target_id: string }).target_id)).toEqual(["a_bravo"]);
-  expect(wire("comments.entry_admit")).toHaveLength(1);
+  expect(wire("comments.recipient_add")).toEqual([]);
+  expect(wire("comments.entry_admit")).toEqual([]);
+  expect(wire("comments.entry_address")).toHaveLength(1);
   expect(wire("comments.receipt_record")).toHaveLength(1);
-  // No new comment: the saved one was sent, and it offers no second send.
-  expect(wire("comments.entry_append")).toHaveLength(1); // only the setup's saved comment
-  expect(within(row).queryByRole("button", { name: /^Send TH-1#1 to|^Add .* to thread and send TH-1#1/ })).toBeNull();
+  // The earlier saved comment was not sent by this.
+  expect(within(saved).queryByText(/Sent to/)).toBeNull();
 });

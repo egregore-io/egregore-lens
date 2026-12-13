@@ -220,7 +220,6 @@ describe("ProjectNeedsYouPanel", () => {
     type TestSender = {
       recipientLabel: string | null;
       recipientKey?: string | null;
-      adds?: boolean;
       reason?: string | null;
       send: Mock<(text: string, expected?: { recipientKey: string | null }) => Promise<Sent>>;
     };
@@ -376,15 +375,22 @@ describe("ProjectNeedsYouPanel", () => {
         await once?.();
         return { ok: true };
       });
-      const { given } = actionable(answer);
+      // T-981 (Owner 12-10): the sender reports who Nexus accepted it for.
+      const { given } = actionable(answer, sender({
+        send: vi.fn(async (_text: string): Promise<Sent> => ({ ok: true, threadRef: "D-3/TH-1", sentTo: ["triage"] })),
+      }));
       fireEvent.click(tile(/Wait for editor/));
       fireEvent.click(screen.getByRole("button", { name: "Discuss" }));
       const box = screen.getByRole("textbox", { name: "Question or comment on D-3" });
       expect(document.activeElement).toBe(box);
       fireEvent.change(box, { target: { value: "Why not Friday?" } });
       fireEvent.click(screen.getByRole("button", { name: "Ask triage, keep open" }));
-      await screen.findByText("Sent to triage (D-3/TH-1). The decision stays open.");
-      expect(given!.send).toHaveBeenCalledWith("Why not Friday?", { recipientKey: "link-triage" });
+      // T-981 r2.1: each recipient Nexus accepted shows as an avatar chip ("@triage").
+      const sentLine = await screen.findByText((_, element) =>
+        Boolean(element?.matches(".lens-decision-status") && element.textContent === "Sent to @triage (D-3/TH-1). The decision stays open."));
+      expect([...sentLine.querySelectorAll("[data-recipient]")].map((chip) => chip.textContent)).toEqual(["@triage"]);
+      // No click key: the send resolves who it goes to from live data (T-981, Owner 12-10).
+      expect(given!.send).toHaveBeenCalledWith("Why not Friday?");
       expect(answer).not.toHaveBeenCalled();
       // After the send: Approve again, the box hidden, nothing picked.
       expect(screen.getByRole("button", { name: "Approve" }).getAttribute("aria-pressed")).toBe("true");
@@ -471,21 +477,25 @@ describe("ProjectNeedsYouPanel", () => {
       expect(screen.getByRole("button", {name:"Retry decision notification"})).toBeTruthy();
     });
 
-    it("says when sending adds the agent to the thread, and why there is nobody to send to", () => {
+    // Owner 12-10: no sticky membership, so the card never says an agent is added to the
+    // thread; it says who this answer reaches (the decision's owner), or why nobody.
+    it("says who a recorded answer reaches without any adds-to-thread wording, and why there is nobody to send to", () => {
       const view = actionable(vi.fn<Answer>(async (_d, _a, once) => {
         await once?.();
         return { ok: true };
-      }), { ...sender(), adds: true } as TestSender);
-      expect(screen.getByText("triage will be added to this decision's thread.")).toBeTruthy();
+      }), sender());
+      expect(screen.getByText("triage is told once it is recorded.")).toBeTruthy();
+      expect(screen.queryByText(/will be added to this decision's thread/)).toBeNull();
       fireEvent.click(screen.getByRole("button", { name: "Discuss" }));
-      expect(screen.getByRole("button", { name: "Add triage to thread and ask, keep open" })).toBeTruthy();
+      expect(screen.getByRole("button", { name: "Ask triage, keep open" })).toBeTruthy();
+      expect(screen.queryByRole("button", { name: /^Add trisha to thread/ })).toBeNull();
       void view;
       cleanup();
       actionable(vi.fn<Answer>(async (_d, _a, once) => {
         await once?.();
         return { ok: true };
-      }), { ...sender({ recipientLabel: null }), reason: "Several agents are on this thread; choose one in Discuss." } as TestSender);
-      expect(screen.getByText("Several agents are on this thread; choose one in Discuss.")).toBeTruthy();
+      }), { ...sender({ recipientLabel: null }), reason: "No agent is linked to this project yet." } as TestSender);
+      expect(screen.getByText("No agent is linked to this project yet.")).toBeTruthy();
     });
 
     it("with no agent to tell, records and says so; Discuss has nowhere to go", async () => {
@@ -557,18 +567,24 @@ describe("ProjectNeedsYouPanel", () => {
       expect(screen.queryByRole("alert")).toBeNull();
     });
 
-    it("F2: Discuss with nobody to send to says why and sends nothing", async () => {
-      const send = vi.fn(async (): Promise<Sent> => ({ ok: true, threadRef: "D-3/TH-1" }));
-      const useNoteSender: UseDecisionNoteSender = () => ({ recipientLabel: null, recipientKey: null, reason: "Several agents are on this thread; choose one in Discuss.", send });
+    it("F2 (12-10): Discuss with no live recipient keeps Send enabled; the note is saved and the card says it was not sent", async () => {
+      const send = vi.fn(async (_text: string): Promise<Sent> => ({
+        ok: false, saved: true, message: "Saved as TH-1#1. Not sent to an agent: No agent is linked to this project yet.",
+      }));
+      const useNoteSender: UseDecisionNoteSender = () => ({ recipientLabel: null, reason: "No agent is linked to this project yet.", send });
       render(<Harness base={base(vi.fn<Answer>(async (_d, _a, once) => {
         await once?.();
         return { ok: true };
       }))} useNoteSender={useNoteSender} />);
       fireEvent.click(screen.getByRole("button", { name: "Discuss" }));
       fireEvent.change(screen.getByRole("textbox", { name: "Question or comment on D-3" }), { target: { value: "hello" } });
-      fireEvent.click(screen.getByRole("button", { name: "Ask, keep open" }));
-      expect((await screen.findByRole("alert")).textContent).toBe("Several agents are on this thread; choose one in Discuss.");
-      expect(send).not.toHaveBeenCalled();
+      const ask = screen.getByRole("button", { name: "Ask, keep open" });
+      expect((ask as HTMLButtonElement).disabled).toBe(false);
+      fireEvent.click(ask);
+      expect((await screen.findByRole("alert")).textContent)
+        .toBe("Saved in the thread, not sent: Saved as TH-1#1. Not sent to an agent: No agent is linked to this project yet.");
+      expect(send).toHaveBeenCalledWith("hello");
+      expect(screen.queryByRole("button", { name: /retry/i })).toBeNull();
     });
 
     it("F3 and F4A: Undo outlives the last open decision, and a double click reopens once", async () => {

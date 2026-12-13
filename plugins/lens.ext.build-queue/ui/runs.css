@@ -1,0 +1,18 @@
+.bq-ticket-runs {
+  color: var(--lens-text-secondary);
+  font-size: var(--lens-text-sm);
+  overflow-wrap: anywhere;
+
+  & h3, & strong { color: var(--lens-text-primary); }
+  & h3 { margin: 0; }
+  & small { display: block; margin-block: var(--lens-space-2); }
+  & article { padding-block: var(--lens-space-3); border-top: 1px solid var(--lens-border-subtle); }
+  & article > div { display: flex; align-items: baseline; flex-wrap: wrap; gap: var(--lens-space-2); }
+  & article > div + div { margin-top: var(--lens-space-2); }
+  & code { font-family: var(--lens-font-mono); }
+  & [data-result], & div:nth-child(2) code:last-child { margin-left: auto; }
+  & [data-result] { text-transform: capitalize; }
+  & [data-result="passed"] { color: var(--lens-good); }
+  & [data-result="failed"] { color: var(--lens-danger); }
+  & [data-result="running"] { color: var(--lens-warning); }
+}

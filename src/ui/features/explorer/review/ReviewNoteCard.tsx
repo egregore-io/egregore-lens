@@ -1,6 +1,5 @@
 import { useCallback, useContext, useEffect, useRef, useState } from "react";
 import {
-  ArrowUp,
   Check,
   Clock3,
   GripVertical,
@@ -12,14 +11,15 @@ import {
 } from "lucide-react";
 import { isImeComposing, shouldSubmitComposerKey } from "@/ui/design/utils/composerKeys";
 import {
+  MentionText,
   useCommentMentions,
   type CommentMentionControl,
   type MentionFieldElement,
 } from "@/ui/features/comments/CommentMentions";
 import { ReviewCardDragContext } from "./reviewCardDragContext";
 import { ReviewAvatar, ReviewButton } from "./ReviewControls";
-import { extractNoteMentions } from "./reviewMentions";
-import type { ReviewNote } from "./reviewTypes";
+import { ReviewScreenshotToggle } from "./ReviewScreenshotToggle";
+import type { ReviewNote, ReviewSendOptions } from "./reviewTypes";
 
 interface CardProps {
   note: ReviewNote | null;
@@ -31,6 +31,8 @@ interface CardProps {
   busy: boolean;
   minimized?: boolean;
   inline?: boolean;
+  /** On phones, reading a saved thread must not open the keyboard. */
+  focusThread?: boolean;
   value?: string;
   onValueChange?: (body: string) => void;
   mentions?: CommentMentionControl | null;
@@ -44,7 +46,9 @@ interface CardProps {
   onDelete: () => void;
   onResolve: () => void;
   onKeep: () => void;
-  onSubmit: (body: string) => Promise<boolean>;
+  /** T-1035c: show the "Include screenshot" camera beside this box's send control. */
+  screenshotOption?: boolean;
+  onSubmit: (body: string, options: ReviewSendOptions) => Promise<boolean>;
 }
 
 export function ReviewNoteCard({
@@ -57,6 +61,7 @@ export function ReviewNoteCard({
   busy,
   minimized = false,
   inline = false,
+  focusThread = false,
   value,
   onValueChange,
   mentions,
@@ -70,10 +75,13 @@ export function ReviewNoteCard({
   onDelete,
   onResolve,
   onKeep,
+  screenshotOption = false,
   onSubmit,
 }: CardProps) {
   const dragContext = useContext(ReviewCardDragContext);
   const [localBody, setLocalBody] = useState("");
+  // One send, one choice: off by default and off again after each send.
+  const [includeScreenshot, setIncludeScreenshot] = useState(false);
   const body = value ?? localBody;
   const setBodyValue = useCallback(
     (next: string) => {
@@ -104,9 +112,10 @@ export function ReviewNoteCard({
     fieldRef,
   });
 
+  const thread = useRef<HTMLElement>(null);
   useEffect(() => {
-    if (!minimized) field?.focus({ preventScroll: true });
-  }, [field, minimized]);
+    if (!minimized) (focusThread ? thread.current : field)?.focus({ preventScroll: true });
+  }, [field, minimized, focusThread]);
 
   useEffect(() => {
     if (minimized && (!wasMinimized.current || autoFocusMinimizedPin)) {
@@ -125,8 +134,11 @@ export function ReviewNoteCard({
     event.preventDefault();
     if (busy) return;
     const trimmed = body.trim();
-    if (trimmed && (await onSubmit(trimmed))) {
+    if (!trimmed) return;
+    const options = { includeScreenshot: screenshotOption && includeScreenshot };
+    if (await onSubmit(trimmed, options)) {
       setBodyValue("");
+      setIncludeScreenshot(false);
       if (note) onReplyDraft(false);
     }
   }
@@ -151,22 +163,23 @@ export function ReviewNoteCard({
     );
   }
 
-  const mentionAware = Boolean(mentions || mentionHint);
-  const noteMentions =
-    note && mentionAware
-      ? extractNoteMentions(note.entries, mentions?.candidates ?? [])
-      : [];
-  const showNotSentYet = Boolean(
-    note &&
-      mentionAware &&
-      !note.resolved &&
-      note.state === "unsent" &&
-      noteMentions.length > 0,
-  );
+  const screenshotToggle = screenshotOption ? (
+    <ReviewScreenshotToggle
+      on={includeScreenshot}
+      scope="note"
+      disabled={busy}
+      onToggle={() => setIncludeScreenshot((on) => !on)}
+    />
+  ) : null;
+  // T-1035 slice 1: Save never sends, so every saved note says whether it has gone yet.
+  const showNotSentYet = Boolean(note && !note.resolved && note.state === "unsent");
+  const showSent = Boolean(note && !note.resolved && note.state === "sent");
 
   return (
     <section
       className="review-note-card"
+      ref={thread}
+      tabIndex={focusThread ? -1 : undefined}
       data-inline={inline ? "true" : undefined}
       role={inline ? undefined : "dialog"}
       aria-label={"Note " + number}
@@ -188,7 +201,7 @@ export function ReviewNoteCard({
         <span className="review-card-meta">
           {note
             ? [
-                note.entries[0]?.author,
+                // T-1035 r1.1: the version, as the mock-up's card head; the author is on each entry.
                 "v" + note.version,
                 showPage && "page " + note.anchor.page,
               ]
@@ -196,6 +209,20 @@ export function ReviewNoteCard({
                 .join(" · ")
             : "New note"}
         </span>
+        {showNotSentYet && (
+          <span
+            className="review-not-sent-badge"
+            title="Saved here, not sent yet. Send it from the Send control on the page."
+          >
+            Not sent yet
+          </span>
+        )}
+        {showSent && (
+          <span className="review-sent-badge" title="Sent to the agent">
+            <Check size={10} aria-hidden="true" />
+            Sent
+          </span>
+        )}
         {note && (
           <ReviewButton
             label={note.resolved ? "Reopen" : "Resolve"}
@@ -239,7 +266,6 @@ export function ReviewNoteCard({
             )}
             {workingAgent && (
               <div className="review-change">
-                <i className="review-spinner" />
                 Waiting for {workingAgent}
               </div>
             )}
@@ -270,23 +296,6 @@ export function ReviewNoteCard({
                 </button>
               </div>
             )}
-            {noteMentions.length > 0 && (
-              <div className="review-note-mentions" aria-label="Mentioned agents">
-                {noteMentions.map((mention) => (
-                  <span className="review-mention-chip" key={mention.label}>
-                    @{mention.label}
-                  </span>
-                ))}
-                {showNotSentYet && (
-                  <span
-                    className="review-not-sent-badge"
-                    title="Saved here — not sent to an agent yet."
-                  >
-                    Not sent yet
-                  </span>
-                )}
-              </div>
-            )}
             {note.entries.map((entry, index) => (
               <article className="review-entry" key={index}>
                 <ReviewAvatar
@@ -298,13 +307,14 @@ export function ReviewNoteCard({
                     <strong>{entry.author}</strong>
                     {entry.time && " · " + entry.time}
                   </small>
-                  <p>{entry.body}</p>
+                  <p>
+                    <MentionText text={entry.body} candidates={mentions?.candidates ?? []} />
+                  </p>
                 </div>
               </article>
             ))}
           </div>
           <form onSubmit={submit} className="review-reply-form">
-            {mentionsUi.chips}
             <label className="review-reply">
               {mentionsUi.list(
                 <input
@@ -330,24 +340,22 @@ export function ReviewNoteCard({
                 />,
               )}
               {mentionsUi.button}
+              {screenshotToggle}
               <button
                 type="submit"
-                className="review-icon"
-                aria-label="Send reply"
-                title="Reply"
+                className="review-action is-primary review-save-reply"
+                aria-label="Save reply"
+                title="Save the reply. Send it from the Send control on the page."
                 disabled={!body.trim() || busy}
               >
-                <ArrowUp size={15} />
+                Save
               </button>
             </label>
-            {mentionHint && !mentionsUi.chips && (
-              <div className="review-mention-hint">{mentionHint}</div>
-            )}
+            {mentionsUi.status}
           </form>
         </>
       ) : (
         <form onSubmit={submit} className="review-card-body review-draft">
-          {mentionsUi.chips}
           {mentionsUi.list(
             <textarea
               ref={assignField}
@@ -371,12 +379,11 @@ export function ReviewNoteCard({
               }}
             />,
           )}
+          {mentionsUi.status}
           <div className="review-draft-foot">
             {mentionsUi.button}
-            {mentionHint && (
-              <span className="review-mention-hint">{mentionHint}</span>
-            )}
             <span className="review-spacer" />
+            {screenshotToggle}
             <button
               className="review-action is-primary"
               disabled={!body.trim() || busy}

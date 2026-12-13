@@ -2,6 +2,7 @@ import { useEffect, useRef } from "react";
 import type { LensRuntimeContract } from "@/runtime";
 import type { ProfileMeta } from "@/runtime/types/profiles";
 import { useSubscribe } from "@/lib/useSubscribe";
+import { MobileDisconnect } from "@/lib/mobileDisconnect";
 import {
   auxiliaryBubbleFromOverseerEvent,
   overseerStatusFromEvent,
@@ -278,9 +279,17 @@ export function useSessionRuntimeEventSubscriptions(deps: Deps) {
           if (fixed) active = fixed;
         }
 
-        if (active.is_saved_match && active.matched_profile_id) {
-          const init = await runtime.profiles.apply(active.matched_profile_id);
-          if (cancelled) return;
+        // Applying the profile eagerly is optional. If mobile loses the
+        // socket here, don't replay a mutation or poison the chat. Keep
+        // the active profile and let the first send mount its own agent.
+        const init = active.is_saved_match && active.matched_profile_id
+          ? await runtime.profiles.apply(active.matched_profile_id).catch((error: unknown) => {
+              if (error instanceof MobileDisconnect) return null;
+              throw error;
+            })
+          : null;
+        if (cancelled) return;
+        if (init) {
           applyMountedInitRef.current(init, {
             reconcile: { preserveExistingOnEmpty: true },
             toolCalls: { source: "apply-profile" },

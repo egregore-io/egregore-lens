@@ -27,7 +27,7 @@ const fixture = vi.hoisted(() => {
     appendComment: vi.fn(),
     closeThread: vi.fn(),
     reopenThread: vi.fn(),
-    admitForDelivery: vi.fn(),
+    addressEntry: vi.fn(),
     recordReceipt: vi.fn(),
   };
   const target = {

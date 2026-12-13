@@ -1885,7 +1885,14 @@
   border-color: var(--lens-border-focus);
 }
 
+/* T-981: the field sits in its mention holder (chips inside the field). */
+.pdf-beside-reply-box > .lens-comments-mention-field {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
 .pdf-beside-reply-box input {
+  width: 100%;
   flex: 1 1 auto;
   min-width: 0;
   height: 28px;
@@ -1939,7 +1946,21 @@
 
 .pdf-beside-draft-actions {
   display: flex;
+  align-items: center;
   justify-content: flex-end;
+  gap: 4px;
+}
+
+/* T-1035c: the comment box camera, sized like the send button beside it. */
+.pdf-beside-draft-actions .review-screenshot-toggle {
+  width: 30px;
+  height: 30px;
+}
+
+.pdf-beside-send-btn.review-screenshot-toggle[aria-pressed="true"] {
+  background: var(--lens-accent-faint);
+  box-shadow: inset 0 0 0 var(--lens-border-width) var(--lens-accent);
+  color: var(--lens-text-primary);
 }
 
 /* Narrow-pane (< 960px, e.g. 630px–740px) slide-over History Drawer so PDF page keeps full width */
@@ -2114,13 +2135,6 @@
 
 .pdf-marked-send-status[role="alert"] {
   color: var(--lens-danger);
-}
-
-.pdf-marked-retries {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--lens-space-1);
-  padding-inline: var(--lens-space-3);
 }
 
 .pdf-editor-root[data-review-snapshot-capturing] :is(

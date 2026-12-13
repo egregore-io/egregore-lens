@@ -41,6 +41,8 @@ export type ChannelSyncAnswer = {
   gatewayUrl: string;
   mode: "append" | "replace";
   entries: readonly ChannelEntry[];
+  /** Persist the reconciled window only after the lane accepts this answer. */
+  keepWindow?(entries: readonly ChannelEntry[]): void;
 };
 
 export type ChannelBeforeAnswer = {
@@ -50,6 +52,8 @@ export type ChannelBeforeAnswer = {
 };
 
 export type ChannelLaneIo = {
+  /** A device-local projection, under the current proved viewer and thread id. */
+  replica?(name: string, gateway: string): Promise<readonly ChannelEntry[] | undefined>;
   /** Lens's kept copy; never contacts the Gateway. */
   cached(name: string, gateway: string): Promise<readonly ChannelEntry[]>;
   /** Newer than `anchor` (append) or the newest window (replace). */
@@ -184,14 +188,25 @@ export class ChannelHistoryLane {
     if (this.hydrating) return this.hydrating;
     this.hydrating = (async () => {
       let kept: readonly ChannelEntry[] = [];
+      let fromReplica = false;
       try {
-        kept = await this.io.cached(this.name, this.gateway);
+        if (this.io.replica) {
+          const local = await this.io.replica(this.name, this.gateway);
+          if (this.disposed || this.snapshot.state !== "empty") return;
+          if (local?.length) {
+            kept = local;
+            fromReplica = true;
+          }
+        }
+        if (!fromReplica) kept = await this.io.cached(this.name, this.gateway);
       } catch {
         kept = [];
       }
       if (this.disposed || this.snapshot.state !== "empty" || kept.length === 0) return;
       const entries = dedupe(kept, this.io.entryKey);
-      this.verifyWanted = !this.verified;
+      // The phone already has a scoped cursor. Don't follow its forward
+      // delta with a second whole-window download on every remount.
+      this.verifyWanted = !this.verified && !fromReplica;
       this.commit({ entries, state: "kept", hasBefore: entries.length >= this.windowSize, loadingBefore: false });
     })();
     return this.hydrating;
@@ -236,6 +251,7 @@ export class ChannelHistoryLane {
       hasBefore = window.length >= this.windowSize && (entries.length === window.length || base.hasBefore);
     }
     if (entries === base.entries && base.state === "live" && hasBefore === base.hasBefore) return;
+    answer.keepWindow?.(entries.slice(-this.windowSize));
     this.commit({ ...base, entries, state: "live", hasBefore });
   }
 

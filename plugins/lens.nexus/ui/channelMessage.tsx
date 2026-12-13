@@ -1,4 +1,4 @@
-import { useContext, useState, type MouseEvent } from "react";
+import { useContext, useState, type MouseEvent, type ReactNode } from "react";
 import { Check, Copy, CornerUpLeft, Quote } from "lucide-react";
 import { AssistantMarkdown } from "@/ui/features/chat/rendering/xmlRenderers";
 import {
@@ -7,6 +7,7 @@ import {
   stripNexusAttachmentBlock,
 } from "@/ui/features/chat/attachments/NexusAttachmentBlock";
 import {
+  useMessageAccessory,
   ChatMessageItem,
   chatItemAuthorFromMetadata,
   type ChatItemAuthor,
@@ -73,6 +74,9 @@ export function ChannelMessageTurn({
   );
   // A post that opens with quotes shows them as quote cards above its text.
   const { quotes, body: visibleContent } = parseQuotedMessage(afterReply);
+  const controls = useMessageAccessory(visibleContent,
+    !streaming && role === "assistant" && author?.kind === "agent", role, author?.kind);
+  const accessory = controls?.action;
   // An agent's whole post in a channel or a DM may offer a reply per list
   // item; anything unproved renders as before. A post that may become
   // answerable always draws through the reply overrides, which show buttons
@@ -98,7 +102,8 @@ export function ChannelMessageTurn({
         timestamp={timestamp}
         avatar={<ChannelAvatar author={author} />}
         actions={
-          !readOnly && <ChannelMessageSocial
+          readOnly ? accessory : <ChannelMessageSocial
+            accessory={accessory}
             author={details}
             content={content}
             nexus={nexus}
@@ -114,19 +119,21 @@ export function ChannelMessageTurn({
           <div className="markdown-body u-min-w-0 nxw-markdown">
             {drawProof ? (
               <ListItemReplyScope
+                paragraph={controls?.paragraphs?.p}
                 messageId={replyProof?.messageId ?? ""}
                 original={content}
                 visible={visibleContent}
               >
                 <AssistantMarkdown
                   BlockComponent={ListItemReplyBlock}
-                  components={LIST_ITEM_REPLY_COMPONENTS}
+                  components={controls?.paragraphs ? { ...controls.paragraphs, ...LIST_ITEM_REPLY_COMPONENTS } : LIST_ITEM_REPLY_COMPONENTS}
                   content={visibleContent}
                   layoutWidth={layoutWidth}
                 />
               </ListItemReplyScope>
             ) : (
               <AssistantMarkdown
+                components={controls?.paragraphs}
                 content={visibleContent}
                 layoutWidth={layoutWidth}
               />
@@ -152,11 +159,13 @@ export function ChannelMessageTurn({
 }
 
 function ChannelMessageSocial({
+  accessory,
   author,
   content,
   nexus,
   streaming,
 }: {
+  accessory: ReactNode;
   author: NexusAuthorDetails | null;
   content: string;
   nexus: NexusRowDetails;
@@ -209,6 +218,7 @@ function ChannelMessageSocial({
         </div>
       ) : null}
       <div className="nxw-actions">
+        {accessory}
         {canReply ? <button
           type="button"
           className="nxw-act"

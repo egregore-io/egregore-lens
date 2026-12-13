@@ -151,19 +151,22 @@ describe("comment threads stylesheet", () => {
     expect(81.5).toBeGreaterThanOrEqual(alias);
   });
 
-  it("in the right rail, the reply is two rows: the field full width, then @, recipient and Send (gate 2 fix 6)", () => {
+  it("in the right rail, the reply is two rows: the field full width, then @ and Send (gate 2 fix 6;: no recipient control)", () => {
     // The reply is its own named container, so the rule follows the reply's width, not the panel's.
     expect(declarations(".lens-comments-reply").container).toBe("lens-comment-reply / inline-size");
     const narrow = CONTAINERS["lens-comment-reply (max-width: 30rem)"];
     expect(narrow).toBeDefined();
     expect(declarations(".lens-comments-reply-row", narrow)["flex-wrap"]).toBe("wrap");
-    expect(declarations(".lens-comments-reply-row > .lens-comments-reply-input", narrow).flex).toBe("1 1 100%");
+    // T-981: the field sits in its mention holder, which is the row's flex item.
+    expect(declarations(".lens-comments-reply-row > .lens-comments-mention-field", narrow).flex).toBe("1 1 100%");
     expect(declarations(".lens-comments-reply-row > .lens-comments-send", narrow)["margin-inline-start"]).toBe("auto");
-    // The recipient keeps its name on the second row (it may only give way, never vanish to an icon by rule).
-    expect(declarations(".lens-comments-reply-row > .lens-comments-recipient-control").flex).toBe("0 1 auto");
+    // T-981: the recipient control is retired with the picker; its rules are gone too.
+    expect(declarations(".lens-comments-reply-row > .lens-comments-recipient-control")).toEqual({});
+    expect(SOURCE).not.toContain("lens-comments-recipient-control");
     // Wide (the dialog), the row stays one line; the narrow rule comes after the base one so it wins.
     expect(declarations(".lens-comments-reply-row")["flex-wrap"]).toBeUndefined();
-    expect(SOURCE.indexOf("@container lens-comment-reply")).toBeGreaterThan(SOURCE.indexOf(".lens-comments-reply-row > .lens-comments-reply-input {"));
+    expect(declarations(".lens-comments-reply-row > .lens-comments-mention-field").flex).toBe("1 1 8rem");
+    expect(SOURCE.indexOf("@container lens-comment-reply")).toBeGreaterThan(SOURCE.indexOf(".lens-comments-reply-row > .lens-comments-mention-field {"));
   });
 
   it("draws Lens's focus ring on a control focused by script, and on the focusable heading", () => {
@@ -177,5 +180,21 @@ describe("comment threads stylesheet", () => {
       expect(ring.outline).toBe("none");
     }
     expect(declarations(".lens-comments-title:focus").outline).toBe("none");
+  });
+
+  it("sizes MentionText's inline chip to the running text and sets it on the text's line", () => {
+    const chip = declarations('.lens-comments-mention-chip[data-inline="true"]');
+    expect(chip["font-size"]).toBe("inherit");
+    expect(chip["line-height"]).toBe("inherit");
+    expect(chip.display).toBe("inline");
+    const avatar = declarations('.lens-comments-mention-chip[data-inline="true"] > .lens-comments-avatar');
+    expect(avatar.width).toBe("1em");
+    expect(avatar.height).toBe("1em");
+    expect(avatar["vertical-align"]).toBe("-0.125em");
+  });
+  it("real-app bug 1: text selected in a field under the mirror shows: the text stays transparent, the selection has the Lens selection background", () => {
+    const selection = declarations(".lens-comments-mention-field > [data-mention-ink]::selection");
+    expect(selection.color).toBe("transparent");
+    expect(selection["background-color"]).toBe("var(--lens-surface-selected)");
   });
 });

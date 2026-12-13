@@ -1,4 +1,5 @@
 import {
+  useMessageAccessory,
   ChatMessageItem,
   chatItemAuthorFromMetadata,
 } from "./ChatMessageItem";
@@ -47,6 +48,7 @@ import {
 } from "../quotes/ListItemReply";
 import { ChatFileSourceAgentContext, chatRowSourceAgent, openChatFileInRail } from "@/ui/workbench/routing/openChatFile";
 import { ReferenceBudget } from "@/ui/features/references/ReferenceBudget";
+import { ReferenceText } from "@/ui/features/references/ReferenceLink";
 import { OperatorChatTranscript } from "../rendering/operatorCodeRun";
 import "./rows.css";
 
@@ -173,11 +175,15 @@ function ChatTurnImpl({
   );
   // Quote blocks a message opens with render as quote cards, not Markdown.
   const { quotes, body: visibleContent } = parseQuotedMessage(afterReply);
+  const author = chatItemAuthorFromMetadata(metadata);
+  const controls = useMessageAccessory(visibleContent,
+    !SpecialRenderer && !streaming && role === "assistant" &&
+    (!metadata?.author || author?.kind === "agent"), role, author?.kind);
   const renderedContent = assistantMarkdownTransform
     ? assistantMarkdownTransform(visibleContent)
     : visibleContent;
   // An agent's settled message in its own session lane may offer a reply per
-  // list item (chatQuotes.listItemRowProof); anything unproved renders as
+  // authored block (chatQuotes.listItemRowProof); anything unproved renders as
   // before. Its text is complete, so it is parsed as written, section by
   // section, which is how the reply overrides find each item's source.
   const replyRow = role === "assistant" && !streaming && !SpecialRenderer
@@ -197,7 +203,7 @@ function ChatTurnImpl({
       />
     );
   }
-  const author = chatItemAuthorFromMetadata(metadata);
+  const accessory = controls?.action;
   if (role === "user") {
     const outgoing = metadata?.outgoingStatus;
     const outgoingStatus = outgoing === "sent" || outgoing === "delivered" ||
@@ -248,6 +254,7 @@ function ChatTurnImpl({
       }`}
       actions={
         <TurnActionRow
+          accessory={accessory}
           timestamp={timestamp}
           disabled={rewindDisabled}
           disabledReason={rewindDisabledReason}
@@ -275,6 +282,7 @@ function ChatTurnImpl({
             />
 	        ) : replyRow ? (
           <ListItemReplyScope
+            paragraph={assistantMarkdownComponents?.p ?? controls?.paragraphs?.p}
             messageId={replyProof?.messageId ?? ""}
             original={content}
             visible={renderedContent}
@@ -282,7 +290,7 @@ function ChatTurnImpl({
             <AssistantMarkdown
               BlockComponent={ListItemReplyBlock}
               operatorCodeRun={operatorCodeRun}
-              components={{ ...assistantMarkdownComponents, ...LIST_ITEM_REPLY_COMPONENTS }}
+              components={{ ...controls?.paragraphs, ...assistantMarkdownComponents, ...LIST_ITEM_REPLY_COMPONENTS }}
               content={renderedContent}
               layoutWidth={layoutWidth}
               parseIncompleteMarkdown={false}
@@ -291,7 +299,7 @@ function ChatTurnImpl({
 	        ) : (
 	          <AssistantMarkdown
               operatorCodeRun={operatorCodeRun}
-              components={assistantMarkdownComponents}
+              components={controls?.paragraphs ? { ...controls.paragraphs, ...assistantMarkdownComponents } : assistantMarkdownComponents}
               content={renderedContent}
               layoutWidth={layoutWidth}
               mode={isPositivelySettledMarkdown(metadata) ? "static" : undefined}
@@ -420,6 +428,8 @@ function StreamingAssistantText({
 }
 
 function UserBubble({
+  plainBody,
+  accessory,
   content,
   reply,
   quotes,
@@ -438,6 +448,8 @@ function UserBubble({
   onResend,
   retryInPlace = false,
 }: {
+  accessory?: ReactNode;
+  plainBody?: ReactNode;
   content: string;
   reply?: ParsedChatReply | null;
   quotes: readonly ParsedChatQuote[];
@@ -488,7 +500,7 @@ function UserBubble({
     >
       <ChatMessageReplyHeader reply={reply} />
       <ChatMessageQuotes quotes={quotes} />
-      {content ? <div className="lens-chat-user-text">{content}</div> : null}
+      {content ? <div className="lens-chat-user-text">{plainBody ?? <ReferenceText text={content} />}</div> : null}
       <NexusAttachmentCards attachments={nexusAttachmentRefs} />
       {mediaRefs.length > 0 ? <UserMediaGrid mediaRefs={mediaRefs} /> : null}
     </div>
@@ -532,6 +544,7 @@ function UserBubble({
       </div>
       <div className="lens-chat-user-actions">
         <TurnActionRow
+          accessory={accessory}
           timestamp={timestamp}
           disabled={rewindDisabled}
           disabledReason={rewindDisabledReason}
@@ -679,6 +692,7 @@ function stringValue(value: unknown): string | null {
 }
 
 function TurnActionRow({
+  accessory,
   align = "start",
   timestamp,
   disabled,
@@ -691,6 +705,7 @@ function TurnActionRow({
   onEdit,
   onUndo,
 }: {
+  accessory?: ReactNode;
   align?: "start" | "end";
   timestamp?: number | null;
   disabled: boolean;
@@ -709,7 +724,7 @@ function TurnActionRow({
   const [copied, setCopied] = useState(false);
   const timestampLabel = formatMessageTimestamp(timestamp);
   const branchActionDisabled = branchDisabled ?? disabled;
-  if (!onQuote && !onBranch && !onCopy && !onEdit && !onUndo && !timestampLabel) return null;
+  if (!accessory && !onQuote && !onBranch && !onCopy && !onEdit && !onUndo && !timestampLabel) return null;
 
   const run = async (
     action: "undo" | "branch" | "edit",
@@ -812,6 +827,7 @@ function TurnActionRow({
           )}
         </TurnActionButton>
       )}
+      {accessory}
       {timestampLabel && (
         <span className="lens-chat-timestamp">
           {timestampLabel}

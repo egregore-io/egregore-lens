@@ -65,10 +65,10 @@ def profile_binding_or_unavailable() -> str:
 
 # ---------------------------------------------------------------------------
 # Trusted inputs. Constructed only by host code holding ``_HOST``; never from
-# wire data, JSON or caller fields. Production code builds each in one place:
-# ``delivery.host_admission_authority`` (the OS user's Send, for
-# ``comments.entry_admit``) and the socket ingress (``reply_ingress``, from
-# kernel peer credentials). Tests also use a fixture factory.
+# wire data, JSON or caller fields. Production code builds only the ReplyPeer,
+# in the socket ingress (``reply_ingress``, from kernel peer credentials).
+# Since T-981 (Owner 12-10) no production code admits a comment, so no
+# AdmissionAuthority is built outside tests (which seed legacy capability rows).
 # ---------------------------------------------------------------------------
 
 _HOST = object()

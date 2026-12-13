@@ -1,4 +1,5 @@
 import { notifySurfaceOpenRequested, notifySurfaceRevealed } from "./surfaceReveal";
+import { isAssetReload } from "@/lib/chunkRecovery";
 import {
   createContext,
   useCallback,
@@ -77,6 +78,7 @@ import {
 } from "@/ui/workbench/protocol";
 import { getRegisteredExtensionSurface } from "@/stores/extensions/extensionHost";
 import { useWorkbenchEngine } from "@/stores/workbench/engine";
+import { SURFACE_STATE_STORAGE_KEY } from "@/stores/workbench/engine/surfaceStateSlice";
 import {
   bindRailShellLayoutSink,
   syncRailShellFromLayout,
@@ -283,6 +285,7 @@ function hydrateInitialLayout(): WorkbenchLayoutState {
   try {
     const existing = deserializeLayout(
       window.localStorage.getItem(TILING_LAYOUT_STORAGE_KEY),
+      { resumeActivePage: isAssetReload() && document.documentElement.hasAttribute("data-lens-phone") },
     );
     if (existing) {
       return migrateLegacyLeftRailOnBoot(
@@ -341,6 +344,15 @@ export function LayoutStoreProvider({
       initialLayout ?? (ephemeral ? createDefaultLayout(layoutIds) : hydrateInitialLayout()),
       layoutIds,
     );
+    if (typeof window !== "undefined" && !ephemeral) {
+      try {
+        engine.stores.surfaceState
+          .getState()
+          .loadPersistedSnapshots(window.localStorage.getItem(SURFACE_STATE_STORAGE_KEY));
+      } catch {
+        // ignore storage read failures
+      }
+    }
     engine.stores.surfaceState
       .getState()
       .reconcile(layout, resolveSurfaceInstanceStateDefinition);
@@ -358,20 +370,68 @@ export function LayoutStoreProvider({
     // Ephemeral providers (detached windows) must never write the shared key.
     if (typeof window === "undefined" || ephemeral) return;
     if (persistTimer.current) clearTimeout(persistTimer.current);
-    persistTimer.current = setTimeout(() => {
+    const persist = () => {
       try {
         window.localStorage.setItem(
           TILING_LAYOUT_STORAGE_KEY,
-          serializeLayout(state),
+          serializeLayout(stateRef.current),
+        );
+        window.localStorage.setItem(
+          SURFACE_STATE_STORAGE_KEY,
+          engine.stores.surfaceState.getState().serializePersistedSnapshots(),
         );
       } catch {
         // ignore quota / serialization failures
       }
-    }, PERSIST_DEBOUNCE_MS);
+    };
+    persistTimer.current = setTimeout(persist, PERSIST_DEBOUNCE_MS);
+    window.addEventListener("lens:before-asset-reload", persist);
+    window.addEventListener("beforeunload", persist);
+    window.addEventListener("pagehide", persist);
     return () => {
+      window.removeEventListener("lens:before-asset-reload", persist);
+      window.removeEventListener("beforeunload", persist);
+      window.removeEventListener("pagehide", persist);
       if (persistTimer.current) clearTimeout(persistTimer.current);
     };
-  }, [state, ephemeral]);
+  }, [state, ephemeral, engine]);
+
+  // Persist right-drawer surface instance state (Browser tabs/URL/scroll,
+  // Mock-ups set/page/Notes mode, Files open files/expanded folders/selection)
+  // whenever any surface patches its state, so Lens restarts restore it even
+  // when layout structure itself did not change.
+  useEffect(() => {
+    if (typeof window === "undefined" || ephemeral) return;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const flush = () => {
+      if (timer) {
+        clearTimeout(timer);
+        timer = null;
+      }
+      try {
+        window.localStorage.setItem(
+          SURFACE_STATE_STORAGE_KEY,
+          engine.stores.surfaceState.getState().serializePersistedSnapshots(),
+        );
+      } catch {
+        // ignore quota / serialization failures
+      }
+    };
+    const unsub = engine.stores.surfaceState.subscribe(() => {
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(flush, PERSIST_DEBOUNCE_MS);
+    });
+    window.addEventListener("lens:before-asset-reload", flush);
+    window.addEventListener("beforeunload", flush);
+    window.addEventListener("pagehide", flush);
+    return () => {
+      unsub();
+      window.removeEventListener("lens:before-asset-reload", flush);
+      window.removeEventListener("beforeunload", flush);
+      window.removeEventListener("pagehide", flush);
+      if (timer) flush();
+    };
+  }, [engine, ephemeral]);
 
   // Reconcile engine-owned state before publishing layout so a newly mounted
   // renderer can only ever observe a ready SurfaceInstance record.
@@ -745,18 +805,17 @@ export function LayoutStoreProvider({
     [],
   );
 
-  // Clean slate on draft entry: every NEW CHAT resets the transient regions —
-  // right/bottom close and drop their restorable trees (preserving T-653 pinned
-  // files in right). Fires only when a session hands over to the draft.
+  // Draft entry closes the transient bottom dock without wiping the right
+  // drawer's open tabs/state (Browser, Mock-ups, Files).
   useEffect(() => {
     const prev = lastSessionForCleanSlateRef.current;
     lastSessionForCleanSlateRef.current = sessionId ?? null;
     if (ephemeral) return;
     if (!sessionId && prev) {
-      cleanTransientRegions();
+      commit((current) => closeRegionOp(current, "bottom"));
       restoredSessionRef.current = null;
     }
-  }, [cleanTransientRegions, ephemeral, sessionId]);
+  }, [commit, ephemeral, sessionId]);
 
   useEffect(() => {
     if (ephemeral) return;

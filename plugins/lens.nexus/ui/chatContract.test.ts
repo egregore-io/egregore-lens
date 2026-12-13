@@ -636,6 +636,32 @@ describe("buildNexusChatContract", () => {
     expect(onSteer).not.toHaveBeenCalled();
   });
 
+  it.each(["thread", "dm", "session"] as const)("only authored chat text can address a mention in %s", async mode => {
+    const onSubmit = vi.fn();
+    const contract = buildNexusChatContract({
+      chatPlane, mode, target: "team", operatorName: "me", rows: [], inFlight: false, ...baseOptions(), onSubmit,
+    });
+    const text = "> @quoted\n@alice";
+    await contract.core.composer.submit({ text, mentionText: "@alice", sourceKey: "source" });
+    expect(onSubmit.mock.calls[0]).toEqual(mode === "session"
+      ? [text, undefined, "source"] : [text, undefined, "source", "@alice"]);
+  });
+
+  it.each(["thread", "dm", "session"] as const)("passes dictation context only on the originating %s submission", async mode => {
+    const onSubmit = vi.fn();
+    const contract = buildNexusChatContract({
+      chatPlane, mode, target: "team", operatorName: "me", rows: [], inFlight: false, ...baseOptions(), onSubmit,
+    });
+    const voiceContext = { before: "a", selection: "", after: "b", cue: "sorry" } as const;
+    const input = { text: "dictated", clientMessageId: "one", sourceKey: "source" };
+    await contract.core.composer.submit({ ...input, voiceContext });
+    await contract.core.composer.submit({ ...input, clientMessageId: "two" });
+    expect(onSubmit.mock.calls).toEqual([
+      ["dictated", "one", "source", undefined, voiceContext],
+      ["dictated", "two", "source"],
+    ]);
+  });
+
   it("converts image attachments into text references before sending", async () => {
     const onSubmit = vi.fn().mockResolvedValue(undefined);
     const prepareSubmit = vi.fn((input) => ({

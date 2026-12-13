@@ -175,7 +175,7 @@ class PythonBridge {
     return drain;
   }
 
-  invoke(command, args) {
+  invoke(command, args, readSignal) {
     if (this.shuttingDown) {
       return Promise.reject(new Error("Python bridge is shutting down"));
     }
@@ -185,9 +185,20 @@ class PythonBridge {
       return Promise.reject(new Error("Python bridge is not running"));
     }
     const id = this.nextId++;
-    const payload = JSON.stringify({ type: "invoke", id, command, args });
+    const payload = JSON.stringify({ type: "invoke", id, command, args, cancellableRead: readSignal ? true : undefined });
     return new Promise((resolve, reject) => {
-      if (!this.pending.register(id, command, resolve, reject)) return;
+      const cancel = () => {
+        if (child.stdin.writable && child === this.child) {
+          child.stdin.write(JSON.stringify({ type: "cancelRead", id }) + "\n");
+        }
+      };
+      const finish = done => value => {
+        readSignal?.removeEventListener("abort", cancel);
+        done(value);
+      };
+      if (readSignal?.aborted) return reject(new Error("Mobile peer closed"));
+      if (!this.pending.register(id, command, finish(resolve), finish(reject))) return;
+      readSignal?.addEventListener("abort", cancel, { once: true });
       child.stdin.write(`${payload}\n`, "utf8", (error) => {
         if (!error) return;
         this.pending.reject(id, error);
@@ -461,7 +472,7 @@ ipcMain.handle("lens:mockup-pick", (event, input) => {
   const sender = event.sender;
   return mockupPicking.set(guest, input?.picking === true, (report) => {
     if (!sender.isDestroyed()) sender.send("lens:mockup-report", { webContentsId: guest.id, ...report });
-  });
+  }, input?.targets, input?.focusKey);
 });
 
 ipcMain.handle("lens:mockup-close", (event, token) => {
@@ -667,7 +678,7 @@ app.whenReady().then(() => {
       tempRoot: lensTempRoot(),
       sessionsRoot: lensSessionsRoot(),
       maxImageBytes: maxImageDataUrlBytes,
-      invoke: (command, args) => bridge.invoke(command, args),
+      invoke: (command, args, readSignal) => bridge.invoke(command, args, readSignal),
       timeoutMs: bridge.pending.timeoutMs,
     });
   }).then(server => {

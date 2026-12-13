@@ -1,5 +1,10 @@
 import type { LensInvokeEnvelope } from "@/types/electron";
+import admission from "../../../electron/mobileAdmission.json";
+import snapshotReads from "../../../electron/mobileReplica.json";
+import { takeSendTrace } from "@/lib/lensSendTrace";
 import { MobileDisconnect } from "@/lib/mobileDisconnect";
+import { activatePhoneCache, clearLegacyPhoneProjections, wipePhoneCache } from "@/lib/phoneCache";
+import { replicate, type ReplicaRequest } from "@/lib/phoneReplica";
 import { assertWireCommandId, BackendTimeoutError, isTauriRuntime } from "./nativeBackend";
 import { mobileDesktop, retireTerminals, type DesktopCommand } from "./mobileDesktop";
 
@@ -9,8 +14,12 @@ type Channel = {
   command: "bus.subscribe" | "lanes.subscribe";
   args: Record<string, unknown>;
   opening?: Pick<Pending, "resolve" | "reject">;
+  interrupted?: boolean;
 };
+type SendTrace = { command: string; traceId: string; tapAt: number; socketAt: number };
 type Pending = {
+  ticketSlot?: string;
+  trace?: SendTrace;
   timer: ReturnType<typeof setTimeout>;
   resolve: (reply: LensInvokeEnvelope) => void;
   reject: (reason: Error) => void;
@@ -18,11 +27,26 @@ type Pending = {
 
 const FRAME_LIMIT = 32 * 1024 * 1024;
 const REQUEST_TIMEOUT = 60_000;
+// Sends never wait for snapshots or cross a socket boundary.
+const sendCommands = new Set([...admission.sendCommands, ...admission.sendControls]);
+const tracedCommands = new Set(admission.sendCommands);
+const pendingSends = new Map<string, Pending>();
+let interruptedSend = false;
+export function hasInterruptedSend() { return interruptedSend; }
 const RETRY_DELAYS = [150, 500, 1500, 4000, 8000];
 const observers = new Set<() => void>();
 const subscriptions = new Map<string, Set<Listener>>();
 const channels = new Map<string, Channel>();
 const pending = new Map<string, Pending>();
+const safeReads = new Set([...snapshotReads, ...admission.extraReads, ...admission.ticketReads]);
+const deferredReads = new Set<() => void>();
+
+function drainReads() {
+  while (peer && pending.size < admission.maxRequests && deferredReads.size) {
+    deferredReads.values().next().value?.();
+  }
+}
+const ticketSlots = new Set<string>();
 let status: MobileConnectionStatus = "disconnected";
 let socket: WebSocket | undefined;
 // The browser can upgrade before Gateway finishes proving the owner and
@@ -36,6 +60,25 @@ let refused = false;
 let stable: ReturnType<typeof setTimeout> | undefined;
 let probe: ReturnType<typeof setTimeout> | undefined;
 let sequence = 0;
+type CloseCause = "socket" | "offline" | "pageshow" | "probe" | "restore" | "frame";
+type SocketTrace = { connectionId: string; startedAt: number; backgrounded: boolean; networkChanged: boolean };
+let socketTrace: SocketTrace | undefined;
+let previousClose: {
+  code: number; cause: CloseCause; connectionId: string; closedAt: number; ageMs: number;
+  hidden: boolean; backgrounded: boolean; networkChanged: boolean; wasClean: boolean;
+} | undefined;
+
+function connectionId() {
+  const bytes = new Uint8Array(16);
+  try { globalThis.crypto.getRandomValues(bytes); }
+  catch {
+    // Correlation only, never authority. Diagnostics must not block an old WebView.
+    for (let i = 0; i < bytes.length; i++) bytes[i] = Math.floor(Math.random() * 256);
+  }
+  return Array.from(bytes, byte => byte.toString(16).padStart(2, "0")).join("");
+}
+
+const pageHidden = () => typeof document !== "undefined" && document.visibilityState === "hidden";
 
 export function getMobileConnectionStatus(): MobileConnectionStatus {
   return status;
@@ -61,21 +104,88 @@ function send(frame: object) {
   peer.send(data);
 }
 
+function socketLog(trace: SendTrace, stage: string) {
+  const atMs = Date.now();
+  try {
+    console.info("lens-send", JSON.stringify({
+      stage, ...trace, atMs, waitMs: trace.socketAt - trace.tapAt, elapsedMs: atMs - trace.socketAt,
+    }));
+  } catch { /* Diagnostics cannot alter delivery. */ }
+}
+
 async function request<T>(type: "invoke" | "desktop", command: string, args: Record<string, unknown>) {
+  if (type !== "invoke") return wireRequest<T>(type, command, args);
+  const current = peer;
+  return replicate<T>(command, args, hint => {
+    if (peer !== current) throw new MobileDisconnect();
+    return wireRequest<T>(type, command, args, hint);
+  });
+}
+
+async function wireRequest<T>(type: "invoke" | "desktop", command: string, args: Record<string, unknown>, replica?: ReplicaRequest) {
   if (type === "invoke" && (command.length > 256 || !/^[\w-]+\.\w+$/.test(command))) {
     throw new Error("Invalid Lens command.");
   }
-  if (pending.size >= 48) throw new Error("Too many pending Lens requests.");
+  const sending = sendCommands.has(command);
+  let trace: SendTrace | undefined;
+  if (sending && type === "invoke" && tracedCommands.has(command)) {
+    const { traceId, tapAt } = takeSendTrace(args);
+    trace = { command, traceId, tapAt, socketAt: Date.now() };
+  }
+  if (!peer || peer.readyState !== WebSocket.OPEN) {
+    if (trace) socketLog(trace, "socket.rejected");
+    throw new MobileDisconnect();
+  }
+  const calls = sending ? pendingSends : pending;
+  const ticketSlot = !sending && type === "invoke" && calls.size >= admission.maxRequests &&
+    admission.ticketReads.includes(command) && !ticketSlots.has(command) ? command : undefined;
+  if (!ticketSlot && calls.size >= (sending ? admission.maxSends : admission.maxRequests)) {
+    if (type === "invoke" && !sending && safeReads.has(command) && deferredReads.size < admission.maxRequests * 2) {
+      const owner = peer;
+      return new Promise<LensInvokeEnvelope<T>>((resolve, reject) => {
+        const resume = () => {
+          deferredReads.delete(resume);
+          clearTimeout(timer);
+          if (peer !== owner) return reject(new MobileDisconnect());
+          resolve(wireRequest<T>(type, command, args, replica));
+        };
+        const timer = setTimeout(() => {
+          deferredReads.delete(resume);
+          reject(new BackendTimeoutError(command, REQUEST_TIMEOUT));
+        }, REQUEST_TIMEOUT);
+        deferredReads.add(resume);
+      });
+    }
+    if (trace) socketLog(trace, "socket.rejected");
+    if (!sending) throw new Error("Mobile bridge is busy.");
+    return {
+      __lensInvokeResult: false, code: "NOT_ADMITTED", label: command,
+      message: "Mobile send limit reached. Not sent; try again.",
+    } satisfies LensInvokeEnvelope<T>;
+  }
   const id = String(++sequence);
-  send({ type, id, command, args });
-  const reply = await new Promise<LensInvokeEnvelope>((resolve, reject) => {
+  if (trace) {
+    // Gateway can read this fixed prefix without decoding the payload.
+    const { traceId, tapAt, socketAt } = trace;
+    try {
+      send({ type, id, command, traceId, tapAt, socketAt, args });
+    } catch (error) {
+      socketLog(trace, "socket.rejected");
+      throw error;
+    }
+    socketLog(trace, "socket.send");
+  } else send({ type, id, command, args, ...(replica && { replica }) });
+  return new Promise<LensInvokeEnvelope<T>>((resolve, reject) => {
+    if (ticketSlot) ticketSlots.add(ticketSlot);
     const timer = setTimeout(() => {
-      pending.delete(id);
+      calls.delete(id);
+      if (ticketSlot) ticketSlots.delete(ticketSlot);
+      if (!sending) drainReads();
+      if (trace) socketLog(trace, "socket.timeout");
       reject(new BackendTimeoutError(command, REQUEST_TIMEOUT));
     }, REQUEST_TIMEOUT);
-    pending.set(id, { timer, resolve, reject });
+    calls.set(id, { timer, trace, ticketSlot, resolve: reply => resolve(reply as LensInvokeEnvelope<T>), reject });
   });
-  return reply as LensInvokeEnvelope<T>;
 }
 
 function value<T>(reply: LensInvokeEnvelope<T>): T {
@@ -83,7 +193,10 @@ function value<T>(reply: LensInvokeEnvelope<T>): T {
   return reply.value;
 }
 
-const bootstrapReads = new Set(["plugins.interop_bootstrap", "nexus.status", "projects.list_projects"]);
+const bootstrapReads = new Set([
+  "plugins.interop_bootstrap", "nexus.status", "projects.list_projects",
+  "profile.get_active_profile", "profile.list",
+]);
 const loading = new Map<string, Promise<LensInvokeEnvelope>>();
 
 // A bounded, shared retry only for these argument-free bootstrap snapshots.
@@ -155,8 +268,9 @@ async function registerChannel(owner: WebSocket, event: string, channel: Channel
     if (!reply.__lensInvokeResult || !reply.value?.ok) {
       channels.delete(event);
       if (!opening) console.warn("Lens subscription refused during reconnect", event);
-    } else if (!opening && channel.command === "lanes.subscribe") {
-      emit(event, { type: "CUSTOM", name: "lane", value: { t: "gap", reason: "reset" } });
+    } else if ((!opening || channel.interrupted) && channel.command === "lanes.subscribe") {
+      channel.interrupted = false;
+      return true;
     }
   } catch (error) {
     // A disconnect must not reject the original subscription promise: lane
@@ -173,15 +287,27 @@ async function registerChannel(owner: WebSocket, event: string, channel: Channel
 
 async function activate(current: WebSocket) {
   peer = current;
+  const resets = new Map<string, Channel>();
   for (const event of subscriptions.keys()) send({ type: "subscribe", event });
   for (const [event, channel] of [...channels]) {
     if (peer !== current || current.readyState !== WebSocket.OPEN) return;
-    if (channels.get(event) === channel) await registerChannel(current, event, channel);
+    if (channels.get(event) === channel && await registerChannel(current, event, channel)) {
+      resets.set(event, channel);
+    }
   }
   if (peer !== current || current.readyState !== WebSocket.OPEN) return;
   stable = setTimeout(() => { if (socket === current) attempts = 0; }, 10_000);
+  interruptedSend = false;
   publish("connected");
   connected();
+  // A gap can synchronously fill all ordinary slots. Issuing it before
+  // the remaining lanes register can close this very socket with 4001.
+  for (const [event, channel] of resets) {
+    if (peer !== current) break;
+    if (channels.get(event) === channel) {
+      emit(event, { type: "CUSTOM", name: "lane", value: { t: "gap", reason: "reset" } });
+    }
+  }
 }
 
 function listen<T>(event: string, handler: (payload: T) => void) {
@@ -222,32 +348,57 @@ function receive(data: unknown) {
     return;
   }
   if (frame?.type !== "result" || typeof frame.id !== "string") throw new Error("Invalid Lens reply.");
-  const entry = pending.get(frame.id);
+  const calls = pendingSends.has(frame.id) ? pendingSends : pending;
+  const entry = calls.get(frame.id);
   if (!entry) return; // A late response after timeout is never reassigned.
-  pending.delete(frame.id);
+  calls.delete(frame.id);
   clearTimeout(entry.timer);
+  if (entry.ticketSlot) ticketSlots.delete(entry.ticketSlot);
+  if (calls === pending) drainReads();
   const reply = frame.envelope;
+  if (entry.trace) socketLog(entry.trace, reply?.__lensInvokeResult === true ? "socket.reply" : "socket.rejected");
   if (reply?.__lensInvokeResult === true || (reply?.__lensInvokeResult === false &&
       (reply.code === "BACKEND_TIMEOUT" || reply.code === "NOT_ADMITTED"))) {
-    entry.resolve(reply);
+    entry.resolve(frame.replica ? { ...reply, replica: frame.replica } : reply);
   } else {
     entry.reject(new Error(typeof reply?.message === "string" ? reply.message : "Invalid Lens reply."));
   }
 }
 
-function disconnect(code: number) {
+function disconnect(code: number, cause: CloseCause = "socket", wasClean = false) {
+  // Keep the report until a peer answers. A failed replacement's own close
+  // code still controls retry/refusal below, but cannot erase the initial loss.
+  if (socketTrace && !previousClose) {
+    const closedAt = Date.now();
+    const { connectionId, startedAt, backgrounded, networkChanged } = socketTrace;
+    previousClose = { code, cause, connectionId, closedAt, ageMs: Math.max(0, closedAt - startedAt),
+      hidden: pageHidden(), backgrounded, networkChanged, wasClean };
+  }
+  socketTrace = undefined;
   clearTimeout(probe);
   clearTimeout(stable);
   clearTimeout(retry);
   socket = undefined;
   peer = undefined;
-  for (const entry of pending.values()) {
-    clearTimeout(entry.timer);
-    entry.reject(new MobileDisconnect(true));
+  for (const channel of channels.values()) channel.interrupted = true;
+  ticketSlots.clear();
+  for (const resume of deferredReads) resume();
+  interruptedSend ||= pendingSends.size > 0;
+  for (const calls of [pendingSends, pending]) {
+    for (const entry of calls.values()) {
+      clearTimeout(entry.timer);
+      if (entry.trace) socketLog(entry.trace, "socket.disconnect");
+      entry.reject(new MobileDisconnect(true));
+    }
+    calls.clear();
   }
-  pending.clear();
   retireTerminals(emit);
   refused = [1008, 1009, 4401, 4403].includes(code);
+  if ([1008, 4401, 4403].includes(code)) {
+    void wipePhoneCache().finally(() => {
+      if (typeof window.location.reload === "function") window.location.reload();
+    });
+  }
   if (refused || attempts >= RETRY_DELAYS.length) {
     publish("disconnected");
     return;
@@ -267,10 +418,15 @@ function connect() {
     return;
   }
   socket = current;
+  const trace = { connectionId: connectionId(), startedAt: Date.now(), backgrounded: pageHidden(), networkChanged: false };
+  socketTrace = trace;
   const deadline = setTimeout(() => current.close(), 10_000);
   current.onopen = () => {
     if (socket !== current) return;
-    try { current.send(JSON.stringify({ type: "ping" })); }
+    try {
+      current.send(JSON.stringify({ type: "ping", connectionId: trace.connectionId, previousClose,
+        replica: typeof indexedDB === "undefined" ? undefined : 1 }));
+    }
     catch { current.close(); }
   };
   current.onmessage = ({ data }) => {
@@ -282,15 +438,25 @@ function connect() {
           return;
         }
         clearTimeout(deadline);
-        void activate(current).catch(() => current.close(4001, "Lens restore failed"));
+        previousClose = undefined;
+        const cacheKey = JSON.parse(data).cacheKey;
+        const start = async () => {
+          if (typeof indexedDB === "undefined") clearLegacyPhoneProjections();
+          else if (!await activatePhoneCache(cacheKey)) {
+            if (socket === current) window.location.reload();
+            return;
+          }
+          if (socket === current && current.readyState === WebSocket.OPEN) await activate(current);
+        };
+        void start().catch(() => current.close(4001, "Lens restore failed"));
       } else {
         receive(data);
       }
     } catch { current.close(4000, "Invalid Lens frame"); }
   };
-  current.onclose = ({ code }) => {
+  current.onclose = ({ code, wasClean }) => {
     clearTimeout(deadline);
-    if (socket === current) disconnect(code);
+    if (socket === current) disconnect(code, code === 4001 ? "restore" : code === 4000 ? "frame" : "socket", wasClean);
   };
 }
 
@@ -331,21 +497,34 @@ export function installMobileTransport(): Promise<void> {
   const resume = () => {
     if (!refused && !socket) retryMobileConnection();
   };
-  const retire = () => {
+  const retire = (cause: CloseCause) => {
     // Android can leave a dead socket OPEN indefinitely after switching networks.
     const stale = socket;
     if (!stale) return;
-    disconnect(1006);
+    disconnect(1006, cause);
     stale.close();
   };
-  window.addEventListener?.("offline", retire);
-  window.addEventListener?.("online", resume);
+  // Only a hint: a quality estimate can change without a network switch.
+  // Never inspect the network type, name or measurements.
+  const networkChanged = () => { if (socketTrace) socketTrace.networkChanged = true; };
+  const network = (globalThis.navigator as Navigator & { connection?: EventTarget })?.connection;
+  network?.addEventListener?.("change", networkChanged);
+  window.addEventListener?.("lens-voice-stage", event => {
+    if (!peer) return;
+    try {
+      const {id, stage, at} = (event as CustomEvent).detail;
+      send({ type: "ping", voice: {id, stage, at} });
+    } catch { /* Never queue diagnostics across disconnects. */ }
+  });
+  window.addEventListener?.("offline", () => { networkChanged(); retire("offline"); });
+  window.addEventListener?.("online", () => { networkChanged(); resume(); });
   window.addEventListener?.("pageshow", event => {
-    if (event.persisted) retire();
+    if (event.persisted) retire("pageshow");
     resume();
   });
   if (typeof document !== "undefined") document.addEventListener?.("visibilitychange", () => {
     clearTimeout(probe);
+    if (socketTrace && pageHidden()) socketTrace.backgrounded = true;
     if (document.visibilityState !== "visible") return;
     const owner = socket;
     if (!owner) return resume();
@@ -355,10 +534,10 @@ export function installMobileTransport(): Promise<void> {
     try {
       send({ type: "ping" });
       probe = setTimeout(() => {
-        if (owner === socket) retire();
+        if (owner === socket) retire("probe");
       }, 5000);
     } catch {
-      retire();
+      retire("probe");
     }
   });
   retryMobileConnection();

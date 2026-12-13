@@ -15,11 +15,10 @@ import { PEEK_CLOSE_DELAY_MS } from "./ReferencePeek";
 
 const GATEWAY = { gateway: "http://g" };
 let lastOverlay: { restore: () => boolean; id?: string } | undefined;
-const mounted = new Map<string, () => boolean>();
 vi.mock("@/lib/phoneHistory", () => ({
+  usePhonePreview() {},
   usePhoneOverlay(open: boolean, restore: () => boolean, id?: string) {
     if (open) lastOverlay = { restore, id };
-    if (id) mounted.set(id, restore);
   },
 }));
 
@@ -113,7 +112,6 @@ const agentChip = (name = "Bravo") =>
 
 beforeEach(() => {
   lastOverlay = undefined;
-  mounted.clear();
   resetReferenceDataForTests();
   resetAgentPeekDraftsForTests();
 });
@@ -142,36 +140,14 @@ describe("agent peek card with chat in place", () => {
     tap(agentChip("Bravo@agent-box"));
     // Synchronous shell, even before a cold chunk or network lookup resolves.
     expect(document.querySelector(selector)).toBeTruthy();
-    const visit = lastOverlay;
-    expect(visit?.id).toBeTruthy();
+    expect(lastOverlay).toBeUndefined();
     expect(ctx.openRailSpy).not.toHaveBeenCalled();
     tap(document.querySelector(selector)!);
     expect(ctx.openRailSpy).toHaveBeenCalledExactlyOnceWith(
       { target: "Bravo@agent-box" }, expect.objectContaining({ label: "Bravo@agent-box" }),
     );
     expect(screen.queryByRole("dialog")).toBeNull();
-    act(() => { expect(visit?.restore()).toBe(true); });
-    expect(screen.getByRole("dialog", { name: "@Bravo@agent-box preview" })).toBeTruthy();
-    expect(ctx.openRailSpy).toHaveBeenCalledOnce();
-  });
-  it("only restores the original phone peek on a matching remount, never a stale peer", () => {
-    document.documentElement.dataset.lensMobile = "1";
-    vi.stubGlobal("matchMedia", () => ({ matches: true, addEventListener() {}, removeEventListener() {} }));
-    const ctx = createAgentHarness({ name: "Bravo@agent-box" });
-    const chat = <ReferenceScope value={GATEWAY}><ReferenceText text="Ask @Bravo@agent-box" /></ReferenceScope>;
-    const original = render(chat);
-    fireEvent.click(agentChip("Bravo@agent-box"));
-    const visit = lastOverlay!;
-    expect(visit?.id).toBeTruthy();
-    original.unmount();
-    expect(visit.restore()).toBe(false);
-    mounted.clear();
-    render(chat);
-    act(() => { expect(mounted.get(visit.id!)?.()).toBe(true); });
-    expect(screen.getByRole("dialog", { name: "@Bravo@agent-box preview" })).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "Close" }));
-    ctx.emit({ name: "Other" });
-    expect(mounted.get(visit.id!)?.()).toBe(false);
+    expect(lastOverlay).toBeUndefined();
   });
   it("keeps the qualified peer identity on phone, cancelling a hold on scroll and opening once on double tap", async () => {
     document.documentElement.dataset.lensMobile = "1";

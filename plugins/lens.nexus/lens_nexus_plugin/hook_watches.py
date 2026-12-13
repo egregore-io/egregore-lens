@@ -8,10 +8,11 @@ from concurrent.futures import Future
 from dataclasses import dataclass, field
 from typing import Callable
 
-from lens_nexus.models.hook_requests import Digest, HookArgs, HookReceipt, HookReply, Identity, Text, OPEN, PERMISSION, SETTLED, SNAPSHOT
+from lens_nexus.models.hook_requests import Digest, HookArgs, HookReceipt, Identity, Text, OPEN, PERMISSION, SETTLED, SNAPSHOT
 from lens_nexus.transport.hook_requests import HookStream
 from lens_nexus.transport.websocket import SessionTarget
 from .approval_rules import RuleSelector, RuleUse
+from .global_permissions import SnapshotWitnesses
 
 logger = logging.getLogger(__name__)
 
@@ -147,10 +148,9 @@ class HookWatchRegistry:
         self._lock = threading.RLock()
         self.asks = asks
         self._watches = {}
+        self._permissions = SnapshotWitnesses()
         self._rule_attempts = {}
-        self._auto_approve = set()
         self._auto_revision = 0
-        self._auto_attempts = OrderedDict()
         self._in_flight_replies: set[tuple[str, str, str, str, int]] = set()
         self._loop_lock = threading.Lock()
         self._loop: asyncio.AbstractEventLoop | None = None
@@ -191,76 +191,17 @@ class HookWatchRegistry:
             self._loop_ready.wait(timeout=5.0)
             return loop
 
-    @staticmethod
-    def _auto_key(target, auth):
-        return target.gateway, target.agent_id, target.node, auth
-
-    def auto_approve_enabled(self, target, auth):
+    def auto_approve_revision(self):
+        # Lens owns only the authority fence. Gateway owns policy and execution.
         with self._lock:
-            return self._auto_key(target, auth) in self._auto_approve
+            return self._auto_revision
 
-    def auto_approve_state(self, target, auth):
-        with self._lock:
-            return self._auto_key(target, auth) in self._auto_approve, self._auto_revision
-
-    def set_auto_approve(self, target, auth, enabled):
-        key = self._auto_key(target, auth)
-        with self._lock:
-            if enabled:
-                self._auto_approve.add(key)
-            else:
-                self._auto_approve.discard(key)
-        return enabled
-
-    def update_auto_approve(self, target, auth, enabled, *, revision):
-        with self._lock:
-            if revision != self._auto_revision:
-                raise ValueError("Auto-approve authority changed")
-            return self.set_auto_approve(target, auth, enabled), self._auto_revision
-
-    def _auto_offers(self, watch, event, auto_reply):
-        target, auth = watch.stream.target, watch.stream.auth
-        if auto_reply is None or event["kind"] != "frame" or not self.auto_approve_enabled(target, auth):
-            return
-        frame = event["frame"]
-        items = frame["items"] if frame["t"] == SNAPSHOT else [frame] if frame["t"] == OPEN else ()
-        now = time.time_ns() // 1_000_000
-        while self._auto_attempts and next(iter(self._auto_attempts.values())) <= now:
-            self._auto_attempts.popitem(last=False)
-        for item in items:
-            # Bound untimed offers to their original age, including reconnect
-            # replays. Never retry a send with an unknown delivery result.
-            if item["method"] != PERMISSION or _rule_use_deadline(item) <= now:
-                continue
-            request_id = item["requestId"]
-            offer = watch.offers[request_id]
-            once = [option for option, kind in offer.options.items() if kind == "allow_once"]
-            if len(once) != 1:
-                continue
-            key = (self._auto_key(target, auth), target.session_id, offer.runtime_id, request_id)
-            if key in self._auto_attempts or len(self._auto_attempts) >= 4096:
-                continue
-            self._auto_attempts[key] = now + UNTIMED_RULE_USE_MS
-            reply = HookReply(
-                watch_id=watch.binding["watchId"], gateway_url=target.gateway,
-                agent_id=target.agent_id, session_id=target.session_id, node=target.node,
-                runtime_id=offer.runtime_id, stream_incarnation=offer.stream_incarnation,
-                offer_seq=offer.offer_seq, request_id=request_id, method=PERMISSION,
-                outcome={"outcome": "selected", "optionId": once[0]},
-            )
-
-            async def dispatch(body=reply):
-                if self.auto_approve_enabled(target, auth):
-                    await auto_reply(body)
-
-            asyncio.run_coroutine_threadsafe(dispatch(), self._loop)
-
-    def start(self, body, gateway, auth, emit, *, auto_reply=None):
+    def start(self, body, gateway, auth, emit):
         target = SessionTarget(gateway, body.agent_id, body.session_id, node=getattr(body, "node", None))
         watch = _Watch(HookStream(target, auth), emit, {**body.model_dump(by_alias=True), "gatewayUrl": gateway},
                        asks=self.asks)
         with self._lock:
-            if body.watch_id in self._watches or len(self._watches) >= 64:
+            if body.watch_id.startswith("global.") or body.watch_id in self._watches or len(self._watches) >= 64:
                 if len(self._watches) >= 64:
                     logger.warning("hook watch refused at the 64-watch cap: agent=%s session=%s", body.agent_id, body.session_id)
                 raise ValueError("duplicate hook watch or capacity reached")
@@ -270,7 +211,6 @@ class HookWatchRegistry:
                 with self._lock:
                     if self._watches.get(body.watch_id) is watch:
                         watch.publish(event)
-                        self._auto_offers(watch, event, auto_reply)
 
             async def run_watch():
                 try:
@@ -301,7 +241,22 @@ class HookWatchRegistry:
                 watch.stream.invalidate()
                 raise
 
+    def begin_permissions(self):
+        with self._lock:
+            return self._permissions.begin()
+
+    def project_permissions(self, seq, gateway, auth, items):
+        with self._lock:
+            return self._permissions.project(seq, (gateway, auth), items, _Offer)
+
+    def confirm_permission(self, body, gateway, auth, fresh):
+        with self._lock:
+            self._permissions.require(body, (gateway, auth), fresh)
+
     def _offer(self, body, gateway, auth):
+        if body.watch_id.startswith("global."):
+            offer = self._permissions.require(body, (gateway, auth))
+            return (offer, None) if _matches_offer(offer, body) else (None, None)
         watch = self._watches.get(body.watch_id)
         if (watch is None or watch.stream.auth != auth or watch.runtime != body.runtime_id
                 or watch.incarnation != body.stream_incarnation
@@ -345,6 +300,12 @@ class HookWatchRegistry:
 
     def record_receipt(self, body, gateway, auth, receipt):
         """Retire a single offer locally on a terminal/detached HTTP receipt without touching other offers."""
+        if body.watch_id.startswith("global."):
+            with self._lock:
+                witness = self._permissions.retire(body.watch_id)
+            if witness:
+                self.note_settled(body, gateway, receipt, offer=witness.offer)
+            return
         with self._lock:
             watch = self._watches.get(body.watch_id)
             if (watch is None or watch.stream.auth != auth or watch.runtime != body.runtime_id
@@ -411,23 +372,10 @@ class HookWatchRegistry:
 
     def invalidate_all(self, *, renewal=None):
         with self._lock:
+            self._permissions.invalidate()
             watches, self._watches = self._watches, {}
             if renewal is None:
                 self._auto_revision += 1
-                self._auto_approve.clear()
-                self._auto_attempts.clear()
-            else:
-                old, new = renewal
-                self._auto_approve = {
-                    (gateway, agent, node, new)
-                    for gateway, agent, node, auth in self._auto_approve
-                    if auth == old and old.applies_to(gateway)
-                }
-                self._auto_attempts = OrderedDict(
-                    (((gateway, agent, node, new), session, runtime, request), expiry)
-                    for ((gateway, agent, node, auth), session, runtime, request), expiry in self._auto_attempts.items()
-                    if auth == old and old.applies_to(gateway)
-                )
             for watch in watches.values():
                 watch.stopped = True
                 watch.stream.invalidate()

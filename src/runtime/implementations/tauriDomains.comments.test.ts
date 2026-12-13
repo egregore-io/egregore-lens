@@ -22,7 +22,7 @@ import { invokeBackend } from "../transports/nativeBackend";
 import { createTauriPythonRuntime } from "./tauriPythonRuntime";
 import {
   addCommentRecipient,
-  admitComment,
+  addressComment,
   appendComment,
   recordCommentReceipt,
   closeCommentThread,
@@ -245,7 +245,12 @@ describe("comments runtime domain", () => {
   });
 
   it("sends the send-side verbs with exact arguments and no caller authority", async () => {
-    await admitComment("entry-1", [{ thread_recipient_id: "tr-1", label: "triage" }]);
+    await addressComment("entry-1", [
+      {
+        recipient: { project_id: "p1", kind: "nexus-agent", source: "http://127.0.0.1:4100", target_id: "a_triage" },
+        label: "triage",
+      },
+    ]);
     await recordCommentReceipt("snap-1", {
       state: "accepted_by_bus",
       provider_id: "lens.nexus",
@@ -255,8 +260,16 @@ describe("comments runtime domain", () => {
 
     expect(vi.mocked(invokeBackend).mock.calls).toEqual([
       [
-        "comments.entry_admit",
-        { entry_id: "entry-1", recipients: [{ thread_recipient_id: "tr-1", label: "triage" }] },
+        "comments.entry_address",
+        {
+          entry_id: "entry-1",
+          recipients: [
+            {
+              recipient: { project_id: "p1", kind: "nexus-agent", source: "http://127.0.0.1:4100", target_id: "a_triage" },
+              label: "triage",
+            },
+          ],
+        },
       ],
       [
         "comments.receipt_record",
@@ -291,7 +304,7 @@ describe("comments runtime domain", () => {
     await comments.listRecipients("thread-1");
     await comments.addRecipient("thread-1", recipient);
     await comments.removeRecipient("thread-1", "recipient-1");
-    await comments.admit("entry-1", [{ thread_recipient_id: "tr-1", label: "triage" }]);
+    await comments.address("entry-1", [{ recipient: { project_id: "p1", kind: "nexus-agent", source: "s", target_id: "a" }, label: "triage" }]);
     await comments.recordReceipt("snap-1", { state: "unknown", detail: "No answer" });
 
     expect(vi.mocked(invokeBackend).mock.calls.map((call) => call[0])).toEqual([
@@ -309,7 +322,7 @@ describe("comments runtime domain", () => {
       "comments.recipients_list",
       "comments.recipient_add",
       "comments.recipient_remove",
-      "comments.entry_admit",
+      "comments.entry_address",
       "comments.receipt_record",
     ]);
   });

@@ -190,43 +190,6 @@ export type CommentFileUnsentItemView = {
   entry: CommentEntryView;
 };
 
-/** One member snapshot frozen into a durable batch delivery attempt. */
-export type CommentDeliveryBatchMemberInputView = {
-  entryRecipientId: string;
-  threadId: string;
-  entryId: string;
-};
-
-export type CommentDeliveryBatchMemberView = {
-  ordinal: number;
-  entryRecipientId: string;
-  threadId: string;
-  entryId: string;
-};
-
-/** One durable, immutable batch delivery attempt (C39/C40). */
-export type CommentDeliveryBatchView = {
-  id: string;
-  path: string;
-  idempotencyKey: string;
-  recipient: CommentRecipientInput;
-  recipientLabel: string;
-  messageBody: string;
-  state: "pending" | "accepted_by_bus" | "failed" | "unknown";
-  providerId: string | null;
-  messageId: string | null;
-  detail: string;
-  members: CommentDeliveryBatchMemberView[];
-  createdAt: number;
-  updatedAt: number;
-};
-
-export type CommentDeliveryBatchPrepareResultView = {
-  batch: CommentDeliveryBatchView | null;
-  replayed: boolean;
-  resumable?: boolean;
-};
-
 /**
  * What a thread is about, as the host knows it. `alias` and `title` on a task
  * are display hints for the subject chip only; they are never stored.
@@ -298,25 +261,33 @@ export type CommentDeliveryView = {
   messageId: string | null;
 };
 
-/** One recipient a comment was admitted for, and the exact message to send it. */
-export type CommentAdmittedRecipientView = {
+/** One agent a comment was addressed to at Send, and the exact message Nexus is handed. */
+export type CommentAddressedRecipientView = {
+  /** Its stored row: who the comment went to, with Nexus's answer as a receipt. */
   snapshotId: string;
   recipient: CommentRecipientInput;
   label: string;
-  /** The latest receipt state, so an accepted message is never sent again. */
+  /** The latest recorded receipt state (data only: nothing is decided on it). */
   deliveryState: CommentReceiptStateView | null;
   /** The complete, serialized discussion message. */
   message: string;
 };
 
-export type CommentAdmissionView = {
+export type CommentAddressView = {
   entryId: string;
   /** `TH-<n>#<m>`. */
   entryAlias: string;
-  /** An identical earlier admission, returned unchanged (nothing reminted). */
-  replayed: boolean;
-  recipients: CommentAdmittedRecipientView[];
+  /** In the order asked, one per distinct recipient. */
+  recipients: CommentAddressedRecipientView[];
 };
+
+/** One agent to address a comment to, resolved from live data at Send (T-981, Owner 12-10). */
+export type CommentAddressInput = Readonly<{
+  /** The exact identity the send goes through (a project link, or a direct roster agent). */
+  recipient: CommentRecipientInput;
+  label: string;
+  agentId?: string;
+}>;
 
 /** A provider's answer, recorded as evidence. Never "sent" without a message id. */
 export type CommentReceiptInputView =
@@ -593,43 +564,14 @@ export interface CommentsPort {
   ): Promise<CommentRecipientView>;
   removeRecipient(threadId: string, recipientId: string): Promise<CommentRecipientView>;
   /**
-   * The user's Send of a saved comment: freeze its recipients and get the
-   * exact message for each. Sends nothing. An identical repeat replays.
-   * Optional with `recordReceipt`: a port without both cannot deliver (a
-   * read-only or legacy adapter), and the panel then offers no agent send.
+   * The user's Send of a saved comment (T-981, Owner 12-10): record who it goes to (the owner
+   * first, then its @mentions, resolved from live data at Send) and get each one's message.
+   * Sends, freezes and refuses nothing; Nexus owns delivery. Optional with `recordReceipt`: a
+   * port without both cannot send (a read-only or legacy adapter), and the panel saves only.
    */
-  admitForDelivery?(
-    entryId: string,
-    recipients: readonly { threadRecipientId: string; label: string }[],
-    /** For a NEW admission only (a frozen replay ignores it), as on `addRecipient`. */
-    options?: CommentWritePreconditions & {
-      forBatch?: boolean;
-      fileOwner?: CommentFileOwnerEndpoint;
-      expectedFileOwner?: CommentFileOwnerEndpoint;
-      expectedFileOwnerLabel?: string;
-      directRecipients?: readonly CommentDirectRecipientInput[];
-      directRecipient?: { endpoint: CommentFileOwnerEndpoint; label: string };
-    },
-  ): Promise<CommentAdmissionView>;
-  /** Record the provider's answer for one admitted recipient. */
+  addressEntry?(entryId: string, recipients: readonly CommentAddressInput[]): Promise<CommentAddressView>;
+  /** Record Nexus's answer for one addressed recipient (data: the "Sent to" chips and reply filing). */
   recordReceipt?(snapshotId: string, receipt: CommentReceiptInputView): Promise<void>;
-  /** Clear a stuck non-accepted delivery admission so the comment can be retargeted or left as a draft. */
-  resetDelivery?(entryId: string, options?: { allowUnknown?: boolean }): Promise<boolean>;
-  /** Atomically replace ONE non-accepted snapshot on an admitted comment while preserving all other recipients (L4/L5). */
-  retargetRecipient?(
-    entryId: string,
-    snapshotId: string,
-    options: CommentWritePreconditions & {
-      recipient?: { threadRecipientId: string; label: string };
-      directRecipient?: CommentDirectRecipientInput;
-      allowUnknown?: boolean;
-    },
-  ): Promise<{
-    entryId: string;
-    entryAlias: string;
-    replacedSnapshotId: string;
-    recipient: CommentAdmissionView["recipients"][number];
-  }>;
   /**
    * File reader: compare a commented file on disk with its baseline; a change
    * relocates its comments by anchor text and records one change entry.
@@ -647,29 +589,12 @@ export interface CommentsPort {
     path: string,
     owner: CommentFileOwnerView | null,
   ): Promise<CommentFileOwnershipView>;
-  /** File batch delivery: enumerate all unsent open local user comments for a file. */
+  /** A file's open local user comments not sent yet (saved only). */
   listFileUnsent?(path: string, options?: { limit?: number }): Promise<CommentFileUnsentItemView[]>;
-  /** File batch delivery: ratify or replay one immutable durable batch attempt. */
-  prepareDeliveryBatch?(args: {
-    path: string;
-    recipient: CommentRecipientInput;
-    recipientLabel: string;
-    messageBody: string;
-    members: readonly CommentDeliveryBatchMemberInputView[];
-    replayOnly?: boolean;
-    /** Review marks in one durable message and one generated document image. */
-    /** `requested`: a screenshot was asked for, yet none is attached (T-1128). */
-    reviewSnapshot?: { sha256: string | null; requested?: boolean };
-  }): Promise<CommentDeliveryBatchPrepareResultView>;
-  /** File batch delivery: atomically link one delivery outcome to every member of a durable batch. */
-  recordBatchReceipt?(
-    batchId: string,
-    receipt: CommentReceiptInputView,
-  ): Promise<CommentDeliveryBatchView>;
   /** Committed changes; the returned function is idempotent. */
   subscribe(listener: (change: CommentsChange) => void): () => void;
 }
 
 /** A port that can deliver: the runtime adapter is one. */
 export type DeliveringCommentsPort = CommentsPort &
-  Required<Pick<CommentsPort, "admitForDelivery" | "recordReceipt">>;
+  Required<Pick<CommentsPort, "addressEntry" | "recordReceipt">>;

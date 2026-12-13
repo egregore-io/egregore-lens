@@ -1598,7 +1598,7 @@ export function WaitingControlRequest({
 }: {
   request: ControlRequestContract;
   pressGuard: ControlPressGuard;
-  quickActions?: { allow?: string; deny?: string };
+  quickActions?: { allow?: string; deny?: string; offered?: readonly string[] };
   approvalActions?: { allow?: string; deny?: string };
   alwaysAction?: ReactNode;
   submitLabel?: string;
@@ -1685,7 +1685,7 @@ function ControlRequestRow({
   onToggleTranscript?: () => void;
   transcriptOpen: boolean;
   waitingView?: {
-    quickActions?: { allow?: string; deny?: string };
+    quickActions?: { allow?: string; deny?: string; offered?: readonly string[] };
     approvalActions?: { allow?: string; deny?: string };
     alwaysAction?: ReactNode;
     submitLabel?: string;
@@ -2095,7 +2095,8 @@ function ControlRequestRow({
     );
 
   if (waitingView?.quickActions) {
-    const actions = [waitingView.quickActions.allow, waitingView.quickActions.deny].filter(
+    const { offered, allow, deny } = waitingView.quickActions;
+    const actions = (offered ?? [allow, deny]).filter(
       (action): action is string => action !== undefined && entry.allowedActions.includes(action),
     );
     return <div className="lens-waiting-inline-actions lens-composer-auxbar-answer-actions">{renderActionButtons(actions)}</div>;

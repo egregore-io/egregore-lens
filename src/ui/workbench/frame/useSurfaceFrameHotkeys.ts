@@ -11,6 +11,7 @@
  */
 import { useEffect } from "react";
 import type { LayoutPort } from "@/ports";
+import { usePhoneLayout } from "@/ui/design/utils/phonePeek";
 import { paneTabStripAt } from "@/ui/design/patterns/navigation/tabShortcuts";
 import {
   closeOverlayKind,
@@ -75,7 +76,9 @@ export function runSurfaceFrameAction(
 }
 
 export function useSurfaceFrameHotkeys(port: LayoutPort): void {
+  const phone = usePhoneLayout();
   useEffect(() => {
+    if (phone) return;
     let armedUntil = 0;
     let chordSurfaceId = port.state.activeSurfaceId;
     const onKeyDown = (event: KeyboardEvent) => {
@@ -144,5 +147,5 @@ export function useSurfaceFrameHotkeys(port: LayoutPort): void {
     };
     window.addEventListener("keydown", onKeyDown, true);
     return () => window.removeEventListener("keydown", onKeyDown, true);
-  }, [port]);
+  }, [phone, port]);
 }

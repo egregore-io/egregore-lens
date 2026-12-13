@@ -12,6 +12,55 @@ def _run(coro):
     return asyncio.run(coro)
 
 
+def test_cancel_read_reclaims_queued_and_running_slots_without_cancelling_writes(monkeypatch) -> None:
+    responses = []
+    entered = asyncio.Event()
+    cancelled = asyncio.Event()
+    committed = asyncio.Event()
+    commands = []
+
+    async def handler(message, _handle):
+        commands.append(message["id"])
+        if message["id"] == 1:
+            entered.set()
+            try:
+                await asyncio.sleep(60)
+            except asyncio.CancelledError:
+                cancelled.set()
+                raise
+        if message["id"] == 3:
+            await asyncio.sleep(0)
+            committed.set()
+        return {"type": "response", "id": message["id"], "ok": True, "result": None}
+
+    async def exercise():
+        scheduler = electron_bridge.InvokeScheduler(
+            electron_bridge.ElectronAppHandle(), max_concurrency=1, max_queue=2, handler=handler,
+        )
+        read = {"command": "nexus.members", "cancellableRead": True}
+        try:
+            assert scheduler.submit({**read, "id": 1})
+            await asyncio.wait_for(entered.wait(), 1)
+            assert scheduler.submit({**read, "id": 2})
+            assert scheduler.submit({"id": 3, "command": "nexus.dm", "args": {"cancellableRead": True}})
+            scheduler.cancel_read(2)
+            scheduler.cancel_read(3)
+            assert scheduler.submit({**read, "id": 4})
+            scheduler.cancel_read(1)
+            scheduler.cancel_read(1)
+            await asyncio.wait_for(scheduler._queue.join(), 1)
+            assert cancelled.is_set() and committed.is_set()
+            assert commands == [1, 3, 4]
+        finally:
+            await scheduler.close()
+
+    monkeypatch.setattr(electron_bridge, "write_line", responses.append)
+    _run(exercise())
+    assert sorted((r["id"], r["ok"]) for r in responses) == [
+        (1, False), (2, False), (3, True), (4, True),
+    ]
+
+
 def test_invoke_scheduler_rejects_queue_overflow(monkeypatch) -> None:
     responses: list[dict[str, Any]] = []
     entered = asyncio.Event()
@@ -105,7 +154,8 @@ def test_handler_self_cancel_returns_error_and_worker_stays_alive(monkeypatch) -
         assert scheduler.submit({"id": 1, "command": "test.cancel"})
         assert scheduler.submit({"id": 2, "command": "test.after_cancel"})
         await asyncio.wait_for(finished.wait(), timeout=1)
-        await asyncio.sleep(0)
+        # The handler finishing does not mean the worker wrote the response.
+        await asyncio.wait_for(scheduler._queue.join(), timeout=1)
         await scheduler.close()
 
     monkeypatch.setattr(electron_bridge, "write_line", responses.append)

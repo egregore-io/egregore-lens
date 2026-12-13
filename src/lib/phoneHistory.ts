@@ -26,6 +26,8 @@ export function usePhoneHistory() {
 
 const pages = new Map<string, Page>();
 const overlays = new Map<number, Overlay>();
+const previews = new Set<() => void>();
+let refreshButtons: (() => void) | undefined;
 let nextId = 0;
 let changed: (() => void) | undefined;
 
@@ -44,6 +46,26 @@ export function usePhonePage(slot: string, identity: string | null, restore: Pag
       changed?.();
     };
   }, [slot, identity]);
+}
+
+// A peek is dismissible, but has no restoration callback or history identity.
+export function usePhonePreview(open: boolean, close: () => void) {
+  const current = useRef(close);
+  useLayoutEffect(() => { current.current = close; });
+  useLayoutEffect(() => {
+    if (!open || !refreshButtons) return;
+    const dismiss = () => current.current();
+    previews.add(dismiss);
+    refreshButtons();
+    return () => { if (previews.delete(dismiss)) refreshButtons?.(); };
+  }, [open]);
+}
+
+function closePreview() {
+  if (!previews.size) return false;
+  // A peek above a rail closes first, without also dismissing the rail.
+  Array.from(previews).at(-1)!();
+  return true;
 }
 
 export function usePhoneOverlay(open: boolean, restore: Overlay["restore"], id?: string) {
@@ -90,7 +112,7 @@ function same(a: Visit | undefined, b: Visit) {
 function registrationOnly(a: Visit, b: Visit) {
   return a.layers.length === b.layers.length &&
     a.layers.every(({ key }, i) => b.layers[i].key === key) &&
-    ["surface", "drawer", "panel"].every(k => a.pages.get(k) === b.pages.get(k)) &&
+    a.pages.get("surface") === b.pages.get("surface") &&
     Array.from(a.pages).every(([k, v]) => !b.pages.has(k) || b.pages.get(k) === v);
 }
 
@@ -173,7 +195,7 @@ function restoreScroll(visit: Visit) {
 }
 
 /** One in-document trail shared by the browser, Lens controls and Android.
- * Only a run/index marker reaches history.state. Nothing is restored from a
+ * The trail writes only a run/index marker (asset reload can add a build hash). Nothing is restored from a
  * previous login or load; surface IDs, file paths and callbacks stay local. */
 export function installPhoneHistory() {
   const run = crypto.randomUUID();
@@ -183,9 +205,11 @@ export function installPhoneHistory() {
   const previous = history.scrollRestoration;
   const mark = (at: number) => ({ phone: run, at });
   const update = () => publish({
-    active: true, canGoBack: index > first, canGoForward: index < last,
-    back: () => go(-1), forward: () => go(1),
+    active: true, canGoBack: previews.size > 0 || index > first, canGoForward: index < last,
+    back: () => { if (!closePreview()) go(-1); },
+    forward: () => { closePreview(); go(1); },
   });
+  refreshButtons = update;
   function go(direction: number) {
     if (stepping || !visits.has(index + direction)) return;
     stepping = true;
@@ -196,13 +220,27 @@ export function installPhoneHistory() {
     if (restoring || stepping || !pages.has("surface")) return;
     const next = snapshot();
     const current = visits.get(index);
+    const surface = next.pages.get("surface");
+    const files = `files:${surface}`;
+    const file = next.pages.get(files);
+    // The full Files pane has two levels: tree, then the selected file.
+    // Its owner registers "" for the tree and unregisters in the chat drawer.
+    if (current && current.pages.get("surface") === surface && !current.layers.length && !next.layers.length) {
+      const previous = current.pages.get(files);
+      if (file && previous && file !== previous) {
+        // Switching tabs changes Forward's destination without adding a Back step.
+        visits.set(index, next);
+        return;
+      }
+      // A lazy pane can first register after the surface already has a marker.
+      if (file && previous === undefined) current.pages.set(files, "");
+    }
     if (current && registrationOnly(current, next)) {
       current.pages = next.pages;
       current.layers = next.layers;
       return;
     }
-    if (current && (current.layers.length > next.layers.length
-        || (current.pages.get("drawer") && !next.pages.get("drawer")))
+    if (current && current.layers.length > next.layers.length
         && same(visits.get(index - 1), next)) {
       go(-1);
       return;
@@ -217,6 +255,13 @@ export function installPhoneHistory() {
         same(current, { ...next, layers: current.layers })) {
       next.scroll = new Map(current.scroll);
     }
+    if (file && !next.layers.length && current?.pages.get("surface") !== surface) {
+      // Direct entry with an existing selection needs a tree visit underneath.
+      pushVisit({ ...next, pages: new Map(next.pages).set(files, ""), scroll: new Map() });
+    }
+    pushVisit(next);
+  }
+  function pushVisit(next: Visit) {
     while (last > index) visits.delete(last--);
     visits.set(++index, next);
     last = index;
@@ -238,6 +283,14 @@ export function installPhoneHistory() {
     if (event.state?.phone !== run) return;
     stepping = false;
     const at = event.state.at;
+    // Browser Back has already moved the cursor. Consume it by dismissing
+    // the preview and returning to the existing marker, preserving Forward.
+    if (at === index) return;
+    if (closePreview() && at < index) {
+      stepping = true;
+      history.go(index - at);
+      return;
+    }
     if (at < first) {
       history.go(first - at);
       return;
@@ -262,7 +315,7 @@ export function installPhoneHistory() {
           dismiss();
         }
       } else {
-        const keys = new Set(["surface", "panel", "drawer", ...target.pages.keys()]);
+        const keys = new Set(["surface", ...target.pages.keys()]);
         let ready = true;
         for (const name of keys) {
           const key = target.pages.get(name);
@@ -273,9 +326,7 @@ export function installPhoneHistory() {
             attempted.add(name);
             owner.restore(key);
           }
-          // Focusing a surface closes the roster. Restore the panel only
-          // after focus has settled, then allow its chips to mount.
-          if (name === "surface" || name === "panel") break;
+          if (name === "surface") break;
         }
         if (ready) {
           const next = target.layers.find(layer => !now.layers.some(open => open.key === layer.key));
@@ -337,6 +388,8 @@ export function installPhoneHistory() {
     history.scrollRestoration = previous;
     pages.clear();
     overlays.clear();
+    previews.clear();
+    refreshButtons = undefined;
     changed = undefined;
     publish(inactive);
   };

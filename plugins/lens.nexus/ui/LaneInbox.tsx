@@ -19,7 +19,7 @@
 // Rendered inside the chat panel's overlay slot; positions itself from the
 // panel's own top occlusion and docked composer, measured, never assumed.
 import { createPortal } from "react-dom";
-import { useInboxHeaderSlot } from "./inboxHeaderSlot";
+import { registerInboxOpener, useInboxHeaderSlot } from "./inboxHeaderSlot";
 import { useSurfaceFrameKey } from "@/ui/workbench/frame/surfaceHeader";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type RefObject } from "react";
 import {
@@ -863,6 +863,9 @@ export function LaneInbox({
   // and inside the open panel). Outside a header seat (tests/fallback), keep the pill.
   const frameKey = useSurfaceFrameKey();
   const headerSlot = useInboxHeaderSlot(frameKey ?? owner);
+  useEffect(() => registerInboxOpener(frameKey ?? owner, () =>
+    openPanel(INBOX_CATEGORIES.find(category => countOf(counts, category) > 0) ?? "dm")),
+  [frameKey, owner, openPanel, counts]);
   const seated = headerSlot !== null;
   const seatTab = (tab: ReactNode) => (headerSlot ? createPortal(tab, headerSlot) : tab);
   const hasUnreadOrHeld = !loading && (!quiet || counts.held > 0);

@@ -142,17 +142,7 @@ export function resolveTicketOwnerTarget(
     };
   }
 
-  const needle = owner.toLowerCase();
-  const byLabel = delivery.targets.filter((target) => target.label.trim().toLowerCase() === needle);
-  if (byLabel.length === 1) return { status: "ready", owner, target: byLabel[0] };
-  if (byLabel.length > 1) {
-    return {
-      status: "ambiguous",
-      owner,
-      reason: `Multiple linked agents named ${owner}; skipping notification.`,
-    };
-  }
-
+  // T-981 r3 (Owner): owners are exact ids only, never matched by name.
   return {
     status: "unavailable",
     owner,

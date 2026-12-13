@@ -58,6 +58,34 @@ afterEach(async () => {
 });
 
 describe("file comment panel", () => {
+  it("filters file notes and navigates by exact alias", async () => {
+    const thread = await fileThread(3, 3, "Check the paragraph");
+    const port = createRuntimeCommentsPort(domainCommentsRuntime());
+    const { threads } = await port.listThreads({ kind: "file", path: PATH });
+    const onFocus = vi.fn();
+    render(<FileCommentPanel focus={focusOn(BLOCKS[2])} marks={threads.map(({thread,entries}) =>
+      ({thread, latest: entries.at(-1) ?? null}))} port={port} onClose={() => {}} onFocus={onFocus} />);
+    fireEvent.click(screen.getByRole("button", { name: "Resolved 0" }));
+    expect(screen.queryByText("Check the paragraph")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Open 1" }));
+    fireEvent.click(screen.getByText("Check the paragraph"));
+    const alias = threads.find(row => row.thread.id === thread.id)!.thread.alias;
+    expect(onFocus).toHaveBeenCalledWith({ kind: "thread", path: PATH, threadAlias: alias });
+  });
+  it("keeps the anchored draft and its context through Notes filters and float/dock", async () => {
+    const port = createRuntimeCommentsPort(domainCommentsRuntime());
+    render(<FileCommentPanel focus={focusOn(BLOCKS[2])} marks={[]} port={port} onClose={() => {}} onFocus={() => {}} />);
+    const field = await screen.findByPlaceholderText("Write a comment");
+    fireEvent.change(field, { target: { value: "Check totals" } });
+    expect(screen.getByText("| A | B |")).toBeTruthy();
+    expect(screen.getByText(/No owner/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Resolved 0" }));
+    fireEvent.click(screen.getByRole("button", { name: "Float notes" }));
+    expect(field.closest("[data-file-notes=float]")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Dock notes" }));
+    expect(screen.getByDisplayValue("Check totals")).toBe(field);
+    expect(field.closest("[data-file-notes=dock]")).toBeTruthy();
+  });
   it("opens only the detached discussion with its original excerpt, range and recorded change", async () => {
     const anchor = "- Original item\n  saved detail";
     const thread = await domain.openCommentThread({
@@ -515,7 +543,7 @@ describe("file comment panel", () => {
     expect(document.activeElement).toBe(outside);
   });
 
-  it("inline one-click owner picker on the draft pill and draft entry card works for code and markdown files, and Save works in both new & reply composers", async () => {
+  it("(Operator 12-10): the file owner leads the composer as its chip, with no draft owner pill or picker, and Save works in both new & reply composers for code and markdown files", async () => {
     const PY_PATH = "/home/developer/Downloads/temp/python-refresher.py";
     const PY_CONTENTS = "def greet():\n    return 'hi'\n";
     const existing = await domain.openCommentThread({
@@ -543,9 +571,8 @@ describe("file comment panel", () => {
     const delivery = {
       loading: false,
       targets: [nelTarget],
-      askerLinkId: null,
       projectManagerLinkId: null,
-      assigneeLinkId: null,
+      ownerLinkId: null,
       unavailableReason: null,
       send: vi.fn(async () => ({ status: "accepted" as const, providerId: "lens.nexus", messageId: "m-1" })),
     };
@@ -561,7 +588,6 @@ describe("file comment panel", () => {
       placement: { startLine: 1, endLine: 1, block: "code", anchor: "def greet():" },
     };
 
-    const onSelectOwner = vi.fn();
     const { rerender } = render(
       <FileCommentPanel
         focus={focus}
@@ -570,11 +596,6 @@ describe("file comment panel", () => {
         delivery={delivery}
         contents={PY_CONTENTS}
         readSaved={async () => ({ contents: PY_CONTENTS, truncated: false })}
-        fileOwner={null}
-        fileOwnerSettled
-        fileOwnerResolved={false}
-        ownerTargets={[nelTarget]}
-        onSelectOwner={onSelectOwner}
         onClose={() => undefined}
         onFocus={() => undefined}
       />,
@@ -586,44 +607,49 @@ describe("file comment panel", () => {
     fireEvent.click(screen.getByRole("button", { name: "Save comment" }));
     await waitFor(() => expect(screen.getByText("fdaf")).toBeTruthy());
 
-    // Inline 1-click owner picker directly on the draft pill
-    const pillBtn = screen.getByRole("button", { name: /Draft · needs owner/i });
-    fireEvent.click(pillBtn);
-    fireEvent.click(await screen.findByRole("menuitemradio", { name: /@nel/i }));
-    expect(onSelectOwner).toHaveBeenCalledWith({
-      kind: "agent",
-      id: "nel",
-      label: "nel",
-      recipient: nelTarget.recipient,
-    });
-    await waitFor(() => expect(screen.queryByRole("menuitemradio")).toBeNull());
-
-    // Inline 1-click "Pick owner" button directly on the saved draft entry card
-    const pickEntryBtns = screen.getAllByRole("button", { name: /Pick owner/i });
-    fireEvent.click(pickEntryBtns[0]!);
-    await waitFor(() => expect(pickEntryBtns[0]!.getAttribute("aria-expanded")).toBe("true"));
-    fireEvent.click(await screen.findByRole("menuitemradio", { name: /@nel/i }));
-    expect(onSelectOwner).toHaveBeenCalledTimes(2);
+    // The draft owner pill and its inline pickers are retired: no "Draft · …" pill, no "Pick owner" on the draft
+    expect(screen.queryByRole("button", { name: /Draft · /i })).toBeNull();
+    expect(screen.queryByRole("button", { name: /Pick owner/i })).toBeNull();
+    expect(screen.queryByRole("menuitemradio")).toBeNull();
+    // With no owner, nothing leads the field: the comment goes only to whom it mentions
+    fireEvent.change(replyBox, { target: { value: "no owner yet" } });
+    expect(replyBox.closest(".lens-comments-mention-field")?.querySelector('[data-owner="true"]') ?? null).toBeNull();
+    fireEvent.change(replyBox, { target: { value: "" } });
 
     // When owner updates to @nel, draft pill updates and new-thread Save works on code file too
     rerender(
       <FileCommentPanel
-        focus={{ ...focus, intent: "create", threadAlias: undefined }}
+        focus={{
+          kind: "place",
+          path: PY_PATH,
+          exact: true,
+          intent: "create",
+          block: { start: 2, end: 2, kind: "code" },
+          blocks: [{ start: 2, end: 2, kind: "code" }],
+          placement: { startLine: 2, endLine: 2, block: "code", anchor: "    return 'hi'" },
+        }}
         marks={[]}
         port={port}
-        delivery={{ ...delivery, askerLinkId: nelTarget.linkId }}
+        delivery={{ ...delivery, ownerLinkId: nelTarget.linkId }}
         contents={PY_CONTENTS}
         readSaved={async () => ({ contents: PY_CONTENTS, truncated: false })}
-        fileOwner={{ kind: "agent", id: "nel", label: "nel", recipient: nelTarget.recipient }}
-        fileOwnerSettled
-        fileOwnerResolved
-        ownerTargets={[nelTarget]}
-        onSelectOwner={onSelectOwner}
         onClose={() => undefined}
         onFocus={() => undefined}
       />,
     );
-    expect(screen.getByRole("button", { name: /Draft · goes to @nel/i })).toBeTruthy();
+    // The owner (the file's, as ownerLinkId) is the composer's LEADING chip while writing; no draft pill
+    const ownedBox = await screen.findByRole<HTMLTextAreaElement>("textbox", { name: "Start a comment thread" });
+    fireEvent.change(ownedBox, { target: { value: "Please rename greet" } });
+    const lead = await waitFor(() => {
+      const chip = ownedBox.closest(".lens-comments-mention-field")!
+        .querySelector(".lens-comments-mention-ink .lens-comments-mention-chip");
+      expect(chip).not.toBeNull();
+      return chip!;
+    });
+    expect(lead.getAttribute("data-owner")).toBe("true");
+    expect(lead.getAttribute("data-mention")).toBe("nel");
+    expect(screen.queryByRole("button", { name: /Draft · /i })).toBeNull();
+    fireEvent.change(ownedBox, { target: { value: "" } });
 
     // Also verify new-comment Save works on a non-project code file with no owner
     rerender(
@@ -642,11 +668,6 @@ describe("file comment panel", () => {
         delivery={delivery}
         contents={PY_CONTENTS}
         readSaved={async () => ({ contents: PY_CONTENTS, truncated: false })}
-        fileOwner={null}
-        fileOwnerSettled
-        fileOwnerResolved={false}
-        ownerTargets={[nelTarget]}
-        onSelectOwner={onSelectOwner}
         onClose={() => undefined}
         onFocus={() => undefined}
       />,
@@ -683,11 +704,6 @@ describe("file comment panel", () => {
         port={port}
         delivery={delivery}
         contents={"Hello markdown\n"}
-        fileOwner={null}
-        fileOwnerSettled
-        fileOwnerResolved={false}
-        ownerTargets={[nelTarget]}
-        onSelectOwner={onSelectOwner}
         onClose={() => undefined}
         onFocus={() => undefined}
       />,

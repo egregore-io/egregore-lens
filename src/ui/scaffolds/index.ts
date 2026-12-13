@@ -19,6 +19,9 @@ import {
   Plus,
 } from "lucide-react";
 import { registerPaneContribution } from "@/ui/workbench/protocol";
+import { egregoreChatEnabled } from "@/lib/buildFeatures";
+import { WorkspaceLanding } from "@/ui/workbench/surfaces/WorkspaceLanding";
+import { WORKSPACE_TITLE } from "@/ui/workbench/surfaces/surfaceForDisplay";
 import { ChatSurface } from "@/ui/features/chat/ChatSurface";
 import { AgentChatSurface } from "@/ui/features/chat/AgentChatSurface";
 import { ChatHeaderRightControls } from "@/ui/workbench/chrome/header/HeaderModelControls";
@@ -55,11 +58,21 @@ registerBrowserPane();
 registerMockupsPane();
 
 // Native panes.
+if (!egregoreChatEnabled) {
+  registerPaneContribution({
+    id: "workspace",
+    kind: "native",
+    title: WORKSPACE_TITLE,
+    Icon: FolderTree,
+    headerInset: "offset",
+    Render: WorkspaceLanding,
+  });
+}
 registerPaneContribution({
   id: "chat",
   kind: "native",
-  title: "Chat",
-  Icon: MessagesSquare,
+  title: egregoreChatEnabled ? "Chat" : WORKSPACE_TITLE,
+  Icon: egregoreChatEnabled ? MessagesSquare : FolderTree,
   defaultPane: {
     active: true,
     kind: "chat",
@@ -69,15 +82,15 @@ registerPaneContribution({
   },
   headerInset: "under",
   detachable: true,
-  HeaderRightControls: ChatHeaderRightControls,
-  Render: ChatSurface,
+  HeaderRightControls: egregoreChatEnabled ? ChatHeaderRightControls : undefined,
+  Render: egregoreChatEnabled ? ChatSurface : WorkspaceLanding,
 });
 
 registerPaneContribution({
   id: "aux_lane",
   kind: "native",
-  title: "Auxiliary",
-  Icon: Bot,
+  title: egregoreChatEnabled ? "Auxiliary" : WORKSPACE_TITLE,
+  Icon: egregoreChatEnabled ? Bot : FolderTree,
   defaultPane: {
     active: true,
     kind: "auxiliary",
@@ -87,7 +100,7 @@ registerPaneContribution({
   },
   headerInset: "offset",
   detachable: true,
-  Render: AgentChatSurface,
+  Render: egregoreChatEnabled ? AgentChatSurface : WorkspaceLanding,
 });
 
 registerPaneContribution({
@@ -191,7 +204,7 @@ registerPaneContribution({
   // Rail-anchored: never detachable, never floating (Owner). openSurface
   // passes detachable:false — the conformance gate requires them to match.
   detachable: false,
-  Render: EgregoreBriefSurface,
+  Render: egregoreChatEnabled ? EgregoreBriefSurface : WorkspaceLanding,
 });
 
 registerPaneContribution({

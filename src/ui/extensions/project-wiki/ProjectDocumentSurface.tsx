@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   addProjectPlanComment,
+  useDocumentNoteMentions,
   getProjectPlanComments,
   listProjectDocs,
   readProjectDoc,
@@ -152,10 +153,20 @@ export function ProjectDocumentPane({
   );
 
   const round = commentState.result?.round ?? null;
+  const { control, capture } = useDocumentNoteMentions(kind === "plans" ? projectId : null);
+  const notifyAfterSave = useCallback((body: string) => {
+    const dispatch = capture(body.trim());
+    return () => void dispatch().then(error => {
+      if (error && shownDocument.current.planSlug === planSlug && shownDocument.current.projectId === projectId) {
+        setCommentState(current => ({ ...current, error: "Comment saved. " + error }));
+      }
+    });
+  }, [capture, projectId, planSlug]);
   const createPlanComment = useCallback(
     (selection: PendingCommentSelection, body: string) => {
       if (!projectId || !planSlug || !body.trim()) return;
       setCommentState((current) => ({ ...current, submitting: "new", error: "" }));
+      const notify = notifyAfterSave(body);
       void addProjectPlanComment(projectId, "plans", planSlug, {
         quote: selection.quote,
         quote_offset: selection.quoteOffset,
@@ -163,7 +174,7 @@ export function ProjectDocumentPane({
         body: body.trim(),
         round,
       })
-        .then(applyCommentResult)
+        .then(result => { applyCommentResult(result); notify(); })
         .catch((err) => {
           if (shownDocument.current.planSlug !== planSlug) return;
           setCommentState((current) => ({
@@ -173,7 +184,7 @@ export function ProjectDocumentPane({
           }));
         });
     },
-    [applyCommentResult, planSlug, projectId, round],
+    [applyCommentResult, planSlug, projectId, round, notifyAfterSave],
   );
 
   const replyToPlanComment = useCallback(
@@ -181,11 +192,13 @@ export function ProjectDocumentPane({
       if (!projectId || !planSlug || !body.trim()) return false;
       setCommentState((current) => ({ ...current, submitting: commentId, error: "" }));
       try {
+        const notify = notifyAfterSave(body);
         const result = await replyProjectPlanComment(projectId, "plans", planSlug, commentId, {
           body: body.trim(),
           round,
         });
         applyCommentResult(result);
+        notify();
         return true;
       } catch (err) {
         surfaceUserActionError(err, {
@@ -201,7 +214,7 @@ export function ProjectDocumentPane({
         return false;
       }
     },
-    [applyCommentResult, planSlug, projectId, round],
+    [applyCommentResult, planSlug, projectId, round, notifyAfterSave],
   );
 
   const resolvePlanComment = useCallback(
@@ -254,6 +267,7 @@ export function ProjectDocumentPane({
     <div className="lens-project-wiki lens-project-document">
       <main className="lens-project-wiki-body">
         <ProjectDocumentView
+          mentionsFor={control}
           commentState={commentState}
           doc={doc}
           error={docError}

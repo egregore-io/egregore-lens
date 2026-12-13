@@ -100,6 +100,8 @@ vi.mock("@/ui/extensions/host", async (importOriginal) => ({
   AssistantMarkdown: ({ content, referencePathsInCode }: { content: string; referencePathsInCode?: boolean }) =>
     React.createElement("div", { "data-testid": "markdown", "data-paths-in-code": String(Boolean(referencePathsInCode)) }, content),
   addProjectPlanComment: addProjectPlanCommentMock,
+  useDocumentNoteMentions: () => ({ control: null, capture: () => async () => "" }),
+  DocumentNoteField: (await importOriginal<typeof import("@/ui/extensions/host")>()).DocumentNoteField,
   createActionItem: createActionItemMock,
   createExtensionStorage: vi.fn(() => storageMock),
   getProjectPlanComments: getProjectPlanCommentsMock,

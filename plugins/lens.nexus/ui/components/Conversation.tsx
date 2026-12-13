@@ -16,6 +16,9 @@ import {
 } from "react";
 import { Clock, RotateCcw, Send, TriangleAlert } from "lucide-react";
 import { ChatPanel } from "@/ui/features/chat/ChatPanel";
+import { ChatMentionsContext } from "@/ui/features/chat/composer/ChatMentions";
+import { afterChatAccepted, chatMentionControl } from "../chatMentions";
+import { MessageVoice } from "./MessageVoice";
 import {
   SurfaceFrameContext,
   useSurfaceFrameUnderAppHeader,
@@ -32,6 +35,7 @@ import { projectNexusInteractive } from "../interactiveElements";
 import { AuxNoticeStrip } from "@/ui/features/chat/composer/AuxNoticeStrip";
 import { ComposerDraft, composerDraftRegistry } from "@/ui/features/chat/composer/ComposerDraft";
 import { Composer } from "@/ui/features/chat/composer/Composer";
+import { VoiceInput } from "./VoiceInput";
 import type { ChatInput } from "@/ports/chat/ChatPort";
 import type { SurfaceRenderProps } from "../plugin-api";
 import type {
@@ -42,7 +46,7 @@ import type {
   NexusSessionLaneAuthority,
   NexusUi,
 } from "../runtime";
-import { conversationTitle, dmDraftTransferKey, isStaleSourceRead, makeDmIdempotencyKey } from "../runtime";
+import { conversationTitle, dmDraftTransferKey, isInterruptedHistoryRead, isStaleSourceRead, makeDmIdempotencyKey } from "../runtime";
 import {
   classifySideChatBinding,
   exactAgentParamsAgree,
@@ -50,7 +54,7 @@ import {
 } from "../exactAgentSideChat";
 import { useNexusSnapshot } from "../hooks";
 import { channelOutgoingRows } from "../channelOutgoingRows";
-import { isThreadsCurrentForAuthority, type NexusSnapshot } from "../store";
+import { isRosterCurrentForAuthority, isThreadsCurrentForAuthority, type NexusSnapshot } from "../store";
 import {
   isLivePresence,
   isRemoteMember,
@@ -106,9 +110,16 @@ import {
   exactRuntimeForAgentLifecycle,
   formatAgentLifecycleStatus,
   isActiveLifecyclePhase,
+  isBusyRestartConflict,
+  lifecycleReasonLabel,
   resolveAgentLifecycleAvailability,
   type AgentLifecycleOperation,
 } from "../agentLifecycle";
+import {
+  agentLifecycleSource,
+  ForceRestartConfirmDialog,
+  forceRestartAgentSession,
+} from "./AgentContextMenu";
 import {
   CompactingStrip,
   compactingTooltip,
@@ -130,6 +141,7 @@ import {
 import { countWaitingMessagesDuringCompaction } from "../sessionStreamStore";
 import { sendNowDisabledReason } from "../queueSendNow";
 import type { RailConversation, RailSeenAnchor } from "../railUnread";
+import { newestPhoneOutput, watchPhoneRailVisibility } from "../phoneRailUnread";
 import { anchorFor, inboxItemsFromRows, isGatewayMessageId, type InboxItem } from "../laneInbox";
 import { isDecisionDiscussion, isFileDiscussion } from "../messageThread";
 import { openChatFileInRail } from "@/ui/workbench/routing/openChatFile";
@@ -840,10 +852,11 @@ export function makeConversation(ui: NexusUi) {
         </div>
       );
     }
-    if (snapshot.gatewayOffline) {
-      return <OfflineConversation ui={ui} params={params} snapshot={snapshot} />;
-    }
-    return <LiveConversation {...props} snapshot={snapshot} draft={draft} />;
+    return <MessageVoice ui={ui} active={props.active} epoch={snapshot.sourceEpoch}>
+      {snapshot.gatewayOffline
+        ? <OfflineConversation ui={ui} params={params} snapshot={snapshot} />
+        : <LiveConversation {...props} snapshot={snapshot} draft={draft} />}
+    </MessageVoice>;
   };
 }
 
@@ -1798,6 +1811,10 @@ function makeLiveConversation(ui: NexusUi) {
         threadReplaced ||
         (isThreadsCurrentForAuthority(snapshot) && thread === null));
     const channelOutgoing = channelOutgoingRows(ui);
+    const mentionControl = useMemo(
+      () => mode === "session" || viewAs || threadDeleted || linkedSourceBlocked ? null : chatMentionControl(snapshot),
+      [mode, viewAs, threadDeleted, linkedSourceBlocked, snapshot],
+    );
     const channelOutgoingVersion = useSyncExternalStore(channelOutgoing.subscribe, channelOutgoing.snapshot, channelOutgoing.snapshot);
     const outgoingGeneration = snapshot.status?.sourceGeneration?.trim() || undefined;
     const outgoingScope = laneGateway && !threadDeleted
@@ -2045,7 +2062,7 @@ function makeLiveConversation(ui: NexusUi) {
           gatewayUrl: catalogGateway,
           ...(sessionAuthority?.node ? { node: sessionAuthority.node } : {}),
         },
-        { reuseWarm: !revisionChanged },
+        { reuseWarm: !revisionChanged, automatic: true },
       ).catch(() => {});
     }, [catalogAgentId, catalogGateway, catalogSessionId, linkedSourceBlocked, modelReportPhase, modelReportRevision, runtimeSessionId, sessionAuthority?.node, sessionUnretained, target, ui]);
     // A bounded read-only confirmation pass. Reconnect/telemetry also refresh
@@ -2309,7 +2326,12 @@ function makeLiveConversation(ui: NexusUi) {
         const readHistory = (gateway: string | undefined): Promise<readonly NexusConversationRow[] | null> =>
           mode === "thread" && gateway !== undefined
             ? ui.syncChannel(target, gateway).then(() => null)
-            : ui.conversationRows(mode, target, viewAs, gateway);
+            : ui.conversationRows(mode, target, viewAs, gateway, cached => {
+                // No source stamp or actionable sender until the live history
+                // and roster have both returned for this visit.
+                if (!isCurrent() || stampRef.current || liveVisit().visit !== visit.visit) return;
+                setRows(previous => previous ?? cached);
+              });
         // This read is the bound read for this (visit, Gateway) pair: track it
         // as in-flight while running, and only mark completed once stamped (or
         // permanently refused).
@@ -2404,6 +2426,7 @@ function makeLiveConversation(ui: NexusUi) {
       } catch (error) {
         clearInFlightAttempt();
         if (!isCurrent() || (mode === "session" && ui.isSessionUnretained?.(target, sessionAuthority))) return;
+        if (mode === "session" && isInterruptedHistoryRead(error)) return;
         // T-967: a read that raced a source/credential rotation was discarded. Keep the rows
         // on screen and show no error; schedule a bounded re-read.
         if (isStaleSourceRead(error)) {
@@ -2500,7 +2523,25 @@ function makeLiveConversation(ui: NexusUi) {
     // shown message (a channel) or the saved-history head it shows (an
     // agent's chat) is recorded as seen, for the Gateway it was read from.
     // Nothing is recorded when that is not known.
-    const attended = useWindowAttended();
+    const mainRef = useRef<HTMLDivElement | null>(null);
+    const phone = typeof document !== "undefined" && document.documentElement.hasAttribute("data-lens-mobile");
+    const [phonePane, setPhonePane] = useState<HTMLDivElement | null>(null);
+    const [paneVisible, setPaneVisible] = useState(false);
+    const attachMain = useCallback((node: HTMLDivElement | null) => {
+      mainRef.current = node;
+      if (phone) setPhonePane(node);
+    }, [phone]);
+    useLayoutEffect(() => {
+      if (!phonePane) return;
+      return watchPhoneRailVisibility(phonePane, setPaneVisible);
+    }, [phonePane]);
+    const attended = useWindowAttended() && (!phone || (
+      !!phonePane && paneVisible && !snapshot.hydratedFromCache &&
+      (mode === "session"
+        ? !isRemoteSession && !sessionUnretained && isRosterCurrentForAuthority(snapshot) && streamSnapshot.rows.size > 0
+        : isThreadsCurrentForAuthority(snapshot))
+    ));
+    const phoneEpoch = phone ? snapshot.sourceEpoch : undefined;
     const railGateway =
       status?.connected === true && status.gatewayUrl && !linkedSourceBlocked
         ? mode === "thread"
@@ -2527,6 +2568,10 @@ function makeLiveConversation(ui: NexusUi) {
           ? { ...railConversation, rootId: streamSnapshot.pactRootId, revision: streamSnapshot.pactRevision }
           : null;
     const railAnchorKey = railAnchor ? JSON.stringify(railAnchor) : null;
+    const shownOutput = useMemo(
+      () => phone && attended && mode === "session" ? newestPhoneOutput(streamSnapshot.rows.values()) : null,
+      [phone, attended, mode, streamSnapshot.rows],
+    );
     useEffect(() => {
       if (!attended || !railGateway || !railConversation) return;
       const release = ui.unread.looking(railGateway, railConversation);
@@ -2535,19 +2580,23 @@ function makeLiveConversation(ui: NexusUi) {
         // Leaving a LIVE agent chat: it showed the agent's text before saved
         // history caught up, so the head read now is what was seen. Not when
         // the lane was only following saved history (that head is exact).
-        if (railConversation.kind !== "agent") return;
+        if (phone || railConversation.kind !== "agent") return;
         const lane = ui.sessionStream.getSnapshot(sessionLaneKey);
         if (lane.pactRootId && !ui.sessionFollowingHistory(sessionLaneKey)) {
           ui.unread.seenAtHead(railGateway, railConversation);
         }
       };
-    }, [attended, railConversation, railGateway, sessionLaneKey, ui]);
+    }, [attended, phone, phoneEpoch, railConversation, railGateway, sessionLaneKey, ui]);
     useEffect(() => {
-      if (!attended || !railGateway || !railAnchor) return;
-      ui.unread.seen(railGateway, railAnchor);
+      if (!attended || !railGateway) return;
+      // Phone marks describe actual pushed text, not PACT revisions. An
+      // older local page must not clear an output it has not displayed yet.
+      if (phone && railConversation?.kind === "agent") {
+        if (shownOutput) ui.unread.seenAtHead(railGateway, railConversation, shownOutput);
+      } else if (railAnchor) ui.unread.seen(railGateway, railAnchor);
       // railAnchorKey carries the anchor's identity.
       // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [attended, railAnchorKey, railGateway, ui]);
+    }, [attended, phone, phoneEpoch, railAnchorKey, railConversation, railGateway, shownOutput?.id, shownOutput?.when, ui]);
 
     // Channel and DM rows not stamped for the published (epoch, Gateway) pair
     // are read again, bound, once per pair: never a loop on refusal. Keyed by the
@@ -2889,7 +2938,6 @@ function makeLiveConversation(ui: NexusUi) {
     }, [loadedOwner, mode, referenceScope, rowsGateway, target, transcriptRows, ui, viewAs]);
     useEffect(() => () => loadedMessagesOf(ui).release(loadedOwner), [loadedOwner, ui]);
     // A message reference opened here lands on its row (ReferenceLanding).
-    const mainRef = useRef<HTMLDivElement | null>(null);
     const focusMessage = typeof params.focusMessage === "string" ? params.focusMessage : null;
     const focusKey = focusMessage ? `${focusMessage}#${String(params.focusLanding ?? "")}` : null;
     const focusRowKey = focusMessage
@@ -3345,7 +3393,8 @@ function makeLiveConversation(ui: NexusUi) {
                 },
               }
             : {}),
-          onSubmit: async (text, preparedClientMessageId, answersSource) => {
+          onSubmit: async (text, preparedClientMessageId, answersSource, mentionText, voiceContext) => {
+            const voice = voiceContext ? {metadata:{origin:"voice" as const, voiceContext}} : {};
             requireSendReady();
             if (mode === "dm" && !viewAs) {
               const liveRemoteMember = resolveRemoteDmMember(
@@ -3482,10 +3531,22 @@ function makeLiveConversation(ui: NexusUi) {
                 throw new Error("This channel's source changed; nothing was sent");
               }
               return channelOutgoing.start(outgoingScope, transcriptRows.at(-1)?.key ?? null, operator, text, channelSourceIsCurrent,
-                (nonce, settle) => ui.send("thread", target, text, {
-                  gatewayUrl: laneGateway,
-                  threadAttempt: { clientMessageId: nonce, expectedThreadId: capturedThreadId, sourceGeneration: outgoingGeneration, settle },
-                }));
+                async (nonce, settle) => {
+                  const notify = mentionText && afterChatAccepted(ui, "thread", target, mentionText);
+                  let accepted = false;
+                  await ui.send("thread", target, text, {
+                    ...voice,
+                    gatewayUrl: laneGateway,
+                    threadAttempt: {
+                      clientMessageId: nonce, expectedThreadId: capturedThreadId, sourceGeneration: outgoingGeneration,
+                      settle: receipt => {
+                        accepted = receipt.status === "accepted" && Boolean(receipt.messageId);
+                        settle(receipt);
+                      },
+                    },
+                  });
+                  if (accepted && notify && channelSourceIsCurrent()) await notify();
+                });
             }
             const usesPrompt =
               mode === "session" &&
@@ -3611,11 +3672,10 @@ function makeLiveConversation(ui: NexusUi) {
               );
             }
             try {
-              await ui.send(
-                mode,
-                target,
-                text,
-                clientMessageId
+              const notify = mentionText && mode !== "session"
+                ? afterChatAccepted(ui, mode, target, mentionText, dmCapturedRecipient?.agentId)
+                : undefined;
+              const sendOptions = clientMessageId
                   ? {
                       clientMessageId,
                       ...(deferredSameTextResolvedIds.length ? { reuseInterruptedRow: true } : {}),
@@ -3639,8 +3699,9 @@ function makeLiveConversation(ui: NexusUi) {
                         ? { gatewayUrl: linkedGatewayUrl ?? answersGateway! }
                         : mode === "dm" && answersGateway
                           ? { gatewayUrl: answersGateway }
-                          : undefined,
-              );
+                          : undefined;
+              await ui.send(mode, target, text, voiceContext ? {...sendOptions, ...voice} : sendOptions);
+              await notify?.();
             } catch (error) {
               if (clientMessageId) {
                 ui.clearInterruptedPromptReplacement(
@@ -3790,6 +3851,20 @@ function makeLiveConversation(ui: NexusUi) {
     );
 
     const lifecycleResumeButtonRef = useRef<HTMLButtonElement | null>(null);
+    const [forceRestartState, setForceRestartState] = useState<{
+      busy: boolean;
+      error: string | null;
+      reasonDetail: string | null;
+    } | null>(null);
+    useEffect(() => {
+      setForceRestartState(null);
+    }, [
+      sessionAuthority?.gatewayUrl,
+      sessionAuthority?.agentId,
+      sessionAuthority?.sessionId,
+      sessionAuthority?.node,
+      snapshot.sourceEpoch,
+    ]);
     const [dismissedBanners, setDismissedBanners] = useState<Set<string>>(() => new Set());
     const dismissBannerKeys = useCallback((keys: readonly string[]) => {
       if (!keys.length) return;
@@ -4029,6 +4104,7 @@ function makeLiveConversation(ui: NexusUi) {
             tone: "active" | "waiting" | "done" | "warn" | "error";
             showStop: boolean;
             showResume: boolean;
+            showForceRestart: boolean;
           }
         | { kind: "thread-deleted"; text: string }
         | { kind: "signin"; text: string }
@@ -4064,6 +4140,13 @@ function makeLiveConversation(ui: NexusUi) {
       const showResume = Boolean(
         !showStop && canLifecycleControl && sessionLifecycleAvail?.canResume,
       );
+      const showForceRestart = Boolean(
+        !showStop &&
+          !showResume &&
+          canLifecycleControl &&
+          typeof ui.killAgent === "function" &&
+          isBusyRestartConflict(sessionLifecycleOp),
+      );
       const isStoppedResumeFallback = Boolean(
         (sessionLifecycleAvail?.isOperatorStopped || showResume) &&
           activeLifecycleDismissKey &&
@@ -4086,6 +4169,7 @@ function makeLiveConversation(ui: NexusUi) {
         tone: effectiveLifecycleTone,
         showStop,
         showResume,
+        showForceRestart,
         ...(!isStoppedResumeFallback && activeLifecycleDismissKey
           ? { dismissKey: activeLifecycleDismissKey }
           : {}),
@@ -4198,7 +4282,7 @@ function makeLiveConversation(ui: NexusUi) {
     // hero is TRANSCRIPT content (the channel_intro row) — never a pinned
     // overlay, so it scrolls away with history exactly like the wire.
     return (
-      <div className="nx-main" data-testid="nexus-conversation" ref={mainRef}>
+      <div className="nx-main" data-testid="nexus-conversation" ref={attachMain}>
         {signInOpen ? (
           <Wizard ui={ui} onDismiss={() => setSignInOpen(false)} />
         ) : null}
@@ -4213,6 +4297,7 @@ function makeLiveConversation(ui: NexusUi) {
           <ReferenceScope value={referenceScope}>
             <ReferenceLanding landingKey={focusKey} rowKey={focusRowKey} container={mainRef} />
             <ReferenceLanding landingKey={inboxLanding?.key ?? null} rowKey={inboxLanding?.rowId ?? null} container={mainRef} />
+            <ChatMentionsContext.Provider value={mentionControl}>
             <ChatPanel
               contract={contract}
               surfaceId={conversationIdentity.surfaceId}
@@ -4225,6 +4310,69 @@ function makeLiveConversation(ui: NexusUi) {
               header={
                 <>
                   <div className="nx-conversation-banners" data-testid="nexus-conversation-banners">
+                    <ForceRestartConfirmDialog
+                      open={Boolean(forceRestartState && sessionAuthority)}
+                      agentName={displayTarget}
+                      sessionId={sessionAuthority?.sessionId ?? ""}
+                      reasonDetail={forceRestartState?.reasonDetail ?? null}
+                      busy={Boolean(forceRestartState?.busy)}
+                      error={forceRestartState?.error ?? null}
+                      onCancel={() => {
+                        if (!forceRestartState?.busy) setForceRestartState(null);
+                      }}
+                      onConfirm={() => {
+                        if (
+                          !sessionAuthority ||
+                          !forceRestartState ||
+                          forceRestartState.busy ||
+                          typeof ui.killAgent !== "function" ||
+                          typeof ui.runAgentLifecycleAction !== "function"
+                        ) {
+                          return;
+                        }
+                        const targetMember = laneMember ?? {
+                          agentId: sessionAuthority.agentId,
+                          sessionId: sessionAuthority.sessionId,
+                          kind: "agent",
+                          agent: "agent",
+                          name: displayTarget,
+                          ...(sessionAuthority.node ? { node: sessionAuthority.node } : {}),
+                        };
+                        const source = laneMember
+                          ? agentLifecycleSource(laneMember)
+                          : sessionAuthority.agentId || displayTarget;
+                        const target = {
+                          gatewayUrl:
+                            sessionAuthority.gatewayUrl ?? snapshot.status?.gatewayUrl ?? "",
+                          agentId: sessionAuthority.agentId,
+                          sessionId: sessionAuthority.sessionId,
+                          ...(sessionAuthority.node ? { node: sessionAuthority.node } : {}),
+                        };
+                        setForceRestartState({
+                          ...forceRestartState,
+                          busy: true,
+                          error: null,
+                        });
+                        void forceRestartAgentSession({
+                          killAgent: ui.killAgent.bind(ui),
+                          runAgentLifecycleAction: (_target, action) =>
+                            ui.runAgentLifecycleAction(targetMember, action),
+                          source,
+                          target,
+                          agentName: displayTarget,
+                        })
+                          .then(() => {
+                            setForceRestartState(null);
+                          })
+                          .catch((error: unknown) => {
+                            const msg =
+                              error instanceof Error ? error.message : String(error);
+                            setForceRestartState((prev) =>
+                              prev ? { ...prev, busy: false, error: msg } : null,
+                            );
+                          });
+                      }}
+                    />
                     {!snapshot.gatewayOffline &&
                     snapshot.status?.connected &&
                     snapshot.gatewayPushUnsupported ? (
@@ -4270,7 +4418,7 @@ function makeLiveConversation(ui: NexusUi) {
                               <span className="nx-banner-body">
                                 <span>{banner.text}</span>
                               </span>
-                              {banner.showStop || banner.showResume || dismissKeys.length > 0 ? (
+                              {banner.showStop || banner.showResume || banner.showForceRestart || dismissKeys.length > 0 ? (
                                 <span className="nx-banner-actions">
                                   {banner.showStop && sessionAuthority && typeof ui.runAgentLifecycleAction === "function" ? (
                                     <button
@@ -4308,6 +4456,24 @@ function makeLiveConversation(ui: NexusUi) {
                                       }}
                                     >
                                       Resume
+                                    </button>
+                                  ) : banner.showForceRestart && sessionAuthority && typeof ui.killAgent === "function" && typeof ui.runAgentLifecycleAction === "function" ? (
+                                    <button
+                                      type="button"
+                                      data-testid="nexus-lifecycle-force-restart-btn"
+                                      onClick={() => {
+                                        const detail =
+                                          lifecycleReasonLabel(sessionLifecycleOp?.reason) ??
+                                          sessionLifecycleOp?.error ??
+                                          null;
+                                        setForceRestartState({
+                                          busy: false,
+                                          error: null,
+                                          reasonDetail: detail,
+                                        });
+                                      }}
+                                    >
+                                      Restart now?
                                     </button>
                                   ) : null}
                                   {dismissKeys.length > 0 ? (
@@ -4550,6 +4716,16 @@ function makeLiveConversation(ui: NexusUi) {
                 <Composer
                   key={draft.key}
                   draftStore={draft.store}
+                  draftAction={active === false ? undefined : capture => (
+                    <VoiceInput key={snapshot.sourceEpoch} capture={capture} backend={ui.ctx.backend}
+                      recent={() => {
+                        if (linkedSourceBlocked || viewAs || (mode !== "session" &&
+                          (!referenceScope?.gateway || rowsGateway !== referenceScope.gateway))) return "";
+                        return transcriptRows.slice(-12).filter(row => !row.tool && row.body && (row.mine || row.authorKind))
+                          .slice(-4).map(row => row.author + ": " + row.body.replace(/```[\s\S]*?(?:```|$)/g, "")
+                            .slice(-175).replace(/^[\uDC00-\uDFFF]/, "")).join("\n");
+                      }} />
+                  )}
                   allowMentions={mode !== "session"}
                   // Any conversation with a composer: an ask-user card can come from a channel or DM too.
                   actionBand={<InteractiveElementDock embedded />}
@@ -4631,6 +4807,7 @@ function makeLiveConversation(ui: NexusUi) {
                 />
               )}
             />
+            </ChatMentionsContext.Provider>
           </ReferenceScope>
         </InteractiveElementsProvider>
       </div>

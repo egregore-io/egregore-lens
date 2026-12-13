@@ -19,6 +19,7 @@ import { cn } from "@/lib/utils";
 import { useLensRuntimeOptional } from "@/runtime";
 import { toast } from "@/stores/toasts";
 import { requestBrowserUrlOpen } from "@/stores/workbench/browser";
+import { isPhoneWorkbench, setPhoneFilesDrawer } from "@/stores/workbench/layout/phoneFilesDrawer";
 import { useLayoutPortOptional } from "@/stores/workbench/layout/layoutStore";
 import { surfaceIdsInTree } from "@/ui/workbench/protocol";
 import { requestPaneActivation } from "@/ui/workbench/routing";
@@ -175,6 +176,7 @@ export function MarkdownPathLink({
       });
       const targetSurfaceId = activatedSurfaceId ?? findRailBrowserId() ?? undefined;
       if (targetSurfaceId) {
+        if (isPhoneWorkbench()) setPhoneFilesDrawer(targetSurfaceId);
         requestBrowserUrlOpen(webUrl, { targetSurfaceId });
       } else {
         requestBrowserUrlOpen(webUrl);
@@ -202,7 +204,9 @@ export function MarkdownPathLink({
       });
     };
     const openWebLinkDefault = () => {
-      if (effectiveWebLinkTarget === "external") {
+      if (isPhoneWorkbench()) {
+        openInRail();
+      } else if (effectiveWebLinkTarget === "external") {
         openExternal();
       } else {
         openInBrowserDefault();

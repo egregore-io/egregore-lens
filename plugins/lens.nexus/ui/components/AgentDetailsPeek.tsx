@@ -5,7 +5,6 @@
 import { useCallback, useEffect, useRef, useState, type ReactElement } from "react";
 import { Check, ChevronDown } from "lucide-react";
 import { usePhoneLayout } from "@/ui/design/utils/phonePeek";
-import { PeekFor } from "@/ui/features/references/chips/kindChips";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -596,11 +595,7 @@ function isRoleMenuTarget(target: EventTarget | null): boolean {
 
 export function AgentDetailsPeek(props: AgentDetailsPeekProps) {
   const phone = usePhoneLayout();
-  if (phone && props.gatewayUrl && !props.offline) {
-    return <PeekFor agent={props.member.name} scope={{ gateway: props.gatewayUrl }} anchor="row">
-      {props.children}
-    </PeekFor>;
-  }
+  if (phone) return props.children;
   return <HoverDetails {...props} />;
 }
 

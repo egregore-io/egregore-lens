@@ -1,5 +1,6 @@
 import type { ProfileBundle } from "@/ports";
-import { NumberRow, SelectRow, ToggleRow } from "../controls";
+import { NumberRow, SettingRow, ToggleRow } from "../controls";
+import { EffortSlider } from "@/ui/design/primitives/controls/EffortSlider";
 import { REASONING_EFFORT_OPTIONS } from "./constants";
 
 export function AgentRuntimeSection({
@@ -17,17 +18,12 @@ export function AgentRuntimeSection({
         <h2 className="lens-settings-section-title">Agent runtime</h2>
       </div>
       <div className="lens-settings-divide">
-        <SelectRow
-          label="Thinking budget"
-          hint="Maps to Egregore reasoning_effort."
-          value={String(agentSettings.reasoning_effort ?? "auto")}
-          options={REASONING_EFFORT_OPTIONS.map(([value, label]) => ({
-            value,
-            label,
-          }))}
-          disabled={disabled}
-          onChange={(value) => onChange("reasoning_effort", value)}
-        />
+        <SettingRow label="Effort">
+          <EffortSlider current={String(agentSettings.reasoning_effort ?? "auto")}
+            choices={REASONING_EFFORT_OPTIONS.map(([id, label]) => ({ id, label }))}
+            offer={agentSettings} disabled={disabled}
+            onPick={value => onChange("reasoning_effort", value)} />
+        </SettingRow>
         <NumberRow
           label="Max tool hops"
           hint="Provider to tool to provider hops in one user turn."

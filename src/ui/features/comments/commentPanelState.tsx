@@ -1,26 +1,24 @@
 // Runtime- and subject-owned UI state for CommentThreads panels hosted inside
 // collapsible rows or switchable inspectors (C40, T-572): preserves unsent
-// drafts, explicit recipient choices and selected thread UI state across
-// unmount/remount, and fences immediately when the runtime, comments port or
-// subject changes so drafts never bleed into another owner.
+// drafts and selected thread UI state across
+// unmount/remount (no recipient choice is kept: a comment goes to whom its own
+// text mentions plus the owner, resolved at Send, Owner 12-10), and fences immediately when the
+// runtime, comments port or subject changes so drafts never bleed into another
+// owner.
 import { createContext, useContext, useMemo, type ReactNode } from "react";
 import { lensRuntimeVisit, useLensRuntimeOptional } from "@/runtime";
 import type { CommentsPort } from "@/ports/comments/CommentsPort";
 import { useRuntimeCommentsPort } from "@/ports/comments/runtimeCommentsPort";
 import { NO_DRAFTS, type CommentDrafts } from "./commentDrafts";
 
-export type CommentChoice = { linkId: string; identity: string; rowId: string | null };
-
 export type CommentPanelUiState = {
   drafts: CommentDrafts;
-  choices: Readonly<Record<string, readonly CommentChoice[]>>;
   replyThreads: Readonly<Record<string, string>>;
   composingNew: string | null;
 };
 
 export const INITIAL_COMMENT_UI_STATE: CommentPanelUiState = {
   drafts: NO_DRAFTS,
-  choices: {},
   replyThreads: {},
   composingNew: null,
 };

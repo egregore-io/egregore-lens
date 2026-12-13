@@ -8,7 +8,7 @@ const os = require("node:os");
 const path = require("node:path");
 const test = require("node:test");
 const WebSocket = require("ws");
-const { startMobileServer } = require("./mobileServer.cjs");
+const { startMobileServer, seedMobileAssets } = require("./mobileServer.cjs");
 
 function fixture(t) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "lens-mobile-"));
@@ -60,6 +60,21 @@ async function request(ws, command, args = {}, type = "invoke") {
   assert.equal(result.id, "a");
   return result.envelope;
 }
+
+test("registered mockups use authenticated Lens asset service, never executable HTML", async t => {
+  const { options, socketPath, connect } = await launch(t);
+  const ws = await connect();
+  t.after(() => ws.terminate());
+  const filePath = path.join(options.dist, "index.html");
+  const { value } = await request(ws, "mockupOpen", { filePath }, "desktop");
+  const url = "/lens/mockup-data" + new URL(value.url).pathname;
+  const result = await get(socketPath, url);
+  assert.equal(result.body, "workbench");
+  assert.equal(result.headers["content-type"], "application/octet-stream");
+  assert.equal((await get(socketPath, url, { origin: "https://example.org" })).status, 403);
+  await request(ws, "mockupClose", { token: value.token }, "desktop");
+  assert.equal((await get(socketPath, url)).status, 404);
+});
 
 test("off by default; unsafe paths, shared directories and occupied paths fail closed", async t => {
   const { options, socketPath } = fixture(t);
@@ -143,6 +158,60 @@ test("private socket serves only built Lens files; second service cannot displac
   assert.ok(!fs.existsSync(socketPath));
 });
 
+test("only the previous renderer's hashed chunks survive replacement for 24h, including restarts", async t => {
+  const { dir, options, socketPath } = fixture(t);
+  const assets = path.join(options.dist, "assets");
+  const old = "ExplorerSurface-ahLB4_IN.js";
+  const url = "/lens/assets/" + old;
+  fs.writeFileSync(path.join(assets, old), "old module");
+  fs.symlinkSync(path.join(dir, "private.js"), path.join(assets, "private-abcdefgh.js"));
+  fs.writeFileSync(path.join(assets, "data-abcdefgh.json"), "old data");
+  let now = Date.now();
+  t.mock.method(Date, "now", () => now);
+  let server = await startMobileServer(options);
+  t.after(() => server.close());
+  server.close();
+  fs.rmSync(assets, { recursive: true });
+  fs.mkdirSync(assets);
+  fs.writeFileSync(path.join(options.dist, "index.html"), "new entry");
+  server = await startMobileServer(options);
+  assert.equal((await get(socketPath, "/lens/")).body, "new entry");
+  assert.equal((await get(socketPath, url)).body, "old module");
+  assert.equal((await get(socketPath, url, {}, "HEAD")).status, 200);
+  for (const file of ["private-abcdefgh.js", "view.js", "data-abcdefgh.json"]) {
+    assert.equal((await get(socketPath, "/lens/assets/" + file)).status, 404);
+  }
+  server.close();
+  now += 23 * 3600000;
+  server = await startMobileServer(options);
+  assert.equal((await get(socketPath, url)).body, "old module");
+  now += 3600000;
+  assert.equal((await get(socketPath, url)).status, 404);
+});
+
+test("pre-upgrade seed rotates out on the second install; cache redirects are rejected", async t => {
+  const { dir, options, socketPath } = fixture(t);
+  fs.mkdirSync(path.dirname(socketPath), { mode: 0o700 });
+  const root = socketPath + ".assets";
+  fs.symlinkSync(dir, root);
+  await assert.rejects(seedMobileAssets(options.dist, socketPath), /Invalid mobile asset cache/);
+  fs.unlinkSync(root);
+  const assets = path.join(options.dist, "assets");
+  const a = "first-abcdefgh.js", b = "second-12345678.css";
+  fs.writeFileSync(path.join(assets, a), "first");
+  await seedMobileAssets(options.dist, socketPath);
+  fs.unlinkSync(path.join(assets, a));
+  fs.writeFileSync(path.join(assets, b), "second");
+  let server = await startMobileServer(options);
+  t.after(() => server.close());
+  assert.equal((await get(socketPath, "/lens/assets/" + a)).body, "first");
+  server.close();
+  fs.unlinkSync(path.join(assets, b));
+  server = await startMobileServer(options);
+  assert.equal((await get(socketPath, "/lens/assets/" + a)).status, 404);
+  assert.equal((await get(socketPath, "/lens/assets/" + b)).body, "second");
+});
+
 test("release cache serves the matching sibling renderer without a host/dist link", async t => {
   const { dir, options, socketPath } = fixture(t);
   const release = path.join(dir, "a".repeat(64));
@@ -207,6 +276,84 @@ test("mobile clients cannot monopolize all 96 shared bridge slots", async t => {
   assert.equal(rejected.id, "48");
   assert.equal(rejected.envelope.__lensInvokeResult, false);
   finish();
+});
+
+test("send admission is independent of reads across mobile peers and bounded itself", async t => {
+  let release;
+  const held = new Promise(resolve => { release = resolve; });
+  t.after(release);
+  const commands = [];
+  const { connect } = await launch(t, { invoke: async command => {
+    commands.push(command);
+    if (command !== "nexus.prompt") await held;
+    return "accepted";
+  } });
+  const reader = await connect();
+  const sender = await connect();
+  for (let i = 0; i < 48; i++) {
+    reader.send(JSON.stringify({ type: "invoke", id: String(i), command: "nexus.members", args: {} }));
+  }
+  assert.equal((await request(reader, "nexus.members")).__lensInvokeResult, false);
+  const prompt = await request(sender, "nexus.prompt");
+  assert.equal(prompt.value, "accepted");
+  for (let i = 0; i < 16; i++) {
+    sender.send(JSON.stringify({ type: "invoke", id: String(i), command: "nexus.dm", args: {} }));
+  }
+  const refused = await request(sender, "nexus.dm");
+  assert.equal(refused.code, "NOT_ADMITTED");
+  assert.equal(commands.filter(name => name === "nexus.dm").length, 16);
+  assert.equal(commands.filter(name => name === "nexus.prompt").length, 1);
+  release();
+});
+
+test("send traces correlate peer timing and hashed client ids without forwarding metadata to Python", async t => {
+  const info = t.mock.method(console, "info", () => {});
+  const { connect } = await launch(t);
+  const ws = await connect();
+  const traceId = "abcdef01".repeat(4);
+  const socketAt = Date.now();
+  const tapAt = socketAt - 45;
+  const args = { message: "private body", clientMessageId: "private id" };
+  const frame = { type: "invoke", id: "a", command: "nexus.prompt", traceId, tapAt, socketAt, args };
+  for (const input of [{ ...frame, command: "nexus.members" }, { ...frame, traceId: "private value" }, frame]) {
+    ws.send(JSON.stringify(input));
+    const response = await receive(ws);
+    assert.deepEqual(response.envelope.value, { command: input.command, args });
+  }
+  const logs = info.mock.calls.filter(call => call.arguments[0] === "lens-send").map(call => JSON.parse(call.arguments[1]));
+  assert.deepEqual(logs.map(e => e.stage), ["peer.receive", "peer.invoke", "peer.reply"]);
+  const clientHash = require("node:crypto").createHash("sha256").update(args.clientMessageId).digest("hex").slice(0, 16);
+  for (const entry of logs) {
+    assert.equal(entry.traceId, traceId);
+    assert.equal(entry.clientHash, clientHash);
+    assert.equal(entry.tapAt, tapAt);
+    assert.equal(entry.socketAt, socketAt);
+    assert.equal(entry.waitMs, 45);
+    assert.ok(entry.elapsedMs >= 0);
+    assert.ok(Number.isSafeInteger(entry.atMs));
+  }
+  assert.ok(!JSON.stringify(logs).includes("private"));
+});
+
+test("send traces stop at disconnect rather than reporting a late reply", async t => {
+  const info = t.mock.method(console, "info", () => {});
+  let release;
+  const held = new Promise(resolve => { release = resolve; });
+  t.after(release);
+  const { connect } = await launch(t, { invoke: async () => held });
+  const ws = await connect();
+  const at = Date.now();
+  ws.send(JSON.stringify({
+    type: "invoke", id: "a", command: "nexus.dm", traceId: "a".repeat(32), tapAt: at, socketAt: at, args: {},
+  }));
+  ws.send(JSON.stringify({ type: "ping" }));
+  assert.equal((await receive(ws)).type, "pong");
+  ws.close();
+  await once(ws, "close");
+  release();
+  await new Promise(resolve => setImmediate(resolve));
+  const logs = info.mock.calls.filter(call => call.arguments[0] === "lens-send").map(call => JSON.parse(call.arguments[1]));
+  assert.deepEqual(logs.map(e => e.stage), ["peer.receive", "peer.invoke", "peer.disconnect"]);
 });
 
 test("uploads stay in private Lens temporary storage; images reuse Lens image checks", async t => {

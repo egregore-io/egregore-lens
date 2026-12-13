@@ -181,7 +181,7 @@ describe("LensMessageView autoscroll", () => {
     const geometry = scrollGeometry(scroller, {
       scrollHeight: 1000,
       clientHeight: 400,
-      scrollTop: 580,
+      scrollTop: 600,
     });
     fireEvent.scroll(scroller);
 
@@ -199,7 +199,7 @@ describe("LensMessageView autoscroll", () => {
     const geometry = scrollGeometry(scroller, {
       scrollHeight: 1000,
       clientHeight: 400,
-      scrollTop: 580,
+      scrollTop: 600,
     });
     fireEvent.scroll(scroller);
 
@@ -209,6 +209,17 @@ describe("LensMessageView autoscroll", () => {
     );
 
     expect(geometry.scrollTop).toBe(1160);
+  });
+
+  it("keeps following if a stale scroll event arrives after a token expands the pinned row", () => {
+    render(<LensMessageView viewModel={viewModel({ inFlight: true })} />);
+    const scroller = messagesElement();
+    const geometry = scrollGeometry(scroller, { scrollHeight: 1000, clientHeight: 400, scrollTop: 600 });
+    fireEvent.scroll(scroller);
+    geometry.scrollHeight = 1300;
+    fireEvent.scroll(scroller);
+    fireResize(scroller.firstElementChild!);
+    expect(geometry.scrollTop).toBe(1300);
   });
 
   it("does not force the bottom when the user has scrolled away", async () => {
@@ -233,7 +244,40 @@ describe("LensMessageView autoscroll", () => {
     expect(geometry.scrollTop).toBe(100);
   });
 
-  it("forces the bottom when a new local user message is appended", () => {
+  it("stays detached after a small scroll through streaming, layout clamps and image growth", () => {
+    const { rerender } = render(<LensMessageView viewModel={viewModel({ inFlight: true })} />);
+    const scroller = messagesElement();
+    const geometry = scrollGeometry(scroller, { scrollHeight: 1000, clientHeight: 400, scrollTop: 600 });
+    fireEvent.wheel(scroller, { deltaY: -20 });
+    geometry.scrollTop = 580;
+    fireEvent.scroll(scroller);
+    geometry.scrollHeight = 1090;
+    fireResize(scroller.firstElementChild!);
+    expect(geometry.scrollTop).toBe(580);
+    // A window resize or markdown collapse can clamp the reader to the
+    // bottom. Neither that scroll nor a new turn should re-arm following.
+    geometry.clientHeight = 560;
+    geometry.scrollTop = 530;
+    fireEvent.scroll(scroller);
+    const next = { ...assistantMessage, id: "a2" };
+    rerender(<LensMessageView viewModel={viewModel({ rows: [assistantMessage, next], inFlight: true })} />);
+    geometry.scrollHeight = 1400;
+    fireResize(scroller);
+    expect(geometry.scrollTop).toBe(530);
+    fireEvent.wheel(scroller, { deltaY: 300 });
+    geometry.scrollTop = 830;
+    fireEvent.scroll(scroller);
+    fireResize(scroller);
+    expect(geometry.scrollTop).toBe(830);
+    fireEvent.wheel(scroller, { deltaY: 10 });
+    geometry.scrollTop = 840;
+    fireEvent.scroll(scroller);
+    geometry.scrollHeight = 1500;
+    fireResize(scroller);
+    expect(geometry.scrollTop).toBe(1500);
+  });
+
+  it("keeps a detached reader in place across user rows until Jump to latest", () => {
     const { rerender } = render(<LensMessageView viewModel={viewModel()} />);
     const scroller = messagesElement();
     const geometry = scrollGeometry(scroller, {
@@ -253,7 +297,40 @@ describe("LensMessageView autoscroll", () => {
       />,
     );
 
+    expect(geometry.scrollTop).toBe(100);
+    fireEvent.click(scroller.querySelector("[data-lens-jump-to-latest]")!);
     expect(geometry.scrollTop).toBe(1240);
+    expect(scroller.querySelector("[data-lens-jump-to-latest]")).toBeNull();
+    geometry.scrollHeight = 1450;
+    fireResize(scroller);
+    expect(geometry.scrollTop).toBe(1450);
+  });
+
+  it("only resumes on real touch movement, not layout anchoring after a partial swipe", () => {
+    render(<LensMessageView viewModel={viewModel({ inFlight: true })} />);
+    const scroller = messagesElement();
+    const geometry = scrollGeometry(scroller, { scrollHeight: 1000, clientHeight: 400, scrollTop: 600 });
+    fireEvent.touchStart(scroller, { touches: [{ clientY: 100 }] });
+    fireEvent.touchMove(scroller, { touches: [{ clientY: 180 }] });
+    geometry.scrollTop = 520;
+    fireEvent.scroll(scroller);
+    fireEvent.touchMove(scroller, { touches: [{ clientY: 110 }] });
+    geometry.scrollTop = 590;
+    fireEvent.scroll(scroller);
+    // A late image above the viewport causes a browser anchor correction.
+    geometry.scrollHeight = 1140;
+    geometry.scrollTop = 740;
+    fireEvent.scroll(scroller);
+    geometry.scrollHeight = 1340;
+    fireResize(scroller.firstElementChild!);
+    expect(geometry.scrollTop).toBe(740);
+    fireEvent.touchStart(scroller, { touches: [{ clientY: 300 }] });
+    fireEvent.touchMove(scroller, { touches: [{ clientY: 90 }] });
+    geometry.scrollTop = 940;
+    fireEvent.scroll(scroller);
+    geometry.scrollHeight = 1600;
+    fireResize(scroller.firstElementChild!);
+    expect(geometry.scrollTop).toBe(1600);
   });
 
   it("loads a durable page near the top and preserves the visual anchor", async () => {

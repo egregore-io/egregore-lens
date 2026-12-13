@@ -32,17 +32,19 @@ class MessagesResource(Resource):
         rows = payload.get("hits", payload) if isinstance(payload, dict) else payload
         return SearchPage(hits=list(rows))
 
-    async def post(self, thread: str, body: str) -> Ok:
+    async def post(self, thread: str, body: str, *, metadata: dict[str, Any] | None = None) -> Ok:
         transport = await self._transport()
         await transport.post(
             "/api/v1/messages",
-            {"to": {"verb": "post", "thread": thread}, "body": body},
+            {"to": {"verb": "post", "thread": thread}, "body": body,
+             **({"metadata": metadata} if metadata is not None else {})},
         )
         return Ok()
 
     async def post_with_receipt(
         self, thread: str, body: str, *, client_message_id: str,
         idempotency_key: str, expected_thread_id: str | None = None,
+        metadata: dict[str, Any] | None = None,
     ) -> MessageSent:
         """One correlated channel post; its durable ID still comes from Nexus."""
         transport = await self._transport()
@@ -52,17 +54,20 @@ class MessagesResource(Resource):
         }
         if expected_thread_id is not None:
             payload["expectedThreadId"] = expected_thread_id
+        if metadata is not None:
+            payload["metadata"] = metadata
         answer = await transport.post("/api/v1/messages", payload)
         message_id = answer.get("messageId") if isinstance(answer, dict) else None
         if not isinstance(message_id, str) or not message_id.strip():
             raise NexusProtocolError("the Gateway acknowledged the post without a message id")
         return MessageSent.model_validate(answer)
 
-    async def dm(self, name: str, body: str) -> Ok:
+    async def dm(self, name: str, body: str, *, metadata: dict[str, Any] | None = None) -> Ok:
         transport = await self._transport()
         await transport.post(
             "/api/v1/messages",
-            {"to": {"verb": "dm", "name": name}, "body": body},
+            {"to": {"verb": "dm", "name": name}, "body": body,
+             **({"metadata": metadata} if metadata is not None else {})},
         )
         return Ok()
 
@@ -73,6 +78,7 @@ class MessagesResource(Resource):
         *,
         name: str | None = None,
         idempotency_key: str | None = None,
+        metadata: dict[str, Any] | None = None,
     ) -> MessageSent:
         """DM one member by its stable ``agentId`` (``name`` is display
         metadata only) and return the Gateway's message id. With an
@@ -83,6 +89,8 @@ class MessagesResource(Resource):
         if name:
             to["name"] = name
         payload: dict[str, Any] = {"to": to, "body": body}
+        if metadata is not None:
+            payload["metadata"] = metadata
         if idempotency_key:
             payload["idempotencyKey"] = idempotency_key
         answer = await transport.post("/api/v1/messages", payload)

@@ -1,9 +1,12 @@
-"""Admission: one frozen snapshot from defaults plus mentions, reply
-capabilities minted per recipient, and the full-request replay rule.
+"""Sending a comment (T-981, Owner 12-10) records one row per agent it went to and
+mints nothing; the legacy capability rows an older Lens admitted are still honoured
+by the local reply door.
 
-The trusted inputs (AdmissionAuthority, ReplyPeer) are built here by a test
-fixture factory; production never constructs them in this slice. Helpers in
-this module are shared by the other capability suites.
+``comments.entry_address`` replaced the admission: no freeze, replay, authority or
+link refusal. ``admit`` below SEEDS a legacy capability-bearing admission exactly as
+the removed writer stored it, so the reply door, credential and revocation suites keep
+testing the capability code against the rows a store may already hold. Helpers in this
+module are shared by the other comment suites.
 """
 from __future__ import annotations
 
@@ -11,6 +14,7 @@ import asyncio
 import os
 import sqlite3
 import time
+import uuid
 from pathlib import Path
 from typing import Any
 
@@ -188,13 +192,102 @@ def mention(project_id: str, target: str, label: str) -> dict[str, Any]:
     return {"recipient": identity(project_id, target), "label": label}
 
 
-def admit(db: Path, entry_id: str, defaults: list[dict[str, Any]] | None = None,
-          mentions: list[dict[str, Any]] | None = None, authority: Any = None) -> Any:
-    from lens.domains.comments.threads import admit_comment_for_delivery
-    from lens.schemas import CommentAdmissionArgs
+def admit(db: Path, entry_id: str, defaults: list[dict[str, Any]] | None = None, authority: Any = None) -> Any:
+    """Seed a LEGACY capability-bearing admission (test fixture, not product code).
 
-    body = CommentAdmissionArgs(entry_id=entry_id, recipients=defaults or [], mentions=mentions or [])
-    return run(admit_comment_for_delivery(body, authority or trusted_authority(db), _FakeHandle()))
+    T-981 removed the writer (``admit_comment_for_delivery``); the reply door still honours
+    the rows a store already holds. This writes what that writer stored, under the same
+    writer lock and checks: the host authority, one admission row, one recipient row per
+    default (resolved to its current runtime link) and per mention of the comment, one
+    minted capability each, and the ``admitted`` change. An entry already seeded returns
+    its stored rows unchanged (``replayed``); nothing is reminted.
+    """
+    from lens.domains.comments import capabilities as caps
+    from lens.domains.comments import threads
+    from lens.domains.comments.authority import check_authority
+    from lens.domains.comments.metadata import parse_stored
+
+    authority = authority or trusted_authority(db)
+    caps.reconcile_once()
+    written: list[str] = []
+    try:
+        with threads._comment_write() as conn:
+            if conn.execute("SELECT 1 FROM comment_entry_admissions WHERE entry_id = ?", (entry_id,)).fetchone():
+                return caps.admission_result(conn, entry_id, replayed=True)
+            check_authority(conn, authority)
+            thread_id, kind, source, metadata = conn.execute(
+                "SELECT thread_id, kind, source, metadata_json FROM comment_entries WHERE id = ?", (entry_id,)
+            ).fetchone()
+            assert kind in ("note", "ask") and source == "local_user", "legacy admissions were local notes and asks"
+            thread = threads._require_thread(conn, str(thread_id))
+            if thread.state != "open":
+                raise RuntimeError(f"comment thread is closed: {thread.id}")
+            effective: dict[tuple[str, ...], dict[str, Any]] = {}
+            for item in defaults or []:
+                row = conn.execute(
+                    "SELECT project_id, kind, source, target_id FROM comment_thread_recipients"
+                    " WHERE id = ? AND thread_id = ? AND removed_at IS NULL",
+                    (item["thread_recipient_id"], thread.id),
+                ).fetchone()
+                assert row is not None, "a legacy default was an active thread recipient"
+                effective.setdefault(tuple(row), {
+                    "origin": "thread", "thread_recipient_id": item["thread_recipient_id"], "mention_ordinal": None,
+                    "label": item["label"], "agent_id": item.get("agent_id"), "session_id": item.get("session_id"),
+                })
+            for ordinal, item in enumerate(parse_stored(metadata)["mentions"], start=1):
+                r = item["recipient"]
+                effective.setdefault((r["project_id"], r["kind"], r["source"], r["target_id"]), {
+                    "origin": "mention", "thread_recipient_id": None, "mention_ordinal": ordinal,
+                    "label": item["label"], "agent_id": None, "session_id": None,
+                })
+            for identity, part in effective.items():
+                part["link_id"] = threads._current_link(conn, list(identity))
+                if part["link_id"] is None or identity[0] != thread.project_id:
+                    raise RuntimeError("a legacy recipient does not match a runtime link of the thread's project")
+            now = time.time()
+            now_ms = caps._now_ms()
+            conn.execute(
+                """
+                INSERT INTO comment_entry_admissions (entry_id, admission_version, thread_id, store_identity_id,
+                    authority_kind, authority_account_uid, authority_ref, request_digest, recipient_count,
+                    admitted_at_ms)
+                VALUES (?, 2, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (entry_id, thread.id, authority.store_identity_id, authority.kind, authority.account_uid,
+                 authority.ref, "sha256:legacy-" + entry_id, len(effective), now_ms),
+            )
+            issued = []
+            for identity, part in effective.items():
+                snapshot_id = uuid.uuid4().hex
+                conn.execute(
+                    f"""
+                    INSERT INTO comment_entry_recipients ({threads._SNAPSHOT_COLUMNS}, origin, mention_ordinal,
+                        link_id, label, admission_version)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 2)
+                    """,
+                    (snapshot_id, entry_id, part["thread_recipient_id"], *identity, part["agent_id"],
+                     part["session_id"], now, part["origin"], part["mention_ordinal"], part["link_id"],
+                     part["label"]),
+                )
+                issued.append((snapshot_id, identity, part))
+            caps.mint_capabilities(conn, thread.id, entry_id, authority, issued, now_ms, written)
+            result = caps.admission_result(conn, entry_id, replayed=False)
+            notice = threads._stage_change(conn, thread, "admitted", entryId=entry_id)
+    except BaseException:
+        caps._discard_files_after_rollback(written)
+        raise
+    threads._notify(_FakeHandle(), notice)
+    return result
+
+
+def address(entry_id: str, recipients: list[tuple[dict[str, str], str]]) -> Any:
+    """``comments.entry_address``: the Send of a saved comment to (identity, label) pairs."""
+    from lens.domains.comments.delivery import comment_entry_address_impl
+    from lens.schemas import CommentEntryAddressArgs
+
+    return run(comment_entry_address_impl(CommentEntryAddressArgs(
+        entry_id=entry_id, recipients=[{"recipient": r, "label": label} for r, label in recipients],
+    ), _FakeHandle()))
 
 
 def read_token(path: str) -> bytes:
@@ -222,8 +315,8 @@ def scenario(store: dict[str, Any]) -> dict[str, Any]:
     work = task(proj.id)
     thread = open_thread(work.id, [identity(proj.id, "prism"), identity(proj.id, "bravo")])
     entry = append(thread.id, "Can you check?", metadata={"v": 1, "mentions": [mention(proj.id, "carol", "Carol")]})
-    planner, bob = thread_recipients(thread.id)
-    return {"project": proj, "task": work, "thread": thread, "entry": entry, "prism": planner, "bravo": bravo}
+    paul, bob = thread_recipients(thread.id)
+    return {"project": proj, "task": work, "thread": thread, "entry": entry, "prism": prism, "bravo": bravo}
 
 
 def defaults(s: dict[str, Any], *names: str) -> list[dict[str, Any]]:
@@ -257,97 +350,105 @@ def test_append_refuses_mentions_of_another_project(store):
 
 
 # ---------------------------------------------------------------------------
-# Admission
+# Sending (T-981): one row per agent, nothing minted, nothing frozen
 # ---------------------------------------------------------------------------
 
-def test_admission_freezes_one_labelled_snapshot_and_mints_capabilities(store):
-    s = scenario(store)
-    result = admit(store["db"], s["entry"].id, defaults(s, "prism", "bravo"))
+def _sent(store: dict[str, Any], s: dict[str, Any], entry_id: str | None = None,
+          names: tuple[str, ...] = ("prism", "bravo", "carol")) -> Any:
+    labels = {"prism": "Prism", "bravo": "Bravo", "carol": "Carol"}
+    pid = s["project"].id
+    return address(entry_id or s["entry"].id, [(identity(pid, name), labels[name]) for name in names])
 
-    rows = {(r.origin, r.recipient.target_id): r for r in result.recipients}
-    assert set(rows) == {("thread", "prism"), ("thread", "bravo"), ("mention", "carol")}
-    assert rows[("mention", "carol")].label == "Carol" and rows[("mention", "carol")].link_id
-    assert rows[("thread", "prism")].label == "Prism"
-    assert rows[("thread", "prism")].link_id == _link_ids(s["project"].id)["prism"], "the resolved link row"
-    for row in result.recipients:
-        assert row.capability_state == "issued" and row.credential == "present"
-        assert len(row.request_id) == 32 and row.expires_at_ms > 0
-        assert Path(row.credential_path).name == row.request_id
+
+def test_a_send_records_one_labelled_row_per_recipient_and_mints_no_capability(store):
+    """Replaces the admission freeze + mint test: the Send records rows, mints nothing."""
+    s = scenario(store)
+    result = _sent(store, s)
+
+    assert [(r.recipient.target_id, r.label) for r in result.recipients] == [
+        ("prism", "Prism"), ("bravo", "Bravo"), ("carol", "Carol")]
+    links = _link_ids(s["project"].id)
     snapshot = db_rows(store["db"], "comment_entry_recipients")
-    assert {r[2] for r in snapshot} == {"thread", "mention"}
+    assert {r[2] for r in snapshot} == {"thread"}, "origin thread: the renderer's resolved list"
     assert all(r[14] == 2 and r[10] for r in snapshot), "admission_version 2 and a label"
-    capability_rows = db_rows(store["db"], "comment_reply_capabilities")
-    assert len(capability_rows) == 3
-    dumped = repr(result.model_dump())
-    for path in (r.credential_path for r in result.recipients):
-        token = read_token(path)
-        assert token.hex() not in dumped
-        assert all(token.hex() not in repr(row) for row in capability_rows)
+    stored = {row.recipient.target_id: row.link_id for row in _entry_rows(s["entry"].id)}
+    assert stored == links
+    assert db_rows(store["db"], "comment_reply_capabilities") == []
+    assert db_rows(store["db"], "comment_entry_admissions") == []
+    assert not (store["home"] / "comment-reply" / "credentials").exists()
     assert thread_changes(store["lane"])[-1] == (
         f"thread:{s['thread'].id}",
         {"threadId": s["thread"].id, "subjectKind": "task", "subjectKey": s["task"].id,
-         "change": "admitted", "entryId": s["entry"].id},
+         "change": "addressed", "entryId": s["entry"].id},
     )
     assert [p for name, p in store["events"] if name == "comment_threads_changed"] == []
 
 
-def test_a_default_that_is_also_mentioned_is_one_row_with_the_default_label(store):
+def test_the_same_agent_named_twice_in_one_send_is_one_row_with_the_first_label(store):
+    """Replaces 'a default that is also mentioned is one row': de-duplicated by identity."""
     proj = project()
     link(proj.id, "prism")
-    thread = open_thread(task(proj.id).id, [identity(proj.id, "prism")])
-    entry = append(thread.id, metadata={"v": 1, "mentions": [mention(proj.id, "prism", "Paulie")]})
-    (planner,) = thread_recipients(thread.id)
-    result = admit(store["db"], entry.id, [{"thread_recipient_id": planner.id, "label": "Prism"}])
-    assert [(r.origin, r.label) for r in result.recipients] == [("thread", "Prism")]
-    assert result.recipients[0].link_id == _link_ids(proj.id)["prism"]
+    thread = open_thread(task(proj.id).id)
+    entry = append(thread.id, "@prism and again @Paulie")
+    result = address(entry.id, [(identity(proj.id, "prism"), "Prism"), (identity(proj.id, "prism"), "Paulie")])
+    assert [(r.recipient.target_id, r.label) for r in result.recipients] == [("prism", "Prism")]
+    assert [row.link_id for row in _entry_rows(entry.id)] == [_link_ids(proj.id)["prism"]]
 
 
 @pytest.mark.parametrize(
-    ("change", "message"),
+    ("change", "refused"),
     [
         ("closed", "comment thread is closed"),
-        ("removed_default", "is not an active recipient"),
-        ("unlinked_mention", "does not match a runtime link of the thread's project"),
-        ("no_label", "label"),
-        ("empty", "at least one recipient"),
-        ("system_entry", "only local note and ask comments are delivered"),
+        ("removed_default", None),
+        ("unlinked_mention", None),
+        ("system_entry", "only local note and ask comments are sent"),
     ],
 )
-def test_new_issuance_checks_current_state(store, change, message):
+def test_a_send_refuses_only_a_closed_thread_or_a_non_local_entry(store, change, refused):
+    """Replaces 'new issuance checks current state': no membership or link check at Send."""
     from lens.domains.comments.threads import comment_recipient_remove_impl, comment_thread_close_impl
     from lens.schemas import CommentRecipientRemoveArgs, CommentThreadStateArgs
 
     s = scenario(store)
     entry_id = s["entry"].id
-    chosen = defaults(s, "prism")
+    who = [(identity(s["project"].id, "prism"), "Prism")]
     if change == "closed":
         run(comment_thread_close_impl(CommentThreadStateArgs(thread_id=s["thread"].id), _FakeHandle()))
     elif change == "removed_default":
         run(comment_recipient_remove_impl(CommentRecipientRemoveArgs(
             thread_id=s["thread"].id, recipient_id=s["prism"].id), _FakeHandle()))
     elif change == "unlinked_mention":
-        entry_id = append(s["thread"].id, metadata={"v": 1, "mentions": [
-            mention(s["project"].id, "stranger", "Stranger")]}).id
-    elif change == "no_label":
-        chosen = [{"thread_recipient_id": s["prism"].id, "label": "  "}]
-    elif change == "empty":
-        entry_id = append(s["thread"].id, "no mentions").id
-        chosen = []
-    elif change == "system_entry":
+        who = [(identity(s["project"].id, "stranger"), "Stranger")]
+    else:
         entry_id = append(s["thread"].id, "closed", kind="system").id
-    with pytest.raises(RuntimeError, match=message):
-        admit(store["db"], entry_id, chosen)
+    if refused:
+        with pytest.raises(RuntimeError, match=refused):
+            address(entry_id, who)
+        assert db_rows(store["db"], "comment_entry_recipients") == []
+    else:
+        (row,) = address(entry_id, who).recipients
+        assert row.recipient.target_id == who[0][0]["target_id"]
     assert db_rows(store["db"], "comment_reply_capabilities") == []
     assert db_rows(store["db"], "comment_entry_admissions") == []
 
 
-def test_the_effective_set_is_bounded(store, monkeypatch):
-    import lens.domains.comments.threads as threads_mod
+def test_a_send_takes_one_to_thirty_two_labelled_recipients(store):
+    """Replaces 'the effective set is bounded': the wire shape bounds a Send."""
+    from pydantic import ValidationError
 
-    monkeypatch.setattr(threads_mod, "_ADMISSION_MAX", 2)
+    from lens.schemas import CommentEntryAddressArgs
+
     s = scenario(store)
-    with pytest.raises(RuntimeError, match="at most 2 recipients"):
-        admit(store["db"], s["entry"].id, defaults(s, "prism", "bravo"))
+    one = {"recipient": identity(s["project"].id, "prism"), "label": "Prism"}
+    with pytest.raises(ValidationError):
+        CommentEntryAddressArgs(entry_id=s["entry"].id, recipients=[])
+    with pytest.raises(ValidationError):
+        CommentEntryAddressArgs(entry_id=s["entry"].id, recipients=[one] * 33)
+    with pytest.raises(ValidationError):
+        CommentEntryAddressArgs(entry_id=s["entry"].id, recipients=[one], authority={"kind": "host_local_user"})
+    with pytest.raises(RuntimeError, match="label"):
+        address(s["entry"].id, [(identity(s["project"].id, "prism"), "  ")])
+    assert len(CommentEntryAddressArgs(entry_id=s["entry"].id, recipients=[one] * 32).recipients) == 32
 
 
 @pytest.mark.parametrize(
@@ -361,10 +462,14 @@ def test_the_effective_set_is_bounded(store, monkeypatch):
     ],
 )
 def test_untrusted_authority_values_are_refused(store, override, message):
-    s = scenario(store)
-    with pytest.raises(RuntimeError, match=message):
-        admit(store["db"], s["entry"].id, defaults(s, "prism"), authority=trusted_authority(store["db"], **override))
-    assert db_rows(store["db"], "comment_entry_admissions") == []
+    from lens.domains.comments.authority import check_authority
+    from lens.domains.comments.threads import _comment_read
+
+    scenario(store)
+    with _comment_read() as conn:
+        check_authority(conn, trusted_authority(store["db"]))
+        with pytest.raises(RuntimeError, match=message):
+            check_authority(conn, trusted_authority(store["db"], **override))
 
 
 def test_authority_and_peer_cannot_be_built_without_the_host_token(store):
@@ -379,64 +484,74 @@ def test_authority_and_peer_cannot_be_built_without_the_host_token(store):
 
 
 # ---------------------------------------------------------------------------
-# Replay equality
+# A later Send of the same comment: rows reused, never refused
 # ---------------------------------------------------------------------------
 
-def test_an_identical_admission_returns_the_frozen_result_with_no_side_effects(store):
+def _entry_rows(entry_id: str) -> list[Any]:
+    from lens.domains.comments.threads import _comment_read, _snapshots
+
+    with _comment_read() as conn:
+        return _snapshots(conn, [entry_id]).get(entry_id, [])
+
+
+def test_sending_the_same_set_again_reuses_its_rows_and_adds_none(store):
+    """Replaces 'an identical admission returns the frozen result': no replay, just the same rows."""
     s = scenario(store)
-    first = admit(store["db"], s["entry"].id, defaults(s, "prism", "bravo"))
-    tables = {t: db_rows(store["db"], t) for t in (
-        "comment_entry_admissions", "comment_entry_recipients", "comment_reply_capabilities")}
-    files = sorted(os.listdir(Path(first.recipients[0].credential_path).parent))
-    emitted = len(store["events"])
-
-    again = admit(store["db"], s["entry"].id, defaults(s, "bravo", "prism"))
-
-    assert again.replayed is True and first.replayed is False
-    key = lambda r: (r.origin, r.recipient.target_id)  # noqa: E731
-    assert sorted((key(r), r.request_id, r.expires_at_ms, r.credential_path) for r in again.recipients) == sorted(
-        (key(r), r.request_id, r.expires_at_ms, r.credential_path) for r in first.recipients)
-    assert {t: db_rows(store["db"], t) for t in tables} == tables
-    assert sorted(os.listdir(Path(first.recipients[0].credential_path).parent)) == files
-    assert len(store["events"]) == emitted
+    first = _sent(store, s)
+    rows = db_rows(store["db"], "comment_entry_recipients")
+    again = _sent(store, s, names=("bravo", "prism", "carol"))
+    assert {r.snapshot_id for r in again.recipients} == {r.snapshot_id for r in first.recipients}
+    assert [r.recipient.target_id for r in again.recipients] == ["bravo", "prism", "carol"], "request order"
+    assert db_rows(store["db"], "comment_entry_recipients") == rows
+    assert [r.message for r in again.recipients] == [
+        next(f.message for f in first.recipients if f.snapshot_id == r.snapshot_id) for r in again.recipients]
 
 
-@pytest.mark.parametrize("difference", ["label", "evidence", "recipient_set", "authority_uid"])
-def test_any_difference_in_the_normalised_request_is_frozen(store, difference):
+@pytest.mark.parametrize("difference", ["label", "evidence", "recipient_set"])
+def test_a_send_with_a_different_label_evidence_or_set_is_never_refused(store, difference):
+    """Replaces 'any difference in the normalised request is frozen'."""
+    from lens.domains.comments.delivery import comment_entry_address_impl
+    from lens.schemas import CommentEntryAddressArgs
+
     s = scenario(store)
-    admit(store["db"], s["entry"].id, defaults(s, "prism", "bravo"))
-    chosen = defaults(s, "prism", "bravo")
-    authority = None
+    pid = s["project"].id
+    _sent(store, s, names=("prism", "bravo"))
+    recipients = [{"recipient": identity(pid, "prism"), "label": "Prism"}]
     if difference == "label":
-        chosen[0]["label"] = "Prism S."
+        recipients[0]["label"] = "Prism S."
     elif difference == "evidence":
-        chosen[0]["agent_id"] = "agent-prism"
-    elif difference == "recipient_set":
-        chosen = defaults(s, "prism")
-    elif difference == "authority_uid":
-        authority = trusted_authority(store["db"], account_uid=os.geteuid() + 1)
-    from lens.domains.comments.threads import CommentAdmissionRefused
-
-    with pytest.raises(RuntimeError, match="frozen|account") as refused:
-        admit(store["db"], s["entry"].id, chosen, authority=authority)
-    if difference != "authority_uid":
-        assert isinstance(refused.value, CommentAdmissionRefused) and refused.value.code == "frozen"
+        recipients[0]["agent_id"] = "agent-prism"
+    else:
+        recipients.append({"recipient": identity(pid, "carol"), "label": "Carol"})
+    result = run(comment_entry_address_impl(
+        CommentEntryAddressArgs(entry_id=s["entry"].id, recipients=recipients), _FakeHandle()))
+    assert [r.recipient.target_id for r in result.recipients] == [r["recipient"]["target_id"] for r in recipients]
+    assert len(_entry_rows(s["entry"].id)) == (3 if difference == "recipient_set" else 2)
 
 
-def test_replay_never_renews_or_resurrects_capabilities(store, monkeypatch):
+def test_a_send_after_close_and_reopen_mints_nothing_and_legacy_capabilities_stay_revoked(store):
+    """Replaces 'replay never renews or resurrects capabilities'."""
     from lens.domains.comments.threads import comment_thread_close_impl, comment_thread_reopen_impl
     from lens.schemas import CommentThreadStateArgs
 
     s = scenario(store)
-    first = admit(store["db"], s["entry"].id, defaults(s, "prism", "bravo"))
+    legacy = admit(store["db"], s["entry"].id, defaults(s, "prism", "bravo"))
     run(comment_thread_close_impl(CommentThreadStateArgs(thread_id=s["thread"].id), _FakeHandle()))
     run(comment_thread_reopen_impl(CommentThreadStateArgs(thread_id=s["thread"].id), _FakeHandle()))
-    again = admit(store["db"], s["entry"].id, defaults(s, "prism", "bravo"))
-    assert {r.capability_state for r in again.recipients} == {"revoked"}
-    assert {r.expires_at_ms for r in again.recipients} == {r.expires_at_ms for r in first.recipients}
+    capabilities_before = db_rows(store["db"], "comment_reply_capabilities")
+    again = _sent(store, s)
+    assert {r.snapshot_id for r in again.recipients} == {r.snapshot_id for r in legacy.recipients}
+    assert db_rows(store["db"], "comment_reply_capabilities") == capabilities_before
+    conn = sqlite3.connect(store["db"])
+    try:
+        states = {row[0] for row in conn.execute("SELECT state FROM comment_reply_capabilities")}
+    finally:
+        conn.close()
+    assert states == {"revoked"}
 
 
-def test_a_legacy_snapshot_stays_historical(store):
+def test_a_send_on_a_comment_with_a_legacy_row_reuses_that_row(store):
+    """Replaces 'a legacy snapshot stays historical': an old row is the agent's row."""
     s = scenario(store)
     conn = sqlite3.connect(store["db"])
     try:
@@ -449,16 +564,15 @@ def test_a_legacy_snapshot_stays_historical(store):
         conn.commit()
     finally:
         conn.close()
-    from lens.domains.comments.threads import CommentAdmissionRefused
-
-    with pytest.raises(CommentAdmissionRefused, match="historical") as refused:
-        admit(store["db"], s["entry"].id, defaults(s, "prism"))
-    assert refused.value.code == "historical"
+    result = _sent(store, s, names=("prism", "bravo"))
+    assert [r.snapshot_id for r in result.recipients][0] == "legacy-snap"
+    assert result.recipients[0].label == "Prism", "a legacy row without a label shows the label sent"
+    assert len(db_rows(store["db"], "comment_entry_recipients")) == 2
     assert db_rows(store["db"], "comment_reply_capabilities") == []
 
 
 # ---------------------------------------------------------------------------
-# New issuance resolves every default to a current runtime link (C39)
+# Links: recorded as data at Send, never a precondition (T-981)
 # ---------------------------------------------------------------------------
 
 def _link_ids(project_id: str) -> dict[str, str]:
@@ -475,36 +589,21 @@ def _remove_link(project_id: str, link_id: str) -> None:
         RemoveProjectRuntimeLinkArgs(project_id=project_id, link_id=link_id), _FakeHandle()))
 
 
-def _nothing_issued(store: dict[str, Any]) -> None:
-    for table in ("comment_reply_capabilities", "comment_entry_admissions", "comment_entry_recipients"):
-        assert db_rows(store["db"], table) == [], table
-    folder = store["home"] / "comment-reply" / "credentials"
-    assert not folder.exists() or os.listdir(folder) == []
-
-
-def test_each_default_and_its_capability_record_the_resolved_link_row(store):
+def test_each_linked_recipient_row_records_the_current_link_row(store):
+    """Replaces 'each default and its capability record the resolved link row'."""
     s = scenario(store)
-    result = admit(store["db"], s["entry"].id, defaults(s, "prism", "bravo"))
-    ids = _link_ids(s["project"].id)
-    assert {r.recipient.target_id: r.link_id for r in result.recipients} == ids
-    conn = sqlite3.connect(store["db"])
-    try:
-        recorded = dict(conn.execute("SELECT target_id, link_id FROM comment_reply_capabilities").fetchall())
-    finally:
-        conn.close()
-    assert recorded == ids
+    _sent(store, s)
+    assert {r.recipient.target_id: r.link_id for r in _entry_rows(s["entry"].id)} == _link_ids(s["project"].id)
 
 
 @pytest.mark.parametrize("problem", ["link_missing", "legacy_link_without_source", "foreign_project", "no_project"])
-def test_a_default_that_does_not_resolve_refuses_the_whole_admission(store, problem):
-    from lens.domains.comments.threads import comment_recipient_add_impl
-    from lens.schemas import CommentRecipientAddArgs
-
+def test_a_send_records_each_identity_with_its_own_current_link_or_none(store, problem):
+    """Replaces 'a default that does not resolve refuses the whole admission': Nexus owns delivery."""
     s = scenario(store)
     project_id = s["project"].id
-    chosen = defaults(s, "prism", "bravo")
     entry_id = s["entry"].id
-    message = "does not match a runtime link of the thread's project"
+    who = [(identity(project_id, "prism"), "Prism"), (identity(project_id, "bravo"), "Bravo")]
+    expected_peer_link = None
     if problem == "link_missing":
         _remove_link(project_id, _link_ids(project_id)["prism"])
     elif problem == "legacy_link_without_source":
@@ -516,63 +615,61 @@ def test_a_default_that_does_not_resolve_refuses_the_whole_admission(store, prob
             conn.close()
     elif problem == "foreign_project":
         other = project("Other")
-        link(other.id, "zoe")
-        zoe = run(comment_recipient_add_impl(CommentRecipientAddArgs(
-            thread_id=s["thread"].id, recipient=identity(other.id, "zoe")), _FakeHandle()))
-        chosen = chosen + [{"thread_recipient_id": zoe.id, "label": "Zoe"}]
-        message = "is not in the thread's project"
+        link(other.id, "prism")
+        who[0] = (identity(other.id, "prism"), "Prism")
+        expected_peer_link = _link_ids(other.id)["prism"]
     else:
-        loose = open_thread(task().id, [identity(project_id, "prism")])
+        # A projectless thread: the identity still names its project, so its link is recorded.
+        loose = open_thread(task().id)
         entry_id = append(loose.id, "No project here").id
-        chosen = [{"thread_recipient_id": thread_recipients(loose.id)[0].id, "label": "Prism"}]
-        message = "comment thread has no project"
+        expected_peer_link = _link_ids(project_id)["prism"]
     recipients_before = db_rows(store["db"], "comment_thread_recipients")
 
-    with pytest.raises(RuntimeError, match=message):
-        admit(store["db"], entry_id, chosen)
+    result = address(entry_id, who)
 
-    _nothing_issued(store)
+    assert [r.recipient.target_id for r in result.recipients] == ["prism", "bravo"]
+    links = {r.recipient.target_id: r.link_id for r in _entry_rows(entry_id)}
+    assert links["prism"] == expected_peer_link
+    assert links["bravo"] == _link_ids(project_id)["bravo"]
+    assert db_rows(store["db"], "comment_reply_capabilities") == []
     assert db_rows(store["db"], "comment_thread_recipients") == recipients_before, "recipients untouched"
 
 
-def test_replay_precedes_link_validation_and_never_remints(store):
+def test_a_later_send_after_relinking_reuses_the_row_and_keeps_its_recorded_link(store):
+    """Replaces 'replay precedes link validation and never remints'."""
     s = scenario(store)
     project_id = s["project"].id
-    first = admit(store["db"], s["entry"].id, defaults(s, "prism", "bravo"))
+    first = _sent(store, s, names=("prism",))
     original = _link_ids(project_id)["prism"]
     _remove_link(project_id, original)
     link(project_id, "prism")
     assert _link_ids(project_id)["prism"] != original
-    rows = db_rows(store["db"], "comment_reply_capabilities")
 
-    again = admit(store["db"], s["entry"].id, defaults(s, "prism", "bravo"))
+    again = _sent(store, s, names=("prism",))
 
-    assert again.replayed is True, "the resolved link id is not part of the request digest"
-    planner = next(r for r in again.recipients if r.recipient.target_id == "prism")
-    assert (planner.capability_state, planner.link_id) == ("revoked", original)
-    assert db_rows(store["db"], "comment_reply_capabilities") == rows
-    assert {r.request_id for r in again.recipients} == {r.request_id for r in first.recipients}
+    assert again.recipients[0].snapshot_id == first.recipients[0].snapshot_id
+    assert [r.link_id for r in _entry_rows(s["entry"].id)] == [original], "the row records the link it was sent on"
+    assert db_rows(store["db"], "comment_reply_capabilities") == []
 
 
-def test_a_new_admission_may_use_a_newly_linked_target_without_resurrecting_the_old(store):
+def test_a_later_comment_after_relinking_records_the_new_link_and_legacy_capabilities_stay_revoked(store):
+    """Replaces 'a new admission may use a newly linked target without resurrecting the old'."""
     s = scenario(store)
     project_id = s["project"].id
-    first = admit(store["db"], s["entry"].id, defaults(s, "prism"))
-    old = next(r for r in first.recipients if r.recipient.target_id == "prism")
+    legacy = admit(store["db"], s["entry"].id, defaults(s, "prism"))
+    old = next(r for r in legacy.recipients if r.recipient.target_id == "prism")
     _remove_link(project_id, _link_ids(project_id)["prism"])
     link(project_id, "prism")
     later = append(s["thread"].id, "After re-linking")
 
-    fresh = admit(store["db"], later.id, defaults(s, "prism"))
+    (prism,) = _sent(store, s, later.id, names=("prism",)).recipients
 
-    (planner,) = fresh.recipients
-    assert planner.capability_state == "issued" and planner.link_id == _link_ids(project_id)["prism"]
-    assert planner.request_id != old.request_id
+    assert [r.link_id for r in _entry_rows(later.id)] == [_link_ids(project_id)["prism"]]
+    assert paul.snapshot_id != old.snapshot_id
     conn = sqlite3.connect(store["db"])
     try:
-        (state,) = conn.execute(
-            "SELECT state FROM comment_reply_capabilities WHERE request_id = ?", (old.request_id,)
-        ).fetchone()
+        states = conn.execute("SELECT request_id, state FROM comment_reply_capabilities").fetchall()
     finally:
         conn.close()
-    assert state == "revoked"
+    assert dict(states)[old.request_id] == "revoked"
+    assert len(states) == len(legacy.recipients), "nothing minted for the new Send"

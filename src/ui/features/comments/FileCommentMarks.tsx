@@ -839,12 +839,11 @@ export function FileCommentMarks({
 
   // Selected words inside one section offer a Comment button beside them.
   const [selection, setSelection] = useState<PendingSelection | null>(null);
-  const readSelection = useCallback(() => {
+  const currentSelection = useCallback((): PendingSelection | null => {
     const content = contentRef.current;
     const selected = typeof window === "undefined" ? null : window.getSelection();
     if (!content || !selected || selected.isCollapsed || selected.rangeCount === 0) {
-      setSelection(null);
-      return;
+      return null;
     }
     const range = selected.getRangeAt(0);
     const sections = selectedSections(range, content);
@@ -853,8 +852,7 @@ export function FileCommentMarks({
     const closing = sections ? readSourceBlock(sections.last) : null;
     const text = selected.toString().trim();
     if (!start || !opening || !closing || closing.end < opening.start || !text) {
-      setSelection(null);
-      return;
+      return null;
     }
     // Words in one section are placed within it; words running on into
     // later sections, within all of them up to the last.
@@ -894,8 +892,9 @@ export function FileCommentMarks({
     const width = content.clientWidth || origin.width;
     const left = Math.min(Math.max(ending.right - origin.left, 0), width);
     const top = Math.max(ending.top - origin.top, 0);
-    setSelection({ block: target, text, before: textBefore(range, start), top, left, ...(rows ? { rows } : {}) });
+    return { block: target, text, before: textBefore(range, start), top, left, ...(rows ? { rows } : {}) };
   }, []);
+  const readSelection = useCallback(() => setSelection(currentSelection()), [currentSelection]);
   // The button sits to the left of where the selection ends: never past the
   // document's left edge either, once its drawn width is known.
   const selectRef = useRef<HTMLButtonElement>(null);
@@ -909,6 +908,7 @@ export function FileCommentMarks({
     const collapse = () => {
       const selected = window.getSelection();
       if (!selected || selected.isCollapsed) setSelection(null);
+      else if (document.documentElement.hasAttribute("data-lens-phone")) readSelection();
     };
     // A drag that began in the document may end anywhere (over the margin,
     // the side pane): the selection is read wherever the button comes up.
@@ -926,7 +926,7 @@ export function FileCommentMarks({
       document.removeEventListener("pointerup", released);
     };
   }, [readSelection]);
-  const commentOnSelection = () => {
+  const commentOnSelection = (selection: PendingSelection | null) => {
     if (!selection) return;
     if (selection.rows) {
       openRows(selection.rows.first, selection.rows.last);
@@ -956,6 +956,23 @@ export function FileCommentMarks({
     window.getSelection()?.removeAllRanges();
     setSelection(null);
   };
+
+  useEffect(() => {
+    if (readOnly) return;
+    const handle = (event: Event) => {
+      if (event.defaultPrevented) return;
+      const picked = currentSelection();
+      if (!picked) return;
+      event.preventDefault();
+      if (event.type === "lens:comment-selection") commentOnSelection(picked);
+    };
+    window.addEventListener("lens:can-comment", handle);
+    window.addEventListener("lens:comment-selection", handle);
+    return () => {
+      window.removeEventListener("lens:can-comment", handle);
+      window.removeEventListener("lens:comment-selection", handle);
+    };
+  }, [readOnly, currentSelection, commentOnSelection]);
 
   // A click on highlighted words opens their thread.
   const openHighlight = (event: ReactMouseEvent<HTMLDivElement>) => {
@@ -1109,7 +1126,7 @@ export function FileCommentMarks({
             ref={selectRef}
             type="button"
             className="lens-file-comment-select"
-            data-placement={selection.top > 40 ? "above" : "below"}
+            data-placement={selection.top > 40 && !document.documentElement.hasAttribute("data-lens-phone") ? "above" : "below"}
             style={{ top: selection.top, left: selection.left } as CSSProperties}
             aria-label={selectedLabel}
             title={selectedLabel}
@@ -1118,7 +1135,7 @@ export function FileCommentMarks({
             onMouseDown={(event) => event.preventDefault()}
             onClick={(event) => {
               event.stopPropagation();
-              commentOnSelection();
+              commentOnSelection(selection);
             }}
           >
             <MessageSquarePlus aria-hidden="true" />

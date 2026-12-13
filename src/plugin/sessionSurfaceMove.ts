@@ -1,7 +1,7 @@
 // T-638: Real move (no duplicate panes) when explicitly opening a bound agent
 // session in main or in the right rail.
 import type { LayoutPort } from "@/ports/layout/LayoutPort";
-import { notifySurfaceRevealed } from "@/stores/workbench/layout/surfaceReveal";
+import { notifySurfaceOpenRequested, notifySurfaceRevealed } from "@/stores/workbench/layout/surfaceReveal";
 import { getActiveViewSlotLocks } from "@/stores/workbench/layout/viewSlotLocks";
 import {
   chatPaneBindingEquals,
@@ -469,6 +469,9 @@ function focusLocatedSurface(args: {
   }
   layout.updateSurfaceParams(primary.surface.id, params, updateOptions);
   if (primary.placement !== "floating") layout.focusSurface(primary.surface.id);
+  // Match openTab's explicit open cue. Re-selecting the current chat changes
+  // no active ID, so the phone Workspace otherwise stays on top of it.
+  notifySurfaceOpenRequested({ surfaceId: primary.surface.id });
   notifySurfaceRevealed(primary.surface.id);
   return "moved";
 }

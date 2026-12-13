@@ -1,7 +1,9 @@
-// Batch Send Bar for file comments (T-660, matching file-ownership-v1.html).
+// Send bar for a file's waiting comments (T-660, matching file-ownership-v1.html;
+// simplified T-981, Owner 12-10).
 //
-// Shows when a file has unsent draft comments or just finished a batch send:
-// - Agent owner: "Send N comments to @owner" (one Nexus batch, per-thread replies)
+// Shows when a file has waiting (saved, never sent) comments or just sent some:
+// - Agent owner: "Send N comments to @owner": each comment goes, on its own, to the owner
+//   plus whom it @mentions (one Nexus send per recipient); per comment, Nexus's answer.
 // - Human owner (Owner): "Save N notes for Owner" (local only, zero agent ping)
 // - Unassigned: no-owner guard with optional "Assign PM @pm" + "Pick owner"
 import "./file-ownership.css";
@@ -13,7 +15,8 @@ import type {
   CommentFileOwnerView,
 } from "@/ports/comments/CommentsPort";
 import { FileOwnerMenuContent } from "./FileOwnerChip";
-import { formatOwnerDisplay } from "./useFileOwnership";
+import { formatOwnerDisplay, type FileLastSend } from "./useFileOwnership";
+import { isLiveTarget } from "./sendComment";
 
 export type FileOwnershipBarProps = {
   ownership: CommentFileOwnershipView | null;
@@ -25,18 +28,12 @@ export type FileOwnershipBarProps = {
   autoPickReason?: string | null;
   saving?: boolean;
   unsentCount: number;
-  freshCount?: number;
-  retryCount?: number;
-  otherOwnerCount?: number;
-  retargetableOtherCount?: number;
-  lastBatchSent: { count: number; ownerLabel: string; humanLocal: boolean } | null;
-  batchSending: boolean;
-  batchError: string | null;
+  lastSend: FileLastSend | null;
+  sending: boolean;
+  sendError: string | null;
   ownerError: string | null;
-  canDeliver: boolean;
-  onSendBatch: () => void;
-  onRetargetAndSendBatch?: () => void;
-  onClearStuck?: () => void;
+  canSend: boolean;
+  onSend: () => void;
   onSaveLocalForHuman: () => void;
   onAssignPm: () => void;
   onOpenOwnerPicker: () => void;
@@ -53,26 +50,20 @@ export function FileOwnershipBar({
   autoPickReason = null,
   saving = false,
   unsentCount,
-  freshCount,
-  retryCount = 0,
-  otherOwnerCount = 0,
-  retargetableOtherCount = 0,
-  lastBatchSent,
-  batchSending,
-  batchError,
+  lastSend,
+  sending,
+  sendError,
   ownerError,
-  canDeliver,
-  onSendBatch,
-  onRetargetAndSendBatch,
-  onClearStuck,
+  canSend,
+  onSend,
   onSaveLocalForHuman,
   onAssignPm,
   onOpenOwnerPicker,
   onSelectOwner,
 }: FileOwnershipBarProps) {
   const [pickerOpen, setPickerOpen] = useState(false);
-  const showErrorOnly = unsentCount === 0 && !lastBatchSent && Boolean(ownerError || batchError);
-  if (unsentCount === 0 && !lastBatchSent && !showErrorOnly) return null;
+  const showErrorOnly = unsentCount === 0 && !lastSend && Boolean(ownerError || sendError);
+  if (unsentCount === 0 && !lastSend && !showErrorOnly) return null;
 
   const owner = ownership?.owner ?? null;
   const display = formatOwnerDisplay(owner);
@@ -132,28 +123,28 @@ export function FileOwnershipBar({
   if (showErrorOnly) {
     return (
       <div className="lens-file-batch-bar" data-state="unassigned" role="alert">
-        <span className="lens-file-batch-error">{ownerError ?? batchError}</span>
+        <span className="lens-file-batch-error">{ownerError ?? sendError}</span>
       </div>
     );
   }
 
-  if (lastBatchSent && (unsentCount === 0 || lastBatchSent.humanLocal)) {
-    const sentPlural = lastBatchSent.count === 1 ? "comment" : "comments";
-    const sentNotePlural = lastBatchSent.count === 1 ? "note" : "notes";
+  if (lastSend && (unsentCount === 0 || lastSend.humanLocal)) {
+    if (lastSend.humanLocal) {
+      const sentNotePlural = lastSend.count === 1 ? "note" : "notes";
+      return (
+        <div className="lens-file-batch-bar" data-state="sent" role="status">
+          <div className="lens-file-batch-meta">
+            <span className="lens-file-batch-badge">{`Saved ${lastSend.count} local ${sentNotePlural}`}</span>
+            <span className="lens-file-batch-provenance">
+              {`Stored locally for ${lastSend.ownerLabel} (no Nexus send)`}
+            </span>
+          </div>
+        </div>
+      );
+    }
     return (
       <div className="lens-file-batch-bar" data-state="sent" role="status">
-        <div className="lens-file-batch-meta">
-          <span className="lens-file-batch-badge">
-            {lastBatchSent.humanLocal
-              ? `Saved ${lastBatchSent.count} local ${sentNotePlural}`
-              : `Sent ${lastBatchSent.count} ${sentPlural} to ${lastBatchSent.ownerLabel}`}
-          </span>
-          <span className="lens-file-batch-provenance">
-            {lastBatchSent.humanLocal
-              ? `Stored locally for ${lastBatchSent.ownerLabel} (no Nexus send)`
-              : "Delivered via Nexus as 1 batch · replies land per thread"}
-          </span>
-        </div>
+        <FileSendOutcomes lastSend={lastSend} />
       </div>
     );
   }
@@ -181,9 +172,9 @@ export function FileOwnershipBar({
           ) : null}
           {renderPickOwnerControl()}
         </div>
-        {ownerError || batchError ? (
+        {ownerError || sendError ? (
           <div className="lens-file-batch-error" role="alert">
-            {ownerError ?? batchError}
+            {ownerError ?? sendError}
           </div>
         ) : null}
       </div>
@@ -221,95 +212,83 @@ export function FileOwnershipBar({
     );
   }
 
-  // Agent owner
-  const effectiveFresh = freshCount ?? unsentCount;
-  const effectiveRetry = retryCount;
-  const effectiveOther = otherOwnerCount;
-  const isRetryOnly = effectiveFresh === 0 && effectiveRetry > 0;
-  const isOtherOnly = effectiveFresh === 0 && effectiveRetry === 0 && effectiveOther > 0;
-  const canRetargetStuck = isOtherOnly && retargetableOtherCount > 0 && Boolean(onRetargetAndSendBatch);
-  const actionCount = isRetryOnly ? effectiveRetry : canRetargetStuck ? retargetableOtherCount : effectiveFresh;
-  const actionPlural = actionCount === 1 ? "comment" : "comments";
-  const freshDraftWord = effectiveFresh === 1 ? "draft" : "drafts";
-
+    // Agent owner: each waiting comment goes to the owner plus whom it @mentions, resolved at
+  // the click. An owner that is not a live agent now gets nothing (said so); the comments
+  // still go to whom they mention.
+  const ownerLive = Boolean(ownerTarget && isLiveTarget(ownerTarget));
   const storageProvenance =
     ownership?.source === "none" && autoPickReason
       ? `Auto-picked (${autoPickReason})`
       : ownership?.source === "mockup_owner"
         ? "Synced from legacy .mockup-owner"
         : "Stored in Lens for this file";
-  const sendDisabled = batchSending || !canDeliver || !ownerTarget || (isOtherOnly && !canRetargetStuck);
-  const unlinkedReason = !ownerTarget
-    ? `Owner not found — ${display} is not linked to this project. Pick an owner to send.`
-    : null;
-  const provenanceNote =
-    unlinkedReason ??
-    (canRetargetStuck
-      ? `Previous send to a retired or different agent failed — retarget to ${display} or clear`
-      : isOtherOnly
-        ? "Already started for another agent — retry from each comment's thread"
-        : effectiveFresh > 0 && effectiveRetry > 0
-          ? "Already-started comments stay on their own thread Retry"
-          : storageProvenance);
-  const badgeText = !ownerTarget
-    ? `${unsentCount} ${draftWord} · owner not found`
-    : canRetargetStuck
-      ? `${retargetableOtherCount} stuck · ready to retarget`
-      : isOtherOnly
-        ? `${effectiveOther} started for another agent`
-        : isRetryOnly
-          ? `${effectiveRetry} to retry`
-          : effectiveRetry > 0
-            ? `${effectiveFresh} ${freshDraftWord} · ${effectiveRetry} to retry`
-            : `${effectiveFresh} ${freshDraftWord}`;
-  const buttonText = batchSending
-    ? `${isRetryOnly ? "Retrying" : canRetargetStuck ? "Retargeting" : "Sending"} ${actionCount} ${actionPlural}…`
-    : canRetargetStuck
-      ? `Retarget & send ${retargetableOtherCount} ${actionPlural} to ${display}`
-      : isOtherOnly
-        ? "Retry from thread"
-        : isRetryOnly
-          ? `Retry ${effectiveRetry} ${actionPlural} to ${display}`
-          : `Send ${effectiveFresh} ${actionPlural} to ${display}`;
+  const provenanceNote = ownerLive
+    ? `${storageProvenance} · each comment goes to ${display} and whom it mentions`
+    : `The owner ${display} isn't a live agent, so it won't get these. Pick an owner, or send to whom they mention.`;
+  const badgeText = ownerLive
+    ? `${unsentCount} ${draftWord}`
+    : `${unsentCount} ${draftWord} · owner not reachable`;
+  const buttonText = sending
+    ? `Sending ${unsentCount} ${plural}…`
+    : ownerLive
+      ? `Send ${unsentCount} ${plural} to ${display}`
+      : `Send ${unsentCount} ${plural} to whom they mention`;
 
   return (
-    <div className="lens-file-batch-bar" data-state={ownerTarget ? "draft" : "unassigned"}>
+    <div className="lens-file-batch-bar" data-state={ownerLive ? "draft" : "unassigned"}>
       <div className="lens-file-batch-meta">
         <span className="lens-file-batch-badge">{badgeText}</span>
         <span className="lens-file-batch-provenance">{provenanceNote}</span>
       </div>
       <div className="lens-file-batch-actions">
-        {!ownerTarget ? (
-          renderPickOwnerControl()
-        ) : (
-          <>
-            {canRetargetStuck && onClearStuck ? (
-              <button
-                type="button"
-                className="lens-file-batch-btn"
-                disabled={batchSending}
-                onClick={onClearStuck}
-              >
-                Clear
-              </button>
-            ) : null}
-            <button
-              type="button"
-              className="lens-file-batch-btn"
-              data-variant="primary"
-              disabled={sendDisabled}
-              onClick={canRetargetStuck ? onRetargetAndSendBatch : onSendBatch}
-            >
-              {buttonText}
-            </button>
-          </>
-        )}
+        {!ownerLive ? renderPickOwnerControl() : null}
+        <button
+          type="button"
+          className="lens-file-batch-btn"
+          data-variant="primary"
+          disabled={sending || !canSend || unsentCount === 0}
+          onClick={onSend}
+        >
+          {buttonText}
+        </button>
       </div>
-      {ownerError || batchError ? (
+      {lastSend && !lastSend.humanLocal ? <FileSendOutcomes lastSend={lastSend} /> : null}
+      {ownerError || sendError ? (
         <div className="lens-file-batch-error" role="alert">
-          {ownerError ?? batchError}
+          {ownerError ?? sendError}
         </div>
       ) : null}
     </div>
+  );
+}
+
+const at = (label: string) => `@${label.replace(/^@/, "").trim()}`;
+
+/**
+ * Per comment, Nexus's own answer: "Sent to @a @b", each "Not sent to @c: <Nexus's error>",
+ * and who it did not go to ("@ghost isn't a live agent."). Data only: nothing to retry.
+ */
+export function FileSendOutcomes({ lastSend }: { lastSend: FileLastSend }) {
+  return (
+    <ul className="lens-file-batch-outcomes" aria-label="What was sent">
+      {lastSend.results.map((result) => (
+        <li key={result.entryId} className="lens-file-batch-outcome" data-entry={result.entryId}>
+          <span className="lens-file-batch-outcome-alias">{result.threadAlias}</span>
+          {result.sent.length ? (
+            <span className="lens-file-batch-outcome-sent">{`Sent to ${result.sent.map(at).join(" ")}`}</span>
+          ) : null}
+          {result.failed.map(({ label, error }) => (
+            <span key={`failed-${label}`} className="lens-file-batch-error" role="alert">
+              {`Not sent to ${at(label)}: ${error}`}
+            </span>
+          ))}
+          {result.unreachable.map((reason) => (
+            <span key={`unreachable-${reason}`} className="lens-file-batch-error" role="alert">
+              {reason}
+            </span>
+          ))}
+        </li>
+      ))}
+    </ul>
   );
 }

@@ -384,6 +384,9 @@ const chosenLineDecoration = Decoration.line({ class: "cm-lens-chosen-line" });
 const chosenGutterMarker = new (class extends GutterMarker {
   elementClass = "cm-lens-chosen-gutter";
 })();
+const endpointMarker = new (class extends GutterMarker {
+  elementClass = "cm-lens-chosen-gutter cm-lens-range-end";
+})();
 
 function chosenDecorations(state: EditorState): DecorationSet {
   const range = chosenLines(state);
@@ -400,7 +403,8 @@ function chosenGutter(state: EditorState): RangeSet<GutterMarker> {
   if (!range) return RangeSet.empty;
   const marks: Range<GutterMarker>[] = [];
   for (let line = range.start; line <= range.end; line += 1) {
-    marks.push(chosenGutterMarker.range(state.doc.line(line).from));
+    const marker = line === range.start || line === range.end ? endpointMarker : chosenGutterMarker;
+    marks.push(marker.range(state.doc.line(line).from));
   }
   return RangeSet.of(marks);
 }
@@ -418,6 +422,87 @@ const dragPlugin = ViewPlugin.fromClass(
     }
   },
 );
+
+// Touch uses the line-number strip, never contentDOM. Capture on the strip
+// itself: CodeMirror can recycle the originating number while we scroll.
+function startTouchRange(view: EditorView, line: number, down: PointerEvent) {
+  const strip = down.currentTarget as HTMLElement;
+  const drag = view.plugin(dragPlugin);
+  if (!drag || down.pointerType !== "touch" || !down.isPrimary || !lineCommentsAvailable(view) ||
+      !view.dom.ownerDocument.documentElement.hasAttribute("data-lens-phone")) return false;
+  drag.stop?.();
+  const win = strip.ownerDocument.defaultView!;
+  const doc = view.state.doc;
+  const previous = view.state.field(choiceField)?.selected ? null : chosenLines(view.state);
+  const single = previous && previous.start === previous.end ? previous.start : null;
+  const endpoint = previous && line === previous.start ? previous.end
+    : previous && line === previous.end ? previous.start : line;
+  let moved = false;
+  let y = down.clientY;
+  let frame = 0;
+  let head = line;
+  const choose = (anchor: number, head: number) =>
+    view.dispatch({ effects: setLineChoice.of({ anchor, head }) });
+  const stop = () => {
+    win.cancelAnimationFrame(frame);
+    strip.removeEventListener("pointermove", move);
+    strip.removeEventListener("pointerup", end);
+    strip.removeEventListener("pointercancel", cancel);
+    strip.removeEventListener("lostpointercapture", cancel);
+    win.removeEventListener("blur", stop);
+    drag.stop = null;
+    if (strip.hasPointerCapture(down.pointerId)) strip.releasePointerCapture(down.pointerId);
+  };
+  const follow = () => {
+    frame = 0;
+    if (view.state.doc !== doc || !lineCommentsAvailable(view)) return stop();
+    const scroller = view.scrollDOM;
+    const box = scroller.getBoundingClientRect();
+    const edge = Math.min(32, box.height / 5);
+    const speed = Math.max(0, y - box.bottom + edge) - Math.max(0, box.top + edge - y);
+    if (speed && (speed < 0 ? scroller.scrollTop > 0 :
+        scroller.scrollTop + scroller.clientHeight < scroller.scrollHeight - 1)) {
+      scroller.scrollTop += Math.sign(speed) * Math.min(16, Math.ceil(Math.abs(speed) / 3));
+      frame = win.requestAnimationFrame(follow);
+    }
+    const next = lineOf(view, view.lineBlockAtHeight(Math.max(box.top, Math.min(y, box.bottom)) - view.documentTop));
+    if (head !== next) {
+      head = next;
+      choose(endpoint, head);
+    }
+  };
+  function move(event: PointerEvent) {
+    if (event.pointerId !== down.pointerId) return;
+    y = event.clientY;
+    if (!moved && Math.abs(y - down.clientY) < 5) return;
+    moved = true;
+    if (!frame) follow();
+  }
+  function end(event: PointerEvent) {
+    if (event.pointerId !== down.pointerId) return;
+    if (view.state.doc === doc && lineCommentsAvailable(view)) {
+      if (moved) {
+        win.cancelAnimationFrame(frame);
+        y = event.clientY;
+        follow();
+      } else if (single === line) view.dispatch({ effects: setLineChoice.of(null) });
+      else if (single) choose(single, line);
+    }
+    stop();
+  }
+  function cancel(event: PointerEvent) {
+    if (event.pointerId === down.pointerId) stop();
+  }
+  strip.setPointerCapture(down.pointerId);
+  strip.addEventListener("pointermove", move);
+  strip.addEventListener("pointerup", end);
+  strip.addEventListener("pointercancel", cancel);
+  strip.addEventListener("lostpointercapture", cancel);
+  win.addEventListener("blur", stop);
+  drag.stop = stop;
+  choose(endpoint, line);
+  return true; // prevent the compatibility mousedown from toggling the choice
+}
 
 function startDrag(view: EditorView, anchor: number) {
   const drag = view.plugin(dragPlugin);
@@ -529,6 +614,11 @@ function commentControl(
     add.title = blocked;
     add.setAttribute("aria-disabled", "true");
   }
+  if (view.state.field(choiceField, false)?.selected && document.documentElement.hasAttribute("data-lens-phone")) {
+    add.dataset.selection = "true";
+    add.append("Comment");
+    add.addEventListener("pointerdown", event => event.preventDefault());
+  }
   row.append(add);
   dom.addEventListener("keydown", (event) => {
     if (event.key !== "Escape") return;
@@ -553,7 +643,7 @@ function controlFor(state: EditorState, previous: Tooltip | null): Tooltip | nul
   const threads = lineThreadsNow(state)
     .filter((thread) => thread.start >= range.start && thread.start <= range.end)
     .sort((a, b) => a.start - b.start);
-  const key = JSON.stringify([range.start, range.end, head, pos, blocked, threads.map((thread) => [thread.alias, thread.drift])]);
+  const key = JSON.stringify([range.start, range.end, head, pos, blocked, state.field(choiceField, false)?.selected, threads.map((thread) => [thread.alias, thread.drift])]);
   if (previous && controlKeys.get(previous) === key) return previous;
   const tooltip: Tooltip = { pos, strictSide: true, create: (view) => commentControl(view, range, head, blocked, threads) };
   controlKeys.set(tooltip, key);
@@ -577,6 +667,9 @@ ACTIVE = [
   // lineNumbers config's handlers and draws the gutter once).
   lineNumbers({
     domEventHandlers: {
+      pointerdown(view, block, event) {
+        return startTouchRange(view, lineOf(view, block), event as PointerEvent);
+      },
       mousedown(view, block, event) {
         const mouse = event as MouseEvent;
         if (mouse.button !== 0 || !lineCommentsAvailable(view)) return false;

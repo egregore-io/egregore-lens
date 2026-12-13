@@ -56,6 +56,27 @@ afterEach(() => {
 });
 
 describe("WaitingAgentToast", () => {
+  it.each(["Allow", "Allow for session", "Decline"])("answers a generic permission directly: %s", async (label) => {
+    const request = waiting("tool", "permission");
+    const labels = { a: "Allow", s: "Allow for session", d: "Decline", cancel: "Cancel request" };
+    const offer = {
+      ...request,
+      toastActions: ["a", "s", "d"],
+      control: {
+        ...request.control, purpose: "tool_permission" as const, allowedActions: Object.keys(labels),
+        presentation: { ...request.control.presentation!, kind: "permission" as const, actionLabels: labels },
+      },
+    };
+    const open = vi.fn();
+    render(<WaitingAgentToast requests={[offer]} onOpenRequest={open} />);
+    expect(screen.queryByText("Cancel request")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: label }));
+    await waitFor(() => expect(request.control.respond).toHaveBeenCalledWith(
+      Object.keys(labels).find(id => labels[id as keyof typeof labels] === label),
+    ));
+    expect(open).not.toHaveBeenCalled();
+  });
+
   it("lists each request, starts with the newest, and switches by arrow or avatar", () => {
     const old = waiting("ray", "command", { openedAtMs: 1 });
     const middle = waiting("prism", "command", { openedAtMs: 2 });

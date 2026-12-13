@@ -31,90 +31,7 @@ function broadcastAutoApproveChanged(scope: AutoApproveScope, state: State): voi
   );
 }
 
-/** Quiet header status reader: tracks whether auto-approve is enabled for the exact lane. */
-export function useAgentAutoApproveEnabled(
-  ctx: Pick<PluginContext, "backend" | "events"> | null | undefined,
-  scope: AutoApproveScope | null,
-  scopeKey?: string,
-): boolean {
-  const gatewayUrl = scope?.gatewayUrl ?? "";
-  const agentId = scope?.agentId ?? "";
-  const sessionId = scope?.sessionId ?? "";
-  const node = scope?.node;
-  const active = Boolean(ctx?.backend && gatewayUrl && agentId && sessionId);
-  const [enabled, setEnabled] = useState(false);
-  const revisionSeen = useRef(-1);
-
-  useEffect(() => {
-    if (!active || !ctx?.backend) {
-      setEnabled(false);
-      revisionSeen.current = -1;
-      return;
-    }
-    let cancelled = false;
-    revisionSeen.current = -1;
-    setEnabled(false);
-    const currentScope: AutoApproveScope = {
-      gatewayUrl,
-      agentId,
-      sessionId,
-      ...(node ? { node } : {}),
-    };
-
-    const off = ctx.events?.on<{ kind?: string; revision?: number }>("hook-requests", (event) => {
-      const revision = event?.revision;
-      if (
-        event?.kind !== "auto-approve-reset" ||
-        typeof revision !== "number" ||
-        !Number.isSafeInteger(revision) ||
-        revision <= revisionSeen.current
-      ) {
-        return;
-      }
-      revisionSeen.current = revision;
-      if (!cancelled) setEnabled(false);
-    });
-
-    const onChanged = (event: Event) => {
-      if (!(event instanceof CustomEvent) || !event.detail) return;
-      const detail = event.detail as AutoApproveChangedDetail;
-      if (!sameScope(detail.scope, currentScope)) return;
-      if (detail.revision < revisionSeen.current) return;
-      revisionSeen.current = detail.revision;
-      if (!cancelled) setEnabled(detail.enabled === true);
-    };
-    if (typeof window !== "undefined") {
-      window.addEventListener(AUTO_APPROVE_CHANGED_EVENT, onChanged);
-    }
-
-    void ctx.backend
-      .invoke<State>("agent_auto_approve_get", currentScope, { read: true })
-      .then(
-        (state) => {
-          if (cancelled || !state || typeof state.enabled !== "boolean") return;
-          if (typeof state.revision === "number" && state.revision >= revisionSeen.current) {
-            revisionSeen.current = state.revision;
-            setEnabled(state.enabled);
-          }
-        },
-        () => {
-          if (!cancelled) setEnabled(false);
-        },
-      );
-
-    return () => {
-      cancelled = true;
-      off?.();
-      if (typeof window !== "undefined") {
-        window.removeEventListener(AUTO_APPROVE_CHANGED_EVENT, onChanged);
-      }
-    };
-  }, [active, ctx, gatewayUrl, agentId, sessionId, node, scopeKey]);
-
-  return active && enabled;
-}
-
-export function AgentAutoApprove({ ctx, scope }: { ctx: PluginContext; scope: AutoApproveScope }) {
+export function AgentAutoApprove({ ctx, scope, compact }: { ctx: PluginContext; scope: AutoApproveScope; compact?: boolean }) {
   const { gatewayUrl, agentId, sessionId, node } = scope;
   const [setting, setSetting] = useState<State | null>(null);
   const [busy, setBusy] = useState(false);
@@ -123,7 +40,6 @@ export function AgentAutoApprove({ ctx, scope }: { ctx: PluginContext; scope: Au
   const revisionSeen = useRef(-1);
 
   useEffect(() => {
-    const load = ++operation.current;
     revisionSeen.current = -1;
     setSetting(null);
     setBusy(false);
@@ -134,37 +50,46 @@ export function AgentAutoApprove({ ctx, scope }: { ctx: PluginContext; scope: Au
       sessionId,
       ...(node ? { node } : {}),
     };
+    function refresh() {
+      const load = ++operation.current;
+      void ctx.backend.invoke<State>("agent_auto_approve_get", currentScope, { read: true }).then(state => {
+        if (operation.current !== load) return;
+        if (!state || typeof state.enabled !== "boolean" || !Number.isSafeInteger(state.revision)
+            || state.revision < revisionSeen.current) {
+          setFailed(true);
+          return;
+        }
+        revisionSeen.current = state.revision;
+        setSetting(state);
+      }, () => {
+        if (operation.current === load) setFailed(true);
+      });
+    }
     const off = ctx.events?.on<{ kind?: string; revision?: number }>("hook-requests", (event) => {
       const revision = event?.revision;
       if (event?.kind !== "auto-approve-reset" || typeof revision !== "number" ||
           !Number.isSafeInteger(revision) || revision <= revisionSeen.current) return;
       revisionSeen.current = revision;
-      ++operation.current;
       setBusy(false);
       setFailed(false);
-      setSetting({ enabled: false, revision });
+      setSetting(null);
+      refresh();
     });
     const onChanged = (event: Event) => {
       if (!(event instanceof CustomEvent) || !event.detail) return;
       const detail = event.detail as AutoApproveChangedDetail;
       if (!sameScope(detail.scope, currentScope)) return;
       if (detail.revision < revisionSeen.current) return;
+      ++operation.current;
+      setBusy(false);
+      setFailed(false);
       revisionSeen.current = detail.revision;
       setSetting({ enabled: detail.enabled === true, revision: detail.revision });
     };
     if (typeof window !== "undefined") {
       window.addEventListener(AUTO_APPROVE_CHANGED_EVENT, onChanged);
     }
-    void ctx.backend.invoke<State>(
-      "agent_auto_approve_get", { gatewayUrl, agentId, sessionId, node }, { read: true },
-    ).then((state) => {
-      if (operation.current === load) {
-        revisionSeen.current = state.revision;
-        setSetting(state);
-      }
-    }, () => {
-      if (operation.current === load) setFailed(true);
-    });
+    refresh();
     return () => {
       ++operation.current;
       off?.();
@@ -179,10 +104,12 @@ export function AgentAutoApprove({ ctx, scope }: { ctx: PluginContext; scope: Au
     <div className="nx-auto-approve-setting" data-testid="nexus-agent-auto-approve-setting">
       <label
         className="nx-auto-approve-label"
-        title="Lets Lens choose Allow once for this agent while connected. Resets when Gateway authority changes or Lens closes."
+        title="Auto-approve permission requests for this agent in Nexus"
       >
         <input
           type="checkbox"
+          role="switch"
+          aria-label={compact ? "Auto-accept" : "Auto-approve permission requests"}
           checked={setting?.enabled === true}
           disabled={busy || !setting}
           onChange={(event) => {
@@ -205,8 +132,7 @@ export function AgentAutoApprove({ ctx, scope }: { ctx: PluginContext; scope: Au
               if (operation.current === write) setBusy(false);
             });
           }}
-        />{" "}
-        Auto-approve permission requests
+        />
       </label>
       {failed && <span role="status" className="nx-auto-approve-error">Auto-approve setting unavailable</span>}
     </div>

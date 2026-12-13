@@ -111,6 +111,8 @@ describe("lane channel", () => {
       await Promise.resolve();
       await Promise.resolve();
       send.mockClear();
+      page.dispatchEvent(Object.assign(new Event("pagehide"), { persisted: true }));
+      expect(send).not.toHaveBeenCalled();
       page.dispatchEvent(new Event("pagehide"));
       const released = send.mock.calls.filter(([name]) => name === "lanes.unsubscribe").map(([, args]) => args);
       expect(released).toEqual([{ channel_id: "c4" }, { channel_id: "c5" }]);   // sent at once, not deferred

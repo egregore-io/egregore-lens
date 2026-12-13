@@ -21,6 +21,8 @@ export type LineRange = { start: number; end: number };
 
 /** One answerable list item of a message. */
 export type ListItemSourceText = {
+  /** Unset for list items. Prose blocks carry no list marker. */
+  kind?: "paragraph" | "heading";
   /** The item's own lines in the message's shown text (1-based, inclusive). */
   start: number;
   end: number;
@@ -130,9 +132,14 @@ function topLevelIndent(line: string): { indent: number; marker: string } | null
  */
 export function listItemText(
   lines: readonly string[],
-  item: Pick<ListItemSourceText, "start" | "end" | "depth" | "parentStart" | "omitted">,
+  item: Pick<ListItemSourceText, "kind" | "start" | "end" | "depth" | "parentStart" | "omitted">,
 ): { text: string; marker: string } | null {
   if (item.start < 1 || item.end < item.start || item.end > lines.length) return null;
+  if (item.kind) {
+    if (item.depth !== 1 || item.parentStart !== undefined || item.omitted) return null;
+    const text = lines.slice(item.start - 1, item.end).join("\n");
+    return text.trim() ? { text, marker: "" } : null;
+  }
   const omitted = item.omitted ?? [];
   const own = lines
     .slice(item.start - 1, item.end)

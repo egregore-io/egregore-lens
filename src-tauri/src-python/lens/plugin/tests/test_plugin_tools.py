@@ -106,11 +106,13 @@ def _caller(
     session_id: str | None = "sess-1",
     origin: str = "local",
     project_id: str | None = None,
+    role: str | None = None,
 ) -> PluginToolCaller:
     return PluginToolCaller(
         agent_id=agent_id,
         name=name,
         session_id=session_id,
+        role=role,
         origin=origin,  # type: ignore[arg-type]
         project_id=project_id,
     )
@@ -741,8 +743,8 @@ async def test_action_board_full_lifecycle_and_agent_attribution(
     action_board_registry: PluginToolRegistry,
 ) -> None:
     app = FakeAppHandle()
-    nel = _caller("agent-nel", "Nel", session_id="s-nel")
-    agent_caller = _caller("agent-bravo", "Bravo", session_id="s-bravo")
+    nel = _caller("agent-nel", "Nel", session_id="s-nel", role="pm")
+    agent_caller = _caller("agent-bravo", "Bravo", session_id="s-bravo", role="agent")
 
     # No grants or rules needed: local agents execute directly with attribution!
     # 1. Create two tickets attributed to Nel
@@ -785,7 +787,16 @@ async def test_action_board_full_lifecycle_and_agent_attribution(
     assert searched["structuredContent"]["total"] == 1
     assert searched["structuredContent"]["items"][0]["ref"] == "T-1"
 
-    # 3. Update status, fields, and note — attributed to Nel
+    # 3. O12: non-PM agent caller (Bravo) is refused start/pause; PM (Nel) succeeds
+    with pytest.raises(PluginToolError) as pm_only_exc:
+        await action_board_registry.call_tool(
+            "action_board__update_item",
+            {"itemId": "T-1", "status": "in_progress"},
+            agent_caller,
+            app_handle=app,
+        )
+    assert pm_only_exc.value.error_code == "PM_ONLY"
+
     upd = await action_board_registry.call_tool(
         "action_board__update_item",
         {

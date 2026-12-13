@@ -195,7 +195,11 @@ export function statusGroups(items: readonly ActionItem[], ctx: ListContext, inc
     }));
 }
 
-export function assigneeGroups(items: readonly ActionItem[]): ListGroup[] {
+/**
+ * One group per stored owner id. `nameOf` (T-981 r2.1, the owner resolver) gives the group's
+ * label and its order; without it the id is the label.
+ */
+export function assigneeGroups(items: readonly ActionItem[], nameOf?: (item: ActionItem) => string): ListGroup[] {
   const owners = new Map<string, ActionItem[]>();
   for (const item of items) {
     const id = item.assignee.id;
@@ -203,11 +207,12 @@ export function assigneeGroups(items: readonly ActionItem[]): ListGroup[] {
     if (group) group.push(item);
     else owners.set(id, [item]);
   }
-  return [...owners.entries()].sort(([a], [b]) =>
+  const named = (id: string, rows: readonly ActionItem[]) => (id && nameOf ? nameOf(rows[0]!) || id : id);
+  return [...owners.entries()].sort(([a, rowsA], [b, rowsB]) =>
     Number(!isPersonAssignee(a)) - Number(!isPersonAssignee(b))
-    || Number(a === "") - Number(b === "") || a.localeCompare(b))
+    || Number(a === "") - Number(b === "") || named(a, rowsA).localeCompare(named(b, rowsB)) || a.localeCompare(b))
     .map(([id, rows]) => ({
-      id: `assignee:${id}`, kind: "assignee", assignee: id, label: isPersonAssignee(id) ? "You" : id || "No one",
+      id: `assignee:${id}`, kind: "assignee", assignee: id, label: isPersonAssignee(id) ? "You" : named(id, rows) || "No one",
       rows: rows.sort(byTriageOrder), foldedByDefault: false,
     }));
 }

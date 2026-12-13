@@ -6,7 +6,7 @@ import { AgentAutoApprove } from "./AgentAutoApprove";
 
 afterEach(cleanup);
 
-it("loads the agent's unset preference as off and sends both changes to the captured lane", async () => {
+it("loads the agent's saved preference from Gateway and sends both changes to the captured lane", async () => {
   const scope = { gatewayUrl: "http://127.0.0.1:2", agentId: "kernel", sessionId: "s_fixture", node: "fixture" };
   const invoke = vi.fn()
     .mockResolvedValueOnce({ enabled: false, revision: 0 })
@@ -14,7 +14,7 @@ it("loads the agent's unset preference as off and sends both changes to the capt
     .mockResolvedValueOnce({ enabled: false, revision: 0 });
   const ctx = { backend: { invoke } } as unknown as PluginContext;
   render(<AgentAutoApprove scope={scope} ctx={ctx} />);
-  const toggle = await screen.findByRole<HTMLInputElement>("checkbox", { name: "Auto-approve permission requests" });
+  const toggle = await screen.findByRole<HTMLInputElement>("switch", { name: "Auto-approve permission requests" });
   expect(toggle.checked).toBe(false);
   expect(invoke).toHaveBeenNthCalledWith(1, "agent_auto_approve_get", scope, { read: true });
 
@@ -29,7 +29,8 @@ it("loads the agent's unset preference as off and sends both changes to the capt
 
 it("reflects a backend authority reset without remounting the lane", async () => {
   const scope = { gatewayUrl: "http://127.0.0.1:2", agentId: "kernel", sessionId: "s_fixture" };
-  const invoke = vi.fn().mockResolvedValue({ enabled: true, revision: 0 });
+  const invoke = vi.fn().mockResolvedValueOnce({ enabled: true, revision: 0 })
+    .mockResolvedValueOnce({ enabled: false, revision: 1 });
   let receive: (event: unknown) => void = () => {};
   const ctx = { backend: { invoke }, events: {
     on: (_stream: string, listener: (event: unknown) => void) => {
@@ -38,10 +39,11 @@ it("reflects a backend authority reset without remounting the lane", async () =>
     },
   } } as unknown as PluginContext;
   render(<AgentAutoApprove scope={scope} ctx={ctx} />);
-  const toggle = await screen.findByRole<HTMLInputElement>("checkbox");
+  const toggle = await screen.findByRole<HTMLInputElement>("switch");
   expect(toggle.checked).toBe(true);
   act(() => receive({ kind: "auto-approve-reset", revision: 1 }));
-  await waitFor(() => expect(toggle.checked).toBe(false));
+  expect((await screen.findByRole<HTMLInputElement>("switch")).checked).toBe(false);
+  expect(invoke).toHaveBeenCalledTimes(2);
 });
 
 it("ignores a pre-reset toggle reply and uses the new authority revision on a fresh click", async () => {
@@ -53,6 +55,7 @@ it("ignores a pre-reset toggle reply and uses the new authority revision on a fr
   const invoke = vi.fn()
     .mockResolvedValueOnce({ enabled: false, revision: 1 })
     .mockReturnValueOnce(oldWrite)
+    .mockResolvedValueOnce({ enabled: false, revision: 2 })
     .mockResolvedValueOnce({ enabled: true, revision: 2 });
   let receive: (event: unknown) => void = () => {};
   const ctx = { backend: { invoke }, events: {
@@ -62,17 +65,18 @@ it("ignores a pre-reset toggle reply and uses the new authority revision on a fr
     },
   } } as unknown as PluginContext;
   render(<AgentAutoApprove scope={scope} ctx={ctx} />);
-  const toggle = await screen.findByRole<HTMLInputElement>("checkbox");
+  const toggle = await screen.findByRole<HTMLInputElement>("switch");
   fireEvent.click(toggle);
   expect(toggle.disabled).toBe(true);
 
   act(() => receive({ kind: "auto-approve-reset", revision: 2 }));
   await act(async () => finishOldWrite({ enabled: true, revision: 1 }));
-  expect(toggle.checked).toBe(false);
-  expect(toggle.disabled).toBe(false);
+  const fresh = await screen.findByRole<HTMLInputElement>("switch");
+  expect(fresh.checked).toBe(false);
+  expect(fresh.disabled).toBe(false);
 
-  fireEvent.click(toggle);
-  await waitFor(() => expect(toggle.checked).toBe(true));
+  fireEvent.click(fresh);
+  await waitFor(() => expect(fresh.checked).toBe(true));
   expect(invoke).toHaveBeenLastCalledWith("agent_auto_approve_set", { ...scope, enabled: true, revision: 2 });
 });
 
@@ -83,7 +87,7 @@ it("renders as a settings control (never an .nx-banner) and is absent from Conve
   const invoke = vi.fn().mockResolvedValue({ enabled: false, revision: 0 });
   const ctx = { backend: { invoke } } as unknown as PluginContext;
   const { container } = render(<AgentAutoApprove scope={scope} ctx={ctx} />);
-  await screen.findByRole("checkbox", { name: "Auto-approve permission requests" });
+  await screen.findByRole("switch", { name: "Auto-approve permission requests" });
   expect(container.querySelector(".nx-banner")).toBeNull();
   expect(container.querySelector(".nx-auto-approve-setting")).not.toBeNull();
 

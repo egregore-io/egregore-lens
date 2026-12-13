@@ -5,7 +5,7 @@
 // T-910: the lone main pane's row used to be seated in the app header's title
 // pill; every pane now draws its own row (main-v3), and the row extras
 // (WorkbenchTileRowExtras) carry the contribution's header controls to it.
-import { act, cleanup, render, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ComponentType, ReactNode } from "react";
 import type { RegisteredExtension, SurfaceHeaderFactory } from "@/ports";
@@ -28,6 +28,7 @@ import { WorkbenchEngineProvider } from "@/stores/workbench/engine";
 import { createTestRuntime, LensRuntimeProvider } from "@/runtime";
 import { markNavDriven } from "@/ui/workbench/contracts/conformanceGate";
 import { AppHeader } from "./AppHeader";
+import { useSurfaceHeader } from "@/ui/workbench/frame/surfaceHeader";
 import { TiledLayout } from "@/ui/workbench/layout";
 import { WorkbenchTileRowExtras } from "./WorkbenchTileRowExtras";
 
@@ -74,7 +75,7 @@ function WorkArea() {
   const layout = useLayoutPort();
   return (
     <WorkbenchTileRowExtras>
-      <TiledLayout port={layout} renderSurface={(surface) => <div>{surface.title} body</div>} />
+      <TiledLayout port={layout} renderSurface={(surface) => surface.kind === "mockups" ? <ReviewToolbar /> : <div>{surface.title} body</div>} />
     </WorkbenchTileRowExtras>
   );
 }
@@ -438,4 +439,57 @@ describe("the header's rail edge lets real presses reach the left rail's spine",
     );
     expectNoDragOverRail();
   });
+});
+
+const reviewHeader = {
+  identity: { title: "Design review" },
+  items: [{ id: "notes", kind: "item" as const, label: "Notes", content: <button>Notes</button> }],
+};
+function ReviewToolbar() {
+  useSurfaceHeader(reviewHeader);
+  return <div>Mock-up canvas</div>;
+}
+
+function openReview() {
+  let probe!: Probe;
+  const view = render(<Shell onProbe={next => { probe = next; }}><AppHeader /></Shell>);
+  function open(kind: "files" | "browser" | "mockups", title: string) {
+    act(() => { probe.layout.openSurface({ kind, title, regionAffinity: "right", placement: "tab" }); });
+    return probe.layout.state.regions.right.activeSurfaceId!;
+  }
+  const files = open("files", "Files");
+  open("browser", "Browser");
+  act(() => probe.layout.focusSurface(files));
+  const review = open("mockups", "Mock-ups");
+  return { view, files, review, layout: () => probe.layout };
+}
+
+it("keeps sibling tabs in the right strip and seats the Mock-ups toolbar below it", () => {
+  const { view, files, layout } = openReview();
+  const tabs = [...view.container.querySelectorAll('.lens-header-side-tabs [role="tab"]')];
+  const tab = (title: string) => tabs.find(el => el.textContent?.includes(title))!;
+  expect(tab("Mock-ups").getAttribute("aria-selected")).toBe("true");
+  expect(tab("Browser")).toBeDefined();
+  // JSDOM does not compute flex widths. The wide review row must never
+  // compete with the strip for its width, even when the tabs remain mounted.
+  expect(view.getByText("Notes").closest(".lens-header-side-tab-area")).toBeNull();
+  expect(view.getByText("Notes").closest('[data-surface-frame="rail"]')).not.toBeNull();
+  fireEvent.click(tab("Files"));
+  expect(layout().state.regions.right.activeSurfaceId).toBe(files);
+});
+
+it("Back returns to the previous right tab while preserving Mock-ups", () => {
+  const { files, review, layout } = openReview();
+  fireEvent.keyDown(window, { key: "ArrowLeft", altKey: true });
+  expect(layout().state.regions.right.activeSurfaceId).toBe(files);
+  expect(layout().state.surfaces[review]).toBeDefined();
+});
+
+it("does not refocus a closed return target or discard the review", () => {
+  const { view, files, review, layout } = openReview();
+  act(() => layout().closeSurface(files));
+  fireEvent.click(view.getByRole("button", { name: "Back from Mock-ups" }));
+  expect(layout().state.regions.right.mode).not.toBe("open");
+  expect(layout().state.surfaces[review]).toBeDefined();
+  expect(layout().state.surfaces[files]).toBeUndefined();
 });

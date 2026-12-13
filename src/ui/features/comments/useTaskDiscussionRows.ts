@@ -65,7 +65,7 @@ export function useTaskDiscussionRows<Row extends { taskId: string }>(
       unsubscribe = port.subscribe(({ subjectKind, subjectKey, change }) => {
         if (!active || (subjectKind && subjectKind !== "task") || (subjectKey && !keys.has(subjectKey))) return;
         // Delivery receipts and recipient changes do not alter the last speaker or the count.
-        if (change === "receipt" || change === "admitted" || change === "recipient_added" || change === "recipient_removed") return;
+        if (change === "receipt" || change === "addressed" || change === "recipient_added" || change === "recipient_removed") return;
         void refresh(subjectKey ? [subjectKey] : ids);
       });
     } catch {
@@ -147,7 +147,7 @@ export function useProjectDecisionDiscussions(projectId: string | null): Project
     try {
       unsubscribe = current.subscribe(({ subjectKind, change }) => {
         if (!active || (subjectKind && subjectKind !== "decision")) return;
-        if (change === "receipt" || change === "admitted" || change === "recipient_added" || change === "recipient_removed") return;
+        if (change === "receipt" || change === "addressed" || change === "recipient_added" || change === "recipient_removed") return;
         void refresh();
       });
     } catch {

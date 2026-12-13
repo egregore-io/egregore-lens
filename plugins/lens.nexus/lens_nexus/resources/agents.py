@@ -186,8 +186,10 @@ class AgentsResource(Resource):
         }
         if clean_node is not None:
             request_body["node"] = clean_node
-        if launch_config is not None:
-            request_body["launchConfig"] = launch_config
+        # Gateway's POST /api/v1/agents/:id/lifecycle uses a strict schema
+        # ({ sessionId, action } + optional remote node); never send launchConfig
+        # here or Nexus 8.3.17 rejects the request with 400 Unrecognized key.
+        _ = launch_config
         transport = await self._transport()
         payload = await transport.post(
             f"/api/v1/agents/{quote(exact_agent_id, safe='')}/lifecycle",

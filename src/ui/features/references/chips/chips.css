@@ -287,6 +287,39 @@ span.lens-refchip {
   --refchip-ink: var(--lens-md-code);
 }
 
+/* TH-564: keep data-chip=file for routing and middle truncation. The icon,
+   tint and accessible description identify the document; not the click path. */
+.lens-refchip:is([data-document-kind="repro"], [data-document-kind="rca"]) {
+  --doc-tint: var(--lens-project-orange);
+}
+.lens-refchip:is([data-document-kind="spec"], [data-document-kind="brief"], [data-document-kind="close"]) {
+  --doc-tint: var(--lens-project-blue);
+}
+.lens-refchip:is([data-document-kind="plan"], [data-document-kind="research"]) {
+  --doc-tint: var(--lens-tool-nexus);
+}
+.lens-refchip[data-document-kind="mockup"] { --doc-tint: var(--lens-project-purple); }
+.lens-refchip[data-document-kind="decision"] { --doc-tint: var(--lens-project-pink); }
+.lens-refchip:is([data-document-kind="report"], [data-document-kind="log"]) {
+  --doc-tint: var(--lens-project-green);
+}
+.lens-refchip[data-verdict="HOLD"] { --doc-tint: var(--lens-danger); }
+.lens-refchip[data-verdict="PASS"] { --doc-tint: var(--lens-good); }
+
+.lens-refchip.lens-refchip--file[data-document-kind] {
+  --doc-color: var(--doc-tint, var(--lens-md-code));
+  --refchip-fill: color-mix(in srgb, var(--doc-color) 18%, transparent);
+  --refchip-mark: color-mix(in srgb, var(--doc-color) 76%, var(--lens-text-primary));
+  --refchip-ink: color-mix(in srgb, var(--doc-color) 46%, var(--lens-text-primary));
+  color: var(--refchip-ink);
+  border-color: color-mix(in srgb, var(--doc-color) 26%, transparent);
+}
+
+:root[data-theme="light"] .lens-refchip--file[data-document-kind] {
+  --refchip-fill: color-mix(in srgb, var(--doc-color) 11%, transparent);
+  --refchip-mark: color-mix(in srgb, var(--doc-color) 56%, var(--lens-text-primary));
+}
+
 .lens-refchip--link {
   --refchip-fill: color-mix(in srgb, var(--lens-text-primary) 4%, transparent);
   --refchip-ink: var(--lens-text-muted);
@@ -2068,6 +2101,11 @@ code .lens-refchip .lens-refchip-avatar {
   margin: 6px 2px 2px;
 }
 
+.lens-channel-peek-comp > .lens-comments-mention-field {
+  flex: 1;
+  display: flex;
+}
+
 .lens-agent-peek-comp:focus-within {
   border-color: var(--lens-border-subtle);
   background: var(--lens-bg-secondary);
@@ -2438,6 +2476,8 @@ code .lens-refchip .lens-refchip-avatar {
 html[data-lens-phone] {
   & .lens-phone-sheet .lens-hovercard-content.lens-peek[data-peek] {
     --peek-max-height: max(218px, calc(var(--sheet-height) - var(--sheet-padding) - 29px));
+    /* Inline sheet content must sit below its close button, not at the desktop popover level. */
+    z-index: 0;
     flex: none;
     width: 100%; min-width: 0; max-width: 100%; max-height: var(--peek-max-height);
     border: 0; padding: 0; border-radius: 0; background: transparent;

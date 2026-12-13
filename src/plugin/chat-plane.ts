@@ -1,3 +1,4 @@
+import { bindSendTrace } from "@/lib/lensSendTrace";
 import type {
   ChatAddOnsContract,
   ChatContract,
@@ -110,6 +111,7 @@ export function createChatPlaneContract(
       const submit = async (chatInput: ChatInput) => {
         const preparedInput =
           input.composer.prepareSubmit?.(chatInput) ?? chatInput;
+        bindSendTrace(preparedInput.clientMessageId);
         const unsupportedAttachmentReason = attachmentCapability.available
           ? "This conversation cannot send image attachments."
           : (attachmentCapability.reason ??

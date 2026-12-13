@@ -73,6 +73,8 @@ type Entry = {
   state: ActionColumnsState;
   /** Operations issued on this entry, numbered in order (reads and writes). */
   issued: number;
+  /** Only overlapping retainers share this read. A change always starts a newer one. */
+  reading?: number;
   /** The number of the operation whose answer is shown; an older answer never replaces it. */
   shown: number;
   /** Writes sent and not answered: a read issued meanwhile may predate their commit. */
@@ -174,8 +176,10 @@ function read(owner: Visit, scope: string) {
   const entry = entryOf(owner, scope);
   const ticket = ++entry.issued;
   const duringWrite = entry.writing > 0;
+  entry.reading = ticket;
   Promise.resolve(owner.source.listColumns(scope)).then(
     (result) => {
+      if (entry.reading === ticket) entry.reading = undefined;
       if (!live(owner)) return;
       if (duringWrite) {
         entry.deferred = true;
@@ -186,6 +190,7 @@ function read(owner: Visit, scope: string) {
       publish(owner, entry, ticket, result);
     },
     () => {
+      if (entry.reading === ticket) entry.reading = undefined;
       if (!live(owner) || duringWrite || ticket <= entry.shown) return;
       entry.shown = ticket;
       entry.state = "unavailable";
@@ -331,7 +336,8 @@ function retain(owner: Visit, scopes: readonly string[]): () => void {
   for (const scope of scopes) {
     const count = counts.get(scope) ?? 0;
     counts.set(scope, count + 1);
-    if (count === 0 || entryOf(owner, scope).state !== "loaded") read(owner, scope);
+    const entry = entryOf(owner, scope);
+    if (count === 0 || (entry.state !== "loaded" && !entry.reading)) read(owner, scope);
   }
   return () => {
     for (const scope of scopes) {

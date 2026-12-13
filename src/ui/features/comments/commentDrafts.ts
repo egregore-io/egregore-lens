@@ -5,7 +5,8 @@
 // keyed by subject and thread, so text typed in one thread or subject never
 // shows in another.
 
-export type CommentDrafts = Readonly<Record<string, string>>;
+export type CommentVoiceContext = NonNullable<import("@/ports/chat/ChatPort").ChatInput["voiceContext"]>;
+export type CommentDrafts = Readonly<Record<string, string | { text: string; voiceContext: CommentVoiceContext }>>;
 
 export const NO_DRAFTS: CommentDrafts = Object.freeze({});
 
@@ -15,17 +16,19 @@ export function commentDraftKey(subjectIdentity: string, threadId: string | null
 }
 
 export function readCommentDraft(drafts: CommentDrafts, key: string): string {
-  return drafts[key] ?? "";
+  const draft = drafts[key];
+  return typeof draft === "string" ? draft : draft?.text ?? "";
 }
 
 export function editCommentDraft(
   drafts: CommentDrafts,
   key: string,
   text: string,
+  voiceContext?: CommentVoiceContext,
 ): CommentDrafts {
-  if (readCommentDraft(drafts, key) === text) return drafts;
+  if (!voiceContext && drafts[key] === text) return drafts;
   if (!text) return withoutKey(drafts, key);
-  return { ...drafts, [key]: text };
+  return { ...drafts, [key]: voiceContext ? { text, voiceContext } : text };
 }
 
 /**
@@ -52,7 +55,7 @@ export function settleCommentDraft(
   }
   if (!movedTo || movedTo === key || !current) return drafts;
   if (readCommentDraft(drafts, movedTo)) return drafts;
-  return { ...withoutKey(drafts, key), [movedTo]: current };
+  return { ...withoutKey(drafts, key), [movedTo]: drafts[key]! };
 }
 
 function withoutKey(drafts: CommentDrafts, key: string): CommentDrafts {

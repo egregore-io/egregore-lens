@@ -21,6 +21,27 @@ import {
   ProjectsHomeNeedsProvider,
 } from "./ProjectsHomeNeeds";
 
+/**
+ * Owner 12-10: no sticky membership. The Send names who this one comment goes to and never
+ * claims anyone "will receive later comments on this thread" (the retired join hover).
+ */
+function plainSend<T extends HTMLElement>(send: T, names: string): T {
+  // Its accessible name (an icon-only Send has no text of its own).
+  expect(send.getAttribute("aria-label") || send.textContent || "").toContain(names);
+  expect(send.getAttribute("title") ?? "").not.toMatch(/later comments/);
+  return send;
+}
+
+/** The test Nexus's Fleet: ray and triage are live agents (T-981: sends go to live agents only). */
+const LIVE_FLEET = {
+  getSnapshot: () => [
+    { linkId: "link-ray", label: "ray", state: "online" as const, agentId: "a_ray" },
+    { linkId: "link-triage", label: "triage", state: "online" as const, agentId: "a_triage" },
+  ],
+  subscribe: () => () => undefined,
+  refresh: async () => null,
+};
+
 const columns = vi.hoisted(() => ({ done: "finished" as string | null, active: "building" as string | null }));
 const nav = vi.hoisted(() => ({
   openTicketAnywhere: vi.fn<(...args: unknown[]) => "rail" | "popup" | "fallback">(() => "fallback"),
@@ -60,7 +81,7 @@ const comments = vi.hoisted(() => ({
   openThread: vi.fn(),
   appendComment: vi.fn(),
   addRecipient: vi.fn(),
-  admitForDelivery: vi.fn(),
+  addressEntry: vi.fn(),
   recordReceipt: vi.fn(),
   subscribe: () => () => {},
 }));
@@ -72,7 +93,7 @@ beforeEach(() => {
   comments.openThread.mockReset();
   comments.appendComment.mockReset();
   comments.addRecipient.mockReset();
-  comments.admitForDelivery.mockReset();
+  comments.addressEntry.mockReset();
   comments.recordReceipt.mockReset();
 });
 vi.mock("@/ports/comments/runtimeCommentsPort", async (original) => ({
@@ -263,6 +284,8 @@ it("shows the real discussion via CommentThreads with recipients and delivers re
         Render: () => null,
         open: () => null,
         fleetDeclaration: { kinds: ["nexus-agent"], label: "Nexus agent" },
+        // T-981 (Owner 12-10): a comment is sent only to a LIVE agent, so the linked agents are present.
+        fleet: LIVE_FLEET,
         commentDelivery: { send },
       });
     },
@@ -295,37 +318,43 @@ it("shows the real discussion via CommentThreads with recipients and delivers re
     });
     comments.addRecipient.mockImplementation(async () => {
       const row = {
-        id: "tr-1", projectId: "p", kind: "nexus-agent", source: "http://127.0.0.1:4100", targetId: "a_triage", label: "triage", removed: false,
+        id: "tr-1", projectId: "p", kind: "nexus-agent", source: "http://127.0.0.1:4100", targetId: "a_ray", label: "ray", removed: false,
       };
       registered.push(row);
       return row;
     });
-    comments.admitForDelivery.mockResolvedValue({
+    comments.addressEntry.mockResolvedValue({
       entryId: "e2",
       entryAlias: "TH-1#2",
-      replayed: false,
       recipients: [{
         snapshotId: "snap-1",
-        recipient: { projectId: "p", kind: "nexus-agent", source: "http://127.0.0.1:4100", targetId: "a_triage" },
-        label: "triage",
+        recipient: { projectId: "p", kind: "nexus-agent", source: "http://127.0.0.1:4100", targetId: "a_ray" },
+        label: "ray",
         deliveryState: null,
-        message: "[lens] Three",
+        message: "[lens] @ray Three",
       }],
     });
     view(needs([{ ...ticket, assignee: { type: "user", id: "a_ray" } }], [thread]));
     fireEvent.click(screen.getByRole("button", { name: "Lens, Layouts" }));
     expect(await screen.findByText("How many columns?")).toBeTruthy();
-    // Defaults to the asking agent (triage) ahead of the PM (ray).
-    expect(await screen.findByRole("button", { name: "Change recipient: triage" })).toBeTruthy();
+    // Owner 12-10: the reply goes to the task's owner, its assignee ray, whose chip LEADS the
+    // field while writing; the asking agent (triage) is no default (no recipient picker).
+    const field = await screen.findByRole<HTMLTextAreaElement>("textbox", { name: "Comment on TH-1" });
+    expect(screen.queryByRole("button", { name: /^Change recipient/ })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Open" }));
     expect(nav.openTaskTabReplacing).toHaveBeenCalledWith("T-1", null, "th");
     fireEvent.change(screen.getByRole("textbox", { name: "Comment on TH-1" }), { target: { value: "Three" } });
-    fireEvent.click(screen.getByRole("button", { name: "Add triage to thread and send" }));
+    await waitFor(() => expect([...field.closest(".lens-comments-mention-field")!
+      .querySelectorAll(".lens-comments-mention-ink .lens-comments-mention-chip")]
+      .map((chip) => [chip.getAttribute("data-mention"), chip.getAttribute("data-owner")])).toEqual([["ray", "true"]]));
+    expect(screen.queryByRole("button", { name: "Send to triage" })).toBeNull();
+    fireEvent.click(plainSend(screen.getByRole("button", { name: "Send to ray" }), "ray"));
     await waitFor(() => expect(send).toHaveBeenCalledTimes(1));
-    expect(comments.appendComment).toHaveBeenCalledWith("th", "Three");
+    // The owner leads the saved text, so the comment itself says who it goes to.
+    expect(comments.appendComment).toHaveBeenCalledWith("th", "@ray Three");
     expect(send).toHaveBeenCalledWith(expect.objectContaining({
-      link: expect.objectContaining({ target_id: "a_triage" }),
-      message: "[lens] Three",
+      link: expect.objectContaining({ target_id: "a_ray" }),
+      message: "[lens] @ray Three",
     }));
     expect(comments.recordReceipt).toHaveBeenCalledWith("snap-1", {
       state: "accepted_by_bus",
@@ -541,7 +570,7 @@ it("opens a no-project Needs you ticket in the Action Board rail when no board s
   expect(nav.openTaskTab).not.toHaveBeenCalled();
 });
 
-it("ticket row Reply defaults to the asking agent, lets you change recipients, and delivers via C40", async () => {
+it("ticket row Reply has no default (not the asking agent, not the PM): an @mention chooses who it goes to, and delivers via C40", async () => {
   const send = vi.fn(async () => ({ status: "accepted" as const, messageId: "msg-2" }));
   installLensRuntime(createTestRuntime({
     projects: {
@@ -579,6 +608,8 @@ it("ticket row Reply defaults to the asking agent, lets you change recipients, a
         Render: () => null,
         open: () => null,
         fleetDeclaration: { kinds: ["nexus-agent"], label: "Nexus agent" },
+        // T-981 (Owner 12-10): a comment is sent only to a LIVE agent, so the linked agents are present.
+        fleet: LIVE_FLEET,
         commentDelivery: { send },
       });
     },
@@ -599,10 +630,9 @@ it("ticket row Reply defaults to the asking agent, lets you change recipients, a
       registered.push(row);
       return row;
     });
-    comments.admitForDelivery.mockResolvedValue({
+    comments.addressEntry.mockResolvedValue({
       entryId: "e-new",
       entryAlias: "TH-9#1",
-      replayed: false,
       recipients: [{
         snapshotId: "snap-ray",
         recipient: { projectId: "p", kind: "nexus-agent", source: "http://127.0.0.1:4100", targetId: "a_ray" },
@@ -613,19 +643,27 @@ it("ticket row Reply defaults to the asking agent, lets you change recipients, a
     });
     view(needs([{ ...ticket, origin: { type: "agent", id: "a_triage" } }]));
     fireEvent.click(screen.getByRole("button", { name: "Lens, Layouts" }));
-    // Defaults to asking agent triage (ahead of PM ray).
-    const pickerButton = await screen.findByRole("button", { name: "Change recipient: triage" });
-    expect(screen.getByRole("button", { name: "Add triage to thread and send" })).toBeTruthy();
+    // Assigned to a person (no owner among the agents): Save only; neither the asking agent
+    // (triage) nor the PM (ray) is a default (Owner 12-10).
+    expect(await screen.findByRole("button", { name: "Save comment" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /^Send to / })).toBeNull();
+    // T-981 slice 3: no recipient picker; no owner chip leads the field.
+    expect(screen.queryByRole("button", { name: /^Change recipient/ })).toBeNull();
+    const field = screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Start a comment thread" });
+    const inField = () => [...field.closest(".lens-comments-mention-field")!
+      .querySelectorAll(".lens-comments-mention-ink .lens-comments-mention-chip")]
+      .map((chip) => [chip.getAttribute("data-mention"), chip.getAttribute("data-owner")]);
+    fireEvent.change(field, { target: { value: "Looks good" } });
+    expect(inField()).toEqual([]);
 
-    // User can change the recipient to ray and actually deliver to ray.
-    fireEvent.click(pickerButton);
-    const group = await screen.findByRole("group", { name: "Send to" });
-    fireEvent.click(within(group).getByRole("checkbox", { name: "triage" }));
-    fireEvent.click(within(group).getByRole("checkbox", { name: "ray" }));
-    fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
-
-    fireEvent.change(screen.getByRole("textbox", { name: "Start a comment thread" }), { target: { value: "Looks good" } });
-    fireEvent.click(screen.getByRole("button", { name: "Add ray to thread and send" }));
+    // Mentioning ray sends this comment to ray, and it is actually delivered to ray.
+    fireEvent.change(field, { target: { value: "Looks good @ra" } });
+    field.setSelectionRange(14, 14);
+    fireEvent.change(field, { target: { value: "Looks good @ra" } });
+    fireEvent.keyDown(field, { key: "Enter" });
+    expect(field.value).toBe("Looks good @ray ");
+    expect(inField()).toEqual([["ray", null]]);
+    fireEvent.click(plainSend(screen.getByRole("button", { name: "Send to ray" }), "ray"));
     await waitFor(() => expect(send).toHaveBeenCalledTimes(1));
     expect(send).toHaveBeenCalledWith(expect.objectContaining({
       link: expect.objectContaining({ target_id: "a_ray" }),
@@ -680,6 +718,8 @@ it("preserves unsent draft and recipient choice across ticket/install row collap
         Render: () => null,
         open: () => null,
         fleetDeclaration: { kinds: ["nexus-agent"], label: "Nexus agent" },
+        // T-981 (Owner 12-10): a comment is sent only to a LIVE agent, so the linked agents are present.
+        fleet: LIVE_FLEET,
         commentDelivery: { send },
       });
     },
@@ -704,22 +744,33 @@ it("preserves unsent draft and recipient choice across ticket/install row collap
     const queue = screen.getByRole("region", { name: /Needs you/i });
     const rowToggle = within(queue).getByRole("button", { name: "Lens, Layouts" });
     fireEvent.click(rowToggle);
-    const picker = await within(queue).findByRole("button", { name: "Change recipient: triage" });
-    fireEvent.click(picker);
-    const group = await screen.findByRole("group", { name: "Send to" });
-    fireEvent.click(within(group).getByRole("checkbox", { name: "triage" }));
-    fireEvent.click(within(group).getByRole("checkbox", { name: "ray" }));
-    fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
-    fireEvent.change(within(queue).getByRole("textbox", { name: "Start a comment thread" }), {
-      target: { value: "Keep across collapse" },
-    });
+    // T-981 slice 3: no recipient picker; the explicit choice is an @mention picked from the list.
+    // No owner (a person is assigned) and no asker default (Owner 12-10): Save only until then.
+    expect(await within(queue).findByRole("button", { name: "Save comment" })).toBeTruthy();
+    expect(within(queue).queryByRole("button", { name: /^Change recipient/ })).toBeNull();
+    const draft = within(queue).getByRole<HTMLTextAreaElement>("textbox", { name: "Start a comment thread" });
+    fireEvent.change(draft, { target: { value: "Keep across collapse @ra" } });
+    draft.setSelectionRange(24, 24);
+    fireEvent.change(draft, { target: { value: "Keep across collapse @ra" } });
+    fireEvent.keyDown(draft, { key: "Enter" });
+    expect(draft.value).toBe("Keep across collapse @ray ");
+    // Who the draft goes to now: the send action names it (it must name ray).
+    const chosenSend = within(queue).getAllByRole("button").find((button) => /^Send to /.test(button.getAttribute("aria-label") ?? ""))!;
+    plainSend(chosenSend, "ray");
+    const chosenLabel = chosenSend.getAttribute("aria-label")!;
+    expect(chosenLabel).toMatch(/\bray\b/);
+    const inField = (field: HTMLElement) => [...field.closest(".lens-comments-mention-field")!
+      .querySelectorAll(".lens-comments-mention-ink .lens-comments-mention-chip")]
+      .map((chip) => [chip.getAttribute("data-mention"), chip.getAttribute("data-owner")]);
 
     // Collapse the ticket row (unmounts TicketNeedDiscussion -> CommentThreads) and re-expand it.
     fireEvent.click(rowToggle);
     expect(within(queue).queryByRole("textbox", { name: "Start a comment thread" })).toBeNull();
     fireEvent.click(rowToggle);
-    expect(await within(queue).findByRole("button", { name: "Change recipient: ray" })).toBeTruthy();
-    expect((within(queue).getByRole("textbox", { name: "Start a comment thread" }) as HTMLTextAreaElement).value).toBe("Keep across collapse");
+    expect(await within(queue).findByRole("button", { name: chosenLabel })).toBeTruthy();
+    const restored = within(queue).getByRole<HTMLTextAreaElement>("textbox", { name: "Start a comment thread" });
+    expect(restored.value).toBe("Keep across collapse @ray ");
+    expect(inField(restored)).toEqual([["ray", null]]);
 
     // 2. Install row collapse -> re-expand preserves its own draft without bleeding from T-1.
     const installToggle = within(queue).getByRole("button", { name: "Lens, Install update" });
@@ -734,24 +785,28 @@ it("preserves unsent draft and recipient choice across ticket/install row collap
 
     // 3. Inspector switch-away (T-1 -> T-2) and switch-back (T-2 -> T-1): T-2 gets its own seat (no bleed), T-1 restores draft + recipient.
     const panel = () => within(screen.getByRole("complementary"));
-    expect((await panel().findByRole("textbox", { name: "Start a comment thread" }) as HTMLTextAreaElement).value).toBe("Keep across collapse");
-    expect(await panel().findByRole("button", { name: "Change recipient: ray" })).toBeTruthy();
+    expect((await panel().findByRole("textbox", { name: "Start a comment thread" }) as HTMLTextAreaElement).value).toBe("Keep across collapse @ray ");
+    expect(await panel().findByRole("button", { name: chosenLabel })).toBeTruthy();
     rerender(
       <ProjectsHomeNeedsProvider rows={rows} onOpenItem={vi.fn()}>
         <ProjectsHomeNeeds scope="queue" />
         <aside><ProjectsHomeNeedDetail itemKey={t2Key} /></aside>
       </ProjectsHomeNeedsProvider>,
     );
-    expect((await panel().findByRole("textbox", { name: "Start a comment thread" }) as HTMLTextAreaElement).value).toBe("Install note");
-    expect(await panel().findByRole("button", { name: "Change recipient: triage" })).toBeTruthy();
+    const installPanelBox = await panel().findByRole<HTMLTextAreaElement>("textbox", { name: "Start a comment thread" });
+    expect(installPanelBox.value).toBe("Install note");
+    // T-2 has no mention and no owner: Save only, no chip; nothing from T-1 (its @ray) bled in.
+    expect(await panel().findByRole("button", { name: "Save comment" })).toBeTruthy();
+    expect(panel().queryByRole("button", { name: chosenLabel })).toBeNull();
+    expect(inField(installPanelBox)).toEqual([]);
     rerender(
       <ProjectsHomeNeedsProvider rows={rows} onOpenItem={vi.fn()}>
         <ProjectsHomeNeeds scope="queue" />
         <aside><ProjectsHomeNeedDetail itemKey={t1Key} /></aside>
       </ProjectsHomeNeedsProvider>,
     );
-    expect((await panel().findByRole("textbox", { name: "Start a comment thread" }) as HTMLTextAreaElement).value).toBe("Keep across collapse");
-    expect(await panel().findByRole("button", { name: "Change recipient: ray" })).toBeTruthy();
+    expect((await panel().findByRole("textbox", { name: "Start a comment thread" }) as HTMLTextAreaElement).value).toBe("Keep across collapse @ray ");
+    expect(await panel().findByRole("button", { name: chosenLabel })).toBeTruthy();
 
     // 4. Runtime replacement negative: drafts and recipient selections cannot bleed into a replacement runtime.
     installLensRuntime(createTestRuntime(makeProjectsRuntime()));
@@ -761,7 +816,8 @@ it("preserves unsent draft and recipient choice across ticket/install row collap
         <aside><ProjectsHomeNeedDetail itemKey={t1Key} /></aside>
       </ProjectsHomeNeedsProvider>,
     );
-    expect(await panel().findByRole("button", { name: "Change recipient: triage" })).toBeTruthy();
+    expect(await panel().findByRole("button", { name: "Save comment" })).toBeTruthy();
+    expect(panel().queryByRole("button", { name: chosenLabel })).toBeNull();
     expect((panel().getByRole("textbox", { name: "Start a comment thread" }) as HTMLTextAreaElement).value).toBe("");
   } finally {
     unregisterExtension("test.nexus");

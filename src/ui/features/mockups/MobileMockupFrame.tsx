@@ -1,0 +1,188 @@
+import { useEffect, useRef, useState } from "react";
+import type { ReviewAnchor } from "@/ui/features/explorer/review/reviewTypes";
+import picker from "./mobilePicker.js?raw";
+
+const types: Record<string, string> = {
+  css: "text/css", js: "text/javascript", mjs: "text/javascript",
+  png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", svg: "image/svg+xml",
+  gif: "image/gif", avif: "image/avif", webp: "image/webp",
+  ttf: "font/ttf", otf: "font/otf", woff: "font/woff", woff2: "font/woff2",
+};
+
+// Resolve in the authenticated parent, not in the opaque guest. Only the
+// parent knows the document capability; never expose it in a base URL.
+export async function mobileDocument(entry: string, signal: AbortSignal) {
+  const url = new URL(entry);
+  const root = url.pathname.split("/")[1];
+  if (url.origin !== "https://lens-mockups.invalid" || !/^[a-f0-9]{32}$/.test(root)) throw Error("Invalid document");
+  const read = async (path: string) => {
+    const response = await fetch("/lens/mockup-data" + path, { signal, redirect: "error", cache: "no-store" });
+    if (!response.ok) throw Error("Mock-up unavailable");
+    return response;
+  };
+  const cache = new Map<string, string>();
+  let remaining = 96 * 1024 * 1024;
+  function charge(value: string) {
+    remaining -= value.length;
+    if (remaining < 0) throw Error("Mock-up exceeds the mobile display limit");
+    return value;
+  }
+  async function asset(raw: string, base: URL, depth = 0): Promise<string> {
+    if (/^data:(image|font)\//i.test(raw) || raw.startsWith("#")) return raw;
+    if (depth > 8 || !raw) return "";
+    try {
+      const file = new URL(raw, base);
+      const path = file.pathname;
+      const ext = path.split(".").pop()!.toLowerCase();
+      if (file.origin !== url.origin || !path.startsWith("/" + root + "/") || !Object.hasOwn(types, ext)) return "";
+      if (cache.has(path)) return charge(cache.get(path)!);
+      if (cache.size >= 256) return "";
+      cache.set(path, "");
+      const response = await read(path);
+      const bytes = ext === "css" ? await css(await response.text(), file, depth + 1) : await response.arrayBuffer();
+      const data = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result));
+        reader.onerror = reject;
+        reader.readAsDataURL(new Blob([bytes], { type: types[ext] }));
+      });
+      cache.set(path, data);
+      return charge(data);
+    } catch (error) {
+      if (signal.aborted || remaining < 0) throw error;
+      return "";
+    }
+  }
+  async function css(text: string, base: URL, depth: number) {
+    const refs = /(@import\s+["']|url\(\s*["']?)([^"')]+)(["']?\s*\)|["'])/gi;
+    let out = "", last = 0;
+    for (const match of text.matchAll(refs)) {
+      const source = await asset(match[2].trim(), base, depth);
+      out += text.slice(last, match.index) + match[1] + source + match[3];
+      last = match.index! + match[0].length;
+    }
+    return out + text.slice(last);
+  }
+  // An inert document with no browsing context preserves body attributes.
+  const doc = document.implementation.createHTMLDocument("");
+  doc.documentElement.innerHTML = await (await read(url.pathname)).text();
+  doc.querySelectorAll("base,meta[http-equiv],iframe,object,embed,link:not([rel=stylesheet])").forEach(el => el.remove());
+  for (const el of doc.querySelectorAll("script[src],img[src],link[href],source[src]")) {
+    const attr = el.localName === "link" ? "href" : "src";
+    const data = await asset(el.getAttribute(attr)!, url);
+    if (data) el.setAttribute(attr, data);
+    else el.removeAttribute(attr);
+  }
+  for (const el of doc.querySelectorAll("style")) el.textContent = await css(el.textContent ?? "", url, 0);
+  for (const el of doc.querySelectorAll("[style]")) el.setAttribute("style", await css(el.getAttribute("style")!, url, 0));
+  doc.querySelectorAll("a,area").forEach(el => el.removeAttribute("href"));
+  const policy = "default-src 'none'; base-uri 'none'; form-action 'none'; img-src data:; font-src data:; style-src 'unsafe-inline' data:; script-src 'unsafe-inline' data:; worker-src 'none'";
+  doc.head.insertAdjacentHTML("afterbegin", `<meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${policy}">`);
+  const script = doc.createElement("script");
+  script.textContent = picker;
+  doc.head.querySelector("meta[http-equiv]")!.after(script);
+  return "<!doctype html>" + doc.documentElement.outerHTML;
+}
+
+type FrameProps = {
+  url: string;
+  name: string;
+  onPick?: (anchor: ReviewAnchor) => void;
+  onViewport?: (viewport: { top: number; height: number }) => void;
+  targets?: { key: string; quote?: string }[];
+  focusKey?: string;
+  focusSerial?: number;
+  onAnchors?: (anchors: { key: string; rect: number[] | null }[]) => void;
+};
+
+const validKey = (key: unknown): key is string => typeof key === "string" && key.length <= 1420 &&
+  /^element:\d{1,6}(\.\d{1,6}){0,200}$/.test(key);
+
+export function MobileMockupFrame(props: FrameProps) {
+  const { url, name } = props;
+  const frame = useRef<HTMLIFrameElement>(null);
+  const latest = useRef(props);
+  latest.current = props;
+  const [html, setHtml] = useState<string>();
+  const sync = useRef<(() => void) | null>(null);
+  useEffect(() => {
+    let port: MessagePort | undefined;
+    let revision = 0;
+    let targets: NonNullable<FrameProps["targets"]> = [];
+    let measured = new Set<string>();
+    let focused = -1;
+    let serial: number | undefined;
+    const orient = () => {
+      const { focusKey, focusSerial } = latest.current;
+      const index = focusKey && measured.has(focusKey) ? targets.findIndex(t => t.key === focusKey) : -1;
+      if (index === focused && (index < 0 || serial === focusSerial)) return;
+      focused = index;
+      serial = focusSerial;
+      port?.postMessage({ type: "focus", revision, index });
+    };
+    sync.current = () => {
+      if (!port) return;
+      const next = (latest.current.targets ?? []).slice(0, 512).filter(t => validKey(t.key));
+      if (next.length === targets.length && next.every((t, i) =>
+        t.key === targets[i].key && t.quote === targets[i].quote)) return orient();
+      targets = next;
+      measured.clear();
+      focused = -1;
+      port.postMessage({ type: "targets", revision: ++revision, keys: targets.map(t => t.key) });
+    };
+    const connect = (event: MessageEvent) => {
+      if (port || !frame.current || event.source !== frame.current.contentWindow ||
+          event.origin !== "null" || event.data !== "lens-mockup-picker" || event.ports.length !== 1) return;
+      port = event.ports[0]!;
+      sync.current?.();
+      port.onmessage = ({ data }) => {
+        if (!frame.current || !data) return;
+        const { type, top, height, key, quote, x, y, width } = data;
+        if (type === "viewport" && Number.isFinite(top) && Number.isFinite(height) &&
+            top >= 0 && top <= height && height >= 1 && height <= 1_000_000) {
+          latest.current.onViewport?.({ top, height });
+        }
+        if (type === "anchors" && data.revision === revision && Array.isArray(data.anchors) &&
+            data.anchors.length === targets.length && targets.length) {
+          const anchors = targets.map(({ key, quote }, i) => {
+            const entry = data.anchors[i];
+            if (entry === null) return { key, rect: null };
+            if (typeof entry?.quote !== "string" || entry.quote.length > 280 ||
+                !Array.isArray(entry.rect) || entry.rect.length !== 4) return null;
+            const rect: number[] = Array.from(entry.rect);
+            if (!rect.every(n => Number.isFinite(n) && n >= 0 && n <= 1)) return null;
+            return { key, rect: quote && quote !== entry.quote ? null : rect };
+          });
+          if (!anchors.every(a => a !== null)) return;
+          measured = new Set(anchors.filter(a => a.rect).map(a => a.key));
+          orient();
+          latest.current.onAnchors?.(anchors);
+          return;
+        }
+        if (type !== "pick" || !validKey(key) ||
+            typeof quote !== "string" || quote.length > 280 ||
+            ![x, y, width, height].every(n => Number.isFinite(n) && n >= 0 && n <= 1)) return;
+        latest.current.onPick?.({ page: 1, key, quote, x, y, width, height });
+      };
+    };
+    window.addEventListener("message", connect);
+    return () => {
+      window.removeEventListener("message", connect);
+      sync.current = null;
+      if (port) port.onmessage = null;
+      port?.close();
+    };
+  }, [url]);
+  useEffect(() => { sync.current?.(); }, [props.targets, props.focusKey, props.focusSerial]);
+  useEffect(() => {
+    const controller = new AbortController();
+    mobileDocument(url, controller.signal).then(
+      result => { if (!controller.signal.aborted) setHtml(result); },
+      () => { if (!controller.signal.aborted) setHtml(""); },
+    );
+    return () => controller.abort();
+  }, [url]);
+  if (!html) return <p role="status">{html === "" ? "Could not load mock-up." : "Loading mock-up…"}</p>;
+  return <iframe ref={frame} title={name} sandbox="allow-scripts" referrerPolicy="no-referrer" className="mockups-webview"
+    style={{ border: 0, width: "100%", height: "100%" }} srcDoc={html} />;
+}

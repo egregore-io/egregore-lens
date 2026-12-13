@@ -37,6 +37,8 @@ export type WaitingAgentRequest = {
   contextTiming?: "recent";
   control: ControlRequestContract;
   quickActions?: { allow?: string; deny?: string };
+  /** Provider choices in display order, without synthetic cancellation. */
+  toastActions?: readonly string[];
   /** The host may supply the Lens project proven by the current presentation. */
   openLane?(linkedProjectId?: string): void;
   ruleOffer?: WaitingAgentRuleOffer;

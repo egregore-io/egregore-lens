@@ -1,4 +1,5 @@
 import { Component, type ErrorInfo, type ReactNode } from "react";
+import { pendingRecovery } from "@/lib/chunkRecovery";
 
 interface Props {
   children: ReactNode;
@@ -31,6 +32,9 @@ export class RegionErrorBoundary extends Component<Props, State> {
   }
 
   componentDidCatch(error: Error, info: ErrorInfo): void {
+    void pendingRecovery(error)?.then(reloading => {
+      if (!reloading && this.state.error === error) this.forceUpdate();
+    });
     // eslint-disable-next-line no-console
     console.error(
       `[lens:region-crash] ${this.props.label ?? "region"}: ${error.message}`,
@@ -40,6 +44,7 @@ export class RegionErrorBoundary extends Component<Props, State> {
 
   render(): ReactNode {
     const { error } = this.state;
+    if (error && pendingRecovery(error)) return <div role="status">Checking for a Lens update…</div>;
     if (error) {
       return (
         <div

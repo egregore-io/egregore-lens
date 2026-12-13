@@ -31,8 +31,8 @@ export function workspaceFilesSeatUnavailable(
   }
 }
 
-/** Header and bottom navigation reveal the same pane used by file chips.
- * Don't move it to center or select the last open file over All files. */
+/** Header and bottom navigation reveal the same pane used by file chips
+ * without selecting the last open file over All files. */
 export function revealPhoneFiles(layout: LayoutPort) {
   closeRailPeek();
   const id = openWorkspaceFilesPane(layout, { floatIfRightUnavailable: true });
@@ -57,14 +57,21 @@ export function openWorkspaceFilesPane(
   const { pickerId, input, mode } = options;
   // Both chat links and file chips ask for edit without naming a seat.
   // The phone Files tab is a full page, including when it reuses this pane.
-  const drawer = mode === "edit" && !options.target && !pickerId && !input && isPhoneWorkbench();
-  const target = drawer ? "right" : options.target;
+  const phoneOpen = !options.target && !pickerId && !input && isPhoneWorkbench();
+  const drawer = phoneOpen && mode === "edit";
+  let target: FilesSeat | undefined = drawer ? "right" : options.target;
   const modeInput = mode ? {
     title: workspaceFilesTitle(mode),
     params: { ...input?.params, filesMode: mode },
   } : {};
   if (pickerId && state.surfaces[pickerId]?.kind !== "picker") return;
   const pane = findWorkspaceFilesPane(state, target);
+  // A phone reuses the mounted page/drawer seat, including when recovering
+  // a former pop-out or bottom dock. Do not write desktop placement preferences.
+  if (phoneOpen && !drawer && (pane?.overlayId || pane?.seat !== "main")) {
+    if (!workspaceFilesSeatUnavailable(state, "right")) target = "right";
+    else if (!workspaceFilesSeatUnavailable(state, "main")) target = "main";
+  }
   // T-910 railfix (Owner, 2026-12-10): with no seat asked for, the window's one
   // Files tab is focused where it already is (Center after "Open as tab in
   // main", a rail, a float), else opened in the right rail. Never in Center by
@@ -94,8 +101,8 @@ export function openWorkspaceFilesPane(
   };
   if (!pane) {
     if (state.maximized && state.maximized.surfaceId !== pickerId) layout.restoreMaximizedSurface();
-    // A rail selection uses the picker's own leaf. A center open is a
-    // canonical navigation action, so its input carries nav provenance.
+    // A view can lock the rail closed. Keep the chat as a live tab for Back.
+    if (phoneOpen && target === "main") return layout.openTab?.(openInput, { target: "main", asTab: true }) || undefined;
     const id = pickerId ? layout.convertSurface(pickerId, openInput) : layout.openSurface(openInput);
     if (id && options.target) setPreviewPlacement(options.target === "main" ? "center" : options.target);
     if (id && drawer) setPhoneFilesDrawer(id);

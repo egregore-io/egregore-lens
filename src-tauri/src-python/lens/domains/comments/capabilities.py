@@ -24,8 +24,11 @@ captured recipient), consume the capability. An identical resubmission of an
 accepted reply recovers the same receipt even after expiry or close, with no
 append, no content and no event. Refusals carry only a code.
 
-In this slice no production code path calls issuance or reply admission: they
-wait for bundled-consumer admission (C34) and socket peer validation.
+No production code path mints a capability: issuance (``mint_capabilities``,
+``admission_result``) waited for bundled-consumer admission (C34), and since T-981
+(Owner 12-10) Lens admits no comment at all (a Send is ``comments.entry_address``). The
+reply door still honours capability rows a store already holds; tests seed such legacy
+rows with these two functions.
 """
 from __future__ import annotations
 

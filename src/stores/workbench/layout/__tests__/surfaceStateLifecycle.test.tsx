@@ -16,7 +16,7 @@ import {
   type SurfaceInstanceStateDefinition,
 } from "@/ui/workbench/protocol";
 import { LayoutStoreProvider, useLayoutPort } from "../layoutStore";
-import { serializeLayout } from "../persistence";
+import { deserializeLayout, serializeLayout, TILING_LAYOUT_STORAGE_KEY } from "../persistence";
 
 const definitionId = "c31-state-lifecycle";
 const dispose = vi.fn();
@@ -73,6 +73,22 @@ function InitialRecordProbe() {
 }
 
 describe("layout-owned surface state lifecycle", () => {
+  it("flushes the selected surface before a mobile asset reload inside the debounce window", () => {
+    let layout!: ReturnType<typeof useLayoutPort>;
+    function Probe() { layout = useLayoutPort(); return null; }
+    render(<LensRuntimeProvider runtime={createTestRuntime()}>
+      <WorkbenchEngineProvider><LayoutStoreProvider><Probe /></LayoutStoreProvider></WorkbenchEngineProvider>
+    </LensRuntimeProvider>);
+    act(() => { layout.openSurface({ kind: "files", regionAffinity: "right" }); });
+    window.dispatchEvent(new Event("lens:before-asset-reload"));
+    const saved = localStorage.getItem(TILING_LAYOUT_STORAGE_KEY);
+    const restored = deserializeLayout(saved, { resumeActivePage: true });
+    expect(deserializeLayout(saved)?.regions.right.mode).toBe("closed");
+    localStorage.removeItem(TILING_LAYOUT_STORAGE_KEY);
+    expect(restored?.activeSurfaceId).toBe(layout.state.activeSurfaceId);
+    expect(restored?.regions.right.activeSurfaceId).toBe(layout.state.regions.right.activeSurfaceId);
+  });
+
   it("preserves live Browser surface state across floating pop-out and snap-back without persisting transient fields (regression )", () => {
     let engine!: ReturnType<typeof useWorkbenchEngine>;
     let layout!: ReturnType<typeof useLayoutPort>;

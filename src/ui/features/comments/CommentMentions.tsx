@@ -5,21 +5,24 @@
 //
 // - Typing @ (or pressing the @ button) opens a list of the project's linked
 //   agents, filtered by what follows the @; Enter or Tab picks, Escape closes.
-// - A picked name is written into the draft as "@name" and shown as a chip
-//   above the field. Picking also adds that agent to this comment's Send to;
-//   a linked agent not on the thread joins it only on the labeled Send
-//   ("Add <name> to thread and send ...", T-968, TH-364), so the thread's
-//   later comments reach them. Typing a name without picking it, Save only,
-//   or a link unknown or gone at Send adds nobody.
-// - A chip says whether this comment will notify them. With Save only the
-//   mention is kept in the text, nobody is notified, and the chip says so.
+// - A picked name is written into the draft as "@name". Every known agent's
+//   @mention is drawn as that agent's chip INSIDE the field (T-981: a mirror
+//   layer over the field, which keeps the plain text that is saved and sent).
+//   The owner's chip LEADS the field (Owner 12-10). There is no recipient picker.
+// - Owner's rule (12-10): a comment goes ONLY to the agents it @mentions, plus the
+//   owner. A mention never adds anyone to the thread for later comments. One
+//   tokenizer (`mentionSpans`) decides what is a mention, for the chip, the route
+//   and the saved text alike.
+// - A mention that will not notify says why under the field (Save only, still
+//   being read).
 //
-// Who is sent to stays the panel's decision (`recipientDecision`); this file
-// only edits the draft and asks the panel to add or drop one pick.
+// Who is sent to stays the panel's decision (`recipientDecision`), read from the
+// draft's own text with this file's tokenizer.
 import {
   useCallback,
   useEffect,
   useId,
+  useLayoutEffect,
   useRef,
   useState,
   type ChangeEvent,
@@ -27,10 +30,9 @@ import {
   type ReactNode,
   type RefObject,
 } from "react";
-import { AtSign, Crown, X } from "lucide-react";
+import { AtSign, Crown } from "lucide-react";
 import { Button, Identicon, Popover, PopoverAnchor, PopoverContent } from "@/ui/design/primitives";
 import { isImeComposing } from "@/ui/design/utils/composerKeys";
-import { PeekFor } from "@/ui/features/references/chips/kindChips";
 import "./comment-threads.css";
 
 /** One agent that can be mentioned: one linked project agent. */
@@ -56,30 +58,51 @@ export type CommentMentionControl = {
   candidates: readonly MentionCandidate[];
   /** For a mentioned agent: will this comment notify them, and if not, why. */
   reachOf(key: string): MentionReach;
-  /** A name was picked from the list: add them to this comment's Send to. */
-  onPick(key: string): void;
-  /** A chip was removed: drop them from Send to if a mention put them there. */
-  onRemove(key: string): void;
+  /** The subject's owner (Owner 12-10): every comment goes to them; their chip leads the field. */
+  owner?: MentionCandidate | null;
+  /** The owner chip's hover text. */
+  ownerTitle?: string;
 };
+
+/** The owner chip's hover text in a review box (the mock-up's words). */
+export const MENTION_OWNER_FILE = "This file's owner: every note goes to them. Type @ to send it to someone else as well.";
+/** The owner chip's hover text in a comment thread. */
+export const MENTION_OWNER_THREAD = "The owner: every comment goes to them. Type @ to send it to someone else as well.";
+
+/** The control with the candidate labelled `label` (the owner) as its owner, when it is one. */
+export function withMentionOwner(
+  control: CommentMentionControl | null | undefined,
+  label: string | null | undefined,
+  title: string = MENTION_OWNER_FILE,
+): CommentMentionControl | null {
+  if (!control) return null;
+  const key = label?.trim().toLowerCase();
+  const owner = key ? control.candidates.find((candidate) => candidate.label.toLowerCase() === key) : undefined;
+  return owner ? { ...control, owner, ownerTitle: title } : control;
+}
 
 /** What a chip says when a mention does not notify (kept, nobody notified, said so). */
 export const MENTION_SAVE_ONLY = "Save only: the mention is kept, nobody is notified";
-export const MENTION_NOT_ON_THREAD = "Not on this thread: the mention is kept, not notified";
-export const MENTION_NOT_IN_SEND_TO = "Not in Send to: the mention is kept, not notified";
 export const MENTION_PENDING = "Who this comment goes to is still being read";
-/** Said once under the chips, so what a mention does is never hidden. */
-export const MENTION_SEND_TO_ONLY = "A mention adds the agent to Send to for this comment, and to the thread when they are not on it.";
+/** Said under the field when a mention will not notify, so what a mention does is never hidden. */
+export const MENTION_SEND_TO_ONLY = "A comment goes to the agents it mentions, plus the owner.";
 
 const escapeRegExp = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-// The dotted name in @bravo.ops@agent-box is not a match for @bravo.
-// A final period, with no name characters after it, is sentence punctuation.
-const MENTION_END = "(?![\\w@-]|\\.+[\\w@-])";
-const mentionPattern = (label: string, remove = false) =>
-  new RegExp(`(^|\\s)@${escapeRegExp(label)}${MENTION_END}${remove ? " ?" : ""}`, remove ? "g" : "");
+/**
+ * THE mention tokenizer's rules (H2: one rule set for the chip, the route and the saved
+ * text): "@" at the start or after a space or an opening bracket or quote ("(@ray)"),
+ * the name matched case-insensitively ("@RAY"), and not followed by more name: the
+ * dotted name in @bravo.ops@agent-box is not @bravo, and an email is never a mention. A
+ * final period, with no name characters after it, is sentence punctuation.
+ */
+export const MENTION_START = "(^|[\\s(\\[{<\"'`])";
+export const MENTION_END = "(?![\\w@-]|\\.+[\\w@-])";
 
-/** The @query the caret is in, if any: "@" at the start or after a space, then no space. */
+const MENTION_QUERY = new RegExp(`${MENTION_START}@([^\\s@]*)$`);
+
+/** Offer completion wherever the shared tokenizer accepts a mention. */
 export function mentionQueryAt(text: string, caret: number): { start: number; query: string } | null {
-  const match = /(^|\s)@([^\s@]*)$/.exec(text.slice(0, caret));
+  const match = MENTION_QUERY.exec(text.slice(0, caret));
   if (!match) return null;
   const query = match[2] ?? "";
   return { start: caret - query.length - 1, query };
@@ -93,20 +116,180 @@ export function insertMention(text: string, start: number, caret: number, label:
   return { text: next, caret: start + insert.length };
 }
 
-/** True when the draft still mentions `label` ("@label" as a whole name). */
+/** True when the text mentions `label` as a whole name (the shared tokenizer). */
 export function isMentioned(text: string, label: string): boolean {
-  return text.includes("@") && mentionPattern(label).test(text);
+  return mentionSpans(text, [{ key: label, label, seed: label, pm: false, projectId: null }]).length > 0;
 }
 
-/** The candidates the draft mentions by name, in candidate order. */
+/** The candidates the text mentions (the shared tokenizer), in candidate order. */
 export function mentionedIn(text: string, candidates: readonly MentionCandidate[]): MentionCandidate[] {
-  if (!text.includes("@")) return [];
-  return candidates.filter((candidate) => mentionPattern(candidate.label).test(text));
+  const keys = new Set(mentionSpans(text, candidates).map((span) => span.candidate.key));
+  return candidates.filter((candidate) => keys.has(candidate.key));
 }
 
-/** The draft without "@label" (and the space after it). */
-export function withoutMention(text: string, label: string): string {
-  return text.replace(mentionPattern(label, true), "$1");
+/**
+ * Owner 12-10: the owner leads the saved text ("@triage I need this to change"), so the
+ * comment itself says who it goes to. Text that already mentions the owner keeps them
+ * where they were written.
+ */
+export function withOwnerLead(text: string, owner: { label: string } | null | undefined): string {
+  if (!owner?.label || !text.trim() || isMentioned(text, owner.label)) return text;
+  return `@${owner.label} ${text}`;
+}
+
+/** Where each known agent's @mention sits in `text` (`at` is the "@"), in text order. */
+export function mentionSpans(
+  text: string,
+  candidates: readonly MentionCandidate[],
+): { at: number; end: number; candidate: MentionCandidate }[] {
+  const labels = [...new Set(candidates.map((candidate) => candidate.label))].sort((a, b) => b.length - a.length);
+  if (!labels.length || !text.includes("@")) return [];
+  const byLabel = new Map(candidates.map((candidate) => [candidate.label.toLowerCase(), candidate]));
+  const re = new RegExp(`${MENTION_START}@(${labels.map(escapeRegExp).join("|")})${MENTION_END}`, "gi");
+  const spans: { at: number; end: number; candidate: MentionCandidate }[] = [];
+  for (const match of text.matchAll(re)) {
+    const at = (match.index ?? 0) + (match[1] ?? "").length;
+    const candidate = byLabel.get((match[2] ?? "").toLowerCase());
+    if (candidate) spans.push({ at, end: at + 1 + (match[2] ?? "").length, candidate });
+  }
+  return spans;
+}
+
+/**
+ * The agent chip for one mention. `inline`: inside running text (a saved note, r1.1): it
+ * takes the text's size and line. `ink`: the same inline chip in a field's mirror, drawn
+ * over the field's own "@name" characters so it takes exactly their width (the avatar sits
+ * on the "@", the chip's edge is a shadow). Neither: a standalone chip (the owner's
+ * leading chip, with its hover text).
+ */
+export function MentionChip({ candidate, mode = "inline", ownerTitle, lead = false }: {
+  candidate: MentionCandidate;
+  mode?: "inline" | "ink" | "chip";
+  /** Set for the owner's chip: its hover text. */
+  ownerTitle?: string;
+  /** The owner's chip drawn ahead of the field's text (the field is indented for it). */
+  lead?: boolean;
+}) {
+  return (
+    <span
+      className="lens-comments-mention-chip"
+      data-mention={candidate.label}
+      data-inline={mode === "chip" ? undefined : "true"}
+      data-ink={mode === "ink" ? "true" : undefined}
+      data-owner={ownerTitle !== undefined ? "true" : undefined}
+      data-lead={lead ? "true" : undefined}
+      title={ownerTitle}
+    >
+      {mode === "ink" ? (
+        <span className="lens-comments-mention-at">@<Identicon seed={candidate.seed} className="lens-comments-avatar" /></span>
+      ) : <Identicon seed={candidate.seed} className="lens-comments-avatar" />}
+      <span>{mode === "ink" ? candidate.label : `@${candidate.label}`}</span>
+    </span>
+  );
+}
+
+function mentionParts(
+  text: string,
+  candidates: readonly MentionCandidate[],
+  mode: "inline" | "ink",
+  owner?: { key: string; title: string } | null,
+): ReactNode[] {
+  const parts: ReactNode[] = [];
+  let last = 0;
+  for (const { at, end, candidate } of mentionSpans(text, candidates)) {
+    if (at > last) parts.push(text.slice(last, at));
+    const ownerTitle = owner && candidate.key === owner.key ? { ownerTitle: owner.title } : {};
+    parts.push(<MentionChip key={`${at}-${candidate.key}`} candidate={candidate} mode={mode} {...ownerTitle} />);
+    last = end;
+  }
+  if (last < text.length) parts.push(text.slice(last));
+  return parts;
+}
+
+/**
+ * T-981: saved text with every @mention of a known agent shown as that agent's chip.
+ * Unknown or qualified names stay plain text.
+ */
+export function MentionText({ text, candidates }: { text: string; candidates: readonly MentionCandidate[] }) {
+  return <>{mentionParts(text, candidates, "inline")}</>;
+}
+
+// The field's text metrics the mirror copies, so each character sits where the field draws it.
+const MIRRORED = [
+  "fontFamily", "fontSize", "fontWeight", "fontStyle", "fontVariant", "letterSpacing", "lineHeight",
+  "textTransform", "wordSpacing", "textIndent", "textAlign", "tabSize", "whiteSpace", "overflowWrap", "wordBreak",
+  "paddingTop", "paddingRight", "paddingBottom", "paddingLeft",
+  "borderTopWidth", "borderRightWidth", "borderBottomWidth", "borderLeftWidth", "boxSizing",
+] as const;
+
+/**
+ * T-981: the field's text drawn again over it, with every known @mention as the agent
+ * chip and the owner's chip LEADING (Owner 12-10; the field's first line is indented by
+ * the chip's width, so every character still sits where the field draws it). The field
+ * keeps its text (it is what is saved and sent) but draws it transparent while this layer
+ * shows. The layer never scrolls itself: its content is moved by exactly the field's
+ * scroll offset (a scrolled layer clamps to its own range, 1 px short at the bottom).
+ */
+function MentionInk({ fieldRef, value, candidates, owner, ownerTitle }: {
+  fieldRef: RefObject<MentionFieldElement | null>;
+  value: string;
+  candidates: readonly MentionCandidate[];
+  owner: MentionCandidate | null;
+  ownerTitle?: string;
+}) {
+  const ink = useRef<HTMLDivElement>(null);
+  const content = useRef<HTMLDivElement>(null);
+  const lead = useRef<HTMLSpanElement>(null);
+  const spans = mentionSpans(value, candidates);
+  const title = ownerTitle ?? MENTION_OWNER_THREAD;
+  const leading = owner && value.trim() && !spans.some((span) => span.candidate.key === owner.key) ? owner : null;
+  const on = spans.length > 0 || leading !== null;
+  useLayoutEffect(() => {
+    const field = fieldRef.current;
+    const layer = ink.current;
+    if (!field) return;
+    if (!on || !layer) {
+      field.removeAttribute("data-mention-ink");
+      field.style.removeProperty("text-indent");
+      return;
+    }
+    field.setAttribute("data-mention-ink", "true");
+    // Room for the leading owner chip on the field's first line (the mirror copies it).
+    const chip = lead.current;
+    if (chip) {
+      const gap = parseFloat(getComputedStyle(chip).marginInlineEnd || "0") || 0;
+      field.style.textIndent = `${chip.offsetWidth + gap}px`;
+    } else field.style.removeProperty("text-indent");
+    const style = getComputedStyle(field);
+    for (const prop of MIRRORED) layer.style[prop] = style[prop];
+    // A one-line input never wraps.
+    if (field instanceof HTMLInputElement) layer.style.whiteSpace = "pre";
+    const follow = () => {
+      if (content.current) content.current.style.transform = `translate(${-field.scrollLeft}px, ${-field.scrollTop}px)`;
+    };
+    follow();
+    field.addEventListener("scroll", follow);
+    return () => {
+      field.removeEventListener("scroll", follow);
+      field.removeAttribute("data-mention-ink");
+      field.style.removeProperty("text-indent");
+    };
+  }, [fieldRef, on, value, leading]);
+  if (!on) return null;
+  return (
+    <div ref={ink} className="lens-comments-mention-ink" aria-hidden="true">
+      <div ref={content} className="lens-comments-mention-ink-content">
+        {leading ? (
+          <span ref={lead} className="lens-comments-mention-lead">
+            <MentionChip candidate={leading} mode="chip" ownerTitle={title} lead />
+          </span>
+        ) : null}
+        {mentionParts(value, candidates, "ink", owner ? { key: owner.key, title } : null)}
+        {/* The last line of a field that ends in a line break keeps its height. */}
+        {value.endsWith("\n") ? "\u200b" : null}
+      </div>
+    </div>
+  );
 }
 
 export function mentionMatches(candidates: readonly MentionCandidate[], query: string): MentionCandidate[] {
@@ -178,7 +361,6 @@ export function useCommentMentions({
     const next = insertMention(text, current.start, Math.max(caret, current.start + 1), candidate.label);
     setAt(null);
     onChange(next.text);
-    control.onPick(candidate.key);
     caretAfter(next.caret);
   }, [caretAfter, control, fieldRef, isDisabled, onChange]);
 
@@ -232,11 +414,6 @@ export function useCommentMentions({
     caretAfter(start + 1);
   };
 
-  const remove = (candidate: MentionCandidate) => {
-    if (isDisabled || !control) return;
-    onChange(withoutMention(latest.current.value, candidate.label));
-    control.onRemove(candidate.key);
-  };
 
   const activeHit = open && hits.length ? hits[Math.min(at!.active, hits.length - 1)] : null;
   const optionId = (key: string) => `${listId}-${key.replace(/[^\w-]/g, "_")}`;
@@ -270,9 +447,23 @@ export function useCommentMentions({
   // Always the same tree around the field, with or without anyone to mention:
   // the field is never remounted (and its text and focus lost) when the
   // project's agents arrive.
+  // T-981: the field sits in a holder with its mirror, so each mention is the chip inside it.
   const list = (anchor: ReactNode) => (
     <Popover open={open} onOpenChange={(next) => { if (!next) setAt(null); }}>
-      <PopoverAnchor asChild>{anchor}</PopoverAnchor>
+      <PopoverAnchor asChild>
+        <span className="lens-comments-mention-field">
+          {anchor}
+          {control ? (
+            <MentionInk
+              fieldRef={fieldRef}
+              value={value}
+              candidates={candidates}
+              owner={control.owner ?? null}
+              {...(control.ownerTitle ? { ownerTitle: control.ownerTitle } : {})}
+            />
+          ) : null}
+        </span>
+      </PopoverAnchor>
       <PopoverContent
         side="top"
         align="start"
@@ -318,8 +509,8 @@ export function useCommentMentions({
 
   const mentioned = control ? mentionedIn(value, candidates) : [];
   const rawReaches = mentioned.map((candidate) => ({ candidate, reach: control!.reachOf(candidate.key) }));
-  // T-978 defensive dedupe: never render two chips for the same @name if a
-  // caller supplies duplicate labels (preferring a notified identity).
+  // T-978 defensive dedupe: never count the same @name twice if a caller supplies duplicate
+  // labels (preferring a notified identity).
   const reaches: Array<{ candidate: MentionCandidate; reach: MentionReach }> = [];
   const reachIndexByLabel = new Map<string, number>();
   for (const entry of rawReaches) {
@@ -333,46 +524,25 @@ export function useCommentMentions({
     }
   }
   const notified = reaches.filter(({ reach }) => reach.notified).map(({ candidate }) => candidate.label);
-  const chips = reaches.length ? (
-    <div className="lens-comments-mentions" role="group" aria-label="Mentions">
-      {reaches.map(({ candidate, reach }) => {
-        const role = reach.notified ? "Will be notified" : reach.reason ?? MENTION_NOT_IN_SEND_TO;
-        return (
-          <PeekFor key={candidate.key} anchor="inline" person={{ name: candidate.label, role, projectId: candidate.projectId }}>
-            <span className="lens-comments-mention-chip" data-notified={reach.notified ? "true" : "false"} title={role}>
-              <Identicon seed={candidate.seed} className="lens-comments-avatar" />
-              <span>@{candidate.label}</span>
-              <button
-                type="button"
-                className="lens-comments-mention-remove"
-                aria-label={`Remove mention of ${candidate.label}`}
-                title={`Remove mention of ${candidate.label}`}
-                disabled={isDisabled}
-                onClick={() => remove(candidate)}
-              >
-                <X aria-hidden="true" className="lens-comments-mark-icon" />
-              </button>
-            </span>
-          </PeekFor>
-        );
-      })}
-      <span className="lens-comments-mention-hint" title={MENTION_SEND_TO_ONLY} role="status">
-        {mentionSummary(reaches, notified)}
-      </span>
-    </div>
+  // T-981: the chips are inside the field; only a mention that will NOT notify is said under
+  // it (why), so what a mention does is never hidden.
+  const status = reaches.some(({ reach }) => !reach.notified) ? (
+    <p className="lens-comments-mention-hint" title={MENTION_SEND_TO_ONLY} role="status">
+      {mentionSummary(reaches, notified)}
+    </p>
   ) : null;
 
-  return { fieldProps, handleChange, handleKeyDown, button, list, chips };
+  return { fieldProps, handleChange, handleKeyDown, openFromButton, button, list, status };
 }
 
-/** One line under the chips: who will be notified, and who is kept without notifying. */
+/** One line under the field: who will be notified, and who is kept without notifying. */
 function mentionSummary(
   reaches: readonly { candidate: MentionCandidate; reach: MentionReach }[],
   notified: readonly string[],
 ): string {
   const kept = reaches.filter(({ reach }) => !reach.notified);
   if (!kept.length) return "will be notified";
-  const reasons = new Set(kept.map(({ reach }) => reach.reason ?? MENTION_NOT_IN_SEND_TO));
-  const why = reasons.size === 1 ? [...reasons][0]! : "Mentions are kept; only Send to is notified";
+  const reasons = new Set(kept.map(({ reach }) => reach.reason ?? MENTION_PENDING));
+  const why = reasons.size === 1 ? [...reasons][0]! : "Mentions are kept; only who this comment goes to is notified";
   return notified.length ? `${notified.join(", ")} will be notified · ${why}` : why;
 }

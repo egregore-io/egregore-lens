@@ -1632,6 +1632,31 @@ function useActivation(
   return activation;
 }
 
+/** Embed an unlisted, read-only contribution using the same activation and
+ * declared/bound checks as a pane. Ambiguous contributions get no seat. */
+export function useEmbeddedSurface(surfaceId: string) {
+  useSyncExternalStore(subscribeRegisteredExtensions, registeredExtensionsRevision, registeredExtensionsRevision);
+  const candidates = listRegisteredExtensions().flatMap(({ id }) => {
+    const entry = registeredManifests.get(id);
+    return !registeredExtensionIsDisabled(id) &&
+      entry?.manifest.contributes?.surfaces?.some(s => s.id === surfaceId && s.listed === false)
+      ? [entry] : [];
+  });
+  const owner = candidates.length === 1 ? candidates[0] : undefined;
+  return useMemo(() => {
+    if (!owner) return null;
+    return function EmbeddedSurface({ params }: { params: Params }) {
+      const activation = useActivation(owner.manifest, owner.entries);
+      if (activation.status === "error") {
+        return <GateErrorPanel pluginId={owner.manifest.id} error={activation.error} />;
+      }
+      if (activation.status !== "ready") return null;
+      const Render = activation.binds.surfaces.get(surfaceId)?.Render;
+      return Render ? <Render active params={params} updateParams={() => {}} /> : null;
+    };
+  }, [owner, surfaceId]);
+}
+
 // --- lazy wrappers -------------------------------------------------------------
 function makeLazySurface(
   manifest: PluginManifest,
@@ -2648,7 +2673,8 @@ function makeLazyCommentDelivery(
         if (typeof idempotencyKey !== "string" || !COMMENT_KEY.test(idempotencyKey)) {
           return deliveryOutcome("refused", "The delivery key is not valid.");
         }
-        request = Object.freeze({ link: Object.freeze({ ...link }), message, idempotencyKey });
+        request = Object.freeze({ link: Object.freeze({ ...link }), message, idempotencyKey,
+          ...(input.voiceContext && { voiceContext: input.voiceContext }) });
       } catch {
         return deliveryOutcome("refused", "The delivery request could not be read.");
       }
@@ -2827,6 +2853,7 @@ function makeLazyFileOwnerDelivery(
         request = Object.freeze({
           ...endpoint,
           ...(cleanLabel ? { label: cleanLabel } : {}),
+          ...(input.voiceContext && { voiceContext: input.voiceContext }),
           message,
           idempotencyKey,
         });

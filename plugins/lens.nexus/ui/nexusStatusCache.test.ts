@@ -41,7 +41,7 @@ describe("nexusStatusCache", () => {
 
     writeCachedFleetStatus(
       "http://127.0.0.1:4100/",
-      { members: [member("triage", "busy")], threads: [{ name: "ops", members: [], lastAt: 10 }], runtimes: [] },
+      { members: [member("triage", "busy")], threads: [{ name: "ops", threadId: "ops-1", members: [], lastAt: 10 }], runtimes: [] },
       "owner\0default",
     );
     // Debounced: not synchronously written on hot path.
@@ -68,6 +68,7 @@ describe("nexusStatusCache", () => {
     getSpy.mockClear();
     const reloaded = readCachedFleetStatus("http://127.0.0.1:4100", "owner\0default");
     expect(reloaded?.members.map((m) => [m.name, m.presence])).toEqual([["triage", "busy"]]);
+    expect(reloaded?.threads[0]?.threadId).toBe("ops-1");
     expect(getSpy).toHaveBeenCalledTimes(1);
     expect(readCachedFleetStatus("http://127.0.0.1:4100", "owner\0default")).toBe(reloaded);
     expect(getSpy).toHaveBeenCalledTimes(1);

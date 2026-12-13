@@ -27,7 +27,7 @@ import {
   type ReactNode,
 } from "react";
 import { createPortal } from "react-dom";
-import { ArrowLeft, Check, Copy, Eraser, Gauge, Square, SquareTerminal, Unplug } from "lucide-react";
+import { ArrowLeft, Check, Copy, Eraser, Gauge, Play, RotateCcw, Square, SquareTerminal, Unplug, XCircle } from "lucide-react";
 import { Identicon } from "@/ui/design/primitives";
 import { ModalDialog } from "@/ui/design/patterns/frames";
 import { registerModalEscapeDismissal } from "@/ui/workbench/overlays/escapeCoordinator";
@@ -75,9 +75,16 @@ import { classifySideChatBinding, exactAgentParamsAgree, NEXUS_CONVERSATION_RESO
 import { NO_COMPACTION_SIGNAL_HARNESSES } from "./harnesses";
 import type { NexusUi } from "./runtime";
 import { ChannelMembersHeader } from "./components/ChannelMembersHeader";
-import { AgentAutoApprove, useAgentAutoApproveEnabled, type AutoApproveScope } from "./components/AgentAutoApprove";
+import { AgentAutoApprove, type AutoApproveScope } from "./components/AgentAutoApprove";
+import { AgentLifecycleDialog, useAgentMenuActions } from "./components/AgentContextMenu";
+import {
+  agentLifecycleTargetKey,
+  resolveAgentLifecycleAvailability,
+} from "./agentLifecycle";
 import type { SurfaceRenderProps } from "./plugin-api";
-import { InboxHeaderSlot } from "./inboxHeaderSlot";
+import { InboxHeaderSlot, openLaneInbox } from "./inboxHeaderSlot";
+import { usePhoneTitleSlot } from "@/ui/workbench/frame/phoneTitleSlot";
+import { useAgentSheetIntent } from "./agentSheetIntent";
 
 export type LaneFace = "chat" | "terminal";
 
@@ -152,6 +159,17 @@ function StateDot() {
 }
 
 /** The lane's header declaration (pure: tested without a store). */
+export interface LaneLifecycleMenuActions {
+  canRestart: boolean;
+  canStop: boolean;
+  canResume: boolean;
+  canKill: boolean;
+  onRestart?: () => void;
+  onStop?: () => void;
+  onResume?: () => void;
+  onKill?: () => void;
+}
+
 export function buildLaneHeader({
   member,
   runtime,
@@ -170,7 +188,7 @@ export function buildLaneHeader({
   remoteLink,
   sessionPresence,
   onOpenMachines,
-  autoApproveEnabled = false,
+  lifecycleActions,
 }: {
   member: NexusMember | null;
   runtime: NexusRuntime | null;
@@ -198,7 +216,8 @@ export function buildLaneHeader({
   sessionPresence?: readonly PeerActiveSessionPresence[] | null;
   onOpenMachines?: (node?: string) => void;
   /** T-1303: quiet status chip shown in the agent header only when auto-approve is enabled. */
-  autoApproveEnabled?: boolean;
+  /** T-795: operator-only Restart/Stop/Resume/Kill actions placed in the header overflow menu. */
+  lifecycleActions?: LaneLifecycleMenuActions | null;
 }): SurfaceHeaderDeclaration & { items: SurfaceHeaderItem[] } {
   const name = member?.name ?? avatarSeed;
   const state: LaneState = gatewayOffline ? {id:"unknown", label:"Gateway offline", tone:"neutral"} : laneState(member, turnActive, attention);
@@ -295,23 +314,6 @@ export function buildLaneHeader({
         : { icon: <span className="nx-lane-harness-text">{harness}</span> }),
     });
   }
-  if (autoApproveEnabled) {
-    items.push({
-      id: "auto-approve",
-      label: "Auto-approve on",
-      display: "text",
-      tone: "warning",
-      content: (
-        <span
-          className="nx-auto-approve-chip"
-          data-testid="nexus-auto-approve-chip"
-          title="Auto-approve permission requests is enabled for this agent (Allow once only)"
-        >
-          Auto-approve
-        </span>
-      ),
-    });
-  }
   items.push({
     id: "state",
     label: state.label,
@@ -344,6 +346,57 @@ export function buildLaneHeader({
       fold: 3,
       onSelect: onInterrupt,
     });
+  }
+  if (lifecycleActions) {
+    if (lifecycleActions.canRestart && lifecycleActions.onRestart) {
+      items.push({
+        id: "restart-agent",
+        label: "Restart agent",
+        kind: "tool",
+        display: "text",
+        fold: "always",
+        tabMenu: true,
+        icon: <RotateCcw aria-hidden="true" />,
+        onSelect: lifecycleActions.onRestart,
+      });
+    }
+    if (lifecycleActions.canStop && lifecycleActions.onStop) {
+      items.push({
+        id: "stop-agent",
+        label: "Stop agent",
+        kind: "tool",
+        display: "text",
+        fold: "always",
+        tabMenu: true,
+        icon: <Square aria-hidden="true" />,
+        onSelect: lifecycleActions.onStop,
+      });
+    }
+    if (lifecycleActions.canResume && lifecycleActions.onResume) {
+      items.push({
+        id: "resume-agent",
+        label: "Resume agent",
+        kind: "tool",
+        display: "text",
+        fold: "always",
+        tabMenu: true,
+        icon: <Play aria-hidden="true" />,
+        onSelect: lifecycleActions.onResume,
+      });
+    }
+    if (lifecycleActions.canKill && lifecycleActions.onKill) {
+      items.push({
+        id: "kill-agent",
+        label: "Kill runtime",
+        kind: "tool",
+        display: "text",
+        tone: "danger",
+        fold: "always",
+        tabMenu: true,
+        icon: <XCircle aria-hidden="true" />,
+        onSelect: lifecycleActions.onKill,
+      });
+    }
   }
   // v23 A-002 / B-114 / B-118: centered [ >_ | inbox ] pair in wide/floating
   // chat headers (omitted in rail by SurfaceFrameRow). The old header Chat | Terminal
@@ -725,11 +778,6 @@ function useAgentLaneHeader(ui: NexusUi, params: LaneParams, binding: SurfaceRen
         autoApproveScope.node,
       ])
     : undefined;
-  const autoApproveEnabled = useAgentAutoApproveEnabled(
-    ui.ctx,
-    autoApproveScope,
-    autoApproveScopeKey,
-  );
   const card = member ? (
     <LaneDetailsCard
       name={member.name}
@@ -820,7 +868,76 @@ function useAgentLaneHeader(ui: NexusUi, params: LaneParams, binding: SurfaceRen
     };
   }, [authority, headed, member, requestOpenTerminal, sessionUnretained, terminalDisabledReason]);
 
-  const decl = member && authority && !sessionUnretained
+  const agentMenu = useAgentMenuActions(ui, disconnected);
+  const lifecycleOps = useSyncExternalStore(
+    ui.agentLifecycle?.subscribe ?? NO_UNRETAINED_SUB,
+    () => ui.agentLifecycle?.getSnapshot() ?? null,
+    () => null,
+  );
+  const activeLifecycleOp =
+    authority && lifecycleOps
+      ? (lifecycleOps.get(
+          agentLifecycleTargetKey(
+            authority.gatewayUrl,
+            authority.agentId,
+            authority.sessionId,
+            authority.node,
+          ),
+        ) ?? null)
+      : null;
+  const lifecycleAvail = useMemo(
+    () =>
+      member && authority && !sessionUnretained
+        ? resolveAgentLifecycleAvailability({
+            status: snapshot.status,
+            offline: disconnected,
+            member,
+            runtime,
+            operation: activeLifecycleOp,
+            remoteAllowed: allowRemoteLaneTerminal,
+          })
+        : null,
+    [
+      activeLifecycleOp,
+      allowRemoteLaneTerminal,
+      authority,
+      disconnected,
+      member,
+      runtime,
+      sessionUnretained,
+      snapshot.status,
+    ],
+  );
+  const lifecycleActions = useMemo<LaneLifecycleMenuActions | null>(() => {
+    if (
+      !lifecycleAvail?.authorized ||
+      !lifecycleAvail.target ||
+      !member ||
+      typeof ui.runAgentLifecycleAction !== "function"
+    ) {
+      return null;
+    }
+    return {
+      canRestart: lifecycleAvail.canRestart,
+      canStop: lifecycleAvail.canStop,
+      canResume: lifecycleAvail.canResume,
+      canKill: !lifecycleAvail.isStopped && typeof ui.killAgent === "function",
+      onRestart: () => {
+        void ui.runAgentLifecycleAction(member, "restart").catch(() => undefined);
+      },
+      onStop: () => {
+        void ui.runAgentLifecycleAction(member, "stop").catch(() => undefined);
+      },
+      onResume: () => {
+        void ui.runAgentLifecycleAction(member, "resume").catch(() => undefined);
+      },
+      onKill: () => {
+        agentMenu.startKill(member);
+      },
+    };
+  }, [agentMenu, lifecycleAvail, member, ui]);
+
+  const baseHeader = member && authority && !sessionUnretained
     ? buildLaneHeader({
         inboxSlotKey: frameKey ?? undefined,
         member,
@@ -839,9 +956,21 @@ function useAgentLaneHeader(ui: NexusUi, params: LaneParams, binding: SurfaceRen
         card,
         remoteLink: remoteLink ? { mode: remoteLink.mode, ownerName: remoteLink.ownerName } : null,
         onOpenMachines,
-        autoApproveEnabled,
+        lifecycleActions,
       })
     : null;
+  const decl = baseHeader && member && authority && !terminalOpen ? {
+    ...baseHeader,
+    identity: { ...baseHeader.identity, phoneAgent: {
+      key: JSON.stringify([snapshot.sourceEpoch, snapshot.status?.sourceGeneration,
+        authority.gatewayUrl, authority.agentId, authority.sessionId, authority.node]),
+      subtitle: [memberHarnessLabel(member), state.label].filter(Boolean).join(" · "),
+      settings: autoApproveScope ?
+        <AgentAutoApprove compact key={autoApproveScopeKey} ctx={ui.ctx} scope={autoApproveScope} /> :
+        <span className="lens-agent-row">Auto-accept unavailable</span>,
+      inbox: () => openLaneInbox(frameKey ?? member.name),
+    } },
+  } : baseHeader;
   useEffect(() => {
     if (!confirmOpen) return;
     return registerModalEscapeDismissal(cancelTerminalConfirm);
@@ -850,6 +979,8 @@ function useAgentLaneHeader(ui: NexusUi, params: LaneParams, binding: SurfaceRen
   const terminal = terminalOpen && !sessionUnretained ? endpoint : null;
   return {
     decl,
+    intent: liveAuthority && !sessionUnretained ?
+      <SheetIntent authority={liveAuthority} epoch={snapshot.sourceEpoch ?? 0} /> : null,
     terminal,
     terminalDoor,
     agentName: member?.name ?? target,
@@ -859,6 +990,9 @@ function useAgentLaneHeader(ui: NexusUi, params: LaneParams, binding: SurfaceRen
     setDontAskAgain,
     cancelTerminalConfirm,
     acceptTerminalConfirm,
+    killDialogState: agentMenu.agentLifecycle,
+    onConfirmKill: agentMenu.commitLifecycle,
+    onCancelKill: agentMenu.cancelLifecycle,
     detach: () => setAttached(undefined),
   };
 }
@@ -932,7 +1066,7 @@ function LaneTerminal({ endpoint, onDetach }: {
           <span>Back to chat</span>
         </button>
         <SquareTerminal aria-hidden="true" className="nx-lane-terminal-glyph" />
-        <span>Attached to</span>
+        <span>{endpoint.writable ? "Attached to" : "Read only"}</span>
         <strong>{name}</strong>
         <span className="nx-lane-terminal-spacer" />
         <button
@@ -963,6 +1097,12 @@ function LaneTerminal({ endpoint, onDetach }: {
   );
 }
 
+function SheetIntent({ authority, epoch }: { authority: ExactAgentIdentity; epoch: number }) {
+  const slot = usePhoneTitleSlot();
+  useAgentSheetIntent(slot?.agent ? authority : null, epoch, () => slot?.agent?.open());
+  return null;
+}
+
 /**
  * Wrap a conversation surface so it declares its header to the frame and can
  * flip in place between Chat and Terminal. The chat stays mounted (hidden)
@@ -983,6 +1123,7 @@ export function makeFramedConversation(
     useSurfaceHeader(mode === "session" ? lane.decl : dmDecl);
     return (
       <LaneTerminalDoorContext.Provider value={mode === "session" ? lane.terminalDoor : null}>
+        {mode === "session" && lane.intent}
         {mode === "thread" && target ? <ChannelMembersHeader key={target} ui={ui} target={target} params={params} chatBinding={props.chatBinding} framed /> : null}
         <div className="nx-lane-face" data-face="chat" hidden={!!lane.terminal}>
           <Inner {...props} />
@@ -1038,6 +1179,11 @@ export function makeFramedConversation(
               document.body,
             )
           : null}
+        <AgentLifecycleDialog
+          state={lane.killDialogState}
+          onConfirm={lane.onConfirmKill}
+          onCancel={lane.onCancelKill}
+        />
       </LaneTerminalDoorContext.Provider>
     );
   };

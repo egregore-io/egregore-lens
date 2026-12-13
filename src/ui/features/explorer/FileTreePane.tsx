@@ -1,6 +1,7 @@
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -32,6 +33,8 @@ export function FileTreePane({
   loading,
   error,
   activePath,
+  followVisit,
+  directOpenOnTap,
   loadingLabel = "Loading Egregore file tree...",
   emptyLabel = "No file manager tree available.",
   onOpenFile,
@@ -44,12 +47,16 @@ export function FileTreePane({
   hasFileVersions,
   onPrefetchFileVersions,
   onOpenFileVersions,
+  initialCollapsed,
+  onCollapsedChange,
 }: {
   tree: FileTreeNode | null;
   projectId?: string | null;
   loading: boolean;
   error: string | null;
   activePath: string | null;
+  followVisit?: number;
+  directOpenOnTap?: boolean;
   loadingLabel?: string;
   emptyLabel?: string;
   onOpenFile: (node: FileTreeNode) => void;
@@ -62,10 +69,12 @@ export function FileTreePane({
   hasFileVersions?: (path: string) => boolean;
   onPrefetchFileVersions?: (path: string) => void;
   onOpenFileVersions?: (path: string) => void;
+  initialCollapsed?: readonly string[];
+  onCollapsedChange?: (collapsed: string[]) => void;
 }) {
   const [filter, setFilter] = useState("");
   const phone = usePhoneLayout();
-  const [collapsed, setCollapsed] = useState<Set<string>>(() => new Set());
+  const [collapsed, setCollapsed] = useState<Set<string>>(() => new Set(initialCollapsed ?? []));
   const treeRef = useRef<HTMLDivElement>(null);
   const scrollFrameRef = useRef<number | null>(null);
   const [scrollTop, setScrollTop] = useState(0);
@@ -82,13 +91,12 @@ export function FileTreePane({
     [filteredTree, activeCollapsed],
   );
   const toggleCollapsed = useCallback((id: string) => {
-    setCollapsed((prev) => {
-      const next = new Set(prev);
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
-      return next;
-    });
-  }, []);
+    const next = new Set(collapsed);
+    if (next.has(id)) next.delete(id);
+    else next.add(id);
+    setCollapsed(next);
+    onCollapsedChange?.([...next]);
+  }, [collapsed, onCollapsedChange]);
   const totalHeight = rows.length * rowHeight;
   const visibleStart = Math.max(
     0,
@@ -100,6 +108,41 @@ export function FileTreePane({
       FILE_TREE_OVERSCAN_ROWS,
   );
   const visibleRows = rows.slice(visibleStart, visibleEnd);
+
+  // The destination can be outside the virtual window or under a closed
+  // folder. Reveal once per visit; a subsequent user scroll/filter wins.
+  const follow = useMemo(() => activePath && followVisit !== undefined
+    ? { path: activePath, visit: followVisit } : null, [activePath, followVisit]);
+  const revealed = useRef<typeof follow>(null);
+  useLayoutEffect(() => {
+    const node = treeRef.current;
+    if (!node || !follow || revealed.current === follow || !tree || loading || error) return;
+    const index = rows.findIndex((row) => row.node.path === follow.path && !row.node.is_dir);
+    if (index < 0) {
+      if (!filter.trim() && !collapsed.size) return;
+      if (!flattenFileTree(tree, EMPTY_COLLAPSED).some((row) => !row.node.is_dir && row.node.path === follow.path)) return;
+      setFilter("");
+      const remaining = [...collapsed].filter((folder) =>
+        !follow.path.startsWith(folder.endsWith("/") ? folder : folder + "/"));
+      if (remaining.length !== collapsed.size) {
+        setCollapsed(new Set(remaining));
+        onCollapsedChange?.(remaining);
+      }
+      return;
+    }
+    const height = node.clientHeight;
+    if (!height) return;
+    const top = index * rowHeight;
+    if (top < node.scrollTop) node.scrollTop = top;
+    else if (top + rowHeight > node.scrollTop + height) node.scrollTop = top + rowHeight - height;
+    if (node.scrollTop !== scrollTop) setScrollTop(node.scrollTop);
+    const selected = node.querySelector<HTMLElement>('[aria-current="true"]');
+    if (!selected) return;
+    revealed.current = follow;
+    if (!node.closest(".explorer-browser-scroll")?.querySelector('.editor-project-files-file[aria-current="true"]')) {
+      selected.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+    }
+  }, [collapsed, error, filter, follow, loading, onCollapsedChange, rowHeight, rows, scrollTop, tree, viewportHeight]);
 
   useEffect(() => {
     const node = treeRef.current;
@@ -161,6 +204,7 @@ export function FileTreePane({
               {visibleRows.map((row) => (
                 <FileTreeRow
                   phone={phone}
+                  directOpenOnTap={directOpenOnTap}
                   projectId={projectId}
                   key={row.id}
                   row={row}
@@ -196,6 +240,7 @@ export function FileTreePane({
 function FileTreeRow({
   row,
   phone,
+  directOpenOnTap,
   projectId,
   activePath,
   collapsed,
@@ -213,6 +258,7 @@ function FileTreeRow({
 }: {
   row: FlatFileTreeRow;
   phone: boolean;
+  directOpenOnTap?: boolean;
   projectId?: string | null;
   activePath: string | null;
   collapsed: boolean;
@@ -239,6 +285,7 @@ function FileTreeRow({
       type="button"
       className="file-tree-row"
       data-active={active ? "true" : "false"}
+      aria-current={active ? "true" : undefined}
       draggable={!phone && !node.is_dir && Boolean(node.path)}
       onDragStart={(event) => {
         if (node.is_dir || !node.path) return;
@@ -336,7 +383,7 @@ function FileTreeRow({
       </ContextMenuContent>
     </ContextMenu>
   );
-  return phone ? (
+  return phone && !directOpenOnTap ? (
     <FileRowPeek path={path} projectId={projectId} onOpen={() => onOpenFile(node)}>
       {withMenu}
     </FileRowPeek>

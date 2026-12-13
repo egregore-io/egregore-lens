@@ -1,0 +1,49 @@
+.lens-ticket-history {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-size: var(--lens-text-sm);
+  line-height: 1.55;
+  & > ol { margin: 0; padding: 0; list-style: none; }
+  & summary { padding-block: var(--lens-space-3); cursor: pointer; }
+  & [data-verdict="PASS"] { color: var(--lens-good); }
+  & [data-verdict="HOLD"] { color: var(--lens-danger); }
+  & > p, & > small { color: var(--lens-text-secondary); }
+}
+
+.lens-ticket-event {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--lens-space-2);
+  padding-block: var(--lens-space-4);
+  border-bottom: 1px solid var(--lens-border-subtle);
+  & h3 { font-size: var(--lens-text-base); margin: 0; }
+  & ul { padding-left: var(--lens-space-4); margin: 0; }
+}
+
+.lens-ticket-event-meta, .lens-ticket-filters {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--lens-space-2);
+  font-size: var(--lens-text-xs);
+  color: var(--lens-text-muted);
+  & time { margin-inline-start: auto; }
+  & code { white-space: normal; font-family: var(--lens-font-code); }
+}
+
+.lens-ticket-filters {
+  gap: var(--lens-space-1);
+  & button {
+    padding: var(--lens-space-2);
+    background: transparent;
+    border: none;
+    color: inherit;
+    border-radius: var(--lens-radius-sm);
+    cursor: pointer;
+  }
+  & button:is([aria-pressed="true"], :hover, :focus-visible) {
+    background: var(--lens-bg-hover);
+    color: var(--lens-text-primary);
+  }
+  @media (pointer: coarse) { & button { min-height: 44px; } }
+}

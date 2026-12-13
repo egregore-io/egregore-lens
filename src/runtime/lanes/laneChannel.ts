@@ -93,7 +93,10 @@ function releaseOnPageHide(): void {
   const page = (globalThis as { window?: EventTarget }).window;
   if (!page || typeof page.addEventListener !== "function") return;
   releaseOnPageHideInstalled = true;
-  page.addEventListener("pagehide", () => {
+  page.addEventListener("pagehide", event => {
+    // BFCache restores this same document and its listeners. Forgetting
+    // the subscriptions here leaves no lanes to restore on pageshow.
+    if ((event as PageTransitionEvent).persisted) return;
     for (const channelId of [...openChannels]) {
       openChannels.delete(channelId);
       // Sent now, inside the event: the document may not run another task.

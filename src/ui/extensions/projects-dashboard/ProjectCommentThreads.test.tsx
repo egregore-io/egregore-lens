@@ -143,8 +143,9 @@ describe("Threads tab: reply in place", () => {
       project_id: "p1", kind: COORDINATOR.recipient.kind, source: COORDINATOR.recipient.source, target_id: COORDINATOR.recipient.targetId,
     });
     const send = vi.fn(async () => ({ status: "accepted" as const, providerId: "lens.nexus", messageId: "m_1" }));
+    // triage is the task's assignee (a_triage), so its owner: every comment goes to her (Owner 12-10).
     host.delivery = {
-      targets: [COORDINATOR], projectManagerLinkId: null, assigneeLinkId: null, unavailableReason: null, send,
+      targets: [COORDINATOR], projectManagerLinkId: null, ownerLinkId: COORDINATOR.linkId, unavailableReason: null, send,
     } satisfies CommentDelivery;
     render(<ProjectCommentThreads projectId="p1" rows={[release]} unavailable={false} decisions={noDecisions()} onOpen={vi.fn()} />);
     fireEvent.click(toggle("T-2 Release notes"));
@@ -152,7 +153,8 @@ describe("Threads tab: reply in place", () => {
     fireEvent.change(await within(panel).findByRole("textbox", { name: "Comment on TH-1" }), { target: { value: "Done?" } });
     fireEvent.click(await within(panel).findByRole("button", { name: "Send to triage" }));
     await waitFor(() => expect(send).toHaveBeenCalledTimes(1));
-    expect(wire("comments.entry_append").map((args) => args.body)).toEqual(["Please check", "Done?"]);
+    // The owner leads the sent text, so the comment itself says who it goes to.
+    expect(wire("comments.entry_append").map((args) => args.body)).toEqual(["Please check", "@triage Done?"]);
     // The task's own stored project and assignee, as the task card's Discuss.
     expect(host.calls).toContainEqual({ projectId: "p1", assigneeId: "a_triage" });
   });

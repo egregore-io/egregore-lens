@@ -1,0 +1,14 @@
+[
+  "projects.action_items_list",
+  "projects.action_columns_list",
+  "projects.list_projects",
+  "nexus.threads",
+  "nexus.model_registry",
+  "nexus.members",
+  "nexus.runtimes",
+  "nexus.session_transcript",
+  "nexus.dm_history",
+  "nexus.thread_history",
+  "nexus.thread_history_cached",
+  "nexus.session_transcript_cached"
+]

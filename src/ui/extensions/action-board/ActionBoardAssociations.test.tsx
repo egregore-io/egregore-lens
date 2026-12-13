@@ -103,6 +103,31 @@ afterEach(() => {
 });
 
 describe("ActionBoardAssociations — Documents", () => {
+  it("requests just the visible thumbnails once each as images settle and the grid expands", async () => {
+    const item = makeItem("t1", "T-1", "Photos");
+    const documents = Array.from({ length: 9 }, (_, index) =>
+      makeDoc(String(index), item.id, { file_name: index + ".png", is_image: true }));
+    const pending = new Map<string, () => void>();
+    const readDocumentImage = vi.fn((id: string) => new Promise<ActionItemDocumentImageResult>(resolve => {
+      pending.set(id, () => resolve({ document_id: id, mime_type: "image/png", byte_length: 68, data_url: SAMPLE_PNG_DATA_URL }));
+    }));
+    installLensRuntime(createTestRuntime({ actionItems: createMockActionItemsRuntime({
+      listAssociations: async () => ({ item_id: item.id, documents, links: [], blocked: false, blocked_by_refs: [] }),
+      readDocumentImage,
+    }) }));
+    render(<ActionBoardAssociations item={item} />);
+    const more = await screen.findByRole("button", { name: "Show 2 more images" });
+    expect(readDocumentImage.mock.calls.flat()).toEqual(["0", "1", "2", "3", "4", "5", "6"]);
+    await act(async () => pending.get("1")!());
+    expect(screen.getByAltText("1.png")).toBeTruthy();
+    expect(readDocumentImage).toHaveBeenCalledTimes(7);
+    fireEvent.click(more);
+    expect(readDocumentImage.mock.calls.flat()).toEqual(documents.map(doc => doc.id));
+    await act(async () => pending.get("0")!());
+    expect(screen.getByAltText("0.png")).toBeTruthy();
+    expect(readDocumentImage).toHaveBeenCalledTimes(9);
+  });
+
   it("renders file row, URL row, missing file state, and image thumbnail via readDocumentImage (never file://)", async () => {
     const item = makeItem("t1", "T-242", "Clear saved draft");
     const docs: ActionItemDocument[] = [
@@ -367,6 +392,29 @@ describe("ActionBoardAssociations — Related tickets & Blocked derivation", () 
 });
 
 describe("ActionBoardAssociations — Fencing & Error states", () => {
+  it("does not request a retired visit's documents on the next runtime for the same ticket", async () => {
+    const item = makeItem("t1", "T-1", "Photos");
+    const photos = (id: string) => ({
+      item_id: item.id, documents: [makeDoc(id, item.id, { file_name: id + ".png", is_image: true })],
+      links: [], blocked: false, blocked_by_refs: [],
+    });
+    const oldRead = vi.fn(() => new Promise<ActionItemDocumentImageResult>(() => {}));
+    installLensRuntime(createTestRuntime({ actionItems: createMockActionItemsRuntime({
+      listAssociations: async () => photos("old"),
+      readDocumentImage: oldRead,
+    }) }));
+    const view = render(<ActionBoardAssociations item={item} />);
+    await waitFor(() => expect(oldRead).toHaveBeenCalledWith("old"));
+    const newRead = vi.fn(createMockActionItemsRuntime().readDocumentImage);
+    installLensRuntime(createTestRuntime({ actionItems: createMockActionItemsRuntime({
+      listAssociations: async () => photos("new"),
+      readDocumentImage: newRead,
+    }) }));
+    view.rerender(<ActionBoardAssociations item={item} />);
+    await screen.findByAltText("new.png");
+    expect(newRead.mock.calls).toEqual([["new"]]);
+  });
+
   it("never displays T-1's in-flight thumbnail on T-2 after switching tickets", async () => {
     const t1 = makeItem("t1", "T-1", "First ticket");
     const t2 = makeItem("t2", "T-2", "Second ticket");

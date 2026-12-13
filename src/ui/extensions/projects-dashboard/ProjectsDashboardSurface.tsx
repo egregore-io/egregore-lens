@@ -8,6 +8,7 @@ import {
   useSyncExternalStore,
   type MutableRefObject,
 } from "react";
+import { egregoreChatEnabled } from "@/lib/buildFeatures";
 import {
   BookOpen,
   Check,
@@ -1578,7 +1579,7 @@ function ProjectActionsMenu({ className, shortcuts, onNewSession, onHome, onEdit
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end">
-        <DropdownMenuItem onSelect={onNewSession}>New session</DropdownMenuItem>
+        {egregoreChatEnabled && <DropdownMenuItem onSelect={onNewSession}>New session</DropdownMenuItem>}
         {shortcuts.map(({ label, open, disabled, title }) => (
           <DropdownMenuItem key={label} onSelect={open} disabled={disabled} title={title}>
             {label}
@@ -1587,7 +1588,7 @@ function ProjectActionsMenu({ className, shortcuts, onNewSession, onHome, onEdit
         <DropdownMenuSeparator />
         <DropdownMenuItem onSelect={onHome}>{PROJECTS_CENTER_TITLE}</DropdownMenuItem>
         {onEdit && <DropdownMenuItem onSelect={onEdit}>Edit</DropdownMenuItem>}
-        <DropdownMenuItem onSelect={onOpenConcierge}>Concierge</DropdownMenuItem>
+        {egregoreChatEnabled && <DropdownMenuItem onSelect={onOpenConcierge}>Concierge</DropdownMenuItem>}
       </DropdownMenuContent>
     </DropdownMenu>
   );
@@ -1712,7 +1713,7 @@ function ProjectHero({
             </Button>
           ))}
         </div>}
-        {!glance && <Button size="sm" variant="quiet" onClick={onNewSession}>
+        {egregoreChatEnabled && !glance && <Button size="sm" variant="quiet" onClick={onNewSession}>
           <MessageSquarePlus aria-hidden="true" className="lens-projects-button-icon" />
           New session
         </Button>}
@@ -1723,7 +1724,7 @@ function ProjectHero({
             </Button>
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end">
-            {glance && <DropdownMenuItem onSelect={onNewSession}>New session</DropdownMenuItem>}
+            {egregoreChatEnabled && glance && <DropdownMenuItem onSelect={onNewSession}>New session</DropdownMenuItem>}
             {(compact || glance) && (
               <>
                 {shortcuts.map(({ label, open, disabled, title }) => (
@@ -1736,7 +1737,7 @@ function ProjectHero({
             )}
             <DropdownMenuItem onSelect={onHome}>{PROJECTS_CENTER_TITLE}</DropdownMenuItem>
             {project && !editing && <DropdownMenuItem onSelect={beginEdit}>Edit</DropdownMenuItem>}
-            <DropdownMenuItem onSelect={onOpenConcierge}>Concierge</DropdownMenuItem>
+            {egregoreChatEnabled && <DropdownMenuItem onSelect={onOpenConcierge}>Concierge</DropdownMenuItem>}
           </DropdownMenuContent>
         </DropdownMenu>
       </div>

@@ -42,11 +42,6 @@ export type CommentDelivery = {
   loading?: boolean;
   /** Individual file comments can send only to the explicitly assigned direct owner. */
   fileOwnerOnly?: boolean;
-  /**
-   * Expected stored standalone file owner captured before relaunch-healing (L3 CAS).
-   * Passed to `admitForDelivery` so backend refuses healing if the stored owner changed.
-   */
-  expectedFileOwner?: { endpoint: CommentFileOwnerEndpoint; label: string } | null;
   /** The subject project's linked agents, in stored order. */
   targets: readonly CommentDeliveryTarget[];
   /**
@@ -55,33 +50,30 @@ export type CommentDelivery = {
    * ticket delivery without requiring a project runtime link (T-1073 / T-1055).
    */
   rosterTargets?: readonly CommentDeliveryTarget[];
-  /**
-   * Re-confirm a frozen standalone snapshot's exact endpoint against the current roster.
-   * It never supplies choices for a fresh send or changes the saved file owner.
-   */
-  resolveFileOwnerRetry?(recipient: CommentRecipientInput): CommentDeliveryTarget | null;
-  /** Re-confirm or live-resolve a frozen direct-agent snapshot against the current roster. */
-  resolveDirectRetry?(recipient: CommentRecipientInput, label?: string): CommentDeliveryTarget | null;
   /** Saved display label of an exact project link, including while its provider is absent. */
   storedRecipientLabel?(recipient: CommentRecipientInput): string | null;
-  /**
-   * The target the asking agent names exactly (by its target id), else `null`.
-   * Used ahead of the project manager and assignee when a thread has no
-   * registered recipient.
-   */
-  askerLinkId?: string | null;
-  /** The project's designated manager, while its exact runtime link is a current target. */
+  /** The project's designated manager, while its exact runtime link is a current target (marked in the @ list; no default). */
   projectManagerLinkId: string | null;
   /**
-   * The target the task's assignee names exactly (by its target id), else
-   * `null`. Used after the thread recipient and the project manager.
+   * The subject's OWNER, while it is a target here, else `null` (Owner 2026-12-10): every
+   * comment goes to the owner plus the agents it @mentions, and the owner's chip leads.
+   * A task's owner is its assignee (the ticket's Owner); a decision's is the project
+   * manager; a file's is its assigned file owner.
    */
-  assigneeLinkId: string | null;
+  ownerLinkId: string | null;
+  /**
+   * The owner's stored exact id (a task's assignee, a file's owner agent), whether or not it
+   * is a live agent now; `null` or absent: no owner. With `ownerLinkId` null, a send says the
+   * owner isn't reachable instead of skipping them silently (T-981, Owner 12-10). Never a name.
+   */
+  ownerId?: string | null;
+  /** The stored owner's display name, when known (never used to route; only to say who). */
+  ownerLabel?: string | null;
   /** Why there is nothing to send to (no project, no linked agent), else `null`. */
   unavailableReason: string | null;
-  /** Send the exact text to one target; `key` is stable per admitted recipient. */
+  /** Send the exact text to one target through Nexus (an ordinary DM); `key` is the send's own. */
   send(
     target: CommentDeliveryTarget,
-    message: { text: string; key: string },
+    message: { text: string; key: string; voiceContext?: import("@/ports/chat/ChatPort").ChatInput["voiceContext"] },
   ): Promise<CommentDeliveryOutcome>;
 };

@@ -7,7 +7,8 @@ import { useSyncExternalStore } from "react";
 // exists still land.
 
 export interface MockupOpenRequest {
-  path: string;
+  /** Null opens the catalog without forgetting the previous document. */
+  path: string | null;
   nonce: number;
   /** The mock-up's ticket, when the caller knows it. */
   ticketId?: string;
@@ -22,7 +23,7 @@ let nonce = 0;
 const listeners = new Set<() => void>();
 
 export function requestMockupOpen(
-  path: string,
+  path: string | null,
   options?: { ticketId?: string; sourceAgent?: string; targetSurfaceId?: string },
 ): void {
   nonce += 1;

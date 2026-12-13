@@ -179,12 +179,13 @@ def add_recipient(thread_id: str, recipient: dict[str, str]) -> Any:
         CommentRecipientAddArgs(thread_id=thread_id, recipient=recipient), _FakeHandle()))
 
 
-def admit_to(entry_id: str, recipient_id: str) -> Any:
-    from lens.domains.comments.delivery import comment_entry_admit_impl
-    from lens.schemas import CommentEntryAdmitArgs
+def send_to(entry_id: str, recipient: Any) -> Any:
+    """``comments.entry_address``: the Send of a saved comment to one thread recipient's agent."""
+    from lens.domains.comments.delivery import comment_entry_address_impl
+    from lens.schemas import CommentEntryAddressArgs
 
-    return run(comment_entry_admit_impl(CommentEntryAdmitArgs(
-        entry_id=entry_id, recipients=[{"thread_recipient_id": recipient_id, "label": "pm"}]), _FakeHandle()))
+    return run(comment_entry_address_impl(CommentEntryAddressArgs(
+        entry_id=entry_id, recipients=[{"recipient": recipient.recipient.model_dump(), "label": "pm"}]), _FakeHandle()))
 
 
 def project_of(path: Path, thread_id: str) -> str | None:
@@ -199,7 +200,7 @@ def test_a_file_outside_every_folder_is_sent_to_the_project_the_reader_names(doc
     assert named.project_id == active.id
     entry = append(named.id, "Is this still true?", kind="note")
     recipient = add_recipient(named.id, identity(active.id, "a_pm"))
-    assert len(admit_to(entry.id, recipient.id).recipients) == 1
+    assert len(send_to(entry.id, recipient).recipients) == 1
 
 
 def test_a_project_less_file_thread_takes_its_first_recipients_project_once(doc):
@@ -213,7 +214,7 @@ def test_a_project_less_file_thread_takes_its_first_recipients_project_once(doc)
     entry = append(saved.id, "Who owns Build?", kind="note")
     recipient = add_recipient(saved.id, identity(active.id, "a_pm"))
     assert project_of(doc, saved.id) == active.id
-    assert len(admit_to(entry.id, recipient.id).recipients) == 1
+    assert len(send_to(entry.id, recipient).recipients) == 1
     # Captured once: a later recipient of another project never moves it.
     add_recipient(saved.id, identity(other.id, "a_other"))
     assert project_of(doc, saved.id) == active.id
@@ -491,8 +492,8 @@ def test_a_table_row_comment_is_a_file_comment_on_its_line_and_follows_its_row(d
 
 
 def test_file_comment_envelope_names_the_file_lines_and_quote(doc, store):
-    from lens.domains.comments.delivery import _parse_reply, comment_entry_admit_impl
-    from lens.schemas import CommentEntryAdmitArgs
+    from lens.domains.comments.delivery import _parse_reply, comment_entry_address_impl
+    from lens.schemas import CommentEntryAddressArgs
 
     owner = project("Release")
     link_folder(owner.id, doc.parent.parent)
@@ -501,8 +502,9 @@ def test_file_comment_envelope_names_the_file_lines_and_quote(doc, store):
                               [identity(owner.id, "a_beacon")])
     entry = append(thread.id, "Is this still true?", kind="note")
     (recipient,) = thread_recipients(thread.id)
-    result = run(comment_entry_admit_impl(CommentEntryAdmitArgs(
-        entry_id=entry.id, recipients=[{"thread_recipient_id": recipient.id, "label": "beacon"}]), _FakeHandle()))
+    result = run(comment_entry_address_impl(CommentEntryAddressArgs(
+        entry_id=entry.id, recipients=[{"recipient": recipient.recipient.model_dump(), "label": "beacon"}]),
+        _FakeHandle()))
     message = json.loads(result.recipients[0].message)
     assert message["type"] == "message-thread" and message["source"] == "file-reader"
     payload = message["payload"]

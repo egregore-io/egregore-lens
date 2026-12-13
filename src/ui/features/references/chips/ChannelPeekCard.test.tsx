@@ -117,6 +117,26 @@ describe("ChannelPeekCard (reply in place)", () => {
     await waitFor(() => expect(input.value).toBe(""));
   });
 
+  it("picks a channel mention before Enter sends the plain draft", async () => {
+    const send = vi.fn(async () => undefined);
+    mountChannel({
+      name: "Nexus", members: 2, messages: [], send,
+      mentions: {
+        candidates: [{ key: "1", label: "Alice", seed: "1", pm: false, projectId: null }],
+        reachOf: () => ({ notified: true, reason: null }),
+      },
+    });
+    hover(screen.getByRole("button", { name: "#Nexus" }));
+    const input = await screen.findByRole("textbox", { name: "Message #Nexus" }, { timeout: 2000 });
+    fireEvent.change(input, { target: { value: "Hi @Al" } });
+    expect(await screen.findByRole("option", { name: "Alice" })).toBeTruthy();
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(send).not.toHaveBeenCalled();
+    expect(input.parentElement?.querySelector('[data-mention="Alice"]')).toBeTruthy();
+    fireEvent.keyDown(input, { key: "Enter" });
+    await waitFor(() => expect(send).toHaveBeenCalledWith("Hi @Alice"));
+  });
+
   it("restores draft and shows alert when sending fails, and disables composer when unavailable", async () => {
     const send = vi.fn(async () => {
       throw new Error("Disconnected from Nexus; message was not sent.");

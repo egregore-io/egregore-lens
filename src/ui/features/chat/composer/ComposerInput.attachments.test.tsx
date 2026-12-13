@@ -100,6 +100,7 @@ vi.mock("@/ui/features/chat/attachments/imageCompression", () => ({
 }));
 
 import { ComposerInput } from "./ComposerInput";
+import { ChatMentionsContext } from "./ChatMentions";
 import { ComposerDraft } from "./ComposerDraft";
 import { AuxiliaryChatBar } from "./AuxiliaryChatBar";
 
@@ -1219,6 +1220,19 @@ describe("ComposerInput image attachments", () => {
     expect(command.getAttribute("data-disabled")).toBe("");
     fireEvent.click(mention);
     await waitFor(() => expect(textarea.value).toContain("@"));
+  });
+
+  it("a chat picker inserts a chip while retaining plain text", async () => {
+    renderComposer(<ChatMentionsContext.Provider value={{
+      candidates: [{ key: "a", seed: "a", label: "Alice", projectId: null, pm: false }],
+      reachOf: () => ({ notified: true, reason: null }),
+    }}><ComposerInput /></ChatMentionsContext.Provider>);
+    const field = screen.getByPlaceholderText("Message Lens…") as HTMLTextAreaElement;
+    fireEvent.change(field, { target: { value: "hello @al" } });
+    await screen.findByRole("option", { name: /Alice/ });
+    fireEvent.keyDown(field, { key: "Tab" });
+    expect(field.value).toBe("hello @Alice ");
+    expect(field.getAttribute("data-mention-ink")).toBe("true");
   });
 
   it("omits @mention affordances when allowMentions={false} (desktop and /lens mobile session chats)", async () => {

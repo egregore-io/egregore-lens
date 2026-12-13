@@ -8,6 +8,8 @@ import type {
   ReferencePeekMessage,
 } from "@/ui/features/references/references";
 import { parseTaskDiscussion } from "./messageThread";
+import { afterChatAccepted, chatMentionControl } from "./chatMentions";
+import type { NexusUi } from "./runtime";
 import { membershipThread, type NexusSnapshot } from "./store";
 
 const PEEK_TEXT = 600;
@@ -21,6 +23,7 @@ export type NexusChannelPeekSource = Readonly<{
 }>;
 
 export type NexusChannelPeekRuntime = {
+  mentions?: typeof chatMentionControl;
   store: {
     getSnapshot(): NexusSnapshot;
     subscribe(listener: () => void): () => void;
@@ -53,6 +56,20 @@ export type NexusChannelPeekRuntime = {
     };
   };
 };
+
+export function channelPeekRuntime(ui: NexusUi): NexusChannelPeekRuntime {
+  return {
+    store: ui.store,
+    channelLanes: ui.channelLanes,
+    ctx: ui.ctx,
+    mentions: chatMentionControl,
+    async send(mode, target, body, options) {
+      const notify = afterChatAccepted(ui, mode, target, body);
+      await ui.send(mode, target, body, options);
+      await notify();
+    },
+  };
+}
 
 function parsePeekMessages(
   rows: readonly { from?: unknown; when?: unknown; summary?: unknown; body?: unknown }[],
@@ -199,6 +216,7 @@ export function createNexusChannelPeekSession(
       members,
       ...(memberNames?.length ? { memberNames } : {}),
       messages: loadedMessages,
+      ...(canSend && runtime.mentions ? { mentions: runtime.mentions(snapshot) } : {}),
       canSend,
       cannotSendReason,
       send,

@@ -1,3 +1,5 @@
+import { routeFileOpen } from "@/ui/workbench/routing/routeFileOpen";
+import { useFilesScroll } from "./useFilesScroll";
 import {
   lazy, Suspense,
   useEffect,
@@ -21,6 +23,7 @@ import { ResizeHandle } from "@/ui/design/patterns";
 import { Button, IconButton } from "@/ui/design/primitives";
 import { usePhoneLayout } from "@/ui/design/utils/phonePeek";
 import { usePhonePage } from "@/lib/phoneHistory";
+import { usePhoneFilesDrawer } from "@/stores/workbench/layout/phoneFilesDrawer";
 import { requestPaneActivation, setPanelDragActive } from "@/ui/workbench/routing";
 import {
   useLensRuntime,
@@ -46,6 +49,7 @@ import {
   workspaceFilesTitle,
   type WorkspaceFilesMode,
 } from "@/ui/features/files/filesSurface";
+import { readFilesSurfaceState } from "@/ui/features/files/filesSurfaceState";
 import "./ExplorerSurface.css";
 import type { FileTreeNode } from "@/lib/types";
 import type { PaneContributionRenderProps } from "@/ui/workbench/protocol";
@@ -53,7 +57,7 @@ import type { PaneContributionRenderProps } from "@/ui/workbench/protocol";
 const FileReviewHost = lazy(() => import("./review/FileReviewHost").then(module => ({ default: module.FileReviewHost })));
 
 const TREE_MIN_WIDTH_PX = 180;
-const TREE_DEFAULT_WIDTH_PX = 220;
+const TREE_DEFAULT_WIDTH_PX = 272;
 const FILE_VIEWER_MIN_WIDTH_PX = 240;
 const COMMENTS_DEFAULT_WIDTH = "clamp(15rem, 40%, 24rem)";
 
@@ -67,14 +71,49 @@ export function ExplorerSurface({
   const mode = readWorkspaceFilesMode(pane);
   const canChangeFace = Boolean(pane && updatePaneParams);
   const [editorBusy, setEditorBusy] = useState(false);
-  // Set below, once the explorer state is known: All files is also what the
-  // body shows while no file is open (files-v5a: the body shows what is
-  // highlighted).
-  let browsing = mode === "browse" && !editorBusy;
+  const desktop = canChangeFace && !phone;
+  const [treeHidden, setTreeHidden] = useState(false);
+  const treeRef = useRef<HTMLElement>(null);
+  let browsing = phone && mode === "browse" && !editorBusy;
   const nextFaceFocus = useRef<WorkspaceFilesMode | null>(null);
   const bodyRef = useRef<HTMLDivElement>(null);
+  const filesSurfaceSnapshot = contract?.instanceState
+    ? readFilesSurfaceState(contract.instanceState)
+    : null;
   // The folder All files is in: the strip's path and what Up leaves.
-  const [treeFolder, setTreeFolder] = useState<string | null>(null);
+  const [localTreeFolder, setLocalTreeFolder] = useState<string | null>(
+    () => filesSurfaceSnapshot?.selectedFolder ?? null,
+  );
+  const treeFolder = filesSurfaceSnapshot
+    ? filesSurfaceSnapshot.selectedFolder
+    : localTreeFolder;
+  const setTreeFolder = (
+    next: string | null | ((prev: string | null) => string | null),
+  ) => {
+    if (contract?.instanceState) {
+      const current = readFilesSurfaceState(contract.instanceState).selectedFolder;
+      const resolved = typeof next === "function" ? next(current) : next;
+      if (resolved !== current) {
+        contract.instanceState.patch({ selectedFolder: resolved });
+      }
+      return;
+    }
+    setLocalTreeFolder(next);
+  };
+  const persistedExpandedFolders = filesSurfaceSnapshot?.expandedFolders ?? [];
+  const persistedCollapsedFolders = filesSurfaceSnapshot?.collapsedFolders ?? [];
+  const handleToggleExpandedFolder = (id: string, open: boolean) => {
+    if (!contract?.instanceState) return;
+    const current = readFilesSurfaceState(contract.instanceState).expandedFolders;
+    const has = current.includes(id);
+    if (open === has) return;
+    const next = open ? [...current, id] : current.filter((item) => item !== id);
+    contract.instanceState.patch({ expandedFolders: next });
+  };
+  const handleCollapsedFoldersChange = (nextCollapsed: string[]) => {
+    if (!contract?.instanceState) return;
+    contract.instanceState.patch({ collapsedFolders: nextCollapsed });
+  };
   const [treeReveal, setTreeReveal] = useState<ProjectFilesTreeRequest | null>(null);
   const [treeCollapse, setTreeCollapse] = useState<ProjectFilesTreeRequest | null>(null);
   const linkedRoots = useRef(new Set<string>());
@@ -129,10 +168,14 @@ export function ExplorerSurface({
     surfaceId,
   });
   const { syncFileToContext, removeFileFromContext, openPaths, readingPaths } = explorer;
-  if (canChangeFace && !editorBusy && openPaths.length === 0 && !explorer.newFileTabActive &&
+  if (phone && canChangeFace && !editorBusy && openPaths.length === 0 && !explorer.newFileTabActive &&
       !explorer.fileLoading && !explorer.activePath) {
     browsing = true;
   }
+  useLayoutEffect(() => {
+    setTreeReveal(null);
+    setTreeCollapse(null);
+  }, [explorer.activePath, explorer.fileVisit]);
   const [browserVisited, setBrowserVisited] = useState(browsing);
   // Transfer focus only for explicit face changes within this pane.
   useLayoutEffect(() => {
@@ -151,6 +194,7 @@ export function ExplorerSurface({
     refreshCurrentFile: explorer.refreshFile,
     closeDeletedFile: explorer.closeOpenFile,
   });
+  useFilesScroll(bodyRef, contract?.instanceState, !versions.preview && !explorer.fileLoading ? explorer.activeFile?.path ?? null : null, browsing);
   const comments = useFileReaderComments({
     file: explorer.activeFile,
     historical: Boolean(versions.preview),
@@ -162,11 +206,16 @@ export function ExplorerSurface({
   const [commentsWidthPx, setCommentsWidthPx] = useState<number | null>(null);
   const [localhostEntries, setLocalhostEntries] = useState<LocalhostTrackerEntry[]>([]);
   const legacyTreeOpen = !canChangeFace && explorer.treeOpen;
-  // The tree can sit beside an open file, collapsible (files-v5a frame 9).
-  // Phones use the existing All files sub-tab exclusively. Do not clear a
-  // saved desktop split-tree preference when the same pane becomes narrow.
-  const sideTreeOpen = canChangeFace && !phone && explorer.treeOpen && !browsing;
+  const sideTreeOpen = desktop && !versions.panelPath && (!treeHidden || !openPaths.length);
   const leftPaneOpen = legacyTreeOpen || sideTreeOpen || Boolean(versions.panelPath);
+  const showTree = () => {
+    if (versions.panelPath) versions.closeVersions();
+    setTreeHidden(false);
+    window.requestAnimationFrame(() => treeRef.current?.focus());
+  };
+  useEffect(() => {
+    if (desktop && mode === "browse") setTreeHidden(false);
+  }, [desktop, mode]);
   const commentsPaneOpen = Boolean(comments.panel);
   const sidePaneOpen = leftPaneOpen || commentsPaneOpen;
   const openFromBrowser = (path: string, label: string, run: () => void) => {
@@ -183,7 +232,8 @@ export function ExplorerSurface({
     !explorer.newFileTabActive && !explorer.fileError;
   // Only address tabs this pane still owns. Returning to a different tab
   // uses the normal leave guard; never reopen a closed file from disk.
-  const visiblePhone = phone && pane?.active && canChangeFace &&
+  const drawer = usePhoneFilesDrawer();
+  const visiblePhone = phone && drawer !== surfaceId && pane?.active && canChangeFace &&
     (!layout || layout.state.activeSurfaceId === surfaceId);
   const activeTab = browsing ? "" : explorer.activePath;
   usePhonePage(`files:${surfaceId}`, visiblePhone ? activeTab : null, (path) => {
@@ -227,20 +277,21 @@ export function ExplorerSurface({
       registerArtifactRoot: runtime.artifacts.registerArtifactRoot,
     });
   };
-  const openProjectFile = (path: string) => {
+  const openProjectFile = (path: string) => routeFileOpen(path, () => {
     if (isShowingFile(path)) {
       changeFace("edit", true);
-      return;
+      return true;
     }
     openFromBrowser(path, path.split(/[\\/]/).pop() || path, () => openPath(path));
-  };
+    return true;
+  });
   const openFileVersions = async (path: string) => {
     if (versions.panelPath === path) {
       versions.closeVersions();
       return;
     }
     if (explorer.activePath !== path) await explorer.selectOpenFile(path);
-    if (await versions.openVersions(path)) explorer.setTreeOpen(false);
+    if (await versions.openVersions(path) && !canChangeFace) explorer.setTreeOpen(false);
   };
   const projectRootForPath = (path: string) =>
     artifactRootForPath(path, {
@@ -343,7 +394,9 @@ export function ExplorerSurface({
       const path = explorer.activePath;
       if (!path) return;
       setTreeFolder(parentFolder(path));
+      setTreeCollapse(null);
       setTreeReveal({ path, nonce: Date.now() });
+      if (desktop) return showTree();
       changeFace("browse", true);
       return;
     }
@@ -356,6 +409,7 @@ export function ExplorerSurface({
       ({ root }) => {
         if (root?.is_dir) {
           setTreeFolder(path);
+          setTreeCollapse(null);
           setTreeReveal({ path, nonce: Date.now(), openSelf: true });
           return;
         }
@@ -368,9 +422,12 @@ export function ExplorerSurface({
     reveal: treeReveal,
     collapse: treeCollapse,
     openPaths,
+    expandedIds: persistedExpandedFolders,
+    onToggleExpanded: handleToggleExpandedFolder,
     onFolderChange: onTreeFolderChange,
   };
 
+  const followVisit = (sideTreeOpen || browsing) ? explorer.fileVisit : undefined;
   const workspaceTree = (
     <FileTreePane
       tree={explorer.tree}
@@ -378,8 +435,12 @@ export function ExplorerSurface({
       loading={explorer.treeLoading}
       error={explorer.treeError}
       activePath={explorer.activePath}
-      onOpenFile={openTreeFile}
-      onOpenInRightRail={canChangeFace ? undefined : openInRightRail}
+      followVisit={followVisit}
+      directOpenOnTap={phone}
+      initialCollapsed={persistedCollapsedFolders}
+      onCollapsedChange={handleCollapsedFoldersChange}
+      onOpenFile={node => routeFileOpen(node.path, () => openTreeFile(node))}
+      onOpenInRightRail={canChangeFace ? undefined : path => routeFileOpen(path, () => openInRightRail(path))}
       onOpenDefault={openDefaultPath}
       syncedPaths={syncedPaths}
       readingPaths={readingPaths}
@@ -400,9 +461,9 @@ export function ExplorerSurface({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [paneId, paneTitle]);
 
-  const allFilesPane = canChangeFace && (browsing || browserVisited) ? (
+  const allFilesPane = canChangeFace && (desktop || browsing || browserVisited) ? (
     <div className="explorer-browser-scroll">
-      {browsing && runtime.info.kind === "remote" && runtime.windows.pickFilePath ? (
+      {(browsing || sideTreeOpen) && runtime.info.kind === "remote" && runtime.windows.pickFilePath ? (
         <FileUpload
           key={JSON.stringify([surfaceId, activeProjectId, explorer.fileVisit])}
           pick={runtime.windows.pickFilePath}
@@ -412,6 +473,8 @@ export function ExplorerSurface({
       <ProjectFilesTree
         onOpenFile={openProjectFile}
         activePath={explorer.activePath}
+        followVisit={followVisit}
+        directOpenOnTap={phone}
         navigation={treeNavigation}
       />
       {explorer.tree || explorer.treeError || explorer.workingDir ? (
@@ -422,33 +485,25 @@ export function ExplorerSurface({
       ) : null}
     </div>
   ) : null;
-  const sideTree = sideTreeOpen ? (
-    <section className="file-tree-pane files-side-tree" aria-label="File tree">
+  const sideTree = desktop ? (
+    <section ref={treeRef} tabIndex={-1} className="file-tree-pane files-side-tree" aria-label="File tree">
       <header className="files-side-tree-head">
-        <span>All files</span>
-        <IconButton
-          aria-label="Hide file tree"
-          onClick={() => explorer.setTreeOpen(false)}
-          title="Hide the tree"
-          type="button"
-          variant="ghost"
-        >
-          <PanelLeftClose size={14} />
-        </IconButton>
+        <span>Explorer</span>
+        {openPaths.length > 0 && (
+          <IconButton aria-label="Hide file tree" onClick={() => setTreeHidden(true)}
+            title="Hide the tree" type="button" variant="ghost">
+            <PanelLeftClose size={14} />
+          </IconButton>
+        )}
       </header>
-      <div className="files-side-tree-scroll">
-        <ProjectFilesTree
-          onOpenFile={openProjectFile}
-          activePath={explorer.activePath}
-          navigation={{ openPaths, reveal: treeReveal }}
-        />
-      </div>
+      {allFilesPane}
     </section>
   ) : null;
   const filesRail: FilesRailControls | undefined = canChangeFace ? {
     browsing,
-    allFilesPane,
+    allFilesPane: desktop ? null : allFilesPane,
     onShowAllFiles: () => {
+      if (desktop) return showTree();
       if (!browsing) changeFace("browse", true);
     },
     onUp: goUp,
@@ -464,7 +519,7 @@ export function ExplorerSurface({
       <div
         ref={bodyRef}
         className="explorer-body"
-        aria-label={canChangeFace ? "Files" : "Editor"}
+        aria-label="Files"
         role="region"
         tabIndex={-1}
         data-file-tree-open={sidePaneOpen ? "true" : "false"}
@@ -493,6 +548,7 @@ export function ExplorerSurface({
                 kind={kind}
                 projectRoot={activeProjectRoot}
                 standaloneAgent={comments.standaloneAgent}
+                projectFileOwner={comments.projectFileOwner}
                 requestedThreadFocus={requestedThreadFocus}
               />
             </Suspense>
@@ -502,7 +558,7 @@ export function ExplorerSurface({
           loading={explorer.fileLoading || versions.previewLoading}
           error={explorer.fileError}
           newFileTabActive={explorer.newFileTabActive}
-          treeOpen={legacyTreeOpen}
+          treeOpen={legacyTreeOpen || sideTreeOpen}
           visible={!browsing}
           filesRail={filesRail}
           onBrowsingBlockedChange={setEditorBusy}
@@ -529,7 +585,7 @@ export function ExplorerSurface({
           activeChatSide={previewPlacement.activeChatSide}
           resolvedPreviewSide={previewPlacement.resolvedSide}
           livePreviewPlacement={previewPlacement.livePlacement}
-          onSelectPreviewPlacement={previewPlacement.selectPlacement}
+          onSelectPreviewPlacement={phone ? undefined : previewPlacement.selectPlacement}
           onRefreshCleanPreview={explorer.refreshCleanPreview}
           leaveGuardRef={leaveGuardRef}
           fileComments={comments.margin}
@@ -572,7 +628,7 @@ export function ExplorerSurface({
                 onSelect={(item) => void versions.selectVersion(item)}
                 onLoadOlder={() => void versions.loadOlder()}
               />
-            ) : legacyTreeOpen ? workspaceTree : sideTree
+            ) : legacyTreeOpen ? workspaceTree : sideTreeOpen ? sideTree : null
           }
           commentsResizeHandle={
             commentsPaneOpen ? (
@@ -607,6 +663,7 @@ export function ExplorerSurface({
           commentCount={comments.commentCount}
           onToggleComments={comments.canTogglePanel ? comments.togglePanel : undefined}
           onToggleTree={() => {
+            if (desktop) return showTree();
             if (versions.panelPath) {
               versions.closeVersions();
               explorer.setTreeOpen(true);
@@ -624,10 +681,10 @@ export function ExplorerSurface({
             changeFace("edit", true);
             explorer.startNewFileTab();
           }}
-          onOpenPath={(path) => {
+          onOpenPath={path => routeFileOpen(path, () => {
             changeFace("edit");
             openPath(path);
-          }}
+          })}
           onChooseFile={runtime.windows?.pickFilePath}
           onCreateFile={createFile}
           onOpenDefault={openDefaultPath}

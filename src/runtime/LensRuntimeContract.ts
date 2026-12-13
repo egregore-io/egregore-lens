@@ -160,6 +160,9 @@ export interface LensActionItemsRuntime {
   updateLink: typeof Domain.updateActionItemLink;
   removeLink: typeof Domain.removeActionItemLink;
   listUpdates?: typeof Domain.listActionItemUpdates;
+  listBoardLinks?: typeof Domain.listBoardLinks;
+  listBoardEvents?: typeof Domain.listBoardEvents;
+  listReviewRounds?: typeof Domain.listReviewRounds;
   addUpdate?: typeof Domain.addActionItemUpdate;
   listTracks: typeof Domain.listActionTracks;
   createTrack: typeof Domain.createActionTrack;
@@ -206,13 +209,10 @@ export interface LensCommentsRuntime {
   listRecipients: typeof Domain.listCommentRecipients;
   addRecipient: typeof Domain.addCommentRecipient;
   removeRecipient: typeof Domain.removeCommentRecipient;
-  /** The user's Send: admit a saved comment for explicit thread recipients. */
-  admit: typeof Domain.admitComment;
-  /** Record a provider's returned evidence for one snapshot recipient. */
+  /** The user's Send: record who a saved comment goes to and get each one's message (T-981). */
+  address: typeof Domain.addressComment;
+  /** Record Nexus's answer for one addressed recipient. */
   recordReceipt: typeof Domain.recordCommentReceipt;
-  /** Clear a stuck non-accepted delivery snapshot so the comment can be retargeted or cleared. */
-  resetDelivery?: typeof Domain.resetCommentEntryDelivery;
-  retargetRecipient?: typeof Domain.retargetCommentEntryRecipient;
   /** File reader: compare a commented file with its baseline (relocate, log the change). */
   observeFile: typeof Domain.observeCommentFile;
   /** File reader: a commented file's change entries, newest first. */
@@ -221,12 +221,8 @@ export interface LensCommentsRuntime {
   getFileOwner?: typeof Domain.getCommentFileOwner;
   /** File ownership: assign or clear synthetic owner in Lens store. */
   setFileOwner?: typeof Domain.setCommentFileOwner;
-  /** File batch delivery: enumerate all unsent open local user comments for a file. */
+  /** A file's open local user comments not sent yet (saved only). */
   listFileUnsent?: typeof Domain.listCommentFileUnsent;
-  /** File batch delivery: ratify or replay one immutable durable batch attempt. */
-  prepareDeliveryBatch?: typeof Domain.prepareCommentDeliveryBatch;
-  /** File batch delivery: atomically link one delivery receipt to all batch members. */
-  recordBatchReceipt?: typeof Domain.recordCommentBatchReceipt;
 }
 
 export interface LensProfilesRuntime {

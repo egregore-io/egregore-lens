@@ -7,7 +7,12 @@ import {
   resolveReviewMentionTargets,
   reviewMentionCandidates,
   REVIEW_MENTION_HINT,
+  reviewSendRoutes,
+  typedReviewText,
 } from "./reviewMentions";
+import { kitDelivery, rosterAgent } from "./reviewSendTestKit";
+import { reviewNoteSentTo, reviewSentToAll } from "./reviewMentions";
+import type { CommentEntry } from "@/runtime/types/comments";
 
 const candidates: MentionCandidate[] = [
   {
@@ -117,7 +122,7 @@ describe("resolveReviewMentionTarget", () => {
   };
 
   it("matches exact @mention labels case-insensitively while ignoring shadowed duplicates and emails", () => {
-    expect(REVIEW_MENTION_HINT).toBe("To send to an agent, type @");
+    expect(REVIEW_MENTION_HINT).toBe("Mention @agent to route this note; Send sends all waiting notes");
     expect(resolveReviewMentionTarget("@Triage make this blue", [coordinator, shadowedCoordinator, worker])).toEqual(coordinator);
     expect(resolveReviewMentionTarget("plain note without mention", [coordinator, worker])).toBeNull();
     expect(resolveReviewMentionTarget("email triage@example.com instead", [coordinator, worker])).toBeNull();
@@ -186,5 +191,69 @@ describe("standalone review mentions over the live roster", () => {
     expect(resolveReviewMentionTargets(body, targets)).toEqual([live[0], live[6]]);
     expect(resolveReviewMentionTarget(body, targets)).toBe(live[0]);
     expect(resolveReviewMentionTargets("@triage and @Timber and @triage again", targets)).toEqual([live[6], live[5]]);
+  });
+});
+
+// Owner 2026-12-10: each note or reply goes ONLY to the agents it @mentions plus the owner (first).
+// The thread's earlier mentions never route a later comment; with no owner, only its mentions.
+describe("reviewSendRoutes: the island's chips, the owner plus whom each note mentions", () => {
+  const integrator = rosterAgent("a_orbit", "Orbit");
+  const builder = rosterAgent("a_nimbus", "nimbus");
+  const ray = rosterAgent("a_ray", "ray");
+  type Item = { id: string; body: string };
+  const routesOf = (items: Item[], owner: typeof integrator | null) => {
+    const { routes, unrouted } = reviewSendRoutes(
+      items, (item) => item.id, (item) => item.body, kitDelivery([], { rosterTargets: [integrator, builder, ray], owner }),
+    );
+    return { routes: routes.map((route) => [route.label, route.noteIds]), unrouted: unrouted.map((item) => item.id) };
+  };
+
+  it("a note that mentions @builder goes to the owner first and to builder", () => {
+    expect(routesOf([{ id: "n1", body: "@Orbit @nimbus tighten this" }], integrator)).toEqual({
+      routes: [["Orbit", ["n1"]], ["nimbus", ["n1"]]], unrouted: [],
+    });
+  });
+
+  it("each note is routed by its own text only, and the owner is listed once", () => {
+    expect(routesOf([{ id: "a", body: "@Orbit and @nimbus look" }, { id: "b", body: "@Orbit plain" }], integrator)).toEqual({
+      routes: [["Orbit", ["a", "b"]], ["nimbus", ["a"]]], unrouted: [],
+    });
+  });
+
+  it("with no owner a note goes only to whom it mentions, and a note with neither is unrouted", () => {
+    expect(routesOf([{ id: "n1", body: "@nimbus tighten this" }, { id: "n2", body: "tighten this" }], null)).toEqual({
+      routes: [["nimbus", ["n1"]]], unrouted: ["n2"],
+    });
+  });
+
+  it("typedReviewText drops only the owner's lead mention that Save added", () => {
+    expect(typedReviewText("@Orbit tighten this", "Orbit")).toBe("tighten this");
+    expect(typedReviewText("@orbit tighten this", "Orbit")).toBe("tighten this");
+    expect(typedReviewText("tighten @Orbit", "Orbit")).toBe("tighten @Orbit");
+    expect(typedReviewText("@Orbit tighten this", null)).toBe("@Orbit tighten this");
+  });
+});
+
+describe("review banner Sent to (display)", () => {
+  const row = (label: string, agent: string, state: string | null) => ({
+    id: `r-${agent}`, label, agent_id: agent, recipient: { project_id: "", kind: "direct-agent:lens.nexus", source: "gw", target_id: agent },
+    delivery: state ? { state } : null,
+  });
+  const entry = (rows: ReturnType<typeof row>[], kind = "note") =>
+    ({ author: { type: "user" }, kind, recipients: rows } as unknown as CommentEntry);
+
+  it("lists every recipient Nexus accepted for the newest sent comment, in sent order (owner first)", () => {
+    expect(reviewNoteSentTo([
+      entry([row("timber", "a_timber", "accepted_by_bus"), row("ray", "a_ray", "accepted_by_bus"), row("bravo", "a_bravo", "failed")]),
+    ])).toEqual([{ label: "timber", seed: "a_timber" }, { label: "ray", seed: "a_ray" }]);
+    expect(reviewNoteSentTo([entry([row("timber", "a_timber", null)])])).toEqual([]);
+  });
+
+  it("merges the working notes' recipients once each, the owner first", () => {
+    const notes = [
+      { sentTo: [{ label: "ray", seed: "a_ray" }, { label: "timber", seed: "a_timber" }] },
+      { sentTo: [{ label: "bravo", seed: "a_bravo" }, { label: "ray", seed: "a_ray" }] },
+    ];
+    expect(reviewSentToAll(notes, "timber").map((who) => who.label)).toEqual(["timber", "ray", "bravo"]);
   });
 });

@@ -1,5 +1,6 @@
 export {
   getMobileConnectionStatus,
+  hasInterruptedSend,
   installMobileTransport,
   retryMobileConnection,
   subscribeMobileConnection,

@@ -15,6 +15,8 @@ const inlineSections = vi.hoisted(() => ({ current: [] as any[] }));
 const footerSections = vi.hoisted(() => ({ current: [] as any[] }));
 const layoutPort = vi.hoisted(() => ({ current: null as any }));
 const navigate = vi.hoisted(() => vi.fn());
+const build = vi.hoisted(() => ({ egregoreChatEnabled: true }));
+vi.mock("@/lib/buildFeatures", () => build);
 
 vi.mock("@/stores/workbench/navigation/NavigationProvider", async (original) => ({
   ...await original<typeof import("@/stores/workbench/navigation/NavigationProvider")>(),
@@ -39,6 +41,7 @@ vi.mock("@/stores/workbench/layout", () => ({
 }));
 
 beforeEach(() => {
+  build.egregoreChatEnabled = true;
   railModel.current = makeRailModel();
   inlineSections.current = [inlineSection("home")];
   footerSections.current = [footerSection("usage-strip")];
@@ -91,7 +94,21 @@ describe("ProjectsRail v27 merged rail and 48px spine contract", () => {
     expect(navigate.mock.calls).toEqual([[{ kind: "files" }], [{ kind: "files" }]]);
   });
 
-  it("the phone Files button reveals the existing rail without moving it or changing its sub-tab", () => {
+  it("Nexus keeps its rail, without native chat in the expanded rail or spine", () => {
+    build.egregoreChatEnabled = false;
+    const view = render(<ProjectsRail />);
+    expect(view.getByText("Nexus section")).toBeTruthy();
+    expect(view.queryByText("Chat")).toBeNull();
+    expect(view.queryByText("Agent sessions")).toBeNull();
+    expect(view.queryByLabelText("New agent session")).toBeNull();
+    fireEvent.click(view.getByLabelText("Collapse rail"));
+    expect(view.queryByLabelText("Chat")).toBeNull();
+    expect(view.queryByLabelText("New agent session")).toBeNull();
+  });
+
+  it("Projects on the phone bar and Files in More, preserving its selected sub-tab", () => {
+    build.egregoreChatEnabled = false;
+    railModel.current.surfaces = [{ ownerId: "lens.action-board", surfaceId: "action-board" }];
     const id = "files-right";
     const layout = layoutPort.current;
     layout.focusSurface = vi.fn();
@@ -107,12 +124,19 @@ describe("ProjectsRail v27 merged rail and 48px spine contract", () => {
       const view = render(<ProjectsRail />);
       expect(view.queryByRole("button", { name: "Files in center" })).toBeNull();
       const nav = view.getByRole("navigation", { name: "Workspace" });
-      const button = within(nav).getByRole("button", { name: "Files" });
+      expect(within(nav).getAllByRole("button").map(button => button.textContent))
+        .toEqual(["Chats", "Board", "Projects", "More"]);
+      fireEvent.click(within(nav).getByRole("button", { name: "Projects" }));
+      expect(railModel.current.openRailSurface).toHaveBeenCalledWith(
+        "lens.projects", "projects-dashboard", {}, expect.objectContaining({ slot: "main" }));
+      fireEvent.click(within(nav).getByRole("button", { name: "More" }));
+      expect(view.getByRole("button", { name: "Mock-ups" })).toBeTruthy();
+      const button = view.getByRole("button", { name: "Files" });
       fireEvent.click(button);
       expect(navigate).not.toHaveBeenCalled();
       expect(layout.focusSurface).toHaveBeenCalledExactlyOnceWith(id);
       expect(layout.openSurface).not.toHaveBeenCalled();
-      expect(button.getAttribute("aria-current")).toBe("page");
+      expect(view.queryByText("Agent sessions")).toBeNull();
     } finally {
       vi.unstubAllGlobals();
       delete document.documentElement.dataset.lensMobile;

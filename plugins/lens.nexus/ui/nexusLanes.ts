@@ -65,12 +65,13 @@ export function routeNexusLaneGap(
  * peer-links view. Returns false for any other event. */
 export function routeRosterChanged(
   event: unknown,
-  actions: { refreshFleet(): void; peerLinksChanged(): void },
+  actions: { refreshFleet(): void; peerLinksChanged(): void; refreshPermissions?(): void },
 ): boolean {
   const payload = event as { kind?: unknown; keys?: unknown } | null;
   if (!payload || payload.kind !== "roster_changed") return false;
   const keys = Array.isArray(payload.keys) ? payload.keys : [];
   if (keys.includes("fleet-roster") || keys.includes("runtimes")) actions.refreshFleet();
   if (keys.includes("peer-links")) actions.peerLinksChanged();
+  if (keys.includes("permissions")) actions.refreshPermissions?.();
   return true;
 }

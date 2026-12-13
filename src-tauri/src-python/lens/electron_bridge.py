@@ -2,7 +2,7 @@
 
 The Tauri build dispatches commands through pytauri (Rust IPC, ``lens.runtime.app``).
 Electron talks to this Python subprocess over stdio: ``{type:"invoke", id, command,
-args}`` lines in, ``{type:"response"|"event", ...}`` lines out.
+args}`` and ``{type:"cancelRead", id}`` lines in, ``{type:"response"|"event", ...}`` lines out.
 
 Dispatch and frontend-name resolution are the CANONICAL command surface
 (``lens.runtime.command.dispatch`` / ``resolve_wire``), shared with every other
@@ -230,6 +230,7 @@ class InvokeScheduler:
         self._timeout_seconds = max(0.001, float(timeout_seconds))
         self._handler = handler
         self._workers: list[asyncio.Task[None]] = []
+        self._reads: dict[int, asyncio.Task[dict[str, Any]]] = {}
         self._closed = False
 
     def start(self) -> None:
@@ -265,6 +266,26 @@ class InvokeScheduler:
             return False
         return True
 
+    def cancel_read(self, request_id: object) -> None:
+        """Only Electron can mark a read, never the renderer's command args."""
+        if type(request_id) is not int or self._closed:
+            return
+        task = self._reads.pop(request_id, None)
+        if task is not None:
+            # The worker still owns its slot and terminal response until exit.
+            task.cancel()
+            return
+        # Rotate the bounded FIFO once without yielding. Reclaim the queued
+        # slot immediately, retaining order and original deadlines for others.
+        for _ in range(self._queue.qsize()):
+            item = self._queue.get_nowait()
+            message, _deadline = item
+            if message.get("id") == request_id and message.get("cancellableRead") is True:
+                write_line(_error_response(message, "Electron bridge invoke was cancelled"))
+            else:
+                self._queue.put_nowait(item)
+            self._queue.task_done()
+
     async def close(self) -> None:
         if self._closed:
             return
@@ -285,6 +306,7 @@ class InvokeScheduler:
     async def _worker(self) -> None:
         while True:
             message, deadline = await self._queue.get()
+            read_id = message.get("id") if message.get("cancellableRead") is True else None
             task: asyncio.Task[dict[str, Any]] | None = None
             terminal_sent = False
             try:
@@ -294,6 +316,8 @@ class InvokeScheduler:
                     terminal_sent = True
                     continue
                 task = asyncio.create_task(self._handler(message, self._app_handle))
+                if type(read_id) is int:
+                    self._reads[read_id] = task
                 done, _pending = await asyncio.wait({task}, timeout=remaining)
                 if task in done:
                     if task.cancelled():
@@ -344,6 +368,8 @@ class InvokeScheduler:
                 )
                 write_line(_error_response(message, str(exc)))
             finally:
+                if type(read_id) is int:
+                    self._reads.pop(read_id, None)
                 task = None
                 self._queue.task_done()
                 _maybe_trim_allocator()
@@ -399,6 +425,8 @@ async def read_stdin(app_handle: ElectronAppHandle) -> None:
                 continue
             if message.get("type") == "invoke":
                 scheduler.submit(message)
+            elif message.get("type") == "cancelRead":
+                scheduler.cancel_read(message.get("id"))
     finally:
         await scheduler.close()
 

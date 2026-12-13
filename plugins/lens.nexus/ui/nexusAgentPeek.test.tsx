@@ -171,6 +171,30 @@ afterEach(async () => {
 });
 
 describe("Nexus agent peek session wiring", () => {
+  it("does not start another live session for the first tap of a phone double-tap", () => {
+    const ctx = setupNexusScope(makeSnapshot({}));
+    cleanupScope = ctx.dispose;
+    const session = createNexusAgentPeekSession(ctx.runtime, "Bravo",
+      { gatewayUrl: GATEWAY, agentId: "a_bravo", sessionId: "s_bravo" }, snap => snap.members[0] ?? null);
+    vi.useFakeTimers();
+    document.documentElement.setAttribute("data-lens-phone", "");
+    try {
+      const close = session.subscribe(() => {});
+      expect(session.getSnapshot()).toBeTruthy();
+      vi.advanceTimersByTime(240);
+      close();
+      vi.advanceTimersByTime(400);
+      expect(ctx.bootstrapSession).not.toHaveBeenCalled();
+      const release = session.subscribe(() => {});
+      vi.advanceTimersByTime(400);
+      expect(ctx.bootstrapSession).toHaveBeenCalledTimes(1);
+      release();
+    } finally {
+      document.documentElement.removeAttribute("data-lens-phone");
+      vi.useRealTimers();
+    }
+  });
+
   it("reports only the live, scoped session's native metrics and clears them offline", () => {
     const exact = { ...fixture, runtimeId: "s_bravo", agentId: "a_bravo" };
     const ctx = setupNexusScope(makeSnapshot({

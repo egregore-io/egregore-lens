@@ -10,6 +10,27 @@ from lens.domains.comments.tests.test_comment_admission import store, _FakeHandl
 from lens.domains.comments.tests.test_lens_thread import cli
 
 
+def _send_request(entry_id, recipients):
+    """The Send of a saved review note (``comments.entry_address``, T-981) to the agents of
+    the given thread recipient rows, as the renderer resolves them at the click."""
+    import lens.stores.scaffold_cache as sc_mod
+    from lens.schemas import CommentEntryAddressArgs
+
+    conn = sqlite3.connect(sc_mod.UI_CACHE_DB_PATH)
+    try:
+        resolved = []
+        for item in recipients:
+            row = conn.execute(
+                "SELECT project_id, kind, source, target_id FROM comment_thread_recipients WHERE id = ?",
+                (item["thread_recipient_id"],),
+            ).fetchone()
+            resolved.append({"recipient": dict(zip(("project_id", "kind", "source", "target_id"), row)),
+                             "label": item["label"]})
+    finally:
+        conn.close()
+    return CommentEntryAddressArgs(entry_id=entry_id, recipients=resolved)
+
+
 def call(verb, **args):
     from lens.domains.comments.service import CommentsService
     from lens.schemas import reviews
@@ -160,11 +181,11 @@ def test_review_dispatch_and_ordinary_thread_sidecar_updates(store):
     assert json.loads(side.read_text())["marks"][0]["state"] == "closed"
 
 
-def test_delivery_receipt_drives_working_and_failed_send_is_retryable(store):
+def test_delivery_receipt_drives_working_and_a_failed_send_is_sent_again_on_the_same_row(store):
     from lens.domains.comments.tests.test_comment_admission import project, link, identity
     from lens.domains.comments.threads import comment_recipient_add_impl
-    from lens.domains.comments.delivery import comment_entry_admit_impl, comment_receipt_record_impl
-    from lens.schemas import CommentRecipientAddArgs, CommentEntryAdmitArgs, CommentReceiptArgs
+    from lens.domains.comments.delivery import comment_entry_address_impl, comment_receipt_record_impl
+    from lens.schemas import CommentRecipientAddArgs, CommentReceiptArgs
 
     owner = project("Review")
     link(owner.id, "a_beacon")
@@ -177,10 +198,10 @@ def test_delivery_receipt_drives_working_and_failed_send_is_retryable(store):
             _FakeHandle(),
         )
     )
-    request = CommentEntryAdmitArgs(
+    request = _send_request(
         entry_id=mark.entries[0].id, recipients=[{"thread_recipient_id": recipient.id, "label": "Beacon"}]
     )
-    result = run(comment_entry_admit_impl(request, _FakeHandle()))
+    result = run(comment_entry_address_impl(request, _FakeHandle()))
     to = result.recipients[0]
     payload = json.loads(to.message)["payload"]
     assert payload["type"] == "file_mark" and "v1 · p1 · mark 1" in payload["at"]
@@ -197,8 +218,9 @@ def test_delivery_receipt_drives_working_and_failed_send_is_retryable(store):
         )
     )
     assert not call("open", path=str(doc)).marks[0].working
-    retry = run(comment_entry_admit_impl(request, _FakeHandle()))
-    assert retry.replayed and retry.recipients[0].snapshot_id == to.snapshot_id
+    # The note is still unsent; pressing Send again goes to the same agent's row (no Retry flow).
+    again = run(comment_entry_address_impl(request, _FakeHandle()))
+    assert again.recipients[0].snapshot_id == to.snapshot_id
     run(
         comment_receipt_record_impl(
             CommentReceiptArgs(
@@ -237,10 +259,9 @@ def test_explicit_repeat_after_reopen_keeps_receipts_and_retries_one_fresh_entry
     from lens.domains.comments.tests.test_comment_admission import project, link, identity
     from lens.domains.comments.threads import comment_recipient_add_impl, comment_thread_reopen_impl
     from lens.domains.comments.tests.test_comment_threads import _close
-    from lens.domains.comments.delivery import comment_entry_admit_impl, comment_receipt_record_impl
+    from lens.domains.comments.delivery import comment_entry_address_impl, comment_receipt_record_impl
     from lens.schemas import (
         CommentRecipientAddArgs,
-        CommentEntryAdmitArgs,
         CommentReceiptArgs,
         CommentThreadStateArgs,
     )
@@ -256,10 +277,10 @@ def test_explicit_repeat_after_reopen_keeps_receipts_and_retries_one_fresh_entry
             _FakeHandle(),
         )
     ).id
-    request = CommentEntryAdmitArgs(
+    request = _send_request(
         entry_id=mark.entries[0].id, recipients=[{"thread_recipient_id": rid, "label": "Beacon"}]
     )
-    snap = run(comment_entry_admit_impl(request, _FakeHandle())).recipients[0].snapshot_id
+    snap = run(comment_entry_address_impl(request, _FakeHandle())).recipients[0].snapshot_id
     run(
         comment_receipt_record_impl(
             CommentReceiptArgs(
@@ -289,10 +310,9 @@ def test_reopened_unsent_first_request_remains_deliverable(store):
     from lens.domains.comments.tests.test_comment_admission import project, link, identity
     from lens.domains.comments.threads import comment_recipient_add_impl, comment_thread_reopen_impl
     from lens.domains.comments.tests.test_comment_threads import _close
-    from lens.domains.comments.delivery import comment_entry_admit_impl, comment_receipt_record_impl
+    from lens.domains.comments.delivery import comment_entry_address_impl, comment_receipt_record_impl
     from lens.schemas import (
         CommentRecipientAddArgs,
-        CommentEntryAdmitArgs,
         CommentReceiptArgs,
         CommentThreadStateArgs,
     )
@@ -311,8 +331,8 @@ def test_reopened_unsent_first_request_remains_deliverable(store):
         )
     ).id
     admission = run(
-        comment_entry_admit_impl(
-            CommentEntryAdmitArgs(
+        comment_entry_address_impl(
+            _send_request(
                 entry_id=m.entries[0].id, recipients=[{"thread_recipient_id": rid, "label": "Beacon"}]
             ),
             _FakeHandle(),
@@ -378,8 +398,8 @@ def test_agent_snapshot_is_read_only_and_returns_detect_corrupted_bytes(store):
 def _send_mark(mark, project_id, agent_id="a_triage", label="Triage", state="accepted_by_bus"):
     from lens.domains.comments.tests.test_comment_admission import identity
     from lens.domains.comments.threads import comment_recipient_add_impl
-    from lens.domains.comments.delivery import comment_entry_admit_impl, comment_receipt_record_impl
-    from lens.schemas import CommentRecipientAddArgs, CommentEntryAdmitArgs, CommentReceiptArgs
+    from lens.domains.comments.delivery import comment_entry_address_impl, comment_receipt_record_impl
+    from lens.schemas import CommentRecipientAddArgs, CommentReceiptArgs
 
     rid = run(
         comment_recipient_add_impl(
@@ -388,8 +408,8 @@ def _send_mark(mark, project_id, agent_id="a_triage", label="Triage", state="acc
         )
     ).id
     snap = run(
-        comment_entry_admit_impl(
-            CommentEntryAdmitArgs(
+        comment_entry_address_impl(
+            _send_request(
                 entry_id=mark.entries[-1].id,
                 recipients=[{"thread_recipient_id": rid, "label": label}],
             ),
@@ -697,8 +717,8 @@ def test_ambiguous_same_recipient_outstanding_sends_require_entry_identity(store
 def test_partial_delivery_of_earlier_send_cannot_address_newer_send(store):
     from lens.domains.comments.tests.test_comment_admission import project, link, identity, append
     from lens.domains.comments.threads import comment_recipient_add_impl
-    from lens.domains.comments.delivery import comment_entry_admit_impl, comment_receipt_record_impl
-    from lens.schemas import CommentRecipientAddArgs, CommentEntryAdmitArgs, CommentReceiptArgs
+    from lens.domains.comments.delivery import comment_entry_address_impl, comment_receipt_record_impl
+    from lens.schemas import CommentRecipientAddArgs, CommentReceiptArgs
 
     owner = project("Review")
     link(owner.id, "a_beacon")
@@ -722,8 +742,8 @@ def test_partial_delivery_of_earlier_send_cannot_address_newer_send(store):
         )
     ).id
     admitted = run(
-        comment_entry_admit_impl(
-            CommentEntryAdmitArgs(
+        comment_entry_address_impl(
+            _send_request(
                 entry_id=mark.entries[0].id,
                 recipients=[
                     {"thread_recipient_id": rid_author, "label": "Beacon"},
@@ -822,8 +842,8 @@ def test_partial_delivery_of_earlier_send_cannot_address_newer_send(store):
 def test_partially_sent_latest_mark_cannot_commit_return(store):
     from lens.domains.comments.tests.test_comment_admission import project, link, identity
     from lens.domains.comments.threads import comment_recipient_add_impl
-    from lens.domains.comments.delivery import comment_entry_admit_impl, comment_receipt_record_impl
-    from lens.schemas import CommentRecipientAddArgs, CommentEntryAdmitArgs, CommentReceiptArgs
+    from lens.domains.comments.delivery import comment_entry_address_impl, comment_receipt_record_impl
+    from lens.schemas import CommentRecipientAddArgs, CommentReceiptArgs
 
     owner = project("Review")
     link(owner.id, "a_beacon")
@@ -845,8 +865,8 @@ def test_partially_sent_latest_mark_cannot_commit_return(store):
         )
     ).id
     admitted = run(
-        comment_entry_admit_impl(
-            CommentEntryAdmitArgs(
+        comment_entry_address_impl(
+            _send_request(
                 entry_id=mark.entries[0].id,
                 recipients=[
                     {"thread_recipient_id": rid_author, "label": "Beacon"},

@@ -27,6 +27,7 @@ export function ticketHeaderDeclaration({
   editDisabled,
   ownerPicker,
   ownerChoices,
+  ownerLabel,
   age,
   popOut,
   keepOpen,
@@ -38,13 +39,15 @@ export function ticketHeaderDeclaration({
   editDisabled?: string;
   ownerPicker?: ReactNode;
   ownerChoices?: ReactNode;
+  /** The owner's name when the stored assignee is an agent's exact id (T-981 r2). */
+  ownerLabel?: string;
   age?: { label: string; title: string };
   popOut?: () => void;
   keepOpen?: { kept: boolean; onToggle: () => void };
   goToActionBoard?: () => void;
   dock?: () => void;
 }): SurfaceHeaderDeclaration {
-  const owner = assigneeLabel(task.assignee);
+  const owner = ownerLabel || assigneeLabel(task.assignee);
   const title = actionDisplayTitle(task);
   return {
     identity: {

@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef, useState, useSyncExternalStore } from "react";
-import { ArrowLeft, ChevronRight, Cpu, RefreshCw, Server, Smartphone } from "lucide-react";
+import { ArrowLeft, ChevronRight, Cpu, Mic, RefreshCw, Server, Smartphone } from "lucide-react";
+import { VoiceSettings } from "./VoiceSettings";
 import type { NexusUi } from "../runtime";
 import { useNexusSnapshot } from "../hooks";
 import {
@@ -38,7 +39,7 @@ import { AgentMemoryModal } from "./AgentMemoryModal";
 import { DevicesRemoteAccessView } from "./DevicesRemoteAccessView";
 import { GatewayForm, GatewayOfflineMark } from "./StatusBanner";
 
-export type NexusSettingsSection = "memory" | "devices" | "gateway";
+export type NexusSettingsSection = "memory" | "devices" | "gateway" | "voice";
 
 const SECTIONS: readonly {
   id: NexusSettingsSection;
@@ -48,6 +49,7 @@ const SECTIONS: readonly {
   { id: "memory", label: "Memory & restarts", Icon: Cpu },
   { id: "devices", label: "Devices & remote access", Icon: Smartphone },
   { id: "gateway", label: "Gateway", Icon: Server },
+  { id: "voice", label: "Voice", Icon: Mic },
 ];
 
 const EMPTY_LIFECYCLE_OPS: ReadonlyMap<string, AgentLifecycleOperation> =
@@ -68,6 +70,7 @@ export function normalizeNexusSettingsSection(raw: unknown): NexusSettingsRoute 
   // Only a missing section lands on the default; an unknown one never silently
   // opens a different section.
   if (raw === undefined || raw === null || raw === "") return "memory";
+  if (raw === "voice") return raw;
   if (raw === "memory" || raw === "devices" || raw === "gateway") return raw;
   return "unavailable";
 }
@@ -782,6 +785,8 @@ export function NexusSettingsView({
                 )}
               </div>
             </div>
+          ) : section === "voice" ? (
+            <VoiceSettings ui={ui} />
           ) : section === "unavailable" ? (
             <section
               className="nx-settings-panel"

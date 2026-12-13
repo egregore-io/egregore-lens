@@ -90,7 +90,15 @@ def claude_question_item(request_id):
 @pytest.mark.loopback
 def test_bridge(monkeypatch):
     async def run():
-        sockets_by_session, posts = {}, []
+        sockets_by_session, posts, pending = {}, [], []
+        global_lane = False
+
+        async def permissions(request):
+            if not global_lane:
+                raise web.HTTPNotFound()  # Legacy watch scenarios run against an older Gateway.
+            assert request.headers["Authorization"] == "Bearer fixture"
+            return web.json_response({"ok": True, "items": pending})
+
         async def socket(request):
             assert request.headers["Authorization"] == "Bearer fixture"
             query = dict(request.query)
@@ -118,10 +126,15 @@ def test_bridge(monkeypatch):
             posts.append({"path": request.path, "body": await request.json()})
             receipt = {"requestId": request.match_info["request"], "state": "settled", "resolvedBy": "lens",
                        "settledAtMs": int(time.time() * 1000)}
-            await sockets_by_session[session_id][-1].send_json({"t": "acp.request.settled", **cursor, "seq": 1, **receipt})
+            if request.match_info["request"] == "background":
+                assert not sockets_by_session and len(pending) == 1
+                pending.clear()
+            else:
+                await sockets_by_session[session_id][-1].send_json({"t": "acp.request.settled", **cursor, "seq": 1, **receipt})
             return web.json_response(receipt)
 
         app = web.Application()
+        app.router.add_get("/api/v1/permissions", permissions)
         app.router.add_get("/api/agui/ws", socket)
         app.router.add_post("/api/v1/sessions/{session}/acp-requests/{request}/respond", respond)
         runner = web.AppRunner(app)
@@ -143,8 +156,15 @@ def test_bridge(monkeypatch):
                     continue
                 if cmd == "fixture.gateway":
                     result = url
+                elif cmd == "fixture.globalGateway":
+                    global_lane = True
+                    result = url
                 elif cmd == "fixture.posts":
                     result = posts
+                elif cmd == "fixture.open":
+                    assert not pending and not sockets_by_session
+                    pending.append({**item("background", "Review changes"), "harness": "codex"})
+                    result = {"kind": "roster_changed", "keys": ["permissions"]}
                 elif cmd == "fixture.tui":
                     await sockets_by_session[LANE["sessionId"]][-1].send_json({
                         "t": "acp.request.settled", **CURSOR, "seq": 2,

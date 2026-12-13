@@ -5,6 +5,7 @@ import { EditorView } from "@codemirror/view";
 import type { ComponentProps } from "react";
 import type { WorkspaceFileReadResult } from "@/lib/types";
 import { FileViewer } from "./FileViewer";
+import { PhoneDrawerContext } from "@/ui/workbench/layout/PhoneDrawerContext";
 import { readFileSync } from "node:fs";
 import { subscribeUserActions, type UserActionFact } from "@/stores/userActions";
 
@@ -369,7 +370,7 @@ describe("FileViewer skeleton", () => {
     expect(onOpenDefault).toHaveBeenCalledWith("/repo/report.md");
   });
 
-  it("renders pdf files with the Files pdf.js viewer", () => {
+  it("renders pdf files with the Files pdf.js viewer", async () => {
     render(
       <FileViewer
         {...baseProps}
@@ -387,7 +388,7 @@ describe("FileViewer skeleton", () => {
       />,
     );
 
-    expect(screen.getByText("pdf.js viewer")).toBeTruthy();
+    expect(await screen.findByText("pdf.js viewer")).toBeTruthy();
     expect(screen.getByLabelText("report.pdf first page")).toBeTruthy();
   });
 
@@ -966,16 +967,98 @@ describe("FileViewer as the Files rail element (files-v5a)", () => {
     ...overrides,
   });
 
+  it("uses one Files drawer header, with the path, owner, format and comments in overflow", () => {
+    const file = fileResult("/repo/notes.md");
+    const close = vi.fn();
+    const onToggleComments = vi.fn();
+    const onOpenPath = vi.fn();
+    const { container } = render(
+      <PhoneDrawerContext.Provider value={close}>
+        <FileViewer {...baseProps} file={file} activePath={file.path} openPaths={[file.path]}
+          filesRail={rail()} onOpenPath={onOpenPath} onToggleComments={onToggleComments}
+          ownerControl={<button type="button">Owner docs-keeper</button>} />
+      </PhoneDrawerContext.Provider>,
+    );
+    expect(container.querySelectorAll('[data-phone-drawer-header="files"]')).toHaveLength(1);
+    expect(container.querySelector(".file-mode-bar,.files-path-strip,.file-preview-status-bar")).toBeNull();
+    expect(screen.queryByRole("tablist")).toBeNull();
+    expect(screen.getByRole("button", { name: "Copy file path" }).textContent).toBe("notes.md");
+    expect(screen.getByRole("button", { name: "Read mode", pressed: true })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Edit file" })).toBeTruthy();
+    expect(screen.queryByRole("textbox", { name: "File path" })).toBeNull();
+    const options = screen.getByRole("button", { name: "File options" });
+    fireEvent.click(options);
+    expect(screen.getByRole("button", { name: "Owner docs-keeper" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Switch to source view" })).toBeTruthy();
+    const path = screen.getByRole<HTMLInputElement>("textbox", { name: "File path" });
+    expect(path.value).toBe(file.path);
+    fireEvent.change(path, { target: { value: "/repo/other.md" } });
+    fireEvent.submit(path.form!);
+    expect(onOpenPath).toHaveBeenCalledExactlyOnceWith("/repo/other.md");
+    expect(options.getAttribute("aria-expanded")).toBe("false");
+    fireEvent.click(options);
+    fireEvent.click(screen.getByRole("button", { name: "Comments" }));
+    expect(onToggleComments).toHaveBeenCalledOnce();
+    expect(options.getAttribute("aria-expanded")).toBe("false");
+    fireEvent.click(screen.getByRole("button", { name: "Close Files drawer" }));
+    expect(close).toHaveBeenCalledOnce();
+  });
+
+  it("copies the full path from a long Files drawer title and reports denied clipboard access", async () => {
+    const path = "/repo/a-long-markdown-filename.md";
+    const writeText = vi.fn().mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error("denied"));
+    vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText } });
+    try {
+      render(
+        <PhoneDrawerContext.Provider value={vi.fn()}>
+          <FileViewer {...baseProps} file={fileResult(path)} activePath={path} openPaths={[path]} filesRail={rail()} />
+        </PhoneDrawerContext.Provider>,
+      );
+      const title = screen.getByRole("button", { name: "Copy file path" });
+      fireEvent.click(title);
+      expect(writeText).toHaveBeenCalledExactlyOnceWith(path);
+      expect(await screen.findByText("Path copied")).toBeTruthy();
+      fireEvent.click(title);
+      expect(await screen.findByText("Copy failed")).toBeTruthy();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("keeps open files reachable from the Files drawer, including while browsing", () => {
+    const file = fileResult("/repo/notes.md");
+    const onSelectFile = vi.fn();
+    const controls = rail();
+    const drawer = (browsing: boolean) => (
+      <PhoneDrawerContext.Provider value={vi.fn()}>
+        <FileViewer {...baseProps} file={file} activePath={file.path}
+          openPaths={browsing ? [file.path] : [file.path, "/repo/b.ts"]}
+          filesRail={{ ...controls, browsing }} onSelectFile={onSelectFile} />
+      </PhoneDrawerContext.Provider>
+    );
+    const view = render(drawer(false));
+    expect(screen.getByRole("tab", { name: "notes.md", selected: true })).toBeTruthy();
+    fireEvent.click(screen.getByRole("tab", { name: "b.ts" }));
+    expect(onSelectFile).toHaveBeenCalledWith("/repo/b.ts");
+    fireEvent.click(screen.getByRole("button", { name: "File options" }));
+    fireEvent.click(screen.getByRole("button", { name: "All files" }));
+    expect(controls.onShowAllFiles).toHaveBeenCalledOnce();
+    view.rerender(drawer(true));
+    expect(screen.queryByRole("button", { name: "Edit file" })).toBeNull();
+    expect(screen.getByRole("region", { name: "All files" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("tab", { name: "notes.md", selected: false }));
+    expect(onSelectFile).toHaveBeenLastCalledWith(file.path);
+  });
+
   it("keeps the unpinned path usable and comments above the reader at 390px on mobile only", () => {
-    // jsdom doesn't evaluate width media queries. Apply the matching rules
-    // from the shipped stylesheet to the real pane and test the cascade.
+    // jsdom does not apply CSS nesting. Expand the shipped phone selectors
+    // and set the same viewport marker as installPhoneViewport.
     const style = document.createElement("style");
-    style.textContent = readFileSync("src/ui/features/explorer/ExplorerSurface.css", "utf8");
+    const css = readFileSync("src/ui/features/explorer/ExplorerSurface.css", "utf8");
+    style.textContent = css.replace(/^html\[data-lens-phone\] \{([\s\S]*?)^\}/m,
+      (_, body: string) => body.replace(/&/g, "html[data-lens-phone]"));
     document.head.append(style);
     try {
-      const rules = Array.from(style.sheet!.cssRules).filter((rule): rule is CSSMediaRule =>
-        rule.type === CSSRule.MEDIA_RULE && Number(/max-width:\s*(\d+)px/.exec(rule.cssText)?.[1]) >= 390);
-      style.textContent += rules.flatMap(rule => Array.from(rule.cssRules, item => item.cssText)).join("\n");
       const file = fileResult("/repo/notes.md");
       const onOpenPath = vi.fn();
       render(<FileViewer {...baseProps} file={file} activePath={file.path} openPaths={[file.path]}
@@ -987,6 +1070,7 @@ describe("FileViewer as the Files rail element (files-v5a)", () => {
       expect(getComputedStyle(strip).position).toBe("absolute");
       expect(getComputedStyle(panel).position).not.toBe("absolute");
       document.documentElement.dataset.lensMobile = "true";
+      document.documentElement.dataset.lensPhone = "true";
       expect(getComputedStyle(strip).pointerEvents).toBe("auto");
       expect(getComputedStyle(strip).opacity).toBe("1");
       expect(getComputedStyle(panel).position).toBe("absolute");
@@ -995,6 +1079,7 @@ describe("FileViewer as the Files rail element (files-v5a)", () => {
       expect(onOpenPath).toHaveBeenCalledExactlyOnceWith("/repo/other.md");
     } finally {
       delete document.documentElement.dataset.lensMobile;
+      delete document.documentElement.dataset.lensPhone;
       style.remove();
     }
   });

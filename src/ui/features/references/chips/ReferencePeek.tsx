@@ -10,17 +10,17 @@ import {
   useContext,
   useEffect,
   useImperativeHandle,
-  useLayoutEffect,
   useRef,
   useState,
   useSyncExternalStore,
+  type ComponentProps,
   type KeyboardEvent,
   type ReactElement,
   type ReactNode,
   type RefObject,
   type SyntheticEvent,
 } from "react";
-import { usePhoneOverlay } from "@/lib/phoneHistory";
+import { usePhonePreview } from "@/lib/phoneHistory";
 import { lensRuntimeVisit } from "@/runtime";
 import { HoverCard, HoverCardContent, HoverCardTrigger } from "@/ui/design/primitives";
 import { PhoneSheet } from "@/ui/design/primitives/PhoneSheet";
@@ -29,7 +29,6 @@ import type { DiscussionReference } from "./discussionReference";
 import { PeekReplyProvider } from "./peekReplyDraft";
 import {
   hasScopedChannelPeekSession,
-  resolveScopedReference,
   scopedPeekKey,
   subscribeScopedReferences,
   type Reference,
@@ -61,8 +60,7 @@ export type PeekTarget =
 export const PEEK_OPEN_DELAY_MS = 350;
 export const PEEK_CLOSE_DELAY_MS = 150;
 
-// Restore a preview, never its content, grants or activation callbacks. A
-// remounted chat resolves the current trigger in the same runtime and scope.
+// Only a chip's context menu can be reacquired. Peeks never enter history.
 function phonePeekKey(target: PeekTarget): string | undefined {
   const key = (...parts: unknown[]) => JSON.stringify(["peek", lensRuntimeVisit(), target.kind, ...parts]);
   switch (target.kind) {
@@ -169,6 +167,13 @@ const loadPeekCards = async () => {
   return cards;
 };
 const LazyPeekCard = lazy(loadPeekCards);
+function PhonePeekCard(props: ComponentProps<typeof LazyPeekCard>) {
+  // Keep the component type for this visit. Switching from lazy to warm on
+  // a focus render can replace the pressed button before its click arrives.
+  const [Card] = useState(() => warmCard ?? LazyPeekCard);
+  return <Card {...props} />;
+}
+
 function warmPeekCards() {
   if (!warmCard) void loadPeekCards().catch(() => { /* The actual visit retries via Suspense. */ });
 }
@@ -416,19 +421,11 @@ export function ReferencePeek({
     setExpanded(opensFullOnHover);
     setOpen(true);
   };
-  const phoneAnchor = useRef<HTMLSpanElement>(null);
   const peekId = phone && !inside ? phonePeekKey(target) : undefined;
-  const currentPeekId = useRef(peekId);
-  useLayoutEffect(() => { currentPeekId.current = peekId; }, [peekId]);
-  usePhoneOverlay(phone && !inside && open, () => {
-    const from = phoneAnchor.current;
-    if (!from?.isConnected || !peekId || currentPeekId.current !== peekId || phonePeekKey(target) !== peekId) return false;
-    if (target.kind === "scoped" && resolveScopedReference(target.reference, target.scope)?.id !== target.entry.id) return false;
-    showPhonePeek(from);
-    return true;
-  }, peekId);
+  usePhonePreview(phone && !inside && open, close);
   const { gesture, sheetGesture } = usePhonePeekGesture({
     enabled: !inside, wrapTrigger: true, peek: showPhonePeek, open, dismiss: close,
+    direct: target.kind === "file",
     warm: warmPeekCards,
   });
   if (inside) return children;
@@ -604,7 +601,7 @@ export function ReferencePeek({
         {frameContent(body)}
       </HoverCardContent>
   );
-  const PeekCard = phone && warmCard ? warmCard : LazyPeekCard;
+  const PeekCard = phone ? PhonePeekCard : LazyPeekCard;
   const mounted = open ? (
     target.kind === "scoped" && target.style === "channel" ? (
       <Suspense fallback={phone ? frame(<div className="lens-peek-loading" aria-hidden="true" />) : null}>
@@ -618,7 +615,7 @@ export function ReferencePeek({
   ) : null;
   const card = phone ? (
     <>
-      <span ref={phoneAnchor} className="lens-peek-anchor" data-anchor={anchor ?? "text"} data-phone-gesture=""
+      <span className="lens-peek-anchor" data-anchor={anchor ?? "text"} data-phone-gesture=""
         data-state={open ? "open" : "closed"} {...gesture}>
         <PhonePeekIdentity.Provider value={peekId}>
           <PhonePeekTrigger.Provider value={showPhonePeek}>{child}</PhonePeekTrigger.Provider>

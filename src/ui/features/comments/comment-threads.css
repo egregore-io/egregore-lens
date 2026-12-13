@@ -651,90 +651,12 @@
     gap: var(--lens-space-1);
   }
 
-  /* Sending to an agent (C40): the target beside Send, and each comment's
-     delivery line with its send or retry action. Existing tokens only. */
-  .lens-comments-target {
-    display: inline-flex;
-    align-items: center;
-    gap: var(--lens-space-1);
-    min-width: 0;
-    color: var(--lens-text-muted);
-  }
-
-  .lens-comments-target-select {
-    min-height: 24px;
-    max-width: 12rem;
-    font-size: var(--lens-text-xs);
-  }
-
-  /* The compact recipient control: avatars and the first name, +N. */
-  .lens-comments-recipient-control {
-    display: inline-flex;
-    align-items: center;
-    gap: var(--lens-space-1);
-    max-width: 10rem;
-    min-width: 0;
-  }
-
-  .lens-comments-recipient-avatars {
-    display: inline-flex;
-    flex: none;
-  }
-
-  .lens-comments-recipient-avatars > * + * {
-    margin-left: -6px;
-  }
-
-  .lens-comments-recipient-name {
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  .lens-comments-recipient-more {
-    flex: none;
-    color: var(--lens-text-muted);
-    font-size: var(--lens-text-xs);
-  }
-
-  /* Its picker: one or several of the project's agents, the manager first. */
+  /* Sending to an agent (C40): each comment's delivery line with its send, retry and
+     retarget actions (T-981 retired the recipient picker beside Send). */
   .lens-comments-target-list {
     display: grid;
     gap: var(--lens-space-1);
     min-width: 12rem;
-  }
-
-  .lens-comments-target-option {
-    display: flex;
-    align-items: center;
-    gap: var(--lens-space-2);
-    min-width: 0;
-    cursor: pointer;
-  }
-
-  .lens-comments-target-option > span:not([role]) {
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  /* An agent's row with its own membership action at the end (Add or Remove). */
-  .lens-comments-target-member {
-    display: flex;
-    align-items: center;
-    gap: var(--lens-space-2);
-    min-width: 0;
-  }
-
-  .lens-comments-target-member > .lens-comments-target-option {
-    flex: 1 1 auto;
-  }
-
-  .lens-comments-target-member > button {
-    flex: 0 0 auto;
-    color: var(--lens-text-muted);
   }
 
   .lens-comments-target-pm {
@@ -1110,8 +1032,14 @@
     gap: var(--lens-space-2);
   }
 
-  .lens-comments-reply-row > .lens-comments-reply-input {
+  /* T-981: the field sits in its mention holder; the holder is the row's flex item. */
+  .lens-comments-reply-row > .lens-comments-mention-field {
     flex: 1 1 8rem;
+    min-width: 0;
+  }
+
+  .lens-comments-reply-row .lens-comments-reply-input {
+    width: 100%;
     min-width: 0;
     min-height: 2rem;
     max-height: 12rem;
@@ -1123,29 +1051,14 @@
   }
 
   /* Empty, the field is one row: a long hint is cut, never wrapped. */
-  .lens-comments-reply-row > .lens-comments-reply-input:placeholder-shown {
+  .lens-comments-reply-row .lens-comments-reply-input:placeholder-shown {
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
   }
 
-  .lens-comments-reply-row > :is(button, .lens-comments-suggestion) {
+  .lens-comments-reply-row > button {
     flex: 0 0 auto;
-  }
-
-  .lens-comments-reply-row > .lens-comments-recipient-control {
-    min-width: 0;
-    height: 2rem;
-    flex: 0 1 auto;
-    border: 1px solid var(--lens-border-default);
-    padding-inline: var(--lens-space-2);
-  }
-
-  .lens-comments-reply-row .lens-comments-recipient-name {
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
   }
 
   .lens-comments-reply-row > .lens-comments-send {
@@ -1166,26 +1079,17 @@
       flex-wrap: wrap;
     }
 
-    .lens-comments-reply-row > .lens-comments-reply-input {
+    .lens-comments-reply-row > .lens-comments-mention-field {
       flex: 1 1 100%;
     }
 
-    .lens-comments-reply-row > .lens-comments-send {
+    .lens-comments-reply-row > :is(.lens-comments-send, .lens-comments-voice) {
       margin-inline-start: auto;
     }
   }
 
-  /* A Board card: the reply hint is one word, the recipient its avatar. */
-  .lens-comments[data-tight] .lens-comments-recipient-name {
-    position: absolute;
-    width: 1px;
-    height: 1px;
-    overflow: hidden;
-    clip-path: inset(50%);
-    white-space: nowrap;
-  }
 
-  .lens-comments[data-tight] .lens-comments-reply-row > .lens-comments-reply-input {
+  .lens-comments[data-tight] .lens-comments-reply-row > .lens-comments-mention-field {
     flex-basis: 4rem;
   }
 
@@ -1193,13 +1097,54 @@
     flex-wrap: wrap;
   }
 
-  /* @mentions (v27 comment dock): chips above the field, the list above it. */
-  .lens-comments-mentions {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: var(--lens-space-1);
+  /* @mentions (v27 comment dock; T-981): every mention is the agent chip INSIDE the field,
+     drawn by a mirror layer over it; the list opens above. */
+  .lens-comments-mention-field {
+    position: relative;
+    display: block;
     min-width: 0;
+  }
+
+  /* While the mirror draws the text, the field keeps only its caret and selection. */
+  .lens-comments-mention-field > [data-mention-ink] {
+    color: transparent !important;
+    caret-color: var(--lens-text-primary);
+  }
+
+  /* The text stays transparent (the mirror draws it); the selection shows under the mirror. */
+  .lens-comments-mention-field > [data-mention-ink]::selection {
+    color: transparent;
+    background-color: var(--lens-surface-selected);
+  }
+
+  /* The mirror's content moves by exactly the field's scroll offset (never the layer's own scroll). */
+  .lens-comments-mention-ink-content {
+    position: relative;
+  }
+
+  /* Owner 12-10: the owner's chip leads the field, in the room the field's first-line indent keeps. */
+  .lens-comments-mention-lead {
+    position: absolute;
+    inset-block-start: 0;
+    inset-inline-start: 0;
+    margin-inline-end: var(--lens-space-1);
+    white-space: nowrap;
+    /* T-981 r3 (real-app A): the mirror copies the field's first-line indent, which is this
+       chip's own width; the chip must not inherit it, or it measures wider on every input
+       and the indent runs away (and the chip draws over the text). */
+    text-indent: 0;
+  }
+
+  .lens-comments-mention-ink {
+    position: absolute;
+    inset: 0;
+    z-index: 1;
+    overflow: hidden;
+    border-style: solid;
+    border-color: transparent;
+    background: transparent;
+    color: var(--lens-text-primary);
+    pointer-events: none;
   }
 
   .lens-comments-mention-chip {
@@ -1214,25 +1159,52 @@
     font-size: var(--lens-text-xs);
   }
 
-  /* Kept, not notified: drawn quieter, with a dashed edge. */
-  .lens-comments-mention-chip[data-notified="false"] {
-    border-style: dashed;
-    color: var(--lens-text-muted);
+  /* MentionText: a chip inside running text (a saved note) takes the text's size and sits on its line. */
+  .lens-comments-mention-chip[data-inline="true"] {
+    display: inline;
+    font-size: inherit;
+    line-height: inherit;
+    white-space: nowrap;
   }
 
-  .lens-comments-mention-remove {
-    display: inline-flex;
-    border: 0;
-    border-radius: var(--lens-radius-full);
-    background: transparent;
+  .lens-comments-mention-chip[data-inline="true"] > .lens-comments-avatar {
+    display: inline-block;
+    width: 1em;
+    height: 1em;
+    vertical-align: -0.125em;
+    margin-inline-end: var(--lens-space-1);
+  }
+
+  /* T-981: the same inline chip in a field's mirror is exactly the width of the "@name" it
+     covers, so every later character stays over the field's caret: no padding or border
+     (the shadow is the chip's edge), and the avatar sits on the "@" instead of before it. */
+  .lens-comments-mention-chip[data-ink="true"] {
     padding: 0;
-    color: var(--lens-text-muted);
-    cursor: pointer;
+    border: 0;
+    border-radius: var(--lens-radius-sm);
+    background: var(--lens-surface-inset);
+    box-shadow: 0 0 0 2px var(--lens-surface-inset);
+    font-size: inherit;
   }
 
-  .lens-comments-mention-remove:is(:hover, :focus-visible) {
-    background: var(--lens-bg-hover);
-    color: var(--lens-text-primary);
+  .lens-comments-mention-at {
+    position: relative;
+    color: transparent;
+  }
+
+  .lens-comments-mention-at > .lens-comments-avatar {
+    position: absolute;
+    inset-block-start: 50%;
+    inset-inline-start: 50%;
+    inline-size: 1em;
+    block-size: 1em;
+    transform: translate(-50%, -50%);
+  }
+
+  /* The default recipient, trailing while the text names nobody: quieter. */
+  .lens-comments-mention-chip[data-default="true"] {
+    color: var(--lens-text-muted);
+    vertical-align: middle;
   }
 
   .lens-comments-mention-hint {

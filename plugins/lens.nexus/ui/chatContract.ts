@@ -456,7 +456,7 @@ export function buildNexusChatContract(options: {
   onCompact?: (text: string, command: CompactCommand) => void;
   onCompactRefused?: (text: string, reason: string) => void;
   /** `sourceKey`: the text carries a quote, reply or answer bound to that source visit. */
-  onSubmit: (text: string, clientMessageId?: string, sourceKey?: string) => Promise<void>;
+  onSubmit: (text: string, clientMessageId?: string, sourceKey?: string, mentionText?: string, voiceContext?: ChatInput["voiceContext"]) => Promise<void>;
   /** Explicit mid-turn injection when supported by the target harness.
    * Availability never makes ordinary session Send choose strict steer. */
   onSteer?: (text: string) => Promise<void>;
@@ -837,7 +837,13 @@ export function buildNexusChatContract(options: {
         if (tryCompact(input.text, input.attachments)) return;
         const body = formatNexusAttachmentBody(input.text.trim(), input.attachments);
         if (body) {
-          if (input.sourceKey) {
+          const authored = input.mentionText ?? input.text;
+          if (input.voiceContext) {
+            await options.onSubmit(body, input.clientMessageId, input.sourceKey,
+              options.mode !== "session" && authored.includes("@") ? authored : undefined, input.voiceContext);
+          } else if (options.mode !== "session" && authored.includes("@")) {
+            await options.onSubmit(body, input.clientMessageId, input.sourceKey, authored);
+          } else if (input.sourceKey) {
             // Answers bound to a source visit go only to that source.
             await options.onSubmit(body, input.clientMessageId, input.sourceKey);
           } else if (input.clientMessageId) {

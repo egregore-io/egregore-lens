@@ -7,9 +7,11 @@ android {
         applicationId 'io.egregorelabs.lens.phone'
         minSdk 28
         targetSdk 35
-        versionCode 2
-        versionName '0.2-test'
+        versionCode 3
+        versionName '0.3-test'
+        buildConfigField 'boolean', 'WEBVIEW_PASSKEY', providers.gradleProperty('lensWebViewPasskey').getOrElse('false').toBoolean().toString()
     }
+    buildFeatures { buildConfig true }
     compileOptions {
         sourceCompatibility JavaVersion.VERSION_21
         targetCompatibility JavaVersion.VERSION_21
@@ -25,6 +27,9 @@ tasks.register('lensIcon', Copy) {
 preBuild.dependsOn 'lensIcon'
 
 dependencies {
+    implementation 'com.google.zxing:core:3.5.3'
+    implementation 'com.google.code.gson:gson:2.10.1'
+    implementation 'com.google.crypto.tink:tink-android:1.18.0'
     implementation project(':capacitor-android')
     implementation 'androidx.appcompat:appcompat:1.7.0'
     implementation 'androidx.activity:activity:1.9.2'

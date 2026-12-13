@@ -19,6 +19,8 @@
 //   an unchanged channel from its cache, without reading history). Agents
 //   are never polled. State is held only for tracked conversations.
 import type { NexusSnapshot } from "./store";
+import type { NexusSessionStreamMutation } from "./sessionStreamStore";
+import { PhoneRailUnread } from "./phoneRailUnread";
 
 export type RailConversation =
   | { kind: "thread"; name: string }
@@ -36,7 +38,11 @@ type Invoke = <T>(command: string, args?: Record<string, unknown>) => Promise<T>
 
 export type RailUnreadDeps = {
   invoke: Invoke;
-  store: { getSnapshot(): NexusSnapshot; subscribe(listener: () => void): () => void };
+  store: {
+    getSnapshot(): NexusSnapshot;
+    readonly cacheStatus?: NexusSnapshot["status"];
+    subscribe(listener: () => void): () => void;
+  };
   /** The Lens window is visible and focused. */
   attended?: () => boolean;
   pollMs?: number;
@@ -132,6 +138,7 @@ function windowEvents(listener: () => void, add: boolean): void {
 }
 
 export class RailUnreadTracker {
+  private readonly phone?: PhoneRailUnread;
   private readonly listeners = new Set<() => void>();
   private version = 0;
   private source: { key: string; gateway: string } | null;
@@ -162,9 +169,22 @@ export class RailUnreadTracker {
 
   constructor(private readonly deps: RailUnreadDeps) {
     this.attended = deps.attended ?? defaultAttended;
-    this.source = sourceOf(deps.store.getSnapshot());
+    if (typeof document !== "undefined" && document.documentElement.hasAttribute("data-lens-mobile")) {
+      this.phone = new PhoneRailUnread(() => this.snapshotForUnread(), () => this.emit());
+    }
+    this.source = sourceOf(this.snapshotForUnread());
+    this.phone?.source(!!this.source);
     this.unsubscribe = deps.store.subscribe(() => this.onStore());
     windowEvents(this.onWindowBack, true);
+  }
+
+  private snapshotForUnread(): NexusSnapshot {
+    const snapshot = this.deps.store.getSnapshot();
+    if (!this.phone) return snapshot;
+    // The first live status proves a viewer before the roster publishes.
+    // An explicit null retires that proof during an authority handoff.
+    const status = this.deps.store.cacheStatus;
+    return status === undefined || status === snapshot.status ? snapshot : { ...snapshot, status };
   }
 
   subscribe = (listener: () => void): (() => void) => {
@@ -182,7 +202,20 @@ export class RailUnreadTracker {
     if (this.isLooking(key)) return null;
     // Released by every rail view (its forgetting is only deferred): no mark.
     if ((this.tracked.get(key)?.count ?? 0) <= 0) return null;
-    return this.marks.get(key) ?? null;
+    return this.phone ? this.phone.mark(conversation) : this.marks.get(key) ?? null;
+  }
+
+  pushMessage(event: Parameters<PhoneRailUnread["pushMessage"]>[0]): void {
+    if (!this.phone || !this.source || !event.thread || this.disposed) return;
+    const key = railConversationKey({ kind: "thread", name: event.thread });
+    this.phone.pushMessage(event, this.isLooking(key));
+  }
+
+  pushSession(event: NexusSessionStreamMutation): void {
+    if (!this.phone || !this.source || this.disposed || !event.agentId || !event.runtimeSessionId ||
+        (event.op !== "upsert" && event.op !== "append_text")) return;
+    const key = railConversationKey({ kind: "agent", agentId: event.agentId, sessionId: event.runtimeSessionId });
+    this.phone.pushSession(event, this.isLooking(key));
   }
 
   /** Called by a rail view with its resolved linked conversations. */
@@ -264,6 +297,7 @@ export class RailUnreadTracker {
     const source = this.source;
     if (this.disposed || !source || source.gateway !== gatewayUrl) return;
     const conversation = anchorConversation(anchor);
+    if (this.phone) return this.phone.seen(conversation, anchor);
     const key = railConversationKey(conversation);
     const previous = this.pendingSeen.get(key);
     const same = previous && previous.source === source.key ? previous : undefined;
@@ -280,9 +314,10 @@ export class RailUnreadTracker {
   /** The operator left a live agent chat: record its saved-history head as
    * seen (the backend reads it), since saved history lags the live stream
    * that already showed the agent's text. */
-  seenAtHead(gatewayUrl: string, conversation: RailConversation): void {
+  seenAtHead(gatewayUrl: string, conversation: RailConversation, shown?: { id: string; when: number }): void {
     const source = this.source;
     if (this.disposed || !source || source.gateway !== gatewayUrl || conversation.kind !== "agent") return;
+    if (this.phone) return this.phone.seen(conversation, undefined, shown);
     const key = railConversationKey(conversation);
     const previous = this.pendingSeen.get(key);
     this.pendingSeen.set(key, {
@@ -308,6 +343,7 @@ export class RailUnreadTracker {
 
   dispose(): void {
     this.disposed = true;
+    this.phone?.dispose();
     this.unsubscribe();
     windowEvents(this.onWindowBack, false);
     for (const timer of this.agentTimers.values()) clearTimeout(timer);
@@ -347,10 +383,11 @@ export class RailUnreadTracker {
   }
 
   private onStore(): void {
-    const snapshot = this.deps.store.getSnapshot();
+    const snapshot = this.snapshotForUnread();
     const next = sourceOf(snapshot);
     if (next?.key !== this.source?.key) {
       this.source = next;
+      this.phone?.source(!!next);
       // Another Gateway, operator or epoch: nothing shown belongs to it.
       this.marks.clear();
       this.signals.clear();
@@ -367,6 +404,7 @@ export class RailUnreadTracker {
       return;
     }
     if (!next) return;
+    if (this.phone) return this.phone.roster();
     const changed: string[] = [];
     for (const [key, entry] of this.tracked) {
       if (entry.gateway !== next.gateway) continue;
@@ -401,7 +439,7 @@ export class RailUnreadTracker {
   }
 
   private queue(keys: readonly string[]): void {
-    if (this.disposed || !this.source) return;
+    if (this.phone || this.disposed || !this.source) return;
     for (const key of keys) {
       const entry = this.tracked.get(key);
       if (!entry || entry.gateway !== this.source.gateway || entry.count <= 0) continue;

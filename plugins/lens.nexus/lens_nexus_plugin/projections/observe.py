@@ -22,6 +22,7 @@ from urllib.parse import parse_qs, urlencode, urlsplit
 import aiohttp
 import httpx
 from lens_nexus.models.hook_requests import HOOK_FRAMES
+from lens_nexus.send_timing import SendTiming, current_send
 from lens_nexus.models.sessions import (
     NativeQueueSendNowEvent,
     NativeQueueState,
@@ -66,7 +67,7 @@ _BACKOFF_MAX_S = 10.0
 _HEARTBEAT_S = 15.0
 #: T-1170 audit B7: the Gateway's roster change stream (SSE) and its keys.
 MEMBER_EVENTS_PATH = "/api/v1/members/events"
-MEMBER_EVENT_KEYS = ("fleet-roster", "runtimes", "peer-links")
+MEMBER_EVENT_KEYS = ("fleet-roster", "runtimes", "peer-links", "permissions")
 #: The Gateway sends a keepalive every 20 s; three missed means the stream is dead.
 _MEMBER_EVENTS_READ_TIMEOUT_S = 60.0
 
@@ -673,6 +674,7 @@ class ObserveReader:
         # socket drop requeues the SAME envelope/clientMessageId at the head;
         # the gateway can therefore dedupe retries without losing the send.
         self._pending_inputs: dict[str, dict[str, Any]] = {}
+        self._steer_timings: dict[str, SendTiming] = {}
         self._queued_input_ids: set[str] = set()
         # Structured command surface (SPEC-ws-full-command-access v1): the
         # last commands.catalog frame, and terminal command replies keyed by
@@ -1648,6 +1650,9 @@ class ObserveReader:
                 )
             self._pending_inputs[client_message_id] = payload
             self._queued_input_ids.add(client_message_id)
+            if timing := current_send.get():
+                timing.queued = time.monotonic_ns()
+                self._steer_timings[client_message_id] = timing
         self._input_queue.put(payload)
 
     def send_interrupt(
@@ -2983,6 +2988,7 @@ class ObserveReader:
                     if str(payload.get("t", "")).startswith("queue.")
                     else None
                 )
+                timing = None
                 if isinstance(cid, str):
                     with self._lock:
                         if cid not in getattr(self, "_pending_inputs", {}) or self._stop.is_set():
@@ -2995,6 +3001,7 @@ class ObserveReader:
                             # A failed/canceled send can already have reached the
                             # daemon. Recover the original ID through reads only.
                             attempted.add(cid)
+                            timing = getattr(self, "_steer_timings", {}).pop(cid, None)
                 if isinstance(mutation_id, str):
                     with self._lock:
                         getattr(self, "_queued_mutation_ids", set()).discard(
@@ -3030,6 +3037,8 @@ class ObserveReader:
                             attempt_cb(cmd_cid)
                         except Exception:
                             pass
+                if timing:
+                    timing.emit("submit")
                 try:
                     await ws.send_json(payload)
                 except BaseException:
@@ -3142,6 +3151,7 @@ class ObserveReader:
 
     def _retire_input_locked(self, cid: str) -> None:
         getattr(self, "_pending_inputs", {}).pop(cid, None)
+        getattr(self, "_steer_timings", {}).pop(cid, None)
         getattr(self, "_queued_input_ids", set()).discard(cid)
         getattr(self, "_attempted_steers", set()).discard(cid)
         input_queue = getattr(self, "_input_queue", None)
@@ -8863,6 +8873,10 @@ class TopicEventReader:
                                         if self._member_seen_ready:
                                             await self._emit({"kind": "roster_changed", "keys": list(MEMBER_EVENT_KEYS),
                                                               "gatewayUrl": self.base_url, "resync": True})
+                                        else:
+                                            # A permission can open between first snapshot and SSE registration.
+                                            await self._emit({"kind": "roster_changed", "keys": ["permissions"],
+                                                              "gatewayUrl": self.base_url})
                                         self._member_seen_ready = True
                                     elif kind == "roster.changed":
                                         keys = [k for k in frame.get("keys") or [] if isinstance(k, str)]

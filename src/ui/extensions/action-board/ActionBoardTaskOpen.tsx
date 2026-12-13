@@ -29,6 +29,7 @@ import { TicketFrameControls, ticketHeaderDeclaration } from "./actionBoardTicke
 import { linkActivation } from "@/ui/design/utils/linkActivation";
 import { openLinkedTicketPopup } from "./actionBoardTicketOpen";
 import { authoredLineBreaks } from "./taskDescriptionText";
+import { TicketOwnerNamesSource, useTicketOwnerDisplay } from "./ticketOwnerNames";
 
 /** Subtasks shown before "Show more". */
 export const SUBTASKS_SHOWN = 6;
@@ -68,9 +69,22 @@ export function TaskOwnerMark({ id }: { id: string }) {
     : <span className="lens-task-owner-mark lens-task-owner-none" aria-hidden="true" />;
 }
 
+/**
+ * A task's owner as its avatar that peeks at the owner (subtask rows, related tickets): the
+ * name through the owner resolver (T-981 r2.1); an unknown agent's id only on hover.
+ */
+export function TaskOwnerPeek({ id, projectId, role }: { id: string; projectId: string | null; role: string }) {
+  const owner = useTicketOwnerDisplay()(projectId, id);
+  return (
+    <PeekFor openOnClick person={{ name: owner.unknown ? id : owner.name, role, projectId }}>
+      <span className="lens-task-owner-peek" title={owner.title}><TaskOwnerMark id={id} /></span>
+    </PeekFor>
+  );
+}
+
 export type TaskOwnerControl = {
-  /** Names the task can be given to (the project's linked agents). */
-  candidates: readonly string[];
+  /** Who the task can be given to (the project's linked agents): the exact id stored, the name shown. */
+  candidates: readonly { id: string; label: string }[];
   busy: boolean;
   /** "" removes the owner. */
   assign(id: string): void;
@@ -106,19 +120,23 @@ export function TaskMetaLine({
   const type = typeMark(item);
   const ownerId = item.assignee.id;
   const phoneDetail = usePhoneBoard() && metadata != null;
+  // T-981 r2/r2.1: an agent owner is stored by its exact id and shown by its name, through
+  // the one owner resolver; an unknown agent's id only on hover.
+  const shownOwner = useTicketOwnerDisplay()(item.egregoreProjectId, ownerId);
+  const ownerName = shownOwner.name;
   const ownerFace = (
     <>
       <TaskOwnerMark id={ownerId} />
-      <span className={ownerId ? "lens-task-chip-name" : "lens-task-chip-name lens-task-quiet"}>{ownerId || "No owner"}</span>
+      <span className={ownerId ? "lens-task-chip-name" : "lens-task-chip-name lens-task-quiet"}>{ownerName || "No owner"}</span>
     </>
   );
-  const ownerTitle = ownerId ? `Owner: ${ownerId}` : "No owner";
+  const ownerTitle = ownerId ? `Owner: ${shownOwner.title}` : "No owner";
   const ownerChoices = owner && !owner.busy && !busy && (owner.candidates.length > 0 || Boolean(ownerId)) ? (
     <>
-      {owner.candidates.map((name) => (
-        <DropdownMenuItem key={name} onSelect={() => owner.assign(name)}>
-          <Identicon seed={name} className="lens-task-owner-mark" />
-          {name}
+      {owner.candidates.map((choice) => (
+        <DropdownMenuItem key={choice.id} onSelect={() => owner.assign(choice.id)}>
+          <Identicon seed={choice.id} className="lens-task-owner-mark" />
+          {choice.label}
         </DropdownMenuItem>
       ))}
       {ownerId ? <DropdownMenuItem onSelect={() => owner.assign("")}>No owner</DropdownMenuItem> : null}
@@ -127,10 +145,10 @@ export function TaskMetaLine({
   const ownerPicker = owner && (owner.candidates.length > 0 || Boolean(ownerId)) ? (
     <DropdownMenu>
       {/* The owner menu keeps its click; hovering it peeks at the owner (Owner: every chip peeks). */}
-      <PeekFor anchor="inline" {...(ownerId ? { person: { name: ownerId, role: "Owner of this task", projectId: item.egregoreProjectId || null } } : {})}>
+      <PeekFor anchor="inline" {...(ownerId ? { person: { name: shownOwner.unknown ? ownerId : ownerName, role: "Owner of this task", projectId: item.egregoreProjectId || null } } : {})}>
         <DropdownMenuTrigger asChild>
           <button type="button" className="lens-task-chip lens-task-chip-action" disabled={owner.busy || busy}
-            title={ownerTitle} aria-label={`Change owner: ${ownerId || "none"}`}>
+            title={ownerTitle} aria-label={`Change owner: ${ownerName || "none"}`}>
             {ownerFace}
             <ChevronDown aria-hidden="true" className="lens-project-action-glyph lens-task-quiet" />
           </button>
@@ -142,7 +160,7 @@ export function TaskMetaLine({
       </DropdownMenuContent>
     </DropdownMenu>
   ) : (
-    <PeekFor openOnClick {...(ownerId ? { person: { name: ownerId, role: "Owner of this task", projectId: item.egregoreProjectId || null } } : {})}>
+    <PeekFor openOnClick {...(ownerId ? { person: { name: shownOwner.unknown ? ownerId : ownerName, role: "Owner of this task", projectId: item.egregoreProjectId || null } } : {})}>
       <span className="lens-task-chip" title={ownerTitle}>{ownerFace}</span>
     </PeekFor>
   );
@@ -159,6 +177,7 @@ export function TaskMetaLine({
     editDisabled: editBusy || editActions ? "Editing unavailable" : undefined,
     ownerPicker,
     ownerChoices,
+    ownerLabel: ownerName,
     age: { label: age, title: ageTitle },
   }) : null);
   const field = (label: string, value: ReactNode) => phoneDetail
@@ -166,6 +185,7 @@ export function TaskMetaLine({
     : value;
   return (
     <div className="lens-task-meta" role="group" aria-label="Task details">
+      <TicketOwnerNamesSource projectIds={[item.egregoreProjectId]} />
       {showStatus ? field("Status",
         <ActionStatusChip status={status} scope={item.egregoreProjectId} target={item.id} disabled={busy} onChange={onStatusChange} onMoveToIdeas={onMoveToIdeas} ring />
       ) : null}
@@ -231,13 +251,13 @@ function SectionHead({ label, children }: { label: string; children?: ReactNode 
 }
 
 /** The card's own acceptance criteria field, as a checklist. Read-only: the field is edited in the form. */
-export function TaskCriteria({ text }: { text: string }) {
+export function TaskCriteria({ text, label = "Acceptance" }: { text: string; label?: string }) {
   const lines = criteriaLines(text);
   if (!lines.length) return null;
   const met = lines.filter((line) => line.done).length;
   return (
     <section className="lens-task-section">
-      <SectionHead label="Acceptance">
+      <SectionHead label={label}>
         {met ? <span className="lens-task-count">{met}/{lines.length}</span> : null}
       </SectionHead>
       <ul className="lens-task-criteria" aria-label="Acceptance criteria">
@@ -355,6 +375,7 @@ export function TaskSubtasks({
   const name = story.ref || actionDisplayTitle(story);
   return (
     <section className="lens-task-section">
+      <TicketOwnerNamesSource projectIds={shown.map((item) => item.egregoreProjectId)} />
       <SectionHead label="Subtasks">
         <span
           className="lens-board-story-bar lens-task-progress"
@@ -413,9 +434,7 @@ export function TaskSubtasks({
                 )}
               </button>
               {!open && item.assignee.id ? (
-                <PeekFor openOnClick person={{ name: item.assignee.id, role: "Owner of this subtask", projectId: item.egregoreProjectId || null }}>
-                  <span className="lens-task-owner-peek" title={item.assignee.id}><TaskOwnerMark id={item.assignee.id} /></span>
-                </PeekFor>
+                <TaskOwnerPeek id={item.assignee.id} projectId={item.egregoreProjectId || null} role="Owner of this subtask" />
               ) : null}
               {open ? renderOpen(item) : null}
             </li>

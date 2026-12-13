@@ -2561,7 +2561,7 @@
       justify-content: flex-end;
     }
 
-    .lens-task-open .lens-comments-reply-row > .lens-comments-reply-input {
+    .lens-task-open .lens-comments-reply-row > .lens-comments-mention-field {
       flex: 1 0 100%;
     }
   }
@@ -3774,8 +3774,13 @@
     gap: var(--lens-space-2);
   }
 
-  .lens-task-open .lens-comments-input {
+  .lens-task-open .lens-comments-composer > .lens-comments-mention-field {
     flex: 1 1 12rem;
+    min-width: 0;
+  }
+
+  .lens-task-open .lens-comments-input {
+    width: 100%;
     min-height: 2rem;
     max-height: 12rem;
     field-sizing: content;

@@ -8,7 +8,7 @@ import { vimUnavailableFallback } from "./vite/vimCoreGuard";
 export default defineConfig({
   // Tests run as a preview build; release behaviour is proven on the release
   // artifact and by passing previewBuild explicitly.
-  define: { __LENS_EDITOR_PREVIEW__: "true" },
+  define: { __LENS_EDITOR_PREVIEW__: "true", __LENS_EGREGORE_CHAT__: "true" },
   // A tree without vim still loads the editor in tests (vim's import yields a refusal module).
   plugins: [vimUnavailableFallback()],
   resolve: {

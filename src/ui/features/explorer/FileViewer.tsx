@@ -1,5 +1,5 @@
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MutableRefObject, type ReactNode } from "react";
-import { ArrowLeft, BookOpen, Code2, Download, ExternalLink, Eye, FilePlus, FileText, Folders, History, List, Lock, MessageSquare, MessageSquareDashed, PanelLeft, Pencil, Pin, PinOff, Plus, X } from "lucide-react";
+import { ArrowLeft, BookOpen, Code2, Download, Ellipsis, ExternalLink, Eye, FilePlus, FileText, Folders, History, List, Lock, MessageSquare, MessageSquareDashed, PanelLeft, Pencil, Pin, PinOff, Plus, X } from "lucide-react";
 import StreamdownMarkdown from "@/ui/features/chat/rendering/StreamdownMarkdown";
 import { katexMathPlugin } from "@/ui/features/chat/rendering/katexMathPlugin";
 import { EmptyState, LoadingPlaceholder } from "@/ui/design/patterns";
@@ -11,6 +11,9 @@ import {
   ContextMenuItem,
   ContextMenuSeparator,
   ContextMenuTrigger,
+  Popover,
+  PopoverContent,
+  PopoverTrigger,
 } from "@/ui/design/primitives/overlays";
 import type { WorkspaceFileReadResult } from "@/lib/types";
 import { useLensRuntimeOptional, type LensCreateLocalFileResult } from "@/runtime";
@@ -42,6 +45,7 @@ import { PreviewPlacementMenu } from "./PreviewPlacementMenu";
 import { contentTypeFor, type ContentRoute, type FileDomainType } from "./browserTabs";
 import { AddressBar } from "./AddressBar";
 import { useSurfaceHeader, type SurfaceHeaderDeclaration } from "@/ui/workbench/frame/surfaceHeader";
+import { usePhoneDrawerClose } from "@/ui/workbench/layout/PhoneDrawerContext";
 import { useCleanFilePreviewRefresh, type RefreshCleanPreview } from "./useCleanFilePreviewRefresh";
 import { fileFrameDeclaration } from "./fileFrameHeader";
 import type { RequestedFileThreadFocus, StandaloneFileAgent } from "./useFileReaderComments";
@@ -308,6 +312,8 @@ export function FileViewer({
   const [allowedRemoteHtmlByPath, setAllowedRemoteHtmlByPath] = useState<Record<string, boolean>>({});
   const [pendingLeave, setPendingLeave] = useState<PendingLeave | null>(null);
   const [addressResetCount, setAddressResetCount] = useState(0);
+  const closeDrawer = usePhoneDrawerClose();
+  const [optionsOpen, setOptionsOpen] = useState(false);
   const [pathStripPinned, setPathStripPinned] = useState(readPathStripPinned);
   const togglePathStripPinned = () => {
     setPathStripPinned((previous) => {
@@ -885,8 +891,10 @@ export function FileViewer({
     });
   };
 
-  const focusPath = () =>
-    viewerRef.current?.querySelector<HTMLInputElement>(".file-path-bar input")?.focus();
+  const focusPath = () => {
+    if (closeDrawer) setOptionsOpen(true);
+    else viewerRef.current?.querySelector<HTMLInputElement>(".file-path-bar input")?.focus();
+  };
   const chooseFile = async () => {
     if (choosingFileRef.current) return;
     if (!onChooseFile) {
@@ -1256,7 +1264,7 @@ export function FileViewer({
       inFilesRail,
     ],
   );
-  const hasFrameHeader = useSurfaceHeader(visible ? frameDecl : null);
+  const hasFrameHeader = useSurfaceHeader(visible && !closeDrawer ? frameDecl : null);
 
   let mainContent: ReactNode;
   let status: ReactNode = null;
@@ -1574,13 +1582,46 @@ export function FileViewer({
       </div>
     ) : null;
 
-  const showAddressBar = !inFilesRail && (!hasFrameHeader || newFileTabActive || !displayedFile);
+  const modeSwitch = !isPdfFile ? (
+    <div className="file-mode-switch" role="group" aria-label="File mode" data-no-drag="">
+      <button
+        type="button"
+        className="file-mode-option"
+        aria-pressed={!activeEditing}
+        aria-label="Read mode"
+        disabled={activeEditing && (activeSavePending || activeOpening || activeValidating)}
+        onClick={requestReadMode}
+        title={activeEditing ? "Switch to Read mode" : "Reading file"}
+      >
+        <BookOpen className="file-mode-glyph" aria-hidden="true" />
+        <span>Read</span>
+      </button>
+      <button
+        type="button"
+        ref={editModeButton}
+        className="file-mode-option file-preview-edit-toggle"
+        aria-pressed={activeEditing}
+        aria-busy={activeOpening}
+        aria-label="Edit file"
+        disabled={!activeEditing && editDisabled && !activeOpening}
+        aria-disabled={!activeEditing && editDisabled ? true : undefined}
+        onClick={!activeEditing && !editDisabled ? beginEditing : undefined}
+        title={editTitle}
+      >
+        <Pencil className="file-mode-glyph" aria-hidden="true" />
+        <span>{activeOpening && !activeEditing ? "Opening…" : "Edit"}</span>
+      </button>
+    </div>
+  ) : null;
+  const showAddressBar = !closeDrawer && !inFilesRail && (!hasFrameHeader || newFileTabActive || !displayedFile);
   const railBrowsing = Boolean(filesRail?.browsing);
   const pathStripPath = filesRail
     ? railBrowsing ? filesRail.folderPath ?? "" : activePath ?? file?.path ?? ""
     : "";
+  const drawerPath = (railBrowsing ? filesRail?.folderPath : activePath ?? file?.path) ?? "";
   const fileTabs = (
       <OpenFileTabs
+        compact={Boolean(closeDrawer)}
         paths={openPaths}
         activePath={railBrowsing ? null : activePath}
         filesRail={filesRail}
@@ -1614,7 +1655,71 @@ export function FileViewer({
       data-files-browsing={railBrowsing ? "true" : undefined}
       ref={viewerRef}
     >
-      {filesRail ? (
+      {closeDrawer ? (
+        <div className="files-rail-head phone-file-head">
+          <div data-phone-drawer-header="files">
+            <PhoneFileName key={drawerPath} path={drawerPath} folder={railBrowsing} />
+            {!railBrowsing && !loading && !error && displayedFile ? modeSwitch : null}
+            <Popover open={optionsOpen} onOpenChange={setOptionsOpen}>
+              <PopoverTrigger asChild>
+                <IconButton type="button" variant="ghost" aria-label="File options">
+                  <Ellipsis size={18} />
+                </IconButton>
+              </PopoverTrigger>
+              <PopoverContent className="phone-file-options" align="end" aria-label="File options"
+                collisionPadding={8} onOpenAutoFocus={(event) => event.preventDefault()}>
+                <AddressBar
+                  ariaLabel={railBrowsing ? "Folder path" : "File path"}
+                  errorMessage="Enter an absolute path."
+                  initialValue={drawerPath}
+                  onSubmit={(path) => {
+                    setOptionsOpen(false);
+                    if (railBrowsing && filesRail) filesRail.onSubmitFolderPath(path);
+                    else handleOpenPath(path);
+                  }}
+                  placeholder={railBrowsing ? "Folder or file path" : "File path"}
+                  submitLabel={railBrowsing ? "Open path" : "Open file path"}
+                  validate={isAbsolutePath}
+                />
+                {!railBrowsing && displayedFile && !versionPreview ? ownerControl : null}
+                {!railBrowsing && staticReadOnlyReason ? (
+                  <span className="file-readonly-reason">Read-only · {staticReadOnlyReason}</span>
+                ) : null}
+                <div className="phone-file-actions" onClick={() => setOptionsOpen(false)}>
+                  {!railBrowsing && compactTools}
+                  {filesRail && (
+                    <>
+                      {!railBrowsing && (
+                        <Button variant="ghost" disabled={browsingBlocked} onClick={filesRail.onShowAllFiles}>
+                          <List size={16} /> All files
+                        </Button>
+                      )}
+                      <Button variant="ghost" disabled={filesRail.upDisabled} onClick={filesRail.onUp}>
+                        <ArrowLeft size={16} /> {filesRail.upLabel}
+                      </Button>
+                    </>
+                  )}
+                  {onCreateFile && onOpenPath && (
+                    <Button variant="ghost" disabled={choosingFile || activeSavePending || Boolean(pendingLeave)}
+                      onClick={() => void createFile()}>
+                      <FilePlus size={16} /> New file
+                    </Button>
+                  )}
+                  {!railBrowsing && activePath && (
+                    <Button variant="ghost" onClick={() => handleCloseFile(activePath)}>
+                      <X size={16} /> Close file
+                    </Button>
+                  )}
+                </div>
+              </PopoverContent>
+            </Popover>
+            <IconButton type="button" variant="ghost" aria-label="Close Files drawer" onClick={closeDrawer}>
+              <X size={18} />
+            </IconButton>
+          </div>
+          {fileTabs}
+        </div>
+      ) : filesRail ? (
         <div className="files-rail-head" data-pinned={pathStripPinned ? "true" : "false"}>
           {fileTabs}
           <div className="files-path-strip" data-pinned={pathStripPinned ? "true" : "false"}>
@@ -1684,7 +1789,7 @@ export function FileViewer({
           validate={isAbsolutePath}
         />
       ) : null}
-      {!loading &&
+      {!closeDrawer && !loading &&
       !error &&
       displayedFile &&
       (!isPdfFile || Boolean(staticReadOnlyReason) || (!hasFrameHeader && Boolean(placementControl))) ? (
@@ -1694,37 +1799,7 @@ export function FileViewer({
           data-file-readonly={staticReadOnlyReason || activeOpenError ? "true" : "false"}
         >
           <div className="file-mode-controls">
-            {!isPdfFile ? (
-              <div className="file-mode-switch" role="group" aria-label="File mode" data-no-drag="">
-                <button
-                  type="button"
-                  className="file-mode-option"
-                  aria-pressed={!activeEditing}
-                  aria-label="Read mode"
-                  disabled={activeEditing && (activeSavePending || activeOpening || activeValidating)}
-                  onClick={requestReadMode}
-                  title={activeEditing ? "Switch to Read mode" : "Reading file"}
-                >
-                  <BookOpen className="file-mode-glyph" aria-hidden="true" />
-                  <span>Read</span>
-                </button>
-                <button
-                  type="button"
-                  ref={editModeButton}
-                  className="file-mode-option file-preview-edit-toggle"
-                  aria-pressed={activeEditing}
-                  aria-busy={activeOpening}
-                  aria-label="Edit file"
-                  disabled={!activeEditing && editDisabled && !activeOpening}
-                  aria-disabled={!activeEditing && editDisabled ? true : undefined}
-                  onClick={!activeEditing && !editDisabled ? beginEditing : undefined}
-                  title={editTitle}
-                >
-                  <Pencil className="file-mode-glyph" aria-hidden="true" />
-                  <span>{activeOpening && !activeEditing ? "Opening…" : "Edit"}</span>
-                </button>
-              </div>
-            ) : null}
+            {modeSwitch}
             {!hasFrameHeader && reviewAvailable && (
               <button type="button" className="file-mode-option file-review-toggle" aria-label={reviewLabel}
                 aria-pressed={reviewing} title={reviewLabel}
@@ -2038,7 +2113,7 @@ export function FileViewer({
       >
         {treePane}
         {treeResizeHandle}
-        {filesRail?.showTreeToggle && !treePane ? (
+        {!closeDrawer && filesRail?.showTreeToggle && !treePane ? (
           <IconButton
             aria-label="Show file tree"
             className="files-rail-tree-toggle"
@@ -2052,7 +2127,7 @@ export function FileViewer({
         ) : null}
         <div
           className="file-preview-main"
-          data-tree-gutter={filesRail?.showTreeToggle && !treePane ? "true" : undefined}
+          data-tree-gutter={!closeDrawer && filesRail?.showTreeToggle && !treePane ? "true" : undefined}
         >
           {mainContent}
         </div>
@@ -2060,7 +2135,7 @@ export function FileViewer({
         {commentsPane}
       </div>
       <LocalhostTracker entries={localhostEntries} />
-      {status}
+      {!closeDrawer && status}
     </div>
   );
 }
@@ -2118,7 +2193,41 @@ function FilePreviewStatus({
   );
 }
 
+function PhoneFileName({ path, folder }: { path: string; folder: boolean }) {
+  const [notice, setNotice] = useState("");
+  useEffect(() => {
+    if (!notice) return;
+    const timer = window.setTimeout(() => setNotice(""), 1500);
+    return () => window.clearTimeout(timer);
+  }, [notice]);
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(path);
+      setNotice("Path copied");
+    } catch {
+      setNotice("Copy failed");
+    }
+  };
+  const name = path ? fileName(path) : "Files";
+  return (
+    <button
+      type="button"
+      className="phone-file-name"
+      aria-label={path ? folder ? "Copy folder path" : "Copy file path" : "Files"}
+      aria-live="polite"
+      title={path}
+      disabled={!path}
+      onClick={copy}
+    >
+      {notice || (name.length > 12 ? (
+        <><span>{name.slice(0, -7)}</span>{name.slice(-7)}</>
+      ) : <span>{name}</span>)}
+    </button>
+  );
+}
+
 function OpenFileTabs({
+  compact = false,
   paths,
   activePath,
   filesRail,
@@ -2141,6 +2250,7 @@ function OpenFileTabs({
   onOpenFileVersions,
   trailingTools,
 }: {
+  compact?: boolean;
   paths: readonly string[];
   activePath: string | null;
   filesRail?: FilesRailControls;
@@ -2166,7 +2276,15 @@ function OpenFileTabs({
   const stripRef = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     const tab = stripRef.current?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]');
-    tab?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+    if (!tab) return;
+    const reveal = () => tab.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+    reveal();
+    // Reader actions may arrive after the restored file, narrowing the strip.
+    const list = tab.closest(".file-preview-tab-list");
+    if (!list || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(reveal);
+    observer.observe(list);
+    return () => observer.disconnect();
   }, [activePath, paths.length]);
   const hasContextMenu = Boolean(
     (syncedPaths && onSyncFile && onRemoveFromContext) || onOpenFileVersions,
@@ -2210,10 +2328,10 @@ function OpenFileTabs({
       </IconButton>
     );
     const item: TabStripItem = {
-      action,
+      action: compact ? undefined : action,
       className: "file-preview-tab lens-button",
       id: path,
-      label,
+      label: compact ? <span>{fileName(path)}</span> : label,
       shellClassName: "file-preview-tab-shell",
       title: path,
     };
@@ -2257,6 +2375,16 @@ function OpenFileTabs({
       ),
     };
   });
+
+  if (compact) {
+    if (paths.length === 0 || (paths.length === 1 && activePath)) return null;
+    return (
+      <div ref={stripRef} className="phone-file-tabs">
+        <TabStrip activeId={activePath} ariaLabel="Open files" items={items}
+          onSelect={onSelectFile} onClose={onCloseFile} />
+      </div>
+    );
+  }
 
   return (
     <div ref={stripRef} className="file-preview-tabs lens-tab-strip" aria-label="Open files">

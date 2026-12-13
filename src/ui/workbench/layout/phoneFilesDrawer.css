@@ -1,4 +1,75 @@
 html[data-lens-phone] {
+  --more-width: min(360px, 88vw);
+  & .lens-more-edge, & .lens-more-scrim {
+    position: fixed;
+    top: calc(var(--mobile-top, 0px) + env(safe-area-inset-top) + var(--phone-head));
+    height: calc(var(--mobile-height, 100dvh) - env(safe-area-inset-top) - var(--phone-head) - var(--phone-bottom));
+    z-index: var(--lens-z-floating);
+    touch-action: pan-y;
+  }
+  & .lens-more-edge {
+    left: 0;
+    width: 12px;
+  }
+  & .lens-more-scrim {
+    left: var(--more-width);
+    right: 0;
+    background: color-mix(in srgb, var(--lens-chrome-bg) 62%, transparent);
+  }
+  &:has([data-phone-more-drawer] > [aria-expanded=true].lens-files-grip) {
+    --more-width: 100vw;
+  }
+  & .lens-tiled-root > .lens-tiled-rail[data-narrow-overlay]:has([data-phone-more-drawer]) {
+    width: var(--more-width);
+    background: transparent;
+    box-shadow: none;
+  }
+  & .lens-rail-shell[data-phone-more-drawer] {
+    position: relative;
+    background: var(--lens-bg-primary);
+    padding-block-start: 44px;
+    box-sizing: border-box;
+    border-inline-end: 1px solid var(--lens-border-strong);
+    transform: translateX(var(--drawer-drag, 0));
+    overscroll-behavior: contain;
+  }
+  & [data-phone-more-drawer] > .lens-files-grip {
+    order: 1;
+    width: 24px;
+  }
+  /* A tap leaves hover/focus behind in Android WebView. Only actual scroll
+     activity should expose a thumb next to a grip. Keep its hit area intact. */
+  & :is([data-phone-more-drawer], [data-phone-files-drawer]) {
+    --lens-scrollbar-gutter: 3px;
+    & > .lens-files-grip::before {
+      justify-self: start;
+      margin-inline: 4px;
+      width: 3px;
+    }
+    &[data-phone-more-drawer] > .lens-files-grip::before {
+      justify-self: end;
+    }
+    & :where(*) {
+      scrollbar-color: transparent transparent;
+      scrollbar-gutter: auto;
+    }
+    & [data-lens-scrolling=true] {
+      scrollbar-color: var(--lens-scrollbar-thumb) transparent;
+    }
+    @supports selector(::-webkit-scrollbar) {
+      & *, & [data-lens-scrolling=true] {
+        scrollbar-color: auto;
+        scrollbar-width: auto;
+      }
+      & *::-webkit-scrollbar-thumb {
+        background-color: transparent;
+        border: 0;
+      }
+      & [data-lens-scrolling=true]::-webkit-scrollbar-thumb {
+        background-color: var(--lens-scrollbar-thumb);
+      }
+    }
+  }
   & .lens-files-scrim {
     position: fixed;
     inset: 0;
@@ -7,7 +78,7 @@ html[data-lens-phone] {
     touch-action: manipulation;
   }
   & .lens-tiled-content-row > [data-phone-files-drawer] {
-    --drawer-gap: clamp(24px, 8vw, 56px);
+    --drawer-gap: clamp(16px, 5vw, 32px);
     --drawer-top: var(--phone-head);
     --drawer-bottom: var(--phone-bottom);
     position: fixed;
@@ -23,6 +94,26 @@ html[data-lens-phone] {
     padding-block-start: 44px;
     transform: translateX(var(--drawer-drag, 0));
     overscroll-behavior: contain;
+    /* Surface owns the one toolbar. Retain a working close action during
+       loading and error fallbacks that cannot paint their own header. */
+    &:has(.lens-tile-slot[data-current-pane] [data-phone-drawer-header]) {
+      padding-block-start: 0;
+      overflow: hidden;
+      & > .lens-files-drawer-head { display: none; }
+      & > .lens-files-grip {
+        position: absolute;
+        z-index: 1;
+        inset: 0 auto auto 0;
+        width: 26px;
+        height: 48px;
+        justify-items: center;
+      }
+      & > .lens-files-grip::before {
+        justify-self: center;
+        height: 24px;
+      }
+      & .lens-tile-frame { border: none; border-radius: 0; }
+    }
   }
   & [data-phone-files-drawer]:has(> .lens-files-grip[aria-expanded=true]) {
     --drawer-top: 0px;
@@ -74,6 +165,8 @@ html[data-lens-phone] {
 }
 
 @media (prefers-reduced-motion: no-preference) {
+  [data-phone-more-drawer] { animation: lens-more-slide-in 160ms ease-out; }
+  @keyframes lens-more-slide-in { from { transform: translateX(-100%); } }
   [data-phone-files-drawer] { animation: lens-files-slide-in 160ms ease-out; }
   @keyframes lens-files-slide-in { from { transform: translateX(100%); } }
 }

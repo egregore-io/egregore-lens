@@ -447,19 +447,25 @@ recording authority follows from this local terminal capability.
 
 ## Terminal control requests
 
+For local requests on a global-lane Gateway the authenticated snapshot
+(`GET /api/v1/permissions`) supersedes the per-session watch eligibility below.
+The plugin projects one `hook_requests_global` snapshot on connection and after
+members/events `permissions` invalidations or a lane gap. Never infer a grant
+from the event. Backend-issued per-offer witnesses bind answers to the same
+authenticated source and exact current request. Peer lanes and older Gateways
+retain the following legacy watch protocol.
+
 The Python client binds the authenticated Gateway session and validates ACP request, settlement and snapshot envelopes (`session/request_permission` and `elicitation/create` including `mode: "form"` `requestedSchema` payloads, failing closed when an explicit inner `params.sessionId` conflicts with the outer lane session). The plugin owns watches (auto-watching live `agy` and `claude` lanes on the authenticated Gateway, and live `codex` lanes only with exact headed app-server transport evidence: the snapshot's runtime row with the same `agentId` and `runtimeId` equal to the member's `sessionId` must be active, live and carry `transport: "codex-appserver"` or the fresh headed combination `harness: "codex"` and `transport: "pty"`; a headless `acp`, missing, inactive, offline or mismatched row grants no background watch because headless Codex ACP approvals are brokered by AcpEngine. The fleet store reads that evidence on each roster refresh from `GET /api/v1/runtimes` through the `runtimes` command, bound to the same `expectedGatewayUrl` (and recovery viewer) as members and threads, capped at 512 rows; a failed or malformed read yields no rows, so codex lanes get no background watch while mounted lanes still watch. Mounted lanes are strictly prioritized over background auto-watches at the 64-watch capacity ceiling) and forwards validated frames over the declared hook-requests event capability. A stream gap, disconnect or retired binding clears its pending requests. Reconnect requires a fresh snapshot. An HTTP snapshot is a standalone read.
 
 A reply names the watch, Gateway, agent, session, runtime, stream incarnation, offer sequence, request and method. The adapter verifies the live backend-observed offer identity (`runtimeId`, `streamIncarnation`, `offerSeq`) before admitting a reply and again before recording any post-await receipt, so a stale reply from an earlier incarnation or sequence can neither dispatch against nor retire a replacement offer sharing the same `requestId`. A terminal-first conflict (`409 already_settled`) supplies the winning receipt, and HTTP `503` (`persistence_failed` or `request_detached`) resolves that single matching offer as `delivery_unknown` ("Check the terminal") without corrupting other queued or replacement requests. Permission bodies, form schemas, and form answers stay out of transcript recording and persistent UI state and are scrubbed on settlement.
 
-Per-agent Auto-approve is a separate explicit operator opt-in, off when Lens
-starts or its authenticated source is retired. It is scoped by Gateway,
-authenticated connection, agent ID and peer node, not the selected pane or
-session. The backend consumes validated open offers and reconnect snapshots
-from the existing receive-only watch, never a polling loop. It dispatches
-only a single unambiguous `allow_once` option on a permission offer through
-the same fenced reply path. Forms, ambiguous options, and unwatched lanes
-remain manual. Scoped approval rules retain their separate action-evidence
-requirements. Confirmed wins are logged without request content.
+Gateway owns per-agent Auto-approve, including its default ON policy. Lens
+reads and changes the local agent policy only through operator GET/PUT
+`/api/v1/agents/:agentId/permissions/auto-approve`. The settings switch
+binds to the authenticated source revision and rereads after a reset.
+An unavailable policy is not a grant. Lens never approves from a local set.
+A forbidden global snapshot is logged and surfaced, never treated as a
+legacy Gateway. Scoped rules retain their separate evidence requirements.
 
 The Gateway settles a Codex question as `expired` with `resolvedBy: "timeout"`
 when it can attribute the dismissal to Codex's timer. This attribution requires

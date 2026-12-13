@@ -270,56 +270,39 @@ live alias. At most 32 are active per thread. Removal is a tombstone
 (`removed_at`); a trigger allows no other change. Adding an active recipient
 again returns it.
 
-At send admission (`comments.entry_admit`) a comment's
-recipients are frozen into one snapshot (`comment_entry_recipients`) built
-from its defaults (`{thread_recipient_id, label, agent_id?, session_id?}`,
-`origin = 'thread'`) plus its mentions (`origin = 'mention'`, with the
-mention's ordinal and evidence). Mentions are for that comment only and never
-become thread recipients. Admission takes a host-constructed
-`AdmissionAuthority` (below) and is checked inside its transaction:
+**Who a comment was sent to (T-981 simplified, Owner 2026-12-10).** The
+renderer resolves a comment's recipients at Send from live data (the owner by
+its exact id, then each @mentioned live agent; C40 "Sending to an agent") and
+records them with `comments.entry_address` (below): one
+`comment_entry_recipients` row per recipient (`origin = 'thread'`,
+`thread_recipient_id = ''`, `admission_version = 2`, its label, agent id, and
+the current link's id when the identity names a project). An agent addressed
+again on the same comment reuses its row. Nothing is frozen, digested,
+replayed or refused for its audience: there is no admission request, no
+`frozen` refusal, and no link or membership proof on send. Rows are never
+rewritten (trigger). Earlier rows from `comments.entry_admit` (retired) and
+`historical` rows read as before.
 
-- The entry is a local `note` or `ask`, and the authority checks pass.
-- The normalised request (entry and thread ids; the authority's kind, uid,
-  store identity, profile binding and ref; every default with its recipient
-  row identity, label and evidence; every mention from the frozen metadata
-  with its evidence; sorted by identity) is digested into
-  `comment_entry_admissions.request_digest`. An identical repeat returns the
-  frozen result with no side effects (nothing renewed, resurrected or minted,
-  no event); anything else is refused with code `frozen`.
-- Snapshot rows without an admission row (admitted before v2) are
-  `historical`: never labelled and never given a capability.
-- New admissions only: the thread is open; each default is an active recipient
-  of this thread and has a label; the thread has a captured project, each
-  default's identity names that project, and every default and mention
-  matches exactly one `project_runtime_links` row by its exact
-  `(project_id, kind, source, target_id)`, read in the same transaction (no
-  normalisation, no inferred current project; a legacy link without a source
-  never matches). The matched link's row id is recorded on the snapshot row
-  (membership only). A missing, foreign or unresolved recipient refuses the whole
-  admission before anything is written, and thread recipients are
-  never changed. Recipients merge by identity, a default also mentioned
-  keeping `origin = 'thread'` and the default's label; 1 to 32 recipients.
-  Every new row (`admission_version = 2`) carries a frozen label. The
-  resolved link ids are not part of the request digest, so a replay is
-  decided before any link is checked: after a link is removed and added back,
-  a replay returns the original snapshot. A new admission resolves the new
-  link. Older snapshots retain their stored identity and evidence.
-
-The snapshot is never rewritten (trigger). Later recipient changes never touch
-earlier snapshots and never cause earlier comments to be sent. Admission
-emits `admitted` once. Each snapshot row has its own append-only
-receipts (`record_comment_receipt`, wire `comments.receipt_record`):
-`not_sent`, `accepted_by_bus` (needs the bus's `provider_id`
-and `message_id`), `failed`, `unknown`; no `delivered` state. A provider
-message id belongs to one snapshot row. Idempotency compares the complete
+Each row has its own append-only receipts (`record_comment_receipt`, wire
+`comments.receipt_record`): `not_sent`, `accepted_by_bus` (needs the bus's
+`provider_id` and `message_id`), `failed`, `unknown`; no `delivered` state. A
+provider message id belongs to one row. Idempotency compares the complete
 evidence `(state, provider_id, message_id, detail)` with that recipient's
 latest receipt inside the transaction (`null` equals only `null`): an
 identical repeat returns the stored row and emits no event. Any other
-evidence, including a changed detail or an older state seen again, is
-appended as a new immutable receipt and becomes the latest (the highest
-per-recipient `number`). There are no replay fields or logic. A receipt is
-the evidence the renderer recorded from its provider's answer (C40); the
-backend does not verify it with the bus.
+evidence is appended as a new immutable receipt and becomes the latest. A
+receipt is the answer the renderer got from Nexus (C40); it is data for the
+"Sent to" record and for filing the agent's reply, never a reason to send
+again. The backend does not verify it with the bus.
+
+Retired with the simplification (do not reintroduce): `comments.entry_admit`
+(`freeze_comment_recipients`, `direct_review_recipients`, dispatch claims),
+`comments.entry_reset_delivery`, `comments.entry_retarget_recipient`,
+`comments.batch_prepare` and `comments.batch_record_receipt`. Their tables
+(`comment_entry_admissions`, `comment_dispatch_claims`,
+`comment_delivery_batches`, `comment_delivery_batch_members`,
+`comment_superseded_snapshots`, `comment_file_owner_envelopes`) stay in the
+schema, unwritten by new sends, and are still cleared with their subject.
 
 ## Legacy reply capabilities
 
@@ -365,10 +348,10 @@ JSON or caller fields:
   connection's kernel peer credentials. The uid, store identity and binding
   must match this process, the database and the capability.
 
-Production code constructs each in exactly one place: `comments.entry_admit`
-builds the `host_local_user` authority itself (`delivery.host_admission_authority`,
-never from caller fields), and the reply door builds the `ReplyPeer`
-(`reply_ingress`). Tests also use a fixture factory.
+Production code builds the `ReplyPeer` in exactly one place, the reply door
+(`reply_ingress`). The `host_local_user` admission authority was built only by
+the retired `comments.entry_admit` (T-981 simplified); legacy admissions keep
+their stored authority fields. Tests also use a fixture factory.
 
 **Credential files.** `<data home>/comment-reply/credentials/<request_id>`,
 two lines (`lens-comment-reply-v1`, the base64url secret). The configured
@@ -465,18 +448,21 @@ reconciliation, and never changes the committed remove or its one
 `thread_closed` (replies), `frozen`, `historical` (admission,
 `CommentAdmissionRefused`). None reveals content.
 
-## Send side (`comments.entry_admit`, `comments.receipt_record`)
+## Send side (`comments.entry_address`, `comments.receipt_record`)
 
-`comments.entry_admit {entry_id, recipients: [{thread_recipient_id, label}]}`
-(`lens/domains/comments/delivery.py`; 1 to 32 recipients, `extra="forbid"`,
-so no authority, evidence or mention field can be supplied) is the backend
-acting on the OS user's explicit Send in this Lens. Reachability: the
-`comments` wire namespace is core's; a plugin frontend cannot address it
-(C34 auto-namespaces every plugin backend call), so only core renderer code
-calls it on an explicit Send (C40). The backend builds the
-`host_local_user` authority and freezes the recipients in the store. It returns
-`entry_id`, `entry_ref`, `replayed` and, for each recipient, `snapshot_id`,
-`recipient`, `label`, the latest `delivery_state` and the exact `message`.
+`comments.entry_address {entry_id, recipients: [{recipient: {project_id,
+kind, source, target_id}, label, agent_id?}]}`
+(`lens/domains/comments/delivery.py`; 1 to 32 recipients, `extra="forbid"`)
+records who the OS user's explicit Send in this Lens goes to and returns,
+for each distinct recipient in the order asked, `snapshot_id`, `recipient`,
+`label`, the latest `delivery_state` and the exact `message`. It refuses only
+a missing comment, a comment that is not a local `note`/`ask`, and a closed
+thread; it never refuses a recipient. Reachability: the `comments` wire
+namespace is core's; a plugin frontend cannot address it (C34
+auto-namespaces every plugin backend call), so only core renderer code calls
+it on an explicit Send (C40). A direct roster agent's identity is
+`{project_id: "", kind: "direct-agent:<provider>", source: <gateway>,
+target_id: <agent key>}`.
 
 A task comment travels as one compact JSON object in an ordinary Nexus DM.
 
@@ -495,9 +481,9 @@ accepted-send and current-link rules as a task's.
 Sequence starts at zero and follows the entry's position in the thread.
 The entire text, including line breaks, is encoded in `payload.content`.
 The encoder resolves the installed script and active data home to absolute paths
-at send time and shell-quotes each command argument. The renderer passes this message to the target's ordinary message provider.
-Admission and sending work independently of the legacy reply listener and
-credentials.
+at send time and shell-quotes each command argument. The renderer passes this message to the target's ordinary message provider
+(one Nexus send per recipient). Addressing and sending work independently of
+the legacy reply listener and credentials.
 
 `comments.receipt_record {entry_recipient_id, state, provider_id?,
 message_id?, detail?}` records the provider's returned evidence. Accepted
@@ -658,7 +644,7 @@ and a capability never answers another thread (`invalid_capability`).
 | `comments.recipients_list` | `{thread_id, include_removed?}` | `{thread_id, recipients, repliers}`; `repliers`: who replied on the thread, one per way of arriving (`relay`, `local_reply_door`, `local_script`: a relay row under the script provider whose message id is its own entry id) and stored author id, `{source, author_id, author_label, last_reply_at}`, newest first, at most 32 over the newest 500 agent replies. A SUGGESTION source only (Bravo 2026-11-24): no identity is bound, and a reply never makes its author a recipient. A read: nobody is registered by it |
 | `comments.recipient_add` | `{thread_id, recipient}` | `CommentThreadRecipient` |
 | `comments.recipient_remove` | `{thread_id, recipient_id}` | the tombstoned recipient |
-| `comments.entry_admit` | `{entry_id, recipients: [{thread_recipient_id, label}]}` (1-32) | `{entry_id, entry_ref, replayed, recipients: [{snapshot_id, recipient, label, delivery_state, message}]}` |
+| `comments.entry_address` | `{entry_id, recipients: [{recipient, label, agent_id?}]}` (1-32) | `{entry_id, entry_ref, recipients: [{snapshot_id, recipient, label, delivery_state, message}]}` |
 | `comments.receipt_record` | `{entry_recipient_id, state, provider_id?, message_id?, detail?}` | `CommentReceipt` (the stored row; identical evidence returns the latest) |
 
 The summary count includes entries in every open and closed thread. A task
@@ -722,8 +708,8 @@ author?, metadata?})` (`kind` typed `note | ask | system`; `metadata` is
 `CommentMetadata` v1, sent only when given), `closeThread`,
 `reopenThread`, `listRecipients(thread_id, {include_removed?})`,
 `addRecipient(thread_id, recipient)`, `removeRecipient(thread_id,
-recipient_id)`, `admit(entry_id, [{thread_recipient_id, label}])`
-(`comments.entry_admit`, only those two fields per recipient) and
+recipient_id)`, `address(entry_id, [{recipient, label, agent_id?}])`
+(`comments.entry_address`) and
 `recordReceipt(entry_recipient_id, receipt)` (`comments.receipt_record`, only
 the receipt's own given fields; `CommentReceiptInput`). Omitted options are not sent; list results always carry
 arrays and a numeric cursor or `null`. Subject, thread, comment, recipient,
@@ -792,17 +778,10 @@ provenance. Thread history includes the version, pending-send entry,
 `--base-version`/`--for-entry` suggestion flags for PDFs, and text-edit
 information used for review.
 
-T-1035 uses the existing durable batch and receipt operations for marked PDF
-and rendered HTML. When `comments.batch_prepare.review_snapshot` is present, the host
-builds a numbered message from the admitted `file_mark` entries and their
-history commands for one file and recipient. The review batch has its own
-deterministic key, including for a singleton, and cannot replace an individual
-or text batch claim. The image, when present, is one private content-addressed
-PNG under `review-snapshots` in Lens data, at most 1,600 pixels on the long
-edge and 2 MiB. Its reference is only sent to same-machine recipients. A
-nonlocal send explicitly says no image was delivered. Retry replays the
-stored exact message and key. Receipt recording remains atomic across the
-member entries.
+T-1035's durable review batch (a numbered message per file and recipient, a
+review PNG reference) is retired with T-981's simplification: every review note
+is sent on its own through `comments.entry_address` and one Nexus send per
+recipient, text only. Screenshots are to be rebuilt on that send (T-1035).
 
 ## Synthetic file ownership and durable batch delivery (T-660)
 
@@ -826,43 +805,18 @@ compares resolved folder and file locations (including symlink aliases),
 without reading document contents or renaming the normalized owner key. It is
 not a runtime link, a project assignment or a thread audience member.
 
-On explicit Send, `comments.entry_admit` can take `file_owner` instead of
-project recipients and preconditions. In the admission transaction Lens requires
-an open, projectless file or file-mark thread at a path still outside every
-project. New admissions verify the current stored owner at that exact path.
-Before returning a new standalone admission, Lens stores the exact encoded
-envelope in the same transaction as its recipient snapshot. Replays require
-the same frozen endpoint and return those saved bytes with the original
-dispatch key, even if the file anchor moved or its owner changed. A standalone
-replay with no known original bytes is refused without minting a new key.
-A singleton file-owner batch using that key must carry the same saved bytes.
-The endpoint's receipt stays bound to that provider and snapshot. No project, membership
-or runtime link is created. A thread already owned by a project still uses its
-existing project recipient rules.
+On explicit Send, a standalone file's owner is addressed like any recipient
+(T-981 simplified): the renderer checks the stored owner's exact endpoint
+against the live roster at Send and, when it is live, passes its direct-agent
+identity to `comments.entry_address`; no project, membership or runtime link
+is created. The retired `entry_admit` `file_owner` path, its persisted
+envelopes and dispatch keys are not used by new sends.
 
-Batch delivery of unsent open file comments uses three additive verbs:
-
-- `comments.file_unsent_list`: enumerates every open `local_user` entry on a
-  file that has not yet been `accepted_by_bus`, including earlier unsent entries
-  on multi-entry threads (bounded to 200 items).
-- `comments.batch_prepare`: ratifies one immutable durable batch attempt
-  (`comment_delivery_batches` + `comment_delivery_batch_members`) over already
-  admitted snapshots of one exact recipient. It enforces the C35/Nexus 20,000-
-  character body limit and deterministic bounded idempotency key
-  (`lens-comment:<snapshot>` for a valid singleton, else
-  `lens-comment-batch:<sha256hex>`, matching `^[A-Za-z0-9._:-]{1,128}$`). If
-  any member already belongs to a `pending`, `unknown`, or `accepted_by_bus`
-  batch, that existing immutable batch is returned (`replayed: true`) so
-  retries replay the exact original batch key/body and accepted members can
-  never be resent under a singleton key.
-- `comments.batch_record_receipt`: atomically updates the durable batch record
-  and appends immutable `comment_entry_receipts` rows for every member snapshot
-  in one transaction. Provider `(provider_id, message_id)` exclusivity is
-  enforced against every snapshot and batch outside this batch's immutable
-  member set, preserving C39's single-recipient uniqueness invariant while
-  allowing one accepted batch DM to be linked to all of its members. Deleting a
-  subject's threads removes associated batch member rows in the same
-  transaction.
+`comments.file_unsent_list` enumerates every open `local_user` entry on a
+file that has not yet been `accepted_by_bus`, including earlier unsent
+entries on multi-entry threads (bounded to 200 items); the file reader's Send
+sends each through the one send path. The durable batch verbs
+`comments.batch_prepare` and `comments.batch_record_receipt` are retired.
 
 ## Projects CLI prototype (T-1171)
 

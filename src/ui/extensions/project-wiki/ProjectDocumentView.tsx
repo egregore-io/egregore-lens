@@ -14,6 +14,8 @@ import { Button } from "@/ui/design/primitives";
 import { LoadingPlaceholder } from "@/ui/design/patterns";
 import {
   AssistantMarkdown,
+  DocumentNoteField,
+  type CommentMentionControl,
   MarkdownPathLink,
   ReferenceAnchor,
   ReferenceScope,
@@ -60,6 +62,7 @@ export function ProjectDocumentView({
   error,
   lookup,
   onCreateComment,
+  mentionsFor,
   onFollowWikiLink,
   onOpenTicket,
   onReplyComment,
@@ -71,6 +74,7 @@ export function ProjectDocumentView({
   error: string;
   lookup: Map<string, { kind: ProjectWikiKind; doc: ProjectDocSummary }>;
   onCreateComment: (selection: PendingCommentSelection, body: string) => void;
+  mentionsFor?: CommentMentionControl | null;
   /** Open a linked document (in its own tab). */
   onFollowWikiLink: (target: string) => void;
   /** Open a ticket (T-24) named in the document, in a tab of its own. */
@@ -291,6 +295,7 @@ export function ProjectDocumentView({
         </div>
         {commentsEnabled ? (
           <PlanCommentRail
+            mentionsFor={mentionsFor ?? null}
             authoringEnabled={authoringEnabled}
             commentDraft={commentDraft}
             commentState={commentState}
@@ -343,6 +348,7 @@ export function ProjectDocumentView({
 }
 
 function PlanCommentRail({
+  mentionsFor,
   authoringEnabled,
   commentDraft,
   commentState,
@@ -358,6 +364,7 @@ function PlanCommentRail({
   selectedCommentId,
 }: {
   authoringEnabled: boolean;
+  mentionsFor: CommentMentionControl | null;
   commentDraft: string;
   commentState: WikiCommentState;
   driftedComments: ProjectPlanComment[];
@@ -408,9 +415,9 @@ function PlanCommentRail({
           <div className="lens-project-wiki-comment-quote">
             {pendingSelection.quote}
           </div>
-          <textarea
+          <DocumentNoteField mentionsFor={mentionsFor}
             className="lens-project-wiki-comment-textarea"
-            onChange={(event) => onChangeDraft(event.target.value)}
+            onAnswer={onChangeDraft}
             placeholder="Leave a comment"
             rows={3}
             value={commentDraft}
@@ -478,10 +485,10 @@ function PlanCommentRail({
                     ))}
                   </div>
                 ) : null}
-                <textarea
+                <DocumentNoteField mentionsFor={mentionsFor}
                   className="lens-project-wiki-comment-textarea"
                   disabled={!authoringEnabled}
-                  onChange={(event) => updateReplyDraft(comment.id, event.target.value)}
+                  onAnswer={value => updateReplyDraft(comment.id, value)}
                   placeholder="Reply"
                   rows={2}
                   value={replyDraft}

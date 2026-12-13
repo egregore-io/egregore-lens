@@ -1,0 +1,412 @@
+// @vitest-environment jsdom
+// Timber's SOURCE HOLD on 202efd784 (records/2026-12-10-t981-s3s4-202efd784-review-timber.md),
+// H1-H3, reproduced through the supported comment panel (CommentThreads with the REAL
+// comments port and runtime bindings, the fake backend behind `window.lensElectron`), with
+// the text typed one key at a time as a person types it: each key is a keydown, the field's
+// value changing by that one character at the caret, and a keyup. Picking from the @ list
+// is Enter, as a person picks. (No user-event library is installed; `typeKeys` is the same
+// event sequence, through the real field.)
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import type { ReactNode } from "react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { installLensRuntime } from "@/runtime/LensRuntimeProvider";
+import { createTestRuntime } from "@/runtime/implementations/testRuntime";
+import {
+  addCommentRecipient,
+  appendComment,
+  listCommentRecipients,
+  openCommentThread,
+  removeCommentRecipient,
+  type PersistedActionItem,
+} from "@/runtime/implementations/tauriDomains";
+import {
+  createFakeActionItemsBackend,
+  domainActionItemsRuntime,
+  domainCommentsRuntime,
+} from "@/runtime/agui/__tests__/fakeActionItemsBackend";
+import type { CommentDelivery, CommentDeliveryTarget } from "@/ports/comments/CommentDeliveryPort";
+import { directAgentRecipient, fileOwnerRecipient } from "@/ports/comments/CommentsPort";
+import { useGlobalAguiBridge } from "@/stores/session/sessions/runtime/useGlobalAguiBridge";
+import { CommentThreads } from "./CommentThreads";
+
+const backend = createFakeActionItemsBackend();
+const SOURCE = "http://127.0.0.1:4100";
+const PROJECTLESS = { kind: "task" as const, taskId: "t-noproj", alias: "T-1054", title: "Projectless task" };
+const PROJECT = { kind: "task" as const, taskId: "t-proj", alias: "T-1", title: "Project task" };
+
+function linked(name: string): CommentDeliveryTarget {
+  return {
+    linkId: `link-${name}`, label: name, state: "online",
+    recipient: { projectId: "p1", kind: "nexus-agent", source: SOURCE, targetId: `a_${name}` },
+  };
+}
+
+function direct(name: string): CommentDeliveryTarget {
+  const target = { providerId: "lens.nexus", gatewayUrl: SOURCE, agentId: `a_${name}`, node: null };
+  const recipient = directAgentRecipient(target);
+  return {
+    linkId: JSON.stringify([recipient.kind, recipient.source, recipient.targetId]),
+    label: name, state: "online", direct: target, unlinked: true, recipient,
+  };
+}
+
+function identity(target: CommentDeliveryTarget) {
+  const { projectId, kind, source, targetId } = target.recipient;
+  return { project_id: projectId, kind, source, target_id: targetId };
+}
+
+function sender() {
+  return vi.fn<CommentDelivery["send"]>(async (target) => ({
+    status: "accepted", providerId: "lens.nexus", messageId: `m_${target.label}`,
+  }));
+}
+
+function Bridge({ children }: { children?: ReactNode }) {
+  useGlobalAguiBridge();
+  return <>{children}</>;
+}
+
+async function flush() {
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
+}
+
+/** Type `text` at the caret one key at a time, as a person types. */
+async function typeKeys(field: HTMLTextAreaElement, text: string) {
+  for (const key of text) {
+    const at = field.selectionStart ?? field.value.length;
+    const next = field.value.slice(0, at) + key + field.value.slice(field.selectionEnd ?? at);
+    fireEvent.keyDown(field, { key });
+    fireEvent.change(field, { target: { value: next } });
+    field.setSelectionRange(at + 1, at + 1);
+    fireEvent.keyUp(field, { key });
+    await flush();
+  }
+}
+
+/** Backspace `count` times at the caret. */
+async function backspace(field: HTMLTextAreaElement, count: number) {
+  for (let i = 0; i < count; i += 1) {
+    const at = field.selectionStart ?? field.value.length;
+    fireEvent.keyDown(field, { key: "Backspace" });
+    fireEvent.change(field, { target: { value: field.value.slice(0, at - 1) + field.value.slice(at) } });
+    field.setSelectionRange(at - 1, at - 1);
+    fireEvent.keyUp(field, { key: "Backspace" });
+    await flush();
+  }
+}
+
+async function pressEnter(field: HTMLTextAreaElement) {
+  fireEvent.keyDown(field, { key: "Enter" });
+  await flush();
+}
+
+function chips(field: HTMLElement): string[] {
+  return [...field.closest(".lens-comments-mention-field")!
+    .querySelectorAll(".lens-comments-mention-ink .lens-comments-mention-chip")]
+    .map((chip) => `${chip.getAttribute("data-mention")}${chip.getAttribute("data-owner") ? " (owner)" : ""}`);
+}
+
+async function rows(threadId: string) {
+  return (await listCommentRecipients(threadId)).recipients.filter((row) => row.removed_at === null);
+}
+
+beforeEach(() => {
+  vi.spyOn(document, "hasFocus").mockReturnValue(true);
+  backend.reset();
+  backend.install();
+  backend.table.set("t-proj", {
+    id: "t-proj", title: "Project task", status: "in_progress", egregoreProjectId: "p1", ref: "T-1", createdAt: 1, updatedAt: 1, metadata: {},
+  } as unknown as PersistedActionItem);
+  backend.table.set("t-noproj", {
+    id: "t-noproj", title: "Projectless task", status: "in_progress", egregoreProjectId: "", ref: "T-1054", createdAt: 1, updatedAt: 1, metadata: {},
+  } as unknown as PersistedActionItem);
+  installLensRuntime(createTestRuntime({ actionItems: domainActionItemsRuntime(), comments: domainCommentsRuntime() }));
+});
+
+afterEach(async () => {
+  backend.comments.reset();
+  cleanup();
+  await flush();
+  delete (window as unknown as { lensElectron?: unknown }).lensElectron;
+  vi.restoreAllMocks();
+});
+
+describe("H1 (Operator 12-10): a comment goes to whom it @mentions plus the owner; other defaults only if mentioned", () => {
+  // Owner semantics in code: a task's owner is its assignee (the Action Board's "Owner"
+  // field, `TaskOwnerControl`); a projectless task resolves it from the live roster
+  // (`matchProjectlessAssignee`). The asker is not the owner.
+  it.each([
+    ["the asker (not the owner)", "asker", "typed", ["bravo"]],
+    ["the asker (not the owner)", "asker", "picked", ["bravo"]],
+    ["the assignee (the owner)", "owner", "typed", ["anna", "bravo"]],
+    ["the assignee (the owner)", "owner", "picked", ["anna", "bravo"]],
+  ] as const)("projectless, A is %s (%s); @B %s: recipients are %j", async (_who, role, how, expected) => {
+    const ANNA = direct("anna");
+    const WORKER = direct("bravo");
+    const send = sender();
+    const delivery = {
+      targets: [], rosterTargets: [ANNA, WORKER], projectManagerLinkId: null, ownerLinkId: role === "owner" ? ANNA.linkId : null,
+      // The asker as hosts passed it before (the retired asker default): no default now.
+      ...(role === "asker" ? { askerLinkId: ANNA.linkId } : {}),
+      unavailableReason: null, send,
+    } as CommentDelivery;
+    render(<Bridge><CommentThreads subject={PROJECTLESS} delivery={delivery} presentation="card" /></Bridge>);
+    const input = await screen.findByRole<HTMLTextAreaElement>("textbox", { name: /Start a comment thread/i });
+    await typeKeys(input, "please check ");
+    expect(chips(input)).toEqual(role === "owner" ? ["anna (owner)"] : []);
+    if (how === "typed") await typeKeys(input, "@bravo ");
+    else {
+      await typeKeys(input, "@bo");
+      await pressEnter(input);
+    }
+    // The owner leads, then this comment's mentions.
+    expect(chips(input)).toEqual(role === "owner" ? ["anna (owner)", "bravo"] : ["bravo"]);
+    fireEvent.click(screen.getByRole("button", { name: /^Send/ }));
+    await waitFor(() => expect(send).toHaveBeenCalled());
+    await flush();
+    expect(send.mock.calls.map(([target]) => target.label)).toEqual(expected);
+  });
+});
+
+describe("H2: one tokenizer: wherever a chip is shown, the send goes to that agent (plus the owner)", () => {
+  const COORDINATOR = linked("triage");
+  const RAY = linked("ray");
+
+  it.each([
+    ["(@ray)", "please ask (@ray) about it"],
+    ["@RAY", "please ask @RAY about it"],
+  ])("%s shows ray's chip and routes to ray, not the default", async (_token, text) => {
+    const send = sender();
+    const delivery: CommentDelivery = {
+      targets: [COORDINATOR, RAY], projectManagerLinkId: null, ownerLinkId: COORDINATOR.linkId, unavailableReason: null, send,
+    } as CommentDelivery;
+    render(<Bridge><CommentThreads subject={PROJECT} delivery={delivery} presentation="card" /></Bridge>);
+    const input = await screen.findByRole<HTMLTextAreaElement>("textbox", { name: /Start a comment thread/i });
+    await typeKeys(input, text);
+    expect(chips(input)).toEqual(["triage (owner)", "ray"]);
+    fireEvent.click(screen.getByRole("button", { name: /^Send/ }));
+    await waitFor(() => expect(send).toHaveBeenCalled());
+    await flush();
+    expect(send.mock.calls.map(([target]) => target.label)).toEqual(["triage", "ray"]);
+  });
+
+  it("no chip shown (an email, a qualified name): nothing changes, the default gets it", async () => {
+    const send = sender();
+    const delivery: CommentDelivery = {
+      targets: [COORDINATOR, RAY], projectManagerLinkId: null, ownerLinkId: COORDINATOR.linkId, unavailableReason: null, send,
+    } as CommentDelivery;
+    render(<Bridge><CommentThreads subject={PROJECT} delivery={delivery} presentation="card" /></Bridge>);
+    const input = await screen.findByRole<HTMLTextAreaElement>("textbox", { name: /Start a comment thread/i });
+    await typeKeys(input, "mail ray@example.com or @ray.ops@box");
+    expect(chips(input)).toEqual(["triage (owner)"]);
+    fireEvent.click(screen.getByRole("button", { name: /^Send/ }));
+    await waitFor(() => expect(send).toHaveBeenCalled());
+    await flush();
+    expect(send.mock.calls.map(([target]) => target.label)).toEqual(["triage"]);
+  });
+});
+
+describe("H3 (Operator 12-10, no sticky membership): after a remove and re-add, routing is this comment's mentions plus the owner", () => {
+  it("A on the thread, @B typed; A removed and re-added elsewhere; delete @B, mention A: Send is enabled and goes only to A (resolved at Send; no row is used or added)", async () => {
+    const ANNA = linked("anna");
+    const WORKER = linked("bravo");
+    const send = sender();
+    const delivery: CommentDelivery = {
+      targets: [ANNA, WORKER], projectManagerLinkId: null, ownerLinkId: null, unavailableReason: null, send,
+    } as CommentDelivery;
+    const thread = await openCommentThread({ kind: "task", v: 1, taskId: "t-proj" });
+    await appendComment(thread.id, { kind: "note", body: "Is this gate right?" });
+    const first = await addCommentRecipient(thread.id, identity(ANNA));
+    render(<Bridge><CommentThreads subject={PROJECT} delivery={delivery} presentation="card" /></Bridge>);
+    const input = await screen.findByRole<HTMLTextAreaElement>("textbox", { name: /Comment on/i });
+    await flush();
+    // No owner here: only this comment's mentions get it (A's row is no default).
+    await typeKeys(input, "fyi @bo");
+    await pressEnter(input);
+    expect(chips(input)).toEqual(["bravo"]);
+    // Another pane removes A and adds A back: a new recipient row.
+    await act(async () => {
+      await removeCommentRecipient(thread.id, first.id);
+      await addCommentRecipient(thread.id, identity(ANNA));
+    });
+    await flush();
+    const fresh = (await rows(thread.id)).find((row) => row.recipient.target_id === "a_anna")!;
+    expect(fresh.id).not.toBe(first.id);
+    // Delete the @B mention (Backspace), then mention A explicitly.
+    await backspace(input, "bravo ".length + 1);
+    expect(input.value).toBe("fyi ");
+    await typeKeys(input, "@an");
+    await pressEnter(input);
+    expect(chips(input)).toEqual(["anna"]);
+    // The composer's Send ("Send" / "Send to <names>"), not a saved row's "Send TH-1#1 to …".
+    const sendButton = screen.getByRole("button", { name: /^Send( to [^#]*)?$/ }) as HTMLButtonElement;
+    // Renewed: the explicit mention gives a fresh choice, so Send is available.
+    expect(sendButton.disabled).toBe(false);
+    fireEvent.click(sendButton);
+    await waitFor(() => expect(send).toHaveBeenCalled());
+    await flush();
+    expect(send.mock.calls.map(([target]) => target.label)).toEqual(["anna"]);
+    // The send registered nothing: A has one live row, the one the other pane added.
+    expect((await rows(thread.id)).filter((row) => row.recipient.target_id === "a_anna").map((row) => row.id)).toEqual([fresh.id]);
+  });
+});
+
+describe("Operator's rule (12-10) on threads: the owner leads; no sticky membership; each comment is routed by itself", () => {
+  const COORDINATOR = linked("triage");
+  const RAY = linked("ray");
+  const BUILDER = linked("nimbus");
+
+  function deliveryOf(send: CommentDelivery["send"], extra: Partial<CommentDelivery> = {}): CommentDelivery {
+    return {
+      targets: [COORDINATOR, RAY, BUILDER], projectManagerLinkId: null, ownerLinkId: COORDINATOR.linkId, unavailableReason: null, send, ...extra,
+    } as CommentDelivery;
+  }
+
+  it("the owner chip is the FIRST thing in the field while writing, then the mentions; the Send names only this comment's recipients, with no join hover", async () => {
+    const send = sender();
+    render(<Bridge><CommentThreads subject={PROJECT} delivery={deliveryOf(send)} presentation="card" /></Bridge>);
+    const input = await screen.findByRole<HTMLTextAreaElement>("textbox", { name: /Start a comment thread/i });
+    await typeKeys(input, "I need this to change @ray ");
+    const ink = input.closest(".lens-comments-mention-field")!.querySelector(".lens-comments-mention-ink")!;
+    const first = ink.querySelector(".lens-comments-mention-chip")!;
+    expect(first.getAttribute("data-owner")).toBe("true");
+    expect(first.getAttribute("data-mention")).toBe("triage");
+    // Nothing is drawn before the owner's chip: it leads the text.
+    expect((ink.textContent ?? "").startsWith(first.textContent ?? "\u0000")).toBe(true);
+    expect(chips(input)).toEqual(["triage (owner)", "ray"]);
+    const button = screen.getByRole("button", { name: /^Send/ });
+    expect(button.getAttribute("title") ?? "").not.toMatch(/later comments|joins/i);
+    expect(document.body.textContent ?? "").not.toMatch(/joins this thread|will receive later comments/i);
+  });
+
+  it("a mention does not make anyone sticky: the next comment with no mention goes only to the owner, and no recipient row is joined by the mention", async () => {
+    const send = sender();
+    const thread = await openCommentThread({ kind: "task", v: 1, taskId: "t-proj" });
+    await appendComment(thread.id, { kind: "note", body: "Is this gate right?" });
+    render(<Bridge><CommentThreads subject={PROJECT} delivery={deliveryOf(send)} presentation="card" /></Bridge>);
+    const input = await screen.findByRole<HTMLTextAreaElement>("textbox", { name: /Comment on/i });
+    await flush();
+    await typeKeys(input, "@ray please look");
+    fireEvent.click(screen.getByRole("button", { name: /^Send( to [^#]*)?$/ }));
+    await waitFor(() => expect(send).toHaveBeenCalledTimes(2));
+    await flush();
+    expect(send.mock.calls.map(([target]) => target.label)).toEqual(["triage", "ray"]);
+    send.mockClear();
+    await typeKeys(input, "and one more thing");
+    expect(chips(input)).toEqual(["triage (owner)"]);
+    fireEvent.click(screen.getByRole("button", { name: /^Send( to [^#]*)?$/ }));
+    await waitFor(() => expect(send).toHaveBeenCalled());
+    await flush();
+    expect(send.mock.calls.map(([target]) => target.label)).toEqual(["triage"]);
+  });
+
+  it("a reply that mentions @builder goes to builder plus the owner; the thread's earlier @ray does not route it", async () => {
+    const send = sender();
+    const thread = await openCommentThread({ kind: "task", v: 1, taskId: "t-proj" });
+    await appendComment(thread.id, { kind: "note", body: "@ray is this gate right?" });
+    render(<Bridge><CommentThreads subject={PROJECT} delivery={deliveryOf(send)} presentation="card" /></Bridge>);
+    const input = await screen.findByRole<HTMLTextAreaElement>("textbox", { name: /Comment on/i });
+    await flush();
+    await typeKeys(input, "@nimbus can you take this");
+    expect(chips(input)).toEqual(["triage (owner)", "nimbus"]);
+    fireEvent.click(screen.getByRole("button", { name: /^Send( to [^#]*)?$/ }));
+    await waitFor(() => expect(send).toHaveBeenCalledTimes(2));
+    await flush();
+    expect(send.mock.calls.map(([target]) => target.label)).toEqual(["triage", "nimbus"]);
+  });
+
+  it("the project manager is no default: with no owner and no mention, nobody is sent to", async () => {
+    const send = sender();
+    render(<Bridge><CommentThreads subject={PROJECT} delivery={deliveryOf(send, { ownerLinkId: null, projectManagerLinkId: COORDINATOR.linkId } as Partial<CommentDelivery>)} presentation="card" /></Bridge>);
+    const input = await screen.findByRole<HTMLTextAreaElement>("textbox", { name: /Start a comment thread/i });
+    await typeKeys(input, "just a note");
+    expect(chips(input)).toEqual([]);
+    expect(screen.queryByRole("button", { name: /^Send to/ })).toBeNull();
+  });
+});
+
+describe("Real-app bug 2: a projectless file thread (file-owner delivery) has the same composer", () => {
+  it("mentions, in-field chips with the file owner leading, and the route is owner plus mentions", async () => {
+    const INTEGRATOR = direct("Orbit");
+    const WORKER = direct("bravo");
+    const send = sender();
+    const delivery = {
+      fileOwnerOnly: true, targets: [INTEGRATOR], rosterTargets: [INTEGRATOR, WORKER], projectManagerLinkId: null, ownerLinkId: INTEGRATOR.linkId,
+      unavailableReason: null, send,
+    } as CommentDelivery;
+    render(<Bridge><CommentThreads subject={PROJECTLESS} delivery={delivery} presentation="card" /></Bridge>);
+    const input = await screen.findByRole<HTMLTextAreaElement>("textbox", { name: /Start a comment thread/i });
+    expect(input.getAttribute("aria-autocomplete")).toBe("list");
+    await typeKeys(input, "make this a grid ");
+    expect(chips(input)).toEqual(["Orbit (owner)"]);
+    await typeKeys(input, "@bo");
+    await pressEnter(input);
+    expect(chips(input)).toEqual(["Orbit (owner)", "bravo"]);
+    fireEvent.click(screen.getByRole("button", { name: /^Send/ }));
+    await waitFor(() => expect(send).toHaveBeenCalledTimes(2));
+    await flush();
+    expect(send.mock.calls.map(([target]) => target.label)).toEqual(["Orbit", "bravo"]);
+  });
+});
+
+// T-981 r3.1 (real-app C, the isolated app on 44e25bae4): a projectless FILE's targets are
+// built with the file-owner identity (crossProjectCommentDelivery: `fileOwnerRecipient`). The
+// store admits several direct recipients as direct-agent identities, and the send then found
+// no target for either admitted row: nothing reached the provider, both were recorded failed
+// ("no longer linked"), and the file bar offered "retarget". The send must reach the owner and
+// every mention, owner-led.
+describe("Real-app C: owner plus mention on a projectless file reach both", () => {
+  function fileOwnerTarget(name: string): CommentDeliveryTarget {
+    const endpoint = { providerId: "lens.nexus", gatewayUrl: SOURCE, agentId: `a_${name}`, node: null };
+    const recipient = fileOwnerRecipient(endpoint);
+    return {
+      linkId: JSON.stringify([recipient.kind, recipient.source, recipient.targetId]),
+      label: name, state: "online", direct: endpoint, unlinked: true, recipient,
+    };
+  }
+  it("@worker with owner ray: both are sent, owner first, and the saved text leads with @ray", async () => {
+    const RAY = fileOwnerTarget("ray");
+    const WORKER = fileOwnerTarget("bravo");
+    const send = sender();
+    const delivery = {
+      fileOwnerOnly: true, targets: [RAY], rosterTargets: [WORKER], projectManagerLinkId: null, ownerLinkId: RAY.linkId,
+      unavailableReason: null, send,
+    } as CommentDelivery;
+    render(<Bridge><CommentThreads subject={PROJECTLESS} delivery={delivery} presentation="card" /></Bridge>);
+    const input = await screen.findByRole<HTMLTextAreaElement>("textbox", { name: /Start a comment thread/i });
+    await typeKeys(input, "loose file check ");
+    await typeKeys(input, "@bo");
+    await pressEnter(input);
+    expect(chips(input)).toEqual(["ray (owner)", "bravo"]);
+    fireEvent.click(screen.getByRole("button", { name: /^Send/ }));
+    await waitFor(() => expect(send).toHaveBeenCalledTimes(2));
+    await flush();
+    expect(send.mock.calls.map(([target]) => target.label)).toEqual(["ray", "bravo"]);
+    expect(send.mock.calls[0]![1].text).toContain("@ray loose file check");
+    expect(screen.queryByText(/no longer linked/)).toBeNull();
+  });
+});
+
+describe("Real-app bug 3: the mirror is drawn at exactly the field's scroll offset", () => {
+  it("scrolled to the bottom (field 170): the mirror is drawn at 170 even when its own scroll range is 1 px short", async () => {
+    const COORDINATOR = linked("triage");
+    const delivery = {
+      targets: [COORDINATOR], projectManagerLinkId: null, ownerLinkId: COORDINATOR.linkId, unavailableReason: null, send: sender(),
+    } as CommentDelivery;
+    render(<Bridge><CommentThreads subject={PROJECT} delivery={delivery} presentation="card" /></Bridge>);
+    const input = await screen.findByRole<HTMLTextAreaElement>("textbox", { name: /Start a comment thread/i });
+    await typeKeys(input, "@triage a long note");
+    const layer = input.closest(".lens-comments-mention-field")!.querySelector<HTMLElement>(".lens-comments-mention-ink")!;
+    // As in the real app at the bottom: the field scrolls to 170, the mirror's own range ends at 169.
+    let layerTop = 0;
+    Object.defineProperty(layer, "scrollTop", { configurable: true, get: () => layerTop, set: (v: number) => { layerTop = Math.min(v, 169); } });
+    Object.defineProperty(input, "scrollTop", { configurable: true, get: () => 170 });
+    fireEvent.scroll(input);
+    const content = layer.firstElementChild as HTMLElement | null;
+    const shift = /translate\(\s*(-?[\d.]+)px,\s*(-?[\d.]+)px\)/.exec(content?.style.transform ?? "");
+    const drawnAt = layer.scrollTop - (shift ? Number(shift[2]) : 0);
+    expect(drawnAt).toBe(170);
+  });
+});

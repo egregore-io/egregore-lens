@@ -31,6 +31,7 @@ type Options = {
   dismiss(): void;
   warm?(): void;
   peek: Action;
+  direct?: boolean;
   /** Omit to let the double tap reach the existing activation handler. */
   go?: Action;
   /** Omit to deliver the normal contextmenu event to the touched element. */
@@ -45,7 +46,7 @@ export type SheetGesture = Pick<Gesture, "onClickCapture" | "onPointerDownCaptur
 
 /** One tap previews, two open the target, holding opens the existing menu.
  * Keep native scrolling, modified links and nested row controls independent. */
-export function usePhonePeekGesture({ peek, go, menu, enabled = true, wrapTrigger, open, dismiss, warm }: Options): {
+export function usePhonePeekGesture({ peek, go, menu, enabled = true, wrapTrigger, open, dismiss, warm, direct }: Options): {
   gesture: Gesture; sheetGesture: SheetGesture;
 } {
   const phone = usePhoneLayout();
@@ -139,7 +140,7 @@ export function usePhonePeekGesture({ peek, go, menu, enabled = true, wrapTrigge
       const double = open && tap.current?.from === from && performance.now() <= tap.current.until;
       cancelTap();
       if (double && !consumed.current) dismiss();
-      if (double && !go && !consumed.current) return;
+      if ((direct || (double && !go)) && !consumed.current) return;
       event.preventDefault();
       event.stopPropagation();
       if (consumed.current) { consumed.current = false; return; }

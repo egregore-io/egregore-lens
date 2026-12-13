@@ -1,7 +1,9 @@
-import { useRef } from "react";
-import { ArrowLeft, ArrowRight, Folder, PanelsTopLeft, X } from "lucide-react";
-import { usePhonePage } from "@/lib/phoneHistory";
-import { closePhoneFilesDrawer, reopenPhoneFilesDrawer, usePhoneFilesDrawer } from "@/stores/workbench/layout/phoneFilesDrawer";
+import { useLayoutEffect, useRef, useState } from "react";
+import { ArrowLeft, ArrowRight, Ellipsis, Folder, PanelsTopLeft, X } from "lucide-react";
+import { PhoneTitleSlot } from "@/ui/workbench/frame/phoneTitleSlot";
+import { PhoneAgentTitle } from "./PhoneAgentTitle";
+import { usePhonePage, usePhonePreview } from "@/lib/phoneHistory";
+import { closePhoneFilesDrawer, usePhoneFilesDrawer } from "@/stores/workbench/layout/phoneFilesDrawer";
 import { useLayoutPort } from "@/stores/workbench/layout";
 import { notifySurfaceOpenRequested } from "@/stores/workbench/layout/surfaceReveal";
 import { requestNarrowRightRailHide, useNarrowRightRailStashed } from "@/stores/workbench/layout/narrowRightRail";
@@ -11,26 +13,47 @@ import { useSurfaceHeaderDeclaration } from "@/ui/workbench/frame/surfaceHeader"
 import { findSurfaceRegion } from "@/ui/workbench/protocol";
 import { revealPhoneFiles } from "@/ui/workbench/routing/openWorkspaceFilesPane";
 import { useBriefButtonSeat } from "./WorkbenchTileRowExtras";
+import { surfaceForDisplay } from "@/ui/workbench/surfaces/surfaceForDisplay";
 
 export function MobileHeader() {
   const layout = useLayoutPort();
   const { state } = layout;
-  const { main, right, left } = state.regions;
+  const { main, right, left, bottom } = state.regions;
   const rail = useRailShell();
   const nav = useNavigation();
   const dialog = useRef<HTMLDialogElement>(null);
+  const nodePicker = (window as Window & { lensNode?: { postMessage(message: string): void } }).lensNode;
   const brief = useBriefButtonSeat();
   const stashed = useNarrowRightRailStashed();
   const drawer = usePhoneFilesDrawer();
   const side = !drawer && !stashed && right.mode === "open" && right.tree != null;
   const floating = state.floating.find(o => o.ref.surfaceId === state.activeSurfaceId);
-  const visibleId = floating?.ref.surfaceId ?? (side ? right : main).activeSurfaceId;
-  const visible = visibleId ? state.surfaces[visibleId] : null;
+  const bottomPage = bottom.mode === "open" && bottom.activeSurfaceId === state.activeSurfaceId;
+  const visibleId = floating?.ref.surfaceId ?? (bottomPage ? bottom : side ? right : main).activeSurfaceId;
+  const visible = visibleId ? surfaceForDisplay(state.surfaces[visibleId]) : null;
   const header = useSurfaceHeaderDeclaration(visibleId);
   const identity = header?.identity;
   const badge = header?.items?.find(item => item.tab && item.icon);
+  const overflowItems = !rail.peek
+    ? (header?.items ?? []).filter(
+        item => item.fold === "always" && typeof item.onSelect === "function",
+      )
+    : [];
   const inspect = brief && visibleId === brief.surfaceId && !rail.peek ? brief : null;
-  const title = rail.peek ? "Workspace" : identity?.title || visible?.title || "Lens";
+  const title = identity?.title || visible?.title || "Lens";
+  // Reveal the existing surface row rather than mounting a second Shell or
+  // Inbox. Those controls own their portals and require the actual gesture.
+  const agent = !rail.peek && !identity?.leading ? identity?.phoneAgent : undefined;
+  const hasTools = !agent && !!visibleId && !rail.peek && !identity?.leading
+    && header?.items?.some(item => item.id === "chat-tools");
+  const [toolsFor, setToolsFor] = useState("");
+  const [confirmStop, setConfirmStop] = useState<(() => void) | null>(null);
+  const toolsOpen = hasTools && toolsFor === visibleId;
+  useLayoutEffect(() => {
+    if (toolsFor && toolsFor !== visibleId) setToolsFor("");
+    setConfirmStop(null);
+  }, [toolsFor, visibleId]);
+  usePhonePage("chat-tools", toolsOpen ? toolsFor : "", setToolsFor);
 
   function show(id: string) {
     dialog.current?.close();
@@ -48,37 +71,118 @@ export function MobileHeader() {
   }
 
   usePhonePage("surface", visibleId ?? "", show);
-  usePhonePage("drawer", drawer ?? "", id => {
-    if (id) reopenPhoneFilesDrawer(layout, id);
-    else closePhoneFilesDrawer();
-  });
+  usePhonePreview(!!drawer, closePhoneFilesDrawer);
 
   const back = nav.canGoBack ? nav.back
     : rail.peek ? closeRailPeek
-    : floating && main.activeSurfaceId ? () => show(main.activeSurfaceId!)
+    : (floating || bottomPage) && main.activeSurfaceId ? () => show(main.activeSurfaceId!)
     : side ? requestNarrowRightRailHide
     : null;
   return (
-    <header className="lens-phone-head" data-narrow-rail-control="">
+    <header className="lens-phone-head" data-agent-head={agent ? "" : undefined}
+      data-narrow-rail-control="" data-chat-tools={agent ? "closed" : hasTools ? (toolsOpen ? "open" : "closed") : undefined}>
       <button aria-label={back ? "Back" : "Show navigation"} onClick={back ?? (() => {
         if (left.mode !== "open") layout.openRegion("left");
         setRailShellMode("expanded");
       })}>{back ? <ArrowLeft /> : <img alt="Lens" width={32} height={32} src="/lens/lens-mobile-512.png" />}</button>
+      {agent && visibleId && identity ? <PhoneAgentTitle key={JSON.stringify([visibleId, agent.key])}
+        agent={agent} title={title} surfaceId={visibleId} identity={identity} items={header?.items}
+        files={() => revealPhoneFiles(layout)} tabs={() => dialog.current?.showModal()}
+        brief={inspect?.onPress} forward={nav.canGoForward ? nav.forward : undefined} /> : <>
       {nav.canGoForward && <button aria-label="Forward" onClick={nav.forward}><ArrowRight /></button>}
+      {visibleId && !rail.peek && !identity?.leading && (
+        <PhoneTitleSlot surfaceId={visibleId} title={title} mark={identity?.mark} onBrief={inspect?.onPress} />
+      )}
       <button className="lens-phone-identity" disabled={!inspect}
         aria-label={inspect ? "Agent brief: " + title : title} onClick={inspect?.onPress}>
         {!rail.peek && identity?.mark && <span aria-hidden="true">{identity.mark}</span>}
         <strong>{title}</strong>
         {!rail.peek && badge && <small title={badge.label}>{badge.icon}</small>}
       </button>
-      <button aria-label="Open files" onClick={() => revealPhoneFiles(layout)}><Folder /></button>
-      <button aria-label="Open tabs" onClick={() => dialog.current?.showModal()}><PanelsTopLeft /></button>
-      <dialog ref={dialog} aria-label="Open tabs" className="lens-phone-tabs">
-        <div>Open tabs<button aria-label="Close tabs" onClick={() => dialog.current?.close()}><X /></button></div>
-        {Object.values(state.surfaces).map(surface => (
-          <button key={surface.id} aria-current={surface.id === visibleId ? "page" : undefined}
-            onClick={() => show(surface.id)}>{surface.title || surface.kind}</button>
-        ))}
+      {toolsOpen ? (
+        <button aria-label="Open tabs" onClick={() => dialog.current?.showModal()}><PanelsTopLeft /></button>
+      ) : (
+        <button aria-label="Open files" onClick={() => revealPhoneFiles(layout)}><Folder /></button>
+      )}
+      {hasTools ? (
+        <button aria-label="Chat tools" aria-expanded={toolsOpen}
+          onClick={() => toolsOpen && nav.canGoBack ? nav.back() : setToolsFor(toolsOpen ? "" : visibleId)}>
+          {toolsOpen ? <X /> : <Ellipsis />}
+        </button>
+      ) : (
+        <button aria-label="Open tabs" onClick={() => dialog.current?.showModal()}><Ellipsis /></button>
+      )}
+      </>}
+      <dialog
+        ref={dialog}
+        aria-label="Open tabs"
+        className="lens-phone-tabs"
+        onClose={() => setConfirmStop(null)}
+      >
+        <div>
+          Open tabs
+          <button
+            aria-label="Close tabs"
+            onClick={() => {
+              setConfirmStop(null);
+              dialog.current?.close();
+            }}
+          >
+            <X />
+          </button>
+        </div>
+        {confirmStop ? (
+          <div className="lens-phone-confirm" data-phone-stop-confirm="">
+            <p>Stop {title}?</p>
+            <button type="button" onClick={() => setConfirmStop(null)}>
+              Cancel
+            </button>
+            <button
+              type="button"
+              data-phone-stop-confirm-ok=""
+              onClick={() => {
+                const run = confirmStop;
+                setConfirmStop(null);
+                dialog.current?.close();
+                run();
+              }}
+            >
+              Confirm stop
+            </button>
+          </div>
+        ) : (
+          <>
+            {!agent && overflowItems.length > 0 && (
+              <>
+                {overflowItems.map(item => (
+                  <button
+                    key={item.id}
+                    disabled={Boolean(item.disabled)}
+                    data-phone-overflow-item={item.id}
+                    onClick={() => {
+                      if (item.id === "stop-agent") {
+                        setConfirmStop(() => () => item.onSelect?.());
+                        return;
+                      }
+                      dialog.current?.close();
+                      item.onSelect?.();
+                    }}
+                  >
+                    {item.label}
+                  </button>
+                ))}
+              </>
+            )}
+            {nodePicker && <button onClick={() => {
+              dialog.current?.close();
+              nodePicker.postMessage("switch");
+            }}>Switch node</button>}
+            {Object.values(state.surfaces).map(surface => (
+              <button key={surface.id} aria-current={surface.id === visibleId ? "page" : undefined}
+                onClick={() => show(surface.id)}>{surfaceForDisplay(surface).title || surface.kind}</button>
+            ))}
+          </>
+        )}
       </dialog>
     </header>
   );

@@ -1357,7 +1357,7 @@ def test_document_history_never_reaches_comment_routing() -> None:
             imported.add(node.module)
     assert not {name for name in imported if name.startswith("lens.domains.comments")}
     assert not {name for name in imported if "runtime_link" in name}
-    for needle in ("entry_admit", "recipient_add", "notify("):
+    for needle in ("entry_admit", "entry_address", "recipient_add", "notify("):
         assert needle not in source, needle
 
 

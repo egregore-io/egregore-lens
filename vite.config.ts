@@ -34,12 +34,15 @@ function lensDevIdentityPlugin(): Plugin {
 // Editor preview features (vim) exist only in the dev server and the prealpha
 // build. Release builds compile __LENS_EDITOR_PREVIEW__ to false, so the vim
 // import is dead code and no vim chunk is emitted.
-const editorPreviewBuild = (command: string) =>
+const developmentBuild = (command: string) =>
   command === "serve" || process.env.LENS_BUILD_FLAVOR === "prealpha-dev";
 
 export default defineConfig(async ({ command }) => ({
   define: {
-    __LENS_EDITOR_PREVIEW__: JSON.stringify(editorPreviewBuild(command)),
+    __LENS_EDITOR_PREVIEW__: JSON.stringify(developmentBuild(command)),
+    __LENS_EGREGORE_CHAT__: JSON.stringify(
+      process.env.LENS_BUILD_FLAVOR !== "nexus" && developmentBuild(command),
+    ),
     __LENS_VERSION__: JSON.stringify(
       JSON.parse(
         readFileSync(new URL("./package.json", import.meta.url), "utf8"),

@@ -2,6 +2,8 @@ import { describe, expect, it, vi } from "vitest";
 import { createNexusReferenceOwners, NexusLoadedMessages } from "./nexusReferences";
 import type { PluginContext } from "./plugin-api";
 import { NexusStore } from "./store";
+import { channelPeekRuntime } from "./nexusChannelPeek";
+import type { NexusUi } from "./runtime";
 
 const GATEWAY = "http://gateway-a";
 const SCOPE = { gateway: GATEWAY };
@@ -29,7 +31,7 @@ async function fixture() {
   const invoke = vi.fn(async (verb: string) => {
     if (verb === "status") return status;
     if (verb === "threads") return { threads: threadList };
-    if (verb === "members") return { members: [] };
+    if (verb === "members") return { members: [{ name: "bravo", agentId: "b", kind: "agent", agent: "codex" }] };
     if (verb === "thread_history") return historyRows();
     throw new Error(`unexpected verb ${verb}`);
   });
@@ -49,7 +51,7 @@ async function fixture() {
   const { channel } = createNexusReferenceOwners({
     store,
     messages: new NexusLoadedMessages(),
-    channelPeek: { store, channelLanes, send },
+    channelPeek: channelPeekRuntime({ store, channelLanes, send, ctx: { fail: vi.fn() } } as unknown as NexusUi),
   });
   const entry = channel.index(SCOPE)!.get("Nexus")!;
 
@@ -75,6 +77,24 @@ async function flushMicrotasks() {
 }
 
 describe("nexusChannelPeek", () => {
+  it("only sends a mentioned non-member a DM after the channel post succeeds", async () => {
+    const { channel, entry, send } = await fixture();
+    const session = channel.openChannelPeekSession!("Nexus", entry, SCOPE)!;
+    const unsubscribe = session.subscribe(() => undefined);
+    await flushMicrotasks();
+    const loaded = session.getSnapshot()!;
+    expect(loaded.mentions?.candidates.map(candidate => candidate.label)).toEqual(["bravo"]);
+    send.mockRejectedValueOnce(new Error("refused"));
+    await expect(loaded.send!("@bravo")).rejects.toThrow("refused");
+    expect(send).toHaveBeenCalledTimes(1);
+    await loaded.send!("@bravo");
+    expect(send).toHaveBeenNthCalledWith(2, "thread", "Nexus", "@bravo", { gatewayUrl: GATEWAY });
+    expect(send).toHaveBeenNthCalledWith(3, "dm", "bravo", "@bravo", {
+      dmRecipient: { target: "bravo", agentId: "b", node: null, gatewayUrl: GATEWAY },
+    });
+    unsubscribe();
+  });
+
   it("loads live messages, posts to the exact Gateway, and refreshes history after send", async () => {
     const { channel, entry, historyRows, send, invoke } = await fixture();
     const session = channel.openChannelPeekSession!("Nexus", entry, SCOPE);

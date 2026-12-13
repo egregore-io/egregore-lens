@@ -52,23 +52,8 @@ export const STORE_UNAVAILABLE_TEXT =
 /** Accessible name and tooltip of the lock on a draft kept, not sendable, while the store is refused. */
 export const KEPT_DRAFT_LABEL = "Unsent text, kept while comments are unavailable";
 
-/** The target picker's accessible name; its first option saves without sending. */
-export const SEND_TO_LABEL = "Send to";
+/** The composer's action that saves without sending. */
 export const SAVE_ONLY_OPTION = "Save only";
-
-/** A presence word beside a target that is not online (as the Fleet shows it). */
-export function targetStateWord(state: "online" | "offline" | "unavailable" | "unresolved"): string | null {
-  switch (state) {
-    case "online":
-      return null;
-    case "offline":
-      return "offline";
-    case "unresolved":
-      return "unresolved";
-    default:
-      return "status unknown";
-  }
-}
 
 /** While the provider has the message and has not answered. */
 export function sendingWords(label: string): string {

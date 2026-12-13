@@ -258,15 +258,28 @@ def _remove_recipient(thread_id: str, recipient_id: str) -> Any:
 
 
 def _admit(entry_id: str, recipients: list[dict[str, Any]]) -> Any:
-    """Admit with a test-built host authority; returns the frozen snapshot rows."""
+    """Send a saved comment (``comments.entry_address``, T-981) to the identities of the given
+    thread recipient rows, as the renderer resolves them; returns the comment's recipient rows."""
     import lens.stores.scaffold_cache as sc_mod
     from lens.domains.comments import threads
-    from lens.domains.comments.tests.test_comment_admission import trusted_authority
-    from lens.schemas import CommentAdmissionArgs
+    from lens.domains.comments.delivery import comment_entry_address_impl
+    from lens.schemas import CommentEntryAddressArgs
 
-    chosen = [{"label": "Recipient", **item} for item in recipients]
-    body = CommentAdmissionArgs(entry_id=entry_id, recipients=chosen)
-    _run(threads.admit_comment_for_delivery(body, trusted_authority(sc_mod.UI_CACHE_DB_PATH), _FakeHandle()))
+    conn = sqlite3.connect(sc_mod.UI_CACHE_DB_PATH)
+    try:
+        chosen = []
+        for item in recipients:
+            row = conn.execute(
+                "SELECT project_id, kind, source, target_id FROM comment_thread_recipients WHERE id = ?",
+                (item["thread_recipient_id"],),
+            ).fetchone()
+            identity = dict(zip(("project_id", "kind", "source", "target_id"), row))
+            chosen.append({"recipient": identity, "label": item.get("label", "Recipient"),
+                           "agent_id": item.get("agent_id")})
+    finally:
+        conn.close()
+    body = CommentEntryAddressArgs(entry_id=entry_id, recipients=chosen)
+    _run(comment_entry_address_impl(body, _FakeHandle()))
     conn = sqlite3.connect(sc_mod.UI_CACHE_DB_PATH)
     try:
         return threads._snapshots(conn, [entry_id]).get(entry_id, [])
@@ -332,20 +345,16 @@ def test_comments_domain_registers_only_the_safe_verbs() -> None:
         "comments.recipients_list",
         "comments.recipient_add",
         "comments.recipient_remove",
-        # The send side (delivery slice): admission under the host's own
-        # authority, and receipts of returned evidence. Still no edit, delete
-        # or relay verb.
-        "comments.entry_admit",
+        # The send side (T-981): who a Send went to, with each one's message,
+        # and Nexus's returned evidence. No admission, retry, retarget or
+        # batch verb; still no edit, delete or relay verb.
+        "comments.entry_address",
         "comments.receipt_record",
         # T-1171 (C39 Projects CLI prototype): the one agent-reply verb. The host
         # door for the existing same-user local script reply on a ticket's exact
         # discussion: profile-bound, keeps `local_script` provenance and the
         # script's lifecycle rules, grants no provider identity and sends nothing.
         "comments.agent_reply",
-        # T-1073/T-979: reset/retarget unaccepted delivery snapshots for retry
-        # without editing, deleting, or fabricating agent replies.
-        "comments.entry_reset_delivery",
-        "comments.entry_retarget_recipient",
         # File-reader comments: compare a commented file with its baseline
         # (relocating anchors, logging the change) and page its change log.
         # Neither edits or deletes a comment.
@@ -358,8 +367,6 @@ def test_comments_domain_registers_only_the_safe_verbs() -> None:
         "comments.file_owner_get",
         "comments.file_owner_set",
         "comments.file_unsent_list",
-        "comments.batch_prepare",
-        "comments.batch_record_receipt",
     }, "no edit, delete or relay wire exists; the only agent-reply wire is T-1171's local-script door"
 
 
@@ -695,7 +702,11 @@ def test_unknown_ids_are_refused(tmp_path, events):
         with pytest.raises(RuntimeError, match="comment thread not found: ghost"):
             call("ghost")
     with pytest.raises(RuntimeError, match="comment not found: ghost"):
-        _admit("ghost", [{"thread_recipient_id": "r"}])
+        from lens.domains.comments.delivery import comment_entry_address_impl
+        from lens.schemas import CommentEntryAddressArgs
+
+        _run(comment_entry_address_impl(CommentEntryAddressArgs(
+            entry_id="ghost", recipients=[{"recipient": _identity(), "label": "Prism"}]), _FakeHandle()))
     with pytest.raises(RuntimeError, match="comment recipient not found: ghost"):
         _receipt("ghost", "not_sent")
     thread = _open_task()
@@ -756,56 +767,54 @@ def test_active_recipients_are_bounded(tmp_path, events, monkeypatch):
 # Delivery shape: frozen snapshot per comment, receipts per snapshot row
 # ---------------------------------------------------------------------------
 
-def test_admission_freezes_a_snapshot_that_later_changes_never_touch(tmp_path, events):
+def test_a_send_records_rows_that_later_recipient_changes_never_touch(tmp_path, events):
+    """Replaces 'admission freezes a snapshot': a Send's rows are history; a later Send of
+    the same comment to someone else adds a row and is never refused (T-981)."""
     task, linked = _linked("prism", "bravo")
     thread = _open_task(task.id, recipients=linked)
     paul, bob = _recipients(thread.id)
     entry = _append(thread.id, "ask", "Review?")
 
-    with pytest.raises(RuntimeError, match="named twice"):
-        _admit(entry.id, [{"thread_recipient_id": paul.id}, {"thread_recipient_id": paul.id}])
     snapshot = _admit(entry.id, [
-        {"thread_recipient_id": prism.id, "agent_id": "agent-prism", "session_id": "s-1"},
+        {"thread_recipient_id": prism.id, "agent_id": "agent-prism"},
         {"thread_recipient_id": bob.id},
     ])
     assert [(s.recipient.target_id, s.agent_id, s.session_id) for s in snapshot] == [
-        ("prism", "agent-prism", "s-1"), ("bravo", None, None),
+        ("prism", "agent-prism", None), ("bravo", None, None),
     ]
-    frozen = _tables(tmp_path)["comment_entry_recipients"]
+    sent = _tables(tmp_path)["comment_entry_recipients"]
 
     _remove_recipient(thread.id, paul.id)
-    _add_recipient(thread.id, _identity("carol"))
-    with pytest.raises(RuntimeError, match="already admitted; its recipient snapshot is frozen"):
-        _admit(entry.id, [{"thread_recipient_id": bob.id}])
-
-    assert _tables(tmp_path)["comment_entry_recipients"] == frozen
+    _add_recipient(thread.id, _identity("carol", project_id=paul.recipient.project_id))
+    assert _tables(tmp_path)["comment_entry_recipients"] == sent
     assert [s.recipient.target_id for s in _entries(thread.id).entries[0].recipients] == ["prism", "bravo"]
-    # No later comment is affected, and a removed recipient has no authority.
+    carol = next(r for r in _recipients(thread.id) if r.recipient.target_id == "carol")
+    again = _admit(entry.id, [{"thread_recipient_id": bob.id}, {"thread_recipient_id": carol.id}])
+    assert [s.recipient.target_id for s in again] == ["prism", "bravo", "carol"]
+    # No later comment is affected until it is sent itself.
     later = _append(thread.id, "note", "Next")
     assert later.recipients == []
-    with pytest.raises(RuntimeError, match="is not an active recipient of this thread"):
-        _admit(later.id, [{"thread_recipient_id": paul.id}])
 
 
-def test_admission_refuses_foreign_recipients_and_undeliverable_comments(tmp_path, events):
+def test_a_send_refuses_undeliverable_comments_and_names_an_agent_once(tmp_path, events):
+    """Replaces 'admission refuses foreign recipients and undeliverable comments'."""
     one = _open_task(recipients=[_identity("prism")])
-    two = _open_task(recipients=[_identity("bravo")])
     entry = _append(one.id)
-    (foreign,) = _recipients(two.id)
-    with pytest.raises(RuntimeError, match="is not an active recipient of this thread"):
-        _admit(entry.id, [{"thread_recipient_id": foreign.id}])
-    with pytest.raises(RuntimeError, match="at least one recipient"):
-        _admit(entry.id, [])
     system = _append(one.id, "system", "closed")
-    with pytest.raises(RuntimeError, match="only local note and ask comments are delivered"):
+    with pytest.raises(RuntimeError, match="only local note and ask comments are sent"):
         _admit(system.id, [{"thread_recipient_id": _recipients(one.id)[0].id}])
     (paul,) = _recipients(one.id)
-    with pytest.raises(RuntimeError, match="named twice"):
-        _admit(entry.id, [
-            {"thread_recipient_id": paul.id, "agent_id": "a"},
-            {"thread_recipient_id": paul.id, "agent_id": "b"},
-        ])
-    assert _tables(tmp_path)["comment_entry_recipients"] == []
+    snapshot = _admit(entry.id, [
+        {"thread_recipient_id": paul.id, "agent_id": "a"},
+        {"thread_recipient_id": paul.id, "agent_id": "b"},
+    ])
+    assert [(s.recipient.target_id, s.agent_id) for s in snapshot] == [("prism", "a")]
+    from pydantic import ValidationError
+
+    from lens.schemas import CommentEntryAddressArgs
+
+    with pytest.raises(ValidationError):
+        CommentEntryAddressArgs(entry_id=entry.id, recipients=[])
 
 
 def _one_snapshot() -> Any:
@@ -1126,7 +1135,7 @@ def test_writes_queue_thread_changed_on_the_board_lane_after_commit(tmp_path, ev
         ({**key, "change": "opened"}, 0),
         ({**key, "change": "appended", "entryId": entry.id}, 1),
         ({**key, "change": "recipient_added", "recipientId": recipient.id}, 1),
-        ({**key, "change": "admitted", "entryId": entry.id}, 1),
+        ({**key, "change": "addressed", "entryId": entry.id}, 1),
         ({**key, "change": "receipt", "entryId": entry.id, "recipientId": snapshot.id}, 1),
         ({**key, "change": "recipient_removed", "recipientId": recipient.id}, 1),
         ({**key, "change": "closed"}, 1),

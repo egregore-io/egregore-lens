@@ -43,7 +43,8 @@ export function closePhoneFilesDrawer() {
 export function reopenPhoneFilesDrawer(layout: LayoutPort, id: string): boolean {
   const state = layout.getState?.() ?? layout.state;
   const right = state.regions.right;
-  if (!isPhoneWorkbench() || state.surfaces[id]?.kind !== "files" || right.mode !== "open"
+  const kind = state.surfaces[id]?.kind;
+  if (!isPhoneWorkbench() || (kind !== "files" && kind !== "browser" && kind !== "mockups") || right.mode !== "open"
     || !surfaceIdsInTree(right.tree).includes(id)) return false;
   layout.focusSurface(id);
   notifySurfaceOpenRequested({ surfaceId: id });

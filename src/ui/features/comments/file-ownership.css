@@ -315,6 +315,38 @@
   color: var(--lens-danger, #ff5c66);
 }
 
+/* Per comment, Nexus's own answer after Send (T-981): no Retry */
+.lens-file-batch-outcomes {
+  flex: 1 0 100%;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.lens-file-batch-outcome {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px;
+  font-size: 11.5px;
+}
+
+.lens-file-batch-outcome-alias {
+  color: var(--lens-text-tertiary, var(--lens-text-secondary));
+  font-variant-numeric: tabular-nums;
+}
+
+.lens-file-batch-outcome-sent {
+  color: var(--lens-text-secondary);
+}
+
+.lens-file-batch-outcome .lens-file-batch-error {
+  flex: 0 1 auto;
+}
+
 /* Per-panel draft recipient pill inside FileCommentPanel */
 .lens-file-owner-draft-pill {
   display: inline-flex;

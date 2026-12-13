@@ -145,55 +145,98 @@
     display: flex;
     min-width: 0;
     flex-direction: column;
-    gap: 2px;
-    border: var(--lens-border-width) solid
-      color-mix(in srgb, var(--lens-border-subtle) 70%, transparent);
-    border-left: 2px solid var(--lens-md-accent);
-    border-radius: var(--lens-radius-md);
-    background: color-mix(in srgb, var(--lens-bg-secondary) 92%, transparent);
-    padding: 2px var(--lens-space-1) var(--lens-space-1) var(--lens-space-2);
+    gap: var(--lens-space-1);
+    padding: var(--lens-space-2);
+    border-radius: var(--lens-radius-xl);
+    background: color-mix(in srgb, var(--lens-text-primary) 5%, var(--lens-bg-secondary));
+    color: var(--lens-text-primary);
+    font: 400 var(--lens-text-sm)/1.625 var(--lens-font-ui);
+    letter-spacing: normal;
+    text-transform: none;
   }
 
   .lens-chat-item-reply:focus-within {
-    border-color: var(--lens-focus-ring);
+    background: color-mix(in srgb, var(--lens-text-primary) 7%, var(--lens-bg-secondary));
   }
 
   .lens-chat-item-reply-quote {
     display: flex;
-    min-width: 0;
-    height: var(--lens-space-6);
     align-items: center;
-    gap: var(--lens-space-2);
+    gap: var(--lens-space-1);
+    width: fit-content;
+    max-width: 100%;
+    box-sizing: border-box;
+    padding: var(--lens-space-1) var(--lens-space-2);
+    background: var(--lens-bg-secondary);
+    color: var(--lens-text-secondary);
+    border-radius: var(--lens-radius-full);
     font-size: var(--lens-text-xs);
     line-height: var(--lens-line-tight);
   }
+  .lens-chat-item-reply-quote > svg { flex: none; }
+  .lens-chat-item-reply-quote .lens-chat-quote-chip-text { color: inherit; }
 
-  .lens-chat-item-reply-answer {
-    width: 100%;
+  .lens-item-answer-line {
+    display: flex;
+    align-items: center;
+    gap: var(--lens-space-2);
+    padding-inline-start: var(--lens-space-2);
+  }
+  .lens-item-answer-line > :is(textarea, .lens-comments-mention-field) {
+    flex: 1;
     min-width: 0;
-    resize: none;
+  }
+  .lens-item-answer-line .lens-composer-send {
+    flex: none;
     border: 0;
+    cursor: pointer;
+  }
+  .lens-item-answer-line .lens-composer-send:focus-visible {
+    outline: none;
+    background: var(--lens-text-secondary);
+  }
+
+  .lens-item-answer-line textarea {
+    display: block;
+    box-sizing: border-box;
+    width: 100%;
+    resize: none;
     background: transparent;
-    color: var(--lens-text-primary);
+    color: inherit;
     font: inherit;
-    font-size: var(--lens-text-sm);
-    line-height: 1.45;
     padding: 0;
   }
-
-  .lens-chat-item-reply-answer:focus {
+  .lens-item-answer-line textarea,
+  .lens-item-answer-line textarea:focus {
+    appearance: none;
+    border: 0;
     outline: none;
+    box-shadow: none;
   }
+  .lens-item-answer-line textarea::placeholder { color: var(--lens-text-secondary); }
 
-  .lens-chat-item-reply-answer::placeholder {
-    color: var(--lens-text-muted);
+  .lens-block-answer {
+    margin-block: var(--lens-space-4) var(--lens-space-2);
+    scroll-margin-block: var(--lens-space-4);
+    border-radius: 24px;
+  }
+  .lens-block-answer .lens-composer-send {
+    width: 44px;
+    height: 44px;
   }
 
   /* ── The reply button on an agent's list items ───────────────────────── */
 
-  li[data-list-item-reply] {
+  [data-list-item-reply] {
     position: relative;
     padding-inline-end: var(--lens-space-6);
+  }
+  :is(html:not([data-lens-phone]) [data-list-item-reply]:hover:not(:has([data-list-item-reply]:hover)),
+      [data-reply-hint], [data-list-item-reply]:has(> .lens-list-item-reply:focus-visible)) {
+    > .lens-list-item-reply {
+      opacity: 1;
+      color: var(--lens-text-primary);
+    }
   }
 
   .lens-list-item-reply {
@@ -214,14 +257,18 @@
     transition: opacity var(--lens-duration-fast) ease;
   }
 
-  li[data-list-item-reply]:hover > .lens-list-item-reply,
+  @media (prefers-reduced-motion: reduce) {
+    .lens-list-item-reply { transition: none; }
+  }
+  html[data-lens-phone] [data-list-item-reply]:not([data-reply-hint]) > .lens-list-item-reply:not([data-selected]):not(:focus-visible) {
+    pointer-events: none;
+  }
   .lens-list-item-reply:focus-visible,
   .lens-list-item-reply[data-selected="true"] {
     opacity: 1;
   }
 
   .lens-list-item-reply:hover {
-    background: var(--lens-bg-hover);
     color: var(--lens-text-primary);
   }
 
@@ -230,17 +277,30 @@
   }
 
   .lens-list-item-reply:focus-visible {
-    outline: 2px solid var(--lens-focus-ring);
-    outline-offset: 1px;
+    outline: none;
+  }
+  .lens-list-item-reply:focus-visible::after {
+    content: "";
+    position: absolute;
+    bottom: 0;
+    width: 65%;
+    border-bottom: 2px solid currentColor;
   }
 
-  /* No hover on touch screens: the button is always there. */
-  @media (hover: none) {
-    .lens-list-item-reply {
-      opacity: 1;
-    }
+  .lens-list-item-reply sup {
+    font: 600 12px/1 system-ui;
+    color: var(--lens-md-accent);
   }
-
+  html[data-lens-phone] [data-list-item-reply] {
+    padding-inline-end: 32px;
+    min-height: 32px;
+  }
+  html[data-lens-phone] .lens-list-item-reply {
+    top: 0;
+    width: 32px;
+    height: 32px;
+    touch-action: manipulation;
+  }
   /* ── Quote cards in a sent message ─────────────────────────────────── */
 
   .lens-chat-quotes {

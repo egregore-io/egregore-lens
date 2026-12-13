@@ -1,3 +1,4 @@
+import { egregoreChatEnabled } from "@/lib/buildFeatures";
 import { useMemo, useState } from "react";
 import { ChevronRight, Folder, MessageSquarePlus } from "lucide-react";
 import { ProviderLogo } from "@/ui/components/ProviderLogo";
@@ -70,7 +71,7 @@ export function ProjectGroup({
         {/* Two controls on one row: the triangle expands/collapses, the
             project itself opens its dashboard in the centre. */}
         <div className="lens-rail-project-toggle">
-          <button
+          {egregoreChatEnabled && <button
             type="button"
             className="lens-rail-project-expander"
             aria-expanded={open}
@@ -83,7 +84,7 @@ export function ProjectGroup({
             >
               {open ? "\u25be" : "\u25b8"}
             </span>
-          </button>
+          </button>}
           <button
             type="button"
             className="lens-rail-project-open"
@@ -98,11 +99,11 @@ export function ProjectGroup({
             <PretextText className="lens-rail-clip u-min-w-0 u-flex-1">
               {project.name}
             </PretextText>
-            <span className="lens-rail-project-count">{sessions.length}</span>
+            {egregoreChatEnabled && <span className="lens-rail-project-count">{sessions.length}</span>}
           </button>
         </div>
         <ProjectOverflowMenu onAddFolder={() => onAddProjectFolder(project)} />
-        <IconButton
+        {egregoreChatEnabled && <IconButton
           variant="ghost"
           size="icon-xs"
           title="New chat in project"
@@ -111,9 +112,9 @@ export function ProjectGroup({
           onClick={() => onNewChatInProject(project)}
         >
           <MessageSquarePlus className="lens-rail-icon-sm" />
-        </IconButton>
+        </IconButton>}
       </div>
-      {open && (
+      {egregoreChatEnabled && open && (
         <div className="lens-rail-children lens-rail-flat-rows">
           {sessions.length === 0 ? (
             <span className="lens-rail-meta lens-rail-inline-item lens-rail-no-chats lens-rail-muted">

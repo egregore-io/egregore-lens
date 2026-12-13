@@ -1,4 +1,5 @@
 import "./ProjectActivityPanel.css";
+import { egregoreChatEnabled } from "@/lib/buildFeatures";
 import { useMemo, useState } from "react";
 import {
   Ban,
@@ -183,6 +184,7 @@ export function resolveWorkingNowMembers(
   const result: WorkingNowMember[] = [];
   for (const member of members) {
     if (member.kind === "session") {
+      if (!egregoreChatEnabled) continue;
       if (member.status !== "running" && member.status !== "waiting") continue;
       const state = member.status === "waiting" ? "waiting" : "working";
       const ticket = findTicketForMember(member.agentLabel, member.taskId, actions);

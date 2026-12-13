@@ -491,6 +491,19 @@ async def _update_item(
     if not patch and update_note is None:
         raise ToolInvalidInputError("update_item requires at least one field to change or updateNote")
 
+    # O12: pause and start are PM-only; non-PM agent callers are always refused.
+    if patch.get("status") in ("in_progress", "paused"):
+        from lens.domains.board.store import _is_pm_or_operator
+
+        caller_name = str(getattr(caller, "name", "") or "")
+        caller_role = getattr(caller, "role", None) or "agent"
+        if not _is_pm_or_operator(caller_name, str(caller_role)):
+            raise PluginToolError(
+                -32003,
+                "PM_ONLY",
+                f"Refused: pause and start are PM-only (caller @{caller_name or caller.agent_id}).",
+            )
+
     try:
         updated = await action_item_update_impl(
             ActionItemUpdateArgs(

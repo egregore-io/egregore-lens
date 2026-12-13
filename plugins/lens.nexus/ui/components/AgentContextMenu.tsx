@@ -820,3 +820,73 @@ export function AgentLifecycleDialog({
     document.body,
   );
 }
+
+/**
+ * T-795: Operator-only force-restart sequence for a busy or wedged runtime:
+ * kill the live process first (preserving durable identity and session), then
+ * resume the exact same session. Never resumes if kill fails.
+ */
+export async function forceRestartAgentSession({
+  killAgent,
+  runAgentLifecycleAction,
+  source,
+  target,
+  agentName,
+}: {
+  killAgent: (source: string, authority?: { node?: string | null }) => Promise<unknown>;
+  runAgentLifecycleAction: (
+    target: { gatewayUrl: string; agentId: string; sessionId: string; node?: string },
+    action: "resume",
+    context?: { agentName?: string },
+  ) => Promise<unknown>;
+  source: string;
+  target: { gatewayUrl: string; agentId: string; sessionId: string; node?: string };
+  agentName: string;
+}): Promise<void> {
+  const result = target.node
+    ? await killAgent(source, { node: target.node })
+    : await killAgent(source);
+  if (result === false) {
+    throw new Error(`Could not kill ${agentName}'s runtime.`);
+  }
+  await runAgentLifecycleAction(target, "resume", { agentName });
+}
+
+export function ForceRestartConfirmDialog({
+  open,
+  agentName,
+  sessionId,
+  reasonDetail,
+  busy,
+  error,
+  onCancel,
+  onConfirm,
+}: {
+  open: boolean;
+  agentName: string;
+  sessionId: string;
+  reasonDetail?: string | null;
+  busy: boolean;
+  error: string | null;
+  onCancel: () => void;
+  onConfirm: () => void;
+}) {
+  if (!open || typeof document === "undefined") return null;
+  const reasonPrefix = reasonDetail?.trim() ? `${agentName} could not restart cleanly (${reasonDetail.trim()}). ` : "";
+  const description = `${reasonPrefix}Force-restarting kills the current runtime and resumes the same session (${sessionId}). Any in-progress turn will be interrupted.`;
+  return createPortal(
+    <ConfirmDialog
+      open
+      title={`Restart ${agentName} now?`}
+      description={description}
+      error={error ? `Force restart failed: ${error}` : null}
+      confirmLabel="Restart now"
+      confirmContent={busy ? "Restarting…" : undefined}
+      destructive
+      busy={busy}
+      onConfirm={onConfirm}
+      onCancel={onCancel}
+    />,
+    document.body,
+  );
+}

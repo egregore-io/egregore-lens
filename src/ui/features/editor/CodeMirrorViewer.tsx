@@ -25,7 +25,7 @@ import { lensCodeTheme, lensHighlightStyle } from "./core/theme";
 import { editorFeatures } from "./features";
 import { editorFindEnabled, editorMenuEnabled } from "./features/defaults";
 import { EditorContextMenu } from "./features/menu";
-import { setLineComments, type LineComments, type LineRange } from "./features/lineComments";
+import { commentOnSelectedLines, lineCommentsAvailable, lineCommentsBlocked, setLineComments, type LineComments, type LineRange } from "./features/lineComments";
 import { VimMode, type VimRecovery } from "./features/vimMode";
 import { compositionKeysStayWithTheIme } from "./features/composition";
 import { effectiveVim } from "./vimSettings";
@@ -231,6 +231,13 @@ export default function CodeMirrorViewer({
       }),
     });
     viewRef.current = view;
+    const selectionAction = (event: Event) => {
+      if (event.defaultPrevented || !view.hasFocus || view.state.selection.main.empty ||
+          !lineCommentsAvailable(view) || lineCommentsBlocked(view.state)) return;
+      if (event.type === "lens:can-comment" || commentOnSelectedLines(view)) event.preventDefault();
+    };
+    window.addEventListener("lens:can-comment", selectionAction);
+    window.addEventListener("lens:comment-selection", selectionAction);
     docRef.current = contents;
     onCursorChangeRef.current?.(lensCursorPosition(view.state));
     vimMode.attach(view);
@@ -272,6 +279,8 @@ export default function CodeMirrorViewer({
       host.removeEventListener("keydown", handleKeyDown);
       vimMode.detach(view);
       viewRef.current = null;
+      window.removeEventListener("lens:can-comment", selectionAction);
+      window.removeEventListener("lens:comment-selection", selectionAction);
       view.destroy();
     };
   }, [
@@ -294,6 +303,25 @@ export default function CodeMirrorViewer({
   }, [vimMode, vimWanted]);
 
   useEffect(() => () => vimMode.destroy(), [vimMode]);
+
+  // Opening the phone keyboard shrinks the pane without a keystroke.
+  // Ask CodeMirror to reveal the existing caret in its next layout pass.
+  useEffect(() => {
+    const viewport = window.visualViewport;
+    if (!viewport || !editable || savePending) return;
+    let height = viewport.height;
+    const revealCaret = () => {
+      const shrinking = viewport.height < height;
+      height = viewport.height;
+      const view = viewRef.current;
+      if (shrinking && viewport.scale <= 1.01 && view?.hasFocus &&
+          view.dom.ownerDocument.documentElement.hasAttribute("data-lens-phone")) {
+        view.dispatch({ scrollIntoView: true });
+      }
+    };
+    viewport.addEventListener("resize", revealCaret);
+    return () => viewport.removeEventListener("resize", revealCaret);
+  }, [editable, savePending]);
 
   useEffect(() => {
     const syncAppearance = () => {

@@ -5,6 +5,10 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { CommentEntryView, CommentsChange, CommentsPort, CommentSubjectInput, CommentThreadPageView } from "@/ports/comments/CommentsPort";
 import { PeekDiscussion } from "./PeekDiscussion";
 import { ReferencePeek } from "./ReferencePeek";
+import { useProjectCommentDelivery } from "@/stores/extensions/commentDelivery";
+import { addressingPort, kitDelivery, linkedAgent, nexusSend, rosterAgent } from "@/ui/features/explorer/review/reviewSendTestKit";
+
+vi.mock("@/stores/extensions/commentDelivery", () => ({ useProjectCommentDelivery: vi.fn(() => null) }));
 
 const ports = vi.hoisted(() => ({ current: null as CommentsPort | null }));
 vi.mock("@/ports/comments/runtimeCommentsPort", () => ({ useRuntimeCommentsPort: () => ports.current }));
@@ -47,6 +51,7 @@ function peek(s: Extract<CommentSubjectInput, { kind: "task" | "decision" }> = s
 }
 beforeEach(() => {
   vi.clearAllMocks();
+  vi.mocked(useProjectCommentDelivery).mockReturnValue(null);
   pages = [thread("t-a", 1)];
   api.listThreads.mockImplementation(async () => ({ threads: pages, olderThreads: null, subjectClosed: null }));
   api.listTaskSummaries.mockImplementation(async () => [{ taskId: "real-task", count: pages.reduce((sum,p) => sum + p.thread.entryCount, 0) }]);
@@ -55,6 +60,50 @@ beforeEach(() => {
   ports.current = api as unknown as CommentsPort;
 });
 afterEach(cleanup);
+it.each([subject, decision])("sends a compact $kind discussion to its owner and current mentions", async s => {
+  const owner = linkedAgent("owner", "ray", "a_ray", "p-5");
+  const { send } = nexusSend({ bob: "Busy" });
+  const receipts = addressingPort();
+  ports.current = { ...api, ...receipts } as unknown as CommentsPort;
+  vi.mocked(useProjectCommentDelivery).mockReturnValue(kitDelivery([owner], {
+    owner, send, rosterTargets: [rosterAgent("a_bravo", "bravo")],
+  }));
+  if (s.kind === "decision") {
+    pages = [];
+    api.openThread.mockImplementation(async () => {
+      pages = [thread("new", 1)];
+      return pages[0].thread;
+    });
+  }
+  api.appendComment.mockImplementation(async (id: string, body: string) => {
+    const saved = { ...entry(4, id), body };
+    pages = [{ ...pages[0], entries: [...pages[0].entries, saved] }];
+    return saved;
+  });
+  const panel = () => <PeekDiscussion subject={s} alias={s.alias} taskOwner={{ projectId: "p-5", assigneeId: "a_ray" }}
+    renderFooter={btn => <footer>{btn}</footer>} />;
+  const view = render(panel());
+  fireEvent.click(await screen.findByRole("button", { name: /Discussion,/ }));
+  const input = await screen.findByRole("textbox");
+  expect(useProjectCommentDelivery).toHaveBeenCalledWith(s.kind === "task"
+    ? { projectId: "p-5", assigneeId: "a_ray" } : { projectId: "p-5" });
+  fireEvent.change(input, { target: { value: "@bo" } });
+  fireEvent.keyDown(input, { key: "Enter" });
+  expect((input as HTMLInputElement).value).toBe("@bravo ");
+  fireEvent.change(input, { target: { value: "@bravo check" } });
+  expect(input.parentElement!.querySelectorAll(".lens-comments-mention-chip")).toHaveLength(2);
+  vi.mocked(useProjectCommentDelivery).mockReturnValue(kitDelivery([owner], {
+    owner, send, rosterTargets: [rosterAgent("a_new_bravo", "bravo")],
+  }));
+  view.rerender(panel());
+  fireEvent.click(screen.getByRole("button", { name: "Send to ray, bravo" }));
+  expect(await screen.findByText(/Not sent to @bob: Busy/)).toBeTruthy();
+  expect(screen.getByText(/Sent to @ray/)).toBeTruthy();
+  expect(api.appendComment).toHaveBeenCalledWith(s.kind === "task" ? "t-a" : "new", "@ray @bravo check");
+  expect(send.mock.calls.map(([target]) => target.label)).toEqual(["ray", "bravo"]);
+  expect(send.mock.calls[1]![0].direct?.agentId).toBe("a_new_bravo");
+  expect(receipts.recordReceipt).toHaveBeenCalledTimes(2);
+});
 it("lazily reads the two newest entries and posts once to the displayed thread", async () => {
   let finish!: (value: CommentEntryView) => void;
   api.appendComment.mockImplementation(() => new Promise<CommentEntryView>(resolve => { finish = resolve; }));

@@ -11,6 +11,8 @@ import {
   subscribePanelDragActive,
 } from "@/ui/workbench/routing/panelDragSignals";
 import { useVirtualizer } from "@tanstack/react-virtual";
+import { ArrowDown } from "lucide-react";
+import { IconButton } from "@/ui/design/primitives";
 import { renderCodexTurn } from "@/ui/features/chat/history/CodexTurnRenderer";
 import {
   emptyToolLayoutState,
@@ -40,7 +42,7 @@ export type LensMessageViewProps = {
   assistantMarkdownTransform?: (content: string) => string;
 };
 
-const STICK_TO_BOTTOM_PX = 120;
+const BOTTOM_ROUNDING_PX = 1;
 const LOAD_BEFORE_PX = 160;
 const MIN_CONTENT_WIDTH_PX = 320;
 type RewindSnapshotStatus = "checking" | "available" | "unavailable";
@@ -66,6 +68,13 @@ export function LensMessageView({
   // Pinned-to-bottom intent captured from scroll events BEFORE rows grow, so a
   // large streaming chunk doesn't read a stale "far from bottom" height.
   const pinnedRef = useRef(true);
+  const lastScrollTop = useRef(0);
+  const [detached, setDetached] = useState(false);
+  const follow = useCallback((enabled: boolean) => {
+    if (pinnedRef.current === enabled) return;
+    pinnedRef.current = enabled;
+    setDetached(!enabled);
+  }, []);
   const paginationReadyRef = useRef(false);
   const paginationRequestRef = useRef(false);
   const pendingPrependRef = useRef<{
@@ -103,13 +112,11 @@ export function LensMessageView({
 
   const scrollToBottom = useCallback(() => {
     if (!scrollEl || turns.length === 0) return;
-    if (virtualize) {
-      virtualizerRef.current.scrollToIndex(turns.length - 1, { align: "end" });
-    } else {
-      scrollEl.scrollTop = scrollEl.scrollHeight;
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [scrollEl, virtualize, turns.length]);
+    // Both paths have a full-height wrapper. A virtual scrollToIndex would
+    // keep reconciling on later frames, even after a reader scrolled away.
+    scrollEl.scrollTop = scrollEl.scrollHeight;
+    lastScrollTop.current = scrollEl.scrollTop;
+  }, [scrollEl, turns.length]);
 
   // Responsive content width for renderCodexTurn — measure the centered reading
   // column, not the full scroll pane, so turns lay out at the width the user sees
@@ -146,17 +153,11 @@ export function LensMessageView({
     };
   }, [scrollEl]);
 
-  // Track pinned-to-bottom from scroll events; this fires as the user scrolls,
-  // BEFORE the next content growth, so the stick effect reads the pre-growth intent.
+  // Pagination can re-evaluate on render. Follow intent cannot: a resize or
+  // a rerender may put a detached reader exactly at the end temporarily.
   useEffect(() => {
     if (!scrollEl) return;
     const onScroll = () => {
-      pinnedRef.current = isNearBottom(
-        scrollEl.scrollHeight,
-        scrollEl.scrollTop,
-        scrollEl.clientHeight,
-        STICK_TO_BOTTOM_PX,
-      );
       const pagination = viewModel.pagination;
       if (
         !paginationReadyRef.current ||
@@ -198,9 +199,70 @@ export function LensMessageView({
     chatId: viewModel.chatId,
     sessionId: viewModel.sessionId,
   });
-  const localTailMessageKey = localUserTailMessageKey(viewModel.rows, threadKey);
-  const previousLocalTailMessageKeyRef = useRef<string | null>(null);
-  const localTailMessageKeyInitializedRef = useRef(false);
+
+  useLayoutEffect(() => {
+    if (!scrollEl) return;
+    lastScrollTop.current = scrollEl.scrollTop;
+    let towardEnd: { until: number; height: number; viewport: number } | undefined;
+    let touchY: number | undefined;
+    const intent = (delta: number) => {
+      if (!delta) return;
+      // A touch flick may coast after lift-off. Let the gesture carry over
+      // only on the same geometry; a late image can move the anchor too.
+      towardEnd = delta > 0 ? {
+        until: performance.now() + 750,
+        height: scrollEl.scrollHeight,
+        viewport: scrollEl.clientHeight,
+      } : undefined;
+      // Stop before the next ResizeObserver callback can undo the gesture.
+      if (delta < 0 && scrollEl.scrollTop > 0) follow(false);
+    };
+    const wheel = (event: WheelEvent) => {
+      if (!event.ctrlKey) intent(event.deltaY);
+    };
+    const touch = (event: TouchEvent) => {
+      const y = event.touches.length === 1 ? event.touches[0].clientY : undefined;
+      if (event.type === "touchmove" && y !== undefined && touchY !== undefined) intent(touchY - y);
+      touchY = y;
+    };
+    const key = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.target !== scrollEl) return;
+      if (["End", "PageDown", "ArrowDown"].includes(event.key)) intent(1);
+      if (["Home", "PageUp", "ArrowUp"].includes(event.key)) intent(-1);
+      if (event.key === " ") intent(event.shiftKey ? -1 : 1);
+    };
+    const pointer = (event: PointerEvent) => {
+      if (event.pointerType === "mouse" && event.target === scrollEl && event.buttons === 1) intent(1);
+    };
+    const scroll = () => {
+      const { scrollHeight, clientHeight, scrollTop } = scrollEl;
+      // Browser scroll events can arrive after the content has already
+      // grown again. A changed distance from the end is not a scroll.
+      const previousTop = lastScrollTop.current;
+      if (scrollTop === previousTop) return;
+      lastScrollTop.current = scrollTop;
+      if (!isNearBottom(scrollHeight, scrollTop, clientHeight, BOTTOM_ROUNDING_PX)) {
+        follow(false);
+      } else if (
+        towardEnd && scrollTop > previousTop && performance.now() < towardEnd.until &&
+        scrollHeight === towardEnd.height && clientHeight === towardEnd.viewport
+      ) {
+        follow(true);
+        towardEnd = undefined;
+      }
+    };
+    const events = new AbortController();
+    const opts = { passive: true, signal: events.signal };
+    scrollEl.addEventListener("wheel", wheel, opts);
+    scrollEl.addEventListener("touchstart", touch, opts);
+    scrollEl.addEventListener("touchmove", touch, opts);
+    scrollEl.addEventListener("keydown", key, opts);
+    scrollEl.addEventListener("pointerdown", pointer, opts);
+    scrollEl.addEventListener("pointermove", pointer, opts);
+    scrollEl.addEventListener("scroll", scroll, opts);
+    return () => events.abort();
+  }, [follow, scrollEl, threadKey]);
+
   useEffect(() => {
     let cancelled = false;
     if (!viewModel.canRewind || !viewModel.sessionId) {
@@ -242,7 +304,7 @@ export function LensMessageView({
     paginationReadyRef.current = false;
     paginationRequestRef.current = false;
     pendingPrependRef.current = null;
-    pinnedRef.current = true;
+    follow(true);
     // Drop cached turn heights from the previous thread before re-landing.
     // getItemKey already returns each turn's unique key (derived from row ids),
     // so different threads never reuse a key; measure() guarantees no stale cache.
@@ -315,23 +377,6 @@ export function LensMessageView({
     return () => window.cancelAnimationFrame(frame);
   }, [scrollEl, turns.length, viewModel.pagination?.loadingBefore, virtualizer]);
 
-  // A local submit is explicit follow intent. Do not rely on the previous
-  // pinned state here: the user may have been a little above bottom, or the
-  // pinned flag may be stale while the composer clears/reflows.
-  useLayoutEffect(() => {
-    const previous = previousLocalTailMessageKeyRef.current;
-    previousLocalTailMessageKeyRef.current = localTailMessageKey;
-    if (!localTailMessageKeyInitializedRef.current) {
-      localTailMessageKeyInitializedRef.current = true;
-      return;
-    }
-    if (localTailMessageKey == null || previous === localTailMessageKey) {
-      return;
-    }
-    pinnedRef.current = true;
-    scrollToBottom();
-  }, [localTailMessageKey, scrollToBottom]);
-
   // "Jump to message": scroll the turn holding the row into view and stop
   // following the tail, so the jump is not undone by the next growth.
   useEffect(() => {
@@ -347,14 +392,14 @@ export function LensMessageView({
           ),
       );
       if (index < 0) return;
-      pinnedRef.current = false;
+      follow(false);
       if (virtualize) {
         virtualizerRef.current.scrollToIndex(index, { align: "center" });
       } else {
         contentRef.current?.children[index]?.scrollIntoView?.({ block: "center" });
       }
     });
-  }, [rowReveal, scrollEl, turns, virtualize]);
+  }, [follow, rowReveal, scrollEl, turns, virtualize]);
 
   // Stick to the bottom on ANY content-height growth — new turns AND streaming
   // tokens that grow the last row WITHOUT changing its key (a [lastKey, inFlight]
@@ -591,15 +636,22 @@ export function LensMessageView({
               </div>
             ))}
       </div>
+      {detached && (
+        <div className="lens-copilot__latest">
+          <IconButton
+            data-lens-jump-to-latest
+            aria-label="Jump to latest"
+            title="Jump to latest"
+            size="icon-lg"
+            onClick={() => {
+              follow(true);
+              scrollToBottom();
+            }}
+          >
+            <ArrowDown size={18} aria-hidden />
+          </IconButton>
+        </div>
+      )}
     </div>
   );
-}
-
-function localUserTailMessageKey(
-  rows: LensChatViewModel["rows"],
-  threadKey: string,
-): string | null {
-  const row = rows[rows.length - 1];
-  if (row?.kind !== "message" || row.role !== "user") return null;
-  return `${threadKey}:${row.id}`;
 }

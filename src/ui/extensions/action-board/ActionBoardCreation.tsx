@@ -5,7 +5,7 @@ import type { ExtensionSurfaceRenderProps } from "@/ports";
 import { Button, Input } from "@/ui/design/primitives";
 import { useOpenTaskTabOptional, useProjectCommentDelivery } from "@/ui/extensions/host";
 import { boardIntentCurrent, captureBoardIntent, dispatchBoardGesture, isOpen, useActionColumns, type BoardIntent } from "./actionBoardColumns";
-import { EMPTY_DRAFT, PRIORITY_LABEL, linkedTicketOwnerNames, normalizeAssignee, projectTracks, type DraftAction } from "./actionBoardModel";
+import { EMPTY_DRAFT, PRIORITY_LABEL, linkedTicketOwners, normalizeAssignee, projectTracks, ticketOwnerDisplay, type DraftAction } from "./actionBoardModel";
 import { backendRefusalText, createActionBoardItem, gestureVisit, projectTabBoardScope, useActionBoardTracks, usePersistentActionItems } from "./actionBoardStore";
 import { PriorityGlyph } from "./ActionBoardShared";
 import { openTicket } from "./actionBoardTicketOpen";
@@ -67,11 +67,23 @@ function TicketForm({ scope, project, initialTrack, close }: {
     assignees.set(key, owner);
     ownerCounts.set(owner.id, (ownerCounts.get(owner.id) ?? 0) + 1);
   }
-  for (const item of projectItems) offer(item.assignee);
-  for (const name of linkedTicketOwnerNames(delivery?.targets ?? [])) offer(normalizeAssignee(name));
+  // T-981 r2: a linked agent is given the task by its exact target id (the comment owner's
+  // key), shown by its name; an older assignee stored by that same name is not offered twice.
+  const linkedOwners = linkedTicketOwners(delivery?.targets ?? []);
+  const linkedNames = new Set(linkedOwners.map((owner) => owner.label));
+  for (const item of projectItems) {
+    if (!(item.assignee.type === "user" && linkedNames.has(item.assignee.id))) offer(item.assignee);
+  }
+  for (const owner of linkedOwners) offer(normalizeAssignee(owner.id));
+  // A profile or squad that reads like another choice is told apart by its kind.
+  const shown = (owner: DraftAction["assignee"]) => owner.type === "user" ? ticketOwnerDisplay(linkedOwners, owner.id).name : owner.id;
+  const shownCounts = new Map<string, number>();
+  for (const owner of assignees.values()) shownCounts.set(shown(owner), (shownCounts.get(shown(owner)) ?? 0) + 1);
   const choices = [...assignees].map(([key, owner]) => ({
     key,
-    label: owner.type !== "user" && ownerCounts.get(owner.id)! > 1 ? `${owner.id} (${owner.type})` : owner.id,
+    label: owner.type !== "user" && (ownerCounts.get(owner.id)! > 1 || shownCounts.get(shown(owner))! > 1)
+      ? `${owner.id} (${owner.type})`
+      : shown(owner),
   })).sort((a, b) => a.label.localeCompare(b.label));
   const [intent] = useState(() => captureBoardIntent(scope, ""));
   const [type, setType] = useState("task");

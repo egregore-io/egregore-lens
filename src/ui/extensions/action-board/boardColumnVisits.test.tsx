@@ -14,7 +14,7 @@ import { createTestRuntime } from "@/runtime/implementations/testRuntime";
 import { domainActionItemsRuntime } from "@/runtime/agui/__tests__/fakeActionItemsBackend";
 import { refreshActionColumns } from "@/ui/extensions/host";
 import type { ActionColumnsResult } from "@/runtime/types/projects";
-import { __actionColumnsTest, builtInColumns, columnsFor, useActionColumns } from "./actionBoardColumns";
+import { __actionColumnsTest, builtInColumns, columnsFor, useActionColumns, useActionColumnScopes } from "./actionBoardColumns";
 import { EMPTY_DRAFT, type ActionItem } from "./actionBoardModel";
 import { KanbanBoard } from "./ActionBoardViews";
 
@@ -25,6 +25,24 @@ beforeEach(() => __actionColumnsTest.reset());
 afterEach(cleanup);
 
 describe("Worker's column probes (adapted: no session object)", () => {
+  it("shares a pending scope across surfaces without swallowing changes or a later remount", async () => {
+    let finish!: (value: ActionColumnsResult) => void;
+    const first = new Promise<ActionColumnsResult>(resolve => { finish = resolve; });
+    const listColumns = vi.fn().mockReturnValueOnce(first).mockResolvedValue(board("updated"));
+    installLensRuntime(createTestRuntime({ actionItems: { ...domainActionItemsRuntime(), listColumns } }));
+    const filters = renderHook(() => useActionColumnScopes(["p"]));
+    const detail = renderHook(() => useActionColumns("p"));
+    expect(listColumns).toHaveBeenCalledTimes(1);
+    await act(async () => refreshActionColumns());
+    expect(listColumns).toHaveBeenCalledTimes(2);
+    await act(async () => finish(board("late")));
+    expect(label()).toBe("updated");
+    filters.unmount();
+    detail.unmount();
+    renderHook(() => useActionColumns("p"));
+    expect(listColumns).toHaveBeenCalledTimes(3);
+  });
+
   it("drops a response issued on the retired A visit", async () => {
     let deliver!: (v: ReturnType<typeof board>) => void;
     const old = new Promise<ReturnType<typeof board>>((res) => (deliver = res));

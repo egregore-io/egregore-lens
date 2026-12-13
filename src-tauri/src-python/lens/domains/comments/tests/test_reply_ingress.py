@@ -31,7 +31,7 @@ from lens.domains.comments.tests.test_comment_admission import (  # noqa: F401 -
     store,
     thread_recipients,
 )
-from lens.domains.comments.tests.test_comment_delivery import _admit_args, _credential, _setup
+from lens.domains.comments.tests.test_comment_delivery import _credential, _send_args, _setup
 
 
 def _entries(thread_id: str) -> list[Any]:
@@ -75,13 +75,12 @@ async def _raw(payload: bytes, *, path: Path | None = None) -> Any:
 
 
 async def _admitted(s: dict[str, Any]) -> Any:
-    """Exercise credentials previously issued through the legacy admission path."""
-    from lens.domains.comments.delivery import host_admission_authority
-    from lens.domains.comments.threads import admit_comment_for_delivery
-    from lens.schemas import CommentAdmissionArgs
+    """Exercise a credential a legacy admission issued (seeded: T-981 removed the writer)."""
+    import lens.stores.scaffold_cache as sc_mod
+    from lens.domains.comments.tests.test_comment_admission import admit
 
-    args = CommentAdmissionArgs.model_validate(_admit_args(s).model_dump())
-    return (await admit_comment_for_delivery(args, host_admission_authority(), _FakeHandle())).recipients[0]
+    defaults = [{"thread_recipient_id": s["recipient"].id, "label": "triage"}]
+    return admit(sc_mod.UI_CACHE_DB_PATH, s["entry"].id, defaults).recipients[0]
 
 
 def _door(scenario):
@@ -118,9 +117,9 @@ def test_reply_status_reports_the_startup_refusal_before_any_send(store, mode):
             assert status.model_dump() == {"available": False, "reason": reason}
             assert not reply_ingress.socket_path().exists()
             assert stat.S_IMODE(store["home"].stat().st_mode) == mode
-            from lens.domains.comments.delivery import comment_entry_admit_impl
+            from lens.domains.comments.delivery import comment_entry_address_impl
 
-            result = await comment_entry_admit_impl(_admit_args(s), _FakeHandle())
+            result = await comment_entry_address_impl(_send_args(s), _FakeHandle())
             assert result.recipients[0].recipient.target_id == "a_triage"
             assert db_rows(store["db"], "comment_reply_capabilities") == []
         finally:

@@ -140,6 +140,10 @@ export function createWaitingRequestSource(ui: NexusUi) {
             ...context.get(key)?.value,
             control,
             quickActions: quickPermissionActions(request, kind),
+            toastActions: request.method === "session/request_permission"
+              ? request.options.filter(option => option.kind !== "allow_always" && control.allowedActions.includes(option.optionId))
+                .map(option => option.optionId)
+              : undefined,
             ruleOffer,
             ...(member ? {
               openLane: (linkedProjectId) => {

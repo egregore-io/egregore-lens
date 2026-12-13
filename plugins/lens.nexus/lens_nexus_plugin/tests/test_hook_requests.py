@@ -30,6 +30,69 @@ def test_registered_commands():
     names = []
     register(SimpleNamespace(command=lambda fn: names.append(fn.__name__)))
     assert {"hook_requests_watch", "hook_requests_unwatch", "hook_request_reply", "hook_requests_snapshot"} <= set(names)
+    assert "hook_requests_global" in names
+
+
+def test_permissions_without_session_watch_reject_stale_and_scope_changes():
+    async def scenario():
+        url = "http://localhost:1"
+        auth = NexusAuth(bearer="fixture", gateway=url)
+        posts = []
+        items = [{**ITEM, "harness": "codex", "untrusted": "not projected"}]
+
+        def gateway(request):
+            assert request.headers["Authorization"] == "Bearer fixture"
+            if request.method == "GET":
+                assert request.url.path == "/api/v1/permissions"
+                return httpx.Response(200, json={"ok": True, "items": items})
+            posts.append((request.url.path, json.loads(request.content)))
+            return httpx.Response(200, json={**RECEIPT, "resolvedBy": "lens"})
+
+        value = NexusBackend.__new__(NexusBackend)
+        value._host = SimpleNamespace(require_capability=Mock())
+        value._hook_watches = HookWatchRegistry()
+        value._captured_source = AsyncMock(return_value=(None, url, auth))
+        value._check_captured_source = AsyncMock()
+        value._require_portable_session_write_auth = Mock()
+        value._client = AsyncMock(side_effect=lambda: (httpx.AsyncClient(
+            base_url=url, headers=auth.headers_for(url), transport=httpx.MockTransport(gateway)), url))
+        async def load():
+            result = await value.hook_requests_global(SimpleNamespace(gateway_url=url), None)
+            return result.items
+        row, = await load()
+        assert row["harness"] == "codex" and "untrusted" not in row
+        assert await load() == [row]
+        assert not value._hook_watches._watches
+        answer = dict(gatewayUrl=url, **SCOPE, method=METHOD, requestId="q1",
+                      outcome={"outcome": "selected", "optionId": "o1"},
+                      **{k: row[k] for k in ("watchId", "streamIncarnation", "offerSeq")})
+        for bad in ({"agentId": "another"}, {"runtimeId": "other"}, {"node": "peer"},
+                    {"outcome": {"outcome": "selected", "optionId": "not-offered"}}):
+            with pytest.raises(ValueError):
+                await value.hook_request_reply(HookReply(**{**answer, **bad}), None)
+        items[0]["createdAtMs"] += 1
+        with pytest.raises(ValueError):
+            await value.hook_request_reply(HookReply(**answer), None)
+        changed, = await load()
+        assert changed["watchId"] != row["watchId"]
+        value._hook_watches.invalidate_all()
+        fresh, = await load()
+        assert fresh["watchId"] != changed["watchId"]
+        assert not posts
+        answer.update({k: fresh[k] for k in ("watchId", "streamIncarnation", "offerSeq")})
+        delayed = value._hook_watches.begin_permissions()
+        receipt = await value.hook_request_reply(HookReply(**answer), None)
+        assert receipt.first_winner
+        with pytest.raises(ValueError, match="superseded"):
+            value._hook_watches.project_permissions(delayed, url, auth, items)
+        assert posts == [("/api/v1/sessions/s_test/acp-requests/q1/respond",
+                          {"runtimeId": "r_test", "method": METHOD, "outcome": answer["outcome"]})]
+        items.clear()
+        assert await load() == []
+        with pytest.raises(ValueError):
+            await value.hook_request_reply(HookReply(**answer), None)
+        assert len(posts) == 1
+    asyncio.run(scenario())
 
 
 @pytest.mark.parametrize("bad_item", [

@@ -19,6 +19,8 @@ import { Button } from "@/ui/design/primitives";
 import { LoadingPlaceholder } from "@/ui/design/patterns";
 import {
   addProjectPlanComment,
+  useDocumentNoteMentions,
+  DocumentNoteField,
   createExtensionStorage,
   getProject,
   getProjectPlanComments,
@@ -461,6 +463,7 @@ export function ProjectCodingPanelsSurface({
     };
   }, [actionItemsSource, projectId, sessionId, taskRefreshToken]);
 
+  const { control, capture } = useDocumentNoteMentions(projectId || null);
   const submitCodeComment = useCallback(() => {
     if (
       !projectId ||
@@ -473,6 +476,7 @@ export function ProjectCodingPanelsSurface({
       return;
     }
     setCodeCommentSubmitting(true);
+    const notify = capture(codeCommentDraft.trim());
     setCodeCommentError("");
     void addProjectPlanComment(projectId, "code", activeCodeCommentSlug, {
       anchor: codingDiffAnchor({
@@ -489,6 +493,7 @@ export function ProjectCodingPanelsSurface({
     })
       .then((result) => {
         setCodeComments(result);
+        void notify().then(error => { if (error) setCodeCommentError("Comment saved. " + error); });
         setCodeCommentDraft("");
         setPendingDiffComment(null);
       })
@@ -500,6 +505,7 @@ export function ProjectCodingPanelsSurface({
     activeCodeCommentSlug,
     activeDiffPath,
     codeCommentDraft,
+    capture,
     codeComments?.round,
     pendingDiffComment,
     projectId,
@@ -778,9 +784,9 @@ export function ProjectCodingPanelsSurface({
                 {pendingDiffComment.line ? `Line ${pendingDiffComment.line}: ` : ""}
                 {pendingDiffComment.quote}
               </div>
-              <textarea
+              <DocumentNoteField mentionsFor={control}
                 className="lens-project-coding-comment-textarea"
-                onChange={(event) => setCodeCommentDraft(event.target.value)}
+                onAnswer={setCodeCommentDraft}
                 placeholder="Leave a code comment"
                 rows={3}
                 value={codeCommentDraft}

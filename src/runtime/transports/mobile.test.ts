@@ -11,7 +11,7 @@ class Socket {
   bufferedAmount = 0;
   sent: Array<Record<string, unknown>> = [];
   onopen?: () => void;
-  onclose?: (event: { code: number }) => void;
+  onclose?: (event: { code: number; wasClean?: boolean }) => void;
   onmessage?: (event: { data: string }) => void;
   constructor(readonly url: string) { Socket.instances.push(this); }
   open(ack = true) {
@@ -53,6 +53,149 @@ async function connect() {
 }
 
 describe("mobile transport", () => {
+  it("carries the original tap time across deferred prompt preparation and logs rejection without the reason", async () => {
+    const socket = await connect();
+    const { traceComposerSend, bindSendTrace } = await import("@/lib/lensSendTrace");
+    const info = vi.spyOn(console, "info").mockImplementation(() => {});
+    vi.stubGlobal("document", { documentElement: { hasAttribute: (name: string) => name === "data-lens-mobile" } });
+    try {
+      const tapAt = Date.now();
+      traceComposerSend(() => bindSendTrace("private key"));
+      await vi.advanceTimersByTimeAsync(213);
+      const prompt = invokeBackend("nexus.prompt", { clientMessageId: "private key" });
+      const frame = socket.sent[0];
+      const tap = JSON.parse(info.mock.calls[0][1]);
+      expect(frame).toMatchObject({ traceId: tap.traceId, tapAt, socketAt: tapAt + 213 });
+      socket.frame({ type: "result", id: frame.id,
+        envelope: { __lensInvokeResult: false, message: "private refusal" } });
+      await expect(prompt).rejects.toThrow("private refusal");
+      expect(JSON.parse(info.mock.calls[2][1])).toMatchObject({
+        stage: "socket.rejected", traceId: tap.traceId, waitMs: 213,
+      });
+      expect(JSON.stringify(info.mock.calls)).not.toContain("private");
+    } finally {
+      info.mockRestore();
+    }
+  });
+
+  it("traces only send frames, in envelope order, without logging args or replies", async () => {
+    const info = vi.spyOn(console, "info").mockImplementation(() => {});
+    try {
+      const socket = await connect();
+      const list = invokeBackend("nexus.members", {});
+      const stop = invokeBackend("sessions.stop_send", {});
+      socket.result(socket.sent[0].id, {});
+      socket.result(socket.sent[1].id, {});
+      await Promise.all([list, stop]);
+      expect(info).not.toHaveBeenCalled();
+      const commands = [
+        "sessions.send_message", "nexus.prompt", "nexus.dm", "nexus.dm_agent",
+        "nexus.post", "nexus.steer", "nexus.send_now", "nexus.command",
+      ] as const;
+      for (const command of commands) {
+        const args = { message: "private body", clientMessageId: "private id" };
+        const send = invokeBackend(command, args);
+        const frame = socket.sent[socket.sent.length - 1];
+        expect(Object.keys(frame)).toEqual(["type", "id", "command", "traceId", "tapAt", "socketAt", "args"]);
+        expect(frame).toMatchObject({ traceId: expect.stringMatching(/^[0-9a-f]{32}$/), tapAt: expect.any(Number),
+          socketAt: Date.now(), args });
+        await vi.advanceTimersByTimeAsync(7);
+        socket.result(frame.id, { message: "private reply" });
+        await send;
+      }
+      const pending = invokeBackend("nexus.dm", { message: "private" });
+      socket.close();
+      await expect(pending).rejects.toThrow(/unknown/);
+      await expect(invokeBackend("nexus.dm", {})).rejects.toThrow(/disconnect/i);
+      const logs = info.mock.calls.filter(call => call[0] === "lens-send").map(call => JSON.parse(call[1]));
+      expect(logs.map(e => e.stage)).toEqual([
+        ...commands.flatMap(() => ["socket.send", "socket.reply"]),
+        "socket.send", "socket.disconnect", "socket.rejected",
+      ]);
+      expect(logs[1]).toMatchObject({ traceId: socket.sent[2].traceId, elapsedMs: 7 });
+      expect(JSON.stringify(info.mock.calls)).not.toContain("private");
+    } finally {
+      info.mockRestore();
+    }
+  });
+
+  it("recovers both profile boot reads when a restart interrupts a saturated connection", async () => {
+    const socket = await connect();
+    const burst = Promise.allSettled(Array.from({ length: 4 }, () => invokeBackend("nexus.members", {})));
+    const reads = Promise.allSettled((["profile.get_active_profile", "profile.list"] as const).map(command =>
+      invokeBackend(command, {})));
+    socket.close(1011);
+    await burst;
+    await vi.advanceTimersByTimeAsync(500);
+    const next = Socket.instances[1];
+    next.open();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(next.sent.map(f => f.command)).toEqual(["profile.get_active_profile", "profile.list"]);
+    for (const frame of next.sent) next.result(frame.id, "loaded");
+    expect((await reads).map(result => result.status)).toEqual(["fulfilled", "fulfilled"]);
+  });
+
+  it("admits one ticket detail view and sends during a burst, without crossing a reconnect", async () => {
+    const socket = await connect();
+    const burst = Promise.allSettled(Array.from({ length: 48 }, () => invokeBackend("nexus.members", {})));
+    const reads = Promise.allSettled((["projects.action_item_associations_list", "projects.action_item_updates_list",
+      "comments.threads_list"] as const).map(command => invokeBackend(command, {})));
+    const send = invokeBackend("nexus.prompt", {});
+    expect(socket.sent.slice(48).map(f => f.command)).toEqual(["projects.action_item_associations_list",
+      "projects.action_item_updates_list", "comments.threads_list", "nexus.prompt"]);
+    const waiting = invokeBackend("comments.threads_list", {}).catch(error => error);
+    await expect(invokeBackend("projects.action_item_update", {})).rejects.toThrow(/busy/);
+    socket.result(socket.sent[51].id, "ok");
+    await expect(send).resolves.toBe("ok");
+    socket.result(socket.sent[48].id, "links");
+    socket.close();
+    await burst;
+    expect(await waiting).toMatchObject({ code: "LENS_DISCONNECTED" });
+    expect(await reads).toMatchObject([{ status: "fulfilled", value: "links" },
+      { status: "rejected", reason: { code: "LENS_DISCONNECTED" } },
+      { status: "rejected", reason: { code: "LENS_DISCONNECTED" } }]);
+    await vi.advanceTimersByTimeAsync(150);
+    Socket.instances[1].open();
+    expect(Socket.instances[1].sent).toEqual([]);
+  });
+
+  it("has independent send admission even while all ordinary calls are outstanding", async () => {
+    const socket = await connect();
+    const reads = Array.from({ length: 48 }, (_, i) => invokeBackend("nexus.members", { i }));
+    expect(socket.sent).toHaveLength(48);
+    const extra = invokeBackend("nexus.members", {});
+    const commands = ["nexus.prompt", "nexus.dm", "nexus.post", "sessions.send_message"] as const;
+    const sends = commands.map(command => invokeBackend(command, { body: "now" }));
+    expect(socket.sent.slice(48).map(frame => frame.command)).toEqual(commands);
+    for (const frame of socket.sent.slice(48)) socket.result(frame.id, "accepted");
+    expect(await Promise.all(sends)).toEqual(commands.map(() => "accepted"));
+    expect(socket.sent).toHaveLength(52);
+    for (const frame of socket.sent.slice(0, 48)) socket.result(frame.id, (frame.args as { i: number }).i);
+    expect(await Promise.all(reads)).toEqual(reads.map((_, i) => i));
+    expect(socket.sent).toHaveLength(53);
+    socket.result(socket.sent[52].id, "extra");
+    await expect(extra).resolves.toBe("extra");
+  });
+
+  it("refuses over-capacity sends explicitly and never replays uncertain sends after reconnect", async () => {
+    const socket = await connect();
+    const sends = Array.from({ length: 16 }, () => invokeBackend("nexus.dm", { name: "triage" }));
+    const results = Promise.allSettled(sends);
+    const extra = invokeBackend("nexus.dm", { name: "triage" });
+    expect(socket.sent).toHaveLength(16);
+    await expect(extra).rejects.toMatchObject({ code: "NOT_ADMITTED" });
+    const history = invokeBackend("nexus.session_transcript", { name: "triage" });
+    socket.result(socket.sent[16].id, "history");
+    await expect(history).resolves.toBe("history");
+    socket.close();
+    expect(mobile.hasInterruptedSend()).toBe(true);
+    expect((await results).every(r => r.status === "rejected" && /unknown/.test(r.reason.message))).toBe(true);
+    mobile.retryMobileConnection();
+    const next = Socket.instances[1];
+    next.open();
+    expect(next.sent).toEqual([]);
+  });
+
   it("keeps the first Projects Center read through a desktop restart longer than three seconds", async () => {
     const { listProjects } = await import("../implementations/tauriDomains");
     const socket = await connect();
@@ -97,6 +240,7 @@ describe("mobile transport", () => {
       await Promise.all(calls.map(call => call.catch(report)));
       await invokeBackend("sessions.send_message", {}).catch(report);
       expect(mobile.getMobileConnectionStatus()).toBe("reconnecting");
+      expect(mobile.hasInterruptedSend()).toBe(false);
       expect(toast).not.toHaveBeenCalled();
       report(new Error("Lens disconnected."));
       expect(toast).toHaveBeenCalledOnce();
@@ -111,7 +255,7 @@ describe("mobile transport", () => {
     const first = Socket.instances[0];
     first.open(false);
     await nativeListen("token", vi.fn());
-    expect(first.sent).toEqual([{ type: "ping" }]);
+    expect(first.sent).toEqual([{ type: "ping", connectionId: expect.stringMatching(/^[a-f0-9]{32}$/) }]);
     expect(mobile.getMobileConnectionStatus()).toBe("connecting");
     await expect(invokeBackend("sessions.send_message", {})).rejects.toThrow(/disconnect/i);
     first.close();
@@ -119,18 +263,21 @@ describe("mobile transport", () => {
     const next = Socket.instances[1];
     next.open(false);
     first.frame({ type: "pong" });
-    expect(next.sent).toEqual([{ type: "ping" }]);
+    expect(next.sent).toEqual([{ type: "ping", connectionId: expect.stringMatching(/^[a-f0-9]{32}$/),
+      previousClose: expect.objectContaining({ code: 1006, connectionId: first.sent[0].connectionId }) }]);
     next.frame({ type: "pong" });
     await ready;
     expect(next.sent.slice(1)).toEqual([{ type: "subscribe", event: "token" }]);
   });
 
   it("survives a desktop restart during login: resubscribes, refreshes status, never replays sends", async () => {
+    const gaps: string[] = [];
     const { subscribeLane } = await import("../lanes/laneChannel");
     const first = await connect();
     const event = vi.fn();
     const failed = vi.fn();
     const registration = subscribeLane("lens.nexus/agents", event, {
+      onGap: reason => gaps.push(reason),
       pluginId: "lens.nexus", createChannelId: () => "agents",
     }).catch(failed);
     const status = invokeBackend("nexus.status", {}).catch(failed);
@@ -152,11 +299,84 @@ describe("mobile transport", () => {
     second.result(second.sent[2].id, { configured: true });
     await expect(status).resolves.toEqual({ configured: true });
     await registration;
+    expect(gaps).toEqual(["reset"]);
     second.frame({ type: "event", event: "lanes:agents", payload: {
       type: "CUSTOM", name: "lane", value: { t: "event", event: { seq: 1 } },
     } });
     expect(event).toHaveBeenCalledOnce();
     expect(failed).not.toHaveBeenCalled();
+  });
+
+  it("restores every lane before a fleet reset can flood the socket and disconnect history", async () => {
+    const first = await connect();
+    const history = vi.fn();
+    const reload = () => void Promise.allSettled(
+      Array.from({ length: 48 }, () => invokeBackend("nexus.members", {})),
+    );
+    for (const lane of ["fleet", "history"]) {
+      await nativeListen("lanes:" + lane, lane === "fleet" ? reload : history);
+      const ack = invokeBackend("lanes.subscribe", { channel_id: lane, lane });
+      first.result(first.sent[first.sent.length - 1].id, { ok: true });
+      await ack;
+    }
+    first.close();
+    await vi.advanceTimersByTimeAsync(150);
+    const second = Socket.instances[1];
+    second.open();
+    for (const lane of ["fleet", "history"]) {
+      const register = second.sent.find(f => f.command === "lanes.subscribe" &&
+        (f.args as { lane: string }).lane === lane);
+      expect(second.readyState).toBe(Socket.OPEN);
+      expect(register).toBeDefined();
+      second.result(register!.id, { ok: true });
+      await vi.advanceTimersByTimeAsync(0);
+    }
+    expect(mobile.getMobileConnectionStatus()).toBe("connected");
+    expect(history).toHaveBeenCalledOnce();
+    second.close();
+  });
+
+  it("links the prior close across failed handshakes with only per-socket timing and lifecycle hints", async () => {
+    const tab = Object.assign(new EventTarget(), { visibilityState: "visible" });
+    const connection = Object.assign(new EventTarget(), { type: "private network" });
+    vi.stubGlobal("document", tab);
+    vi.stubGlobal("navigator", { connection });
+    const ready = mobile.installMobileTransport();
+    const first = Socket.instances[0];
+    first.open(false);
+    const firstId = first.sent[0].connectionId;
+    first.frame({ type: "pong" });
+    await ready;
+    tab.visibilityState = "hidden";
+    tab.dispatchEvent(new Event("visibilitychange"));
+    connection.dispatchEvent(new Event("change"));
+    tab.visibilityState = "visible";
+    tab.dispatchEvent(new Event("visibilitychange"));
+    expect(first.sent[1]).toEqual({ type: "ping" });
+    first.frame({ type: "pong" });
+    await vi.advanceTimersByTimeAsync(61_321);
+    first.onclose?.({ code: 1011, wasClean: true, ...{ reason: "private content" } });
+    const previousClose = { code: 1011, cause: "socket", connectionId: firstId, closedAt: Date.now(),
+      ageMs: 61_321, hidden: false, backgrounded: true, networkChanged: true, wasClean: true };
+    await vi.advanceTimersByTimeAsync(150);
+    const next = Socket.instances[1];
+    next.open(false);
+    const ping = { type: "ping", connectionId: expect.stringMatching(/^[a-f0-9]{32}$/), previousClose };
+    expect(next.sent).toEqual([ping]);
+    next.close(1006);
+    await vi.advanceTimersByTimeAsync(500);
+    const last = Socket.instances[2];
+    last.open(false);
+    expect(last.sent).toEqual([ping]);
+    const lastId = last.sent[0].connectionId;
+    expect(new Set([firstId, next.sent[0].connectionId, lastId]).size).toBe(3);
+    last.frame({ type: "pong" });
+    last.close(1006);
+    mobile.retryMobileConnection();
+    const final = Socket.instances[3];
+    final.open(false);
+    expect(final.sent[0].previousClose).toEqual({ code: 1006, cause: "socket", connectionId: lastId,
+      closedAt: Date.now(), ageMs: 0, hidden: false, backgrounded: false, networkChanged: false, wasClean: false });
   });
 
   it("probes a foregrounded socket, keeping a responsive tab but retiring a silent one", async () => {
@@ -176,12 +396,17 @@ describe("mobile transport", () => {
   it("recovers on network return without waiting for stale close or retrying policy refusal", async () => {
     const events = new EventTarget();
     window.addEventListener = events.addEventListener.bind(events);
+    vi.stubGlobal("document", { visibilityState: "hidden" });
     const old = await connect();
     events.dispatchEvent(new Event("offline"));
     events.dispatchEvent(new Event("online"));
     expect(Socket.instances).toHaveLength(2);
     const current = Socket.instances[1];
-    current.open();
+    current.open(false);
+    expect(current.sent[0].previousClose).toMatchObject({
+      code: 1006, cause: "offline", hidden: true, backgrounded: true, networkChanged: true, wasClean: false,
+    });
+    current.frame({ type: "pong" });
     old.close();
     await vi.advanceTimersByTimeAsync(5000);
     expect(Socket.instances).toHaveLength(2);
@@ -189,6 +414,22 @@ describe("mobile transport", () => {
     current.close(4403);
     events.dispatchEvent(new Event("online"));
     expect(Socket.instances).toHaveLength(2);
+  });
+
+  it("uses a failed replacement's own refusal code even with an unacknowledged close report", async () => {
+    const old = await connect();
+    old.close(1006);
+    await vi.advanceTimersByTimeAsync(150);
+    const next = Socket.instances[1];
+    next.open(false);
+    next.close(4403);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(Socket.instances).toHaveLength(2);
+    expect(mobile.getMobileConnectionStatus()).toBe("disconnected");
+    mobile.retryMobileConnection();
+    const manual = Socket.instances[2];
+    manual.open(false);
+    expect(manual.sent[0].previousClose).toEqual(next.sent[0].previousClose);
   });
 
   it("bounds a flapping connection even when upgrades briefly succeed", async () => {

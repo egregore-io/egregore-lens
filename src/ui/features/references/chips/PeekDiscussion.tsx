@@ -4,7 +4,11 @@ import { ArrowUp, Check, MessageSquare } from "lucide-react";
 import type { CommentEntryView, CommentsPort, CommentSubjectInput } from "@/ports/comments/CommentsPort";
 import { PeekReplyDraft, useNewPeekReplyOwner, usePeekReplyOwner, type PeekReplyOwner } from "./peekReplyDraft";
 import { useCommentThreads } from "@/ui/features/comments/useCommentThreads";
-import { CommentAuthorAvatar } from "@/ui/features/comments/CommentThreadParts";
+import { CommentAuthorAvatar, CommentDeliveryNote, type CommentDeliveryControls } from "@/ui/features/comments/CommentThreadParts";
+import { MENTION_OWNER_THREAD, MENTION_PENDING, MENTION_SAVE_ONLY, useCommentMentions, withOwnerLead } from "@/ui/features/comments/CommentMentions";
+import { mentionTargetsOf, ownerOf, recipientsDecision } from "@/ui/features/comments/recipientDecision";
+import { canSend } from "@/ui/features/comments/sendComment";
+import { useProjectCommentDelivery } from "@/stores/extensions/commentDelivery";
 import { replyDoorAuthorText } from "@/ui/features/comments/commentFormat";
 import { formatRelativeTime } from "@/ui/design/utils/relativeTime";
 import { InlineDiscussionScope, useDiscardPeekReply, usePeekDiscussion } from "./ReferencePeek";
@@ -14,6 +18,7 @@ import "./peekDiscussion.css";
 type PeekSubject = Extract<CommentSubjectInput, { kind: "task" | "decision" }>;
 type Props = {
   subject: PeekSubject;
+  taskOwner?: { projectId: string | null; assigneeId: string | null };
   alias: string;
   renderFooter: (toggle: ReactNode) => ReactNode;
   /** Places the open discussion and the footer; a peek shell puts them in its middle and foot. */
@@ -59,18 +64,21 @@ function useCount(port: CommentsPort | null, subject: PeekSubject) {
   return { count: reading?.owner === owner ? reading.count : null, refresh };
 }
 
-function Entry({ entry, posted }: { entry: CommentEntryView; posted: boolean }) {
+function Entry({ entry, posted, controls }: { entry: CommentEntryView; posted: boolean; controls: CommentDeliveryControls }) {
   const author = entry.author;
   const who = author.kind === "unrecognised" ? "Unknown" : author.kind === "reply_door" ? replyDoorAuthorText(author.label) : author.label;
   return <li className="lens-peek-comment">
     <CommentAuthorAvatar author={author} evidence={entry} />
     <div><small><b>{who}</b> · {formatRelativeTime(entry.createdAt)} {posted && <span role="status"><Check />Posted</span>}</small>
-      <p>{entry.body}</p></div>
+      <p>{entry.body}</p>
+      {(controls.sendingTo || controls.outcomes?.length || entry.delivery.length > 0) ?
+        <CommentDeliveryNote entry={entry} controls={controls} /> : null}</div>
   </li>;
 }
 
-function DiscussionBody({ editor, port, subject, alias, onPost }: {
+function DiscussionBody({ editor, port, subject, taskOwner, alias, onPost }: {
   editor: PeekReplyDraft;
+  taskOwner: Props["taskOwner"];
   port: CommentsPort; subject: PeekSubject; alias: string; onPost: () => void;
 }) {
   const comments = useCommentThreads(port, subject, "preview");
@@ -91,6 +99,34 @@ function DiscussionBody({ editor, port, subject, alias, onPost }: {
     editor.update({ drafts: { ...current.drafts, [destination]: "" } });
   });
   const field = useRef<HTMLInputElement>(null);
+  const host = useProjectCommentDelivery(subject.kind === "decision"
+    ? { projectId: subject.projectId ?? null }
+    : taskOwner ?? { projectId: null, assigneeId: null });
+  const delivery = canSend(port) ? host : null;
+  const latest = useRef(delivery);
+  latest.current = delivery;
+  const owner = ownerOf(delivery);
+  const candidates = delivery ? mentionTargetsOf(delivery).map(({ candidate }) => candidate) : [];
+  const { targets } = recipientsDecision(delivery, draft);
+  const postLabel = targets?.length ? "Send to " + targets.map(t => t.label).join(", ") : delivery ? "Save comment" : "Post reply";
+  function edit(value: string) {
+    editor.update({ chosen: destination, drafts: { ...drafts, [destination]: value } });
+    setError("");
+  }
+  const mentions = useCommentMentions({
+    fieldRef: field, value: draft, disabled: busy, onChange: edit,
+    control: candidates.length ? {
+      candidates,
+      owner: candidates.find(candidate => candidate.key === owner?.linkId) ?? null,
+      ownerTitle: MENTION_OWNER_THREAD,
+      reachOf: key => {
+        const label = candidates.find(candidate => candidate.key === key)?.label.toLowerCase();
+        return targets?.some(target => target.linkId === key || target.label.toLowerCase() === label)
+          ? { notified: true, reason: null }
+          : { notified: false, reason: targets ? MENTION_SAVE_ONLY : MENTION_PENDING };
+      },
+    } : null,
+  });
   const selector = useRef<HTMLSelectElement>(null);
   const focused = useRef(false);
   useEffect(() => {
@@ -109,10 +145,13 @@ function DiscussionBody({ editor, port, subject, alias, onPost }: {
   const canPost = !needsDestination && !closed && !state.unavailable && !state.storeUnavailable && !state.loadError &&
     (!!selected || (!chosen && !state.threads.length && state.olderThreads === null));
   async function post() {
-    if (!canPost || !draft.trim() || editor.snapshot().busy) return;
+    if (!canPost || !draft.trim() || editor.snapshot().busy || !targets) return;
     editor.update({ busy: true }); setError("");
     try {
-      const result = selected ? await comments.appendTo(destination, draft.trim()) : await comments.startThread(draft.trim());
+      const typed = draft.trim();
+      const body = targets.length ? withOwnerLead(typed, owner) : typed;
+      const send = delivery ? { delivery: () => latest.current, typed } : undefined;
+      const result = selected ? await comments.appendTo(destination, body, send) : await comments.startThread(body, send);
       // An open can succeed before its first append fails. Its existing thread owns the retry.
       if (result.threadId) editor.update({ chosen: result.threadId });
       if (!result.ok) {
@@ -150,21 +189,25 @@ function DiscussionBody({ editor, port, subject, alias, onPost }: {
     {state.olderThreads !== null && <button type="button" className="lens-peek-btn" disabled={state.loadingOlderThreads || busy}
       onClick={() => void comments.loadOlderThreads()}>Show older discussions</button>}
     {selected && selected.entries.length > 0 && <ol>{selected.entries.slice(-2).map(entry =>
-      <Entry key={entry.id} entry={entry} posted={posted === entry.id} />)}</ol>}
+      <Entry key={entry.id} entry={entry} posted={posted === entry.id} controls={{
+        sendingTo: selected.sending[entry.id] ?? null,
+        outcomes: selected.sendOutcomes[entry.id] ?? null,
+        nameForRecipient: recipient => delivery?.storedRecipientLabel?.(recipient) ?? "Agent",
+      }} />)}</ol>}
     {closed && <p>{state.subjectClosed || "Discussion closed"}</p>}
     {chosen && !selected && <p role="status">This discussion is no longer available.</p>}
     <PeekComposer className="lens-peek-discussion lens-peek-discussion-composer">
     {!canPost && keptDraft}
     {canPost && <form onSubmit={e => { e.preventDefault(); void post(); }}>
-      <Input ref={field} type="text" value={draft} autoComplete="off" readOnly={busy}
+      {mentions.list(<Input ref={field} type="text" value={draft} autoComplete="off" readOnly={busy}
         aria-label={"Reply or ask on " + alias} placeholder="Reply or ask"
-        onChange={e => {
-          const value = e.target.value;
-          editor.update({ chosen: destination, drafts: { ...drafts, [destination]: value } });
-          setError("");
-        }} />
-      <button type="submit" aria-label="Post reply" title="Post reply" disabled={busy || !draft.trim()}><ArrowUp aria-hidden="true" /></button>
+        {...mentions.fieldProps}
+        onKeyDown={mentions.handleKeyDown}
+        onChange={e => { edit(e.target.value); mentions.handleChange(e); }} />)}
+      {mentions.button}
+      <button type="submit" aria-label={postLabel} title={postLabel} disabled={busy || !draft.trim() || !targets}><ArrowUp aria-hidden="true" /></button>
     </form>}
+    {canPost && mentions.status}
     {error && <p role="alert">{error}</p>}
     </PeekComposer>
   </>;
@@ -177,7 +220,7 @@ export function PeekDiscussion(props: Props) {
 }
 
 /** The approved compact discussion, hosted in place outside a reference peek. */
-export function InlineSubjectDiscussion({ subject, alias }: Omit<Props, "renderFooter">) {
+export function InlineSubjectDiscussion({ subject, alias, taskOwner }: Omit<Props, "renderFooter">) {
   const inherited = usePeekReplyOwner();
   const local = useNewPeekReplyOwner();
   const owner = inherited ?? local;
@@ -186,7 +229,7 @@ export function InlineSubjectDiscussion({ subject, alias }: Omit<Props, "renderF
   const id = subject.kind === "task" ? subject.taskId : subject.decisionId;
   const key = JSON.stringify([visit.current.generation, subject.kind, id, subject.kind === "decision" ? subject.projectId : null]);
   return <InlineDiscussionScope key={key}>
-    <SubjectDiscussion subject={subject} alias={alias} owner={owner} renderFooter={toggle => <footer>{toggle}</footer>} />
+    <SubjectDiscussion subject={subject} alias={alias} taskOwner={taskOwner} owner={owner} renderFooter={toggle => <footer>{toggle}</footer>} />
   </InlineDiscussionScope>;
 }
 
@@ -195,7 +238,7 @@ function StandaloneDiscussion(props: Props) {
   return <SubjectDiscussion {...props} owner={owner} />;
 }
 
-function SubjectDiscussion({ subject, alias, renderFooter, layout, owner }: Props & { owner: PeekReplyOwner }) {
+function SubjectDiscussion({ subject, alias, taskOwner, renderFooter, layout, owner }: Props & { owner: PeekReplyOwner }) {
   const { discussionOpen, setDiscussionOpen } = usePeekDiscussion();
   const section = useRef<HTMLElement>(null);
   useEffect(() => {
@@ -217,7 +260,7 @@ function SubjectDiscussion({ subject, alias, renderFooter, layout, owner }: Prop
   const label = count === null ? "Discussion" : `Discussion, ${count} ${count === 1 ? "comment" : "comments"}`;
   const panel = discussionOpen && <section ref={section} className="lens-peek-discussion" aria-label={alias + " discussion"} id={panelId}>
     {port ? <DiscussionBody key={visit.current.generation + key} editor={editor}
-      port={port} subject={subject} alias={alias} onPost={refresh} /> : <p>Discussion unavailable</p>}
+      port={port} subject={subject} taskOwner={taskOwner} alias={alias} onPost={refresh} /> : <p>Discussion unavailable</p>}
   </section>;
   const footer = renderFooter(<button type="button" className="lens-peek-discuss" data-peek-discuss=""
     aria-label={label} title={label} aria-expanded={discussionOpen} aria-controls={panelId}

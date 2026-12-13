@@ -23,7 +23,7 @@ describe("FileTreePane skeleton", () => {
     onOpenFile: vi.fn(),
   };
 
-  it("keeps the file menu and opens only once for a phone double tap", () => {
+  it("keeps the file menu and opens on one phone tap", () => {
     document.documentElement.dataset.lensMobile = "true";
     vi.stubGlobal("matchMedia", () => ({ matches: true, addEventListener() {}, removeEventListener() {} }));
     try {
@@ -33,8 +33,7 @@ describe("FileTreePane skeleton", () => {
       const file = screen.getByTitle(tree.path);
       expect(file.getAttribute("draggable")).not.toBe("true");
       fireEvent.click(file);
-      expect(onOpenFile).not.toHaveBeenCalled();
-      fireEvent.click(file);
+      expect(screen.queryByRole("dialog")).toBeNull();
       expect(onOpenFile.mock.calls).toEqual([[tree]]);
       fireEvent.contextMenu(file);
       expect(screen.getByRole("menuitem", { name: "Copy path" })).toBeTruthy();
@@ -43,6 +42,25 @@ describe("FileTreePane skeleton", () => {
       delete document.documentElement.dataset.lensMobile;
       vi.unstubAllGlobals();
     }
+  });
+
+  it("reveals a virtualized working file through collapsed ancestors after loading", () => {
+    const children = Array.from({ length: 70 }, (_, i) => ({
+      name: String(i), path: "/repo/src/" + i, is_dir: false,
+    }));
+    const tree = {
+      name: "repo", path: "/repo", is_dir: true,
+      children: [{ name: "src", path: "/repo/src", is_dir: true, children }],
+    };
+    const { container, rerender } = render(<FileTreePane {...baseProps} tree={tree} />);
+    const scroller = container.querySelector(".file-tree")!;
+    Object.defineProperty(scroller, "clientHeight", { value: 78 });
+    fireEvent.click(screen.getByTitle("/repo/src"));
+    const selected = { ...baseProps, tree, activePath: children[69].path, followVisit: 1 };
+    rerender(<FileTreePane {...selected} loading />);
+    rerender(<FileTreePane {...selected} />);
+    expect(scroller.scrollTop).toBeGreaterThan(0);
+    expect(screen.getByTitle(children[69].path).getAttribute("aria-current")).toBe("true");
   });
 
   it("shows skeleton when loading with no tree", () => {

@@ -1,5 +1,6 @@
 import { countedActionItems, isDone, itemKind, useActionColumnScopes, useActionColumnsRevision } from "./actionBoardColumns";
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { egregoreChatEnabled } from "@/lib/buildFeatures";
 import {
   Archive,
   CalendarCheck,
@@ -519,7 +520,7 @@ function ActionBoardProjectRailItem({
         <span className="u-min-w-0 u-flex-1 u-truncate">{project.name}</span>
       </Button>
       <ProjectOverflowMenu onAddFolder={onAddFolder} onOpenProject={onClick} />
-      <IconButton
+      {egregoreChatEnabled && <IconButton
         type="button"
         title="New chat in project"
         aria-label={`New chat in ${project.name}`}
@@ -529,7 +530,7 @@ function ActionBoardProjectRailItem({
         onClick={onNewChat}
       >
         <MessageSquarePlus className="lens-board-rail-heading-glyph" style={{ width: 14, height: 14 }} />
-      </IconButton>
+      </IconButton>}
     </div>
   );
 }

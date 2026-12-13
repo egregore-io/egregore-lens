@@ -727,6 +727,13 @@ One-time notice follow-up: `../superpowers/plans/2026-09-18-history-gap-notice-o
 
 ## Producer-identity saved/live merge (December 2)
 
+A recorded text item can span a late delta after `turn_end`. Two adjacent live
+brackets may represent that one item only with the same stable text producer
+ID, a closed first bracket, a unique saved anchor in order, no conflicting
+occurrence or gap, and exact agreement on both the split and the entire body.
+Retain the first live key; its shorter Markdown settlement is not proof for
+the combined reply. Never rewrite source events.
+
 Every producer-emitted renderable item (`user_input` via `clientMessageId`, assistant `text` and `thinking` via `itemId`, `tool_call` via `id`/`toolCallId`) carries one stable producer ID identically on both the live AG-UI stream and the saved `nexus.recording.hook.v1` record. `observe.py` preserves `row["messageId"]` / `row["mid"]` verbatim (never overwriting them with `nexus-occurrence:v1:...`, while keeping `occurrenceId` solely for PACT replay deduplication), and `sessionStreamStore` rejects synthetic prefixes (`nexus-occurrence:v1:`, `legacy:`, `legacy-block:`).
 
 `sessionConversationRows` anchors live and saved rows strictly by `(kind, producerId)` with zero text-overlap heuristics:

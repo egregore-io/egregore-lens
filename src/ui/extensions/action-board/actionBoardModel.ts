@@ -1,4 +1,6 @@
 import type { ProjectMeta } from "@/ui/extensions/host";
+import { ticketOwnerDisplay, type TicketOwnerChoice, type TicketOwnerDisplay } from "@/lib/ticketOwnerDisplay";
+export { ticketOwnerDisplay, type TicketOwnerChoice, type TicketOwnerDisplay };
 import { descriptionPreviewText } from "./taskDescriptionText";
 import type { ActionItemLatestUpdate, ActionTrack, BuiltInActionStatus } from "@/runtime/types/projects";
 import type { PaneParams } from "@/ui/workbench/protocol";
@@ -365,9 +367,43 @@ export function normalizeActionStatus(value: unknown): ActionStatus {
   return LEGACY_STATUS[value] ?? value;
 }
 
-/** The ticket owner picker uses the linked agent's displayed name. Comment recipients have separate delivery IDs. */
-export function linkedTicketOwnerNames(targets: readonly { label: string }[]) {
-  return [...new Set(targets.map(target => target.label).filter(Boolean))];
+/** An agent a ticket can be given to: the id stored as its assignee and the name shown. */
+
+/**
+ * The ticket Owner picker's choices: the project's linked agents, each stored by its EXACT
+ * target id (T-981 r2), which is what the comment owner is resolved by (`ownerLinkId`:
+ * exact target id; names never match, C40). An id that is not exactly one target's is not
+ * offered, so whatever is picked resolves to exactly one agent.
+ */
+export function linkedTicketOwners(
+  targets: readonly { label: string; recipient: { targetId: string }; direct?: { agentId: string } | null }[],
+): TicketOwnerChoice[] {
+  const owners: TicketOwnerChoice[] = [];
+  for (const target of targets) {
+    const id = target.recipient.targetId;
+    if (!id || !target.label || owners.some((owner) => owner.id === id)) continue;
+    const holders = targets.filter((other) => other.recipient.targetId === id || other.direct?.agentId === id);
+    if (holders.length === 1) owners.push({ id, label: target.label });
+  }
+  return owners;
+}
+
+/** How a task's owner reads: the name shown inline and the hover text. */
+
+/**
+ * An owner-change update's text ("Assigned to <stored id>", written by the store) as it reads:
+ * the owner through `ticketOwnerDisplay`; its hover text is the id when the agent is unknown.
+ * Any other update reads as written.
+ */
+export function ownerChangeText(
+  kind: string,
+  body: string,
+  display: (id: string) => TicketOwnerDisplay,
+): { text: string; title?: string } {
+  const assigned = kind === "assignee_change" ? /^Assigned to (.+)$/.exec(body) : null;
+  if (!assigned) return { text: body };
+  const owner = display(assigned[1]!);
+  return { text: `Assigned to ${owner.name}`, ...(owner.unknown ? { title: owner.title } : {}) };
 }
 
 export function normalizeAssignee(value: unknown): ActionAssignee {

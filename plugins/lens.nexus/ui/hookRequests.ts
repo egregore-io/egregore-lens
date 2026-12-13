@@ -58,6 +58,7 @@ const keyOf = (lane: Lane) => {
   return lane.node ? `${base}@${lane.node}` : base;
 };
 type Watch = {
+  global?: boolean;
   lane: Lane;
   id: string;
   incarnation: string | null;
@@ -95,12 +96,18 @@ export class HookRequestStore {
 
   /** The last 64-watch cap report sent to the backend (T-1170 B2). */
   private reportedCapacity: string | null = null;
+  private authority = 0;
+  private mode: "checking" | "global" | "legacy" = "checking";
+  private reading?: Promise<void>;
+  private invalidated = false;
+  private denied = false;
+  private retry?: ReturnType<typeof setTimeout>;
   /** T-1170 B2: a reload or a closed window unwatches its backend watches, so
    * watches of a document that no longer exists never fill the 64-watch cap. */
   private readonly onPageHide = () => this.dispose();
 
   constructor(
-    private readonly ctx: Pick<PluginContext, "events" | "backend">,
+    private readonly ctx: Pick<PluginContext, "events" | "backend"> & Partial<Pick<PluginContext, "fail">>,
     loadRoster?: () => Promise<void>,
     /** T-1170 B2: the asks table, so a reloaded lane keeps its settled asks. */
     private readonly asks?: AsksLedger,
@@ -138,6 +145,7 @@ export class HookRequestStore {
     if (this.disposed) return;
     const { status, sourceEpoch, rosterEpoch } = snapshot;
     const source =
+      !snapshot.hydratedFromCache && !snapshot.gatewayOffline &&
       status?.connected &&
       status.writeAuthenticated &&
       sourceEpoch !== undefined &&
@@ -145,12 +153,18 @@ export class HookRequestStore {
         ? status.gatewayUrl || null
         : null;
     if (source !== this.source || sourceEpoch !== this.epoch) {
+      this.authority++;
+      clearTimeout(this.retry);
+      this.reading = undefined;
+      this.mode = "checking";
+      this.denied = false;
       this.source = source;
       this.epoch = sourceEpoch;
       for (const watch of this.watches.values()) this.stop(watch);
+      if (source) void this.refreshPermissions();
     }
     this.background.clear();
-    if (source) {
+    if (source && this.mode !== "global") {
       for (const member of snapshot.members) {
         if (!backgroundEligible(member, snapshot.runtimes)) continue;
         const node = member.node?.trim().toLowerCase() || undefined;
@@ -164,6 +178,94 @@ export class HookRequestStore {
       }
     }
     this.sync();
+  }
+
+  /** The roster SSE key is an invalidation, not offer authority. Coalesce
+   * bursts but never lose an invalidation that races a snapshot. */
+  refreshPermissions(): Promise<void> {
+    const source = this.source;
+    if (!source || this.disposed) return Promise.resolve();
+    if (this.reading) {
+      this.invalidated = true;
+      return this.reading;
+    }
+    clearTimeout(this.retry);
+    const generation = this.authority;
+    const current = () => !this.disposed && generation === this.authority;
+    const read = async () => {
+      do {
+        if (!current()) return;
+        this.invalidated = false;
+        try {
+          const result = await this.ctx.backend.invoke<unknown>("hook_requests_global", {gatewayUrl: source}, {read:true});
+          if (!current()) return;
+          if (!object(result) || !Array.isArray(result.items)) throw Error("No permissions snapshot");
+          this.mode = "global";
+          this.denied = false;
+          this.background.clear();
+          this.sync();
+          this.applyPermissions(source, result.items);
+        } catch (error) {
+          if (!current()) return;
+          const message = object(error) ? String(error.message ?? "") : String(error);
+          if (message.includes("permissions_forbidden") || /\b403\b/.test(message)) {
+            this.mode = "global";
+            this.background.clear();
+            this.sync();
+            if (!this.denied) {
+              this.denied = true;
+              this.ctx.fail?.("Load approval requests", new Error("Gateway denied access to approval requests (403)."));
+            }
+          }
+          if (this.mode === "checking") {
+            this.mode = "legacy";
+            this.sync();
+          } else if (this.mode === "global") {
+            for (const watch of this.watches.values()) if (watch.global) this.stop(watch);
+          }
+          if (!this.invalidated) this.retry = setTimeout(() => void this.refreshPermissions(), 10000);
+        }
+      } while (current() && this.invalidated);
+    };
+    this.reading = Promise.resolve().then(read).finally(() => {
+      if (!current()) return;
+      this.reading = undefined;
+      if (this.invalidated) return this.refreshPermissions();
+    });
+    return this.reading;
+  }
+
+  private applyPermissions(gatewayUrl: string, items: unknown[]) {
+    const grouped = new Map<string, LaneHookRequest[]>();
+    for (const item of items) {
+      if (!object(item) || !nonempty(item.agentId) || !nonempty(item.sessionId) ||
+          !nonempty(item.runtimeId) || !nonempty(item.watchId) || item.node ||
+          item.streamIncarnation !== item.watchId || item.offerSeq !== 0) continue;
+      const lane = {gatewayUrl, agentId:item.agentId, sessionId:item.sessionId};
+      const row = readHookRequest(item, lane, item.runtimeId, {
+        streamIncarnation:item.watchId, offerSeq:0, offerInstance: ++this.nextOfferInstance,
+      });
+      if (!row) continue;
+      const key = keyOf(lane);
+      const rows = grouped.get(key) ?? [];
+      if (!rows.some(r => r.requestId === row.requestId)) rows.push(row);
+      grouped.set(key, rows);
+    }
+    for (const [key, watch] of this.watches) {
+      if (watch.global && !grouped.has(key)) this.stop(watch);
+    }
+    for (const [key, incoming] of grouped) {
+      const {agentId, sessionId} = incoming[0]!;
+      const watch: Watch = this.watches.get(key) ?? {
+        lane:{gatewayUrl, agentId, sessionId}, global:true, id:"", seq:0, generation:0,
+        incarnation:null, runtime:null, rows:EMPTY, started:false, ready:true,
+      };
+      this.watches.set(key, watch);
+      const rows = incoming.map(row => watch.rows.find(old =>
+        old.requestId === row.requestId && old.runtimeId === row.runtimeId &&
+        old.streamIncarnation === row.streamIncarnation) ?? row);
+      if (rows.length !== watch.rows.length || rows.some((r,i) => r !== watch.rows[i])) this.publish(watch, rows);
+    }
   }
 
   watchLane(lane: Lane): () => void {
@@ -187,6 +289,7 @@ export class HookRequestStore {
     if (!this.disposed && this.source) {
       // Mounted lanes always take priority at the 64-watch capacity ceiling.
       for (const [key, { lane }] of this.mounted) {
+        if (!lane.node && this.mode !== "legacy") continue;
         if (lane.gatewayUrl !== this.source) continue;
         if (allowed.size >= MAX_WATCHES) break;
         allowed.set(key, lane);
@@ -199,15 +302,17 @@ export class HookRequestStore {
         if (lane && lane.gatewayUrl === this.source) allowed.set(key, lane);
       }
       for (const [key, lane] of this.background) {
+        if (this.mode !== "legacy") continue;
         if (allowed.size >= MAX_WATCHES) break;
         if (allowed.has(key) || lane.gatewayUrl !== this.source) continue;
         allowed.set(key, lane);
       }
     }
     for (const [key, watch] of this.watches) {
+      if (watch.global) continue;
       if (watch.lane.gatewayUrl !== this.source || !allowed.has(key)) this.stop(watch);
     }
-    this.reportCapacity(allowed);
+    if (this.mode !== "checking") this.reportCapacity(allowed);
     if (!this.disposed && this.registration) {
       for (const lane of allowed.values()) this.ensure(lane);
     }
@@ -221,6 +326,7 @@ export class HookRequestStore {
     const capped: Lane[] = [];
     const seen = new Set<string>();
     for (const [key, { lane }] of this.mounted) {
+      if (!lane.node && this.mode === "global") continue;
       if (lane.gatewayUrl !== source || allowed.has(key) || seen.has(key)) continue;
       seen.add(key);
       capped.push(lane);
@@ -613,8 +719,8 @@ export class HookRequestStore {
       row.state !== "pending" ||
       row.submitting ||
       !watch.rows.includes(row) ||
-      watch.incarnation !== row.streamIncarnation ||
-      watch.runtime !== row.runtimeId
+      (!watch.global && (watch.incarnation !== row.streamIncarnation ||
+      watch.runtime !== row.runtimeId))
     ) {
       throw new Error("This request is no longer answerable.");
     }
@@ -652,8 +758,8 @@ export class HookRequestStore {
     const isSameWatch = () =>
       this.watches.get(keyOf(row)) === watch &&
       watch.generation === generation &&
-      watch.incarnation === row.streamIncarnation &&
-      watch.runtime === row.runtimeId;
+      (watch.global || (watch.incarnation === row.streamIncarnation &&
+      watch.runtime === row.runtimeId));
     const isSameLiveOffer = () => isSameWatch() && watch.rows.includes(sending);
     const hasSameOffer = () =>
       isSameWatch() &&
@@ -670,7 +776,7 @@ export class HookRequestStore {
     );
     try {
       const response = await this.ctx.backend.invoke<unknown>("hook_request_reply", {
-        watchId: watch.id,
+        watchId: watch.global ? row.streamIncarnation : watch.id,
         ...watch.lane,
         runtimeId: row.runtimeId,
         requestId: row.requestId,
@@ -690,7 +796,10 @@ export class HookRequestStore {
       return corroborated ? receipt : null;
     } catch {
       if (!isSameLiveOffer()) return null;
-      this.reset(watch);
+      if (watch.global) {
+        this.stop(watch);
+        void this.refreshPermissions();
+      } else this.reset(watch);
       throw new Error("Could not confirm this response. Check the terminal or refreshed request.");
     }
   }
@@ -698,6 +807,7 @@ export class HookRequestStore {
   dispose() {
     pageEvents()?.removeEventListener("pagehide", this.onPageHide);
     this.disposed = true;
+    clearTimeout(this.retry);
     this.unsubscribe?.();
     this.mounted.clear();
     this.background.clear();

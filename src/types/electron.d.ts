@@ -66,9 +66,14 @@ declare global {
       }>;
       mockupClose?(token: string): Promise<void>;
       /** T-332: arm a mock-up webview this window hosts: size reports always, element picks while picking. */
-      mockupPick?(input: {webContentsId: number; picking: boolean}): Promise<boolean>;
+      mockupPick?(input: {
+        webContentsId: number; picking: boolean;
+        targets?: readonly {key: string; quote?: string}[];
+        focusKey?: string;
+      }): Promise<boolean>;
       onMockupReport?(callback: (report:
         | {webContentsId: number; type: "size"; width: number; height: number}
+        | {webContentsId: number; type: "anchors"; anchors: {key: string; rect: [number,number,number,number] | null}[]}
         | {
             webContentsId: number; type: "pick"; key: string; label: string; quote: string;
             rect: {x: number; y: number; width: number; height: number};

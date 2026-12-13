@@ -3,8 +3,7 @@ import { toast } from "@/stores/toasts";
 import { requestExplorerFileOpen } from "@/stores/workbench/explorer";
 import { FILES_SURFACE_ID } from "@/ui/features/files/filesSurface";
 import { requestPaneActivation } from "@/ui/workbench/routing";
-import { mockupEntryPath } from "@/ui/features/mockups/mockupPaths";
-import { openMockupInPane } from "./openMockup";
+import { routeFileOpen } from "@/ui/workbench/routing/routeFileOpen";
 
 /** Shared Markdown/chips also render outside chat. Only the transcript sets this. */
 export const ChatFileOpenContext = createContext(false);
@@ -34,18 +33,17 @@ export function openChatFileInRail(
   path: string,
   options?: { commentThreadRef?: string; sourceAgent?: string | null },
 ): boolean {
-  // A mock-up, or a link to a mock-up folder, opens in the Mock-ups pane (C47, T-1172).
-  const mockup = mockupEntryPath(path);
-  if (mockup) return openMockupInPane(mockup, options?.sourceAgent ? { sourceAgent: options.sourceAgent } : undefined);
-  const targetSurfaceId = requestPaneActivation(FILES_SURFACE_ID, { reveal: true, filesMode: "edit" });
-  if (!targetSurfaceId) {
-    toast({ kind: "error", message: "Could not open the file." });
-    return false;
-  }
-  // An untargeted request could be consumed by another pane before the rail opens.
-  requestExplorerFileOpen(path, {
-    targetSurfaceId,
-    ...(options?.commentThreadRef ? { commentThreadRef: options.commentThreadRef } : {}),
-  });
-  return true;
+  return routeFileOpen(path, () => {
+    const targetSurfaceId = requestPaneActivation(FILES_SURFACE_ID, { reveal: true, filesMode: "edit" });
+    if (!targetSurfaceId) {
+      toast({ kind: "error", message: "Could not open the file." });
+      return false;
+    }
+    // An untargeted request could be consumed by another pane before the rail opens.
+    requestExplorerFileOpen(path, {
+      targetSurfaceId,
+      ...(options?.commentThreadRef ? { commentThreadRef: options.commentThreadRef } : {}),
+    });
+    return true;
+  }, options?.sourceAgent);
 }

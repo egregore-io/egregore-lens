@@ -16,9 +16,10 @@ Rules:
   has its own local provider namespace, exposed to readers as ``local_script``.
 - Recipients are an explicit selection stored on the thread (a caller may
   copy a default in at open; never a live alias). Removal is a tombstone.
-- Admission freezes each comment's deduplicated recipients and their agent/session
-  evidence. Later recipient changes never rewrite earlier snapshots. Each snapshot row has its own append-only
-  receipts (``not_sent``, ``accepted_by_bus``, ``failed``, ``unknown``).
+- A Send records one row per recipient the comment went to (``comments.entry_address``,
+  T-981: the owner and the @mentioned agents, resolved by the renderer at Send; nothing is
+  admitted or frozen). Each row has its own append-only receipts (``not_sent``,
+  ``accepted_by_bus``, ``failed``, ``unknown``): Nexus's answer, kept as data.
 - Storing or listing a thread never reads a file, sends a message or edits
   anything. A thread's subject and project never change, so moving a task
   never touches its threads.
@@ -31,7 +32,6 @@ B3, ``board_lane.stage_thread``); any other subject's is emitted as
 """
 from __future__ import annotations
 
-import hashlib
 import json
 import re
 import sqlite3
@@ -64,8 +64,6 @@ from lens.domains.comments.metadata import validate_v1 as validate_metadata
 from lens.domains.projects import board_lane
 from lens.domains.projects.action_items import _read_connection, _write_transaction
 from lens.schemas import (
-    CommentAdmissionArgs,
-    CommentAdmissionResult,
     CommentAuthor,
     CommentDecisionSummariesArgs,
     CommentEntriesListArgs,
@@ -143,19 +141,9 @@ _SNAPSHOT_COLUMNS = (
     "agent_id, session_id, admitted_at"
 )
 _SNAPSHOT_READ_COLUMNS = _SNAPSHOT_COLUMNS + ", origin, mention_ordinal, link_id, label"
-#: At most this many recipients in one comment's effective snapshot.
-_ADMISSION_MAX = 32
 _RECEIPT_COLUMNS = (
     "id, entry_recipient_id, number, state, provider_id, message_id, detail, recorded_at"
 )
-
-
-class CommentAdmissionRefused(RuntimeError):
-    """An admission refused with a C39 code (``frozen`` or ``historical``)."""
-
-    def __init__(self, code: str, message: str) -> None:
-        super().__init__(message)
-        self.code = code
 
 
 def capabilities() -> Any:
@@ -582,12 +570,6 @@ def _recipient_identity(value: CommentRecipientIdentity) -> tuple[str, str, str,
         _locator(value.source, "recipient source"),
         _locator(value.target_id, "recipient target_id"),
     )
-
-
-def _optional_evidence(value: str | None, label: str) -> str | None:
-    if value is None:
-        return None
-    return single_line_text(value, label, max_len=_EVIDENCE_MAX, required=True)
 
 
 def _export_review_thread(thread: CommentThread) -> None:
@@ -1339,205 +1321,8 @@ async def comment_recipient_remove_impl(
 
 
 # ---------------------------------------------------------------------------
-# Send-side shapes (for the future relay; deliberately not wire verbs)
+# Send side: the current link of an identity, and Nexus's answer per recipient row
 # ---------------------------------------------------------------------------
-
-def _admission_request(
-    conn: Any,
-    entry: tuple[Any, ...],
-    thread: CommentThread,
-    defaults: list[tuple[str, str, str | None, str | None]],
-    mention_evidence: dict[int, tuple[str | None, str | None]],
-    authority: Any,
-) -> tuple[dict[str, Any], list[dict[str, Any]], list[dict[str, Any]]]:
-    """The complete normalised request, plus the default and mention parts."""
-    default_parts = []
-    for recipient_id, label, agent_id, session_id in defaults:
-        row = conn.execute(
-            f"SELECT {_RECIPIENT_COLUMNS} FROM comment_thread_recipients WHERE id = ? AND thread_id = ?",
-            (recipient_id, thread.id),
-        ).fetchone()
-        if row is None:
-            raise RuntimeError(f"recipient {recipient_id} is not an active recipient of this thread")
-        default_parts.append({
-            "origin": "thread",
-            "thread_recipient_id": recipient_id,
-            "mention_ordinal": None,
-            "identity": list(row[2:6]),
-            "label": label,
-            "agent_id": agent_id,
-            "session_id": session_id,
-            "_active": row[7] is None,
-        })
-    mentions = parse_stored_metadata(entry[3])["mentions"]
-    unknown = sorted(set(mention_evidence) - set(range(1, len(mentions) + 1)))
-    if unknown:
-        raise RuntimeError(f"the comment has no mention {unknown[0]}")
-    mention_parts = []
-    for ordinal, item in enumerate(mentions, start=1):
-        agent_id, session_id = mention_evidence.get(ordinal, (None, None))
-        r = item["recipient"]
-        mention_parts.append({
-            "origin": "mention",
-            "thread_recipient_id": None,
-            "mention_ordinal": ordinal,
-            "identity": [r["project_id"], r["kind"], r["source"], r["target_id"]],
-            "label": item["label"],
-            "agent_id": agent_id,
-            "session_id": session_id,
-        })
-    request = {
-        "v": 2,
-        "entry_id": str(entry[0]),
-        "thread_id": thread.id,
-        "authority": {
-            "kind": authority.kind,
-            "account_uid": authority.account_uid,
-            "store_identity_id": authority.store_identity_id,
-            "profile_binding": authority.profile_binding,
-            "ref": authority.ref,
-        },
-        "recipients": sorted(
-            ({k: v for k, v in part.items() if not k.startswith("_")} for part in default_parts + mention_parts),
-            key=lambda part: (part["identity"], part["origin"], part["thread_recipient_id"] or "",
-                              part["mention_ordinal"] or 0),
-        ),
-    }
-    return request, default_parts, mention_parts
-
-
-def freeze_comment_recipients(
-    conn: Any, body: CommentAdmissionArgs, authority: Any, *, legacy_credentials: list[str] | None = None,
-    file_owner: tuple[str, str, str, str] | None = None,
-    direct_identities: set[tuple[str, str, str, str]] | None = None,
-) -> tuple[CommentThread, bool]:
-    """Freeze a snapshot in the caller's transaction; identical requests replay it."""
-    from lens.domains.comments.authority import check_authority
-
-    entry_id = entity_id(body.entry_id, "comment id")
-    if len(body.recipients) > _ADMISSION_MAX or len(body.mentions) > _ADMISSION_MAX:
-        raise RuntimeError(f"admission takes at most {_ADMISSION_MAX} recipients")
-    defaults: list[tuple[str, str, str | None, str | None]] = []
-    seen_defaults: set[str] = set()
-    for item in body.recipients:
-        recipient_id = entity_id(item.thread_recipient_id, "thread recipient id")
-        if recipient_id in seen_defaults:
-            raise RuntimeError(f"recipient {recipient_id} is named twice")
-        seen_defaults.add(recipient_id)
-        defaults.append((
-            recipient_id,
-            single_line_text(item.label, "recipient label", max_len=_AUTHOR_LABEL_MAX, required=True),
-            _optional_evidence(item.agent_id, "agent_id"),
-            _optional_evidence(item.session_id, "session_id"),
-        ))
-    mention_evidence: dict[int, tuple[str | None, str | None]] = {}
-    for item in body.mentions:
-        if type(item.ordinal) is not int or item.ordinal < 1 or item.ordinal in mention_evidence:
-            raise RuntimeError("mention evidence needs distinct positive ordinals")
-        mention_evidence[item.ordinal] = (
-            _optional_evidence(item.agent_id, "agent_id"),
-            _optional_evidence(item.session_id, "session_id"),
-        )
-    entry = conn.execute(
-        "SELECT id, thread_id, kind, metadata_json, source FROM comment_entries WHERE id = ?",
-        (entry_id,),
-    ).fetchone()
-    if entry is None:
-        raise RuntimeError(f"comment not found: {entry_id}")
-    if str(entry[2]) not in _DELIVERABLE_KINDS or str(entry[4]) != "local_user":
-        raise RuntimeError("only local note and ask comments are delivered")
-    check_authority(conn, authority)
-    thread = _require_thread(conn, str(entry[1]))
-    # Before a replay too: nothing is handed out to send once the decision is gone.
-    _require_decision(conn, thread)
-    request, default_parts, mention_parts = _admission_request(
-        conn, entry, thread, defaults, mention_evidence, authority
-    )
-    allowed_direct = direct_identities or set()
-    if file_owner is not None:
-        if (
-            legacy_credentials is not None or thread.project_id is not None
-            or thread.subject_kind not in ("file", "file_mark") or len(default_parts) != 1
-            or tuple(default_parts[0]["identity"]) != file_owner or mention_parts
-        ):
-            raise RuntimeError("Standalone file-owner delivery must send only to the file's owner.")
-        request["file_owner"] = list(file_owner)
-    else:
-        for part in default_parts:
-            identity = tuple(part["identity"])
-            if identity[0] == "" and identity not in allowed_direct:
-                raise RuntimeError("Standalone file-owner delivery is not a project recipient.")
-        if allowed_direct:
-            if legacy_credentials is not None:
-                raise RuntimeError("Direct roster delivery is not supported on legacy capability admission.")
-            request["direct_recipients"] = [list(item) for item in sorted(allowed_direct)]
-    digest = "sha256:" + hashlib.sha256(canonical_json(request).encode("utf-8")).hexdigest()
-    existing = conn.execute(
-        "SELECT request_digest FROM comment_entry_admissions WHERE entry_id = ?", (entry_id,)
-    ).fetchone()
-    if existing is not None:
-        if str(existing[0]) != digest:
-            raise CommentAdmissionRefused(
-                "frozen", "comment already admitted; its recipient snapshot is frozen"
-            )
-        return thread, True
-    if conn.execute(
-        """
-        SELECT 1 FROM comment_entry_receipts r
-        JOIN comment_entry_recipients s ON s.id = r.entry_recipient_id
-        WHERE s.entry_id = ? AND r.state = 'accepted_by_bus'
-        LIMIT 1
-        """,
-        (entry_id,),
-    ).fetchone() is not None:
-        raise CommentAdmissionRefused(
-            "frozen", "comment already has an accepted delivery and cannot be re-admitted"
-        )
-    if _has_superseded_table(conn):
-        has_active_historical = conn.execute(
-            """
-            SELECT 1 FROM comment_entry_recipients s
-            WHERE s.entry_id = ?
-              AND NOT EXISTS (
-                SELECT 1 FROM comment_superseded_snapshots sup WHERE sup.entry_recipient_id = s.id
-              )
-            LIMIT 1
-            """,
-            (entry_id,),
-        ).fetchone() is not None
-    else:
-        has_active_historical = conn.execute(
-            "SELECT 1 FROM comment_entry_recipients WHERE entry_id = ? LIMIT 1", (entry_id,)
-        ).fetchone() is not None
-    if has_active_historical:
-        raise CommentAdmissionRefused(
-            "historical", "historical recipient snapshot has no recorded admission request"
-        )
-    _store_admission(
-        conn, thread, entry_id, digest, authority, default_parts, mention_parts, legacy_credentials,
-        file_owner=file_owner,
-        direct_identities=allowed_direct,
-    )
-    return thread, False
-
-
-async def admit_comment_for_delivery(
-    body: CommentAdmissionArgs, authority: Any, app_handle: "AppHandle",
-) -> CommentAdmissionResult:
-    """Legacy capability-bearing admission, retained for the local reply door."""
-    caps = capabilities()
-    caps.reconcile_once()
-    written: list[str] = []
-    try:
-        with _comment_write() as conn:
-            thread, replayed = freeze_comment_recipients(conn, body, authority, legacy_credentials=written)
-            result = caps.admission_result(conn, body.entry_id.strip(), replayed=replayed)
-            notice = None if replayed else _stage_change(conn, thread, "admitted", entryId=result.entry_id)
-    except BaseException:
-        caps._discard_files_after_rollback(written)
-        raise
-    _notify(app_handle, notice)
-    return result
 
 
 def _current_link(conn: Any, identity: list[str]) -> str | None:
@@ -1554,92 +1339,6 @@ def _current_link(conn: Any, identity: list[str]) -> str | None:
         (project_id, kind, source, target_id),
     ).fetchall()
     return str(rows[0][0]) if len(rows) == 1 else None
-
-
-def _store_admission(
-    conn: Any,
-    thread: CommentThread,
-    entry_id: str,
-    digest: str,
-    authority: Any,
-    default_parts: list[dict[str, Any]],
-    mention_parts: list[dict[str, Any]],
-    legacy_credentials: list[str] | None,
-    *,
-    file_owner: tuple[str, str, str, str] | None,
-    direct_identities: set[tuple[str, str, str, str]] | None = None,
-) -> None:
-    """Store the admission and its frozen recipient rows.
-
-    Project recipients resolve to a CURRENT runtime link of the thread's
-    captured project, in this same transaction, and the link row id is
-    recorded: a default needs a thread with a project and an identity of that
-    project; any default or mention that does not resolve exactly refuses the
-    whole admission. A replay is decided earlier from the request digest,
-    which does not include the resolved link ids. The explicit standalone
-    file-owner route has already verified the saved owner in this transaction;
-    its snapshot deliberately has no project or runtime link.
-    """
-    if thread.state != "open":
-        raise RuntimeError(f"comment thread is closed: {thread.id}")
-    effective: dict[tuple[str, ...], dict[str, Any]] = {}
-    for part in default_parts:
-        recipient_id = part["thread_recipient_id"]
-        if not part["_active"]:
-            raise RuntimeError(f"recipient {recipient_id} is not an active recipient of this thread")
-        identity = tuple(part["identity"])
-        if (file_owner is not None and identity == file_owner) or (
-            direct_identities is not None and identity in direct_identities
-        ):
-            effective[identity] = dict(part, link_id=None)
-            continue
-        if thread.project_id is None:
-            raise RuntimeError("comment thread has no project, so its recipients cannot be resolved")
-        if part["identity"][0] != thread.project_id:
-            raise RuntimeError(f"recipient {recipient_id} is not in the thread's project")
-        linked = _current_link(conn, part["identity"])
-        if linked is None:
-            raise RuntimeError(f"recipient {recipient_id} does not match a runtime link of the thread's project")
-        effective.setdefault(identity, dict(part, link_id=linked))
-    for part in mention_parts:
-        linked = _current_link(conn, part["identity"])
-        if linked is None or thread.project_id is None or part["identity"][0] != thread.project_id:
-            raise RuntimeError(
-                f"mention {part['mention_ordinal']} does not match a runtime link of the thread's project"
-            )
-        effective.setdefault(tuple(part["identity"]), dict(part, link_id=linked))
-    if not effective:
-        raise RuntimeError("admission needs at least one recipient")
-    if len(effective) > _ADMISSION_MAX:
-        raise RuntimeError(f"admission takes at most {_ADMISSION_MAX} recipients")
-    now = time.time()
-    now_ms = int(now * 1000) if legacy_credentials is None else capabilities()._now_ms()
-    conn.execute(
-        """
-        INSERT INTO comment_entry_admissions (entry_id, admission_version, thread_id, store_identity_id,
-            authority_kind, authority_account_uid, authority_ref, request_digest, recipient_count,
-            admitted_at_ms)
-        VALUES (?, 2, ?, ?, ?, ?, ?, ?, ?, ?)
-        """,
-        (entry_id, thread.id, authority.store_identity_id, authority.kind, authority.account_uid,
-         authority.ref, digest, len(effective), now_ms),
-    )
-    issued = []
-    for identity, part in effective.items():
-        snapshot_id = uuid.uuid4().hex
-        conn.execute(
-            f"""
-            INSERT INTO comment_entry_recipients ({_SNAPSHOT_COLUMNS}, origin, mention_ordinal, link_id,
-                label, admission_version)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 2)
-            """,
-            (snapshot_id, entry_id, part["thread_recipient_id"], *identity, part["agent_id"],
-             part["session_id"], now, part["origin"], part["mention_ordinal"], part["link_id"],
-             part["label"]),
-        )
-        issued.append((snapshot_id, identity, part))
-    if legacy_credentials is not None:
-        capabilities().mint_capabilities(conn, thread.id, entry_id, authority, issued, now_ms, legacy_credentials)
 
 
 async def record_comment_receipt(

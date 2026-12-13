@@ -1,5 +1,5 @@
 import {
-  getMobileConnectionStatus, installMobileTransport,
+  getMobileConnectionStatus, hasInterruptedSend, installMobileTransport,
   retryMobileConnection, subscribeMobileConnection,
 } from "@/runtime/mobile";
 import "@/ui/design/foundations/tokens.css";
@@ -44,7 +44,13 @@ export function connectWorkbench() {
   const enter = document.createElement("a");
   enter.href = "/lens/";
   enter.textContent = "Reopen Lens";
-  bar.append(message, retry, enter);
+  const dot = document.createElement("button");
+  dot.className = "lens-connection-dot";
+  dot.onclick = () => {
+    message.hidden = !message.hidden;
+    dot.setAttribute("aria-expanded", String(!message.hidden));
+  };
+  bar.append(dot, message, retry, enter);
   document.body.prepend(bar);
   let notice: ReturnType<typeof setTimeout> | undefined;
   function render() {
@@ -56,9 +62,14 @@ export function connectWorkbench() {
       notice = setTimeout(() => { bar.hidden = false; }, 2500);
     }
     retry.hidden = enter.hidden = !stopped;
-    message.textContent = stopped
-      ? "Offline · Nothing will resend automatically."
-      : "Reconnecting · Check delivery before resending.";
+    dot.hidden = stopped;
+    message.hidden = !stopped;
+    dot.setAttribute("aria-expanded", "false");
+    const detail = (stopped ? "Offline" : "Reconnecting") +
+      (hasInterruptedSend() ? " · Check delivery before resending." : "");
+    message.textContent = detail;
+    dot.title = detail;
+    dot.setAttribute("aria-label", detail);
   }
   subscribeMobileConnection(render);
   const ready = installMobileTransport();

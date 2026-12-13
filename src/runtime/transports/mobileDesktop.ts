@@ -2,7 +2,7 @@ import type { LensImageAttachmentWriteInput } from "../LensRuntimeContract";
 
 type Bridge = NonNullable<Window["lensElectron"]>;
 export type DesktopCommand = Extract<keyof Bridge, `terminal${string}`>
-  | "getUserHomePath" | "writeFileAttachment" | "writeImageAttachment"
+  | "mockupOpen" | "mockupClose" | "getUserHomePath" | "writeFileAttachment" | "writeImageAttachment"
   | "readImageDataUrl" | "readWorkspaceImageDataUrl" | "readToolImageThumbnail";
 
 type DesktopRequest = <T>(command: DesktopCommand, args: Record<string, unknown>) => Promise<T>;
@@ -58,6 +58,8 @@ export function mobileDesktop(request: DesktopRequest): Omit<Bridge, "invoke" | 
   }
 
   return {
+    mockupOpen: input => request("mockupOpen", input),
+    mockupClose: token => request<void>("mockupClose", { token }).catch(() => undefined),
     async openExternal(url) {
       const target = new URL(url);
       if (target.protocol !== "https:" && target.protocol !== "http:") throw new Error("Expected a web URL.");

@@ -37,3 +37,21 @@
   .lens-projects-home-inspector { padding: var(--lens-space-4) var(--lens-space-3); min-width: 0; overflow: auto; }
   .lens-projects-home-item-seat:not(:empty) + button { display: none; }
 }
+
+/* Both /lens/ and the Android WebView use the workbench's phone decision.
+   Only the home view delegates its title to the phone header. */
+html[data-lens-phone] {
+  & .lens-surface-frame:has(> .lens-surface-frame-body .lens-projects-home) > .lens-surface-frame-row,
+  & .lens-projects-home :is(.ph-header h1, .ph-cards-hint) { display: none; }
+  & .lens-projects-dashboard-inner:has(> .lens-projects-home) {
+    padding: var(--lens-space-3);
+  }
+  & .lens-projects-home {
+    & .ph-header { gap: var(--lens-space-2); }
+    & .ph-header-tools { flex: 1 1 13rem; }
+    & .ph-search { flex: 1; min-width: 0; }
+    & .ph-search input { inline-size: 100%; }
+    & .ph-header-tools :is(input, button) { min-height: 44px; }
+    & .ph-card-name { white-space: normal; overflow-wrap: anywhere; text-align: start; }
+  }
+}

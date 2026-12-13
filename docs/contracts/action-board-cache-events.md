@@ -1,5 +1,13 @@
 # Action Board cache and change events
 
+Ticket pages keep Story, Subtasks and the existing comment channel in Brief.
+Review reads rounds and links. Activity projects board events and legacy updates,
+never comment text or a composer. These reads follow board refresh and focus;
+late responses cannot cross tickets. An optional unlisted `ticket-builds`
+surface may supply Builds via the extension host. Only one enabled provider
+may occupy the slot. It receives the ticket reference, never a filesystem path.
+Local bq receipts are read-only observations, not review or completion authority.
+
 Status: Implemented in source; TypeScript tests; running-app verification
 pending.
 Owner: Action Board (`src/ui/extensions/action-board`). The backend

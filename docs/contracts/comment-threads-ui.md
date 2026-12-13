@@ -1,5 +1,13 @@
 # Comment threads UI and port
 
+Ticket Brief embeds the shared thread, retaining drafts across section switches.
+An optional voice contribution inserts dictation into the draft, never sends it.
+An unedited dictated draft carries the main composer's bounded voice context
+on each recipient's Nexus DM, outside the saved thread envelope. Manual edits
+clear that context. Save only never requests cleanup.
+File chips use shared type colours and glyphs in threads, chat and tickets.
+Path inference affects presentation only; review verdicts require explicit data.
+
 Status: In build. The port, the change-event path and the shared UI are
 implemented with TypeScript tests. Running-app verification pending.
 Owner: core Lens. Port: `src/ports/comments/`. Shared UI:
@@ -29,7 +37,7 @@ cursors, a typed `CommentsPortError`); no wire field name crosses it.
 | `appendComment(threadId, body)` | `comments.append(thread_id, {kind: "note", body})` (no author) |
 | `closeThread` / `reopenThread(threadId)` | `comments.closeThread` / `reopenThread` |
 | `listRecipients` / `addRecipient` / `removeRecipient` | the recipient verbs |
-| `admitForDelivery(entryId, [{threadRecipientId, label}])` (optional) | `comments.admit(entry_id, [{thread_recipient_id, label}])` |
+| `addressEntry(entryId, [{recipient, label, agentId?}])` (optional) | `comments.address(entry_id, [{recipient, label, agent_id?}])` (wire `comments.entry_address`) |
 | `recordReceipt(snapshotId, receipt)` (optional) | `comments.recordReceipt(entry_recipient_id, {state, provider_id, message_id} or {state, detail})` |
 | `subjectKey(subject)` | the backend's key: task id, decision id, file path, or `"<projectId or empty>:<path>"` |
 | `subscribe(listener)` | the change event below; idempotent unsubscribe |
@@ -96,13 +104,12 @@ cursors, a typed `CommentsPortError`); no wire field name crosses it.
   that name is unavailable, it shows the stored link label or “Agent”.
 - The send side (both optional, so a read-only or legacy port can omit them
   and then offers no agent send; the runtime adapter is a
-  `DeliveringCommentsPort` with both). `admitForDelivery` sends the explicit
-  thread recipients and their labels only and maps the result to
-  `{entryId, entryAlias, replayed, recipients: [{snapshotId, recipient,
-  label, deliveryState, message}]}`. The host sends the admitted message
-  verbatim through the selected provider. `recordReceipt` carries the
-  provider's result, either `{state: "accepted_by_bus", providerId, messageId}`
-  or `{state: "failed" | "unknown", detail}`.
+  `DeliveringCommentsPort` with both). `addressEntry` sends the recipients
+  the renderer resolved at Send (each its exact identity, label and agent id)
+  and maps the result to `{entryId, entryAlias, recipients: [{snapshotId,
+  recipient, label, deliveryState, message}]}`, one per distinct recipient in
+  the order asked. It records data only; the renderer hands each message to
+  Nexus and records Nexus's answer with `recordReceipt` (T-981 simplified).
 - Every call rejects with `CommentsPortError {code, message}`: `message` is
   the backend's own words without the transport prefixes, `code` is
   `store_unavailable | not_found | thread_closed | invalid | unavailable |
@@ -182,10 +189,11 @@ It must behave as follows; each line is tested.
    the target ID and the linked agent's Fleet name. An unavailable name falls
    back to the exact project link's stored label, then “Agent”. The target ID
    is available in the chip's hover title. Link kinds and raw agent IDs stay
-   out of visible labels. The target picker changes who receives a send.
+   out of visible labels. There is no target picker: who receives a send is
+   the owner plus the agents the comment @mentions ("Sending to an agent").
 6. No pending send and no automatic replay: reopening a thread sends nothing
    and queues nothing; a send happens only on the person's Send (with a
-   target shown) or on a comment's own send or Retry button. Nothing in the
+   target shown) or a surface's Send of saved notes; there is no Retry. Nothing in the
    UI calls a relay verb.
 7. Provenance is shown by the port's five cases and nothing else, visually:
    every comment shows an avatar and a name, then at most one provenance
@@ -371,6 +379,12 @@ It must behave as follows; each line is tested.
 
 ## Sending to an agent
 
+Project plan and code-diff notes use their existing project comment store,
+not the C39 thread store. Their own runtime owner notification is unchanged.
+Resolve explicit mentions on submission, dispatch via the project delivery
+port only after the save succeeds and report unreachable names without
+reposting the note. Never forward the selected quote as authored text.
+
 The person sends a saved comment to one of the subject's linked agents; the
 agent receives the C39 message-thread envelope in an ordinary DM. The agent runs the embedded script command to post a reply directly to
 that discussion (rule 7). Core comments code never imports a
@@ -379,267 +393,137 @@ provider: the host passes a `CommentDelivery`
 
 - `loading`: true during the first read of the project's links and
   designation. A composer keeps its draft editable while it waits for a
-  default, including the thread's initial recipient read.
+  owner, including the thread's initial recipient read.
 - `targets`: the subject project's linked agents, each `{linkId, label,
   recipient (the exact runtime-link identity), state}`; `state` (online,
   offline, unavailable, unresolved) is shown, never a reason to send or not.
-- `askerLinkId` (optional): the target the asking agent names exactly by its
-  target id when unambiguous across current project links (names and
-  whitespace variants never match; duplicate target ids across sources match
-  none), else `null`.
-- `assigneeLinkId`: the target the task's assignee names exactly by its
-  target id (names never match), else `null`.
+- `ownerLinkId`: the subject's OWNER while it is a current target (exact
+  target id; names never match), else `null` (Owner 2026-12-10). A task's
+  owner is its assignee (the ticket's "Owner"); a decision's is its project's
+  manager; a file's is its assigned file owner (Files threads, Files HTML and
+  PDF review, Mockups). It replaces `askerLinkId` and `assigneeLinkId`
+  (retired 2026-12-10, Owner's routing rule). The Action Board's Owner picker
+  (task detail and new task) stores a linked agent by its exact target id
+  (`linkedTicketOwners`; an id that is not exactly one target's is not
+  offered) and shows it by name, so a task given to an agent there has that
+  agent as its comment owner (T-981 r2); an assignee stored by name only is
+  no owner, on a projectless task too (T-981 r3: exact ids only, never a
+  name, also for the ticket-close notification). Every view that shows a task's owner (the owner chip and frame
+  header, the list's owner column, its filters and its grouping, labelled by
+  name and keyed by id, board cards, subtask and related-ticket rows, the
+  ticket peek) reads the stored id through the one resolver
+  `ticketOwnerDisplay` with the project's `linkedTicketOwners`
+  (`ticketOwnerNames.tsx`): a linked agent's name; a plain stored name as is;
+  an agent id no linked agent has reads "Unknown agent", the id only on hover
+  (T-981 r2.1).
 - `projectManagerLinkId`: the C41 designation's row id when its project,
   kind, source and target id match a current delivery target, else `null`.
+  It marks the manager in the @ list; it is no default (a decision's owner
+  is supplied as `ownerLinkId`).
 - `unavailableReason`: why there is nothing to send to, else `null`.
 - `storedRecipientLabel(recipient)` (optional) reads the exact link's saved
   label, including when its delivery provider is unavailable.
 - `send(target, {text, key})` → `{status: "accepted", providerId,
   messageId}` | `{status: "refused" | "unknown", reason}`.
 
-Behaviour (`CommentThreads`, `useCommentThreads.deliver`; each line tested):
+Behaviour (`CommentThreads`, `useCommentThreads`, the one send path
+`src/ui/features/comments/sendComment.ts`; each line tested). **Simplified per
+Owner 2026-12-10 (T-981):** "this is just supposed to be a parser: check how
+many are mentioned, send them all in nexus." Lens parses, records and hands
+over; delivery, queueing and retry are Nexus's.
 
-1. Offered only with a `delivery` and a port that admits (`admitForDelivery`
-   and `recordReceipt`), and only on an open thread while comments are
-   writable. Sending is independent of the legacy reply listener and credentials.
-2. The target is explicit and visible before every send. The full panel
-   places its "Send to" picker beside Send. The compact presentation names
-   the target on Send (also with marks) and opens the picker from Change
-   recipient. **Who a comment goes to (the explicit-choice cut, Bravo
-   2026-11-24).**
-   - **Automatic default:**
-     - The thread's registered rows are counted BEFORE they are filtered to
-       linked targets. ONE row whose agent is a linked target (matched by
-       project, kind, source and target id) is the default.
-     - With no registered recipient, and membership KNOWN: the exact
-       unambiguous asking agent (`askerLinkId`), then the linked project
-       manager, then the exact assignee, each only if not removed from the
-       thread (exact-identity tombstones stay excluded); else "Save only".
-       Any automatic fallback is OFFERED, never silently substituted: the
-       action reads "Add <name> to thread and send" (successor, ruling 1,
-       Bravo 2026-11-24). A hover is not consent to a lasting registration. The
-       same holds for a new thread's first comment and for a saved comment's
-       row action ("Add <name> to thread and send TH-1#1", which sends that
-       saved comment: no second comment).
-     - "No removed record" proves nothing unless removed records were read:
-       with an active-only membership port (no recipient context read), the
-       asking agent, the manager and the assignee are not offered.
-     - With several registered rows (even if only one is linked here): the
-       thread shows them, and each comment needs a choice ("Several agents
-       are on this thread. Choose who this comment goes to."). Never a group
-       send and never a substitute asking agent or manager.
-     - One registered row whose agent is not linked here: Save only.
-     - Pending, failed or incomplete evidence is never "none": no automatic
-       Send and no saved-row shortcut. The recipient list says why ("Lens
-       could not read who this thread goes to."), never "No one is on this
-       thread". The composer keeps its own "Save only" action meanwhile.
-     - A recipient change from any pane makes that thread's membership
-       unknown until it is read again. A new thread's recipients are read at
-       once.
-     - Plain "Save only" is always there and changes nothing. With no
-       delivery host (or a port that cannot send), Save works in either view
-       whatever the membership read says.
-   - **Explicit membership actions:**
-     - Membership changes only by explicit, durable actions in the recipient
-       checklist: "Add <name> to thread" and "Remove <name> from thread", with
-       the hover "<name> will receive later comments on this thread" or "<name>
-       will no longer receive later comments on this thread". Neither sends.
-     - Never a hidden add, never a removal inferred from an untick, never a
-       temporary add and remove around a send.
-     - On a thread with recipients, the checklist ticks who THIS comment goes
-       to among them: a subset changes no membership. A registered recipient
-       is admitted through its row and is never added again.
-     - Each pick is bound to the exact identity AND the registered row it was
-       picked as. If that row is removed (from any pane), the choice needs
-       renewing ("An agent you chose is no longer linked to this project.
-       Choose who it goes to again."). A choice among registered members
-       never becomes an add-and-send, even when the thread becomes empty.
-     - On a new thread, or one with no recipient, any linked agent can be
-       chosen, and the chosen agents join with the first send ("Add <names>
-       to thread and send"). Such a pick stands only while the thread has no
-       recipient.
-     - **An explicitly picked @mention (T-968, Owner in TH-364; supersedes
-       the not-added case of A-140 / ruling 4 of 2026-12-02).** Picking a
-       linked agent from the @ list, when that agent is not on the thread,
-       adds them on the labeled Send action only ("Add <name> to thread and
-       send to <names>"), through the existing recipient admission path
-       (registration, then admission, with the same membership and link
-       proofs). Nothing else joins anyone: typing a name without picking it,
-       Save only, an @name that is not one of the panel's linked agents, a
-       link that is unknown or no longer current at Send, or pending or
-       failed membership. Membership grants only what any recipient has
-       (later comments and the reply to a delivered comment), and no
-       reference reads.
-     - Project comment bodies may link to a peer agent on that project's
-       bound Gateway (T-1033). This is a read-only reference lookup with
-       exact chat navigation, not a mention pick or a membership change.
-       Editing a picked local mention into a qualified or dotted name
-       drops its mention-only recipient. Detection and removal use the same
-       whole-token boundary, so a final period is punctuation and an
-       extended name is a different token. Explicit audience picks stay unchanged.
-     - A thread with no project reads its @mentions against the panel's
-       linked agent links only (all of one project, filtered to the delivery
-       targets' exact identities): a linked agent is the chat's agent chip
-       with its peek; any other agent, a channel or a message id stays text,
-       and nothing is read for them. It is never given a Gateway scope.
-     - The full panel keeps one recipient per comment in its select, and
-       reaches the SAME audience controls from "Thread recipients": several
-       for one comment, Add and Remove (one shared checklist, not a second
-       picker).
-   - **Suggestions:**
-     - Suggestions are "Add <name> to thread" chips. Their sources are:
-       - reply evidence, which is UNBOUND (no relay-time binding): a reply
-         names an author id (relay or reply door, "(suggested from reply
-         id)") or a name (script, "(suggested from reply name)"). Both are
-         explicitly unverified matches, never the factual "replied here".
-         The chip shows the destination's own avatar (seeded by its exact
-         identity, so a namesake on another source looks different) and,
-         on hover, the destination and its source;
-       - the recipients of the newest other thread on the subject, "(on
-         another thread here)";
-       - the agent of the last accepted send, "(last sent)".
-     - Each chip binds to the exact linked identity shown and is checked
-       again when pressed. Missing, ambiguous (a namesake) or unlinked: no
-       chip and no substitute.
-     - A reply chip keeps the exact identity it was first shown for in this
-       panel. When that identity is replaced (a namesake on another source
-       or agent), the chip disappears, and adding someone needs a
-       deliberate new choice from the project's current agents.
-     - A reply never subscribes its author, and nothing adds anyone
-       automatically.
-   - **Unchanged:** if an explicitly chosen agent stops being a target, the
-     draft keeps its text and waits for a new choice: never the default
-     instead, never the rest of the choice. A choice belongs to its draft and
-     is cleared when that draft is saved (not when the save fails).
-   - **Several chosen:** they are admitted in ONE `comments.entry_admit`
-     (frozen), then sent one by one in admission order. Each recipient's
-     outcome is its own record (sent, refused, unknown) with its own Retry,
-     which re-admits the same frozen set (the store replays it) and sends to
-     that recipient only, with its original message and key. A refused store
-     stops every further dispatch. An admission that did not complete is said
-     once, and its Retry names and asks for the whole choice. That Retry
-     keeps the rows already registered for the choice: it never adds anyone
-     again. An accepted (or answered) send whose receipt could not be
-     written says "Receipt unavailable" on that recipient's record, with its
-     known outcome in Details (never "No receipt yet"), and its Retry sends
-     to that recipient only, with the frozen set and key.
-3. Send with a target saves the comment (unchanged rules 3, 4, 8). Then the
-   SAME owner sends it, under ONE rule: the authority (the owner and its
-   refusal epoch), the audience (the exact identities chosen) and the
-   membership baseline (the thread's membership generation, registered rows
-   and, when read, removed rows) are all captured at the CLICK, before any
-   await. They are re-validated after EVERY await, up to and including
-   admission and receipt. No step re-reads the current state as its new
-   baseline or starts a fresh epoch.
-   - **The host's preflight** (a Files "is this still about that line"
-     check) runs after the click is captured. When it answers, the click
-     must still stand: same owner and draft, no refusal since (even one
-     followed by a recovery), and every chosen identity still linked as that
-     identity. Otherwise nothing is opened, appended, added or sent, the
-     draft stays, and a fresh click is needed.
-   - **A held open, admission or provider answer** never resumes after a
-     refusal and recovery, or on another port. It never reaches a second
-     recipient and never writes a receipt; the person clicks again.
-   - **A new thread whose open answered after a refusal** (even one
-     followed by a recovery) keeps the thread. Its first comment is neither
-     saved nor sent, and the draft moves to that thread.
-   - **A new thread's membership baseline** is EMPTY from its creation, never
-     what it became before the open answered. A change on it from another
-     pane before the open's reply stops the first send.
-   - **Membership must stand until ADMISSION.**
-     - Before the first registration, a read proves the thread's rows are
-       exactly the click's baseline.
-     - Right before admission, a read proves they are exactly the baseline
-       plus the rows this click registered ITSELF. That is how the click's
-       own registration is told apart from anyone else's change; a read that
-       fails proves nothing.
-     - A proof read counts only if nothing changed the membership while it
-       was pending: no Add or Remove of this panel running; no membership
-       write of this panel started or settled across it (a per-thread LOCAL
-       generation, moved by every Add, Remove and send registration,
-       whether or not it succeeded or announced anything); and nothing
-       announced since the send began except its own registrations (the
-       added rows the events name). A read crossed only by a local write is
-       renewed, at most 3 reads in all; a read crossed by anyone else's
-       change proves nothing, whatever it returns.
-     - What a send has seen announced is kept only while it runs (at most
-       64 changes, then it proves nothing); nothing is logged for the
-       panel's lifetime.
-     - These reads stop early; they are not the atomic check. The STORE
-       makes it: `comments.recipient_add` and a NEW `comments.entry_admit`
-       carry `expected_membership` (the proved active rows and, when read,
-       the removed rows). Inside the write transaction, before any mutation
-       or event, a thread whose rows differ refuses with
-       `comment_membership_changed`: nothing is added or admitted. A frozen
-       admission's replay (a Retry) is not refused.
-     - If a proof fails or the store refuses, the comment stays saved,
-       nothing more is added or sent, no own add is undone, and the row says
-       "Not sent: who this thread goes to changed before it was sent. Choose
-       who it goes to again." (no Retry).
-   - **The picked link must still be linked, as picked.**
-     - Each pick is the exact runtime link chosen at the click: its link id
-       and identity. A registered member's first send of a comment (from
-       the composer or the saved row) and a Retry before admission carry
-       it with the row; a row alone is only a frozen admission's replay.
-     - Before EACH new registration and before admission, the WHOLE chosen
-       set (not just the next pick) is checked against the host's CURRENT
-       roster, and nothing may have been announced on the thread but the
-       send's own adds. One pick unlinked, or a membership change between
-       two registrations: nothing more is added or admitted; earlier own
-       adds stay.
-     - The STORE checks it too: every new `comments.recipient_add` and a
-       NEW `comments.entry_admit` carry `expected_links` (the whole chosen
-       set's link ids and identities). Inside the write transaction each
-       must still be the project's current link for its identity (a link
-       replaced by another for the same identity is not), and every row
-       added or admitted must have one; otherwise `comment_link_changed`:
-       nothing is added or admitted, and no other link is frozen in its
-       place. A row-only Retry carries no link, so the store replays its
-       frozen admission and refuses a new one. A frozen replay is not
-       refused.
-     - The comment stays saved and the row says "Not sent: <name> is no
-       longer linked to this project. Choose who it goes to again." (or,
-       for a refusal of a set, "an agent you chose was relinked or unlinked
-       since"), with no Retry, no send and no receipt.
-   - **A send that never reached admission** (a failed add, a failed
-     admission) has no frozen audience. Its Retry carries the ORIGINAL
-     click's baseline and own rows. If the thread changed since (say,
-     another pane added someone after a failed first add), the Retry adds
-     and sends nothing and asks for a current choice.
-   - **Once admitted, the frozen audience stands.**
-     - A multi-recipient send whose authority ended after a recipient was
-       dispatched writes no receipt. That recipient says its known outcome,
-       "Receipt unavailable" with its own Retry (the frozen set and key,
-       sends only to it). Recipients not yet dispatched keep their own
-       records. There is no whole-send Retry after admission.
-
-   A saved, unsent comment offers one send action per
-   registered recipient of its thread (through that recipient's row); on a
-   thread with no recipient (membership known), the draft's default or
-   explicit choice (it joins); with unknown membership, none. Each button
-   addresses only its named target.
-4. A send: admit the comment through the recipient's thread row (a target
-   with no row is added first: only the default or a choice on a thread with
-   no recipient, and a new thread's first comment), and send the admitted
-   message
-   with the key `lens-comment:<snapshot id>`; then record the provider's
-   answer as the receipt (`accepted` → `accepted_by_bus` with the provider
-   id and message id; `refused` → `failed` with the reason; `unknown` or any
-   unreadable answer → `unknown`). An admission replayed after acceptance is
-   not resent. When the admitted identity has been unlinked, the UI records
-   the failure and keeps the saved comment.
-5. The row shows “Sending to triage…” during the send. An accepted receipt
-   shows “triage: Accepted by the bus · m_42”. A refused admission or failed
-   send shows a warning icon, “Not sent” and Retry on the affected comment.
-   Unknown delivery keeps its own “Delivery unknown” state. The reason is
-   available in the hover title and expandable Details. Retry uses the same
-   saved comment and original recipient even if the picker has changed.
-   Once admitted, it reuses the frozen snapshot, message and idempotency key.
-   An interrupted send with no receipt offers Retry. A receipt-write failure
-   shows “Receipt unavailable” and preserves the provider outcome in Details.
-6. The store-unavailable latch holds: a latched owner sends nothing (checked
-   in the hook), any refusal during a send latches it, and the send and
-   retry buttons are hidden while read-only.
+1. Offered only with a `delivery` and a port that can send (`addressEntry`
+   and `recordReceipt`; `canSend`), and only on an open thread while comments
+   are writable. Sending is independent of the legacy reply listener and
+   credentials.
+2. **Who a comment goes to, for EVERY comment surface** (thread comments in
+   ticket and decision discussions and in Files threads, projectless file
+   threads, replies, decision Discuss notes, file-reader drafts, and review
+   notes in Mockups and Files HTML and PDF):
+   - **The owner plus this comment's mentions, owner first, de-duplicated.**
+     The owner (`ownerLinkId`, stored as an exact id, `ownerId`: a task's
+     assignee, a decision's project manager, a file's assigned file owner)
+     and each agent @mentioned in THAT comment. Nobody else is a default.
+     With no owner and no mention, the comment is saved only (Save only as an
+     explicit choice is undecided by Owner and not specified here).
+   - **Resolved at Send, from live data.** When Send is pressed, the host's
+     CURRENT delivery (its live roster and links, read through a getter or
+     ref, never a copy captured while typing) resolves every name
+     (`resolveCommentRecipients`). "@bravo" goes to whichever agent is bravo in
+     live data at that moment (a live agent: state `online` or `offline`). A
+     name that is not exactly one live agent is not sent and the comment says
+     "@bravo isn't a live agent." (or that it matches more than one). The owner
+     is checked by its exact id: an id that is not a live agent now gets
+     nothing and the comment says the owner isn't reachable. Names never
+     stand in for the owner. Nothing pins an @name to an id before Send: the
+     draft mention bindings (T-981 r2) and the Discuss "an agent you
+     mentioned is now a different link" warning are retired. The delivery's
+     roster and Fleet names are invalidated by their providers' change events
+     (`useProjectLinkedTargets`, `useProjectCommentDelivery`), so the value
+     read at Send is current.
+   - **The owner's chip is always FIRST.** While writing, the owner is a
+     leading chip inside the field (its hover: "The owner: every comment goes
+     to them. Type @ to send it to someone else as well."), and the field's
+     first line is indented by the chip's width so the mirror stays aligned
+     with the text; the mentions follow as in-field chips. Once saved or
+     sent, the owner's `@name` leads the saved text ("@triage I need this to
+     change") through the shared `withOwnerLead`; text that already mentions
+     the owner keeps it where it was written. The typed text (before the
+     lead) is what is parsed, so the owner is reached by id only.
+   - **One mention tokenizer.** `mentionSpans` in
+     `src/ui/features/comments/CommentMentions.tsx` (with `MENTION_START` and
+     `MENTION_END`) decides the chips and the parse alike: an "@" at the
+     start, after whitespace or after an opening bracket or quote (so "(@ray)"
+     counts), matched case-insensitively ("@RAY"), and not followed by more
+     name characters (an email, or a dotted name like @bravo.ops@agent-box, is
+     not a mention). `mentionedNames` adds bare @names no agent has by the
+     same rules, so an unknown name is reported rather than dropped.
+   - **No sticky thread membership.** Mentioning someone never adds them for
+     later comments, and no thread row decides who a comment goes to. There
+     is no recipient picker, no Remove or Leave control and no "Add & send".
+   - **A reply is routed by itself.** A reply that mentions @nimbus goes to
+     nimbus plus the owner; the thread's earlier mentions do not route later
+     comments.
+   - The Send button names this comment's recipients as the live data reads
+     them while typing (a preview only; the send resolves again at Send);
+     with nobody, it saves ("Save comment"). With no delivery host (or a port
+     that cannot send), Save works whatever the read says.
+   - The @ list offers the project's linked agents (the manager first and
+     marked), then live Gateway agents not linked to the project
+     (`rosterTargets`, "direct · not in project").
+   - Project comment bodies may link to a peer agent on that project's
+     bound Gateway (T-1033). This is a read-only reference lookup with exact
+     chat navigation, not a mention or a route.
+3. **The send** (`sendComment`): the comment is saved (unchanged rules 3, 4,
+   8), then ONE store write, `comments.entry_address` (C39), records who it
+   goes to and returns each recipient's message-thread envelope; then ONE
+   ordinary Nexus send per recipient, owner first: `delivery.send(target,
+   {text: envelope, key})`, the same per-recipient provider DM Lens uses to
+   message an agent. The text only: no screenshot or attachment on any
+   surface (screenshots are T-1035, to be rebuilt on this send). Nexus's
+   answer is recorded as that recipient's receipt (`comments.receipt_record`:
+   `accepted` → `accepted_by_bus` with the provider and message ids;
+   `refused` → `failed` with Nexus's text; `unknown` → `unknown`). The
+   receipt is data (the "Sent to" chips, reply filing), never a reason to
+   send again.
+4. **What is shown is Nexus's own result**, per recipient: "Sent to @a @b";
+   "Not sent to @c: <the error text Nexus returned>"; "@x isn't a live
+   agent."; the owner not reachable. There is NO Retry in Lens: no Retry
+   button, retry state, resend or replay flow, no admission, freeze,
+   membership or link proof, no "stuck" or "ready to retarget" banner, no
+   Retarget or clear flow and no Lens-side queue, batch or obligation. A
+   person who wants to send again writes again. A comment saved but not
+   sent (Save only, a review note waiting for Send) is sent by the surface's
+   Send, under these same rules.
+5. The store-unavailable latch holds: a latched owner sends nothing (checked
+   in the hook), and a refusal during the save latches it.
+6. Retired with this simplification (do not reintroduce): `deliver`,
+   `CommentDeliveryRequest` (`member`, `retry`, `file-owner-retry`,
+   `direct-retry`, `several`), `admitForDelivery`, `resetDelivery`,
+   `retargetRecipient`, `prepareDeliveryBatch`, `recordBatchReceipt`, the
+   expected-membership and expected-links proofs on send, the click-time
+   audience freeze, `bindDraftMentions`/`mentionMovedFrom`/`MENTION_MOVED`,
+   the review Retry candidates and frozen batch members.
 7. Delivery records appear on the user's outgoing comments. Direct replies
    show the script speaker and local provenance.
    Historical local reply-door rows keep their original provenance.
@@ -698,7 +582,7 @@ expansion and scrolling the last table column into view inside the comment.
   failed read, no or only closed threads, a superseded read dropped on a
   decision switch; starting a thread on the captured decision with the
   shown project expected, replying, closing the panel; the project
-  manager default and the decision envelope; another project's or a gone
+  manager as the decision's owner and the decision envelope; another project's or a gone
   decision refused in place with nothing written, admitted or sent.
   `src/ports/comments/runtimeCommentsPort.test.ts` ("decision subjects"):
   key, filter, stored subject, expected project, batched summaries and
@@ -764,21 +648,34 @@ expansion and scrolling the last table column into view inside the comment.
   heading).
 - `src/ui/features/comments/commentDelivery.test.tsx`: sending, over the
   real port and bindings with the fake backend and a host delivery double:
-  the four picker defaults, cross-source identities, stale PM fallback,
-  explicit agent and "Save only" overrides, the saved-row PM shortcut,
-  presence words, no picker and the quiet reason without targets; sending
-  then the receipt, with the exact wire calls, message and key; a refusal
-  with its reason and Retry replaying the same admission, message and key;
+  who a comment goes to (the owner plus its own mentions; no asker, PM or
+  assignee default; nobody: saved only), cross-source identities, the
+  saved row's send to that comment's own recipients, presence words and
+  the quiet reason without targets; sending
+  then the receipt, with the exact wire calls and message; a refusal shown
+  with Nexus's reason and no Retry or second send;
   an unconfirmed or malformed answer recorded `unknown`; sending with the
   reply listener absent and without credentials; an accepted send whose
   receipt cannot be saved; the read-only latch; relay and historical door
-  provenance; no send or retry on a closed thread.
+  provenance; no send on a closed thread. Since T-981's simplification it also
+  proves send-time live resolution (a rename or replacement between typing
+  and Send reaches the current live agent; an owner id that went away gets
+  nothing and says so; "@x isn't a live agent").
 - `src/stores/extensions/commentDelivery.test.tsx`: the host composition
   (targets by Fleet kind, owner stamp and source; Fleet names, stored-label
-  fallback; exact-id assignee only; the three reasons and no runtime; the
+  fallback; `ownerLinkId` by exact id only; the three reasons and no runtime; the
   send through the link's own provider with the host-stamped provider id;
   a gone or changed link refused; a provider throw contained; a failing
   project read contained).
+- `src/ui/features/comments/mentionRoutingEnforcement.test.tsx`: Owner's routing rule
+  (2026-12-10) and Timber's HOLD H1-H3: a comment goes to its own mentions
+  plus the owner, other defaults only if mentioned; one tokenizer (a chip
+  shown means a route, "(@ray)" and "@RAY" count, an email or dotted name
+  shows no chip and routes nobody); no sticky membership after a remove
+  and re-add; the owner's chip first in the field and leading the saved
+  text; no join hover; a reply routed by itself; no PM default; the real-app
+  bugs (the projectless file thread's composer, the mirror drawn at the
+  field's scroll offset, visible selection).
 - `src/ui/features/comments/commentPopover.test.tsx`: the explanation
   popover opens with a positive collision padding.
 - `src/ui/features/comments/commentDrafts.test.ts`: draft ownership.
@@ -812,11 +709,12 @@ expansion and scrolling the last table column into view inside the comment.
   through comment refreshes, nothing sent, a failing port. Sending end to end
   in the renderer: the detail, the host hook, the REAL Nexus project binding
   over a real `NexusUi` with only its backend invoke faked: an unassigned
-  task sent to its PM, the assignee's agent preselected by exact id,
+  task saved only unless it mentions an agent (no PM default), the
+  assignee's agent as the owner by exact id,
   the `nexus.dm_agent` arguments (agent id,
   name, the link's Gateway, the key and the complete message envelope), the
   receipt, then the agent's reply in the thread; an
-  assignee that only names the agent not preselected, and a Nexus refusal
+  assignee that only names the agent is not the owner, and a Nexus refusal
   shown with its words.
 
 - `src/ports/comments/runtimeCommentsPort.test.ts`: wire arguments of every
@@ -845,9 +743,9 @@ expansion and scrolling the last table column into view inside the comment.
   can reply to an open comment thread while history is folded. Closing the
   last open comment thread hides the composer. Reopen restores its draft.
   New comment thread explicitly starts a separate discussion.
-  The send button names the recipient or says
-  “Save comment”. Change recipient opens the existing picker. Both presentations
-  use the same target resolution, delivery, refusal and receipt handling.
+  The send button names this comment's recipients (the owner plus its
+  mentions) or says “Save comment”; there is no picker. Both presentations
+  use the same routing, delivery, refusal and receipt handling.
 - Task cards use the batched summaries above. The mark shows the count,
   last speaker's avatar and a plain-text preview on hover. An incoming
   reply on an open comment thread has the waiting-on-you accent. A closed
@@ -872,8 +770,8 @@ expansion and scrolling the last table column into view inside the comment.
   panel is the task card's Discuss: `CommentThreads` (`discussion`) for the
   stored task, opened at the row's thread, sending through
   `useProjectCommentDelivery({projectId: the task's project, assigneeId})`
-  with the same recipient rules (Owner 2026-11-25: reply without leaving the
-  tab). The task reference on the row stays a separate link that opens the
+  with the same routing rule, the assignee as owner (Owner 2026-11-25: reply
+  without leaving the tab). The task reference on the row stays a separate link that opens the
   task in the project's Action Board tab at that thread. The project's
   decisions that have threads are rows of the same kind (`D-<n>`, question,
   message count and last speaker, latest line), read with
@@ -915,10 +813,10 @@ expansion and scrolling the last table column into view inside the comment.
   exists." and turns read-only; either way nothing is written, admitted or
   sent and the draft stays. Sending: the host passes
   `useProjectCommentDelivery({projectId})` as `delivery` (core comments
-  cannot build one), so who it goes to follows the panel's explicit-choice
-  rules above, as for a task (a new thread's or an empty thread's default is
-  the project manager as "Add <name> to thread and send"; a decision has no
-  assignee). Without `delivery`, comments are saved only.
+  cannot build one), so who it goes to follows Owner's routing rule above,
+  as for a task: the decision's owner is its project's manager
+  (`ownerLinkId`), plus the agents each comment mentions. Without
+  `delivery`, comments are saved only.
   Mounting it in an extension means adding `DecisionDiscussion` (and, if
   needed, `type DecisionDiscussionProps`) to the comments door in `host.ts`
   and to the exact list in `commentsBoundary.test.ts`.
@@ -926,42 +824,48 @@ expansion and scrolling the last table column into view inside the comment.
   projectId, delivery})` (`useDecisionNoteSender.ts`, exported from
   `@/ui/features/comments` with `DecisionNoteSender`,
   `DecisionNoteSenderInput`, `DecisionNoteSendResult`) returns `{ready,
-  recipientLabel, recipientKey, registers, note, send(text, expected?)}` for
-  a host with its own note box. `recipientKey` is opaque, bound as the
-  panel binds a pick (link, identity, row): send or add, the default's link
+  recipientLabel, recipientKey, note, send(text, expected?)}` for
+  a host with its own note box. A note goes to the decision's owner (its
+  project's manager) plus the agents the note itself @mentions, the owner
+  first, under Owner's routing rule (T-981 r2: the decision card's Discuss
+  note included); nobody else is a default. Mentions are read as the panel
+  reads them (`mentionTargetsOf` and `mentionedTargetsIn` in
+  `recipientDecision.ts`, on the shared tokenizer) from the delivery shown at
+  the call, and the saved text leads with the owner's `@name`
+  (`withOwnerLead`). `recipientLabel` names the owner; a sent note's result
+  carries `sentTo` (every recipient by name, owner first), which the decision
+  card's status shows as avatar chips ("Sent to @triage @bravo", T-981 r2.1). `recipientKey` is opaque, bound as the
+  panel binds a recipient (link, identity, row): the recipient's link
   id, its exact identity (project, kind, source, target id), the thread it
-  goes to (empty for a new one) and the registered row (empty when it adds
-  them), NUL-separated; null for nobody. A host holds it from the click and
+  goes to (empty for a new one) and its admission row on that thread (empty
+  when the send registers one), NUL-separated; null for nobody. A host holds it from the click and
   passes `{recipientKey}`: when the key at the call differs (another agent,
-  someone where there was nobody, the same agent now to be added, a link id
-  re-pointed to another agent, a recipient removed and added back as a new
-  row, another thread), `send` returns "Not sent: who this goes to
+  someone where there was nobody, a link id re-pointed to another agent, a
+  different admission row, another thread), `send` returns "Not sent: who this goes to
   changed after you clicked. Nothing was written." before any thread, append,
   registration or delivery; the target compared is the one the call then
-  uses, and the store's expected links and membership refuse any later
+  uses, and the store's expected links and rows refuse any later
   change. It is the panel's first comment and Send on the panel's own owner
-  (`useCommentThreads` for the decision subject): the default is the shared
-  `defaultDecision` (`recipientDecision.ts`, which the panel's composers
-  use when nobody chose) on the decision's most recent open thread (older
-  pages read until one is found), else as for a new thread; it sends
+  (`useCommentThreads` for the decision subject): who it goes to is the
+  shared `recipientsDecision` (`recipientDecision.ts`, the panel's composers'
+  rule) on the decision's most recent open thread (older pages read until
+  one is found), else as for a new thread; it sends
   through `appendTo` or `startThread` with the click's authority and the
   panel's `CommentSendIntent` (registered rows, the host's current roster
-  check), so every explicit-choice rule applies unchanged: the exact link id
+  check), so every send rule applies unchanged: the exact link id
   and identity on every new registration and admission (`expected_links`),
-  the membership proved before each (`expected_membership`), the local
+  the thread's rows proved before each (`expected_membership`), the local
   generation fence, and the store's in-transaction refusals
   (`comment_link_changed`, `comment_membership_changed`). `onSent` on the
-  intent hands back the send's own outcome. `registers` is true when the
-  send also adds the recipient (the button must say "Add <name> to thread
-  and send"); `note` says why there is no default (several on the thread,
-  an unreadable membership…). `ready` is false until the discussion, its
-  membership and the delivery's defaults are read and a default stands (a
-  failed read is never "nobody"). `send` uses what was shown at the call;
+  intent hands back the send's own outcome. `note` says why the recipient
+  is not known (an unreadable thread…). `ready` is false until the
+  discussion, its rows and the delivery's owner are read (a failed read is
+  never "nobody"). `send` uses what was shown at the call;
   it refuses with nothing written when not ready, when the shown open
   thread is in another project than shown, or when the open is refused
   (another project's or a gone decision, re-checked in the open's
   transaction); else it reuses that thread or opens one, appends the note
-  and sends it; a link or membership changed since it was shown leaves the
+  and sends it; a link or row changed since it was shown leaves the
   note saved and sends nothing. Results: `{ok: true,
   threadRef}` only for a recorded `accepted_by_bus` (or an earlier accepted
   admission); `{ok: false, saved: true, message}` for a saved note not sent
@@ -1063,7 +967,7 @@ expansion and scrolling the last table column into view inside the comment.
   rendered view has an identity of its own (`choice`: exact rows, a whole
   section or words in a block, with the full source text of its lines as its
   evidence, kept apart from the stored anchor, which may be cut), and drafts
-  and recipient choices are kept by it: by that one occurrence, never by
+  are kept by it: by that one occurrence, never by
   line numbers or by identical text, so exact rows and a whole section stay
   apart on the same lines. Choices belong to one reader's visit of the
   file: its host's focus carries them, above the view switch, so a view
@@ -1096,7 +1000,11 @@ expansion and scrolling the last table column into view inside the comment.
   the words (markup characters ignored; the whole block when they cannot be
   placed) with the exact `quote`. Open, located comments with a quote stay
   highlighted (CSS Custom Highlight API, no element added); clicking the
-  highlighted words opens their thread. A mark opens `FileCommentPanel` in the reader's side
+  highlighted words opens their thread. Files uses the review Notes header, status filters and
+  desktop float/dock preference. Filters affect the file list, not the anchored draft.
+  Quote or source anchor, line range and owner context accompany the full-width
+  growing composer; mention ink wraps with its textarea. Phone keeps the sheet.
+  A mark opens `FileCommentPanel` in the reader's side
   pane: the block's threads through `CommentThreads` (`presentation:
   "discussion"`, `marks`, `threadFilter` to that block, `scope` per placement), a
   line per drifted or edited comment with its original anchor (a warning or
@@ -1112,8 +1020,8 @@ expansion and scrolling the last table column into view inside the comment.
   repeat a mark into it, keeping each as hover and screen-reader text: the
   folded summary is a count pill, the last author's avatar and two lines of
   its text; the thread head drops Open and the count; the user's name folds
-  into the avatar and the comment alias into the time's hover; Not sent,
-  Retry and Details become a warning, retry and info mark; an unsent
+  into the avatar and the comment alias into the time's hover; Not sent and
+  Details become a warning and info mark; an unsent
   comment's send shows the target's identicon; Send shows a send mark and the
   target's name; the saved line is spoken only. Below a 44rem `file-viewer`
   container (the side panel) the panel reflows under the document, both full
@@ -1129,14 +1037,20 @@ expansion and scrolling the last table column into view inside the comment.
   successful answer that the file is in no project (`projectId: null`)
   permits the fallback to the window's active project (the projects rail's
   `activeProjectIdForRail`: the main surface's project, or its chat
-  session's), with its manager preselected, and a new thread's subject then
-  names that project (`projectId`). A failed observation, an answer that
+  session's), and a new thread's subject then names that project
+  (`projectId`); its manager is no default (Owner's routing rule). A failed observation, an answer that
   does not say (`projectId` undefined) or a port that cannot observe is not
   "no project": the reader keeps the last answer for the file, and before
-  any answer it offers no agent. With neither project, comments are saved
-  here only. A saved comment of a thread with no project (TH-9) is sent
-  like any saved comment: tick an exact agent of the file's project, then
-  its "Send TH-n#m to <name>"; the store adopts the file's owner (C39).
+  any answer it offers no agent. With neither project and no file owner,
+  comments are saved here only unless they mention an agent. Who a file
+  comment goes to is Owner's routing rule: the file's assigned owner
+  (`ownerLinkId`) plus the agents it mentions, the owner's chip first. The
+  projectless file comment thread uses the same composer (mention list,
+  in-field chips, owner chip first); the panel's "Draft · goes to @owner ▾"
+  / "Draft · needs owner" pill is retired (2026-12-10), and the reader's
+  header Owner chip remains the file-owner control. A saved comment of a
+  thread with no project (TH-9) is sent like any saved comment, to its own
+  recipients by the same rule; the store adopts the file's owner (C39).
   `FileChangeLog` (the same side pane, opened from the
   reader's toolbar, the panel header or a drifted comment's `FC-<n>` chip)
   lists `listFileChanges`: when, +added/−removed, the bounded diff, and a
@@ -1161,7 +1075,7 @@ expansion and scrolling the last table column into view inside the comment.
   `STORE_DETAILS_LABEL` ("Why comments are read-only"), in
   `commentFormat.ts`.
 
-In full and card discussions, a recognised agent’s name, avatar and preview actions open the thread project’s Fleet chat. The stored relay author ID must match a single project Fleet target, including across Gateway sources. For a local script that recorded its speaker name as its ID, the stored link label and live Fleet label must both match that name uniquely. In both cases the link must already have existed when the comment was written. Missing, ambiguous or replaced links leave the author display-only. A stored recipient also requires its exact source and target. Provenance and recipient-editing controls retain their own actions.
+In full and card discussions, a recognised agent’s name, avatar and preview actions open the thread project’s Fleet chat. The stored relay author ID must match a single project Fleet target, including across Gateway sources. For a local script that recorded its speaker name as its ID, the stored link label and live Fleet label must both match that name uniquely. In both cases the link must already have existed when the comment was written. Missing, ambiguous or replaced links leave the author display-only. A stored recipient also requires its exact source and target. Provenance controls retain their own actions.
 
 ### Ticket and decision reference peeks
 
@@ -1173,8 +1087,8 @@ single reply field appends a local comment to the exact thread. On an open subje
 with no threads, the first Post starts the discussion. Opening a peek or its
 discussion never creates a thread. A closed subject or thread retains readable
 history. Posting requires an open destination. A committed append shows Posted.
-The full discussion owns recipient selection, explicit agent sending and delivery
-receipts. A failed append retains its draft. If the first thread opened before
+Compact discussions share the full discussion's routing (owner plus authored
+mentions), agent sending and delivery receipts. A failed append retains its draft. If the first thread opened before
 the append failed, retry uses that thread. Switching subjects or comment-store
 owners starts a separate visit. Clicking the Discussion toggle, tabbing out
 with a draft, or a temporary alias lookup failure preserves the text for the
@@ -1192,15 +1106,16 @@ compact comment reader and reply implementation for decision rows and reference
 peeks. It resolves the exact task or decision subject, reads the count without
 opening a thread, and creates a first thread only when the person posts.
 Needs you ticket, install and discussion rows host the Ticket Rail's
-`CommentThreads` (`presentation="card"`) with `useProjectCommentDelivery`
-(including `askerId` for exact-id asking-agent preselection), giving recipient
-selection, explicit C40 delivery and receipts in place while keeping no-project
-tickets honestly save-only (`NO_PROJECT_REASON`). `SubjectDiscussionProvider`
-owns both compact-discussion and `CommentThreads` UI state (unsent drafts,
-explicit recipient choices and selected thread state) for the current runtime,
+`CommentThreads` (`presentation="card"`) with `useProjectCommentDelivery`,
+giving Owner's routing rule (the owner plus each comment's mentions; the
+asking agent only if mentioned), C40 delivery and receipts in place while
+keeping no-project tickets with no owner and no mention save-only
+(`NO_PROJECT_REASON`). `SubjectDiscussionProvider`
+owns both compact-discussion and `CommentThreads` UI state (unsent drafts
+and selected thread state) for the current runtime,
 comments port and subject above collapsible row and inspector boundaries.
 Collapsing a row or switching inspected rows keeps each subject's unsent draft
-and recipient/thread selection; changing runtime, comments port or subject
+and thread selection; changing runtime, comments port or subject
 fences it so drafts never bleed into another owner. For
 `InlineSubjectDiscussion`, Escape clears the active unsent draft, closes the
 discussion and returns focus to Discuss before the surrounding row can close.
@@ -1210,7 +1125,7 @@ that discussion only. The answer and decided state stay intact (T-392).
 
 The bundled `useDecisionOutcomeSender` door uses the project's existing C35
 provider delivery to tell the kind-qualified asking agent directly. It does
-not append a discussion comment or register discussion membership. C43 freezes
+not append a discussion comment or register a thread recipient row. C43 freezes
 the current answer, exact linked recipient, message and idempotency key before
 sending; accepted-by-bus receipts never imply the recipient read the message.
 Failed/unknown receipts retain the frozen message for a retry. Identity ids
@@ -1261,24 +1176,42 @@ replacing live state, refuse when unsaved local edits exist, and preserve
 disk-baseline signature and encryption protections. Legacy overlay versions
 (`edits.length > 0`) cannot be restored as raw PDF bytes.
 
-**Send marked pages** (T-1035) sends one message with the visible, open unsent
-PDF marks in their actual pin order. It uses the selected owner or project's
-linked recipient. Same-machine sends capture only the visible document area in
-the workbench, with the numbered mark boxes and rendered drawings/highlights,
-without the toolbar, thumbnails, comment card or floating edit controls. PDF
-edits are saved and their exact rendition recorded before dispatch. An off-machine
-recipient receives the comments with an explicit image-not-delivered status.
-Retry uses the already prepared message and image reference without taking a
-new capture or changing owners.
+**Save, then Send** (T-1035 slices 1–2; routing per Owner's rule of
+2026-12-10). On PDF and HTML review, saving a note or reply only stores it; it
+never sends or captures, even when it names an agent. The saved text leads with
+the file owner's `@name` (`withOwnerLead`), and mentions are read by the shared
+tokenizer (`mentionSpans`). One **Send island** (`ReviewSendIsland`, the same
+one Mock-ups use, C47 N2) sends every waiting note. Since T-981's
+simplification (Owner 2026-12-10) each note is sent on its own through the one
+send path (`sendComment`, "Sending to an agent"): at Send, from live data, to
+the file's assigned owner (exact id, if live) plus the agents THAT note's text
+@mentions, one ordinary Nexus send each, the text only, with Nexus's result
+shown per recipient and no Retry. There is no project-manager or
+linked-recipient fallback, and the thread's earlier mentions do not route a
+later entry. The PDF toolbar's "Send marked pages", the PDF card's "Save &
+Send" and the HTML footer's "Send visible notes" and picker are retired, and so
+are the shared admission of a note's audience (`direct_review_recipients`), the
+durable review batch and its Retry candidates. A project file's assigned owner
+routes its notes as a standalone file's does, and a saved reply is owner-led
+like a new note. Notes on an older rendition remain available to inspect but
+cannot be sent. HTML replies return a revised review rendition, not an
+in-place PDF tracked suggestion.
 
-The HTML **Send visible notes** action uses the same one-message contract and
-clips to the rendered HTML document, excluding the editing controls and notes
-rail. Older renditions remain available to inspect but cannot be sent by this
-action. HTML replies return a revised review rendition, not an in-place PDF
-tracked suggestion. Image review retains its existing text sends.
+**Screenshots are out of T-981.** No send carries a screenshot or attachment;
+the island camera and the comment-box camera are not part of the send (T-1035
+is to be rebuilt on top of the simple send). Image review retains its existing text sends.
 
-Saving a note writes locally. Send uses the chosen linked agent in the file’s
-project and freezes the admitted audience for retries. A bus receipt shows
+The Send island is file-owned, as in C47 N2: it belongs to the file under
+review, identified by its path. Re-selecting the same path (the Explorer's
+`fileVisit` advancing) keeps the island and any in-flight send, which completes
+this island. A different path retires an in-flight send's presentation: the new
+file's island starts idle, and the old send never changes its phase; the old
+send's receipt is still recorded for its own file.
+Enforcement: `FileReviewHost.test.tsx` and `PdfUnifiedEditor.test.tsx`
+(T-1035 r1.2 cases); the routing rule, the owner's lead and the shared
+tokenizer: `src/ui/features/comments/mentionRoutingEnforcement.test.tsx`.
+
+Send freezes the admitted audience for retries. A bus receipt shows
 the note awaiting a return. A version-bearing reply to that discussion makes
 the return available to inspect, accept, or follow up. An edited anchor
 can be kept against the newer rendition.
@@ -1286,9 +1219,8 @@ can be kept against the newer rendition.
 ## Synthetic file ownership and batch send (T-660)
 
 The Files reader exposes a one-click `Owner` chip (`FileOwnerChip`) in the
-header and a Batch Send Bar (`FileOwnershipBar`) when unsent drafts exist,
-backed by `CommentsPort.getFileOwner` / `setFileOwner` / `listFileUnsent` /
-`prepareDeliveryBatch` / `recordBatchReceipt`:
+header and a Send bar (`FileOwnershipBar`) when unsent drafts exist,
+backed by `CommentsPort.getFileOwner` / `setFileOwner` / `listFileUnsent`:
 
 - **Exact owner resolution:** when a stored agent owner carries a persisted
   exact `recipient` identity, `resolveOwnerTarget` matches only that exact
@@ -1297,38 +1229,40 @@ backed by `CommentsPort.getFileOwner` / `setFileOwner` / `listFileUnsent` /
   reserved for genuinely unbound legacy `.mockup-owner` records and requires a
   unique match within the active project's linked targets.
 - **Individual compose vs Batch Send:** when ownership has settled to a live
-  linked agent owner, `useFileOwnership` sets `askerLinkId` to that owner so
-  individual comments default to it; when settled as human (`Owner`),
-  unassigned, or owner-not-found, `ownerDelivery` clears automatic PM/assignee
-  defaults so individual comments never auto-ping an unintended agent.
-- **Safe batch delivery:** `sendFileCommentsBatch` validates the 20,000-
-  character send limit before admitting any entry, reads full recipient context
-  (`listRecipientContext`, including removed tombstones) to prepare
-  `expectedMembership` identically to individual C40 Send, admits each eligible
-  unsent entry under C39/C40 preconditions, ratifies or replays one immutable
-  durable batch via `prepareDeliveryBatch` (skipping `delivery.send` when
-  already `accepted_by_bus`), delivers one Nexus DM with the bounded
-  `[A-Za-z0-9._:-]{1,128}` key, and records one atomic batch receipt across all
-  members via `recordBatchReceipt`.
+  linked agent owner, `useFileOwnership` sets `ownerLinkId` to that owner, so
+  every individual comment goes to it plus the agents it mentions (Owner's
+  routing rule); when settled as human (`Owner`), unassigned, or
+  owner-not-found, `ownerLinkId` is `null` and a comment goes only to the
+  agents it mentions (none: saved only), never to a project manager or
+  assignee by default.
+- **Send of saved drafts (T-981 simplified, Owner 2026-12-10):** the bar's
+  Send sends EACH waiting draft through the one send path (`sendComment`):
+  that draft's owner (the file owner, by exact id, if live at Send) plus the
+  agents its own text @mentions, one ordinary Nexus send each, the text only,
+  with Nexus's result shown per recipient. The T-660 durable batch
+  (`sendFileCommentsBatch`, `prepareDeliveryBatch`, `recordBatchReceipt`, the
+  batch message and key, the frozen-owner partitions, Retarget and "clear
+  stuck") is retired.
 
 
 ### Owner selection for standalone Editor files (T-1034)
 
 The Editor uses the same `FileOwnerChip`, `useFileOwnership` controller and
 persisted `file_owners` record for comments and review prompts. Once the file
-is confirmed outside all project roots, the picker offers current local and
+is confirmed outside all project roots, the Owner chip's owner picker offers current local and
 peer agents from the provider's roster, including agents with no project
 link. Peer labels include the node. The file's explicitly assigned owner is
-the default for sending comments and edit requests. There is no implicit
-choice of the first agent or the active project's manager. The owner follows
+the owner every comment and edit request goes to (plus the agents a comment
+mentions). There is no implicit choice of the first agent or the active
+project's manager. The owner follows
 the file path when switching tabs or reopening a document.
 
-Sending through a roster owner does not change thread membership. Unassigned
+Sending through a roster owner registers no standing thread recipient. Unassigned
 and human-owned files still accept local notes. An unresolvable stored owner
-stays named but does not route a send to a namesake. Already admitted comments
-keep their original destination. Individual Retry looks up that frozen exact
-endpoint in the live roster, not the new-send choices, and reuses its original
-message and dispatch key. Existing review pins on external files keep the
+stays named but does not route a send to a namesake: the owner is checked by
+its exact id against the live roster at Send, and an id that is not live gets
+nothing and is shown not reachable. There is no Retry. Existing review pins on external files keep the
 project and exact audience recorded on their threads. The file-level owner
 only routes projectless sends, regardless of the active workspace. Files in
-project roots retain their existing picker and project-authorized delivery.
+project roots use their assigned file owner (the header Owner chip) and
+project-authorized delivery; there is no recipient picker.

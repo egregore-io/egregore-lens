@@ -899,6 +899,45 @@ class NexusConfigureOptionArgs(_ExactSessionArgs, _GatewaySelectorArgs):
     value: StrictStr = Field(min_length=1, max_length=1024)
 
 
+class NexusForkSessionArgs(_ExactSessionArgs, _GatewaySelectorArgs):
+    expected_gateway_url: StrictStr | None = Field(default=None, alias="expectedGatewayUrl")
+    message_id: StrictStr | None = Field(default=None, alias="messageId")
+    message_ordinal: StrictInt | None = Field(default=None, alias="messageOrdinal", ge=0)
+    native_message_id: StrictStr | None = Field(default=None, alias="nativeMessageId")
+    native_turn_id: StrictStr | None = Field(default=None, alias="nativeTurnId")
+    cwd: StrictStr | None = None
+    label: StrictStr | None = None
+    mode: StrictStr | None = None
+
+
+class NexusRewindSessionArgs(_ExactSessionArgs, _GatewaySelectorArgs):
+    expected_gateway_url: StrictStr | None = Field(default=None, alias="expectedGatewayUrl")
+    message_id: StrictStr | None = Field(default=None, alias="messageId")
+    message_ordinal: StrictInt | None = Field(default=None, alias="messageOrdinal", ge=0)
+    native_message_id: StrictStr | None = Field(default=None, alias="nativeMessageId")
+    native_turn_id: StrictStr | None = Field(default=None, alias="nativeTurnId")
+    target_prompt_text: StrictStr | None = Field(default=None, alias="targetPromptText")
+    steps_from_newest: StrictInt | None = Field(default=None, alias="stepsFromNewest", ge=0)
+    context_only: bool = Field(default=True, alias="contextOnly")
+    reason: StrictStr | None = None
+
+
+class NexusSessionHistoryResult(BaseModel):
+    model_config = ConfigDict(populate_by_name=True, extra="allow")
+
+    session_id: StrictStr = Field(alias="sessionId")
+    agent_id: StrictStr = Field(alias="agentId")
+    agent_name: StrictStr = Field(alias="agentName")
+    parent_session_id: StrictStr = Field(alias="parentSessionId")
+    fork_kind: StrictStr = Field(alias="forkKind")
+    harness: StrictStr
+    original_preserved: bool = Field(default=True, alias="originalPreserved")
+    in_place: bool = Field(default=False, alias="inPlace")
+    native_session_id: StrictStr | None = Field(default=None, alias="nativeSessionId")
+    previous_native_session_id: StrictStr | None = Field(default=None, alias="previousNativeSessionId")
+    warnings: list[StrictStr] = Field(default_factory=list)
+
+
 class NexusConfigureModelResult(ConfigureSessionModelResult):
     @model_serializer
     def _serialize_configuration(self) -> dict[str, Any]:
@@ -1272,7 +1311,7 @@ class NexusAgentLifecycleArgs(_GatewaySelectorArgs):
         return self
 
 
-class NexusAgentLaunchArgs(_Camel):
+class NexusAgentLaunchArgs(_GatewaySelectorArgs):
     model_config = ConfigDict(
         populate_by_name=True, serialize_by_alias=True, extra="forbid"
     )
@@ -1290,6 +1329,16 @@ class NexusAgentLaunchArgs(_Camel):
     #: this rides agent metadata ({"lens":{"project":...}}), never the
     #: daemon's project namespace.
     project: str | None = None
+    expected_source_generation: StrictStr | None = Field(
+        default=None, alias="expectedSourceGeneration", min_length=1
+    )
+
+    @model_validator(mode="after")
+    def _require_reviewed_gateway(self):
+        if self.expected_source_generation and not self.expected_gateway_url:
+            raise ValueError("A launch source generation requires a Gateway.")
+        return self
+
     #: Headless = ACP + MCP, no TUI (wire: Mode toggle; default headed PTY).
     headless: bool = False
     node: StrictStr | None = None

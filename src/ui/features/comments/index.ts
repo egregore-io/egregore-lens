@@ -19,3 +19,25 @@ export type {
   CommentDeliveryOutcome,
   CommentDeliveryTarget,
 } from "@/ports/comments/CommentDeliveryPort";
+// The file-reader comment parts, for Nerve Center page comments (iteration 6,
+// lane A4): extensions reach them only through the host's one comments door.
+export {
+  canSend,
+  FileChangeLog,
+  FileCommentPanel,
+  FileOwnerChip,
+  FileOwnershipBar,
+  formatOwnerDisplay,
+  HUMAN_OWNER_DEFAULT,
+  resolveOwnerTarget,
+  useFileComments,
+  useFileOwnership,
+  type FileCommentFocus,
+  type FileCommentMark,
+  type FileCommentsState,
+  type FileOwnershipController,
+  type SourceBlock,
+} from "./fileReader";
+export { sendComment, resolveCommentRecipients, allTargetsOf } from "./sendComment";
+export { blockForLine, blockPlacement, selectionPlacement, sourceLines, threadInBlock } from "./fileComments";
+export { useRuntimeCommentsPort } from "@/ports/comments/runtimeCommentsPort";

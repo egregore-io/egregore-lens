@@ -31,7 +31,9 @@ export type CommentFileBlockKind =
   | "html"
   | "rule"
   | "math"
-  | "block";
+  | "block"
+  /** A component tag on a Nerve Center page (`<TicketClose …>`), anchored by its tag text. */
+  | "component";
 
 /**
  * Where a new file comment is placed (crit's model): 1-based inclusive
@@ -173,12 +175,16 @@ export type CommentFileLastWriterView = {
   projectId: string | null;
 };
 
-/** Resolved file ownership stored in Lens's own database (with legacy .mockup-owner fallback). */
+/**
+ * Resolved file ownership stored in Lens's own database. While no owner was
+ * ever set, a Markdown page's header `author:` (`page_author`) and then the
+ * legacy .mockup-owner sidecar stand in. A cleared owner reads `none`.
+ */
 export type CommentFileOwnershipView = {
   path: string;
   storageKind: "record";
   owner: CommentFileOwnerView | null;
-  source: "record" | "mockup_owner" | "none";
+  source: "record" | "page_author" | "mockup_owner" | "none";
   projectId: string | null;
   explicitlyCleared?: boolean;
   lastWriter?: CommentFileLastWriterView | null;
@@ -327,6 +333,8 @@ export type CommentEntryView = {
   provenance: CommentProvenance;
   body: string;
   createdAt: number;
+  /** Recorded display labels for project filtering only, never delivery targets. */
+  agentMentions?: { projectId: string; label: string }[];
   /** Empty until the comment is admitted for delivery. */
   delivery: CommentDeliveryView[];
 };

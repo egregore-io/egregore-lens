@@ -69,9 +69,22 @@ async function flush() {
   });
 }
 
-// Done starts folded in the List view; open it so its rows can be read.
-function unfoldAll(): void {
-  for (const fold of screen.queryAllByRole("button", { name: /^Unfold / })) fireEvent.click(fold);
+function readyTicket() {
+  const ready = item("a1", {title:"Wire it", ref:"T-1", status:"ready", updatedAt:3});
+  backend.table.set("a1", ready);
+  return ready;
+}
+
+async function confirmClose() {
+  await flush();
+  fireEvent.click(await screen.findByRole("button", {name:"Close Wire it…"}));
+  return screen.findByRole("button", {name:"Close as Done"});
+}
+
+async function chooseBacklog() {
+  await flush();
+  fireEvent.keyDown(await screen.findByRole("button", {name:/^Change status of Wire it/}), {key:"Enter"});
+  fireEvent.click(await screen.findByRole("menuitem", {name:"Backlog"}));
 }
 
 beforeEach(() => {
@@ -150,16 +163,18 @@ it("witness: a dashboard completion from A1 cannot cache into A2 after reinstall
   const {readActionBoardItems} = await import("@/ui/extensions/action-board/actionBoardStore");
   const {registerActionBoardDashboardWidget} = await import("@/ui/extensions/action-board/ActionBoardDashboardWidget");
   const {builtInColumns} = await import("@/ui/extensions/action-board/actionBoardColumns");
+  const ready = readyTicket();
   let answer!: (row:PersistedActionItem)=>void;
-  const update = vi.fn(() => new Promise<PersistedActionItem>(r => answer = r));
-  const a = createTestRuntime({actionItems:{...domainActionItemsRuntime(),listColumns:async scope => builtInColumns(scope),update},comments:domainCommentsRuntime()});
+  const closeBoardItem = vi.fn(() => new Promise<{ok:true; canonicalItem:PersistedActionItem}>(r =>
+    answer = canonicalItem => r({ok:true, canonicalItem})));
+  const a = createTestRuntime({actionItems:{...domainActionItemsRuntime(),listColumns:async scope => builtInColumns(scope),closeBoardItem},comments:domainCommentsRuntime()});
   installLensRuntime(a);
   let Widget!: React.ComponentType<any>;
   registerActionBoardDashboardWidget({dashboardWidgets:{register:(c:any)=>Widget=c.Render}} as any);
-  render(<Widget actions={[item("a1",{title:"Wire it"})]} projects={[]} scope={{kind:"project",projectId:"p1"}} onOpenProject={vi.fn()}/>);
+  render(<Widget actions={[ready]} projects={[]} scope={{kind:"project",projectId:"p1"}} onOpenProject={vi.fn()}/>);
   await flush();
   fireEvent.click(await screen.findByRole("checkbox",{name:'Mark "Wire it" done'}));
-  expect(update).toHaveBeenCalledOnce();
+  await waitFor(() => expect(closeBoardItem).toHaveBeenCalledOnce());
   act(()=>{installLensRuntime(createTestRuntime());installLensRuntime(a);});
   await act(async()=>answer(item("a1",{title:"private A1 reply",status:"done"})));
   expect(readActionBoardItems().some(i=>i.title === "private A1 reply")).toBe(false);
@@ -190,12 +205,12 @@ it("review: a title composed on A cannot create in B when Enter follows the swit
   expect(createB.mock.calls.map(([r]) => [r.title, r.parent_id])).toEqual([]);
 });
 it("review: a displayed A row cannot mark a same-id B ticket done before repaint", async () => {
-  const updateB = vi.fn(async (id: string) => item(id));
-  render(<GlobalBoard initial={{projectId: "p1", project: "Project One"}} />);
-  await flush();
-  const button = await screen.findByRole("button", { name: "Mark Wire it done" });
+  readyTicket();
+  const updateB = vi.fn();
+  render(<GlobalBoard initial={{view:"list", projectId: "p1", project: "Project One"}} />);
+  const button = await confirmClose();
   act(() => {
-    installLensRuntime(createTestRuntime({ actionItems: { ...domainActionItemsRuntime(), update: updateB }, comments: domainCommentsRuntime() }));
+    installLensRuntime(createTestRuntime({ actionItems: { ...domainActionItemsRuntime(), update: updateB, closeBoardItem:updateB }, comments: domainCommentsRuntime() }));
     fireEvent.click(button);
   });
   await flush();
@@ -230,7 +245,7 @@ it("independent: the real assistant planner does not cross the visit during prof
   await pending.catch(()=>{});
   expect([saveBundle.mock.calls.length, create.mock.calls.length, sendMessage.mock.calls.length]).toEqual([0,0,0]);
 });
-const creates = () => backend.state.calls.filter((call) => call.command === "projects.action_item_create").map((call) => call.args.item as PersistedActionItem);
+const creates = () => backend.state.calls.filter((call) => call.command === "board.item_create").map((call) => call.args.item as PersistedActionItem);
 it("probe same runtime scope switch replans instead of replaying p1 remainder in p2",async()=>{
   const writes=vi.fn().mockImplementationOnce(async(r:any)=>r).mockRejectedValueOnce(new Error("busy")).mockImplementation(async(r:any)=>r);
   installLensRuntime(createTestRuntime({actionItems:{...domainActionItemsRuntime(),create:writes}, comments:domainCommentsRuntime()}));
@@ -272,12 +287,12 @@ it("probe delayed A send refusal cannot fall back to new profile, session and pr
   await pending.catch(()=>{});
   expect([saveB.mock.calls.length,create.mock.calls.length,sendMessage.mock.calls.length]).toEqual([0,0,0]);
 });
-it("independent: Projects outline reports a refused Mark done",async()=>{
+it("independent: Projects outline reports a refused Close",async()=>{
+  readyTicket();
   const update=vi.fn(async()=>{throw new Error("rejected-outline-move")});
-  installLensRuntime(createTestRuntime({actionItems:{...domainActionItemsRuntime(),update},projects:{list:domain.listProjects} as any,comments:domainCommentsRuntime()}));
+  installLensRuntime(createTestRuntime({actionItems:{...domainActionItemsRuntime(),closeBoardItem:update},projects:{list:domain.listProjects} as any,comments:domainCommentsRuntime()}));
   render(<GlobalBoard initial={{view:"projects"}}/>);
-  await flush();
-  fireEvent.click(await screen.findByRole("button",{name:"Mark Wire it done"}));
+  fireEvent.click(await confirmClose());
   await flush();
   expect(update).toHaveBeenCalled();
   expect(screen.queryByText("rejected-outline-move")).not.toBeNull();
@@ -287,26 +302,26 @@ it("independent: delayed move cannot reinsert a subsequently deleted ticket on s
   let answer!: (row:PersistedActionItem)=>void;
   const update=vi.fn((_id:string,_patch:any)=>new Promise<PersistedActionItem>(r=>answer=r));
   const remove=vi.fn(async (id:string) => {backend.table.delete(id);});
-  const ai={...domainActionItemsRuntime(),update,delete: remove,remove};
+  const ai={...domainActionItemsRuntime(),movePlanning:update,delete: remove,remove};
   installLensRuntime(createTestRuntime({actionItems:ai as any,comments:domainCommentsRuntime()}));
-  render(<GlobalBoard initial={{view:"list",projectId:"p1",project:"Project One"}}/>);
-  await flush();
-  fireEvent.click(await screen.findByRole("button",{name:"Mark Wire it done"}));
+  render(<GlobalBoard initial={kanban}/>);
+  await chooseBacklog();
+  await waitFor(()=>expect(update).toHaveBeenCalledOnce());
   await act(async()=>{await deleteActionBoardItem("a1")});
-  expect(screen.queryByRole("button",{name:"Mark Wire it done"})).toBeNull();
-  await act(async()=>answer(item("a1",{title:"Wire it",status:"done"})));
+  expect(screen.queryByText("Wire it")).toBeNull();
+  await act(async()=>answer(item("a1",{title:"Wire it",status:"backlog"})));
   await flush();
-  expect(screen.queryByRole("button",{name:"Reopen Wire it"})).toBeNull();
+  expect(screen.queryByText("Wire it")).toBeNull();
 });
 it("independent: A's delayed refusal is not displayed on B",async()=>{
   let refuse!: (error:Error)=>void;
-  const update=vi.fn(()=>new Promise((_r,j)=>refuse=j));
-  installLensRuntime(createTestRuntime({actionItems:{...domainActionItemsRuntime(),update:update as any},comments:domainCommentsRuntime()}));
-  const board=render(<GlobalBoard initial={{view:"list",projectId:"p1",project:"Project One"}}/>);
-  await flush();
-  fireEvent.click(await screen.findByRole("button",{name:"Mark Wire it done"}));
+  const update=vi.fn(()=>new Promise<PersistedActionItem>((_r,j)=>refuse=j));
+  installLensRuntime(createTestRuntime({actionItems:{...domainActionItemsRuntime(),movePlanning:update},comments:domainCommentsRuntime()}));
+  const board=render(<GlobalBoard initial={kanban}/>);
+  await chooseBacklog();
+  await waitFor(()=>expect(update).toHaveBeenCalledOnce());
   act(()=>installLensRuntime(createTestRuntime({actionItems:domainActionItemsRuntime(),comments:domainCommentsRuntime()})));
-  board.rerender(<GlobalBoard initial={{view:"list",projectId:"p1",project:"Project One"}}/>);
+  board.rerender(<GlobalBoard initial={kanban}/>);
   await act(async()=>refuse(new Error("A-only-store-refusal")));
   await flush();
   expect(screen.queryByText("A-only-store-refusal")).toBeNull();
@@ -346,26 +361,25 @@ describe("subtasks: the visit's own create door, no phantom", () => {
 
 describe("column moves: the visit's own update door, no phantom", () => {
   it("a refused move leaves the ticket where it was and says why", async () => {
-    const refusing = vi.fn(async () => { throw new Error("unknown column for this board: done"); });
+    const refusing = vi.fn(async () => { throw new Error("unknown column for this board: backlog"); });
     installLensRuntime(createTestRuntime({
-      actionItems: { ...domainActionItemsRuntime(), update: refusing },
+      actionItems: { ...domainActionItemsRuntime(), movePlanning: refusing },
       comments: domainCommentsRuntime(),
     }));
-    render(<GlobalBoard initial={{ view: "list", projectId: "p1", project: "Project One" }} />);
-    await flush();
-    fireEvent.click(await screen.findByRole("button", { name: "Mark Wire it done" }));
+    render(<GlobalBoard initial={kanban}/>);
+    await chooseBacklog();
     await waitFor(() => expect(refusing).toHaveBeenCalledTimes(1));
     expect((await screen.findByRole("alert")).textContent).toContain("unknown column for this board");
-    expect(screen.getByRole("button", { name: "Mark Wire it done" })).toBeTruthy();
-    expect(backend.table.get("a1")?.status).not.toBe("done");
+    expect(screen.getByRole("button", { name: /^Change status of Wire it: To/ })).toBeTruthy();
+    expect(backend.table.get("a1")?.status).toBe("todo");
   });
 
   it("a move on the same visit is saved and shown (positive control)", async () => {
-    render(<GlobalBoard initial={{ view: "list", projectId: "p1", project: "Project One" }} />);
-    await flush();
-    fireEvent.click(await screen.findByRole("button", { name: "Mark Wire it done" }));
-    await waitFor(() => expect(backend.table.get("a1")?.status).toBe("done"));
-    await waitFor(() => { unfoldAll(); expect(screen.getByRole("button", { name: "Reopen Wire it" })).toBeTruthy(); });
+    render(<GlobalBoard initial={kanban}/>);
+    await chooseBacklog();
+    await waitFor(() => expect(backend.table.get("a1")?.status).toBe("backlog"));
+    expect(await screen.findByRole("button", { name: "Change status of Wire it: Backlog" })).toBeTruthy();
+    expect(backend.state.updateCalls).toEqual([]);
   });
 });
 

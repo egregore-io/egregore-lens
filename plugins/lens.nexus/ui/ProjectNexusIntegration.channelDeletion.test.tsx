@@ -386,8 +386,9 @@ describe("project rail channel deletion with confirmation", () => {
     expect(screen.queryByRole("menuitem", { name: "Delete channel…" })).toBeNull();
   });
 
-  it("allows deleting an externally linked live channel without calling scoped runtimeLinkActions.remove", async () => {
+  it.each(["summary", "expanded"] as const)("%s allows deleting an externally linked live channel without calling scoped runtimeLinkActions.remove", async mode => {
     const harness = makeHarness();
+    if (mode === "expanded") harness.ui.ctx = { backend: { invoke: vi.fn() } };
     const actions: ProjectRuntimeLinkActions = {
       add: vi.fn(),
       remove: vi.fn(),
@@ -395,7 +396,8 @@ describe("project rail channel deletion with confirmation", () => {
 
     render(
       <ProjectNexusIntegrationView
-        mode="summary"
+        mode={mode}
+        {...(mode === "expanded" && { agentLaunch: { projectName: "Nexus", folders: [] } })}
         projectId="proj-1"
         runtimeLinks={[makeThreadLink("sprint-sync", { provider_id: null, integration_id: null })]}
         selectedId={null}
@@ -409,7 +411,9 @@ describe("project rail channel deletion with confirmation", () => {
     expect(screen.queryByRole("button", { name: "Actions for #sprint-sync" })).toBeNull();
 
     fireEvent.contextMenu(screen.getByRole("button", { name: /^#sprint-sync/i }));
-    fireEvent.click(await screen.findByRole("menuitem", { name: "Delete channel…" }));
+    const remove = await screen.findByRole("menuitem", { name: "Delete channel…" });
+    expect(screen.queryByRole("menuitem", { name: "Unlink" })).toBeNull();
+    fireEvent.click(remove);
     const dialog = await screen.findByRole("dialog", { name: "Delete #sprint-sync?" });
     expect(dialog.textContent).not.toContain("removes it from this project");
     fireEvent.click(within(dialog).getByRole("button", { name: "Delete channel" }));

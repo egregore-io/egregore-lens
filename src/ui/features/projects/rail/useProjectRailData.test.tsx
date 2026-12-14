@@ -192,3 +192,20 @@ it("preserves a genuine Projects error while unrelated Sessions retries run", as
     vi.useRealTimers();
   }
 });
+
+it("coalesces a burst while retiring the inventory witness immediately", async () => {
+  port.listProjects.mockReset();
+  let finish!: (value: { id: string }[]) => void;
+  port.listProjects.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }))
+    .mockResolvedValue([{ id: "latest" }]);
+  const { result, rerender } = renderHook(ready => useProjectRailData(ready), { initialProps: false });
+  rerender(true);
+  act(() => {
+    for (let i = 0; i < 5; i++) window.dispatchEvent(new CustomEvent(LENS_PROJECTS_REFRESH_EVENT));
+  });
+  expect(port.listProjects).toHaveBeenCalledTimes(1);
+  expect(result.current.projectsInventoryWitness.current).toBe(false);
+  await act(async () => finish([{ id: "obsolete" }]));
+  await waitFor(() => expect(result.current.projects[0]?.id).toBe("latest"));
+  expect(port.listProjects).toHaveBeenCalledTimes(2);
+});

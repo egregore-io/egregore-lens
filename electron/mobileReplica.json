@@ -1,4 +1,5 @@
 [
+  "board.items_list",
   "projects.action_items_list",
   "projects.action_columns_list",
   "projects.list_projects",

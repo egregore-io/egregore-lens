@@ -167,6 +167,15 @@ export type ProjectRuntimeLinkActions = Readonly<{
 }>;
 
 export type ProjectIntegrationRenderProps = {
+  /** Expanded project manager integration only. An instruction is always reviewed before launch. */
+  agentLaunch?: Readonly<{
+    projectName: string;
+    folders: readonly { id: string; label: string; path: string }[];
+    request?: { id: string; action: "launch" | "link"; initialPrompt: string };
+    onConsumed?(id: string): void;
+    onThreads?(name: string): void;
+    recentDiscussions?: readonly { id: string; title: string; ref: string; open(): void }[] | null;
+  }>;
   mode: "summary" | "expanded";
   projectId: string;
   runtimeLinks: readonly ProjectIntegrationRuntimeLink[];
@@ -388,6 +397,7 @@ export interface PluginContext {
         chatBinding?: ChatPaneBinding;
         placement?: "tab" | "split";
         moveToRegion?: boolean;
+        floating?: boolean;
         regionAffinity?: "main" | "right" | "bottom" | "left";
         /** T-910 r2.1: "Open as tab in main": a deliberate tab beside main's
          * one thing instead of in its place. */

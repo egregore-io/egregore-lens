@@ -1,4 +1,6 @@
 export type {
+  ProjectClosePolicy,
+  ProjectSyncConfig,
   Project,
   ProjectActivityEntry,
   ProjectActivityListInput,
@@ -73,6 +75,10 @@ export type {
   ActionColumnUpdateInput,
   ActionItemKind,
   BoardLink,
+  ManualBoardLink,
+  BoardActivityEvent,
+  BoardStartConflict,
+  BoardUnattributedItem,
   BoardEvent,
   BoardReviewRound,
   ActionItemsGroupIntoStoryInput,
@@ -105,6 +111,31 @@ export type {
   ActionTrackUpdateInput,
   PersistedActionItem,
 } from "../implementations/tauriDomains";
+
+export type {
+  ProjectDecisionBacklink,
+  ProjectPageKey,
+  ProjectHistoryEntry,
+  ProjectPageHistory,
+  ProjectPageDiff,
+  ProjectStatisticsSnapshot,
+  ProjectPageInventory,
+  ProjectPageEnrollment,
+  ProjectDecisionBacklinksResult,
+  ProjectDocsSearchHit,
+  ProjectDocsSearchResult,
+  ProjectPageCreateInput,
+  ProjectPageCreateResult,
+  ProjectPageMarkReadResult,
+  ProjectPageRead,
+  ProjectPageReadsResult,
+  ProjectPageTemplate,
+  ProjectPageTemplatesResult,
+  ProjectSection,
+  ProjectSectionAddInput,
+  ProjectSectionsResult,
+  ProjectSectionUpdateInput,
+} from "../implementations/projectDocs";
 
 export type {
   ProjectSkillFile,

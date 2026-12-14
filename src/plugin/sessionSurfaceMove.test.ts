@@ -44,7 +44,7 @@ import {
 import { markNavDriven } from "@/ui/workbench/contracts/conformanceGate";
 import type { LayoutPort } from "@/ports/layout/LayoutPort";
 import { PluginNavBridge } from "./registerManifestPlugins";
-import { openOrMoveBoundChatSurface } from "./sessionSurfaceMove";
+import { openOrMoveBoundChatSurface, floatBoundChatSurface } from "./sessionSurfaceMove";
 
 afterEach(() => {
   cleanup();
@@ -153,6 +153,45 @@ function allSurfaceIdsForSpecialist(state: WorkbenchLayoutState): string[] {
     )
     .map((s) => s.id);
 }
+
+describe("Float from a project or rail row", () => {
+  it("floats the exact parked session, reuses it on repeat and docks back into the rail", () => {
+    const layout = makeLayoutHarness();
+    const id = layout.openSurface(sideChatInput);
+    layout.closeRegion("right");
+    const other = layout.openSurface({
+      ...sideChatInput, surfaceId: "same-name", regionAffinity: "main", navProvenance: markNavDriven("to"),
+      chatBinding: { ...binding, target: { ...binding.target, sessionId: "s_other", agentId: "a_other" } },
+    });
+    const floats = {
+      ...layout,
+      floatSurface: vi.fn(layout.float),
+      focusFloatingSurface: vi.fn(),
+      openFloatingSurface: vi.fn(),
+    };
+    floatBoundChatSurface(floats, sideChatInput);
+    expect(layout.state.floating.map(f => f.ref.surfaceId)).toEqual([id]);
+    expect(findSurfaceRegion(layout.state, other)).toBe("main");
+    const overlay = layout.state.floating[0]!;
+    floatBoundChatSurface(floats, sideChatInput);
+    expect(floats.focusFloatingSurface).toHaveBeenCalledWith(overlay.id);
+    expect(floats.openFloatingSurface).not.toHaveBeenCalled();
+    expect(floats.floatSurface).toHaveBeenCalledTimes(1);
+    layout.dockFloatingSurface(overlay.id, "right");
+    expect(findSurfaceRegion(layout.state, id)).toBe("right");
+  });
+
+  it("opens one fresh float only for a bound conversation", () => {
+    const floats = {
+      ...makeLayoutHarness(), floatSurface: vi.fn(), focusFloatingSurface: vi.fn(), openFloatingSurface: vi.fn(),
+    };
+    const { chatBinding: _, ...unbound } = sideChatInput;
+    floatBoundChatSurface(floats, unbound);
+    expect(floats.openFloatingSurface).not.toHaveBeenCalled();
+    floatBoundChatSurface(floats, sideChatInput);
+    expect(floats.openFloatingSurface).toHaveBeenCalledWith(sideChatInput);
+  });
+});
 
 describe("openOrMoveBoundChatSurface", () => {
   // T-910 (replaces "moves an open right-rail agent session into main"):

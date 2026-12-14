@@ -70,6 +70,11 @@ import {
   createNexusSessionModelProfile,
   type NexusConversationRow,
 } from "../chatContract";
+import {
+  buildNexusSessionHistoryAddOn,
+  resolveSessionHistoryCapabilities,
+  type NexusHistoryRpcResult,
+} from "../sessionHistory";
 import { EMPTY_SESSION_MODEL_SNAPSHOT, nativeSwitchSettled } from "../sessionModelState";
 import { AgentBrief } from "../agentBrief";
 import { useRuntimeSnapshot } from "../useRuntimeSnapshot";
@@ -3122,6 +3127,91 @@ function makeLiveConversation(ui: NexusUi) {
           isUnreachablePresence(laneMember.presence),
       );
     const remoteUnreachableNode = remoteUnreachable ? remoteNodeOf(laneMember) : null;
+    const sessionHistoryAddOn = useMemo(() => {
+      if (mode !== "session" || !sessionAuthority || viewAs || remoteUnreachable) {
+        return undefined;
+      }
+      const capabilities = resolveSessionHistoryCapabilities(
+        sessionModelSnapshot.acpCatalog?.historyCapabilities,
+        harness,
+        composerRuntimeMode,
+      );
+      const baseArgs = {
+        agentId: sessionAuthority.agentId,
+        sessionId: sessionAuthority.sessionId,
+        ...(target ? { name: target } : {}),
+        ...(sessionAuthority.node ? { node: sessionAuthority.node } : {}),
+        ...(sessionAuthority.gatewayUrl ? { expectedGatewayUrl: sessionAuthority.gatewayUrl } : {}),
+      };
+      const openForkedResult = async (result: NexusHistoryRpcResult) => {
+        await ui.store.refresh();
+        if (!result.inPlace && result.sessionId && result.sessionId !== sessionAuthority.sessionId) {
+          ui.openConversation("session", result.agentName || result.sessionId, {
+            agentId: result.agentId,
+            sessionId: result.sessionId,
+            ...(sessionAuthority.node ? { node: sessionAuthority.node } : {}),
+            ...(sessionAuthority.gatewayUrl ? { gatewayUrl: sessionAuthority.gatewayUrl } : {}),
+          });
+        }
+      };
+      return buildNexusSessionHistoryAddOn({
+        capabilities,
+        rows: provedRows,
+        invokeFork: async ({
+          messageId,
+          messageOrdinal,
+          nativeMessageId,
+          nativeTurnId,
+          mode: forkMode,
+        }) => {
+          const result = await ui.ctx.backend.invoke<NexusHistoryRpcResult>("fork_session", {
+            ...baseArgs,
+            ...(messageId ? { messageId } : {}),
+            messageOrdinal,
+            ...(nativeMessageId ? { nativeMessageId } : {}),
+            ...(nativeTurnId ? { nativeTurnId } : {}),
+            ...(forkMode ? { mode: forkMode } : {}),
+          });
+          await openForkedResult(result);
+          return result;
+        },
+        invokeRewind: async ({
+          messageId,
+          messageOrdinal,
+          nativeMessageId,
+          nativeTurnId,
+          targetPromptText,
+          stepsFromNewest,
+          contextOnly,
+          reason,
+        }) => {
+          const result = await ui.ctx.backend.invoke<NexusHistoryRpcResult>("rewind_session", {
+            ...baseArgs,
+            ...(messageId ? { messageId } : {}),
+            ...(messageOrdinal !== undefined ? { messageOrdinal } : {}),
+            ...(nativeMessageId ? { nativeMessageId } : {}),
+            ...(nativeTurnId ? { nativeTurnId } : {}),
+            ...(targetPromptText ? { targetPromptText } : {}),
+            ...(stepsFromNewest !== undefined ? { stepsFromNewest } : {}),
+            contextOnly,
+            ...(reason ? { reason } : {}),
+          });
+          await openForkedResult(result);
+          return result;
+        },
+      });
+    }, [
+      mode,
+      sessionAuthority,
+      viewAs,
+      remoteUnreachable,
+      sessionModelSnapshot.acpCatalog?.historyCapabilities,
+      harness,
+      composerRuntimeMode,
+      target,
+      provedRows,
+      ui,
+    ]);
     const contract = useMemo(
       () => {
         const landings = new Map<string, string>();
@@ -3274,6 +3364,7 @@ function makeLiveConversation(ui: NexusUi) {
               }
             : {}),
           ...(sessionModelProfile ? { profile: sessionModelProfile } : {}),
+          ...(sessionHistoryAddOn ? { history: sessionHistoryAddOn } : {}),
           ...(composerTelemetry ? { telemetry: composerTelemetry } : {}),
           ...(mode === "session" && liveSubagents.length > 0
             ? {
@@ -3759,6 +3850,7 @@ function makeLiveConversation(ui: NexusUi) {
         queueSendNowGateway,
         sessionAuthority,
         sessionModelProfile,
+        sessionHistoryAddOn,
         displayTarget,
         composerTelemetry,
         liveSubagents,
@@ -5154,6 +5246,8 @@ function sameConversationRow(
     a.channel !== b.channel ||
     a.occurrenceId !== b.occurrenceId ||
     a.messageId !== b.messageId ||
+    a.nativeMessageId !== b.nativeMessageId ||
+    a.nativeTurnId !== b.nativeTurnId ||
     a.clientMessageId !== b.clientMessageId ||
     a.deliveryStatus !== b.deliveryStatus ||
     a.deliveryReason !== b.deliveryReason ||

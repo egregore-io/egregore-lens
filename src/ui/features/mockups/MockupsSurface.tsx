@@ -16,11 +16,11 @@ import { MockupNameMenu } from "./MockupNameMenu";
 import { MockupReviewHost } from "./MockupReviewHost";
 import { MockupsListView } from "./MockupsListView";
 import {
-  buildMockupApprovalUpdate,
+  buildMockupApprovalLink,
   deriveMockupState,
   findTicketByIdOrRef,
   normalizeMockupPath,
-  readMockupApproval,
+  approvalForTicket,
   sameMockupFamily,
   ticketsAttachingMockup,
 } from "./mockupApproval";
@@ -70,6 +70,12 @@ function useActiveMockupProjectId(): string | null {
   }, [layoutPort, currentSessionId, mainSurface, rightSurface, mainMeta, rightMeta]);
 }
 
+// Instance state is cloned on patch and decoded on every read. Compare the
+// document fields so a delayed update cannot replace another page or owner.
+function sameDocument(a: MockupDocument | null, b: MockupDocument | null): boolean {
+  return a?.path === b?.path && a?.ticketId === b?.ticketId && a?.sourceAgent === b?.sourceAgent;
+}
+
 const noItemRead = () => null;
 const subscribeNever = () => () => {};
 
@@ -117,7 +123,7 @@ export function MockupsSurface({ contract }: Partial<PaneContributionRenderProps
       if (instanceState) {
         const current = readMockupsSurfaceState(instanceState).doc;
         const resolved = typeof next === "function" ? next(current) : next;
-        instanceState.patch({ doc: resolved });
+        if (!sameDocument(current, resolved)) instanceState.patch({ doc: resolved });
       } else {
         setLocalDoc(next);
       }
@@ -164,8 +170,8 @@ export function MockupsSurface({ contract }: Partial<PaneContributionRenderProps
   const [headerState, setHeaderState] = useState<MockupHeaderState | null>(null);
   useEffect(() => {
     if (!index || pages.length !== 1) return;
-    setDoc((current) => current && current === doc ? { ...current, path: pages[0]! } : current);
-  }, [doc, index, pages]);
+    setDoc((current) => current && sameDocument(current, doc) ? { ...current, path: pages[0]! } : current);
+  }, [doc, index, pages, setDoc]);
   const [lookedUp, setLookedUp] = useState<{ ref: string; visit: number; ticket: PersistedActionItem } | null>(null);
 
   // Chat, tickets and Files open a mock-up here through the request store.
@@ -242,7 +248,7 @@ export function MockupsSurface({ contract }: Partial<PaneContributionRenderProps
       : catalogEntryForDoc?.ticket ?? attachedTicket;
 
   const currentVersionLabel = headerState?.versionLabel ?? (headerState ? `v${headerState.version}` : "v1");
-  const approval = linkedTicket ? readMockupApproval(linkedTicket.metadata) : null;
+  const approval = linkedTicket && doc ? approvalForTicket(linkedTicket, doc.path) : null;
   const reviewState = doc
     ? deriveMockupState({
         path: doc.path,
@@ -265,25 +271,24 @@ export function MockupsSurface({ contract }: Partial<PaneContributionRenderProps
           !latestRead.items.includes(ticket) || !ticketSource.getSnapshot().includes(ticket)) {
         throw new Error("Wait for the current Action Board ticket before recording approval.");
       }
-      const { patch, options } = buildMockupApprovalUpdate(ticket, {
+      const addLink = runtime?.actionItems?.addBoardLink;
+      if (!addLink) throw new Error("This Board does not support versioned approvals.");
+      const link = buildMockupApprovalLink(ticket, {
         path: doc.path,
-        name: mockupName(doc.path),
         versionLabel: currentVersionLabel,
         sourceHash: headerState?.sourceHash,
       });
-      const { expectedProjectId, expectedUpdatedAt, updateNote } = options;
-      if (!expectedProjectId || expectedUpdatedAt === undefined || !Number.isFinite(expectedUpdatedAt)) {
-        throw new Error("Approval requires a project ticket with a current revision.");
-      }
-      const updated = await review.save(ticket.id, patch, { expectedProjectId, expectedUpdatedAt, updateNote }, visit);
+      await addLink(link);
+      if (readMockupBoardIntegration() !== board || lensRuntimeVisitFor(runtime) !== visit) return;
+      await ticketSource.refresh();
       if (readMockupBoardIntegration() !== board || lensRuntimeVisitFor(runtime) !== visit) return;
       // The saved row arrives via the shared Action Board source. Only attach
       // the ticket to this pane if it is still showing the approved document.
       if (!doc.ticketId) {
-        setDoc((prev) => prev === doc ? { ...prev, ticketId: updated.ref ?? updated.id } : prev);
+        setDoc((prev) => prev && sameDocument(prev, doc) ? { ...prev, ticketId: ticket.ref ?? ticket.id } : prev);
       }
     },
-    [doc, board, review, runtime, visit, witnessPort, ticketSource, currentVersionLabel, headerState?.sourceHash],
+    [doc, board, review, runtime, visit, witnessPort, ticketSource, currentVersionLabel, headerState?.sourceHash, setDoc],
   );
 
   const openCatalogEntry = useCallback(

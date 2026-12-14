@@ -1,14 +1,18 @@
 // The Control Center's Documents panel: the index of a project's plans, docs
 // and reports. Opening a document adds a tab of its own (project-document);
 // the index stays where it is.
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   BookOpen,
+  ChevronRight,
+  ArrowRight,
   FileText,
   Layers3,
   Newspaper,
+  Plus,
   RefreshCw,
   Search,
+  X,
 } from "lucide-react";
 import { Button } from "@/ui/design/primitives";
 import { LoadingPlaceholder, paneTabStripShortcuts } from "@/ui/design/patterns";
@@ -25,8 +29,18 @@ import {
   projectWikiCompositionId,
   type ProjectWikiClosedPayload,
 } from "./projectWikiEvents";
+import type { ProjectNerveIndex } from "./nerveIndex";
+import { sectionLabelFrom, type NerveSectionRecord } from "./nerveHomeApi";
+import { docRefOf, nerveAge, NerveOwner, type NerveDocRef } from "./ProjectSectionPage";
+import { NerveShowcase } from "./NerveShowcase";
+import type { Appearance } from "../projects-dashboard/projectAppearance";
+import { useNerveSearch } from "./useNerveSearch";
 import {
   PROJECT_WIKI_KINDS,
+  filterNerveDocs,
+  flattenNerveDocs,
+  groupNerveDocsBySection,
+  nerveSectionOfDoc,
   groupProjectDocs,
   groupsFromProjectDocRecord,
   normalizePlanCommentCounts,
@@ -46,6 +60,9 @@ import { projectDocumentOpenInput } from "./projectDocumentTabs";
 import { ProgressTracker } from "./ProjectDocumentHeader";
 import { checklistProgress } from "./projectDocumentModel";
 import "./project-wiki.css";
+import "./nerve-home.css";
+import "./page.css";
+import "./components.css";
 
 type WikiDocsByKind = Record<ProjectWikiKind, ProjectDocSummary[]>;
 type WikiDocsState = {
@@ -167,7 +184,9 @@ export function ProjectWikiIndex({
       try {
         const planIndex = await indexProjectDocs(projectId).catch(() => null);
         const entries = await Promise.all(
-          ([...PROJECT_WIKI_KINDS, "inbox"] as Array<ProjectWikiKind | "inbox">).map((kind) =>
+          ([...PROJECT_WIKI_KINDS, "inbox"] as Array<ProjectWikiKind | "inbox">)
+            .filter(kind => !planIndex?.plans || kind !== "plans")
+            .map((kind) =>
             listProjectDocs(projectId, kind).then((result) => [
               kind,
               kind === "inbox"
@@ -623,4 +642,219 @@ function wikiKindValue(value: unknown): ProjectWikiKind | null {
   return PROJECT_WIKI_KINDS.includes(value as ProjectWikiKind)
     ? (value as ProjectWikiKind)
     : null;
+}
+
+// --- Nerve Center home (iteration 6, C-029 to C-037, C-041) -----------------
+
+/** A plan with its progress, from the project's status digest (Overview trackers). */
+export type NerveHomeTracker = Readonly<{
+  slug: string;
+  title: string;
+  status?: string;
+  openComments?: number;
+  progress: { done: number; total: number } | null;
+}>;
+
+/**
+ * The Nerve Center home: search, contributors and Recently updated alongside section tiles, then
+ * every page by title with section pills. Titles only: no file path is a label.
+ */
+export function ProjectNerveHome({
+  layout = "spotlight",
+  tools,
+  projectId,
+  projectName,
+  heading,
+  index,
+  sections,
+
+  onOpenSection,
+  onOpenDocument,
+  onNewBrief,
+  onNewReport,
+  onCreate,
+  onRefresh,
+}: {
+  projectId: string;
+  projectName?: string;
+  layout?: Appearance["nerve"]["layout"];
+  tools?: ReactNode;
+  /** Read the pages again (after a failed read). */
+  onRefresh?: () => void;
+  /** The tab's header (title, purpose, folder, Sections and templates, Create). */
+  heading: ReactNode;
+  index: ProjectNerveIndex;
+  /** The project's sections (catalogue order and labels). */
+  sections: readonly NerveSectionRecord[];
+  trackers?: readonly NerveHomeTracker[] | null;
+  onOpenSection(id: string): void;
+  onOpenDocument(ref: NerveDocRef): void;
+  /** Quick New brief (C-041): the Create dialog on the Brief template. */
+  onNewBrief(): void;
+  onNewReport?(): void;
+  onCreate(): void;
+}) {
+  const [query, setQuery] = useState("");
+  const [filter, setFilter] = useState<string>("all");
+  const search = useNerveSearch(projectId, query, { index, limit: 200 });
+  const loaded = index.total !== null;
+  const docs = useMemo(() => flattenNerveDocs(index.kinds.map((entry) => entry.docs)), [index]);
+  const groups = useMemo(
+    () => groupNerveDocsBySection(docs, sections.map((section) => String(section.id))),
+    [docs, sections],
+  );
+  const sectionLabel = (id: string) => sectionLabelFrom(sections, id);
+  const searching = Boolean(query.trim());
+  const matched = useMemo(() => {
+    if (!searching) return docs;
+    const byPath = new Map(docs.map((doc) => [doc.path, doc]));
+    return search.results.flatMap((result) => {
+      const doc = byPath.get(result.path);
+      if (!doc || doc.project_id !== projectId || doc.slug !== result.slug || doc.kind !== result.kind) return [];
+      if (result.sha256 && doc.sha256 && result.sha256 !== doc.sha256) return [];
+      return [doc];
+    });
+  }, [docs, projectId, search.results, searching]);
+  const listed = filterNerveDocs(matched, filter);
+  // Where a page matched in its text (backend search), the matching line shows under its title.
+  const snippets = useMemo(
+    () => new Map(searching ? search.results.filter((hit) => hit.match === "body").map((hit) => [hit.path, hit.snippet]) : []),
+    [search.results, searching],
+  );
+  const pillIds = ["all", ...[...groups.keys()]];
+  const countOf = (id: string) => (id === "all" ? matched.length : filterNerveDocs(matched, id).length);
+  const [browsing, setBrowsing] = useState(false);
+  const showIndex = () => {
+    setBrowsing(true);
+    requestAnimationFrame(() => results.current?.scrollIntoView?.({ block: "start" }));
+  };
+  const results = useRef<HTMLDetailsElement>(null);
+
+  return (
+    <div className="lens-nerve-home">
+      {heading}
+
+      <div className="lens-nerve-search-row">
+        <label className="lens-nerve-search">
+          <Search aria-hidden="true" className="lens-nerve-button-icon" />
+          <input
+            aria-label="Search pages"
+            type="search"
+            value={query}
+            placeholder="Search pages, tickets and authors"
+            onKeyDown={event => { if (event.key === "Enter") showIndex(); }}
+            onChange={(event) => setQuery(event.target.value)}
+          />
+          {query ? (
+            <button type="button" className="lens-nerve-search-clear" aria-label="Clear search" onClick={() => setQuery("")}>
+              <X aria-hidden="true" className="lens-nerve-button-icon" />
+            </button>
+          ) : null}
+        </label>
+        <button type="button" aria-label="Show results" onClick={showIndex}><ArrowRight size={17} /></button>
+      </div>
+
+      {!searching && (
+        <NerveShowcase layout={layout} docs={docs} groups={groups} sections={sections} loaded={loaded}
+          failed={Boolean(index.failed)} projectName={projectName} onOpenSection={onOpenSection}
+          onOpenDocument={onOpenDocument} onCreate={onCreate} />
+      )}
+
+      <details className="lens-nerve-index" ref={results} open={searching || browsing || !loaded || !docs.length}
+        onToggle={event => { if (!searching && loaded && docs.length) setBrowsing(event.currentTarget.open); }}>
+        <summary>All pages</summary>
+        <section className="lens-nerve-docs" aria-label="Pages">
+          <div className="lens-nerve-docs-head">
+            {tools}
+            <div className="lens-nerve-pills" role="group" aria-label="Filter pages by section">
+              {pillIds.map((id) => (
+                <button
+                  key={id}
+                  type="button"
+                  className="lens-nerve-pill"
+                  aria-pressed={filter === id}
+                  onClick={() => setFilter(id)}
+                >
+                  {id === "all" ? "All" : sectionLabel(id)} <b>{loaded ? countOf(id) : ""}</b>
+                </button>
+              ))}
+            </div>
+            {onNewReport && <Button size="sm" variant="ghost" onClick={onNewReport}>24-hour report</Button>}
+            <Button size="sm" variant="outline" onClick={onNewBrief}>
+              <Plus aria-hidden="true" className="lens-nerve-button-icon" />
+              New brief
+            </Button>
+          </div>
+          {searching && search.truncated ? (
+            <p className="lens-nerve-quiet">More pages may match. Add a word to narrow the search.</p>
+          ) : null}
+          {!loaded && index.failed ? (
+            <div className="lens-nerve-empty lens-nerve-card" role="alert">
+              <b>Could not read this project's pages.</b>
+              {onRefresh ? (
+                <Button size="sm" variant="outline" onClick={onRefresh}>
+                  <RefreshCw aria-hidden="true" className="lens-nerve-button-icon" />
+                  Try again
+                </Button>
+              ) : null}
+            </div>
+          ) : !loaded ? (
+            <LoadingPlaceholder className="lens-nerve-empty" label="Loading pages..." />
+          ) : searching && search.status === "loading" ? (
+            <LoadingPlaceholder className="lens-nerve-empty" label="Searching..." />
+          ) : listed.length ? (
+            <ul className="lens-nerve-card lens-nerve-doc-list" aria-label={filter === "all" ? "All pages" : `${sectionLabel(filter)} pages`}>
+              {listed.map((doc) => (
+                <li key={doc.path}>
+                  <button type="button" className="lens-nerve-doc-row" onClick={() => onOpenDocument(docRefOf(doc))}>
+                    <NerveOwner doc={doc} showName={false} />
+                    <span className="lens-nerve-recent-main">
+                      <span className="lens-nerve-row-title">{doc.title}</span>
+                      {snippets.has(doc.path) && <span className="lens-nerve-row-snippet">{snippets.get(doc.path)}</span>}
+                      <span className="lens-nerve-row-update">
+                        {doc.last_author && <span className="lens-nerve-last-writer">{doc.last_author}</span>}
+                        {doc.added != null && doc.removed != null && (
+                          <span className="lens-nerve-changes"><b>+{doc.added}</b> −{doc.removed}</span>
+                        )}
+                      </span>
+                    </span>
+                    <span className="lens-nerve-section-chip">{sectionLabel(nerveSectionOfDoc(doc))}</span>
+                    <span className="lens-nerve-row-time">{nerveAge(doc.updated_at)}</span>
+                    <ChevronRight aria-hidden="true" className="lens-nerve-row-chevron" />
+                  </button>
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <div className="lens-nerve-empty lens-nerve-card">
+              <b>
+                {searching
+                  ? `No pages match “${query.trim()}”`
+                  : docs.length
+                    ? `No ${sectionLabel(filter).toLowerCase()} yet`
+                    : "No pages yet"}
+              </b>
+              {searching || filter !== "all" ? (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() => {
+                    setQuery("");
+                    setFilter("all");
+                  }}
+                >
+                  Show all pages
+                </Button>
+              ) : (
+                <Button size="sm" variant="outline" onClick={onCreate}>
+                  <Plus aria-hidden="true" className="lens-nerve-button-icon" />
+                  Create a page
+                </Button>
+              )}
+            </div>
+          )}
+        </section>
+      </details>
+    </div>
+  );
 }

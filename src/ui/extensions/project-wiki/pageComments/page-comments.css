@@ -1,0 +1,261 @@
+/* Page comments and owner on a Nerve Center page (iteration 6, lane A4: C-056 to C-058). */
+
+.lens-page-comments {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-areas:
+    "body"
+    "bar";
+  gap: var(--lens-space-4);
+  min-width: 0;
+}
+
+.lens-page-comments[data-panel-open="true"] {
+  grid-template-columns: minmax(0, 1fr) minmax(260px, 340px);
+  grid-template-areas:
+    "body side"
+    "bar bar";
+}
+
+@container (max-width: 720px) {
+  .lens-page-comments[data-panel-open="true"] {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-areas:
+      "body"
+      "side"
+      "bar";
+  }
+}
+
+.lens-page-comments-body {
+  grid-area: body;
+  position: relative;
+  min-width: 0;
+  /* Room for each block's comment button, which sits just right of the block. */
+  padding-right: calc(var(--lens-space-5) + var(--lens-space-4));
+}
+
+@container (max-width: 640px) {
+  /* Narrow: the button moves inside the block, so the gutter goes. */
+  .lens-page-comments-body {
+    padding-right: 0;
+  }
+}
+
+.lens-page-comments-side {
+  grid-area: side;
+  position: sticky;
+  top: var(--lens-space-3);
+  align-self: start;
+  max-height: calc(100vh - 160px);
+  display: flex;
+  min-height: 0;
+  border: 1px solid var(--lens-border-default);
+  border-radius: var(--lens-radius-lg);
+  overflow: hidden;
+  background: var(--lens-bg-primary);
+}
+
+.lens-page-comments-side > * {
+  flex: 1;
+  min-width: 0;
+}
+
+/* A block that carries comments: its button sits at its top right and shows on hover. */
+.lens-page-comment-block {
+  position: relative;
+}
+
+.lens-page-block-comment {
+  position: absolute;
+  top: var(--lens-space-2);
+  right: calc(-1 * var(--lens-space-5) - var(--lens-space-4));
+  display: inline-flex;
+  align-items: center;
+  gap: var(--lens-space-1);
+  min-width: 24px;
+  height: 24px;
+  padding: 0 var(--lens-space-1);
+  justify-content: center;
+  border: 0;
+  border-radius: var(--lens-radius-sm);
+  background: transparent;
+  color: var(--lens-text-muted);
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 120ms ease, background 120ms ease, color 120ms ease;
+}
+
+.lens-page-block-comment svg {
+  width: 13px;
+  height: 13px;
+}
+
+.lens-page-comment-block:hover > .lens-page-block-comment,
+.lens-page-block-comment:focus-visible,
+.lens-page-block-comment[data-has-comments="true"] {
+  opacity: 1;
+}
+
+.lens-page-block-comment:hover {
+  background: var(--lens-bg-hover);
+  color: var(--lens-text-primary);
+}
+
+.lens-page-block-comment[data-has-comments="true"] {
+  color: var(--lens-accent);
+}
+
+.lens-page-block-comment-count {
+  font-family: var(--lens-font-mono);
+  font-size: var(--lens-text-micro);
+}
+
+@container (max-width: 640px) {
+  .lens-page-block-comment {
+    right: var(--lens-space-1);
+    top: var(--lens-space-1);
+  }
+}
+
+/* Comment on selected words. */
+.lens-page-selection-comment {
+  position: absolute;
+  z-index: 2;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--lens-space-1);
+  height: 26px;
+  margin-top: var(--lens-space-1);
+  padding: 0 var(--lens-space-3);
+  border: 1px solid var(--lens-border-default);
+  border-radius: var(--lens-radius-pill);
+  background: var(--lens-bg-secondary);
+  box-shadow: var(--lens-shadow-popover);
+  color: var(--lens-text-primary);
+  font-size: var(--lens-text-xs);
+  cursor: pointer;
+}
+
+.lens-page-selection-comment svg {
+  width: 13px;
+  height: 13px;
+}
+
+.lens-page-selection-comment:hover {
+  background: var(--lens-bg-hover);
+}
+
+/* The drafts bar: N draft comments on this page, and who they go to. */
+.lens-page-comments-bar {
+  grid-area: bar;
+  position: sticky;
+  bottom: var(--lens-space-3);
+  z-index: 1;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--lens-space-3);
+  padding: var(--lens-space-2) var(--lens-space-3);
+  border: 1px solid var(--lens-border-default);
+  border-radius: var(--lens-radius-lg);
+  background: var(--lens-bg-secondary);
+  box-shadow: var(--lens-shadow-floating);
+}
+
+.lens-page-comments-bar-lead {
+  color: var(--lens-text-secondary);
+  font-size: var(--lens-text-xs);
+}
+
+.lens-page-comments-bar > .lens-file-batch-bar {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+}
+
+.lens-page-owner {
+  display: inline-flex;
+}
+
+.lens-note-review {
+  min-inline-size: 0;
+  display: grid;
+  align-content: start;
+  padding: var(--lens-space-3);
+  gap: var(--lens-space-2);
+  overflow: auto;
+  color: var(--lens-text-secondary);
+  background: var(--lens-bg-secondary);
+  font-size: var(--lens-text-sm);
+  border-radius: var(--lens-radius-lg);
+}
+.lens-note-review :is(strong, q) {
+  color: var(--lens-text-primary);
+  min-width: 0;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+}
+.lens-note-review :is(select, textarea) {
+  min-inline-size: 0;
+  max-inline-size: 100%;
+  background: var(--lens-bg-tertiary);
+  border: 0;
+  border-radius: var(--lens-radius-md);
+  font: inherit;
+  padding: var(--lens-space-2);
+  color: var(--lens-text-primary);
+}
+.lens-note-review textarea {resize: vertical}
+.lens-note-review > div {
+  display: flex;
+  gap: var(--lens-space-2);
+  align-items: center;
+  flex-wrap: wrap;
+}
+.lens-note-review [role="alert"] {flex-basis: 100%; color: var(--lens-project-orange)}
+.lens-note-tray {
+  z-index: 2;
+  position: sticky;
+  bottom: var(--lens-space-3);
+  max-height: 32vh;
+  grid-column: 1 / -1;
+  box-shadow: var(--lens-shadow-popover);
+}
+.lens-note-tray strong {flex: 1 1 12rem}
+.lens-note-tray > button {justify-self: end}
+
+.lens-page-comments-bar:has(.lens-page-saved-notes) {
+  border: 0;
+  align-items: flex-start;
+  padding: var(--lens-space-3);
+  max-height: min(20rem, 38vh);
+  overflow: auto;
+}
+.lens-page-saved-notes {
+  flex: 1 1 21rem;
+  min-inline-size: 0;
+  color: var(--lens-text-secondary);
+  font-size: var(--lens-text-xs);
+}
+.lens-page-saved-notes header,
+.lens-page-saved-notes ul {
+  display: grid;
+  padding: 0;
+  margin: 0;
+  gap: var(--lens-space-1);
+}
+.lens-page-saved-notes li {list-style:none; margin-top:var(--lens-space-2)}
+.lens-page-saved-notes li div {display:flex; align-items:center; gap:var(--lens-space-2)}
+.lens-page-saved-notes li button {color:var(--lens-accent); padding-inline:0}
+.lens-page-saved-notes strong,
+.lens-page-saved-notes p {
+  color: var(--lens-text-primary);
+  font-size: var(--lens-text-sm);
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  margin: 0;
+}

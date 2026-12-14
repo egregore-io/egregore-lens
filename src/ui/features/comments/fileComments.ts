@@ -45,7 +45,7 @@ export const ANCHOR_MAX_CHARS = 5000;
 export const QUOTE_MAX_CHARS = 1000;
 
 const BLOCK_KINDS = new Set<CommentFileBlockKind>([
-  "paragraph", "heading", "list", "table", "code", "image", "blockquote", "html", "rule", "math", "block",
+  "paragraph", "heading", "list", "table", "code", "image", "blockquote", "html", "rule", "math", "block", "component",
 ]);
 
 /**
@@ -133,6 +133,7 @@ const BLOCK_NAMES: Record<SourceBlock["kind"], string> = {
   rule: "divider",
   math: "formula",
   block: "block",
+  component: "component",
 };
 
 /** What the reader calls a rendered section of this kind. */

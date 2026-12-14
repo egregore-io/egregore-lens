@@ -836,3 +836,12 @@ CLI compares it with its requested home on its retained local CDP connection
 before board operations; an absent or mismatching witness refuses. This adds
 no offline database writer. Command grammar and prototype limits are in
 [the CLI prototype](../lens-cli-prototype.md).
+
+### T-1140 page ownership and anchors
+
+A file subject can identify a `component` block by its source lines,
+quote and revision just like a paragraph. The explicit file owner takes
+precedence. An explicit clear suppresses fallback. Otherwise a project
+page may contribute a header author as `page_author` before the existing
+mock-up fallback. The header is a suggested destination only. It never
+grants access. A Git writer label has no effect on comment routing.

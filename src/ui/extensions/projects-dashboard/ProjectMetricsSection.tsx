@@ -4,9 +4,10 @@
 // why it is missing instead of showing a number.
 import { useId, useState } from "react";
 import { ChevronDown, Gauge } from "lucide-react";
+import { Button } from "@/ui/design/primitives";
 import "./control-center-tabs.css";
 
-export function ProjectMetricsSection({ sessionCount }: { sessionCount: number | null }) {
+export function ProjectMetricsSection({ sessionCount, onStatistics }: { onStatistics?(): void; sessionCount: number | null }) {
   const [open, setOpen] = useState(false);
   const bodyId = useId();
   return (
@@ -27,6 +28,7 @@ export function ProjectMetricsSection({ sessionCount }: { sessionCount: number |
         <ChevronDown aria-hidden="true" className="lens-projects-metrics-chevron" />
       </button>
       <ProjectMetricsFigures id={bodyId} hidden={!open} sessionCount={sessionCount} />
+      {open && onStatistics && <Button variant="quiet" onClick={onStatistics}>Project statistics ↗</Button>}
     </section>
   );
 }

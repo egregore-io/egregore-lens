@@ -17,7 +17,7 @@ export type InjectedSystemNotice = {
 };
 
 const KNOWN_SYSTEM_PREFIX =
-  "stuck-watch|pm-notice|review-check-reminder|build-queue|script\\s+ok";
+  "stuck-watch|pm-notice|review-check-reminder|build-queue|auto-continue|script\\s+ok";
 
 const BRACKETED_NOTICE_RE = new RegExp(
   `^\\[(${KNOWN_SYSTEM_PREFIX})\\](?:\\s*[:\\-—]?\\s*)([\\s\\S]*)$`,

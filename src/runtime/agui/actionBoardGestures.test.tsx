@@ -82,6 +82,18 @@ function install(overrides: Record<string, unknown> = {}) {
   return runtime;
 }
 
+function readyTicket() {
+  const ready = item("a1", {title:"Wire it", ref:"T-1", status:"ready", updatedAt:3});
+  backend.table.set("a1", ready);
+  return ready;
+}
+
+async function closeDialog() {
+  await flush();
+  fireEvent.click(await screen.findByRole("button", { name:"Close Wire it…" }));
+  return screen.findByRole("button", { name:"Close as Done" });
+}
+
 const list = { view: "list", projectId: "p1", project: "Project One" };
 const kanban = { view: "kanban", projectId: "p1", project: "Project One" };
 
@@ -109,15 +121,16 @@ afterEach(async () => {
 });
 
 describe("an intent never outlives its visit", () => {
-  it("df7713: list Mark done never writes a stale rendered done id after the board has re-kinded", async () => {
-    const update=vi.fn(async (id:string,patch:Partial<PersistedActionItem>)=>item(id,patch));
-    install({update,listColumns:async(scope:string)=>builtInColumns(scope)});
+  it("df7713: a re-kinded board never receives a direct write to a rendered done id", async () => {
+    const ready = readyTicket();
+    const update = vi.fn();
+    const closeBoardItem = vi.fn().mockResolvedValue({ok:true, canonicalItem:{...ready,status:"done"}});
+    install({update,closeBoardItem,listColumns:async(scope:string)=>builtInColumns(scope)});
     render(<GlobalBoard initial={list}/>);
-    await flush();
-    const button=await screen.findByRole("button",{name:"Mark Wire it done"});
+    const button = await closeDialog();
     act(()=>{__actionColumnsTest.publish(shippedBoard("p1"));fireEvent.click(button)});
-    await flush();
-    expect(update.mock.calls.map(([,patch])=>patch.status)).not.toContain("done");
+    await waitFor(() => expect(closeBoardItem).toHaveBeenCalledOnce());
+    expect(update).not.toHaveBeenCalled();
   });
   it("df7713: list Reopen uses the new fallback after a local fallback change", async () => {
     backend.table.set("a1",item("a1",{title:"Wire it",ref:"T-1",status:"done"}));
@@ -130,12 +143,12 @@ describe("an intent never outlives its visit", () => {
     await flush();
     expect(update.mock.calls.map(([,patch])=>patch.status)).not.toContain("todo");
   });
-  it("A to B to A: a Mark done displayed on the first A visit writes nowhere", async () => {
-    const updateA = vi.fn(async (id: string) => item(id, { status: "done" }));
-    const a = install({ update: updateA });
+  it("A to B to A: a Close confirmation displayed on the first A visit writes nowhere", async () => {
+    readyTicket();
+    const updateA = vi.fn();
+    const a = install({ closeBoardItem: updateA, update: updateA });
     render(<GlobalBoard initial={list} />);
-    await flush();
-    const button = await screen.findByRole("button", { name: "Mark Wire it done" });
+    const button = await closeDialog();
     act(() => {
       install({ update: vi.fn() });
       installLensRuntime(a);
@@ -153,8 +166,8 @@ describe("an intent never outlives its visit", () => {
     const card = (await screen.findByText("Wire it")).closest("article")!;
     fireEvent.dragStart(card.querySelector("[draggable=true]")!, { dataTransfer });
     const updateB = vi.fn(async (id: string) => item(id));
-    act(() => { install({ update: updateB }); });
-    fireEvent.drop(screen.getByRole("heading", { name: "Done" }).closest("section")!, { dataTransfer });
+    act(() => { install({ movePlanning: updateB, update: updateB }); });
+    fireEvent.drop(screen.getByRole("heading", { name: "Backlog" }).closest("section")!, { dataTransfer });
     await flush();
     expect(updateB).not.toHaveBeenCalled();
   });
@@ -166,29 +179,32 @@ describe("an intent never outlives its visit", () => {
     const dataTransfer = { effectAllowed: "", setData: vi.fn(transfer.set.bind(transfer)), getData: transfer.get.bind(transfer) };
     const card = (await screen.findByText("Wire it")).closest("article")!;
     fireEvent.dragStart(card.querySelector("[draggable=true]")!, { dataTransfer });
-    fireEvent.drop(screen.getByRole("heading", { name: "Done" }).closest("section")!, { dataTransfer });
-    await waitFor(() => expect(backend.table.get("a1")?.status).toBe("done"));
+    fireEvent.drop(screen.getByRole("heading", { name: "Backlog" }).closest("section")!, { dataTransfer });
+    await waitFor(() => expect(backend.table.get("a1")?.status).toBe("backlog"));
   });
 });
 
 describe("done means the scope's done kind", () => {
-  it("Mark done moves to the project's done-kind column, never the literal done", async () => {
-    const update = vi.fn(async (id: string, patch: Partial<PersistedActionItem>) => item(id, patch));
-    install({ update, listColumns: async (scope: string) => shippedBoard(scope) });
+  it("Ready Close uses the policy writer even with a custom done-kind column", async () => {
+    const ready = readyTicket();
+    const update = vi.fn();
+    const closeBoardItem = vi.fn().mockResolvedValue({ok:true,canonicalItem:{...ready,status:"done"}});
+    install({update, closeBoardItem, listColumns: async (scope: string) => shippedBoard(scope)});
     render(<GlobalBoard initial={list} />);
-    await flush();
-    fireEvent.click(await screen.findByRole("button", { name: "Mark Wire it done" }));
-    await waitFor(() => expect(update).toHaveBeenCalled());
-    expect(update.mock.calls[0]![1]).toMatchObject({ status: "shipped" });
+    fireEvent.click(await closeDialog());
+    await waitFor(() => expect(closeBoardItem).toHaveBeenCalledExactlyOnceWith({
+      itemId:"a1", expectedUpdatedAt:3, expectedProjectId:"p1",
+    }));
+    expect(update).not.toHaveBeenCalled();
   });
 
-  it("with no done-kind column, Mark done is refused and says why", async () => {
-    const update = vi.fn(async (id: string) => item(id));
-    install({ update, listColumns: async (scope: string) => noDoneBoard(scope) });
+  it("with no done-kind column, Close is refused and says why", async () => {
+    readyTicket();
+    const update = vi.fn();
+    install({update, closeBoardItem:update, listColumns: async (scope: string) => noDoneBoard(scope)});
     render(<GlobalBoard initial={list} />);
-    await flush();
-    fireEvent.click(await screen.findByRole("button", { name: "Mark Wire it done" }));
-    expect((await screen.findByRole("alert")).textContent).toContain("no column of the done kind");
+    fireEvent.click(await closeDialog());
+    expect(await screen.findByText(/no column of the done kind/)).toBeTruthy();
     expect(update).not.toHaveBeenCalled();
   });
 });
@@ -226,19 +242,19 @@ describe("the task detail's writes carry the detail as displayed", () => {
     render(<Detail />);
     const status = await screen.findByRole("button", { name: /^Change status/ });
     fireEvent.keyDown(status, { key: "Enter" });
-    return screen.findByRole("menuitem", { name: "Done" });
+    return screen.findByRole("menuitem", { name: "Backlog" });
   }
 
   it("scratch: an already-open detail status menu cannot follow B across repaint", async () => {
     writeSelectedActionId("a1");
     const view = render(<Detail />);
     fireEvent.keyDown(await screen.findByRole("button", { name: /^Change status/ }), { key: "Enter" });
-    await screen.findByRole("menuitem", { name: "Done" });
+    await screen.findByRole("menuitem", { name: "Backlog" });
     const updateB = vi.fn(async (id: string) => item(id));
-    act(() => { install({ update: updateB }); });
+    act(() => { install({ movePlanning: updateB, update: updateB }); });
     view.rerender(<Detail />);
     await flush();
-    const remains = screen.queryByRole("menuitem", { name: "Done" });
+    const remains = screen.queryByRole("menuitem", { name: "Backlog" });
     if (remains) fireEvent.click(remains);
     await flush();
     expect(updateB.mock.calls).toEqual([]);
@@ -286,7 +302,7 @@ describe("the task detail's writes carry the detail as displayed", () => {
     const done = await openStatusMenu();
     const updateB = vi.fn(async (id: string) => item(id));
     act(() => {
-      install({ update: updateB });
+      install({ movePlanning: updateB, update: updateB });
       fireEvent.click(done);
     });
     await flush();
@@ -296,7 +312,7 @@ describe("the task detail's writes carry the detail as displayed", () => {
 
   it("a status change on the same visit is saved (positive control)", async () => {
     fireEvent.click(await openStatusMenu());
-    await waitFor(() => expect(backend.state.updateCalls.at(-1)).toEqual({ id: "a1", patch: { status: "done" } }));
+    await waitFor(() => expect(backend.table.get("a1")?.status).toBe("backlog"));
   });
 
   it("Delete displayed on A and pressed after B is installed deletes nothing on B", async () => {
@@ -327,12 +343,12 @@ describe("an opened control keeps its opening intent through rerender", () => {
     const view = render(<GlobalBoard initial={kanban} />);
     await flush();
     fireEvent.keyDown(await screen.findByRole("button", { name: /^Change status of Wire it/ }), { key: "Enter" });
-    await screen.findByRole("menuitem", { name: "Done" });
+    await screen.findByRole("menuitem", { name: "Backlog" });
     const updateB = vi.fn(async (id: string) => item(id));
-    act(() => { install({ update: updateB }); });
+    act(() => { install({ movePlanning: updateB, update: updateB }); });
     view.rerender(<GlobalBoard initial={kanban} />);
     await flush();
-    const remains = screen.queryByRole("menuitem", { name: "Done" });
+    const remains = screen.queryByRole("menuitem", { name: "Backlog" });
     if (remains) fireEvent.click(remains);
     await flush();
     expect(updateB).not.toHaveBeenCalled();
@@ -346,10 +362,10 @@ describe("an opened control keeps its opening intent through rerender", () => {
     const card = (await screen.findByText("Wire it")).closest("article")!;
     fireEvent.dragStart(card.querySelector("[draggable=true]")!, { dataTransfer });
     const updateB = vi.fn(async (id: string) => item(id));
-    act(() => { install({ update: updateB }); });
+    act(() => { install({ movePlanning: updateB, update: updateB }); });
     view.rerender(<GlobalBoard initial={kanban} />);
     await flush();
-    fireEvent.drop(screen.getByRole("heading", { name: "Done" }).closest("section")!, { dataTransfer });
+    fireEvent.drop(screen.getByRole("heading", { name: "Backlog" }).closest("section")!, { dataTransfer });
     await flush();
     expect(updateB).not.toHaveBeenCalled();
   });
@@ -357,14 +373,15 @@ describe("an opened control keeps its opening intent through rerender", () => {
   it("a fresh status menu on B after the switch moves the ticket on B (positive control)", async () => {
     const view = render(<GlobalBoard initial={kanban} />);
     await flush();
-    const updateB = vi.fn(async (id: string, patch: Partial<PersistedActionItem>) => item(id, patch));
-    act(() => { install({ update: updateB }); });
+    const updateB = vi.fn(domainActionItemsRuntime().movePlanning!);
+    act(() => { install({ movePlanning: updateB, update: updateB }); });
     view.rerender(<GlobalBoard initial={kanban} />);
     await flush();
     fireEvent.keyDown(await screen.findByRole("button", { name: /^Change status of Wire it/ }), { key: "Enter" });
-    fireEvent.click(await screen.findByRole("menuitem", { name: "Done" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Backlog" }));
     await waitFor(() => expect(updateB).toHaveBeenCalledTimes(1));
-    expect(updateB.mock.calls[0]![1]).toMatchObject({ status: "done" });
+    expect(updateB).toHaveBeenCalledWith("a1", "backlog", {expectedUpdatedAt:3, expectedProjectId:"p1"});
+    expect(backend.state.updateCalls).toEqual([]);
   });
 });
 
@@ -406,7 +423,10 @@ describe("the detail's edit form belongs to the ticket where it was opened", () 
 describe("the dashboard checkbox says why it refuses, on its own visit", () => {
   async function widget(columns: ActionColumnsResult | null, update?: (id: string, patch: Partial<PersistedActionItem>) => Promise<PersistedActionItem>) {
     // The runtime answers the board read with these columns (the widget reads its scopes).
-    install({ ...(update ? { update } : {}), ...(columns ? { listColumns: async () => columns } : {}) });
+    install({ ...(update ? { update } : {}), ...(columns ? { listColumns: async () => columns } : {}),
+      closeBoardItem: async () => ({ ok: false, code: "CLOSE_POLICY_REFUSED", message: "Project policy refused this Close" }),
+      list: async () => ({ items: [item("a1", { status: "ready" })] }),
+    });
     const { registerActionBoardDashboardWidget } = await import("@/ui/extensions/action-board/ActionBoardDashboardWidget");
     let Widget!: ComponentType<Record<string, unknown>>;
     registerActionBoardDashboardWidget({ dashboardWidgets: { register: (config: { Render: typeof Widget }) => { Widget = config.Render; } } } as never);
@@ -423,8 +443,9 @@ describe("the dashboard checkbox says why it refuses, on its own visit", () => {
   });
 
   it("a refused write says the store's reason, not only an unticked box", async () => {
-    const update = vi.fn(async () => { throw new Error("unknown column 'done' for this board"); });
+    const update = vi.fn(async (id: string) => item(id));
     fireEvent.click(await widget(builtInColumns("p1"), update));
-    expect(await screen.findByText(/unknown column 'done' for this board/)).toBeTruthy();
+    expect(await screen.findByText(/Project policy refused this Close/)).toBeTruthy();
+    expect(update).not.toHaveBeenCalled();
   });
 });

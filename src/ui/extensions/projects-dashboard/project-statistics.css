@@ -1,0 +1,127 @@
+@layer lens-features {
+  .lens-projects-dashboard:has(.project-statistics) { scrollbar-gutter: auto; }
+  .lens-projects-tab-panel:has(> .project-statistics) { max-inline-size: none; padding: 0 }
+  .project-statistics {
+    container-type: inline-size;
+    min-inline-size: 0;
+    width: 100%;
+    font-size: clamp(14px,.79cqi,19px);
+    letter-spacing: -.01em;
+    line-height: 1.48;
+    color: var(--lens-text-primary);
+    --fg: var(--lens-text-primary);
+    --dim: var(--lens-text-secondary);
+    --layer: var(--lens-bg-secondary);
+    --raised: var(--lens-bg-tertiary);
+    --tile: var(--lens-bg-tertiary);
+    --tint: color-mix(in srgb, var(--lens-project-blue) 17%, var(--layer));
+    --a: color-mix(in srgb, var(--lens-project-blue) 64%, var(--fg));
+    --cyan: color-mix(in srgb, color-mix(in srgb, var(--lens-good), var(--lens-project-blue) 26%) 68%, var(--fg));
+    --vio: color-mix(in srgb, var(--lens-project-purple) 57%, var(--fg));
+    --sun: color-mix(in srgb, var(--lens-warning) 65%, var(--fg));
+  }
+  .project-statistics h1,.project-statistics h2,.project-statistics p { margin: 0 }
+  .project-statistics button { background: none; color: inherit; border: none; font: inherit; cursor: pointer; padding: 0 }
+  .project-statistics button:focus-visible { outline: 2px solid var(--a) }
+  .project-statistics button:hover { filter: brightness(1.2) }
+  .project-statistics button[aria-pressed=true] { background: var(--raised); color: var(--fg) }
+  .project-statistics main { padding: clamp(16px,3cqi,78px); padding-top: 1.5em }
+  .project-statistics header,.project-statistics .row,.project-statistics .series,.project-statistics .range,.project-statistics nav,.project-statistics .entry,.project-statistics footer { display: flex; align-items: center; justify-content: space-between; gap: 1em }
+  .project-statistics nav { justify-content: start; font-size: .94em; gap: .7em }
+  .project-statistics header { flex-wrap: wrap; margin: 1.65em 0 }
+  .project-statistics h1 { font-size: 2.65em; font-weight: 700; line-height: 1.1; letter-spacing: -.055em }
+  .project-statistics h2 { font-size: 1.26em; font-weight: 610; letter-spacing: -.035em }
+  .project-statistics p,.project-statistics small,.project-statistics nav,.project-statistics .series,.project-statistics footer { color: var(--dim) }
+  .project-statistics small { font-size: .92em }
+  .project-statistics header p { margin-top: .4em }
+  .project-statistics .range { background: var(--layer); gap: .15em; padding: .25em; border-radius: .85em }
+  .project-statistics .range button,.project-statistics button.info { padding: .52em .86em; border-radius: .65em; font-size: .95em }
+  .project-statistics button.info { color: var(--a); background: var(--tint); margin-left: auto }
+  .project-statistics .statistics-grid { display: grid; grid-template-columns: repeat(12,minmax(0,1fr)); gap: 1.12em }
+  .project-statistics article,.project-statistics aside,.project-statistics dialog { background: var(--layer); border-radius: 1.4em; padding: 1.55em; min-width: 0 }
+  .project-statistics .flow { grid-column: span 8; background: linear-gradient(125deg,color-mix(in srgb,var(--lens-project-blue) 21%,var(--layer)),color-mix(in srgb,var(--lens-project-indigo) 18%,var(--layer)) 58%,color-mix(in srgb,var(--lens-project-indigo) 6%,var(--layer))) }
+  .project-statistics .reviews { grid-column: span 4; display: flex; flex-direction: column }
+  .project-statistics .agents { grid-column: span 5; grid-row: span 2 }
+  .project-statistics .proxy,.project-statistics .builds { grid-column: span 7 }
+  .project-statistics .proxy { background: radial-gradient(ellipse at 90% 0%,color-mix(in srgb,var(--a) 14%,var(--layer)),transparent 65%),var(--layer) }
+  .project-statistics .data { min-height: 10em }
+  .project-statistics .figures { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: .5em; margin-top: 1.28em }
+  .project-statistics strong { display: block; font-size: 2.08em; letter-spacing: -.055em; font-weight: 580; line-height: 1.2; font-variant-numeric: tabular-nums }
+  .project-statistics .dot { display: inline-block; width: .6em; height: .6em; border-radius: 50%; background: var(--a); margin-right: .43em; vertical-align: .06em }
+  .project-statistics .chart { display: flex; justify-content: space-around; align-items: end; margin: 1em 0 .85em; gap: 0; position: relative }
+  .project-statistics .chart:before { content: ""; position: absolute; inset: 0 0 1.85em; pointer-events: none; background: repeating-linear-gradient(0deg,color-mix(in srgb,var(--fg) 6%,transparent) 0px 1px,transparent 1px 25%) }
+  .project-statistics .chart button { flex: 1; min-width: 0; padding: .14em .08em; border-radius: .55em }
+  .project-statistics .chart button:is(:hover,:focus-visible) { background: var(--tile) }
+  .project-statistics .pair { height: 10.5em; display: flex; gap: .12em; align-items: end; justify-content: center; margin-bottom: .45em }
+  .project-statistics .pair i { display: block; width: min(1em,38%); border-radius: .32em .32em 0 0; position: relative; background: linear-gradient(0deg,var(--lens-project-blue),var(--a)) }
+  .project-statistics .pair i:last-child { background: linear-gradient(0deg,color-mix(in srgb,var(--cyan) 74%,var(--layer)),var(--cyan)) }
+  .project-statistics .chart small { color: var(--dim); font-size: .85em }
+  .project-statistics .series { font-size: .92em; gap: .5em; flex-wrap: wrap }
+  .project-statistics .link { color: var(--a); font-weight: 510 }
+  .project-statistics .ring { width: min(12em,80%); aspect-ratio: 1; margin: 1.5em auto; display: grid; place-items: center; border-radius: 50%; background: conic-gradient(var(--cyan) var(--p),var(--sun) var(--p)) }
+  .project-statistics .ring div { width: 83%; height: 83%; border-radius: 50%; background: var(--layer); display: flex; align-items: center; justify-content: center; flex-direction: column }
+  .project-statistics .ring strong { font-size: 2.65em }
+  .project-statistics .entry { padding: .6em 0; width: 100% }
+  .project-statistics .entry+.entry { margin-top: .24em }
+  .project-statistics .entry .name { text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex-basis: 34% }
+  .project-statistics .entry:hover .name { color: var(--a) }
+  .project-statistics .track { height: .53em; flex: 1; background: var(--tile); border-radius: 2em; overflow: hidden }
+  .project-statistics .track i { display: block; height: 100%; border-radius: 2em; background: var(--a) }
+  .project-statistics .tag { display: inline-block; font-size: .83em; background: var(--tile); padding: .25em .8em; border-radius: 3em; color: var(--dim) }
+  .project-statistics .agents p,.project-statistics .builds p,.project-statistics .proxy p,.project-statistics .reviews p { margin: .7em 0 }
+  .project-statistics .score { display: flex; justify-content: space-between; gap: .6em; margin-top: auto }
+  .project-statistics .score button { padding: .8em; flex: 1; text-align: left; border-radius: .8em; background: var(--tile) }
+  .project-statistics .score b { font-size: 1.26em; float: right }
+  .project-statistics footer { font-size: .9em; flex-wrap: wrap; margin: 1.5em 0 }
+  .project-statistics dialog { color: var(--fg); width: min(37em,94vw); max-height: 85vh; border: 0; box-shadow: var(--lens-shadow-elevated) }
+  .project-statistics dialog::backdrop { background: color-mix(in srgb,var(--lens-bg-primary) 70%,transparent) }
+  .project-statistics dialog p { margin: 1em 0 }
+  .project-statistics dialog .row { margin: .55em 0 }
+  @container (max-width:1020px){
+  .project-statistics .flow { grid-column: span 12 }
+  .project-statistics .reviews,.project-statistics .agents { grid-column: span 6; grid-row: auto }
+  .project-statistics .proxy,.project-statistics .builds { grid-column: span 12 }
+  .project-statistics .entry { padding: .45em 0 }
+  }
+  @container (max-width:640px){
+  .project-statistics .statistics-grid { display: flex; flex-direction: column }
+  .project-statistics h1 { font-size: 2.15em }
+  .project-statistics .statistics-grid article,.project-statistics .statistics-grid aside { padding: 1.18em }
+  .project-statistics .pair { height: 8.3em }
+  .project-statistics header { margin: 1.3em 0 }
+  .project-statistics .chart small { font-size: .76em }
+  .project-statistics .figures strong { font-size: 1.66em }
+  .project-statistics .figures small { font-size: .83em }
+  .project-statistics .reviews { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: .4em .95em }
+  .project-statistics .reviews .row { grid-column: 1/-1 }
+  .project-statistics .ring { grid-row: 2/4; width: 92%; font-size: .84em; margin: 1em auto }
+  .project-statistics .score { flex-direction: column; gap: .45em }
+  .project-statistics .score button { padding: .5em .7em }
+  .project-statistics .score b { font-size: 1.05em }
+  .project-statistics .reviews p { font-size: .9em }
+  .project-statistics .row { gap: .55em }
+  .project-statistics .tag { font-size: .78em }
+  }
+  .project-statistics nav .link { color: var(--dim); font-weight: 400; display: flex; align-items: center; gap: .7em; text-align: start }
+  .project-statistics nav .link i { font-style: normal; font-size: 1.2em; color: var(--a) }
+  .project-statistics nav .link:hover { color: var(--fg) }
+  .project-statistics .dot.closed,.project-statistics .entry:nth-of-type(3n) .track i { background: var(--cyan) }
+  .project-statistics .dot.held { background: var(--sun) }
+  .project-statistics .entry:nth-of-type(3n + 2) .track i { background: var(--vio) }
+  .project-statistics .ring[data-empty=true] { background: var(--tile) }
+  .project-statistics .data .row { overflow-wrap: anywhere; flex-wrap: wrap }
+  .project-statistics .data { overflow: auto }
+  .project-statistics nav .link { overflow-wrap: anywhere; text-align: left }
+  .project-statistics nav .info { flex-shrink: 0 }
+}
+
+@layer lens-features {
+  @container (max-width: 350px) {
+    .project-statistics nav { font-size: .87em; }
+    .project-statistics nav .link { gap: .45em; }
+    .project-statistics header p { font-size: .925em; }
+    .project-statistics .series { font-size: .82em; }
+    .project-statistics .statistics-grid :is(article,aside) { padding-inline: 1em; }
+    .project-statistics .score button { padding: .48em; font-size: .94em; }
+  }
+}

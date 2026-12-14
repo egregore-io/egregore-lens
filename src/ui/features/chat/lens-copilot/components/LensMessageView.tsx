@@ -11,8 +11,7 @@ import {
   subscribePanelDragActive,
 } from "@/ui/workbench/routing/panelDragSignals";
 import { useVirtualizer } from "@tanstack/react-virtual";
-import { ArrowDown } from "lucide-react";
-import { IconButton } from "@/ui/design/primitives";
+import { ChevronDown } from "lucide-react";
 import { renderCodexTurn } from "@/ui/features/chat/history/CodexTurnRenderer";
 import {
   emptyToolLayoutState,
@@ -436,18 +435,22 @@ export function LensMessageView({
     };
   }, [scrollEl, scrollToBottom]);
 
-  const historyActionsDisabled = !viewModel.canRewind || viewModel.inFlight;
+  const canBranch = viewModel.canBranch ?? viewModel.canRewind;
+  const historyActionsDisabled = !canBranch || viewModel.inFlight;
   const historyActionsDisabledReason = viewModel.inFlight
     ? "Stop the running turn before branching this conversation"
-    : !viewModel.canRewind
-      ? "History actions are unavailable for this chat"
+    : !canBranch
+      ? (viewModel.branchDisabledReason ??
+        "History actions are unavailable for this chat")
       : undefined;
   const rewindDisabled =
-    historyActionsDisabled || rewindSnapshotStatus !== "available";
+    !viewModel.canRewind ||
+    viewModel.inFlight ||
+    rewindSnapshotStatus !== "available";
   const rewindDisabledReason = viewModel.inFlight
     ? "Stop the running turn before undoing"
     : !viewModel.canRewind
-      ? "Rewind is unavailable for this chat"
+      ? (viewModel.rewindDisabledReason ?? "Rewind is unavailable for this chat")
       : rewindSnapshotStatus === "checking"
         ? "Checking rewind target"
         : rewindSnapshotStatus === "unavailable"
@@ -593,65 +596,98 @@ export function LensMessageView({
   );
 
   return (
-    <div
-      ref={setScrollEl}
-      className="lens-copilot__messages"
-      data-lens-copilot-messages
-    >
+    <>
       <div
-        ref={contentRef}
-        className="lens-copilot__column"
-        style={
-          virtualize
-            ? {
-                blockSize: virtualizer.getTotalSize(),
-                position: "relative",
-                inlineSize: "100%",
-              }
-            : undefined
-        }
+        ref={setScrollEl}
+        className="lens-copilot__messages"
+        data-lens-copilot-messages
       >
-        {virtualize
-          ? virtualizer.getVirtualItems().map((item) => (
-              <div
-                key={turns[item.index].key}
-                data-index={item.index}
-                ref={virtualizer.measureElement}
-                style={{
-                  position: "absolute",
-                  insetBlockStart: 0,
-                  insetInlineStart: 0,
+        <div
+          ref={contentRef}
+          className="lens-copilot__column"
+          style={
+            virtualize
+              ? {
+                  blockSize: virtualizer.getTotalSize(),
+                  position: "relative",
                   inlineSize: "100%",
-                  transform: `translateY(${item.start}px)`,
-                }}
-              >
-                <div className="lens-copilot__turn">
-                  {renderTurn(turns[item.index])}
+                }
+              : undefined
+          }
+        >
+          {virtualize
+            ? virtualizer.getVirtualItems().map((item) => (
+                <div
+                  key={turns[item.index].key}
+                  data-index={item.index}
+                  ref={virtualizer.measureElement}
+                  style={{
+                    position: "absolute",
+                    insetBlockStart: 0,
+                    insetInlineStart: 0,
+                    inlineSize: "100%",
+                    transform: `translateY(${item.start}px)`,
+                  }}
+                >
+                  <div className="lens-copilot__turn">
+                    {renderTurn(turns[item.index])}
+                  </div>
                 </div>
-              </div>
-            ))
-          : flatTurns.map((turn) => (
-              <div key={turn.key} className="lens-copilot__turn">
-                {renderTurn(turn)}
-              </div>
-            ))}
+              ))
+            : flatTurns.map((turn) => (
+                <div key={turn.key} className="lens-copilot__turn">
+                  {renderTurn(turn)}
+                </div>
+              ))}
+        </div>
       </div>
       {detached && (
-        <div className="lens-copilot__latest">
-          <IconButton
-            data-lens-jump-to-latest
-            aria-label="Jump to latest"
-            title="Jump to latest"
-            size="icon-lg"
-            onClick={() => {
-              follow(true);
-              scrollToBottom();
-            }}
-          >
-            <ArrowDown size={18} aria-hidden />
-          </IconButton>
-        </div>
+        <JumpToLatest
+          key={threadKey}
+          messages={viewModel.messages}
+          onJump={() => {
+            follow(true);
+            scrollToBottom();
+          }}
+        />
       )}
-    </div>
+    </>
+  );
+}
+
+/** Mounted only while detached. Count new message identities after the saved
+ * tail, never a prepend, a tool event or a revision to an existing bubble. */
+function JumpToLatest({ messages, onJump }: {
+  messages: LensChatViewModel["messages"];
+  onJump(): void;
+}) {
+  const [start] = useState(() => {
+    const tail = messages.at(-1);
+    return tail && { id: tail.id, timestamp: tail.timestamp };
+  });
+  const unread = useMemo(() => {
+    if (!start) return messages.length;
+    const anchor = messages.findIndex(message => message.id === start.id);
+    const ids = new Set<string>();
+    for (let i = messages.length - 1; i > anchor; --i) {
+      const message = messages[i]!;
+      if (anchor < 0 && message.timestamp <= start.timestamp) continue;
+      if (message.id !== start.id) ids.add(message.id);
+    }
+    return ids.size;
+  }, [messages, start]);
+  const title = unread ? `Jump to latest · ${unread} new message${unread === 1 ? "" : "s"}` : "Jump to latest";
+  return (
+    <button
+      type="button"
+      className="lens-copilot__latest"
+      data-lens-jump-to-latest
+      aria-label={title}
+      title={title}
+      onClick={onJump}
+    >
+      <ChevronDown size={15} aria-hidden />
+      {unread > 0 && <span>{unread}</span>}
+    </button>
   );
 }

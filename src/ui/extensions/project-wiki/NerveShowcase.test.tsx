@@ -1,0 +1,48 @@
+// @vitest-environment jsdom
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { afterEach, expect, it, vi } from "vitest";
+import type { ProjectDocSummary } from "@/ui/extensions/host";
+import { nerveLayouts } from "../projects-dashboard/projectAppearance";
+import { NerveShowcase } from "./NerveShowcase";
+import { SEEDED_SECTIONS } from "./nerveHomeApi";
+import { groupNerveDocsBySection } from "./projectWikiModel";
+
+const spec: ProjectDocSummary = {
+  project_id: "p", path: "specs/scope.md", title: "Release scope", kind: "docs", section: "specs",
+  slug: "scope", status: "draft", importance: "normal", metadata: {}, wikilinks: [], updated_at: 1734000000000,
+  header: { ticket: "T-1138" }, contributors: ["one", "two", "three", "four", "five"],
+};
+const docs = [spec, { ...spec, section: "decisions", slug: "order", path: "decisions/order.md", title: "Rollout order" }];
+const groups = groupNerveDocsBySection(docs, SEEDED_SECTIONS.map(s => s.id));
+const show = (layout: typeof nerveLayouts[number]) => {
+  const onOpenDocument = vi.fn();
+  const onOpenSection = vi.fn();
+  render(<NerveShowcase layout={layout} docs={docs} groups={groups} sections={SEEDED_SECTIONS}
+    loaded failed={false} onOpenDocument={onOpenDocument} onOpenSection={onOpenSection} onCreate={vi.fn()} />);
+  return { onOpenDocument, onOpenSection };
+};
+afterEach(cleanup);
+
+it.each(nerveLayouts)("keeps the real section targets in %s", layout => {
+  const { onOpenSection } = show(layout);
+  const shelf = within(screen.getByRole("region", { name: "Page collections" }));
+  const target = layout === "gallery" ? /^Specs 1/ : "Open Specs, 1 page";
+  fireEvent.click(shelf.getByRole("button", { name: target }));
+  expect(onOpenSection).toHaveBeenCalledWith("specs");
+});
+
+it("Spotlight shows a ticket, expandable contributors and a real page link", () => {
+  const { onOpenDocument } = show("spotlight");
+  expect(screen.getByText(/^T-1138 · .*2024$/)).toBeTruthy();
+  expect(screen.queryByText("five")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "+1" }));
+  expect(screen.getByText("five")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Read page" }));
+  expect(onOpenDocument).toHaveBeenCalledWith({ kind: "docs", slug: "scope", title: "Release scope" });
+});
+
+it("Decision Desk features a decision even when a spec was edited later", () => {
+  const { onOpenDocument } = show("desk");
+  fireEvent.click(screen.getByRole("button", { name: "Read Rollout order" }));
+  expect(onOpenDocument).toHaveBeenCalledWith(expect.objectContaining({ slug: "order" }));
+});

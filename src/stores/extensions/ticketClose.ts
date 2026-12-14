@@ -227,6 +227,8 @@ export function useTicketCloseAction({
   const [busy, setBusy] = useState(false);
   const [retryingNotify, setRetryingNotify] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [denial, setDenial] = useState<{id: string; updatedAt: number} | null>(null);
+  const doneBlocked = !!ticket && denial?.id === ticket.id && denial.updatedAt === ticket.updatedAt;
   const [notice, setNotice] = useState<TicketNotificationNotice | null>(null);
   const inFlight = useRef(false);
 
@@ -236,6 +238,7 @@ export function useTicketCloseAction({
   // Clear stale errors/notices when switching to a different ticket.
   const ticketId = ticket?.id ?? null;
   useEffect(() => {
+    setDenial(null);
     setError(null);
     setNotice(null);
   }, [ticketId]);
@@ -371,6 +374,10 @@ export function useTicketCloseAction({
         return { ok: true, notice: resultNotice };
       } catch (err) {
         if (!(err instanceof BoardGestureRefused && err.silent) && stillShowing()) {
+          if (outcome === "done" && err instanceof Error && "code" in err &&
+              (err.code === "NOT_READY" || err.code === "CLOSE_POLICY_REFUSED" || err.code === "PM_ONLY")) {
+            setDenial({id: current.id, updatedAt: current.updatedAt});
+          }
           setError(cleanErrorText(err, "Could not close this ticket."));
         }
         return { ok: false };
@@ -468,6 +475,7 @@ export function useTicketCloseAction({
   }, [notice, notifyTarget, retryingNotify]);
 
   const clearFeedback = useCallback(() => {
+    setDenial(null);
     setError(null);
     setNotice(null);
   }, []);
@@ -477,6 +485,7 @@ export function useTicketCloseAction({
 
   return {
     available,
+    doneBlocked,
     closed,
     busy,
     retryingNotify,

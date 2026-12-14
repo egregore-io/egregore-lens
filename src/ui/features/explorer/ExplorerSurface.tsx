@@ -72,7 +72,6 @@ export function ExplorerSurface({
   const canChangeFace = Boolean(pane && updatePaneParams);
   const [editorBusy, setEditorBusy] = useState(false);
   const desktop = canChangeFace && !phone;
-  const [treeHidden, setTreeHidden] = useState(false);
   const treeRef = useRef<HTMLElement>(null);
   let browsing = phone && mode === "browse" && !editorBusy;
   const nextFaceFocus = useRef<WorkspaceFilesMode | null>(null);
@@ -206,16 +205,13 @@ export function ExplorerSurface({
   const [commentsWidthPx, setCommentsWidthPx] = useState<number | null>(null);
   const [localhostEntries, setLocalhostEntries] = useState<LocalhostTrackerEntry[]>([]);
   const legacyTreeOpen = !canChangeFace && explorer.treeOpen;
-  const sideTreeOpen = desktop && !versions.panelPath && (!treeHidden || !openPaths.length);
+  const sideTreeOpen = desktop && !versions.panelPath && explorer.treeOpen;
   const leftPaneOpen = legacyTreeOpen || sideTreeOpen || Boolean(versions.panelPath);
   const showTree = () => {
     if (versions.panelPath) versions.closeVersions();
-    setTreeHidden(false);
+    explorer.setTreeOpen(true);
     window.requestAnimationFrame(() => treeRef.current?.focus());
   };
-  useEffect(() => {
-    if (desktop && mode === "browse") setTreeHidden(false);
-  }, [desktop, mode]);
   const commentsPaneOpen = Boolean(comments.panel);
   const sidePaneOpen = leftPaneOpen || commentsPaneOpen;
   const openFromBrowser = (path: string, label: string, run: () => void) => {
@@ -489,12 +485,10 @@ export function ExplorerSurface({
     <section ref={treeRef} tabIndex={-1} className="file-tree-pane files-side-tree" aria-label="File tree">
       <header className="files-side-tree-head">
         <span>Explorer</span>
-        {openPaths.length > 0 && (
-          <IconButton aria-label="Hide file tree" onClick={() => setTreeHidden(true)}
-            title="Hide the tree" type="button" variant="ghost">
-            <PanelLeftClose size={14} />
-          </IconButton>
-        )}
+        <IconButton aria-label="Hide file tree" onClick={() => explorer.setTreeOpen(false)}
+          title="Hide the tree" type="button" variant="ghost">
+          <PanelLeftClose size={14} />
+        </IconButton>
       </header>
       {allFilesPane}
     </section>

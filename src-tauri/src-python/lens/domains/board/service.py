@@ -27,6 +27,151 @@ class _AnyArgs(BaseModel):
     model_config = ConfigDict(extra="allow")
 
 
+def _board_only_to_lens_dict(item: dict[str, Any]) -> dict[str, Any]:
+    """Project a board_items-only row into a full PersistedActionItem-compatible dict (ms timestamps)."""
+    ref = item.get("ref")
+    ref_num: int | None = None
+    if isinstance(ref, str) and ref.upper().startswith("T-"):
+        tail = ref[2:].strip()
+        if tail.isdigit():
+            ref_num = int(tail)
+    created_ms = int(round(float(item["createdAt"]) * 1000))
+    updated_ms = int(round(float(item["updatedAt"]) * 1000))
+    status_changed_ms = (
+        int(round(float(item["statusChangedAt"]) * 1000))
+        if item.get("statusChangedAt") is not None
+        else updated_ms
+    )
+    completed_ms = (
+        int(round(float(item["completedAt"]) * 1000))
+        if item.get("completedAt") is not None
+        else None
+    )
+    labels = list(item.get("labels") or [])
+    return {
+        "id": item["id"],
+        "refNumber": ref_num,
+        "ref": ref,
+        "title": item["title"],
+        "description": item["description"],
+        "status": item["status"],
+        "priority": item["priority"],
+        "kind": "story" if item.get("subtype") == "story" else "ticket",
+        "idea": item.get("type") == "idea",
+        "assignee": {"id": item["owner"], "name": item["owner"]} if item["owner"] else None,
+        "egregoreProjectId": item["projectId"],
+        "project": None,
+        "repo": None,
+        "trackId": item["trackId"],
+        "parent_id": item["parentId"],
+        "childIds": item["childIds"],
+        "labels": labels,
+        "tags": labels,
+        "blockedByRefs": [],
+        "latestUpdate": None,
+        "updateCount": 0,
+        "boardLinks": item["boardLinks"],
+        "linkedDocs": item["linkedDocs"],
+        "activeReview": item["activeReview"],
+        "currentStep": item["currentStep"],
+        "sortOrder": item["sortOrder"],
+        "steps": item["steps"],
+        "createdAt": created_ms,
+        "updatedAt": updated_ms,
+        "statusChangedAt": status_changed_ms,
+        "completedAt": completed_ms,
+    }
+
+
+def _project_lens_items(items_models: list[Any]) -> list[dict[str, Any]]:
+    """Enrich PersistedActionItem models (ms timestamps) with canonical board_items precedence & boardLinks."""
+    conn = board_store._connect_ui_cache_db()
+    try:
+        board_store.ensure_board_v2_schema(conn)
+        # Load canonical board_items map first so canonical board_items takes precedence on conflicting rows
+        brows = conn.execute(
+            """
+            SELECT id, type, subtype, title, description, status, priority, owner, required_role,
+                   project_id, track_id, turn_over_when_json, labels_json, metadata_json,
+                   decision_json, item_json, status_changed_at, completed_at, revision, last_seq,
+                   created_at, updated_at
+            FROM board_items
+            ORDER BY updated_at DESC, created_at DESC
+            """
+        ).fetchall()
+        canonical_by_id: dict[str, dict[str, Any]] = {}
+        for row in brows:
+            bitem = board_store._row_to_item(conn, row)
+            canonical_by_id[bitem["id"]] = bitem
+
+        out: list[dict[str, Any]] = []
+        seen_ids: set[str] = set()
+        for m in items_models:
+            d = m.model_dump(by_alias=True) if hasattr(m, "model_dump") else dict(m)
+            iid = str(d.get("id") or "")
+            seen_ids.add(iid)
+            bitem = canonical_by_id.get(iid)
+            if bitem is not None:
+                # Canonical board_items precedence on conflicting fields
+                canonical_changed = (
+                    d.get("status") != bitem["status"]
+                    or d.get("title") != bitem["title"]
+                    or d.get("priority") != bitem["priority"]
+                )
+                d["status"] = bitem["status"]
+                d["title"] = bitem["title"]
+                d["priority"] = bitem["priority"]
+                if bitem["owner"] and (not isinstance(d.get("assignee"), dict) or d["assignee"].get("id") != bitem["owner"]):
+                    d["assignee"] = {"id": bitem["owner"], "name": bitem["owner"]}
+                    canonical_changed = True
+                elif not bitem["owner"] and d.get("assignee") is not None:
+                    d["assignee"] = None
+                    canonical_changed = True
+                if bitem.get("projectId") is not None:
+                    d["egregoreProjectId"] = bitem["projectId"]
+                d["boardLinks"] = bitem["boardLinks"]
+                d["linkedDocs"] = bitem["linkedDocs"]
+                d["childIds"] = bitem["childIds"]
+                d["parent_id"] = bitem["parentId"] if bitem["parentId"] is not None else d.get("parent_id")
+                d["currentStep"] = bitem["currentStep"]
+                d["sortOrder"] = bitem["sortOrder"]
+                d["steps"] = bitem["steps"]
+                b_upd_ms = int(round(float(bitem["updatedAt"]) * 1000))
+                if canonical_changed and isinstance(d.get("updatedAt"), (int, float)) and b_upd_ms > int(d["updatedAt"]):
+                    d["updatedAt"] = b_upd_ms
+                if bitem.get("activeReview") is not None:
+                    d["activeReview"] = bitem["activeReview"]
+            else:
+                link_proj = board_store._project_item_links_conn(conn, iid)
+                d["boardLinks"] = link_proj["boardLinks"]
+                d["linkedDocs"] = link_proj["linkedDocs"]
+                if not d.get("parent_id") and link_proj["parentId"]:
+                    d["parent_id"] = link_proj["parentId"]
+                d["childIds"] = link_proj["childIds"]
+                d.setdefault("currentStep", None)
+                d.setdefault("sortOrder", None)
+                d.setdefault("steps", [])
+            out.append(d)
+
+        # Also include any board_items-only rows not yet mirrored in action_items so nothing is hidden
+        for iid, bitem in canonical_by_id.items():
+            if iid in seen_ids:
+                continue
+            out.append(_board_only_to_lens_dict(bitem))
+        return out
+    finally:
+        conn.close()
+
+
+def _project_single_lens_item(item_id: str, items_models: list[Any] | None = None) -> dict[str, Any]:
+    if items_models is not None:
+        projected = _project_lens_items(items_models)
+        for it in projected:
+            if it.get("id") == item_id:
+                return it
+    return _board_only_to_lens_dict(board_store.get_item(item_id))
+
+
 class BoardService(CommandService):
     name = "board"
 
@@ -34,6 +179,45 @@ class BoardService(CommandService):
     async def item_create(self, body: _AnyArgs, app_handle: "AppHandle") -> dict[str, Any]:
         """wire: board.item_create"""
         d = body.model_dump()
+        if str(d.get("projection") or "").lower() == "lens":
+            from lens.domains.projects.action_items import action_item_create_impl, action_items_list_impl
+            from lens.schemas import ActionItem, ActionItemCreateArgs
+
+            raw_links = d.get("links") or []
+            for raw_link in raw_links:
+                if not isinstance(raw_link, dict):
+                    raise ValueError("Each link entry must be an object")
+                l_kind = str(raw_link.get("kind") or "").strip()
+                l_to_ref = str(raw_link.get("toRef") or raw_link.get("targetId") or raw_link.get("to_ref") or "").strip()
+                if not l_kind or not l_to_ref:
+                    raise ValueError("Each link requires non-empty kind and toRef/targetId")
+            raw_item = dict(d.get("item") or {})
+            if not raw_item:
+                raw_item = {
+                    "id": str(d.get("id") or ""),
+                    "title": str(d.get("title") or ""),
+                    "description": str(d.get("description") or ""),
+                    "status": d.get("status") or "todo",
+                    "priority": str(d.get("priority") or "medium"),
+                    "egregoreProjectId": d.get("projectId") or d.get("project_id") or d.get("egregoreProjectId"),
+                    "trackId": d.get("trackId") or d.get("track_id"),
+                    "parent_id": d.get("parent_id") or d.get("parentId"),
+                    "assignee": d.get("assignee") or ({"id": d["owner"], "name": d["owner"]} if d.get("owner") else None),
+                    "createdAt": int(d.get("createdAt") or int(board_store.time.time() * 1000)),
+                    "updatedAt": int(d.get("updatedAt") or int(board_store.time.time() * 1000)),
+                }
+            if not raw_item.get("parent_id") and (d.get("parentId") or d.get("parent_id")):
+                raw_item["parent_id"] = d.get("parentId") or d.get("parent_id")
+            created = await action_item_create_impl(
+                ActionItemCreateArgs(
+                    item=ActionItem.model_validate(raw_item),
+                    expected_parent_project_id=d.get("expectedParentProjectId") or d.get("expected_parent_project_id"),
+                ),
+                app_handle,
+                board_links=raw_links,
+            )
+            listed = await action_items_list_impl(app_handle)
+            return _project_single_lens_item(created.id, listed.items)
         return board_store.create_item(
             title=str(d.get("title") or ""),
             item_type=str(d.get("type") or d.get("itemType") or "ticket"),
@@ -50,6 +234,8 @@ class BoardService(CommandService):
             metadata=d.get("metadata"),
             decision=d.get("decision"),
             decides_item_ids=d.get("decidesItemIds") or d.get("decides_item_ids"),
+            parent_id=d.get("parentId") or d.get("parent_id"),
+            links=d.get("links"),
             item_id=d.get("id"),
             actor=str(d.get("actor") or "user"),
         )
@@ -58,12 +244,37 @@ class BoardService(CommandService):
     async def item_get(self, body: _AnyArgs, app_handle: "AppHandle") -> dict[str, Any]:
         """wire: board.item_get"""
         d = body.model_dump()
-        return board_store.get_item(str(d.get("id") or d.get("itemId") or ""))
+        iid = str(d.get("id") or d.get("itemId") or "")
+        if str(d.get("projection") or "").lower() == "lens":
+            from lens.domains.projects.action_items import action_items_list_impl
+
+            listed = await action_items_list_impl(app_handle)
+            return _project_single_lens_item(iid, listed.items)
+        return board_store.get_item(iid)
 
     @register_command
     async def items_list(self, body: _AnyArgs, app_handle: "AppHandle") -> dict[str, Any]:
         """wire: board.items_list"""
         d = body.model_dump()
+        if str(d.get("projection") or "").lower() == "lens":
+            from lens.domains.projects.action_items import action_items_list_impl
+
+            listed = await action_items_list_impl(app_handle)
+            items = _project_lens_items(listed.items)
+            pid = d.get("projectId") or d.get("project_id")
+            st = d.get("status")
+            owner = d.get("owner")
+            if pid is not None:
+                items = [it for it in items if it.get("egregoreProjectId") == pid]
+            if st is not None:
+                items = [it for it in items if it.get("status") == st]
+            if owner is not None:
+                items = [
+                    it for it in items
+                    if (isinstance(it.get("assignee"), dict) and it["assignee"].get("id") == owner)
+                    or it.get("owner") == owner
+                ]
+            return {"items": items}
         return {
             "items": board_store.list_items(
                 project_id=d.get("projectId") or d.get("project_id"),
@@ -77,6 +288,52 @@ class BoardService(CommandService):
     async def item_update(self, body: _AnyArgs, app_handle: "AppHandle") -> dict[str, Any]:
         """wire: board.item_update"""
         d = body.model_dump()
+        if str(d.get("projection") or "").lower() == "lens":
+            from lens.domains.projects.action_items import action_item_update_impl, action_items_list_impl
+            from lens.schemas import ActionItemUpdateArgs
+
+            raw_patch = d.get("patch") if isinstance(d.get("patch"), dict) else d.get("item")
+            if not isinstance(raw_patch, dict):
+                raw_patch = {
+                    k: v
+                    for k, v in d.items()
+                    if k
+                    not in (
+                        "id",
+                        "itemId",
+                        "projection",
+                        "expectedUpdatedAt",
+                        "expected_updated_at",
+                        "expectedProjectId",
+                        "expected_project_id",
+                        "expectedParentProjectId",
+                        "expected_parent_project_id",
+                        "updateNote",
+                        "update_note",
+                        "updateAuthor",
+                        "update_author",
+                        "updateSource",
+                        "update_source",
+                        "actor",
+                    )
+                }
+            target_id = str(d.get("id") or d.get("itemId") or raw_patch.get("id") or "").strip()
+            clean_patch = {k: v for k, v in raw_patch.items() if k not in ("id", "boardLinks", "linkedDocs", "childIds", "activeReview", "latestUpdate", "updateCount")}
+            updated = await action_item_update_impl(
+                ActionItemUpdateArgs(
+                    id=target_id,
+                    patch=clean_patch,
+                    expected_updated_at=d.get("expectedUpdatedAt") if "expectedUpdatedAt" in d else d.get("expected_updated_at"),
+                    expected_project_id=d.get("expectedProjectId") if "expectedProjectId" in d else d.get("expected_project_id"),
+                    expected_parent_project_id=d.get("expectedParentProjectId") if "expectedParentProjectId" in d else d.get("expected_parent_project_id"),
+                    update_note=d.get("updateNote") if "updateNote" in d else d.get("update_note"),
+                    update_author=d.get("updateAuthor") if "updateAuthor" in d else d.get("update_author"),
+                    update_source=d.get("updateSource") if "updateSource" in d else d.get("update_source"),
+                ),
+                app_handle,
+            )
+            listed = await action_items_list_impl(app_handle)
+            return _project_single_lens_item(updated.id, listed.items)
         kwargs: dict[str, Any] = {"actor": str(d.get("actor") or "user")}
         for wire_k, py_k in (
             ("title", "title"),
@@ -154,19 +411,26 @@ class BoardService(CommandService):
         item_id = str(d.get("itemId") or d.get("id") or "")
         exp_updated = d.get("expectedUpdatedAt") if "expectedUpdatedAt" in d else d.get("expected_updated_at")
         exp_project = d.get("expectedProjectId") if "expectedProjectId" in d else d.get("expected_project_id")
+        outcome = d.get("outcome") if "outcome" in d else d.get("disposition")
+        status = d.get("status")
         try:
             item = board_store.close_item(
                 item_id=item_id,
                 actor=_IPC_OPERATOR_ACTOR,
                 actor_role=_IPC_OPERATOR_ROLE,
                 reason=str(d.get("reason") or ""),
+                outcome=str(outcome) if outcome is not None else None,
+                status=str(status) if status is not None else None,
                 expected_updated_at=exp_updated,
                 expected_project_id=exp_project,
             )
+            canonical_item = item.get("canonicalItem")
+            if canonical_item is None:
+                canonical_item = _board_only_to_lens_dict(item)
             return {
                 "ok": True,
                 "item": item,
-                "canonicalItem": item.get("canonicalItem"),
+                "canonicalItem": canonical_item,
                 "event": item.get("event"),
             }
         except board_store.StaleConflictError as exc:
@@ -180,6 +444,8 @@ class BoardService(CommandService):
                 "message": str(exc),
                 "allowedClosers": exc.allowed_closers,
             }
+        except board_store.InvalidCloseOutcomeError as exc:
+            return {"ok": False, "code": exc.code, "message": str(exc)}
         except ValueError as exc:
             return {"ok": False, "code": "NOT_FOUND", "message": str(exc)}
 
@@ -245,18 +511,25 @@ class BoardService(CommandService):
     async def link_add(self, body: _AnyArgs, app_handle: "AppHandle") -> dict[str, Any]:
         """wire: board.link_add"""
         d = body.model_dump()
-        return board_store.add_link(
-            from_id=str(d.get("fromId") or d.get("from_id") or ""),
-            kind=str(d.get("kind") or ""),
-            to_type=str(d.get("toType") or d.get("to_type") or "item"),
-            to_ref=str(d.get("toRef") or d.get("to_ref") or ""),
-            to_version=d.get("toVersion") or d.get("to_version"),
-            metadata=d.get("metadata"),
-            actor=str(d.get("actor") or "user"),
-            origin=str(d.get("origin") or "manual"),
-            rule=d.get("rule"),
-            doc_state=d.get("docState") or d.get("doc_state"),
-        )
+        exp_proj = d.get("expectedProjectId") if "expectedProjectId" in d else d.get("expected_project_id")
+        exp_upd = d.get("expectedUpdatedAt") if "expectedUpdatedAt" in d else d.get("expected_updated_at")
+        try:
+            return board_store.add_link(
+                from_id=str(d.get("fromId") or d.get("from_id") or ""),
+                kind=str(d.get("kind") or ""),
+                to_type=str(d.get("toType") or d.get("to_type") or "item"),
+                to_ref=str(d.get("toRef") or d.get("to_ref") or ""),
+                to_version=d.get("toVersion") or d.get("to_version"),
+                metadata=d.get("metadata"),
+                actor=str(d.get("actor") or "user"),
+                origin=str(d.get("origin") or "manual"),
+                rule=d.get("rule"),
+                doc_state=d.get("docState") or d.get("doc_state"),
+                expected_project_id=exp_proj,
+                expected_updated_at=exp_upd,
+            )
+        except board_store.StaleConflictError as exc:
+            return {"ok": False, "code": exc.code, "message": str(exc), "conflict": exc.conflict}
 
     @register_command
     async def link_remove(self, body: _AnyArgs, app_handle: "AppHandle") -> dict[str, Any]:
@@ -314,6 +587,7 @@ class BoardService(CommandService):
             body=str(d.get("body") or ""),
             receipt=d.get("receipt"),
             repro=d.get("repro"),
+            hold_reasons=d.get("holdReasons") or d.get("hold_reasons"),
             actor=str(d.get("actor") or "reviewer"),
         )
 
@@ -529,3 +803,110 @@ class BoardService(CommandService):
                 had_edits_or_commits=bool(d.get("hadEditsOrCommits", True)),
             )
         return {"reminder": rem}
+
+    @register_command
+    async def item_move_planning(self, body: _AnyArgs, app_handle: "AppHandle") -> dict[str, Any]:
+        """wire: board.item_move_planning"""
+        d = body.model_dump()
+        item_id = str(d.get("itemId") or d.get("id") or "")
+        target_status = str(d.get("targetStatus") or d.get("target_status") or d.get("status") or "")
+        pos = d.get("position") if "position" in d else d.get("sortOrder")
+        exp_updated = d.get("expectedUpdatedAt") if "expectedUpdatedAt" in d else d.get("expected_updated_at")
+        exp_project = d.get("expectedProjectId") if "expectedProjectId" in d else d.get("expected_project_id")
+        try:
+            item = board_store.move_item_planning(
+                item_id=item_id,
+                target_status=target_status,
+                position=int(pos) if pos is not None else None,
+                expected_updated_at=exp_updated,
+                expected_project_id=exp_project,
+                actor=_IPC_OPERATOR_ACTOR,
+            )
+            if str(d.get("projection") or "").lower() == "lens":
+                from lens.domains.projects.action_items import action_items_list_impl
+
+                listed = await action_items_list_impl(app_handle)
+                return {"ok": True, "item": _project_single_lens_item(item_id, listed.items), "event": item.get("event")}
+            return {"ok": True, "item": item, "event": item.get("event")}
+        except board_store.StaleConflictError as exc:
+            return {"ok": False, "code": exc.code, "message": str(exc), "conflict": exc.conflict}
+        except ValueError as exc:
+            return {"ok": False, "code": "INVALID_PLANNING_MOVE", "message": str(exc)}
+
+    @register_command
+    async def item_delete(self, body: _AnyArgs, app_handle: "AppHandle") -> dict[str, Any]:
+        """wire: board.item_delete"""
+        from lens.domains.projects.action_items import action_item_delete_impl
+        from lens.schemas import ActionItemDeleteArgs
+
+        d = body.model_dump()
+        item_id = str(d.get("id") or d.get("itemId") or "").strip()
+        if not item_id:
+            return {"ok": False, "code": "INVALID_ARGS", "message": "id is required"}
+        conn = board_store._connect_ui_cache_db()
+        try:
+            board_store.ensure_board_v2_schema(conn)
+            in_legacy = (
+                conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='action_items'").fetchone() is not None
+                and conn.execute("SELECT 1 FROM action_items WHERE id = ?", (item_id,)).fetchone() is not None
+            )
+        finally:
+            conn.close()
+        if in_legacy:
+            await action_item_delete_impl(
+                ActionItemDeleteArgs(
+                    id=item_id,
+                    delete_threads=bool(d.get("deleteThreads", d.get("delete_threads", False))),
+                    expected_project_id=d.get("expectedProjectId") if "expectedProjectId" in d else d.get("expected_project_id"),
+                ),
+                app_handle,
+            )
+            return {"ok": True, "deleted": True, "id": item_id}
+        conn = board_store._connect_ui_cache_db()
+        try:
+            board_store.ensure_board_v2_schema(conn)
+            conn.execute("BEGIN IMMEDIATE")
+            if conn.execute("SELECT 1 FROM board_items WHERE id = ?", (item_id,)).fetchone() is None:
+                conn.rollback()
+                return {"ok": False, "code": "NOT_FOUND", "message": f"Unknown board item: {item_id}"}
+            board_store.delete_legacy_action_item(conn, item_id, actor=_IPC_OPERATOR_ACTOR)
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
+        board_store.board_lane.committed()
+        return {"ok": True, "deleted": True, "id": item_id}
+
+    @register_command
+    async def todo_reorder(self, body: _AnyArgs, app_handle: "AppHandle") -> dict[str, Any]:
+        """wire: board.todo_reorder"""
+        d = body.model_dump()
+        ids = d.get("orderedItemIds") or d.get("ordered_item_ids") or []
+        return board_store.reorder_todo_items(
+            ordered_item_ids=[str(i) for i in ids],
+            project_id=d.get("projectId") or d.get("project_id"),
+            actor=_IPC_OPERATOR_ACTOR,
+        )
+
+    @register_command
+    async def nudge_pause_get(self, body: _AnyArgs, app_handle: "AppHandle") -> dict[str, Any]:
+        """wire: board.nudge_pause_get"""
+        d = body.model_dump()
+        return board_store.get_agent_nudge_pause(str(d.get("agentId") or d.get("agent_id") or ""))
+
+    @register_command
+    async def nudge_pause_set(self, body: _AnyArgs, app_handle: "AppHandle") -> dict[str, Any]:
+        """wire: board.nudge_pause_set"""
+        d = body.model_dump()
+        until_ms = d.get("untilMs") if "untilMs" in d else d.get("until_ms")
+        try:
+            return board_store.set_agent_nudge_pause(
+                str(d.get("agentId") or d.get("agent_id") or ""),
+                paused=bool(d.get("paused", False)),
+                until_ms=int(until_ms) if until_ms is not None else None,
+                actor=_IPC_OPERATOR_ACTOR,
+            )
+        except ValueError as exc:
+            return {"ok": False, "code": "INVALID_ARGS", "message": str(exc)}

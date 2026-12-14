@@ -1,33 +1,60 @@
 import { flushSync } from "react-dom";
-import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
-import { Bug, ListTodo, Plus, Sparkles } from "lucide-react";
+import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { ChevronRight, Columns3, Plus } from "lucide-react";
 import type { ExtensionSurfaceRenderProps } from "@/ports";
 import { Button, Input } from "@/ui/design/primitives";
-import { useOpenTaskTabOptional, useProjectCommentDelivery } from "@/ui/extensions/host";
+import { useCommentVoice, useOpenTaskTabOptional, useProjectCommentDelivery } from "@/ui/extensions/host";
+import { usePhoneBoard } from "./usePhoneBoard";
+import { itemTypes, mentionsUI, similarTitles, suggestSplit, titleProblem, type NewItemType } from "./createItemRules";
+import { useActionBoardProjects } from "./actionBoardProjectsSource";
 import { boardIntentCurrent, captureBoardIntent, dispatchBoardGesture, isOpen, useActionColumns, type BoardIntent } from "./actionBoardColumns";
 import { EMPTY_DRAFT, PRIORITY_LABEL, linkedTicketOwners, normalizeAssignee, projectTracks, ticketOwnerDisplay, type DraftAction } from "./actionBoardModel";
 import { backendRefusalText, createActionBoardItem, gestureVisit, projectTabBoardScope, useActionBoardTracks, usePersistentActionItems } from "./actionBoardStore";
 import { PriorityGlyph } from "./ActionBoardShared";
+import { BoardLinkPicker } from "./BoardLinkPicker";
+import type { CreateLink } from "./actionBoardModel";
 import { openTicket } from "./actionBoardTicketOpen";
 import "./action-board-creation.css";
 
 type TicketFields = Pick<DraftAction, "title"> & Partial<Pick<DraftAction,
-  "description" | "status" | "priority" | "labels" | "assignee" | "parent_id" | "trackId" | "kind" | "idea">>;
+  "description" | "status" | "priority" | "labels" | "assignee" | "parent_id" | "trackId" | "kind" | "idea" | "metadata" | "acceptance_criteria">>;
 
-export function createBoardTicket(intent: BoardIntent, project: string, fields: TicketFields) {
+export function createBoardTicket(intent: BoardIntent, project: string, fields: TicketFields, links: readonly CreateLink[] = []) {
   return dispatchBoardGesture(intent, () => {
     const owner = gestureVisit(intent);
     const now = Date.now();
     return createActionBoardItem({
       ...EMPTY_DRAFT, status: "", ...fields, title: fields.title.trim(), project,
       egregoreProjectId: intent.scope, id: crypto.randomUUID(), createdAt: now, updatedAt: now,
-    }, owner.door, owner);
+    }, owner.door, owner, links);
   });
 }
 
-const typeMarks: Record<string, ReactNode> = {
-  Bug: <Bug aria-hidden="true" />, Feature: <Sparkles aria-hidden="true" />, Task: <ListTodo aria-hidden="true" />,
-};
+function AskedFor({ initial }: { initial: string }) {
+  const phone = usePhoneBoard();
+  const Voice = useCommentVoice();
+  const [value, change] = useState(initial);
+  const [preview, setPreview] = useState("");
+  const field = useRef<HTMLTextAreaElement>(null);
+  return <div className="lens-board-request">
+    <label>Asked for<textarea name="asked_for" ref={field} rows={1} value={value}
+      onChange={e => change(e.target.value)} placeholder={preview || "Who asked, and when?"} /></label>
+    {phone && Voice && !value && <Voice fallback={<></>} capture={() => {
+      const el = field.current;
+      if (!el) return null;
+      const current = () => field.current === el && el.isConnected && !el.value && !el.matches(":disabled");
+      return { before: "", after: "", collapsed: true, current,
+        preview: text => { if (current()) setPreview(text); },
+        replace: text => {
+          if (!current()) return false;
+          change(text);
+          setPreview("");
+          return true;
+        },
+      };
+    }} />}
+  </div>;
+}
 
 function Picks({ name, values, selected, onPick, mark }: {
   name: string;
@@ -43,14 +70,18 @@ function Picks({ name, values, selected, onPick, mark }: {
 }
 
 export function ActionBoardNewSurface({ contract }: ExtensionSurfaceRenderProps) {
-  const { projectId, project, trackId } = contract.params;
-  return <TicketForm key={JSON.stringify([projectId, trackId])} scope={String(projectId || "")} project={String(project || "")}
-    initialTrack={String(trackId || "")} close={contract.actions.close} />;
+  const { projectId, trackId, followUpOf, source } = contract.params;
+  return <TicketForm key={JSON.stringify([projectId, trackId, followUpOf, source])} initial={contract.params} close={contract.actions.close} />;
 }
 
-function TicketForm({ scope, project, initialTrack, close }: {
-  scope: string; project: string; initialTrack: string; close(): void;
+function TicketForm({ initial, close }: {
+  initial: ExtensionSurfaceRenderProps["contract"]["params"]; close(): void;
 }) {
+  const seed = (key: string) => typeof initial[key] === "string" ? initial[key] : "";
+  const [scope, setScope] = useState(seed("projectId"));
+  const { projects } = useActionBoardProjects();
+  const project = projects.find(p => p.id === scope)?.name ?? (scope === seed("projectId") ? seed("project") : "");
+  const phone = usePhoneBoard();
   const [items] = usePersistentActionItems();
   const { tracks } = useActionBoardTracks(Boolean(scope));
   const columns = useActionColumns(scope);
@@ -85,12 +116,35 @@ function TicketForm({ scope, project, initialTrack, close }: {
       ? `${owner.id} (${owner.type})`
       : shown(owner),
   })).sort((a, b) => a.label.localeCompare(b.label));
-  const [intent] = useState(() => captureBoardIntent(scope, ""));
-  const [type, setType] = useState("task");
+  const [original] = useState(() => captureBoardIntent(scope, ""));
+  const intent = { ...original, scope };
+  const [type, setType] = useState<NewItemType>(() => itemTypes.find(t => t.toLowerCase() === seed("type").toLowerCase()) ?? "Feature");
+  const [title, setTitle] = useState(seed("title"));
+  const [story, setStory] = useState(seed("description"));
+  const [acceptance, setAcceptance] = useState(seed("acceptance_criteria"));
+  const [ui, setUi] = useState("");
+  const [optionCount, setOptionCount] = useState(2);
+  const idea = type === "Idea", decision = type === "Decision";
+  const [links, setLinks] = useState<CreateLink[]>(() => seed("followUpOf") ? [
+    { kind: "follow_up_of", toType: "item", toRef: seed("followUpOf") },
+  ] : []);
+  const picker = <BoardLinkPicker items={items} scope={scope} allowParent={!idea} links={links}
+    sources={story.match(/(?:https?:\/\/|\/)[^\s<>()]+/gi) ?? []}
+    onAdd={link => setLinks(list => [...list, link])}
+    onRemove={link => setLinks(list => list.filter(row => row !== link))}/>;
+  const typedTitle = title.replace(/^idea:\s*/i, "").trim();
+  const finalTitle = idea ? "Idea: " + typedTitle : title.trim();
+  const lint = titleProblem(idea && !typedTitle ? "" : finalTitle);
+  const similar = useMemo(() => similarTitles(title, items), [title, items]);
+  const questionScope = ui === "No UI" && mentionsUI(title + " " + story);
+  const planned = columns.columns.filter(c => c.kind === "not_started" && (c.id === "todo" || c.id === "backlog"));
   const [priority, setPriority] = useState<DraftAction["priority"]>("medium");
   const [chosenTags, setChosenTags] = useState<string[]>([]);
   const [status, setStatus] = useState("");
-  const [trackId, setTrackId] = useState(initialTrack);
+  const [trackId, setTrackId] = useState(seed("trackId"));
+  const plannedStatus = status || planned.find(c => c.id === "backlog")?.id || planned[0]?.id;
+  const near = useRef<HTMLDetailsElement>(null);
+  const reason = useRef<HTMLInputElement>(null);
   const [busy, setBusy] = useState(false);
   const saving = useRef(false);
   const mounted = useRef(true);
@@ -104,21 +158,59 @@ function TicketForm({ scope, project, initialTrack, close }: {
     event.preventDefault();
     const data = new FormData(event.currentTarget);
     const value = (key: string) => String(data.get(key) ?? "").trim();
-    if (!value("title") || saving.current) return;
+    if (saving.current || lint) return;
+    if (similar.length && !value("duplicate_reason")) {
+      if (near.current) near.current.open = true;
+      reason.current?.focus();
+      return setError("Explain why this needs a separate item.");
+    }
+    if (!decision && !idea) {
+      if (!ui) return setError("Choose the UI part before creating this item.");
+      if (questionScope && !value("confirm")) return setError("Confirm whether this affects the UI.");
+    }
+    if (!decision && !planned.some(c => c.id === plannedStatus))
+      return setError("Choose Backlog or To do before creating this item.");
+    if (trackId && !projectTracks(tracks, scope).some(t => t.id === trackId))
+      return setError("Choose a current track or remove the selection.");
+    if (!decision && links.some(link => link.kind === "sub_task_of" && !parents.some(p => p.id === link.toRef)))
+      return setError("Choose a current parent ticket.");
     saving.current = true;
     setBusy(true);
     setError("");
     try {
+      if (decision) {
+        const linked = projectItems.find(item => !item.idea && item.id === value("decides"));
+        const options = Array.from({ length: optionCount }, (_, i) => ({ label: value("option" + i) }));
+        if (!linked || !value("question") || options.some(o => !o.label) ||
+            new Set(options.map(o => o.label.toLowerCase())).size !== options.length)
+          return setError("Enter a question, distinct options and a ticket this decision settles.");
+        await dispatchBoardGesture(intent, () => gestureVisit(intent).door.createDecision({
+          project_id: scope || undefined, track_id: trackId || undefined, title: finalTitle,
+          context: [value("question"), value("duplicate_reason") && "Filed separately: " + value("duplicate_reason")].filter(Boolean).join("\n\n"),
+          options, recommended_key: "a", linked_ticket_id: linked.id,
+        }));
+        if (mounted.current && boardIntentCurrent(intent)) close();
+        return;
+      }
+      const metadata: DraftAction["metadata"] = {};
+      for (const key of ["duplicate_reason", "asked_for", "out_of_scope", "steps_to_reproduce",
+        "expected", "actual", "build", "regression", "last_good_build", "workaround"]) {
+        if (value(key)) metadata[key] = value(key);
+      }
+      if (idea) metadata.idea_stage = "Idea";
+      else metadata.ui_part = ui;
       const ticket = await createBoardTicket(intent, project, {
-        title: value("title"), description: String(data.get("description") || ""), priority, status,
-        labels: [`type:${type}`, ...chosenTags], assignee: assignees.get(value("assignee")) ?? EMPTY_DRAFT.assignee,
-        parent_id: value("parent") || null, trackId: value("track") || null,
-      });
+        title: finalTitle, status: plannedStatus, trackId: trackId || null, metadata,
+        ...(idea ? { idea: true, description: value("words"), priority: "none" as const } : {
+          description: story, priority, acceptance_criteria: acceptance,
+          labels: [`type:${type.toLowerCase()}`, ...chosenTags], assignee: assignees.get(value("assignee")) ?? EMPTY_DRAFT.assignee,
+        }),
+      }, links);
       if (mounted.current && boardIntentCurrent(intent)) {
         projectTabBoardScope(scope).selection.write(ticket.id);
         // Finish removing the form before opening another surface in the same rail.
         flushSync(close);
-        if (openTicket(ticket.id, "rail") === "fallback" && ticket.ref) open?.(ticket.ref);
+        if (!phone && !idea && openTicket(ticket.id, "rail") === "fallback" && ticket.ref) open?.(ticket.ref);
       }
     } catch (reason) {
       if (mounted.current) setError(backendRefusalText(reason));
@@ -127,38 +219,121 @@ function TicketForm({ scope, project, initialTrack, close }: {
       if (mounted.current) setBusy(false);
     }
   }
-  return <form aria-label="New ticket" className="lens-board-new-form" onSubmit={submit}
+  return <form aria-label="New item" className="lens-board-new-form" onSubmit={submit}
+    onChange={() => setError("")}
     onKeyDown={event => { if (event.key === "Escape" && !saving.current && !event.defaultPrevented) close(); }}>
-    <label>Title<Input name="title" placeholder="What needs doing?" autoFocus required /></label>
-    <label>Description<textarea name="description" placeholder="Markdown supported" rows={3} /></label>
-    <Picks name="Type" mark={value => typeMarks[value]} values={["Bug", "Feature", "Task"]} selected={[type[0].toUpperCase() + type.slice(1)]}
-      onPick={value => setType(value.toLowerCase())} />
-    <Picks name="Priority" mark={value => <PriorityGlyph priority={value.toLowerCase() as DraftAction["priority"]} quiet />}
-      values={["Urgent", "High", "Medium", "Low"]} selected={[PRIORITY_LABEL[priority]]}
-      onPick={value => setPriority(value.toLowerCase() as DraftAction["priority"])} />
-    <div className="lens-board-new-pair">
-      <label>Status<select value={status || columns.fallback_id} onChange={event => setStatus(event.target.value)}>
-        {columns.columns.map(column => <option key={column.id} value={column.id}>{column.name}</option>)}
-      </select></label>
-      <label>Assignee<select name="assignee"><option value="">Unassigned</option>
-        {choices.map(choice => <option key={choice.key} value={choice.key}>{choice.label}</option>)}
-      </select></label>
-    </div>
-    <div className="lens-board-new-pair">
-      <label>Parent ticket<select name="parent"><option value="">None</option>
-        {parents.map(parent => <option key={parent.id} value={parent.id}>{parent.ref} {parent.title}</option>)}
-      </select></label>
-      <label>Track<select name="track" value={trackId} onChange={event => setTrackId(event.target.value)}><option value="">No track</option>
-        {projectTracks(tracks, scope).map(track => <option key={track.id} value={track.id}>{track.name}</option>)}
-      </select></label>
-    </div>
-    <Picks name="Tags" values={tags} selected={chosenTags}
-      onPick={tag => setChosenTags(current => current.includes(tag) ? current.filter(value => value !== tag) : [...current, tag])} />
-    {error && <p role="alert">{error}</p>}
-    <div className="lens-board-new-actions">
-      <Button type="button" variant="ghost" disabled={busy} onClick={close}>Cancel</Button>
-      <Button type="submit" variant="primary" disabled={busy}>Create</Button>
-    </div>
+    <header className="lens-new-path">
+      <Columns3 aria-hidden="true" /> Action Board <ChevronRight aria-hidden="true" /> <strong>New item</strong>
+    </header>
+    <fieldset className="lens-new-fields" disabled={busy}>
+      <div className="lens-new-bar">
+        {(scope || projects.length > 0) && <div className="lens-new-scope">
+          <select aria-label="Project" value={scope} onChange={event => {
+            setScope(event.target.value);
+            setLinks(list => list.filter(link => link.kind !== "sub_task_of"));
+            setTrackId("");
+            setStatus("");
+            setChosenTags([]);
+          }}>
+            <option value="">No project</option>
+            {scope && !projects.some(p => p.id === scope) && <option value={scope}>{project}</option>}
+            {projects.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
+          </select>
+          {scope && <> / <select aria-label="Track" name="track" value={trackId} onChange={event => setTrackId(event.target.value)}>
+            <option value="">No track</option>
+            {projectTracks(tracks, scope).map(track => <option key={track.id} value={track.id}>{track.name}</option>)}
+          </select></>}
+        </div>}
+        <select aria-label="Type" value={type} onChange={event => {
+          setType(event.target.value as NewItemType);
+          if (event.target.value === "Idea") setLinks(list => list.filter(link => link.kind !== "sub_task_of"));
+        }}>
+          {itemTypes.map(name => <option key={name}>{name}</option>)}
+        </select>
+      </div>
+      <textarea aria-label="Title" className="lens-new-title" name="title" value={idea ? "Idea: " + title.replace(/^idea:\s*/i, "") : title}
+        onChange={e => setTitle(idea ? e.target.value.replace(/^idea:\s*/i, "") : e.target.value)}
+        placeholder="What needs doing?" rows={1} autoFocus required />
+      {title && lint && <p role="alert">{lint}</p>}
+      {similar.length > 0 && <details key={similar.map(item => item.id).join(",")} ref={near}>
+        <summary>Similar ticket{similar.length > 1 ? "s" : ""} {similar.map(item =>
+          <span key={item.id}>{item.ref && <span className="lens-new-match">{item.ref}</span>} {item.title} </span>)}</summary>
+        <label>Why file separately?<input ref={reason} name="duplicate_reason" placeholder="Describe what’s different" /></label>
+      </details>}
+      <div className="lens-new-body">
+        {idea ? <section>
+          <label>Earl’s words<textarea name="words" rows={2} placeholder="What’s the idea?" /></label>
+          {picker}
+        </section> : decision ? <section>
+          <label>Question<textarea name="question" rows={1} required placeholder="What needs deciding?" /></label>
+          {Array.from({ length: optionCount }, (_, i) =>
+            <label key={i}>{i === 0 ? "Recommended option" : i === 1 ? "Alternative" : "Option " + (i + 1)}
+              <input name={"option" + i} required placeholder={i ? "Another option" : "First choice"} />
+            </label>)}
+          {optionCount < 4 && <Button type="button" size="sm" variant="ghost" onClick={() => setOptionCount(n => n + 1)}>
+            <Plus aria-hidden /> Add option
+          </Button>}
+          <label>Decides<select key={scope} name="decides" required>
+            <option value="">Choose a ticket</option>
+            {projectItems.filter(t => !t.idea).map(t => <option key={t.id} value={t.id}>{t.ref} {t.title}</option>)}
+          </select></label>
+        </section> : <>
+          <section>
+            <label>Story<textarea rows={2} placeholder="Describe what needs to change" value={story}
+              onChange={e => setStory(e.target.value)} /></label>
+            <label>Turn over when<textarea rows={2} placeholder="What will prove this works?" value={acceptance}
+              onChange={e => setAcceptance(e.target.value)} /></label>
+            {suggestSplit(story, acceptance) && <p>Consider splitting this work into subtasks and linking a plan.</p>}
+            {type === "Bug" && <>
+              <label>Steps to reproduce<textarea rows={1} name="steps_to_reproduce" placeholder="Where does it fail?" /></label>
+              <label>Expected<textarea rows={1} name="expected" placeholder="What should happen?" /></label>
+              <label>Actual<textarea rows={1} name="actual" placeholder="What happened instead?" /></label>
+              <details><summary>Build and regression</summary>
+                <label>Build<input name="build" /></label>
+                <label>Regression<input name="regression" /></label>
+                <label>Last good build<input name="last_good_build" /></label>
+                <label>Workaround<input name="workaround" /></label>
+              </details>
+            </>}
+            {picker}
+            <details><summary>Out of scope</summary>
+              <label>Out of scope<input name="out_of_scope" placeholder="What can wait?" /></label>
+            </details>
+            <details key={scope}><summary>Assignment and planning</summary>
+              <Picks name="Priority" mark={value => <PriorityGlyph priority={value.toLowerCase() as DraftAction["priority"]} quiet />}
+                values={["Urgent", "High", "Medium", "Low"]} selected={[PRIORITY_LABEL[priority]]}
+                onPick={value => setPriority(value.toLowerCase() as DraftAction["priority"])} />
+              <label>Status<select value={plannedStatus || ""} onChange={e => setStatus(e.target.value)}>
+                {planned.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
+              </select></label>
+              <label>Assignee<select name="assignee"><option value="">Unassigned</option>
+                {choices.map(choice => <option key={choice.key} value={choice.key}>{choice.label}</option>)}
+              </select></label>
+              {tags.length > 0 && <Picks name="Tags" values={tags} selected={chosenTags}
+                onPick={tag => setChosenTags(current => current.includes(tag) ? current.filter(value => value !== tag) : [...current, tag])} />}
+            </details>
+          </section>
+          <aside>
+            <AskedFor initial={seed("asked_for")} />
+            <Picks name="UI part" values={["UI", "No UI", "Both"]} selected={[ui]} onPick={value => {
+              setUi(value);
+              setError("");
+            }} />
+            {questionScope && <label key={title + "\n" + story} className="lens-new-check">
+              <input name="confirm" type="checkbox" />Confirm no UI changes
+            </label>}
+            <small data-needs-design={!!ui && ui !== "No UI" || undefined}>{!ui ? "Choose the UI part to save." : ui !== "No UI" ? "An approved mock-up is required before work starts."
+              : questionScope ? "The title or story mentions an on-screen control. Check the UI scope." : "No mock-up required."}</small>
+          </aside>
+        </>}
+      </div>
+      {error && <p role="alert">{error}</p>}
+      <div className="lens-board-new-actions">
+        <span role="status">{busy ? "Creating…" : "Draft"}</span>
+        <Button type="button" variant="ghost" onClick={close}>Cancel</Button>
+        <Button type="submit" variant="primary" disabled={!typedTitle}>Create item</Button>
+      </div>
+    </fieldset>
   </form>;
 }
 

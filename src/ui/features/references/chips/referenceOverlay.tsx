@@ -49,7 +49,7 @@ import { aliasKey, useAliasData } from "./referenceLoaders";
 import { goToSource, sourceLabel, type SourceTarget } from "./referenceSource";
 
 export type OverlayTarget =
-  | { kind: "ticket"; alias: string; from?: Element | null }
+  | { kind: "ticket"; alias: string; threadRef?: string; board?: boolean; from?: Element | null }
   | { kind: "decision"; alias: string; from?: Element | null }
   | { kind: "message"; reference: Reference; entry: ScopedReferenceEntry; scope: ReferenceScope | null; from?: Element | null };
 
@@ -202,6 +202,8 @@ export function ReferenceTicketOpener() {
       key={`${seq}:${target.alias}`}
       seq={seq}
       alias={target.alias}
+      threadRef={target.threadRef}
+      board={target.board}
       from={target.from ?? null}
     />
   );
@@ -296,7 +298,7 @@ export function ReferenceOverlayModal({
  */
 type TicketOpenerPhase = "opening" | "recovering" | "retired";
 
-function TicketOpener({ seq, alias, from }: { seq: number; alias: string; from: Element | null }) {
+function TicketOpener({ seq, alias, threadRef, board, from }: { seq: number; alias: string; threadRef?: string; board?: boolean; from: Element | null }) {
   const layout = useLayoutPortOptional();
   const railAvailable = useContext(ReferenceRailAvailable);
   const state = useAliasData(alias, "task");
@@ -477,8 +479,9 @@ function TicketOpener({ seq, alias, from }: { seq: number; alias: string; from: 
           { id: task.id, ref: task.ref ?? alias },
           undefined,
           {
-            outsideBoard: true,
+            outsideBoard: !board,
             initialTask: task,
+            ...(threadRef ? { threadRef } : {}),
             returnFocusTo,
           },
         )
@@ -543,7 +546,7 @@ function TicketOpener({ seq, alias, from }: { seq: number; alias: string; from: 
     return () => {
       live = false;
     };
-  }, [alias, from, layout, openErrorModal, railAvailable, retire, state]);
+  }, [alias, board, from, layout, openErrorModal, railAvailable, retire, state, threadRef]);
 
   return null;
 }

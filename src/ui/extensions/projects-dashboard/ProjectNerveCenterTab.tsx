@@ -1,25 +1,66 @@
-// The Control Center's Nerve Center tab (v23 C-004): the project's documents
-// home (plans, docs, reports) and, when one is opened, its page, all inside
-// the tab. "Open in its own tab" still gives a document a tab of its own.
-import { useCallback, useId } from "react";
-import { ArrowLeft, ExternalLink, FolderOpen } from "lucide-react";
-import { Button } from "@/ui/design/primitives";
-import { ProjectWikiIndex } from "../project-wiki/ProjectWikiSurface";
+// The Control Center's Nerve Center tab (v23 C-004, iteration 6 C-028 to
+// C-041): the project's pages home, one section's landing, and, when a page is
+// opened, its page, all inside the tab. "Open in its own tab" still gives a
+// page a tab of its own. Sections and templates and Create a page open as
+// dialogs over the tab.
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { BookOpen, FolderOpen, Library, Plus, RefreshCw } from "lucide-react";
+import type { Appearance } from "./projectAppearance";
+import { IconButton } from "@/ui/design/primitives";
+import { useProjectNerveIndex } from "../project-wiki/nerveIndex";
+import { ProjectNerveHome } from "../project-wiki/ProjectWikiSurface";
 import { ProjectDocumentPane } from "../project-wiki/ProjectDocumentSurface";
-import type { ProjectWikiKind } from "../project-wiki/projectWikiModel";
-import { CopyPathButton } from "./copyPathButton";
+import { reviewProjectPageTemplate } from "@/ui/extensions/host";
+import { PageDraftsProvider } from "../project-wiki/pageDrafts";
+import { ProjectPageCreateDialog } from "../project-wiki/ProjectPageCreateDialog";
+import { ProjectSectionPage, nerveSectionIcon } from "../project-wiki/ProjectSectionPage";
+import { ProjectSectionTemplatesDialog } from "../project-wiki/ProjectSectionTemplatesDialog";
+import {
+  defaultTemplateFor,
+  useNerveCatalogue,
+  useNerveHomeApi,
+  useNerveReadPages,
+  type NerveSectionRecord,
+} from "../project-wiki/nerveHomeApi";
+import {
+  filterNerveDocs,
+  flattenNerveDocs,
+  normalizeWikiTarget,
+  type ProjectWikiKind,
+} from "../project-wiki/projectWikiModel";
+import { nerveSectionLabel } from "../project-wiki/sections";
 import type { ProjectTracker } from "./overviewTrackers";
-import { ProgressTracker } from "../project-wiki/ProjectDocumentHeader";
 import "./control-center-tabs.css";
 
 export type NerveCenterPage = Readonly<{ kind: ProjectWikiKind; slug: string; title?: string }>;
 
-/** What an opener asked the tab to show (a plan named by an Overview tracker). */
-export type NerveCenterTarget = Readonly<{ kind?: ProjectWikiKind; slug?: string }>;
+/**
+ * What an opener asked the tab to show (a plan named by an Overview tracker),
+ * and the section open in the tab (null or absent: the home).
+ */
+export type NerveCenterTarget = Readonly<{ kind?: ProjectWikiKind; slug?: string; section?: string | null }>;
 
 export const NERVE_CENTER_NOTE = "Shared by the fleet and every session's .internal";
 
-export function ProjectNerveCenterTab({
+type CreatePreset = { template: string | null; section: string | null };
+
+type ProjectNerveCenterTabProps = Parameters<typeof NerveCenterTab>[0];
+
+/**
+ * The Nerve Center tab. Its pages read their drafts from the app's one draft
+ * store (APP_PAGE_DRAFTS, keyed per page), so every way out of a page (the
+ * breadcrumb, this tab's buttons, other tabs, Back) keeps unsaved text.
+ */
+export function ProjectNerveCenterTab(props: ProjectNerveCenterTabProps) {
+  return (
+    <PageDraftsProvider>
+      <NerveCenterTab key={props.projectId} {...props} />
+    </PageDraftsProvider>
+  );
+}
+
+function NerveCenterTab({
+  layout,
   projectId,
   projectName,
   nerveRoot,
@@ -31,6 +72,7 @@ export function ProjectNerveCenterTab({
   onOpenFolder,
   trackers = null,
 }: {
+  layout?: Appearance["nerve"]["layout"];
   projectId: string;
   projectName?: string;
   /** The nerve center folder, when known. */
@@ -45,91 +87,254 @@ export function ProjectNerveCenterTab({
    *  moved here from Overview (Plank, 2 Dec: reading widgets, C-011). */
   trackers?: readonly ProjectTracker[] | null;
 }) {
-  const noteId = useId();
+  const api = useNerveHomeApi();
+  const [indexRevision, setIndexRevision] = useState(0);
+  const section = target.section ?? null;
+  const browsing = !page && !normalizeWikiTarget(target.slug ?? "") ? projectId : null;
+  const [catalogueRevision, setCatalogueRevision] = useState(0);
+  const [templatesOpen, setTemplatesOpen] = useState(false);
+  const [create, setCreate] = useState<CreatePreset | null>(null);
+  const { sections, templates: catalogue } = useNerveCatalogue(
+    browsing, catalogueRevision, Boolean(section || templatesOpen || create),
+  );
+  const index = useProjectNerveIndex(browsing, indexRevision, sections);
+  const templates = catalogue.filter((entry) => entry.approved !== false && !entry.id.startsWith("component-"));
+  const [readRevision, setReadRevision] = useState(0);
+  const readPages = useNerveReadPages(section ? browsing : null, readRevision);
+  const returnFocus = useRef<HTMLElement | null>(null);
+
+  // An opener that names a page (an Overview tracker, a chat link) opens it
+  // here; the tab keeps its section.
+  useEffect(() => {
+    const slug = normalizeWikiTarget(target.slug ?? "");
+    if (!slug) return;
+    const kind = target.kind ?? "plans";
+    onTarget({ section });
+    onPage({ kind, slug });
+  }, [onPage, onTarget, section, target.kind, target.slug]);
+
+  const docs = useMemo(() => flattenNerveDocs(index.kinds.map((entry) => entry.docs)), [index]);
+  const loaded = index.total !== null;
+  const counts = useMemo(() => {
+    if (!loaded) return null;
+    const map = new Map<string, number>();
+    for (const entry of sections) map.set(String(entry.id), filterNerveDocs(docs, String(entry.id)).length);
+    return map;
+  }, [docs, loaded, sections]);
+
+  const openSection = useCallback((id: string | null) => onTarget({ section: id }), [onTarget]);
+  // The page's breadcrumb (A3): "<Project> Nerve Center" goes home, the section
+  // step opens that section's landing. Both leave the page.
+  const openNerveHome = useCallback(() => {
+    onTarget({ section: null });
+    onPage(null);
+  }, [onPage, onTarget]);
+  const openSectionLanding = useCallback(
+    (id: string) => {
+      onTarget({ section: id });
+      onPage(null);
+    },
+    [onPage, onTarget],
+  );
   const openPage = useCallback(
-    (ref: { kind: ProjectWikiKind; slug: string; title?: string }) => onPage(ref),
+    (ref: { kind: ProjectWikiKind; slug: string; title?: string }) => {
+      onPage(ref);
+      // Receipts are read again on open; the page's Mark read (C-043) refreshes them itself.
+      setReadRevision((value) => value + 1);
+    },
     [onPage],
   );
-  const clearTarget = useCallback(
-    (params: { kind: ProjectWikiKind; slug: string }) => onTarget({ kind: params.kind, slug: params.slug }),
-    [onTarget],
+  const refresh = useCallback(() => {
+    setIndexRevision((value) => value + 1);
+    setCatalogueRevision((value) => value + 1);
+    setReadRevision((value) => value + 1);
+  }, []);
+  const startCreate = useCallback((preset: CreatePreset) => {
+    returnFocus.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    setCreate(preset);
+  }, []);
+  const openTemplates = useCallback(() => {
+    returnFocus.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    setTemplatesOpen(true);
+  }, []);
+
+  const sectionRecord: NerveSectionRecord | null = section
+    ? sections.find((entry) => entry.id === section) ?? {
+        id: section,
+        label: nerveSectionLabel(section),
+        template: defaultTemplateFor(section, sections, templates) ?? "brief",
+        madeBy: null,
+        storage: { kind: "nerve-center" },
+        icon: null,
+      }
+    : null;
+
+  const dialogs = (
+    <>
+      {templatesOpen ? (
+        <ProjectSectionTemplatesDialog
+          sections={sections}
+          templates={catalogue}
+          onReview={async (id, hash) => {
+            await reviewProjectPageTemplate(projectId, id, hash);
+            setCatalogueRevision(value => value + 1);
+          }}
+          counts={counts}
+          addSectionUnavailableReason={api.addSectionUnavailableReason}
+          onAddSection={async (input) => {
+            await api.addSection(projectId, input);
+            setCatalogueRevision((value) => value + 1);
+          }}
+          returnFocusTo={returnFocus.current}
+          onOpenSection={(id) => {
+            setTemplatesOpen(false);
+            onPage(null);
+            openSection(id);
+          }}
+          onClose={() => setTemplatesOpen(false)}
+        />
+      ) : null}
+      {create ? (
+        <ProjectPageCreateDialog
+          projectId={projectId}
+          projectName={projectName}
+          sections={sections}
+          templates={templates}
+          initialTemplate={create.template}
+          initialSection={create.section}
+          returnFocusTo={returnFocus.current}
+          onClose={() => setCreate(null)}
+          onCreated={(created) => {
+            setCreate(null);
+            // The backend emits projects_changed for other surfaces.
+            setIndexRevision(revision => revision + 1);
+            openPage({ kind: created.kind, slug: created.slug, title: created.title });
+          }}
+        />
+      ) : null}
+    </>
   );
 
   if (page) {
     return (
       <div className="lens-nerve-tab lens-nerve-tab-page">
-        <div className="lens-nerve-page-bar">
-          <Button size="sm" variant="quiet" onClick={() => onPage(null)}>
-            <ArrowLeft aria-hidden="true" className="lens-projects-button-icon" />
-            Nerve Center
-          </Button>
-          <Button size="sm" variant="quiet" onClick={() => onOpenDocumentTab(page)}>
-            <ExternalLink aria-hidden="true" className="lens-projects-button-icon" />
-            Open in its own tab
-          </Button>
-        </div>
         <ProjectDocumentPane
           key={`${projectId}\u0000${page.kind}\u0000${page.slug}`}
           documentRef={{ projectId, kind: page.kind, slug: page.slug }}
           onOpenDocument={(next) => onPage({ kind: next.kind, slug: next.slug, ...(next.title ? { title: next.title } : {}) })}
+          projectName={projectName}
+          onOpenNerveHome={openNerveHome}
+          onOpenSection={openSectionLanding}
+          // The breadcrumb is the way back; "Open in its own tab" sits in the page's header.
+          onOpenInOwnTab={() => onOpenDocumentTab(page)}
         />
+        {dialogs}
+      </div>
+    );
+  }
+
+  // At narrow widths the left bar is only the spine, so the sections ride
+  // along the top of the tab (Plank: at 736 the section rail is the spine).
+  const sectionStrip = (
+    <nav className="lens-nerve-strip" aria-label="Nerve Center sections">
+      <button
+        type="button"
+        className="lens-nerve-strip-item"
+        aria-current={section === null ? "page" : undefined}
+        onClick={() => openSection(null)}
+      >
+        <Library aria-hidden="true" className="lens-nerve-button-icon" />
+        Home
+      </button>
+      {sections.map((entry) => {
+        const Icon = nerveSectionIcon(entry.id, entry.icon);
+        const count = counts?.get(String(entry.id));
+        return (
+          <button
+            key={entry.id}
+            type="button"
+            className="lens-nerve-strip-item"
+            aria-current={section === entry.id ? "page" : undefined}
+            onClick={() => openSection(String(entry.id))}
+          >
+            <Icon aria-hidden="true" className="lens-nerve-button-icon" />
+            {entry.label}
+            {count !== undefined ? <span className="lens-nerve-count">{count}</span> : null}
+          </button>
+        );
+      })}
+    </nav>
+  );
+
+  if (sectionRecord) {
+    return (
+      <div className="lens-nerve-tab lens-nerve-shell">
+        {sectionStrip}
+        <ProjectSectionPage
+          projectId={projectId}
+          section={sectionRecord}
+          docs={loaded ? filterNerveDocs(docs, String(sectionRecord.id)) : null}
+          templates={templates}
+          readPages={readPages}
+          onHome={() => openSection(null)}
+          onNew={(id, template) => startCreate({ section: id, template })}
+          onOpenDocument={openPage}
+          failed={Boolean(index.failed)}
+          onRefresh={refresh}
+        />
+        {dialogs}
       </div>
     );
   }
 
   return (
-    <div className="lens-nerve-tab">
-      {trackers && trackers.length ? (
-        <section className="lens-nerve-trackers" aria-label="Plans in progress">
-          <h2>Plans in progress</h2>
-          <ul>
-            {trackers.map((tracker) => (
-              <li key={tracker.slug}>
-                <button type="button" title={`Open ${tracker.title}`} onClick={() => onPage({ kind: "plans", slug: tracker.slug, title: tracker.title })}>
-                  <span className="lens-nerve-tracker-title">{tracker.title}</span>
-                  {tracker.status ? <span className="lens-nerve-tracker-status">{tracker.status}</span> : null}
-                  {tracker.progress ? <ProgressTracker progress={tracker.progress} /> : null}
-                  {tracker.openComments ? (
-                    <span className="lens-nerve-tracker-comments" role="img" aria-label={`${tracker.openComments} open comments`}>
-                      {tracker.openComments}
-                    </span>
-                  ) : null}
-                </button>
-              </li>
-            ))}
-          </ul>
-        </section>
-      ) : null}
-      <ProjectWikiIndex
+    <div className="lens-nerve-tab lens-nerve-shell">
+      <ProjectNerveHome
         projectId={projectId}
-        kindParam={target.kind}
-        slugParam={target.slug}
-        onParams={clearTarget}
+        projectName={projectName}
+        index={index}
+        sections={sections}
+        trackers={trackers}
+        onOpenSection={openSection}
         onOpenDocument={openPage}
-        heading={
-          <div className="lens-nerve-heading">
-            <div className="lens-project-wiki-kicker">
-              {projectName ? `${projectName} · Nerve Center` : "Nerve Center"}
-            </div>
-            <h1 className="lens-project-wiki-title">Nerve Center</h1>
-            <p className="lens-nerve-purpose">
-              Plans, docs and reports{projectName ? ` for ${projectName}` : ""}, written and kept current by the team as they work.
-            </p>
+        onCreate={() => startCreate({ template: null, section: null })}
+        onNewReport={() => startCreate({ template: "report-24h", section: "reports" })}
+        onNewBrief={() => startCreate({ template: "brief", section: "briefs" })}
+        onRefresh={refresh}
+        layout={layout}
+        tools={
+          <>
             {nerveRoot ? (
-              <div className="lens-nerve-folder" role="group" aria-label="Nerve center folder">
-                <CopyPathButton path={nerveRoot} name="nerve center" describedBy={noteId} />
-                <span id={noteId} hidden>
-                  {NERVE_CENTER_NOTE}
-                </span>
-                <Button size="sm" variant="ghost" onClick={onOpenFolder} title={NERVE_CENTER_NOTE}>
-                  <FolderOpen aria-hidden="true" className="lens-projects-button-icon" />
-                  Open folder
-                </Button>
-              </div>
+              <span className="lens-nerve-folder" role="group" aria-label="Nerve center folder">
+                <IconButton size="icon-sm" variant="ghost" aria-label="Open folder" title={NERVE_CENTER_NOTE} onClick={onOpenFolder}>
+                  <FolderOpen aria-hidden="true" className="lens-nerve-button-icon" />
+                </IconButton>
+              </span>
             ) : null}
-          </div>
+            <IconButton size="icon-sm" variant="ghost" aria-label="Refresh pages" title="Refresh pages" onClick={refresh}>
+              <RefreshCw aria-hidden="true" className="lens-nerve-button-icon" />
+            </IconButton>
+          </>
+        }
+        heading={
+          <header className="lens-nerve-home-head">
+            <div className="lens-nerve-heading">
+              <h1 className="lens-project-wiki-title">Nerve Center</h1>
+            </div>
+            <div className="lens-nerve-home-acts">
+              <button type="button" aria-label="Sections and templates" onClick={openTemplates}>
+                <BookOpen aria-hidden="true" className="lens-nerve-button-icon" />
+                Templates
+              </button>
+              <button type="button" className="lens-nerve-create" onClick={() => startCreate({ template: null, section: null })}>
+                <Plus aria-hidden="true" className="lens-nerve-button-icon" />
+                Create a page
+              </button>
+            </div>
+          </header>
         }
       />
+      {dialogs}
     </div>
   );
 }

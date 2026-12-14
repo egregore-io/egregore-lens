@@ -1,15 +1,16 @@
-import { Button, IconButton, Input } from "@/ui/design/primitives";
+import { Button, Input } from "@/ui/design/primitives";
 import { TicketPresenter } from "@/ui/design/patterns";
 // Each ticket occupies its own row in the current project grouping.
 import { blockedTitle } from "./ActionBoardBlockedMark";
 import { QuickAddButton, QuickAddForm, type QuickCreate } from "./ActionBoardCreation";
 import { BoardRowMenu, useBoardRowCloseHost } from "./ActionBoardRowMenu";
+import { LinkedReviewer } from "./BoardProgress";
 import { usePhoneTicketRow } from "./PhoneTicketRow";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
 import {
   Ban, ChevronDown, ChevronRight, Clock, Eye, Filter, Flag, Layers, MessageCircle, Plus, Tag, User, UserRound, X,
 } from "lucide-react";
-import { Identicon } from "@/ui/design/primitives";
+import { Identicon, identiconMark } from "@/ui/design/primitives";
 import { cn } from "@/lib/utils";
 import { PeekFor, ProjectReferenceScope, useTaskDiscussionSummaryMap, useTaskDiscussionUnread } from "@/ui/extensions/host";
 import {
@@ -26,32 +27,35 @@ import {
   EMPTY_LIST_FILTER,
   NO_TYPE,
   assigneeGroups,
+  decisionScope,
   discussionState,
   filterListItems,
   filterOptions,
   formatAge,
   isBlocked,
   isPersonAssignee,
+  listComparator,
   listFilterActive,
   listSignals,
   subtaskProgress,
   statusGroups,
   storyGroups,
   priorityGroups,
+  typeGroups,
   summaryCounts,
   timeInStatusMs,
   type DiscussionState,
   type ListContext,
   type ListFilter,
   type ListGroup,
+  type ListSort,
   type NeedsYouReason,
   type SummaryFilter,
 } from "./actionBoardListModel";
-import { BoardGestureRefused, NO_DONE_COLUMN, captureBoardIntent, dispatchBoardGesture, isDone, itemKind, reportBoardGesture, useActionColumnsRevision, useActionColumnScopes, type BoardIntent } from "./actionBoardColumns";
+import { captureBoardIntent, dispatchBoardGesture, itemKind, reportBoardGesture, useActionColumnsRevision, useActionColumnScopes, type BoardIntent } from "./actionBoardColumns";
 import { backendRefusalText, gestureVisit, groupActionBoardItemsIntoStory } from "./actionBoardStore";
-import { PriorityGlyph, StatusRing, TicketTags } from "./ActionBoardShared";
+import { ActionStatusChip, PriorityGlyph, StatusRing, TicketTags } from "./ActionBoardShared";
 import { TaskTypeGlyph } from "./ActionBoardTaskOpen";
-import { semanticDestination } from "./ActionBoardViews";
 import { linkActivation } from "@/ui/design/utils/linkActivation";
 import { isRepeatTicketClick, openTicketOnDoubleClick, ticketTargetOf, type TicketTarget } from "./actionBoardTicketOpen";
 import { useActionBoardVirtualList } from "./useActionBoardVirtualList";
@@ -59,10 +63,11 @@ import { TicketOwnerNamesSource, useTicketOwnerDisplay } from "./ticketOwnerName
 import "./action-board-list.css";
 import "./action-board-i2.css";
 
-export type ListGrouping = "status" | "story" | "assignee" | "priority";
+export type ListGrouping = "status" | "story" | "assignee" | "priority" | "type";
 
 export function listGrouping(value: unknown): ListGrouping {
-  return value === "assignee" || value === "priority" || value === "story" ? value : "status";
+  if (value === "type") return value;
+  return value === "assignee" || value === "priority" || value === "story" || value === "type" ? value : "status";
 }
 
 // --- Folds, remembered per board in this browser (the List view's own key) --
@@ -142,6 +147,7 @@ export type ActionBoardListProps = {
   /** A project board's scope, or null for the global board. */
   scope?: string | null;
   grouping?: ListGrouping;
+  sort?: ListSort;
   /** The ticket open in the rail or pop-up: its row is outlined. */
   openId: string | null;
   /** Open a ticket where the click asked (rail, or pop-up on Ctrl or middle click). */
@@ -174,14 +180,15 @@ export function useListContext(scope: string | null): ListContext {
 }
 
 export function ActionBoardList({
+  sort = "triage",
   items, allItems, scope = null, grouping = "status", openId, onOpen, onMove, onRefreshAfterWrite, onQuickCreate, onCreateSubtask, search = "", hideSummary = false, hideEmptyGroups = false, variant = "tab", rowCap,
 }: ActionBoardListProps) {
   // The board's own tickets: a project board counts and offers only its project's (the store holds every project's).
-  const whole = useMemo(() => {
+  const options = useMemo(() => {
     const all = allItems ?? items;
     return scope === null ? all : all.filter((item) => (item.egregoreProjectId || "") === scope);
   }, [allItems, items, scope]);
-  useActionColumnScopes(scope === null ? whole.map((item) => item.egregoreProjectId || "") : [scope]);
+  useActionColumnScopes(scope === null ? options.map((item) => item.egregoreProjectId || "") : [scope]);
   const columnsRevision = useActionColumnsRevision();
   const [adding, setAdding] = useState<BoardIntent | null>(null);
   const ctx = useListContext(scope);
@@ -189,17 +196,28 @@ export function ActionBoardList({
   const [filter, setFilter] = useState<ListFilter>(EMPTY_LIST_FILTER);
   const [error, setError] = useState<string | null>(null);
 
-  const kept = useMemo(() => filterListItems(items, filter, ctx), [items, filter, ctx]);
+  // With an external toolbar the projection is already filtered by the parent.
+  const whole = useMemo(() => hideSummary ? options : decisionScope(options, filter), [hideSummary, options, filter]);
+  const kept = useMemo(() => hideSummary ? items : filterListItems(items, filter, ctx), [hideSummary, items, filter, ctx]);
   const includeEmpty = Boolean(onQuickCreate && !hideEmptyGroups && !search.trim() && !listFilterActive(filter));
   const filtering = Boolean(search.trim()) || listFilterActive(filter) || items.length !== whole.length;
   const ownerDisplay = useTicketOwnerDisplay();
-  const groups = useMemo(() => {
+  const grouped = useMemo(() => {
     // T-981 r2.1: one group per stored id, labelled (and sorted) by the owner's name.
     if (grouping === "assignee") return assigneeGroups(kept, (item) => ownerDisplay(item.egregoreProjectId, item.assignee.id).name);
     if (grouping === "priority") return priorityGroups(kept);
+    if (grouping === "type") return typeGroups(kept);
     if (grouping === "story") return storyGroups(kept, whole, filtering);
     return statusGroups(kept, ctx, includeEmpty);
   }, [grouping, kept, whole, filtering, ctx, includeEmpty, columnsRevision, ownerDisplay]);
+  const groups = useMemo(() => {
+    if (sort === "triage") return grouped;
+    const compare = listComparator(sort);
+    const ordered = grouped.map(group => ({ ...group, rows: [...group.rows].sort(compare) }));
+    if (grouping === "story") ordered.sort((a, b) =>
+      a.story && b.story ? compare(a.story, b.story) : Number(!a.story) - Number(!b.story));
+    return ordered;
+  }, [grouped, grouping, sort]);
   // Group into a story (C-107): the loose tickets picked (each with the
   // revision it was picked at), and the story's name. One submit at a time:
   // a repeat while one is in flight sends nothing, and the write door
@@ -231,7 +249,7 @@ export function ActionBoardList({
     reportBoardGesture(intent, pending, setError, backendRefusalText);
   };
 
-  const counts = useMemo(() => summaryCounts(whole, ctx), [whole, ctx]);
+  const counts = useMemo(() => summaryCounts(options, ctx, filter), [options, ctx, filter]);
   const signals = useMemo(() => listSignals(ctx), [ctx]);
   const byId = useMemo(() => new Map(whole.map((item) => [item.id, item])), [whole]);
   const widgetStories = useMemo(() => variant === "widget" ? subtasksByStory(whole) : null, [whole, variant]);
@@ -240,17 +258,11 @@ export function ActionBoardList({
   const latest = useRef({ onOpen, onMove });
   latest.current = { onOpen, onMove };
   const openRow = useCallback<RowProps["onOpen"]>((id, target, from) => latest.current.onOpen(id, target, from), []);
-  const move = useCallback((item: ActionItem) => {
+  const move = useCallback((item: ActionItem, destination: ActionStatus, intent: BoardIntent) => {
     const onMove = latest.current.onMove;
     if (!onMove) return;
-    const intent = captureBoardIntent(item.egregoreProjectId || "", item.id);
-    const destination = semanticDestination(item, isDone(item));
     setError(null);
-    const pending = destination instanceof BoardGestureRefused
-      ? Promise.reject(destination)
-      : destination === null
-        ? Promise.reject(new BoardGestureRefused(NO_DONE_COLUMN, false))
-        : Promise.resolve(onMove(item.id, destination, intent));
+    const pending = Promise.resolve(onMove(item.id, destination, intent));
     reportBoardGesture(intent, pending, setError, backendRefusalText);
   }, []);
 
@@ -309,7 +321,7 @@ export function ActionBoardList({
           onTitle={(title) => setPicking((current) => current && { ...current, title })}
           onCreate={createStory} onCancel={() => setPicking(null)} />
       ) : null}
-      quickAdd={onQuickCreate && group.status && group.kind === "status" && group.status !== "__unplaced" ? <QuickAddButton name={group.label}
+      quickAdd={onQuickCreate && group.kind === "status" && (group.status === "backlog" || group.status === "todo") ? <QuickAddButton name={group.label}
         open={adding?.target === group.status} onToggle={() => {
           if (folded) folds.toggle(group);
           setAdding(adding?.target === group.status ? null : captureBoardIntent(scope ?? "", group.status!));
@@ -347,7 +359,7 @@ export function ActionBoardList({
   const list = (
     <div className="lens-abl" data-variant={variant} data-grouping={grouping}>
       <TicketOwnerNamesSource projectIds={scope === null ? whole.map((item) => item.egregoreProjectId) : [scope]} />
-      {!hideSummary && <SummaryAndFilters counts={counts} filter={filter} setFilter={setFilter} items={whole} variant={variant} />}
+      {!hideSummary && <SummaryAndFilters counts={counts} filter={filter} setFilter={setFilter} items={options} variant={variant} />}
       {error ? <p className="lens-board-columns-error" role="alert">{error}</p> : null}
       {rowClose.noticeBanner}
       {groups.length === 0 ? <p className="lens-abl-empty">{listFilterActive(filter) ? "No tickets match these filters." : "No tickets."}</p> : null}
@@ -448,7 +460,7 @@ function GroupHeader({ group, folded, scope, onToggle, onOpen, quickAdd, groupin
   if (group.kind === "story" && group.story) return <StoryHeader group={group} story={group.story} folded={folded} onToggle={onToggle} onOpen={onOpen} />;
   const lead = group.status ? <StatusRing status={group.status} scope={scope ?? ""} />
     : group.priority ? <PriorityGlyph quiet priority={group.priority} />
-    : group.assignee ? <Identicon tone="neutral" seed={isPersonAssignee(group.assignee) ? "You" : group.assignee} className="lens-abl-av" />
+    : group.assignee ? <Identicon seed={isPersonAssignee(group.assignee) ? "You" : group.assignee} className="lens-abl-av" />
     : <span className="lens-abl-av lens-abl-av-none" aria-hidden="true" />;
   // T-981 r2.1: an owner group reads by name; an unknown agent shows its id only on hover.
   const owner = group.kind === "assignee" && group.assignee && !isPersonAssignee(group.assignee)
@@ -491,7 +503,7 @@ function StoryHeader({ group, story, folded, onToggle, onOpen }: {
         onClick={(event) => { event.stopPropagation(); onToggle(); }}>
         <ChevronRight aria-hidden="true" />
       </Button>
-      <span className="lens-board-story-chip" data-kind={story.kind}>{story.ref ?? (story.kind === "epic" ? "Epic" : "Story")}</span>
+      <span className="lens-board-story-chip">{story.ref ?? "Story"}</span>
       <button type="button" className="lens-board-story-title" title={`Open ${title}`}
         onClick={(event) => { event.stopPropagation(); onOpen?.(story.id, ticketTargetOf(event), event.currentTarget); }}>
         {title}
@@ -620,7 +632,7 @@ export function SummaryAndFilters({ counts, filter, setFilter, items, variant }:
   const options = useMemo(() => filterOptions(items), [items]);
   // T-981 r2.1: an owner filter value (a stored id) reads by name.
   const ownerDisplay = useTicketOwnerDisplay();
-  const ownerName = (value: string) => ownerDisplay(items.find((item) => item.assignee.id === value)?.egregoreProjectId, value).name;
+  const ownerName = (value: string) => ownerDisplay(items.find((item) => item.assignee.id === value || item.activeReview?.reviewerId === value)?.egregoreProjectId, value).name;
   const signals: ReadonlyArray<{ key: SummaryFilter; n: number; word: string; pill: ReactNode }> = [
     { key: "you", n: counts.needYou, word: "need you", pill: chip("you", <UserRound className="lens-abl-human-avatar" aria-hidden="true" />, counts.needYou, "need you") },
     { key: "review", n: counts.inReview, word: "in review", pill: chip("review", <Eye aria-hidden="true" className="lens-abl-i" />, counts.inReview, "in review") },
@@ -767,6 +779,11 @@ function FilterMenu(props: FilterMenuProps) {
       { label: "Priority", values: props.options.priorities, chosen: props.filter.priorities as ReadonlySet<string>,
         name: (v: string) => PRIORITY_LABEL[v as ActionPriority],
         set: (next: ReadonlySet<string>) => props.setFilter({ ...props.filter, priorities: next as ReadonlySet<ActionPriority> }) },
+      ...props.options.facets.map(({ label, values }) => ({
+        label, values, chosen: props.filter.facets?.[label] ?? new Set<string>(),
+        name: (v: string) => !v ? "None" : label === "Reviewer" ? props.ownerName?.(v) ?? "Reviewer" : v,
+        set: (next: ReadonlySet<string>) => props.setFilter({ ...props.filter, facets: { ...props.filter.facets, [label]: next } }),
+      })),
     ]
     : [{ label: props.label, values: props.values, chosen: props.chosen, name: props.name, set: props.onChange }];
   const quick = props.all ? props.quick ?? [] : [];
@@ -832,7 +849,7 @@ export function ParentCrumb({ parent, onOpen }: { parent?: ActionItem; onOpen: R
   if (!parent) return null;
   const ref = parent.ref || actionDisplayTitle(parent);
   return (
-    <Button variant="quiet" size="xs" type="button" className="lens-abl-crumb lens-board-story-chip" data-kind={parent.kind}
+    <Button variant="quiet" size="xs" type="button" className="lens-abl-crumb lens-board-story-chip"
       aria-label={`Open story ${ref}`}
       title={`Story ${ref} · ${actionDisplayTitle(parent)} (${statusLabel(parent.status, parent)})`}
       {...linkActivation((alternate, from) => onOpen(parent.id, alternate ? "popup" : "rail", from))}>
@@ -852,7 +869,7 @@ type RowProps = {
   widgetSubtasks?: ActionItem[];
   parent?: ActionItem;
   onOpen(id: string, target: TicketTarget, from: Element | null): void;
-  onMove?(item: ActionItem): void;
+  onMove?(item: ActionItem, destination: ActionStatus, intent: BoardIntent): void;
   onCloseTicket?(item: ActionItem, invoker?: HTMLElement | null): void;
   onReopenTicket?(item: ActionItem): void;
   onMoveToIdeas?(item: ActionItem): void;
@@ -880,7 +897,6 @@ const ListRow = memo(function ListRow({
   const discussion = discussions.get(item.id) ?? null;
   const progress = widgetSubtasks && subtaskProgress(widgetSubtasks);
   const age = timeInStatusMs(item, now);
-  const done = isDone(item);
   const { gesture, sheet, phone } = usePhoneTicketRow({
     item, enabled: !pick, onCloseTicket, onReopenTicket, onMoveToIdeas,
     onOpen: (from) => onOpen(item.id, "rail", from),
@@ -926,12 +942,9 @@ const ListRow = memo(function ListRow({
         {pick ? (
           <input type="checkbox" className="lens-board-pick" aria-label={`Pick ${item.ref ? `${item.ref} ` : ""}${title}`}
             checked={pick.checked} onChange={pick.onToggle} />
-        ) : onMove ? (
-          <IconButton type="button" title={blocked ? blocker : done ? "Reopen" : "Mark done"} data-blocked={blocked || undefined}
-            aria-description={blocked ? blocker : undefined} aria-label={done ? `Reopen ${title}` : `Mark ${title} done`}
-            onClick={() => onMove(item)}>
-            {statusMark}
-          </IconButton>
+        ) : onMove && !blocked && !phone ? (
+          <ActionStatusChip ring cardTitle={title} status={item.status} scope={item.egregoreProjectId} target={item.id}
+            onChange={(next, intent) => onMove(item, next, intent)} />
         ) : statusMark}
       </span>
       <span className="lens-abl-ref">{item.ref ?? ""}</span>
@@ -994,15 +1007,7 @@ export function Owner({ item, reviewing }: { item: ActionItem; reviewing: boolea
   }
   // T-1297 / D6: when an active review round links a reviewer via `reviewed_by`,
   // project that reviewer separately from the builder (`assignee`).
-  const reviewerBadge = linkedReviewer ? (
-    <span className="lens-abl-own" data-reviewer-link="true" title={`Reviewer (linked): ${linkedReviewer}`}>
-      <span className="lens-abl-oav">
-        <Identicon tone="neutral" seed={linkedReviewer} className="lens-abl-av" />
-        <i className="lens-abl-rv lens-identity-signal" aria-hidden="true"><Eye /></i>
-      </span>
-      <span className="lens-abl-nm">{linkedReviewer}</span>
-    </span>
-  ) : null;
+  const reviewerBadge = linkedReviewer ? <LinkedReviewer reviewer={linkedReviewer} /> : null;
   if (!id && reviewerBadge) return reviewerBadge;
   const you = isPersonAssignee(id);
   // T-981 r2.1: an agent owner reads by name; an unknown agent shows its id only on hover.
@@ -1011,10 +1016,12 @@ export function Owner({ item, reviewing }: { item: ActionItem; reviewing: boolea
   const hover = you ? name : shown!.title;
   // Legacy fallback when no reviewed_by link exists yet.
   const eye = reviewing && !you && !linkedReviewer;
+  const identity = identiconMark(you ? "You" : id);
   const face = (
-    <span className="lens-abl-own" title={eye ? `In review with ${hover}` : `Owner: ${hover}`}>
+    <span className="lens-abl-own" title={eye ? `In review with ${hover}` : `Owner: ${hover}`}
+      style={{ "--board-owner": identity.color } as React.CSSProperties}>
       <span className="lens-abl-oav">
-        <Identicon tone="neutral" seed={you ? "You" : id} className="lens-abl-av" />
+        <Identicon seed={you ? "You" : id} className="lens-abl-av" />
         {eye ? <i className="lens-abl-rv lens-identity-signal" aria-hidden="true"><Eye /></i> : null}
       </span>
       <span className="lens-abl-nm">{name}</span>

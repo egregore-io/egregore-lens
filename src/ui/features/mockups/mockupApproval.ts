@@ -100,7 +100,8 @@ export function ticketsAttachingMockup(
   const files = documents.filter((doc) => doc.kind === "file");
   const ticketsWith = (matches: (target: string) => boolean) => {
     const ids = new Set(files.filter((doc) => matches(normalizeMockupPath(doc.target))).map((doc) => doc.item_id));
-    return tickets.filter((ticket) => ids.has(ticket.id));
+    return tickets.filter(ticket => ids.has(ticket.id) ||
+      ticketMockupLinks(ticket).some(link => matches(normalizeMockupPath(link.toRef))));
   };
   const shown = normalizeMockupPath(path);
   const exact = ticketsWith((target) => target === shown);
@@ -109,38 +110,45 @@ export function ticketsAttachingMockup(
   return folder ? ticketsWith((target) => mockupTopicFolder(target) === folder) : [];
 }
 
-export function formatApprovalUpdateNote(name: string, versionLabel: string, now: Date = new Date()): string {
-  const day = now.toISOString().slice(0, 10);
-  return `Approved ${name} ${versionLabel} · ${day}`;
+export function ticketMockupLinks(ticket: PersistedActionItem) {
+  return (ticket.boardLinks ?? []).filter(link =>
+    link.fromId === ticket.id && link.state === "active" && link.toRef.trim() &&
+    ["documented_by", "documents", "mockup", "approved_mockup"].includes(link.kind) &&
+    ["doc", "file", "document", "mockup"].includes(link.toType) &&
+    (link.kind === "approved_mockup" || link.toType === "mockup" ||
+      (link.metadata.docType ?? link.metadata.docKind ?? link.metadata.doc_kind ?? link.kind) === "mockup")
+  ).sort((a, b) => b.updatedAt - a.updatedAt || b.createdAt - a.createdAt);
 }
 
-export function buildMockupApprovalUpdate(
-  ticket: PersistedActionItem,
-  params: { path: string; name: string; versionLabel: string; sourceHash?: string; now?: Date },
-): {
-  patch: Partial<PersistedActionItem>;
-  options: {
-    expectedProjectId?: string;
-    expectedUpdatedAt?: number;
-    updateNote: string;
-  };
-} {
-  const now = params.now ?? new Date();
-  const iso = now.toISOString();
+export function approvalForTicket(ticket: PersistedActionItem, path: string): MockupApprovalRecord | null {
+  if (ticket.boardLinks === undefined) return readMockupApproval(ticket.metadata);
+  const latest = ticketMockupLinks(ticket).find(link => sameMockupFamily(link.toRef, path));
+  if (!latest?.toVersion?.trim()) return null;
+  const { approved, sourceHash, approvedAt } = latest.metadata;
+  if (approved !== true && !(latest.kind === "approved_mockup" && approved == null)) return null;
   return {
-    patch: {
-      metadata: {
-        ...(ticket.metadata ?? {}),
-        mockup_approved_path: params.path,
-        mockup_approved_version: params.versionLabel,
-        mockup_approved_hash: params.sourceHash ?? "",
-        mockup_approved_at: iso,
-      },
-    } as Partial<PersistedActionItem>,
-    options: {
-      expectedProjectId: ticket.egregoreProjectId,
-      expectedUpdatedAt: ticket.updatedAt,
-      updateNote: formatApprovalUpdateNote(params.name, params.versionLabel, now),
+    path: latest.toRef.trim(),
+    version: latest.toVersion.trim(),
+    hash: typeof sourceHash === "string" ? sourceHash : "",
+    approvedAt: typeof approvedAt === "string" ? approvedAt : "",
+  };
+}
+
+export function buildMockupApprovalLink(
+  ticket: PersistedActionItem,
+  params: { path: string; versionLabel: string; sourceHash?: string; now?: Date },
+) {
+  if (!ticket.egregoreProjectId || !Number.isFinite(ticket.updatedAt)) {
+    throw new Error("Approval requires a project ticket with a current revision.");
+  }
+  if (!params.versionLabel.trim() || !params.path.trim()) throw new Error("Select a version to approve.");
+  return {
+    fromId: ticket.id, kind: "documented_by", toType: "document",
+    toRef: params.path, toVersion: params.versionLabel,
+    expectedProjectId: ticket.egregoreProjectId, expectedUpdatedAt: ticket.updatedAt,
+    metadata: {
+      docType: "mockup", docKind: "mockup", approved: true,
+      sourceHash: params.sourceHash ?? "", approvedAt: (params.now ?? new Date()).toISOString(),
     },
   };
 }

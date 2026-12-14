@@ -13,14 +13,18 @@ type Run = {
   failed: number | null;
 };
 type Snapshot = { runs: Run[]; truncated: boolean };
+type Latest = { chip: { kind: "build_run"; label: string } | null };
 
 function duration(seconds: number | null) {
   if (seconds == null) return "—";
   return Math.floor(seconds / 60) + "m " + String(seconds % 60).padStart(2, "0") + "s";
 }
 
-export function Runs({ ticket, backend }: { ticket: string; backend: PluginContext["backend"] }) {
+export function Runs({ ticket, backend, compact = false }: {
+  ticket: string; backend: PluginContext["backend"]; compact?: boolean;
+}) {
   const [snapshot, setSnapshot] = useState<Snapshot>();
+  const [latest, setLatest] = useState<string>();
   const [failed, setFailed] = useState(false);
   const [revision, refresh] = useState(0);
 
@@ -29,6 +33,13 @@ export function Runs({ ticket, backend }: { ticket: string; backend: PluginConte
     let timer: ReturnType<typeof setTimeout>;
     async function load() {
       try {
+        if (compact) {
+          const { chip } = await backend.invoke<Latest>("chip", { ticket }, { read: true });
+          if (disposed) return;
+          setLatest(chip?.kind === "build_run" && typeof chip.label === "string" ? chip.label : undefined);
+          timer = setTimeout(load, 30000);
+          return;
+        }
         const data = await backend.invoke<Snapshot>("runs", { ticket }, { read: true });
         if (disposed) return;
         setSnapshot(data);
@@ -41,7 +52,9 @@ export function Runs({ ticket, backend }: { ticket: string; backend: PluginConte
     }
     void load();
     return () => { disposed = true; clearTimeout(timer); };
-  }, [backend, ticket, revision]);
+  }, [backend, ticket, compact, revision]);
+
+  if (compact) return failed ? <span>Latest build unavailable</span> : latest ? <span>{latest}</span> : null;
 
   return <section className="bq-ticket-runs" aria-label="Build queue">
     <h3>Build queue</h3>
@@ -69,7 +82,7 @@ const plugin: LensPlugin = {
     ctx.surfaces.bind("ticket-builds", ({ params }) => {
       const ticket = params.ticket;
       return typeof ticket === "string" && /^T-[1-9]\d{0,15}$/.test(ticket)
-        ? <Runs key={ticket} ticket={ticket} backend={ctx.backend} /> : null;
+        ? <Runs key={ticket} ticket={ticket} backend={ctx.backend} compact={params.compact === true} /> : null;
     });
   },
 };

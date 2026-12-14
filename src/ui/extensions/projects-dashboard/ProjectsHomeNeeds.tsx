@@ -8,11 +8,11 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import { Archive, ChevronDown, Clock3, KeyRound, MessageSquare, PanelRightOpen, Unplug } from "lucide-react";
+import { Archive, ChevronDown, ChevronLeft, ChevronRight, Clock3, KeyRound, MessageSquare, PanelRightOpen, Unplug } from "lucide-react";
 import { Chip, PanelSurface, SectionHeader, TicketPresenter } from "@/ui/design/patterns";
 import { Button, IconButton, Identicon } from "@/ui/design/primitives";
 import type { AgentHealthAlert, WaitingAgentRequest } from "@/ports/attention";
-import { ProjectNeedActions } from "./ProjectNeedActions";
+import { ProjectNeedActions, readyForReview } from "./ProjectNeedActions";
 import { ProjectNeedEmpty, ProjectNeedHeading, ProjectNeedReceipt, ProjectNeedRow } from "./ProjectNeedPresentation";
 import {
   readNeedReceipts,
@@ -22,12 +22,22 @@ import {
 } from "./ProjectsHomeNeedsModel";
 import { ProjectsHomeProjectMark } from "./ProjectsHomeCards";
 import { consumeWaitingRequestLanding, useWaitingRequestLanding } from "./waitingRequestNavigation";
+import { ProjectLandscape } from "@/ui/design/ProjectLandscape";
+import { formatRelativeTime } from "@/ui/design/utils/relativeTime";
 import "./ProjectsHomeNeeds.css";
 
 export { buildProjectsHomeNeeds, usePendingProjectsHomeKeys, type ProjectsHomeNeed } from "./ProjectsHomeNeedsModel";
 export type { ProjectsHomeArchivePrompt } from "./ProjectsHomeCardsModel";
 
 type Scope = "queue" | "card";
+
+const needLabels = {
+  decision: "Open decisions", ready: "Ready for Earl", ticket: "Tickets", install: "Install windows",
+  discussion: "Questions", archive: "Archive prompts",
+} as const;
+function needKind({ body }: ProjectsHomeNeed): keyof typeof needLabels {
+  return body.kind === "ticket" && readyForReview(body.ticket.status) ? "ready" : body.kind;
+}
 type NeedsContext = {
   rows: readonly ProjectsHomeNeed[];
   receipts: ReturnType<typeof readNeedReceipts>;
@@ -158,6 +168,8 @@ function HealthRows({ alerts, heading }: { alerts: readonly AgentHealthAlert[]; 
 
 export function ProjectsHomeNeeds({
   scope,
+  summary = false,
+  portfolio = false,
   projectId,
   unknown = false,
   requests = [],
@@ -165,6 +177,8 @@ export function ProjectsHomeNeeds({
   active = false,
 }: {
   scope: Scope;
+  summary?: boolean;
+  portfolio?: boolean;
   projectId?: string;
   unknown?: boolean;
   requests?: readonly WaitingAgentRequest[];
@@ -174,6 +188,8 @@ export function ProjectsHomeNeeds({
 }) {
   const ctx = useNeeds();
   const [more, setMore] = useState(false);
+  const [expanded, setExpanded] = useState(false);
+  const [kind, setKind] = useState<keyof typeof needLabels | null>(null);
   const heading = useId();
   const landing = useWaitingRequestLanding();
   const focusRequest = scope === "queue" && active ? landing : null;
@@ -195,9 +211,22 @@ export function ProjectsHomeNeeds({
     ctx.receipts.filter(
       (entry) => entries.has(entry.row.key) && (scope === "queue" || entry.row.project.id === projectId),
     ).length;
-  const limit = scope === "queue" && !more ? 6 : all.length;
-  const shown = all.slice(0, limit);
-  const selected = all.find((row) => scope + "/" + row.key === ctx.open);
+  const groups = new Map<keyof typeof needLabels, number>();
+  const pending = new Set(ctx.receipts.map(entry => entry.row.key));
+  for (const row of all) {
+    const key = needKind(row);
+    groups.set(key, (groups.get(key) ?? 0) + Number(!pending.has(row.key)));
+  }
+  const filter = kind && groups.has(kind) ? kind : null;
+  const matching = filter ? all.filter(row => needKind(row) === filter) : all;
+  const limit = scope === "queue" && !more ? 6 : matching.length;
+  const shown = matching.slice(0, limit);
+  const selected = matching.find((row) => scope + "/" + row.key === ctx.open);
+  // Keep permissions, health alerts and pending undo receipts visible at all times.
+  const summarize = summary && scope === "queue" && groups.size > 1 && !unknown
+    && !requests.length && !alerts.length && !pending.size;
+  const collapsed = summarize && !expanded && !filter && !selected;
+  if (portfolio && !all.length && !requests.length && !alerts.length && !pending.size) return null;
   if (selected && !shown.includes(selected)) shown[shown.length - 1] = selected;
   return (
     <section
@@ -205,7 +234,16 @@ export function ProjectsHomeNeeds({
       aria-labelledby={scope === "queue" ? heading : undefined}
       aria-label={scope === "card" ? "Needs you in this project" : undefined}
     >
-      {scope === "queue" && <ProjectNeedHeading id={heading} count={total + requests.length + alerts.length} partial={unknown}/>}
+      {portfolio && <PortfolioQueue rows={all} unknown={unknown} count={total + requests.length + alerts.length}
+        heading={heading} selected={selected} />}
+      {!portfolio && scope === "queue" && <ProjectNeedHeading id={heading} count={total + requests.length + alerts.length} partial={unknown}
+        action={summarize && <Button variant="ghost" size="xs" className="ph-see-all" aria-expanded={!collapsed}
+          onClick={() => {
+            if (selected) ctx.toggle(scope + "/" + selected.key, scope);
+            setKind(null);
+            setExpanded(collapsed || !!filter);
+            setMore(collapsed || !!filter);
+          }}>{collapsed || filter ? "See all" : "Show less"}</Button>} />}
       <WaitingAgentGroup
         requests={requests}
         focusRequest={focusRequest ?? undefined}
@@ -213,8 +251,14 @@ export function ProjectsHomeNeeds({
         onOpenChange={(key) => ctx.setOpen(key ? requestPrefix + key : null, scope)}
       />
       <HealthRows alerts={alerts} heading={!requests.length} />
-      {!!all.length && <NeedsYouGroupHeading kind="decisions" count={total} />}
-      {(all.length > 0 || (!requests.length && !alerts.length)) && <PanelSurface className="project-need-panel">
+      {!portfolio && !!all.length && !collapsed && <NeedsYouGroupHeading kind="decisions" count={total} />}
+      {!portfolio && scope === "queue" && groups.size > 1 && <div className="ph-need-kinds" role="group" aria-label="Filter by request">
+        {[...groups].map(([key, count]) => <Button key={key} size="xs" variant={filter === key ? "quiet" : "ghost"}
+          aria-pressed={filter === key} onClick={() => { setKind(filter === key ? null : key); setMore(false); }}>
+          {needLabels[key]} · {count}
+        </Button>)}
+      </div>}
+      {!portfolio && !collapsed && (all.length > 0 || (!requests.length && !alerts.length)) && <PanelSurface className="project-need-panel">
         {all.length ? (
           <ul>
             {shown.map((row) => (
@@ -224,21 +268,73 @@ export function ProjectsHomeNeeds({
         ) : (
           <ProjectNeedEmpty clear={!unknown}>{unknown ? "Waiting for project activity" : "Nothing needs you"}</ProjectNeedEmpty>
         )}
-        {scope === "queue" && all.length > 6 && (
+        {scope === "queue" && matching.length > 6 && (
           <Button variant="ghost" size="xs"
             className="ph-need-more"
             type="button"
             aria-expanded={more}
-            aria-label={more ? "Show fewer" : `Show ${all.length - 6} more`}
+            aria-label={more ? "Show fewer" : `Show ${matching.length - 6} more`}
             onClick={() => setMore(!more)}
           >
-            {more ? "Show fewer" : `+${all.length - 6}`}
+            {more ? "Show fewer" : `+${matching.length - 6}`}
             <ChevronDown aria-hidden="true" />
           </Button>
         )}
       </PanelSurface>}
     </section>
   );
+}
+
+function PortfolioQueue({ rows, count, unknown, heading, selected }: {
+  rows: ProjectsHomeNeed[]; count: number; unknown: boolean; heading: string; selected?: ProjectsHomeNeed;
+}) {
+  const ctx = useNeeds();
+  const [closed, setClosed] = useState(false);
+  const pending = new Set(ctx.receipts.map(receipt => receipt.row.key));
+  const live = rows.filter(row => !pending.has(row.key));
+  const index = Math.max(0, live.findIndex(row => row === selected));
+  const current = live[index];
+  const choose = (offset: number) => ctx.setOpen("queue/" + live[(index + offset + live.length) % live.length].key, "queue");
+  return <div className="ph-desk">
+    {count > 0 && <header className="ph-requests-heading">
+      <h2>
+      <button type="button" id={heading} aria-expanded={!closed} onClick={() => setClosed(!closed)}>
+        {closed ? <ChevronRight size={16} /> : <ChevronDown size={16} />}Needs you
+        <span>{count}{unknown && "+"}</span>
+      </button>
+      </h2>
+      {!closed && live.length > 1 && <div className="ph-pager">
+        <button type="button" aria-label="Previous request" onClick={() => choose(-1)}><ChevronLeft size={17}/></button>
+        <small>{index + 1} / {live.length}</small>
+        <button type="button" aria-label="Next request" onClick={() => choose(1)}><ChevronRight size={17}/></button>
+      </div>}
+    </header>}
+    {!closed && current && <div className="ph-requests">
+      <div className="ph-queue">
+        {live.map((row, i) => <button type="button" key={row.key} aria-pressed={row === current}
+          onClick={() => choose(i - index)} aria-label={row.project.name + ", " + row.title}>
+          <ProjectMark row={row}/><span><strong>{row.title}</strong>
+            <small>{row.project.name} · {needLabels[needKind(row)]} · {formatRelativeTime(row.since)}</small></span>
+          <ChevronRight size={16}/>
+        </button>)}
+      </div>
+      <article key={current.key}>
+        <ProjectLandscape index={0} />
+        <div className="ph-request-copy">
+          <div className="ph-request-meta">
+            {current.askedBy && <span><Identicon seed={current.askedBy} />{current.askedBy}</span>}
+            {current.project.name} · {current.body.kind === "decision" ? "Decision" : needLabels[needKind(current)]}
+            <button type="button" aria-label={`Open ${current.title} in the side panel`} onClick={() => ctx.side(current.key)}>
+              <PanelRightOpen size={15}/>
+            </button>
+          </div>
+          <h2>{current.title}</h2>
+          <Detail row={current}/>
+        </div>
+      </article>
+    </div>}
+    {ctx.receipts.map(receipt => <NeedReceipt key={receipt.row.key} receipt={receipt}/>)}
+  </div>;
 }
 
 export function ProjectsHomeNeedDetail({ itemKey }: { itemKey: string }) {

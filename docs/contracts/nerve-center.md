@@ -995,7 +995,53 @@ and adds section 9's for the home's own `.git` only.
   first with time, writer label and summary; a unified diff of this page.
   No per-line attribution, no "author" wording. At 630 to 740 px nothing is
   clipped and nothing scrolls sideways.
-- Model (to be written): `src/ui/extensions/project-wiki/nerveHistoryModel.ts`.
+- Model and presentation are in `src/ui/extensions/project-wiki/nerveHistoryModel.ts`
+  and `PageHistory.tsx`.
+
+### 13.1 T-1138 page presentation
+
+The Nerve Center tab holds the project’s pages. The Control Center handles
+active work and the Board. Frame review and closing work stay outside the
+page library. The seven default sections are Plans, Specs, Briefs, Reports,
+Documents, Decisions and RCAs. Section counts, contributor names, edits and
+the featured page come from project documents. A theme changes presentation
+only. Empty and unavailable states must not introduce sample documents.
+
+- Search uses the selected project. A result with a hash and a different
+  indexed revision cannot introduce its snippet on the current page. Page
+  drafts belong to the project and absolute file path. A write carries its
+  base digest. A refusal preserves the draft and offers to compare it with a
+  fresh read.
+- History opens on the current document. A person explicitly confirms the
+  shown inventory before recording a baseline. Changing projects or pages
+  invalidates earlier reads. The diff must identify the requested commit
+  and relative file. Old versions render inert text. A decision annotation
+  uses the same project’s events up to the save time or recorded time. If
+  history is missing or incomplete, show that and link to today's record.
+  Only current pages use the live Decisions controls under C43.
+- Review drafts reuse the page draft store and C40 file subjects. Keep
+  the revision and original passage, validate both before submitting,
+  and require a new selection after edits. A sender can change the
+  recipient or discard an unsaved note. Human ownership defaults to local
+  save. Unassigned pages require a choice. On submission, record each
+  note once and use the normal C40 sending path. A partial failure keeps
+  the note and its recorded identity. Only an explicit retry can submit
+  to the previously selected recipients without a successful receipt.
+  There is no background delivery queue. Pending review notes, like edits,
+  survive switching tabs within the same app session.
+- **Save here** records the file comment without addressing or sending it.
+  The page shows the saved body, current line or drift status and a link to
+  the loaded thread. Choosing an owner separately leaves the note local.
+  Only an explicit Send can deliver waiting notes through C40. The plan
+  review round counts only its own quote threads.
+- The component palette inserts text into Markdown. A reviewed project
+  component is a declarative fragment made of supported tags. Re-check
+  approval and the exact digest on insertion. Neither a project template
+  nor a page can install or execute code. Approval of one digest grants
+  no rights to later edits. Missing plugins preserve readable content.
+- Generate reports only on request. A report records its time window,
+  available facts and known gaps. Project usage remains unknown without
+  attributed proxy measurements.
 
 ## 14. Invariants
 
@@ -1167,3 +1213,86 @@ work, commits a person's staged work or leaves a reversion staged without
 saying so, records an older save over a newer version, takes a copied
 trailer as proof, records another branch's tree as an edit, reports "saved"
 as "recorded", or turns a git author into a person who receives messages.
+
+## T-1138 page commands and templates
+
+Lens keeps editable Markdown in the project's own `plans`, `docs` and
+`reports` folders. A section is a label on a page. Sections and templates
+never select arbitrary filesystem destinations. The library also lists
+read-only critique reports from explicitly linked sources. Their page
+identifiers include a digest of the source path. Unlinking a repository
+removes its reports from searches and new reads.
+
+- `projects.project_docs_search` searches a single project's pages. A
+  truncated scan says so and a partial page has no revision hash. A local
+  read mark records the path and SHA-256 of the version read.
+- `projects.project_doc_write` accepts `create_only` for new documents and
+  `expected_sha256` for edits. A stale edit returns `page_changed` before
+  publication. Existing callers may still submit unguarded writes. Page
+  creation never replaces an existing file. The local writer captures
+  the pre-save base before publishing to the project home. A saved file
+  can have a pending history entry.
+- `projects.project_page_inventory` is read-only. Enrollment requires a
+  matching digest and explicit confirmation through
+  `projects.project_page_enroll`. A history read never enrolls the project.
+- `projects.project_page_history` lists at most 100 commits on one page
+  under main, optionally before a full commit ID from that page. Pending,
+  failed, partial and held records stay separate. A baseline label requires
+  the enrollment receipt and its matching page record. An outside commit
+  reports a claimed Git author. Only a confirmed save has a save time.
+- `projects.project_page_diff` checks the path, branch ancestry, changed
+  revision, file modes and blob sizes. It returns a bounded first-parent
+  patch. Historical text is available only if the reconstructed bytes
+  match the Git blob ID. Read failures do not retry or repair a capture.
+
+### Validating pages
+
+Project templates live under `templates/<id>.md`. Use a lowercase letter
+or digit first, then lowercase letters, digits and hyphens, at most 64
+characters total. The maximum template size is 256 KiB. A project
+template requires explicit review of its exact bytes through
+`projects.project_page_template_review`. A changed template needs a new
+review. An approved `component-*` starter can supply an insertable snippet
+made of existing renderers. Review cannot authorize script execution.
+
+The parser in `lens.project_document_rules` reads Markdown and a
+declarative subset of MDX. `template` selects required and optional
+headings. `required_sections` can add requirements and
+`allowed_components` can narrow the renderer set. Version 1 supports
+`BottomLine`, `StageTrack`, `WhatChanged`, `Flowchart`, `Timeline`, `Diff`
+and `CodeTrace`. Declare `plugins: [action-board]` for `Ticket` and
+`Decision`. Lens resolves their IDs within the project. Plain Markdown
+and fenced examples remain readable. No JavaScript expressions, module
+imports or arbitrary components run. A code trace identifies a linked
+root, a relative path and inclusive positive line numbers. When multiple
+roots share a basename, identify the root by its full path.
+
+Use the same parser for writing and checking. All of these checks can
+run from the command line.
+
+```sh
+lens projects page check --starter plan
+lens projects page check --source ../app --source ../api plans/design.md
+lens projects page check --message update < update.txt
+lens projects page save PROJECT_ID plans design --create-only --who Writer < design.md
+lens projects page save PROJECT_ID plans design --expected-sha256 SHA < design.md
+```
+
+A harness can invoke `lens projects page check --post-write` with a JSON
+event on stdin containing `tool_input.file_path`, or pass the changed
+path explicitly. Diagnostics identify the rule, line and correction.
+This check cannot undo a completed write. A repository pre-commit hook
+can invoke `lens projects page check --staged` from the repository root
+to reject invalid staged Markdown, even if the working copy is already
+corrected. Pass `--source` once per source root. Both commands work
+offline and check reference syntax. The Lens write command additionally
+checks project membership of referenced records. Installing either hook
+requires configuration in the owning repository or harness.
+
+### Reports
+
+Requesting a page with the 24-hour report template reads the project's
+Board activity in a consistent snapshot. It distinguishes events in the
+specified window from open items and decisions at generation time,
+discloses row limits and reports unmeasured usage as unknown. Nothing
+schedules report generation.

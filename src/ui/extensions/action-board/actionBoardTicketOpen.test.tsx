@@ -128,6 +128,30 @@ describe("openTicket(id, target): the one entry point for links and other surfac
     release();
   });
 
+  it("preserves nested popup context but resets it for a fresh Board activation", () => {
+    const release = registerOverlayHostMount();
+    const { result } = renderHook(() => useOpenTicket({ items }));
+    const modal = document.createElement("div");
+    modal.className = "lens-ticket-popup";
+    const chip = modal.appendChild(document.createElement("button"));
+    try {
+      expect(openTicket("a", "popup")).toBe("popup");
+      expect(openTicket("b", "popup", chip)).toBe("popup");
+      expect(readTicketPopup()?.outsideBoard).toBe(true);
+      expect(openTicket("a", "popup", null, "board")).toBe("popup");
+      expect(readTicketPopup()?.outsideBoard).toBeFalsy();
+      expect(openTicket("b", "popup")).toBe("popup");
+      expect(result.current("a", "popup")).toBe("popup");
+      expect(readTicketPopup()?.outsideBoard).toBeFalsy();
+      expect(openTicket("b", "popup", chip)).toBe("popup");
+      expect(readTicketPopup()?.outsideBoard).toBeFalsy();
+      expect(openTicket("a", "popup")).toBe("popup");
+      expect(readTicketPopup()?.outsideBoard).toBe(true);
+    } finally {
+      release();
+    }
+  });
+
   it("opens the rail through the door a mounted board registered, swapping its tab", () => {
     const { unmount } = renderHook(() => useOpenTicket({ items: [] }));
     expect(openTicket("a")).toBe("rail");

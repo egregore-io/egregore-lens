@@ -1,3 +1,4 @@
+import { FileFollowUp } from "./FileFollowUp";
 import { useEffect, useLayoutEffect, useRef, useState, type DragEvent, type ReactNode } from "react";
 import { TicketPage } from "./TicketPage";
 import { cn } from "@/lib/utils";
@@ -24,6 +25,7 @@ import {
   type CommentSubjectInput,
   type ProjectMeta,
   type TicketUpdateFn,
+  PersonChip,
   ProjectReferenceScope,
 } from "@/ui/extensions/host";
 import { ActionBoardDiscussion, ActionBoardUpdates } from "./ActionBoardUpdates";
@@ -40,6 +42,7 @@ import {
   statusLabel,
   assigneeLabel,
   linkedTicketOwners,
+  ticketOwnerDisplay,
   normalizeAssignee,
   normalizeStringArray,
   projectTracks,
@@ -48,7 +51,7 @@ import {
   type ActionItem,
   type DraftAction,
 } from "./actionBoardModel";
-import { columnsFor, type BoardIntent } from "./actionBoardColumns";
+import type { BoardIntent } from "./actionBoardColumns";
 import type { DraftField } from "./actionBoardDraft";
 import { revealBlock } from "./ActionBoardExpand";
 import { TicketTags, CopyAlias, Field, Pill, SelectField, StatusRing, statusTone } from "./ActionBoardShared";
@@ -318,6 +321,9 @@ export function ActionDetail({
   // The owner changes in place only where the board can name who to give it to: the project's linked agents.
   // T-981 r2: each is stored by its exact target id, which the comment owner resolves by.
   const owners = linkedTicketOwners(commentDelivery?.targets ?? []);
+  const ownerDisplay = ticketOwnerDisplay(owners, stored.assignee.id);
+  const ownerName = stored.assignee.type === "profile" || owners.some(owner => owner.id === stored.assignee.id)
+    ? ownerDisplay.name : "";
   // An owned task can always be given to nobody, also with no other name to offer.
   const ownerControl: TaskOwnerControl | null = onAssign && (owners.length > 0 || Boolean(stored.assignee.id))
     ? {
@@ -415,6 +421,7 @@ export function ActionDetail({
       ref={detailRef}
       className={cn("lens-board-detail-aside lens-task-open", inline ? "lens-board-detail-inline" : "lens-board-detail-companion")}
       data-placement={placement}
+      data-ticket-detail={ticketPage || undefined}
       data-depth={depth}
       data-editing={editing ? (form ? "form" : "inline") : undefined}
       data-file-drop={fileDropActive ? "true" : undefined}
@@ -537,12 +544,6 @@ export function ActionDetail({
                 )}
                 {tab === "Planning" && (
                   <div className="u-stack u-gap-3">
-                    <SelectField
-                      label="Status"
-                      value={draft.status}
-                      onChange={(status) => onChange({ status })}
-                      options={Object.fromEntries(columnsFor(draft.egregoreProjectId || "").columns.map((column) => [column.id, column.name])) as Record<ActionStatus, string>}
-                    />
                     <SelectField
                       label="Priority"
                       value={draft.priority}
@@ -873,10 +874,14 @@ export function ActionDetail({
                 item={{ ...selected, ...stored, id: selected.id, createdAt: selected.createdAt, updatedAt: selected.updatedAt }}
                 status={stored.status}
                 busy={changingStatus || pendingSave || closeAction.busy}
-                metadata={placement === "companion" ? <>
+                metadata={ticketPage ? <>
                   {/* The ticket's project and due date sit with its status (v27, C-121). */}
-                  {storedProject ? <span className="lens-task-chip" title={`Project: ${storedProject}`}>{storedProject}</span> : null}
-                  {storedTrack && <span className="lens-task-chip">{storedTrack.name}</span>}
+                  <span className="ticket-byline">
+                    {ownerName && (ownerDisplay.unknown ? <span title={ownerDisplay.title}>{ownerName}</span> :
+                      <PersonChip name={ownerName} projectId={stored.egregoreProjectId || null} />)}
+                    {storedProject || stored.project ? <span title={`Project: ${storedProject || stored.project}`}>{storedProject || stored.project}</span> : null}
+                    {storedTrack && <span>{storedProject || stored.project ? "/ " : ""}{storedTrack.name}</span>}
+                  </span>
                   {stored.dueDate ? (
                     <span className="lens-task-chip" title={`Due ${stored.dueDate}`}>
                       <CalendarDays aria-hidden="true" className="lens-project-action-glyph" />
@@ -939,6 +944,7 @@ export function ActionDetail({
                   owner={closeAction.owner}
                   busy={closeAction.busy}
                   error={closeAction.error}
+                  doneBlocked={closeAction.doneBlocked}
                   onSubmit={async (outcome, note) => {
                     const result = await closeAction.closeTicket(outcome, note);
                     if (result.ok) setClosePanelOpen(false);
@@ -962,12 +968,16 @@ export function ActionDetail({
                 onDismiss={closeAction.clearFeedback}
               />
               {ticketPage ? (
-                <TicketPage key={selected.id} item={selected} project={storedProject} track={storedTrack?.name}
+                <TicketPage item={selected} hasChildren={subtasks.length > 0} ownerName={ownerName} project={storedProject} track={storedTrack?.name}
+                  onLinkProject={projects.length && !changingStatus && !closeAction.busy ? () => {
+                    setTab("Details");
+                    onEdit();
+                  } : undefined}
                   manager={commentDelivery?.targets.find(t => t.linkId === commentDelivery.projectManagerLinkId)?.label}
                   editing={editing} threadRequest={threadOpenRequest}
                   story={story}
                   subtasks={renderSubtask && (subtasks.length || onAddSubtask) ? <TaskSubtasks story={selected} subtasks={subtasks} depth={depth} renderOpen={renderSubtask} onOpenOwn={onOpenOwn}
-                      shownCount={SUBTASKS_SHOWN} onAdd={onAddSubtask} /> : null}
+                      compact shownCount={SUBTASKS_SHOWN} onAdd={onAddSubtask} /> : null}
                   comments={<div className="lens-task-col-discussion" ref={discussionRef}>
                     <ActionBoardDiscussion
                     initialThreadRef={initialThreadRef}
@@ -975,6 +985,8 @@ export function ActionDetail({
                     presentation="card"
                     tight={false}
                     label="Ticket comments"
+                    entryAction={comment => <FileFollowUp item={selected} source={comment.alias}
+                      author={comment.author.kind === "user" ? "You" : comment.author.label} body={comment.body}/>}
                     subject={commentSubject}
                     delivery={commentDelivery}
                   />

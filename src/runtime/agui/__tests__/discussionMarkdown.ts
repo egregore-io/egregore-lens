@@ -88,6 +88,8 @@ export async function expectDiscussionMarkdown(root: HTMLElement, expectTicketOp
   const link = panel.getByRole("link", { name: "Original T-4 discussion" });
   expect(link.getAttribute("href")).toBe("https://example.org/records/T-4");
   expect(link.querySelector("button, .lens-refchip")).toBeNull();
+  // The syntax renderer replaces a plain pre asynchronously on a cold load.
+  await waitFor(() => expect(root.querySelector("pre code .lens-chat-code-linebody")).toBeTruthy(), { timeout: 3000 });
   const fence = root.querySelector("pre code");
   expect(fence?.querySelector(".lens-chat-code-linebody")?.textContent).toBe("Keep <br>, **this** and T-5 verbatim.");
   expect(fence?.querySelector("br, button, .lens-refchip")).toBeNull();

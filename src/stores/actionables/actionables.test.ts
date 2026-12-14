@@ -16,6 +16,19 @@ const ticket = (id: string, patch: Partial<ActionableTicket> = {}): ActionableTi
 });
 
 describe("projectActionables", () => {
+  it("routes explicit Ready states by closer, independent of the builder assignment", () => {
+    const tickets = [
+      ticket("1", { status: "ready_for_owner", assignee: { type: "profile", id: "builder" } }),
+      ticket("2", { status: "ready_for_pm" }),
+      ticket("3", { status: "ready", description: "Now: Install this build" }),
+    ];
+    const rows = projectActionables({ projectId: "p1", now: NOW, tickets, decisions: [], discussions: [] });
+    expect(rows.map(row => [row.ref, row.action, row.reasons])).toEqual([
+      ["T-1", "review", ["Ready for Owner"]],
+      ["T-3", "review", ["Ready for Owner"]],
+    ]);
+  });
+
   it("lists decisions and tickets, longest waiting first, each with its action and its reasons", () => {
     const list = projectActionables({
       projectId: "p1",

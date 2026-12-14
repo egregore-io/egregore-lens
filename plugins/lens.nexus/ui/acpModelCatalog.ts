@@ -42,12 +42,23 @@ export type NativeConfigOption = {
   offerKey: string;
 };
 
+export type SessionHistoryCapabilities = {
+  canFork: boolean;
+  canRewind: boolean;
+  forkReason?: string | null;
+  rewindReason?: string | null;
+  restoresFiles: boolean;
+  granularity: "message" | "turn";
+  rewindInPlace?: boolean;
+};
+
 export type AcpModelCatalog = {
   runtimeId: string;
   /** Stable binding key for the exact Gateway/agent/session/runtime owner
    * across catalog reads and revisions. */
   bindingKey?: string;
   backend: "acp" | "headed" | "unsupported";
+  historyCapabilities?: SessionHistoryCapabilities;
   reported: NativeModelObservation | null;
   switchFacts: NativeSwitchFacts;
   globalDefaultRisk: boolean;
@@ -300,12 +311,30 @@ export function parseAcpModelCatalog(
         payload.revision, option.id, offered.map(value => value.id)]),
     }];
   }).sort((left, right) => Number(right.role === "reasoning") - Number(left.role === "reasoning"));
+  const rawHistoryCaps = object(payload.historyCapabilities);
+  const historyCapabilities: SessionHistoryCapabilities | undefined =
+    rawHistoryCaps &&
+    typeof rawHistoryCaps.canFork === "boolean" &&
+    typeof rawHistoryCaps.canRewind === "boolean"
+      ? {
+          canFork: rawHistoryCaps.canFork,
+          canRewind: rawHistoryCaps.canRewind,
+          forkReason: typeof rawHistoryCaps.forkReason === "string" ? rawHistoryCaps.forkReason : null,
+          rewindReason: typeof rawHistoryCaps.rewindReason === "string" ? rawHistoryCaps.rewindReason : null,
+          restoresFiles: rawHistoryCaps.restoresFiles === true,
+          granularity: rawHistoryCaps.granularity === "message" ? "message" : "turn",
+          ...(typeof rawHistoryCaps.rewindInPlace === "boolean"
+            ? { rewindInPlace: rawHistoryCaps.rewindInPlace }
+            : {}),
+        }
+      : undefined;
   return {
     runtimeId: source.runtimeId,
     ...(nativeBindingId
       ? { bindingKey: JSON.stringify([binding.gateway, binding.agentId, binding.sessionId, source.runtimeId, nativeBindingId]) }
       : {}),
     backend: payload.backend, revision: Number(payload.revision),
+    ...(historyCapabilities ? { historyCapabilities } : {}),
     reported: payload.reportedActive as NativeModelObservation | null,
     switchFacts: switchFacts(payload.modelSwitch), ...(nativeBindingId ? { nativeBindingId } : {}), globalDefaultRisk: headed?.globalDefaultRisk === true,
     ...(typeof headed?.note === "string" ? { note: headed.note } : {}),

@@ -11,9 +11,9 @@ import { ProjectManagerAvatar } from "./ProjectIndicators";
 import { useProjectLinkedFleetAndLinks } from "./useProjectLinkedFleet";
 
 /** A designation only identifies today's agent when every part of its link still matches. */
-export function useProjectsHomeFleet(projectId: string) {
+export function useProjectsHomeFleet(projectId: string, showManager = true) {
   const runtime = useLensRuntime();
-  const { links, members, open, loaded, isCurrent, refreshLinks, hasFleetProvider } = useProjectLinkedFleetAndLinks(projectId);
+  const { detail, links, members, open, loaded, isCurrent, refreshLinks, hasFleetProvider } = useProjectLinkedFleetAndLinks(projectId);
   const [designation, setDesignation] = useState<{
     links: readonly ProjectRuntimeLink[];
     isCurrent(): boolean;
@@ -21,7 +21,7 @@ export function useProjectsHomeFleet(projectId: string) {
   } | null>(null);
   useEffect(() => {
     let current = true;
-    if (loaded) {
+    if (showManager && loaded && links.length) {
       runtime.projects.getManager(projectId).then(
         state => {
           if (current && isCurrent()) setDesignation({ links, isCurrent, state });
@@ -30,7 +30,7 @@ export function useProjectsHomeFleet(projectId: string) {
       );
     }
     return () => { current = false; };
-  }, [isCurrent, links, loaded, projectId, runtime]);
+  }, [isCurrent, links, loaded, projectId, runtime, showManager]);
 
   return useMemo(() => {
     const state = loaded && designation?.links === links && designation.isCurrent === isCurrent ? designation.state : null;
@@ -43,8 +43,8 @@ export function useProjectsHomeFleet(projectId: string) {
     const unknown = !loaded || (links.length > 0 && !hasFleetProvider) || members.some(member => member.state === "unavailable" || member.state === "unresolved");
     const confirmed = loaded ? members.filter(member => member.state === "online" && member.activity === "working").length : 0;
     const working = unknown && !confirmed ? null : confirmed;
-    return { members, links, open, manager, working, refreshLinks, loaded, isCurrent };
-  }, [designation, hasFleetProvider, isCurrent, links, loaded, members, open, projectId, refreshLinks]);
+    return { ...(detail && { detail }), members, links, open, manager, working, refreshLinks, loaded, isCurrent };
+  }, [detail, designation, hasFleetProvider, isCurrent, links, loaded, members, open, projectId, refreshLinks]);
 }
 
 export type ProjectsHomeFleet = ReturnType<typeof useProjectsHomeFleet>;

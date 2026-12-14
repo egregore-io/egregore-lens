@@ -54,7 +54,7 @@ vi.mock("../lens-copilot", () => ({
                         end: 1,
                         depth: 1,
                         marker: "1.",
-                        text: "1. First option",
+                        text: "1. **First** option",
                       })
                     }
                   >
@@ -104,7 +104,7 @@ function makeRows(channelName: string): ChatStreamRow[] {
       kind: "message",
       id: "r-list",
       role: "assistant",
-      content: "1. First option\n2. Second option",
+      content: "1. **First** option\n2. Second option",
       timestamp: AT + 10_000,
       metadata: {
         source: "nexus",
@@ -192,6 +192,30 @@ afterEach(() => {
 });
 
 describe("ChatQuoteTray and ChatItemReplyTray consolidation inside AuxiliaryChatBar", () => {
+  it("counts only answered items on Send, including edits made during an empty-text submit", async () => {
+    let accept!: () => void;
+    const submit = vi.fn(() => new Promise<void>(resolve => { accept = resolve; }));
+    render(<ChatPanel contract={makeContract({ chatId: "one", submit })} composer={<Composer />} />);
+    const badge = () => screen.getByRole("button", { name: "Send" }).querySelector(".lens-composer-reply-count");
+    for (const n of [1, 2]) fireEvent.click(screen.getByLabelText(`Reply item ${n} (one)`));
+    const [first, second] = screen.getAllByRole("textbox", { name: /^Your reply to/ });
+    const answer = (field: HTMLElement, value: string) => fireEvent.change(field, { target: { value } });
+    answer(first!, "  ");
+    expect(badge()).toBeNull();
+    answer(second!, "yes");
+    expect(badge()?.textContent).toBe("1");
+    answer(first!, "no");
+    expect(badge()?.textContent).toBe("2");
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    await waitFor(() => expect(submit).toHaveBeenCalledOnce());
+    expect(submit).toHaveBeenCalledWith(expect.objectContaining({ text: expect.stringContaining("**First**") }));
+    answer(first!, "revised");
+    accept();
+    await waitFor(() => expect(badge()?.textContent).toBe("1"));
+    fireEvent.click(screen.getByRole("button", { name: /Remove reply to 1/ }));
+    expect(badge()).toBeNull();
+  });
+
   it("renders quotes and item replies inside .lens-composer-auxbar with zero duplicate fallback seat, and advances Enter cleanly to composer", async () => {
     const submit = vi.fn();
     const { container } = render(
@@ -263,6 +287,7 @@ describe("ChatQuoteTray and ChatItemReplyTray consolidation inside AuxiliaryChat
     await waitFor(() => expect(submit).toHaveBeenCalledTimes(1));
     expect(submit.mock.calls[0]![0].text).toContain("ship 1");
     expect(submit.mock.calls[0]![0].text).toContain("hold 2");
+    await waitFor(() => expect(container.querySelector(".lens-composer-reply-count")).toBeNull());
   });
 
   it("isolates quotes strictly across two mounted ChatPanel panes (different chatIds and same-chatId splits)", async () => {

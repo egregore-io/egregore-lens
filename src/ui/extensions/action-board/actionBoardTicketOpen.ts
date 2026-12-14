@@ -117,12 +117,14 @@ type TicketPopupOrigin = {
 };
 
 export type TicketPopupOptions = {
+  threadRef?: string;
   outsideBoard?: boolean;
   initialTask?: PersistedActionItem | ActionItem;
   returnFocusTo?: HTMLElement | null;
 };
 
 export type TicketPopupState = Readonly<{
+  threadRef?: string;
   taskId: string;
   taskRef: string | null;
   origin?: TicketPopupOrigin;
@@ -202,6 +204,7 @@ export function openTicketPopup(
     taskId: ticket.id,
     taskRef: ticket.ref ?? null,
     ...(origin ? { origin } : {}),
+    ...(options?.threadRef ? { threadRef: options.threadRef } : {}),
     ...(outsideBoard ? { outsideBoard: true } : {}),
     ...(options?.initialTask ? { initialTask: options.initialTask } : {}),
     ...(returnFocusTo !== undefined ? { returnFocusTo } : {}),
@@ -237,9 +240,13 @@ export function openTicketPopup(
 }
 
 /** Open a linked ticket in the popup and draw its cue from the activating element. */
-export function openLinkedTicketPopup(ticket: Pick<ActionItem, "id" | "ref">, from: Element | null): boolean {
+export function openLinkedTicketPopup(
+  ticket: Pick<ActionItem, "id" | "ref">,
+  from: Element | null,
+  options: Pick<TicketPopupOptions, "outsideBoard" | "initialTask"> = {},
+): boolean {
   const fromEl = from instanceof HTMLElement ? from : undefined;
-  if (!openTicketPopup(ticket, undefined, fromEl !== undefined ? { returnFocusTo: fromEl } : undefined)) return false;
+  if (!openTicketPopup(ticket, undefined, { ...options, returnFocusTo: fromEl })) return false;
   publishTicketOpenCue({ taskId: ticket.id, taskRef: ticket.ref ?? null, target: "popup", from, surfaceId: null });
   return true;
 }
@@ -345,7 +352,7 @@ export function useOpenTicket({ items, onOpened, fallback }: OpenTicketOptions):
         return "popup";
       }
     }
-    if (target === "popup" && ticket && openLinkedTicketPopup(ticket, from)) return "popup";
+    if (target === "popup" && ticket && openLinkedTicketPopup(ticket, from, { outsideBoard: false })) return "popup";
     if (ticket?.ref && openInRail) return openInRailDoor(openInRail, id, ticket.ref, from, threadId);
     fallback?.(id);
     return "fallback";
@@ -363,11 +370,19 @@ export function useOpenTicket({ items, onOpened, fallback }: OpenTicketOptions):
  * "fallback" when it could open nowhere (unknown ticket, no board mounted):
  * the caller keeps its own way to open it.
  */
-export function openTicket(id: string, target: TicketTarget = "rail", from: Element | null = null): TicketTarget | "fallback" {
+export function openTicket(
+  id: string, target: TicketTarget = "rail", from: Element | null = null, source?: "board",
+): TicketTarget | "fallback" {
   const items = readActionBoardItems();
   const ticket = items.find((item) => item.id === id) ?? items.find((item) => item.ref === id);
   if (!ticket) return "fallback";
-  if (target === "popup" && openLinkedTicketPopup(ticket, from)) return "popup";
+  if (target === "popup") {
+    // Only nested links inherit the current popup. A fresh Board or project
+    // activation must not pick up the previous ticket's navigation policy.
+    const nested = popup && from?.closest(".lens-ticket-popup");
+    const outsideBoard = nested ? Boolean(popup?.outsideBoard) : source !== "board";
+    if (openLinkedTicketPopup(ticket, from, { outsideBoard, initialTask: ticket })) return "popup";
+  }
   const door = railDoors[railDoors.length - 1];
   if (ticket.ref && door) return openInRailDoor(door, ticket.id, ticket.ref, from);
   return "fallback";

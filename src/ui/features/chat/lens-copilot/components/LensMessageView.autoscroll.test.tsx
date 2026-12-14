@@ -298,12 +298,39 @@ describe("LensMessageView autoscroll", () => {
     );
 
     expect(geometry.scrollTop).toBe(100);
-    fireEvent.click(scroller.querySelector("[data-lens-jump-to-latest]")!);
+    const jump = document.querySelector("[data-lens-jump-to-latest]")!;
+    expect(jump).toBeTruthy();
+    expect(scroller.contains(jump)).toBe(false);
+    fireEvent.click(jump);
     expect(geometry.scrollTop).toBe(1240);
-    expect(scroller.querySelector("[data-lens-jump-to-latest]")).toBeNull();
+    expect(document.querySelector("[data-lens-jump-to-latest]")).toBeNull();
     geometry.scrollHeight = 1450;
     fireResize(scroller);
     expect(geometry.scrollTop).toBe(1450);
+  });
+
+  it("counts new tail messages once, excluding older pages and streamed revisions, and clears on lane change", () => {
+    const { rerender } = render(<LensMessageView viewModel={viewModel()} />);
+    const scroller = messagesElement();
+    scrollGeometry(scroller, { scrollHeight: 1000, clientHeight: 400, scrollTop: 100 });
+    const jump = () => document.querySelector("[data-lens-jump-to-latest]");
+    expect(jump()).toBeNull();
+    fireEvent.scroll(scroller);
+    expect(jump()?.textContent).toBe("");
+    const older = { ...assistantMessage, id: "older", timestamp: 0 };
+    const next = { ...assistantMessage, id: "new", timestamp: 2 };
+    const show = (messages: typeof assistantMessage[]) =>
+      rerender(<LensMessageView viewModel={viewModel({ messages, rows: messages })} />);
+    show([older, assistantMessage]);
+    expect(jump()?.textContent).toBe("");
+    show([older, assistantMessage, next]);
+    expect(jump()?.textContent).toBe("1");
+    show([assistantMessage, { ...next, content: "More" }]);
+    expect(jump()?.textContent).toBe("1");
+    show([assistantMessage, next, { ...next, id: "last", timestamp: 3 }]);
+    expect(jump()?.textContent).toBe("2");
+    rerender(<LensMessageView viewModel={viewModel({ chatId: "other", sessionId: "other" })} />);
+    expect(jump()).toBeNull();
   });
 
   it("only resumes on real touch movement, not layout anchoring after a partial swipe", () => {

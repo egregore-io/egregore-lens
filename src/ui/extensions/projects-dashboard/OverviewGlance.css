@@ -1,0 +1,22 @@
+@layer lens-features {
+  .lens-glance-work-group {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--lens-space-4);
+  }
+  .lens-glance-work-group .lens-glance-card-bottom { flex-wrap: wrap; }
+  .lens-glance-work-group .lens-glance-pips { flex: 1; min-width: 0; }
+  .lens-glance-work-group .lens-glance-card-meta { max-width: 100%; overflow-wrap: anywhere; }
+  .lens-glance-recent details {
+    padding-block: var(--lens-space-2);
+    border-top: 1px solid var(--lens-border-subtle);
+    font-size: var(--lens-text-sm);
+    overflow-wrap: anywhere;
+  }
+  .lens-glance-recent summary { cursor: pointer; }
+  .lens-glance-recent p {
+    margin: var(--lens-space-2) 0 0;
+    color: var(--lens-text-secondary);
+    white-space: pre-wrap;
+  }
+}

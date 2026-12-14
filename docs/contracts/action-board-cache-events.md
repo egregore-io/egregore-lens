@@ -1,12 +1,39 @@
 # Action Board cache and change events
 
 Ticket pages keep Story, Subtasks and the existing comment channel in Brief.
+Tickets without a project show the missing-PM notice before and after review.
+Link to project opens the existing Details editor; it does not assign a PM.
+Phone Board and List holds preview the ticket with actions in the same
+ephemeral sheet. Neither tapping nor holding a row adds a history entry.
 Review reads rounds and links. Activity projects board events and legacy updates,
-never comment text or a composer. These reads follow board refresh and focus;
+never comment text or a composer. These reads follow board refresh and focus.
+Visible Activity also polls board.activity_list with bounded cursor pages;
 late responses cannot cross tickets. An optional unlisted `ticket-builds`
 surface may supply Builds via the extension host. Only one enabled provider
 may occupy the slot. It receives the ticket reference, never a filesystem path.
 Local bq receipts are read-only observations, not review or completion authority.
+Outside the Builds tab, the same slot may receive `compact: true` to render
+the latest build label (or nothing when absent). The ticket page owns the
+button that opens Builds. Only one projection is mounted at a time; no
+returned command string is executed.
+
+The Builds slot accepts only canonical ticket references with 1–16 digits.
+Losing the slot while selected returns to Brief; reinstalling never reopens
+it automatically. Work links show their target type, document state and
+automatic provenance from top-level link fields (metadata fallback). Only
+explicitly removable outgoing automatic links offer one-tap suppression via
+`board.link_remove` with the ticket ID, link ID and `suppressAuto: true`.
+Refresh from the board on acknowledgement; never simulate a tombstone or
+use legacy ticket-pair deletion.
+
+Activity reads `board.activity_list` in 30-row pages keyed by ticket ID and
+opaque cursor. Board refresh or focus restarts at the newest page; failed
+continuations preserve rows and retry the same cursor. Merge already
+condensed, redacted work rows by event ID with legacy and board history.
+Commands include `cmd.exec`; the display projection keeps only named summary
+fields and caps command summaries at 240 characters. It never derives a
+summary from hook inputs, receipts or stdout. The board history command
+returns at most the first 500 events independently of Activity pagination.
 
 Status: Implemented in source; TypeScript tests; running-app verification
 pending.

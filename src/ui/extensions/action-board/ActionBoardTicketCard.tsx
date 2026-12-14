@@ -4,11 +4,12 @@ import { Ban } from "lucide-react";
 import { PRIORITY_LABEL, actionDisplayTitle, taskType, type ActionItem } from "./actionBoardModel";
 import { itemKind } from "./actionBoardColumns";
 import { formatAge, isBlocked, subtaskProgress, timeInStatusMs, type DiscussionState, type ListSignals } from "./actionBoardListModel";
-import { Owner, ParentCrumb, Pie, Talk } from "./ActionBoardList";
+import { Owner, ParentCrumb, Talk } from "./ActionBoardList";
 import { PriorityGlyph, TicketTags } from "./ActionBoardShared";
 import { TaskTypeGlyph } from "./ActionBoardTaskOpen";
 import { isRepeatTicketClick, openTicketOnDoubleClick, ticketTargetOf, type TicketTarget } from "./actionBoardTicketOpen";
 import { ActionItemCardBlockedMark } from "./ActionBoardBlockedMark";
+import { BoardMarks, BoardProgress } from "./BoardProgress";
 
 export function BoardTicketCard({
   item, parent, subtasks, signals, discussion, now, selected, dragProps, onOpen,
@@ -63,15 +64,18 @@ export function BoardTicketCard({
       }}
     >
       <div className="lens-abc-top">
-        <span className="lens-abl-ref">{item.ref ?? ""}</span>
+        <span className="lens-abl-ref" data-phase={kind}>{item.ref ?? ""}</span>
+        <BoardMarks item={item} withProgress />
         <ParentCrumb parent={parent} onOpen={onOpen} />
         <span className="lens-abc-rt">
+          <span className="lens-abl-age" data-stale={stale || undefined} title={`In this column for ${formatAge(age)}${stale ? " · stale" : ""}`}>{formatAge(age).replace(/m$/, " min")}</span>
           {item.blocked ? <ActionItemCardBlockedMark item={item} />
             : blocked ? <span className="lens-abl-block" title="Blocked"><Ban aria-hidden="true" /></span> : null}
           {reason ? <span className="lens-abl-you" title="Waiting on you">YOU</span> : null}
         </span>
       </div>
       <div className="lens-abc-title" title={title}>{title}</div>
+      <BoardProgress item={item} card />
       <div className="lens-abc-foot">
         {taskType(item) ? <span className="lens-abl-type"><TaskTypeGlyph item={item} /></span> : null}
         {item.priority !== "none" ? (
@@ -83,12 +87,12 @@ export function BoardTicketCard({
         <TicketTags item={item} />
         {progress ? (
           <span className="lens-abl-sub"><span data-full={progress.done === progress.total || undefined} title={`${progress.done} of ${progress.total} subtasks done`}>
-            <Pie done={progress.done} total={progress.total} />{progress.done}/{progress.total}
+            {progress.done} of {progress.total} subtasks
           </span></span>
         ) : null}
         {discussion?.open ? <span className="lens-abl-talk"><Talk taskId={item.id} discussion={discussion} /></span> : null}
-        <span className="lens-abl-age" data-stale={stale || undefined} title={`In this column for ${formatAge(age)}${stale ? " · stale" : ""}`}>{formatAge(age)}</span>
         <Owner item={item} reviewing={kind === "review"} />
+        {item.project && <span className="lens-board-card-project">· {item.project}</span>}
       </div>
     </div>
   );

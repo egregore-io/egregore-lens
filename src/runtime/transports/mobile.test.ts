@@ -432,14 +432,24 @@ describe("mobile transport", () => {
     expect(manual.sent[0].previousClose).toEqual(next.sent[0].previousClose);
   });
 
-  it("bounds a flapping connection even when upgrades briefly succeed", async () => {
+  it("uses capped backoff across prolonged restarts without giving up and retries immediately on visibility/online", async () => {
+    const events = new EventTarget();
+    window.addEventListener = events.addEventListener.bind(events);
     await connect();
     for (let i = 0; i < 6; i++) {
-      Socket.instances[i].close();
-      await vi.advanceTimersByTimeAsync(8000);
-      Socket.instances[i + 1]?.open();
+      Socket.instances[i].close(1011);
+      await vi.advanceTimersByTimeAsync(15_000);
+      Socket.instances[i + 1]?.open(false);
     }
-    expect(mobile.getMobileConnectionStatus()).toBe("disconnected");
+    expect(mobile.getMobileConnectionStatus()).toBe("reconnecting");
+    expect(mobile.isMobileAuthRequired()).toBe(false);
+    // Simulate a prolonged outage (Lens/Gateway restart or relay drop > 60s): still reconnecting at capped backoff.
+    Socket.instances[Socket.instances.length - 1].close(1006);
+    const beforeOnline = Socket.instances.length;
+    events.dispatchEvent(new Event("online"));
+    expect(Socket.instances.length).toBe(beforeOnline + 1);
+    Socket.instances[Socket.instances.length - 1].open();
+    expect(mobile.getMobileConnectionStatus()).toBe("connected");
   });
 
   it("waits for reconnect before the first lazy plugin bootstrap without queuing writes", async () => {
@@ -476,17 +486,31 @@ describe("mobile transport", () => {
     expect(Socket.instances).toHaveLength(0);
   });
 
-  it("bounds failed handshakes and lets an explicit retry finish the original boot", async () => {
+  it("keeps reconnecting across failed handshakes with capped backoff and enters auth-required without reload on 4403", async () => {
+    const reload = vi.fn();
+    Object.defineProperty(window, "location", {
+      value: { origin: "https://owner.example:1234", pathname: "/lens/", protocol: "https:", reload },
+      configurable: true,
+    });
     const ready = mobile.installMobileTransport();
     await vi.advanceTimersByTimeAsync(90_000);
-    expect(Socket.instances).toHaveLength(6);
-    expect(mobile.getMobileConnectionStatus()).toBe("disconnected");
-    mobile.retryMobileConnection();
-    Socket.instances[6].open();
+    expect(Socket.instances.length).toBeGreaterThanOrEqual(6);
+    expect(mobile.getMobileConnectionStatus()).toBe("reconnecting");
+    expect(mobile.isMobileAuthRequired()).toBe(false);
+    Socket.instances[Socket.instances.length - 1].open();
     await ready;
     expect(mobile.getMobileConnectionStatus()).toBe("connected");
-    Socket.instances[6].close(4403);
+    // Revoked / expired device -> 4403 stops auto-retry, flags auth required, and does NOT reload.
+    Socket.instances[Socket.instances.length - 1].close(4403);
     expect(mobile.getMobileConnectionStatus()).toBe("disconnected");
+    expect(mobile.isMobileAuthRequired()).toBe(true);
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(reload).not.toHaveBeenCalled();
+    // After in-place passkey unlock, retryMobileConnection clears authRequired and resumes.
+    mobile.retryMobileConnection();
+    expect(mobile.isMobileAuthRequired()).toBe(false);
+    Socket.instances[Socket.instances.length - 1].open();
+    expect(mobile.getMobileConnectionStatus()).toBe("connected");
   });
 
   it("matches replies by id, preserves typed errors and rejects plain errors", async () => {
@@ -546,6 +570,20 @@ describe("mobile transport", () => {
     stop();
     mobile.retryMobileConnection();
     expect(Socket.instances).toHaveLength(3);
+  });
+
+  it("keeps a connected socket passively refreshed for 2h with no user input and no passkey prompt", async () => {
+    const socket = await connect();
+    await vi.advanceTimersByTimeAsync(2 * 60 * 60_000);
+    const pings = socket.sent.filter((frame) => frame.type === "ping");
+    expect(pings.length).toBeGreaterThanOrEqual(24);
+    expect(mobile.getMobileConnectionStatus()).toBe("connected");
+    expect(mobile.isMobileAuthRequired()).toBe(false);
+    // Once disconnected, passive keepalive stops sending pings.
+    const countBeforeDisconnect = socket.sent.length;
+    socket.close(4403);
+    await vi.advanceTimersByTimeAsync(15 * 60_000);
+    expect(socket.sent.length).toBe(countBeforeDisconnect);
   });
 
   it("limits buffered bytes and times out abandoned requests", async () => {

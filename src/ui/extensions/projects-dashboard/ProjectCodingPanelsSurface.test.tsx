@@ -32,6 +32,7 @@ vi.mock("@/ui/extensions/host", async (importOriginal) => ({
   captureBoardIntent: (await importOriginal<typeof import("@/ui/extensions/host")>()).captureBoardIntent,
   dispatchBoardGesture: (await importOriginal<typeof import("@/ui/extensions/host")>()).dispatchBoardGesture,
   doneColumnOf: (await importOriginal<typeof import("@/ui/extensions/host")>()).doneColumnOf,
+  actionColumnsFor: (await importOriginal<typeof import("@/ui/extensions/host")>()).actionColumnsFor,
   useActionColumnScopes: (await importOriginal<typeof import("@/ui/extensions/host")>()).useActionColumnScopes,
   useActionColumnsRevision: (await importOriginal<typeof import("@/ui/extensions/host")>()).useActionColumnsRevision,
   __actionColumnsTest: (await importOriginal<typeof import("@/ui/extensions/host")>()).__actionColumnsTest,

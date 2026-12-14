@@ -26,6 +26,10 @@ import {
 
 export { ticketBrief };
 
+export function readyForReview(status: string) {
+  return status === "ready" || status === "ready_for_earl";
+}
+
 function Reply({
   label,
   placeholder = label,
@@ -162,7 +166,8 @@ export function ProjectNeedActions({ row }: { row: ProjectsHomeNeed }) {
   const [mode, setMode] = useState<"normal" | "return" | "later">("normal");
   const [windowTime, setWindowTime] = useState("");
   const openTicket = (ticket: PersistedActionItem, from: HTMLElement, threadId?: string) => {
-    if (!threadId && openTicketAnywhere(ticket.id, "rail", from) !== "fallback") return;
+    if (ticket.ref && openReferenceOverlay({ kind: "ticket", alias: ticket.ref, from, threadRef: threadId })) return;
+    if (!threadId && openTicketAnywhere(ticket.id, "popup", from) !== "fallback") return;
     if (ticket.ref) {
       if (threadId && openTaskTabReplacing) {
         openTaskTabReplacing(ticket.ref, null, threadId);
@@ -173,7 +178,7 @@ export function ProjectNeedActions({ row }: { row: ProjectsHomeNeed }) {
         return;
       }
       if (threadId && openTicketAnywhere(ticket.id, "rail", from) !== "fallback") return;
-      openReferenceOverlay({ kind: "ticket", alias: ticket.ref });
+
     } else if (threadId) {
       openTicketAnywhere(ticket.id, "rail", from);
     }
@@ -204,7 +209,11 @@ export function ProjectNeedActions({ row }: { row: ProjectsHomeNeed }) {
     const ticket = body.ticket;
     const Description = body.review?.Description;
     const install = body.kind === "install";
-    const review = actionItemKind(ticket) === "review";
+    const ready = readyForReview(ticket.status);
+    const review = ready || actionItemKind(ticket) === "review";
+    const changed = ticket.metadata?.what_changed;
+    const latest = ticket.latestUpdate?.body.trim();
+    const howToTest = ticket.metadata?.how_to_test;
     const brief = ticketBrief(ticket.description);
     const full = ticket.description && (
       <div className="project-need-description">
@@ -225,6 +234,12 @@ export function ProjectNeedActions({ row }: { row: ProjectsHomeNeed }) {
     );
     content = (
       <>
+        {ready && <>
+          {typeof changed === "string" && changed.trim()
+            ? <p><strong>What changed</strong> {changed}</p>
+            : latest && latest !== brief?.now && <p><strong>Latest update</strong> {latest}</p>}
+          {typeof howToTest === "string" && howToTest.trim() && <p><strong>How to test</strong> {howToTest}</p>}
+        </>}
         {brief ? (
           // The board's Now / Left first; the whole ticket stays one click away.
           <div className="project-need-brief" data-testid="project-need-brief">
@@ -284,7 +299,7 @@ export function ProjectNeedActions({ row }: { row: ProjectsHomeNeed }) {
           </form>
         ) : (
           <div className="project-need-actions">
-            <Button
+            {(install || ready) && <Button
               variant="primary"
               size="sm"
               type="button"
@@ -293,7 +308,7 @@ export function ProjectNeedActions({ row }: { row: ProjectsHomeNeed }) {
             >
               <Check />
               {install ? "Go" : review ? "Accept" : "Done"}
-            </Button>
+            </Button>}
             {openButton}
             {(install || review) && <Button
               variant="outline"

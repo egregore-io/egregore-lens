@@ -1,10 +1,9 @@
 # Action Board decisions
 
-Status: In build. Slice S1: backend storage, verbs and refusals, runtime
-bindings and types, and the shared test fake. Slice S7a: the project
-page's read-only Decisions tab (open decisions only). Slice S4: Discuss
-comment threads on a decision (below, "Discussion"). No decision write UI,
-no import, no agent door; answering a decision still sends nothing.
+Status: The v4 Decisions page uses the same answer and discussion actions
+as Needs you. It presents the recommendation first and resolves ticket
+references from the project. Recording an answer and notifying an agent
+are distinct outcomes. The original S7a read-only view is historical.
 Owner: Action Board (Lens product state). Projects owns the `projects` rows
 and [C37](./action-board-store.md) the tracks a decision may name.
 Registry: [00-index.md](./00-index.md) (row C43)

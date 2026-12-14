@@ -1,10 +1,75 @@
 import {
   getMobileConnectionStatus, hasInterruptedSend, installMobileTransport,
-  retryMobileConnection, subscribeMobileConnection,
+  isMobileAuthRequired, retryMobileConnection, subscribeMobileConnection,
 } from "@/runtime/mobile";
 import "@/ui/design/foundations/tokens.css";
 import "./mobile.css";
 import { installPhoneViewport } from "./phoneViewport";
+
+function b64urlToBytes(input: string): Uint8Array {
+  const padded = input.replace(/-/g, "+").replace(/_/g, "/") + "=".repeat((4 - (input.length % 4)) % 4);
+  const raw = atob(padded);
+  const out = new Uint8Array(raw.length);
+  for (let i = 0; i < raw.length; i += 1) out[i] = raw.charCodeAt(i);
+  return out;
+}
+
+function bytesToB64url(buffer: ArrayBuffer): string {
+  const bytes = new Uint8Array(buffer);
+  let binary = "";
+  for (let i = 0; i < bytes.length; i += 1) binary += String.fromCharCode(bytes[i]);
+  return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+
+async function performInPlacePasskeyUnlock(): Promise<boolean> {
+  const nativeAuth = (window as Window & { lensAuth?: { postMessage(msg: string): void } }).lensAuth;
+  if (nativeAuth && typeof PublicKeyCredential === "undefined") {
+    nativeAuth.postMessage("unlock");
+    return true;
+  }
+  if (typeof PublicKeyCredential === "undefined" || !navigator.credentials?.get) {
+    return false;
+  }
+  const chRes = await fetch("/api/v1/device-auth/challenge", {
+    method: "POST",
+    credentials: "include",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ role: "owner" }),
+  });
+  if (!chRes.ok) return false;
+  const ch = (await chRes.json()) as {
+    challengeId: string;
+    challengeB64: string;
+    keyEpoch: number;
+    webAuthnRpId?: string;
+  };
+  const cred = (await navigator.credentials.get({
+    publicKey: {
+      challenge: b64urlToBytes(ch.challengeB64) as BufferSource,
+      rpId: ch.webAuthnRpId || window.location.hostname,
+      userVerification: "required",
+      timeout: 60_000,
+    },
+  })) as PublicKeyCredential | null;
+  if (!cred || !cred.response) return false;
+  const assertion = cred.response as AuthenticatorAssertionResponse;
+  const verifyRes = await fetch("/api/v1/device-auth/verify", {
+    method: "POST",
+    credentials: "include",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      challengeId: ch.challengeId,
+      credentialId: bytesToB64url(cred.rawId),
+      keyEpoch: ch.keyEpoch,
+      assertion: {
+        authenticatorDataB64: bytesToB64url(assertion.authenticatorData),
+        clientDataJsonB64: bytesToB64url(assertion.clientDataJSON),
+        signatureB64: bytesToB64url(assertion.signature),
+      },
+    }),
+  });
+  return verifyRes.ok;
+}
 
 export function connectWorkbench() {
   const html = document.documentElement;
@@ -41,6 +106,9 @@ export function connectWorkbench() {
   const retry = document.createElement("button");
   retry.textContent = "Retry";
   retry.onclick = retryMobileConnection;
+  const unlock = document.createElement("button");
+  unlock.textContent = "Unlock with passkey";
+  unlock.hidden = true;
   const enter = document.createElement("a");
   enter.href = "/lens/";
   enter.textContent = "Reopen Lens";
@@ -50,23 +118,63 @@ export function connectWorkbench() {
     message.hidden = !message.hidden;
     dot.setAttribute("aria-expanded", String(!message.hidden));
   };
-  bar.append(dot, message, retry, enter);
+  let unlocking = false;
+  let unlockFailed = false;
+  unlock.onclick = () => {
+    if (unlocking) return;
+    unlocking = true;
+    unlockFailed = false;
+    unlock.disabled = true;
+    unlock.textContent = "Unlocking…";
+    void performInPlacePasskeyUnlock()
+      .then((ok) => {
+        if (!ok) {
+          unlockFailed = true;
+          return;
+        }
+        const nativeAuth = (window as Window & { lensAuth?: { postMessage(msg: string): void } }).lensAuth;
+        if (!(nativeAuth && typeof PublicKeyCredential === "undefined")) {
+          retryMobileConnection();
+        }
+      })
+      .catch(() => {
+        unlockFailed = true;
+      })
+      .finally(() => {
+        unlocking = false;
+        unlock.disabled = false;
+        unlock.textContent = "Unlock with passkey";
+        render();
+      });
+  };
+  window.addEventListener("lens:auth-unlocked", () => {
+    unlockFailed = false;
+    retryMobileConnection();
+  });
+  bar.append(dot, message, unlock, retry, enter);
   document.body.prepend(bar);
   let notice: ReturnType<typeof setTimeout> | undefined;
   function render() {
     const status = getMobileConnectionStatus();
+    const auth = isMobileAuthRequired();
     const stopped = status === "disconnected";
     clearTimeout(notice);
     bar.hidden = !stopped;
     if (status === "reconnecting") {
       notice = setTimeout(() => { bar.hidden = false; }, 2500);
     }
-    retry.hidden = enter.hidden = !stopped;
+    unlock.hidden = !(stopped && auth);
+    retry.hidden = !stopped || auth;
+    enter.hidden = !stopped || (auth && !unlockFailed);
+    enter.href = auth ? "/login?mode=device&returnTo=%2Flens%2F" : "/lens/";
+    enter.textContent = auth ? "Sign in" : "Reopen Lens";
     dot.hidden = stopped;
     message.hidden = !stopped;
     dot.setAttribute("aria-expanded", "false");
-    const detail = (stopped ? "Offline" : "Reconnecting") +
-      (hasInterruptedSend() ? " · Check delivery before resending." : "");
+    const detail = auth && stopped
+      ? (unlockFailed ? "Passkey unlock failed" : "Session locked")
+      : (stopped ? "Offline" : "Reconnecting") +
+        (hasInterruptedSend() ? " · Check delivery before resending." : "");
     message.textContent = detail;
     dot.title = detail;
     dot.setAttribute("aria-label", detail);

@@ -372,6 +372,8 @@ export function isWaitingPresence(presence: string | null | undefined): boolean 
 export type LaunchableHarness = "claude" | "codex" | "opencode" | "hermes";
 
 export type NexusAgentLaunchArgs = {
+  expectedGatewayUrl?: string;
+  expectedSourceGeneration?: string;
   kind: LaunchableHarness;
   name?: string;
   role?: string;

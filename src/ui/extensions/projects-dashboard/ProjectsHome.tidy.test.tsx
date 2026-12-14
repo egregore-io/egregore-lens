@@ -2,7 +2,7 @@
 // Iteration 2 story 7 (C-125 to C-130): the Projects Center home filters
 // projects, refreshes its readers, peeks a project's active tickets, and
 // shows a skeleton while loading and a clear-filter state when nothing matches.
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { LENS_PROJECTS_REFRESH_EVENT } from "@/lib/protocol";
 import type { AgentHealthAlert } from "@/ports/attention";
@@ -76,6 +76,21 @@ function home(props: Partial<Parameters<typeof ProjectsHome>[0]> = {}) {
 }
 
 describe("Projects Center header (C-125)", () => {
+  it("pins above newer activity across remounts and restores activity order on unpin", () => {
+    const projects = mockProjects.map((project, index) => ({ ...project, updated_at: 100 - index }));
+    const show = () => render(home({ projects: projects as never }));
+    const first = () => screen.getAllByRole("button", { name: /^(Lens|Nexus)$/ })[0].getAttribute("aria-label");
+    const view = show();
+    expect(first()).toBe("Lens");
+    fireEvent.click(screen.getByRole("button", { name: "Pin Nexus" }));
+    expect(first()).toBe("Nexus");
+    view.unmount();
+    show();
+    expect(first()).toBe("Nexus");
+    fireEvent.click(screen.getByRole("button", { name: "Pin Nexus" }));
+    expect(first()).toBe("Lens");
+  });
+
   it("filters the project cards by name or purpose and clears an empty match", () => {
     render(home());
     const filter = screen.getByRole("searchbox", { name: "Filter projects" });
@@ -170,7 +185,7 @@ describe("loading and the cards heading (C-126, C-130)", () => {
   it("heads the cards with their count and the peek hint", () => {
     render(home());
     const heading = screen.getByRole("heading", { name: "Projects" }).parentElement!;
-    expect(heading.textContent).toMatch(/Projects\s*2\s*Click a project to peek active tickets/);
+    expect(heading.textContent).toMatch(/Projects\s*2\s*Open a project or use its counts to preview active tickets/);
   });
 });
 
@@ -200,4 +215,48 @@ describe("agent health in Needs you", () => {
       off();
     }
   });
+});
+
+it("counts tickets separately from projects and sorts the portfolio without losing search", () => {
+  render(home({ actions: [ticket({}), ticket({})] }));
+  expect(screen.getByRole("button", { name: "In progress 2" })).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "In progress 2" }));
+  expect(screen.queryByRole("button", { name: "Nexus" })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "All 2" }));
+  fireEvent.change(screen.getByRole("searchbox"), { target: { value: "n" } });
+  fireEvent.change(screen.getByRole("combobox", { name: "Sort projects" }), { target: { value: "name" } });
+  expect(screen.getAllByRole("button", { name: /^(Lens|Nexus)$/ }).map(b => b.getAttribute("aria-label"))).toEqual(["Lens", "Nexus"]);
+  expect((screen.getByRole("searchbox") as HTMLInputElement).value).toBe("n");
+});
+
+it("avoids the initial session scan for empty rosters but coalesces later session signals", async () => {
+  let finish!: (result: { sessions: never[] }) => void;
+  const read = vi.spyOn(mockRuntime.sessions, "list").mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+  try {
+    render(home());
+    expect(read).not.toHaveBeenCalled();
+    act(() => {
+      for (let i = 0; i < 5; i++) window.dispatchEvent(new CustomEvent("lens:sessions-refresh"));
+    });
+    expect(read).toHaveBeenCalledOnce();
+    await act(async () => finish({ sessions: [] }));
+    expect(read).toHaveBeenCalledTimes(2);
+  } finally {
+    read.mockRestore();
+  }
+});
+
+it("paints the first portfolio batch before mounting all remaining readers without a scroll", async () => {
+  const projects = Array.from({ length: 8 }, (_, i) => ({ ...mockProjects[0], id: String(i), name: "Portfolio " + i }));
+  vi.useFakeTimers();
+  try {
+    render(home({ projects: projects as never }));
+    expect(screen.getByRole("button", { name: "Portfolio 0" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Portfolio 7" })).toBeNull();
+    await act(async () => vi.advanceTimersByTimeAsync(60));
+    expect(screen.getByRole("button", { name: "Portfolio 7" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "All 8" })).toBeTruthy();
+  } finally {
+    vi.useRealTimers();
+  }
 });

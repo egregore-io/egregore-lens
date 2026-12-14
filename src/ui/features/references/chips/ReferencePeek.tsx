@@ -10,6 +10,7 @@ import {
   useContext,
   useEffect,
   useImperativeHandle,
+  useMemo,
   useRef,
   useState,
   useSyncExternalStore,
@@ -108,9 +109,15 @@ const PeekDiscussion = createContext<{
 
 const PeekKeepOpen = createContext<(keepOpen: boolean) => void>(() => {});
 const PeekCancelAction = createContext<RefObject<(() => boolean) | null> | null>(null);
+const PeekPinContext = createContext<{ pinned: boolean; togglePin: () => void } | null>(null);
 
 export function usePeekKeepOpen() {
   return useContext(PeekKeepOpen);
+}
+
+/** T-958: explicit user pin toggle so an interactive peek can stay open until unpinned. */
+export function usePeekPin() {
+  return useContext(PeekPinContext);
 }
 
 /** The mounted inline action panel registers how outer Escape dismisses it before closing the peek. */
@@ -273,13 +280,22 @@ export function ReferencePeek({
   const isChannelPeek = useSyncExternalStore(subscribeChannelSession, readChannelSession, readChannelSession);
   const opensFullOnHover = isAgentPeek || isChannelPeek;
   const interactive = target.kind === "ticket" || target.kind === "decision" || target.kind === "question" || isAgentPeek || isChannelPeek;
-  const pinned = phone || (opensFullOnHover ? editing : interactive && (popout || discussionOpen || actionOpen || expanded || editing));
+  const [userPinned, setUserPinned] = useState(false);
+  const pinned = phone || userPinned || (opensFullOnHover ? editing : interactive && (popout || discussionOpen || actionOpen || expanded || editing));
+  const togglePin = useCallback(() => {
+    setUserPinned((value) => !value);
+  }, []);
+  const peekPinValue = useMemo(
+    () => (isAgentPeek ? { pinned: userPinned, togglePin } : null),
+    [isAgentPeek, togglePin, userPinned],
+  );
   const content = useRef<HTMLDivElement>(null);
   const returnFocus = useRef<HTMLElement | null>(null);
   const pendingPopoutFocus = useRef(false);
   const [trigger, setTrigger] = useState<HTMLElement | null>(null);
   const close = useCallback(() => {
     pendingPopoutFocus.current = false;
+    setUserPinned(false);
     setPopout(false);
     setExpandedGrant(null);
     setDiscussionOpen(false);
@@ -513,11 +529,13 @@ export function ReferencePeek({
     <div ref={content}>
       <InsidePeek.Provider value>
         <PeekKeepOpen.Provider value={setActionOpen}>
-          <PeekCancelAction.Provider value={cancelAction}>
-            <PeekDiscussion.Provider value={{ discussionOpen, setDiscussionOpen, discardReply }}>
-              {body}
-            </PeekDiscussion.Provider>
-          </PeekCancelAction.Provider>
+          <PeekPinContext.Provider value={peekPinValue}>
+            <PeekCancelAction.Provider value={cancelAction}>
+              <PeekDiscussion.Provider value={{ discussionOpen, setDiscussionOpen, discardReply }}>
+                {body}
+              </PeekDiscussion.Provider>
+            </PeekCancelAction.Provider>
+          </PeekPinContext.Provider>
         </PeekKeepOpen.Provider>
       </InsidePeek.Provider>
     </div>
@@ -586,6 +604,10 @@ export function ReferencePeek({
         onEscapeKeyDown={escape}
         onPointerDownOutside={event => {
           if ((expandOnClick || popoutOnClick) && trigger && event.target instanceof Node && trigger.contains(event.target)) {
+            event.preventDefault();
+            return;
+          }
+          if (userPinned) {
             event.preventDefault();
             return;
           }

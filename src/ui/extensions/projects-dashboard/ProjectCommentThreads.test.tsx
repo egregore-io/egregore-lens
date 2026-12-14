@@ -113,7 +113,10 @@ describe("Threads tab: reply in place", () => {
     const panel = screen.getByRole("region", { name: "T-113 Ship it" });
     expect(toggle("T-113 Ship it").getAttribute("aria-controls")).toBe(panel.id);
     const article = await within(panel).findByRole("article", { name: "Comment thread TH-2" });
-    await waitFor(() => expect(article.querySelector("details")?.open).toBe(true));
+    expect(article.querySelector(".lens-comments-preview")).toBeNull();
+    expect(article.querySelector(".lens-comments-entries")).toBeTruthy();
+    expect(within(article).getByPlaceholderText("Reply to this thread…")).toBeTruthy();
+    expect(within(article).getByRole("button", { name: "Reply" })).toBeTruthy();
     expect(within(panel).getByRole("textbox", { name: "Comment on TH-2" })).toBeTruthy();
 
     fireEvent.click(toggle("T-2 Release notes"));
@@ -126,6 +129,50 @@ describe("Threads tab: reply in place", () => {
     expect(toggle("T-2 Release notes").getAttribute("aria-expanded")).toBe("false");
     expect(screen.queryByRole("region", { name: "T-2 Release notes" })).toBeNull();
     expect(onOpen).not.toHaveBeenCalled();
+  });
+
+  it("opens the first thread in a split pane even below 960px and respects manual close", async () => {
+    const ship = await threadOn(SHIP, "Check the layout", 1);
+    let resize = () => {};
+    vi.stubGlobal("ResizeObserver", class {
+      constructor(private callback: () => void) {}
+      observe(element: HTMLElement) {
+        if (element.classList.contains("pc-thread-grid")) resize = this.callback;
+      }
+      disconnect() {}
+      unobserve() {}
+    });
+    try {
+      const { container } = render(<ProjectCommentThreads projectId="p1" rows={[ship]} unavailable={false}
+        decisions={noDecisions()} onOpen={vi.fn()} />);
+      const pane = container.querySelector<HTMLElement>(".pc-thread-grid")!;
+      Object.defineProperty(pane, "clientWidth", { value: 836 });
+      pane.style.setProperty("--pc-thread-split", "0");
+      act(resize);
+      expect(toggle("T-113 Ship it").getAttribute("aria-expanded")).toBe("false");
+      pane.style.setProperty("--pc-thread-split", "1");
+      act(resize);
+      await screen.findByPlaceholderText("Reply to this thread…");
+      fireEvent.click(toggle("T-113 Ship it"));
+      act(resize);
+      expect(toggle("T-113 Ship it").getAttribute("aria-expanded")).toBe("false");
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("saves a local reply on the selected thread without starting another one", async () => {
+    const ship = await threadOn(SHIP, "Check the layout", 1);
+    render(<ProjectCommentThreads projectId="p1" rows={[ship]} unavailable={false}
+      decisions={noDecisions()} onOpen={vi.fn()} />);
+    fireEvent.click(toggle("T-113 Ship it"));
+    const input = await screen.findByPlaceholderText("Reply to this thread…");
+    fireEvent.change(input, { target: { value: "Checked on desktop" } });
+    fireEvent.click(screen.getByRole("button", { name: "Reply" }));
+    await waitFor(() => expect(wire("comments.entry_append").at(-1)).toMatchObject({
+      thread_id: ship.threadId, body: "Checked on desktop",
+    }));
+    expect(wire("comments.thread_open")).toHaveLength(1);
   });
 
   it("keeps the task reference a separate link that opens the task", async () => {
@@ -213,4 +260,50 @@ describe("Threads tab: reply in place", () => {
     expect(toggle("T-2 Release notes").getAttribute("aria-expanded")).toBe("false");
     expect(screen.getByRole("region", { name: "T-113 Ship it" })).toBeTruthy();
   });
+});
+
+it("prepares just the expanded source for review after filtering by the last reply", async () => {
+  const ship = await threadOn(SHIP, "Look at the packet", 2);
+  const release = await threadOn(RELEASE, "Other branch", 1);
+  const launch = vi.fn();
+  render(<ProjectCommentThreads projectId="p1" rows={[ship, release]} unavailable={false}
+    decisions={noDecisions()} onOpen={vi.fn()} onLaunch={launch} />);
+  fireEvent.change(screen.getByRole("searchbox", { name: "Find threads" }), { target: { value: "packet" } });
+  expect(screen.getAllByRole("listitem")).toHaveLength(1);
+  fireEvent.click(toggle("T-113 Ship it"));
+  expect(launch).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: /Launch agent/ }));
+  expect(launch.mock.calls[0][0]).toContain(ship.threadId);
+  expect(launch.mock.calls[0][0]).toContain("Look at the packet");
+  expect(launch.mock.calls[0][0]).not.toContain("Other branch");
+});
+
+it("filters by recorded agent participation, not a name typed in prose", async () => {
+  const ship = await threadOn(SHIP, "Triage is mentioned in prose", 2);
+  const release = await threadOn(RELEASE, "Ready", 1);
+  const author = { kind: "agent" as const, label: "Triage" };
+  render(<ProjectCommentThreads projectId="p1" rows={[ship, { ...release, latest: { ...release.latest!, author } }]}
+    unavailable={false} initialSearch="Triage" decisions={noDecisions()} onOpen={vi.fn()} />);
+  await waitFor(() => expect(screen.getAllByRole("listitem")).toHaveLength(1));
+  expect(toggle("T-2 Release notes")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Clear agent filter" }));
+  expect(screen.getAllByRole("listitem")).toHaveLength(2);
+});
+
+it("finds an earlier recorded mention across comment pages and ignores other projects", async () => {
+  const ship = await threadOn(SHIP, "Opening", 2);
+  const release = await threadOn(RELEASE, "Opening", 1);
+  for (const [thread, project] of [[ship, "p1"], [release, "p2"]] as const) {
+    backend.comments.storeEntry(thread.threadId, {
+      body: "Check the schedule",
+      metadata: { v: 1, mentions: [{ label: "Timber", recipient: {
+        kind: "nexus-agent", source: "gateway", project_id: project, target_id: "a_timber",
+      } }] },
+    });
+    for (let i = 0; i < 51; i++) backend.comments.storeEntry(thread.threadId, { body: "Later" });
+  }
+  render(<ProjectCommentThreads projectId="p1" rows={[ship, release]} unavailable={false}
+    initialSearch="timber" decisions={noDecisions()} onOpen={vi.fn()} />);
+  await waitFor(() => expect(screen.getAllByRole("listitem")).toHaveLength(1));
+  expect(toggle("T-113 Ship it")).toBeTruthy();
 });

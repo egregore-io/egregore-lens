@@ -24,11 +24,13 @@ function pickFolderPathWithInput(input: HTMLInputElement | null): Promise<string
   if (!input) return Promise.resolve(null);
   return new Promise((resolve) => {
     input.value = "";
-    input.onchange = () => {
-      const folderPath = input.files ? inferFolderPathFromFiles(input.files) : null;
+    const finish = (path: string | null) => {
       input.onchange = null;
-      resolve(folderPath);
+      input.oncancel = null;
+      resolve(path);
     };
+    input.onchange = () => finish(input.files ? inferFolderPathFromFiles(input.files) : null);
+    input.oncancel = () => finish(null);
     input.click();
   });
 }

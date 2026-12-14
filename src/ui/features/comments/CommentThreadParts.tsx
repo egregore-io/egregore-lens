@@ -44,6 +44,7 @@ import {
 } from "@/ui/design/primitives";
 import { shouldSubmitComposerKey } from "@/ui/design/utils/composerKeys";
 import { useCommentVoice } from "./commentVoice";
+import { CommentMic } from "./CommentMic";
 import { Chip } from "@/ui/design/patterns";
 import {
   type CommentEntryView,
@@ -853,6 +854,7 @@ export function CommentRecipientSelection({
 }
 
 export type CommentComposerProps = {
+  draftKey?: string;
   label: string;
   sendLabel: string;
   /** Compact presentation names the recipient on the action itself. */
@@ -863,7 +865,7 @@ export type CommentComposerProps = {
   value: string;
   busy: boolean;
   acknowledgement: string | null;
-  onChange: (text: string) => void;
+  onChange: (text: string, voiceContext?: import("./commentDrafts").CommentVoiceContext) => void;
   onSend: () => void;
   onCancel?: () => void;
   /** A quiet line under the row (why there is no agent to send to). */
@@ -884,7 +886,7 @@ export type CommentComposerProps = {
 
 export const CommentComposer = forwardRef<HTMLTextAreaElement, CommentComposerProps>(
   function CommentComposer(
-    { label, sendLabel, sendText, sendMark, placeholder, value, busy, acknowledgement, onChange, onSend, onCancel, note, sendTitle, onSaveOnly, saveOnlyBusy = false, mentions = null },
+    { draftKey, label, sendLabel, sendText, sendMark, placeholder, value, busy, acknowledgement, onChange, onSend, onCancel, note, sendTitle, onSaveOnly, saveOnlyBusy = false, mentions = null },
     ref,
   ) {
     const marks = useCommentMarks();
@@ -918,6 +920,8 @@ export const CommentComposer = forwardRef<HTMLTextAreaElement, CommentComposerPr
         {mention.status}
         <div className="lens-comments-composer-row">
           {mention.button}
+          <CommentMic field={field.own} scope={draftKey ?? label} value={value}
+            busy={onSaveOnly ? saveOnlyBusy : busy} onChange={onChange} />
           {!sendText && <span className="lens-comments-hint">Ctrl+Enter</span>}
           {onCancel ? (
             <Button variant="ghost" size="xs" onClick={onCancel}>
@@ -967,7 +971,7 @@ export const CommentComposer = forwardRef<HTMLTextAreaElement, CommentComposerPr
  * is never shown more certain than the record says. The comment's alias is
  * the age's hover text.
  */
-export function CommentCardEntry({ entry, delivery }: { entry: CommentEntryView; delivery?: ReactNode }) {
+export function CommentCardEntry({ entry, delivery, action }: { entry: CommentEntryView; delivery?: ReactNode; action?: ReactNode }) {
   const { author } = entry;
   const text = useRef<HTMLDivElement>(null);
   const content = useRef<HTMLDivElement>(null);
@@ -1033,12 +1037,14 @@ export function CommentCardEntry({ entry, delivery }: { entry: CommentEntryView;
           }}>Show all</button>
         ) : null}
         {entry.provenance === "local" ? (delivery ?? <CommentDeliveryNote entry={entry} />) : null}
+        {action}
       </div>
     </li>
   );
 }
 
 export type CommentReplyLineProps = {
+  draftKey?: string;
   voiceScope?: string;
   label: string;
   /** The send's accessible name: who it goes to. */
@@ -1071,7 +1077,7 @@ export type CommentReplyLineProps = {
  */
 export const CommentReplyLine = forwardRef<HTMLTextAreaElement, CommentReplyLineProps>(
   function CommentReplyLine(
-    { voiceScope, label, sendLabel, sendTitle, saves, placeholder, value, busy, acknowledgement, onChange, onSend, onCancel, note, onSaveOnly, saveOnlyBusy = false, mentions = null },
+    { draftKey, voiceScope, label, sendLabel, sendTitle, saves, placeholder, value, busy, acknowledgement, onChange, onSend, onCancel, note, onSaveOnly, saveOnlyBusy = false, mentions = null },
     ref,
   ) {
     const field = useFieldRef(ref);
@@ -1135,6 +1141,8 @@ export const CommentReplyLine = forwardRef<HTMLTextAreaElement, CommentReplyLine
             </Button>
           ) : null}
           {onCancel ? <Button variant="ghost" size="xs" onClick={onCancel}>Cancel</Button> : null}
+          {!enableVoice && <CommentMic field={field.own} scope={draftKey ?? label} value={value}
+            busy={onSaveOnly ? saveOnlyBusy : busy} onChange={onChange} />}
           {enableVoice && Voice ? (
             <Voice key={voiceScope} fallback={send} capture={() => {
               const el = field.own.current;
@@ -1198,6 +1206,7 @@ export function CommentThreadCard({
   composer,
   earlier,
   entryDelivery,
+  expandedConversation = false,
   preview = false,
   initiallyExpanded = false,
   openRequest,
@@ -1213,6 +1222,7 @@ export function CommentThreadCard({
   earlier?: ReactNode;
   /** The host's delivery line for each of the user's comments. */
   entryDelivery?: (entry: CommentEntryView) => ReactNode;
+  expandedConversation?: boolean;
   preview?: boolean;
   initiallyExpanded?: boolean;
   openRequest?: string;
@@ -1241,6 +1251,19 @@ export function CommentThreadCard({
     </CommentThreadScope>
   );
   const feedback = error ? <CommentNoticeLine notice={error} /> : null;
+  if (expandedConversation) {
+    return (
+      <article className="lens-comments-conversation" aria-label={`Comment thread ${thread.alias}`}>
+        <div className="lens-comments-thread-actions">
+          {thread.state === "closed" && <span>{closedText}</span>}
+          {actions}{previewActions}
+        </div>
+        {body}
+        {feedback}
+        {composer}
+      </article>
+    );
+  }
   if (preview) {
     const latest = entries.at(-1);
     return (

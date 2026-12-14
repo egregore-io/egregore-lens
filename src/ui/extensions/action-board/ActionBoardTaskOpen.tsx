@@ -327,7 +327,7 @@ export function TaskPath({ path, onOpen, progress = null, position = null }: {
  * in a tab of its own (`onOpenOwn`).
  */
 export function TaskSubtasks({
-  story, subtasks, depth, renderOpen, onOpenOwn, shownCount = SUBTASKS_SHOWN, onAdd,
+  story, subtasks, depth, renderOpen, onOpenOwn, shownCount = SUBTASKS_SHOWN, onAdd, compact,
 }: {
   story: ActionItem;
   subtasks: readonly ActionItem[];
@@ -337,6 +337,8 @@ export function TaskSubtasks({
   onOpenOwn: ((item: ActionItem) => void) | null;
   /** How many show before "Show N more" (four in a Board card). */
   shownCount?: number;
+  /** Full ticket pages start with a progress disclosure. Cards stay expanded. */
+  compact?: boolean;
   /**
    * Add a subtask (the quiet + at the end of the head), with the intent taken
    * when + was pressed (its visit, project and story); absent where the board
@@ -373,7 +375,7 @@ export function TaskSubtasks({
   const shown = [...shownLive, ...(finished ? closed : closed.filter(keep))];
   const hidden = live.length - shownLive.length;
   const name = story.ref || actionDisplayTitle(story);
-  return (
+  const content = (
     <section className="lens-task-section">
       <TicketOwnerNamesSource projectIds={shown.map((item) => item.egregoreProjectId)} />
       <SectionHead label="Subtasks">
@@ -456,6 +458,13 @@ export function TaskSubtasks({
       ) : null}
     </section>
   );
+  if (!compact || !subtasks.length) return content;
+  return <details key={story.id} className="ticket-subtasks">
+    <summary>Subtasks · {progress.allDropped ? "All dropped" : `${progress.done}/${progress.total}`}
+      <ChevronRight aria-hidden="true" className="lens-project-action-glyph" />
+    </summary>
+    {content}
+  </details>;
 }
 
 /**

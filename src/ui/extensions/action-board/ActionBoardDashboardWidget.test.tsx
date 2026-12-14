@@ -40,7 +40,7 @@ it("review: dashboard Mark done uses the project's done-kind column", async () =
   storeMocks.update.mockResolvedValue(action({status:"shipped"}));
   renderWidget([action({status:"todo"})]);
   await act(async () => { fireEvent.click(screen.getByRole("checkbox", {name:'Mark "Ship docs" done'})); });
-  expect(storeMocks.update).toHaveBeenCalledWith("a1", {status:"shipped"});
+  expect(storeMocks.update).toHaveBeenCalledWith("a1", {status:"shipped"}, undefined, {expectedProjectId:"p1", expectedUpdatedAt:2});
 });
 
 afterEach(() => {
@@ -110,7 +110,7 @@ describe("Action Board dashboard widget", () => {
       fireEvent.click(screen.getByRole("checkbox", { name: 'Mark "Ship docs" done' }));
     });
 
-    expect(storeMocks.update).toHaveBeenCalledWith("a1", { status: "done" });
+    expect(storeMocks.update).toHaveBeenCalledWith("a1", { status: "done" }, undefined, {expectedProjectId:"p1", expectedUpdatedAt:2});
     expect(hostMocks.updateActionItem).not.toHaveBeenCalled();
     expect(
       (screen.getByRole("checkbox", { name: 'Mark "Ship docs" done' }) as HTMLInputElement)

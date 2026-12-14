@@ -70,7 +70,7 @@ vi.mock("@/ui/extensions/host", async (importOriginal) => ({
 import { createActionBoardProjectIntegration } from "./ActionBoardProjectIntegration";
 import { __actionColumnsTest, builtInColumns } from "./actionBoardColumns";
 
-// The project's columns, read (Mark done resolves the board's done column).
+// Planning moves require both built-in not-started columns.
 beforeEach(() => __actionColumnsTest.publish(builtInColumns("project-7")));
 
 afterEach(() => {
@@ -104,7 +104,7 @@ describe("Action Board project integration persistence", () => {
   });
 
   it("clears optimistic stages after authoritative move reconciliation", async () => {
-    const staged = action({ id: "a1", title: "Move me", status: "todo" });
+    const staged = action({ id: "a1", title: "Move me", status: "backlog" });
     const authoritative = action({
       id: "a1",
       title: "Move me",
@@ -127,21 +127,21 @@ describe("Action Board project integration persistence", () => {
       />,
     );
 
-    // The list's ring marks it done (the widget is a list only, Owner 2026-11-25).
-    fireEvent.click(await screen.findByRole("button", { name: "Mark Move me done" }));
+    fireEvent.keyDown(await screen.findByRole("button", { name: "Change status of Move me: Backlog" }), { key: "Enter" });
+    fireEvent.click(screen.getByRole("menuitem", { name: "Todo" }));
 
     // The store's answer wins: the row moves to the group the refresh says.
     expect(await screen.findByRole("button", { name: "Fold Blocked" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Fold Done" })).toBeNull();
     expect(storeMocks.update).toHaveBeenCalledWith("a1", {
-      status: "done",
+      status: "todo",
     });
     expect(hostMocks.updateActionItem).not.toHaveBeenCalled();
     expect(storeMocks.refresh).toHaveBeenCalledTimes(2);
   });
 
   it("surfaces a failed move with the same report and restores the stored stage", async () => {
-    const staged = action({ id: "a1", title: "Move me", status: "todo" });
+    const staged = action({ id: "a1", title: "Move me", status: "backlog" });
     const failure = new Error("action item not found: a1");
     storeMocks.items = [staged];
     storeMocks.refresh.mockResolvedValue([staged]);
@@ -158,17 +158,18 @@ describe("Action Board project integration persistence", () => {
       />,
     );
 
-    fireEvent.click(await screen.findByRole("button", { name: "Mark Move me done" }));
+    fireEvent.keyDown(await screen.findByRole("button", { name: "Change status of Move me: Backlog" }), { key: "Enter" });
+    fireEvent.click(screen.getByRole("menuitem", { name: "Todo" }));
 
     await waitFor(() =>
       expect(hostMocks.surfaceUserActionError).toHaveBeenCalledWith(failure, {
         area: "projects.action-board",
         action: "move",
         message: "Could not move the action.",
-        details: { actionId: "a1", projectId: "project-7", stage: "done" },
+        details: { actionId: "a1", projectId: "project-7", stage: "todo" },
       }),
     );
-    await waitFor(() => expect(screen.getByRole("button", { name: "Fold Todo" })).toBeTruthy());
+    await waitFor(() => expect(screen.getByRole("button", { name: "Fold Backlog" })).toBeTruthy());
     expect(hostMocks.updateActionItem).not.toHaveBeenCalled();
   });
 });

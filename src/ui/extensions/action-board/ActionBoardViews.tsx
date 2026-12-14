@@ -21,12 +21,11 @@ import { cn } from "@/lib/utils";
 import {
   SOURCE_LABEL,
   PRIORITY_LABEL,
-  assigneeLabel,
   statusLabel,
   actionDisplayTitle,
   addDays,
-  byTriageOrder,
   storyCards,
+  taskType,
   subtasksByStory,
   toDateKey,
   waitingOnLabel,
@@ -43,10 +42,12 @@ import {
 
 import { useActionCardDrag } from "./useActionCardDrag";
 import { ActionCardFace, ActionItemMeta } from "./ActionBoardCard";
+import { BoardMarks, BoardProgress } from "./BoardProgress";
+import { Owner } from "./ActionBoardList";
 import { TicketOwnerNamesSource } from "./ticketOwnerNames";
 import { BoardTicketCard } from "./ActionBoardTicketCard";
 import { UncountedTag, useListContext } from "./ActionBoardList";
-import { listSignals } from "./actionBoardListModel";
+import { listComparator, listSignals, subtaskProgress, type ListSort } from "./actionBoardListModel";
 import { BoardRowMenu, useBoardRowCloseHost } from "./ActionBoardRowMenu";
 import type { TicketTarget } from "./actionBoardTicketOpen";
 import { useActionBoardVirtualList } from "./useActionBoardVirtualList";
@@ -232,6 +233,8 @@ function useFoldChoices(key: string, scope: string | null, foldedByDefault: (sta
 }
 
 export function TickTickActionList({
+  sort = "triage",
+  singleStatus = false,
   phoneToolbar,
   inline,
   compact = false,
@@ -244,7 +247,13 @@ export function TickTickActionList({
   allItems,
   onCreateSubtask,
 }: {
-  phoneToolbar?: { searching: boolean; render: (statuses: ReactNode) => ReactNode };
+  phoneToolbar?: {
+    searching: boolean;
+    render: (statuses: ReactNode) => ReactNode;
+    results?: (filtered: ActionItem[]) => ReactNode;
+  };
+  sort?: ListSort;
+  singleStatus?: boolean;
   inline?: InlineTask;
   compact?: boolean;
   items: ActionItem[];
@@ -265,7 +274,7 @@ export function TickTickActionList({
   );
   const whole = allItems ?? items;
   // Stories and standalone rows; a story whose subtask alone matched shows with it revealed.
-  const { cards, revealed } = storyCards(items, whole);
+  const { cards, revealed } = singleStatus ? { cards: items, revealed: new Set<string>() } : storyCards(items, whole);
   // A subtask opens in a task tab of its own when it has a ref (it has no row to open under).
   const openTask = useOpenTaskTabOptional();
   const stories = subtasksByStory(whole);
@@ -276,15 +285,17 @@ export function TickTickActionList({
   const move = moveOrRefuse(attempt, onMove);
   const rowClose = useBoardRowCloseHost({ items: whole, onError: setError });
   const groups = statusColumns(cards, scope)
-    .map((group) => ({ ...group, items: [...group.items].sort(byTriageOrder) }))
+    // Phone Kanban is the same ranked column as desktop. Only List has a separate sort picker.
+    .map((group) => singleStatus ? group : { ...group, items: [...group.items].sort(listComparator(sort)) })
     .filter((group) => group.items.length > 0);
   // Done sections start folded: finished work is reference, not the list to work from.
   const doneSections = new Set(groups.filter((group) => group.items.every(isDone)).map((group) => group.status));
   const { isFolded, toggleFold } = useFoldChoices(FOLDED_GROUPS_KEY, scope, (status) => doneSections.has(status));
   const phone = usePhoneLayout() && !compact && !inline;
   const [phoneFilter, setPhoneFilter] = useState<{ scope: string | null; status: string } | null>(null);
-  const active = phone && phoneFilter?.scope === scope
-    ? groups.find(group => group.status === phoneFilter.status) : undefined;
+  const active = (phone && phoneFilter?.scope === scope
+    ? groups.find(group => group.status === phoneFilter.status) : undefined) ??
+    (singleStatus ? groups[0] : undefined);
   const visibleGroups = active ? [active] :
     phone && phoneToolbar?.searching && phoneFilter?.scope === scope ? [] : groups;
 
@@ -338,6 +349,8 @@ export function TickTickActionList({
         item={item}
         compact={compact}
         phone={phone}
+        phoneList={phone && !singleStatus}
+        subtasks={stories.get(item.id)}
         projectColor={
           item.project ? (projectColors.get(item.project) ?? null) : null
         }
@@ -351,7 +364,7 @@ export function TickTickActionList({
       {/* The open task stays right under its row; then the story's subtasks (reveal, open, add) here in the list. */}
       {inline?.openId === item.id && inline.content}
       {/* An open task lists its own subtasks: the folded line steps aside. */}
-      {inline?.openId === item.id ? null : <StorySubtasks
+      {singleStatus || inline?.openId === item.id ? null : <StorySubtasks
         story={item}
         subtasks={stories.get(item.id) ?? []}
         defaultOpen={revealed.has(item.id)}
@@ -367,9 +380,9 @@ export function TickTickActionList({
 
   const statuses = phone && (
       <div role="group" aria-label="Filter tickets by status" className="lens-board-mobile-filters">
-        <button type="button" aria-pressed={!active} onClick={() => setPhoneFilter(null)}>
+        {!singleStatus && <button type="button" aria-pressed={!active} onClick={() => setPhoneFilter(null)}>
           All {countedActionItems(cards).length}
-        </button>
+        </button>}
         {groups.map(group => (
           <button key={group.status} type="button" aria-pressed={active === group}
             onClick={() => setPhoneFilter({ scope, status: group.status })}>
@@ -378,6 +391,13 @@ export function TickTickActionList({
         ))}
       </div>
     );
+  if (phone && phoneToolbar?.results) {
+    // Filter tickets directly, before story roll-up can hide matching children.
+    const narrowed = singleStatus || phoneFilter?.scope === scope
+      ? statusColumns(items, scope).find(group => group.status === active?.status)?.items ?? []
+      : items;
+    return <>{phoneToolbar.render(statuses)}{phoneToolbar.results(narrowed)}</>;
+  }
   return (
     <>
     {phone && phoneToolbar ? phoneToolbar.render(statuses) : statuses}
@@ -442,9 +462,11 @@ export function TickTickActionList({
 
 /** One list row; the Projects view renders the same row. */
 export function TriageRow({
+  subtasks,
   disclosureProps,
   compact = false,
   phone = false,
+  phoneList = false,
   item,
   onMove,
   onSelect,
@@ -457,6 +479,8 @@ export function TriageRow({
   disclosureProps?: ReturnType<typeof disclosure>;
   compact?: boolean;
   phone?: boolean;
+  phoneList?: boolean;
+  subtasks?: readonly ActionItem[];
   item: ActionItem;
   /** A refusal rejects: the board says why. A null status: no done-kind destination (refused). */
   onMove: (id: string, status: ActionStatus | null | BoardGestureRefused, intent: BoardIntent) => void | Promise<void>;
@@ -468,6 +492,7 @@ export function TriageRow({
   selected: boolean;
 }) {
   const waitingOn = waitingOnLabel(item);
+  const progress = phone && !phoneList && subtasks && subtaskProgress(subtasks);
   const done = isDone(item);
   // Follows its board's columns (a memoised row too: the outline), so "done" is current.
   useActionColumnsRevision();
@@ -490,6 +515,7 @@ export function TriageRow({
       {...gesture}
       {...disclosureProps}
       className="lens-board-triage-row"
+      data-board-type={phone ? taskType(item)?.toLowerCase() || "ticket" : undefined}
       data-selected={selected ? "true" : "false"}
       data-done={done ? "true" : "false"}
       onPress={() => onSelect(item.id)}
@@ -498,11 +524,14 @@ export function TriageRow({
         type="button"
         className="lens-board-triage-status"
         onKeyDown={(event) => event.stopPropagation()}
-        title={done ? `Reopen (move to ${statusLabel(reopenTo, item)})` : "Mark done"}
-        aria-label={done ? `Reopen ${title}` : `Mark ${title} done`}
+        title={done ? `Reopen (move to ${statusLabel(reopenTo, item)})` : "Close…"}
+        disabled={!done && !onCloseTicket}
+        aria-label={done ? `Reopen ${title}` : `Close ${title}…`}
         onClick={(event) => {
           event.stopPropagation();
-          void onMove(item.id, semanticDestination(item, done), intent);
+          if (!done) onCloseTicket?.(item, event.currentTarget);
+          else if (onReopenTicket) onReopenTicket(item);
+          else void onMove(item.id, semanticDestination(item, true), intent);
         }}
       >
         <StatusRing status={item.status} scope={item.egregoreProjectId} />
@@ -512,9 +541,15 @@ export function TriageRow({
       </span>
       <span className="lens-board-triage-title" title={title}>{title}</span>
       {phone && <>
-        <span className="lens-board-mobile-priority">{PRIORITY_LABEL[item.priority]}</span>
+        <span className="lens-board-mobile-head">
+          <BoardMarks item={item} />
+          {["urgent", "high"].includes(item.priority) && <span className="lens-board-mobile-priority">{PRIORITY_LABEL[item.priority]}</span>}
+        </span>
+        <BoardProgress item={item} compact list={phoneList} />
         <span className="lens-board-mobile-owner">
-          {statusLabel(item.status, item)} · {assigneeLabel(item.assignee) || "Unassigned"}
+          {progress && <span>{progress.done}/{progress.total} subtasks</span>}
+          <Owner item={item} reviewing={item.status === "in_review"} />
+          {item.project && <span className="lens-board-card-project">· {item.project}</span>}
         </span>
       </>}
       {!phone && !compact && (
@@ -687,7 +722,7 @@ export function KanbanBoard({
             countClassName="lens-board-kanban-col-count"
           >
             {column?.counts_in_metrics === false ? <UncountedTag /> : null}
-            {onQuickCreate && column && editable && <QuickAddButton name={name} open={adding?.target === status}
+            {onQuickCreate && column?.kind === "not_started" && (status === "backlog" || status === "todo") && editable && <QuickAddButton name={name} open={adding?.target === status}
               onToggle={() => {
                 if (isFolded) fold.toggleFold(status, false);
                 setAdding(adding?.target === status ? null : captureBoardIntent(scope ?? "", status));
@@ -738,6 +773,7 @@ export function KanbanBoard({
                   data-open={inline?.openId === item.id ? "true" : undefined}
                 >
                   <ActionCardFace
+                    subtasks={inline?.openId === item.id ? stories.get(item.id) : undefined}
                     dragProps={drag.cardProps(item.id)}
                     item={item}
                     onMove={(next, opened) => move(item.id, next, opened)}

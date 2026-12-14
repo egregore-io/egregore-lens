@@ -1,7 +1,15 @@
 # Comment threads UI and port
 
 Ticket Brief embeds the shared thread, retaining drafts across section switches.
+The host may contribute a per-entry action to writable card threads. Board
+uses it to open a draft follow-up with source, project and track. Only the
+operator-confirmed Create writes the ticket and manual link; opening the
+draft does not change the thread or send a notification.
 An optional voice contribution inserts dictation into the draft, never sends it.
+Phone thread and file comment fields support the same action.
+Insert at the captured selection only in the unchanged draft. An intervening
+edit or change of target invalidates the capture. Keyboard composition stays
+native. The mic never invokes Save, Send or mention delivery.
 An unedited dictated draft carries the main composer's bounded voice context
 on each recipient's Nexus DM, outside the saved thread envelope. Manual edits
 clear that context. Save only never requests cleanup.
@@ -767,8 +775,10 @@ expansion and scrolling the last table column into view inside the comment.
   (`aria-expanded`) that expands IN PLACE to its discussion, a region
   labelled by the row, and a second click collapses it; one row is open at a
   time, kept by the task and thread (or decision) id taken at the click. The
-  panel is the task card's Discuss: `CommentThreads` (`discussion`) for the
-  stored task, opened at the row's thread, sending through
+  panel uses `CommentThreads` (`conversation`) for the stored task. The
+  selected thread shows its entries directly. Other threads retain their
+  disclosures. A local reply says “Reply” and a routed reply names the
+  recipients. The composer sends through
   `useProjectCommentDelivery({projectId: the task's project, assigneeId})`
   with the same routing rule, the assignee as owner (Owner 2026-11-25: reply
   without leaving the tab). The task reference on the row stays a separate link that opens the
@@ -1266,3 +1276,14 @@ project and exact audience recorded on their threads. The file-level owner
 only routes projectless sends, regardless of the active workspace. Files in
 project roots use their assigned file owner (the header Owner chip) and
 project-authorized delivery; there is no recipient picker.
+
+### Project agent filter (T-1138)
+
+Opening Threads from an agent row selects that display name as a separate
+filter. Match recognised comment authors and recorded agent mentions in
+the displayed project. Search older pages on demand, including closed
+discussions, and disclose incomplete reads. A subject title or a mention
+in plain text alone cannot satisfy this filter. Free-text search remains
+independent. A name match is only a display hint and grants no launch or
+delivery authority. The launch form shows the proposed instruction and
+source for review before sending anything.

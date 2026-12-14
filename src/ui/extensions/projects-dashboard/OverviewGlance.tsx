@@ -1,7 +1,7 @@
 // v23/v27 Overview at a glance (C-011 to C-014, Plank's answer on the three
 // live sections): four tiles under the hero, Needs you, Metrics (folded),
 // Active work & tracks, then Activity (folded, remembered per project).
-import { useId, useMemo, useState } from "react";
+import { useId, useState } from "react";
 import { ChevronDown } from "lucide-react";
 import { Button, Identicon } from "@/ui/design/primitives";
 import {
@@ -21,9 +21,11 @@ import {
   type PersistedActionItem,
 } from "@/ui/extensions/host";
 import type { OverviewFleet } from "./OverviewRightColumn";
+import type { DecidedView } from "./projectDecisions";
 import { OverviewActivity } from "./OverviewActivity";
 import { useProjectActivity } from "./useProjectActivity";
 import "./control-center-tabs.css";
+import "./OverviewGlance.css";
 
 const NAMES_SHOWN = 3;
 const AGENT_ORDER = { waiting: 0, working: 1, online: 2, idle: 3 } as const;
@@ -71,8 +73,8 @@ export function overviewTicketTiles(projectId: string, tickets: readonly Persist
     if (kind === "done" || kind === "dropped") continue;
     open++;
     if (ticket.priority === "urgent") urgent++;
-    if (kind === "waiting" || ticket.blocked) blocked++;
-    if (kind === "review") review.push(ticket);
+    if ((kind === "waiting" && ticket.status !== "paused") || ticket.blocked) blocked++;
+    if (kind === "review" && !["ready", "ready_for_earl", "ready_for_pm"].includes(ticket.status)) review.push(ticket);
   }
   review.sort((a, b) => b.updatedAt - a.updatedAt);
   return { open, urgent, blocked, review, partial };
@@ -199,41 +201,46 @@ export function OverviewActiveWork({
   ticketsUnavailable,
   trackNames,
   onOpenTicket,
+  now = Date.now(),
 }: {
   projectId: string;
   tickets: readonly PersistedActionItem[];
   ticketsUnavailable: boolean;
   trackNames: ReadonlyMap<string, string>;
+  now?: number;
   onOpenTicket(id: string): void;
 }) {
   const columns = actionColumnsFor(projectId).columns
     .filter((column) => column.kind !== "dropped")
     .sort((a, b) => a.position - b.position);
-  const inFlight = useMemo(
-    () =>
-      countedActionItems(tickets.filter((ticket) => ticket.egregoreProjectId === projectId))
-        .filter((ticket) => STAGE_KINDS.has(knownActionItemKind(ticket) ?? ""))
-        .sort((a, b) => b.updatedAt - a.updatedAt)
-        .slice(0, 8),
-    [projectId, tickets],
-  );
+  // Keep all active assignees visible even when the newest reviews fill the preview.
+  const assigned: PersistedActionItem[] = [], other: PersistedActionItem[] = [];
+  for (const ticket of countedActionItems(tickets.filter(ticket => ticket.egregoreProjectId === projectId))) {
+    const kind = knownActionItemKind(ticket);
+    if (kind === "active" && ticket.assignee?.type === "profile") assigned.push(ticket);
+    else if (kind && STAGE_KINDS.has(kind)) other.push(ticket);
+  }
+  assigned.sort((a, b) => a.assignee.id.localeCompare(b.assignee.id) || b.updatedAt - a.updatedAt);
+  other.sort((a, b) => b.updatedAt - a.updatedAt);
+  const preview = [...assigned, ...other.slice(0, Math.max(0, 8 - assigned.length))];
   return (
     <section className="lens-glance-work" aria-label="Active work & tracks">
       <header className="lens-glance-section-head">
         <h2>Active work &amp; tracks</h2>
-        <span className="lens-glance-count">{ticketsUnavailable ? "—" : inFlight.length}</span>
+        <span className="lens-glance-count">{ticketsUnavailable ? "—" : assigned.length + other.length}</span>
         <span className="lens-glance-section-note">Tickets in flight and their stage</span>
       </header>
       {ticketsUnavailable ? (
         <p className="lens-glance-empty">Board unavailable.</p>
-      ) : inFlight.length === 0 ? (
+      ) : preview.length === 0 ? (
         <p className="lens-glance-empty">Nothing in flight.</p>
       ) : (
         <ul className="lens-glance-cards">
-          {inFlight.map((ticket) => {
+          {preview.map((ticket) => {
             const column = actionColumnOf(ticket);
             const at = column ? columns.findIndex((each) => each.id === column.id) : -1;
-            const who = ticket.owner || ticket.assignee?.id || "";
+            const who = ticket.assignee?.id || (ticket.owner !== "agent" ? ticket.owner : "");
+            const since = ticket.statusChangedAt;
             const track = ticket.trackId ? trackNames.get(ticket.trackId) : undefined;
             return (
               <li key={ticket.id}>
@@ -241,6 +248,7 @@ export function OverviewActiveWork({
                   <span className="lens-glance-card-top">
                     {ticket.ref ? <span className="lens-glance-ref">{ticket.ref}</span> : null}
                     <span className="lens-glance-card-title">{ticket.title}</span>
+                    {who && <span className="lens-glance-card-title" title={who}>{who}</span>}
                     {who ? (
                       <span className="lens-glance-card-who" title={who}>
                         <Identicon tone="neutral" seed={who} />
@@ -259,7 +267,9 @@ export function OverviewActiveWork({
                     </span>
                     <span className="lens-glance-card-meta">
                       {track ? `${track} · ` : ""}
-                      {column?.name ?? "—"} · {formatRelativeTime(ticket.updatedAt)}
+                      {column?.name ?? "—"} · {since && since > 0
+                        ? Math.max(0, Math.floor((now - since) / 60000)) + "m in phase"
+                        : formatRelativeTime(ticket.updatedAt)}
                     </span>
                   </span>
                 </button>
@@ -270,6 +280,47 @@ export function OverviewActiveWork({
       )}
     </section>
   );
+}
+
+/** The ticket projection includes the active round, not a historical HOLD count. */
+export function OverviewOutcomes({ projectId, tickets, decided, onOpenTicket }: {
+  projectId: string;
+  tickets: readonly PersistedActionItem[];
+  decided: DecidedView;
+  onOpenTicket(id: string): void;
+}) {
+  const recent = decided.state === "current" || decided.state === "stale" ? decided.decisions.slice(0, 3) : [];
+  const held = countedActionItems(tickets.filter(ticket => ticket.egregoreProjectId === projectId))
+    .filter(ticket => ticket.activeReview?.verdict?.toUpperCase() === "HOLD" && STAGE_KINDS.has(knownActionItemKind(ticket) ?? ""))
+    .sort((a, b) => (b.activeReview!.holdCount ?? 1) - (a.activeReview!.holdCount ?? 1) || b.updatedAt - a.updatedAt);
+  return <>
+    {!!held.length && <section aria-label="Current holds">
+      <header className="lens-glance-section-head"><h2>Current holds</h2><span className="lens-glance-count">{held.length}</span></header>
+      <ul className="lens-glance-cards">
+        {held.slice(0, 3).map(ticket => <li key={ticket.id}>
+          <button type="button" className="lens-glance-card" onClick={() => onOpenTicket(ticket.id)}>
+            <span className="lens-glance-card-top">
+              <span className="lens-glance-ref">{ticket.ref}</span>
+              <span className="lens-glance-card-title">{ticket.title}</span>
+              <span className="lens-glance-card-meta">
+                {(ticket.activeReview?.holdCount ?? 1) > 1 ? ticket.activeReview?.holdCount + " HOLDs" : "HOLD"} · round {ticket.activeReview?.round}
+              </span>
+            </span>
+          </button>
+        </li>)}
+      </ul>
+    </section>}
+    {!!recent.length && <section className="lens-glance-recent" aria-label="Recent decisions">
+      <header className="lens-glance-section-head"><h2>Recent decisions</h2>
+        {decided.state === "stale" && <span className="lens-glance-section-note">Not current</span>}
+      </header>
+      {recent.map(decision => <details key={decision.id}>
+        <summary><span className="lens-glance-ref">{decision.ref}</span> {decision.title}</summary>
+        <p>{decision.answer}</p>
+        {decision.note && <p>{decision.note}</p>}
+      </details>)}
+    </section>}
+  </>;
 }
 
 const foldStorage = createExtensionStorage("projects-dashboard");

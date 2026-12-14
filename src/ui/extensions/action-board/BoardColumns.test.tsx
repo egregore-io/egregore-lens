@@ -163,7 +163,25 @@ describe("the global board", () => {
 });
 
 describe("reads and writes are fenced", () => {
+  it("refuses column creation before the first authoritative read", async () => {
+    let resolve!: (value: ActionColumnsResult) => void;
+    verbs.listColumns.mockImplementationOnce(() => new Promise<ActionColumnsResult>((r) => { resolve = r; }));
+    board([]);
+    fireEvent.click(screen.getByRole("button", { name: "Add column" }));
+    fireEvent.change(screen.getByRole("textbox", { name: "Column name" }), { target: { value: "QA" } });
+    fireEvent.click(screen.getByRole("button", { name: "Add" }));
+    await act(async () => resolve(builtInColumns(SCOPE)));
+    expect(verbs.createColumn).not.toHaveBeenCalled();
+    expect(columnTitles()).not.toContain("QA");
+  });
+
   it("Worker: a late mount read must not overwrite a committed create", async () => {
+    // Administration requires an authoritative column set. Race a remount
+    // refresh against Create, not the first-ever load (writes are refused then).
+    verbs.listColumns.mockResolvedValueOnce(builtInColumns(SCOPE));
+    const initial = board([]);
+    await act(async () => undefined);
+    initial.unmount();
     let resolve!: (value: ActionColumnsResult) => void;
     verbs.listColumns.mockImplementationOnce(() => new Promise<ActionColumnsResult>((r) => { resolve = r; }));
     board([]);
@@ -171,6 +189,7 @@ describe("reads and writes are fenced", () => {
     fireEvent.change(screen.getByRole("textbox", { name: "Column name" }), { target: { value: "QA" } });
     fireEvent.click(screen.getByRole("button", { name: "Add" }));
     await waitFor(() => expect(columnTitles()).toContain("QA"));
+    expect(verbs.createColumn).toHaveBeenCalledTimes(1);
     await act(async () => resolve(builtInColumns(SCOPE)));
     expect(columnTitles()).toContain("QA");
   });

@@ -56,6 +56,7 @@ import {
 import { openTaskDiscussionSide, registerTaskDiscussionResolver } from "./taskDiscussionSideOpen";
 import {
   canReplaceNexusHomeCompanionInRight,
+  floatBoundChatSurface,
   openOrMoveBoundChatSurface,
   retireNexusHomeCompanionInRight,
 } from "./sessionSurfaceMove";
@@ -669,6 +670,18 @@ export function PluginNavBridge() {
       }
       const slot = match?.surface.preferredSlot;
       const navParams = primitiveNavParams(params);
+      if (placement?.floating) {
+        if (match?.surface.presentation !== "chat" || !placement.chatBinding ||
+            document.documentElement.hasAttribute("data-lens-phone")) return;
+        const [input] = buildExtensionSurfaceOpenInputs({
+          extensionId, surfaceId, params: navParams, regionAffinity: "right",
+          chatBinding: placement.chatBinding,
+          ...(title ? { title } : {}),
+          ...(paneContextBinding ? { paneContextBinding } : {}),
+        });
+        if (input) floatBoundChatSurface(layout, input);
+        return;
+      }
       const targetSlot =
         (placement?.regionAffinity === "right" ||
           placement?.regionAffinity === "bottom") &&

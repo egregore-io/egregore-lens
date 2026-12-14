@@ -51,7 +51,9 @@ export type NexusAgentPeekRuntime = {
     authority?: { agentId: string; sessionId: string; gatewayUrl?: string; node?: string },
   ): readonly {
     key: string;
+    occurrenceId?: string | null;
     messageId?: string | null;
+    clientMessageId?: string | null;
     author: string;
     authorKind?: string;
     mine: boolean;
@@ -486,7 +488,17 @@ export function createNexusAgentPeekSession(
       if (!decoded) continue;
       const body = decoded.trim();
       if (!body) continue;
+      // T-958 r2: dedupe strictly by positive message identity (key/occurrenceId/
+      // messageId/clientMessageId), never by text + time proximity.
+      const duplicateByIdentity =
+        seenIds.has(row.key) ||
+        (Boolean(row.occurrenceId) && seenIds.has(row.occurrenceId!)) ||
+        (Boolean(row.messageId) && seenIds.has(row.messageId!)) ||
+        (Boolean(row.clientMessageId) && seenIds.has(row.clientMessageId!));
+      if (duplicateByIdentity) continue;
+      if (row.occurrenceId) seenIds.add(row.occurrenceId);
       if (row.messageId) seenIds.add(row.messageId);
+      if (row.clientMessageId) seenIds.add(row.clientMessageId);
       seenIds.add(row.key);
       messages.push({
         id: row.key,
@@ -498,6 +510,22 @@ export function createNexusAgentPeekSession(
         decoded: true,
       });
     }
+    // T-958: insert unprojected pending sends in send-time order rather than
+    // blindly pushing them below a newer agent reply.
+    const insertPending = (msg: AgentPeekMessage) => {
+      const msgWhen = msg.when ?? 0;
+      if (msgWhen > 0) {
+        const laterIdx = messages.findIndex((existing) => {
+          const existingWhen = existing.when ?? 0;
+          return existingWhen > 0 && existingWhen > msgWhen;
+        });
+        if (laterIdx >= 0) {
+          messages.splice(laterIdx, 0, msg);
+          return;
+        }
+      }
+      messages.push(msg);
+    };
     // Include active/pending queued commands not yet echoed into transcript rows:
     // - Reuse runtime.queueProjection when available (retaining active sends
     //   and completed+nativeQueued items awaiting exact native submission proof,
@@ -516,7 +544,7 @@ export function createNexusAgentPeekSession(
           continue;
         }
         if (!pending.content.trim()) continue;
-        messages.push({
+        insertPending({
           id: commandId,
           mine: true,
           author: runtime.identityName(),
@@ -545,7 +573,7 @@ export function createNexusAgentPeekSession(
           if (!awaitingNative) continue;
         }
         if (!cmd.text.trim()) continue;
-        messages.push({
+        insertPending({
           id: cmd.commandId,
           mine: true,
           author: runtime.identityName(),

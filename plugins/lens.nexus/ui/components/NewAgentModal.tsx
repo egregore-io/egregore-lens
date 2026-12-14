@@ -24,6 +24,30 @@ const HARNESSES: readonly LaunchableHarness[] = [
   "hermes",
 ];
 
+export function HarnessChoices({ kind, setKind }: {
+  kind: LaunchableHarness;
+  setKind(kind: LaunchableHarness): void;
+}) {
+  return (
+    <div className="nx-newagent-chips" role="radiogroup" aria-label="Harness">
+      {HARNESSES.map((harness) => (
+        <button
+          key={harness}
+          type="button"
+          role="radio"
+          aria-checked={kind === harness}
+          className="nx-newagent-chip"
+          data-on={kind === harness}
+          onClick={() => setKind(harness)}
+        >
+          <HarnessMark kind={harness} />
+          <span>{harness}</span>
+        </button>
+      ))}
+    </div>
+  );
+}
+
 export function NewAgentModal({
   ui,
   onClose,
@@ -121,22 +145,7 @@ export function NewAgentModal({
       </div>
 
       <label className="nx-field-label">Harness</label>
-      <div className="nx-newagent-chips" role="radiogroup" aria-label="Harness">
-        {HARNESSES.map((harness) => (
-          <button
-            key={harness}
-            type="button"
-            role="radio"
-            aria-checked={kind === harness}
-            className="nx-newagent-chip"
-            data-on={kind === harness}
-            onClick={() => setKind(harness)}
-          >
-            <HarnessMark kind={harness} />
-            <span>{harness}</span>
-          </button>
-        ))}
-      </div>
+      <HarnessChoices kind={kind} setKind={setKind} />
 
       <div className="nx-newagent-grid2">
         <div>

@@ -1,9 +1,22 @@
 # Project runtime-link write port
 
+Overview ranks current holds by HOLD count, then recency. Recent reports
+uses the project's reports collection. Its phone list is a Back/Forward
+destination, not a desktop tab; report links open Nerve Center pages.
+
 Status: Implemented in source; running-app verification pending.
 Owner: Projects (storage, host door, dashboard). Providers own the targets and
 sources they link.
 Registry: [00-index.md](./00-index.md) (row C35)
+
+## Board settings
+
+Projects consumes optional Board capabilities through the runtime port.
+board.close_policy_get/set applies to a project. board.sync_config_get/set
+is scoped by plugin id, not by the currently selected project. Mode is a
+preference; a null replica status does not prove replication. Unattributed
+work remains an operator audit across projects until explicitly linked or
+dismissed; the visible project is not evidence of ownership.
 
 A project integration can declare that it writes runtime links (for example a
 Nexus thread or agent linked to a project). Projects owns persistence. The
@@ -421,9 +434,18 @@ side-chat tab opened from a project follows the agent's current name (C13
 ## Legacy links
 
 Legacy unstamped links stay in storage untouched and reach providers through
-`runtimeLinks`. Providers show them as unresolved (relink required). There is
-no removal control for them. The scoped `remove` refuses them as `not_found`,
-and the dashboard has no trusted Projects control for removing links yet.
+`runtimeLinks`. A link with no source remains unresolved until relinked. An
+unstamped link with a valid source may resolve and open. The provider offers
+no Unlink control for either. Its scoped `remove` refuses them as `not_found`.
+
+### Amendment 7.5 · External channels (T-986)
+
+In the project rail and Control Center, a live external channel has no Actions
+button and no Unlink. An eligible operator may still select Delete channel
+from its context menu. Confirmation rechecks the captured project, Gateway,
+source epoch and durable thread identity. This deletes the channel on
+the Gateway without requesting removal of an external project link. Agent
+roles and manager actions remain independent of the link's origin.
 
 ## Nexus provider
 
@@ -550,8 +572,8 @@ types in this note.
     Gateway" (also a renamed thread: relink it), "Nexus is not connected".
     A null source stays unresolved. The resolved row is a keyboard-reachable
     button that opens the link by ID from either its name or its member count.
-    The name uses the available width and has a full-name tooltip. Unlink is
-    in the row’s actions menu. An unresolved or unavailable row shows the
+    The name uses the available width and has a full-name tooltip. Only a
+    provider-stamped row offers Unlink in its actions menu (amendment 7.5). An unresolved or unavailable row shows the
     reason on hover and offers no open action.
   - **Open.** `nexus-side-chat` with `{mode: "thread", target: <name>,
     gatewayUrl, projectId}`, the title `conversationTitle("thread", <name>)`
@@ -944,12 +966,12 @@ listens to the change event itself.
   the store's one change listener; a released owner's late answer is
   dropped; a failed re-read keeps the last rows, total and read time as
   `stale`.
-- **Host: the Decisions tab.** A project page's tab strip is `Overview |
-  Metrics | Decisions` (`projectDashboardTabs.ts`; same roles, roving
+- **Host: the Decisions tab.** A project page's tab strip follows the
+  Project view order below (`projectDashboardTabs.ts`; same roles, roving
   tabindex, arrow, Home and End keys; selection is view state, not
   persisted or restored, so a project switch or remount starts at
   Overview). Projects Center has no tab strip. Its local page header shows the
-  title and active-project count only (T-501); working status, the duplicate Needs
+  title, active-project count, New project, search and refresh (T-501); working status, the duplicate Needs
   you count and the local side-panel toggle are omitted. Shared H0/T-308 header
   controls and agent/chat surfaces keep their existing controls. Its queue and project cards share a
   project-scoped reader for each active project. `useProjectOpenDecisions` runs once per project
@@ -964,7 +986,7 @@ listens to the change event itself.
   `lens.action-board`; no other contribution's `decisions` is read) per
   registry revision, reading `decisions` and `activation` once each; it
   gets the reader from the host door and builds the frozen owner (page
-  size `NEEDS_YOU_PAGE_SIZE`, 5 by default). Project Overview and Projects Center
+  size `NEEDS_YOU_PAGE_SIZE`, 5 by default). All project tabs and Projects Center
   read 100 at a time and follow store-issued cursors before publishing rows.
   Retiring the owner stops continuation reads. No source, no reader, no scope or an
   activation that is present but not `ready` is `unavailable` without a
@@ -1021,6 +1043,12 @@ Actionables projection. A question qualifies when the latest entry in
 an open thread on an open ticket addresses the person and they have not
 answered since. Missing sources give a lower bound. The queue and header
 exclude the same pending actions throughout their Undo interval.
+Overview initially shows five pending entries, retaining Undo receipts.
+The full Needs you tab has no preview cap. Ready and Ready for Owner
+are operator handoffs even with an agent assignee. Ready for PM is not.
+Only an operator-ready ticket offers Accept. Home counts separate Ready
+from ordinary review. Overview uses the assignee and time in status,
+admitted decisions and actual HOLD records, never inferred review failures.
 
 ## Project tab (manifest-declared integration tabs)
 
@@ -1034,7 +1062,7 @@ A manifest plugin may declare an optional `projectTab: { "label": string }`
   never add, remove or rename a project tab.
 - **Tab placement.** The project page appends one tab per registered
   integration that declares `projectTab` after its built-in tabs
-  (`Overview | Metrics | Decisions | Action Board | Threads`), keyed
+  (after Threads), keyed
   generically by `(extension.id, integration.id)` with no extension-specific
   branches in core.
 - **Rendering & isolation.** Selecting the tab mounts the integration's
@@ -1045,14 +1073,36 @@ A manifest plugin may declare an optional `projectTab: { "label": string }`
   host admission (side targets open in the right panel while the project page
   stays in the centre).
 
-The Nexus integration renders the project's [loops](./nexus-loops.md) in
-expanded mode. Its summary continues to provide the linked agent and channel
-controls used in the project rail.
+The Nexus integration labels its project tab **Agents**. It reuses the Fleet
+rows, manager menu, link picker and Unlink with Undo. Scheduled jobs expands
+the project’s [loops](./nexus-loops.md). Hosts without the project launch
+context keep the existing loops view.
+
+Only the manager provider receives the optional `agentLaunch` context in the
+expanded view. It contains the displayed project name, eligible working
+folders, the Threads filter callback and up to three recent task discussions
+with project-scoped open callbacks. A null discussion list means unavailable.
+The context also accepts an optional one-shot request to
+open Link existing or the launch form. A thread can supply editable text
+for the first instruction. Opening the form never starts a session.
+
+Launch requires explicit review. The original project, folder, Gateway
+and source generation must still match at submission. The Nexus launch
+receipt, project link and each optional channel membership have separate
+outcomes. A follow-up requires the returned session, its local agent id
+and a live roster. Rechecking an uncertain launch reads the roster only.
+Retrying one failed join rechecks the captured channel id and never
+launches again. Display names alone cannot establish session identity.
 
 ## Project view (the Action Board tab)
 
-A project page's strip is `Overview | Metrics | Decisions | Action Board`.
-The Action Board tab shows the REAL Action Board of that project, provided
+A project page's strip is `Overview | Tasks | Decisions | Needs you |
+Nerve Center | Coding/Files | Settings | Threads`, then registered integrations.
+Tasks keeps the `action-board` route and Settings keeps `roles` for deep links.
+Needs you reuses the Overview queue with its project and visit fences.
+Coding/Files hosts the project folders and branch controls; Settings hosts the
+existing purpose, instructions and roles editors. Neither owns runtime state.
+The Tasks tab shows the REAL Action Board of that project, provided
 through the port; Projects still imports no Action Board code.
 
 - **Port.** `ProjectView?: ComponentType<ProjectIntegrationProjectViewProps>`
@@ -1066,7 +1116,7 @@ through the port; Projects still imports no Action Board code.
   the same `useProjectDependency` readiness as its Overview panel and
   mounts `ProjectView` inside a `RegionErrorBoundary` (reset per project);
   without a ready contribution or a `ProjectView` it says "The Action Board
-  is not available in this window." The project page owns vertical scrolling when the columns fit. A board wider
+  is not available in this window." with an install/enable hint. The project page owns vertical scrolling when the columns fit. A board wider
   than its slot scrolls on both axes within the visible height, with sticky
   headers and a reachable horizontal scrollbar. The tab includes every card.
   Track tabs stay on one horizontal line.
@@ -1080,7 +1130,8 @@ through the port; Projects still imports no Action Board code.
   receiving `openItemId` opens the ticket once after its project data arrives.
   The optional `openThreadId` selects that ticket's discussion in the rail.
   Ctrl/Cmd-click, middle click and explicit overlay commands request the popup.
-  Outside Action Board surfaces (T-510), a plain click on a `T-<n>` chip
+  Outside Action Board surfaces (T-510/T-1300), a plain click on a `T-<n>` chip
+  or a project ticket (including activity, preview and thread rows)
   dismisses hover peeks and opens the reading-width 2-column dimmed
   `ActionBoardTicketPopup` modal with `"Go to Action Board"` in its header,
   keeping subsequent inner `T-<n>` clicks in that outside-board modal. Inside
@@ -1107,16 +1158,23 @@ through the port; Projects still imports no Action Board code.
 
 ## Project Overview at a glance
 
-The default Overview for one project is the T-348 layout. Its tab panel begins
-with the project mark and name, four counts (working, needs your action,
-blocked, in review), the designated PM conversation when available, and the
-project's Action Board tab. The project menu retains New session, Documents,
-Coding mode and administration. At narrow widths the Action Board tab remains
-the entry point. Other project tabs retain the existing header.
+T-1138 replaces the T-348 layout on desktop and phone. The sticky project dock
+contains Projects, a project switcher, Control Center (the Overview route),
+Nerve Center, Threads, contributed tabs including Agents, the create
+menu and Settings. The create menu keeps Tasks, Decisions, Needs you, files,
+reports, Statistics and the desktop layout switch accessible. Statistics
+provides its own breadcrumb. Stable route IDs and project ownership remain
+unchanged. At narrow widths the dock wraps and secondary labels become icons.
 
-Needs you and the key-events Activity occupy the left column. Working now,
-Tracks and Trackers occupy the right column and follow Activity when the
-available pane is 880px wide or narrower. The header and the panels share
+The theme picker is available only in Project settings. Each center keeps its own layout.
+Horizon leads with the latest review or active ticket, a blocked ticket if
+present, tracked progress, current work, activity and linked agents. The
+progress meter aggregates all named tracks and labels the first three rings.
+Full track breakdowns, including unassigned tickets, remain in Project
+details. Recently closed and Folders follow. Needs you remains visible for
+pending requests and active receipts. Project details retains the counts,
+project manager, full activity reader, reports and metrics. Customized
+widgets use the saved order and sizes. The header and the panels share
 the project’s actionable and Fleet reads. An unavailable count shows a dash.
 Local session membership comes from the native catalog. Its running flag and
 active task ID come from the registered turn for that session ID. A running turn
@@ -1133,7 +1191,7 @@ carry the identity of their owning project, ticket, discussion or runtime
 link. The board, Fleet provider and runtime remain the data owners.
 
 The selected project's default Overview includes its Folders panel with a
-visible Link folder action even when empty. It uses the same visit-scoped
+Link folder action. The panel opens automatically when empty. It uses the same visit-scoped
 folder writers and native picker as Widget layout (C44). The all-projects
 list has no implicit folder destination.
 
@@ -1144,10 +1202,18 @@ the paged reader. On return to Overview within five seconds, its current
 reopen writer can use the receipt from the same project visit, runtime and
 board contribution. A new visit or writer retires the receipt.
 
-The tab-row layout control switches between At a glance and Widget layout.
-The preference is stored under `overview:layout:v1` in the projects-dashboard
-namespace and defaults to At a glance. Widget layout retains the existing
-per-project visibility choices and rail size.
+The projects-dashboard extension keeps a single header and tab strip mounted.
+Control Center, Nerve Center, Jobs and Threads share a scrolling content frame.
+Projects routes project, tab, page, ticket and thread destinations through the
+registered pane subview adapter for deep links and Back and Forward. Project Wiki
+owns pages. Jobs embeds the registered Action Board project view and retains its
+ticket authority. Linked agents open through the manager integration in Control
+Center. Settings edits each tab’s appearance in the current project only.
+
+Each project opens its saved Control Center theme, defaulting to Horizon.
+The global `overview:layout:v1` value is ignored. Users may explicitly
+inspect the widget layout for the current visit. Its visibility and rail
+settings apply there only. Switching tabs or projects restores the theme.
 
 ### What changed
 
@@ -1563,7 +1629,34 @@ a discussion/subtask-count track at medium and narrow widths so metadata stays
 on the ticket line. Shared presentation source matches T-360 `2ec3f557`, with
 `SectionHeader` native header support from `440223ae`.
 
-Projects Center uses the approved flat card layout (A) only. Prototype A/B/C
-selectors and persisted presentation variants are not product controls. Cards
-consume shared `CardSurface` hover/focus/selection and `ProjectMark`; all cards
-have the same resting emphasis unless an explicit disabled capability applies.
+Projects home uses Portfolio. A cover, title or arrow goes directly to the
+project. Its counts provide a separate preview. Returning restores filters,
+scroll and focus. Home keeps its own appearance across projects. Each
+project can customize the two centers independently under [C44](./project-workspace-links.md#center-themes-t-1138).
+Agent counts derive from the same project links as the project view. A
+pending request belongs to its original project and runtime visit.
+Home lists pinned projects first, then most recent observed activity within
+each group (project, ticket, decision, session and activity timestamps).
+Pins are an extension storage preference. Filtering the global ticket and
+decision queue by request kind never changes the total or agent alerts.
+
+**Unattributed** is global only. With the bundled Action Board available,
+its authoritative ticket witness current and the optional runtime list door
+present, Home requests the Board's default post-grace queue on mount and
+on the Home minute tick. No project is inferred from a displayed path.
+The ticket picker uses witnessed IDs, not aliases; link and dismiss require
+the optional resolution door, the original runtime visit and the same witness
+at gesture dispatch. The Board owns the result: Home rereads after resolution.
+
+## Project statistics
+
+Overview and its Metrics controls open Statistics inside the selected project.
+Back restores Overview. Opening, refreshing or changing the 7/14-day range
+reads one [Board snapshot](./action-board-store.md#project-statistics-snapshot)
+through the Projects runtime. Discard responses for an earlier project,
+period or visit. A failed read offers Retry and never becomes a zero count.
+
+The usage panel accepts only Nexus Proxy measurements attributable to this
+project and interval. Agent and account counters have no such breakdown.
+Show unavailable requests, tokens and cost with an explanation until the
+proxy reports those measurements. Never infer spend from a quota or balance.

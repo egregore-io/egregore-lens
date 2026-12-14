@@ -18,9 +18,10 @@ export type ActionOrigin = {
   id: string;
 };
 export type ActionMetadataValue = string | number | boolean | null;
+export type CreateLink = import("../../../runtime/types/projects").ManualBoardLink;
 /** The board's views. "ideas" is the uncounted place (ruling 3); the Projects view is retired (C-094). */
 export type ActionView = "list" | "kanban" | "calendar" | "ideas";
-/** Epic, story and ticket are one record with a kind (ruling 2). */
+/** Legacy stored values only. O2 derives the hierarchy from parent links. */
 export type ActionItemKind = "epic" | "story" | "ticket";
 export type CaptureMode = "idle" | "chooser" | "aided";
 export type ActionFilter =
@@ -43,6 +44,8 @@ export type ActionFilter =
 export type ActionTrackTab = "overview" | "none" | "all" | (string & {});
 
 export interface ActionItemActiveReview {
+  holdCount?: number;
+  holdReasons?: string[];
   roundRef: string;
   round: number;
   reviewerId: string | null;
@@ -70,6 +73,9 @@ export interface ActionItem {
   assignee: ActionAssignee;
   /** Projected from the active review round's `reviewed_by` link (T-1297 / D6). */
   activeReview?: ActionItemActiveReview | null;
+  boardLinks?: readonly import("../../../runtime/types/projects").BoardLink[];
+  currentStep?: string | null;
+  sortOrder?: number | null;
   acceptance_criteria: string;
   origin: ActionOrigin;
   parent_id: string | null;
@@ -230,6 +236,12 @@ export const EMPTY_DRAFT: DraftAction = {
 export function normalizeActionItem(raw: unknown): ActionItem | null {
   if (!raw || typeof raw !== "object") return null;
   const record = raw as Partial<ActionItem>;
+  const links = Array.isArray(record.boardLinks) ? record.boardLinks.filter(link =>
+    link && link.state !== "removed" && link.state !== "pruned" &&
+    (!link.fromId || link.fromId === record.id || (link.kind === "parent_of" && link.toRef === record.id)))
+    .map(link => link.fromId ? link : { ...link, fromId: record.id }) : undefined;
+  const parent = links?.find(link => link.kind === "parent_of" && link.toRef === record.id);
+  const inverse = links?.find(link => link.kind === "sub_task_of" && link.fromId === record.id);
   const now = Date.now();
   return {
     id: String(record.id || `action-${now}`),
@@ -266,6 +278,11 @@ export function normalizeActionItem(raw: unknown): ActionItem | null {
       ? {
           activeReview: {
             roundRef: String(record.activeReview.roundRef ?? ""),
+            holdCount: Number.isSafeInteger(record.activeReview.holdCount) && record.activeReview.holdCount! >= 0
+              ? record.activeReview.holdCount : undefined,
+            holdReasons: Array.isArray(record.activeReview.holdReasons)
+              ? record.activeReview.holdReasons.filter(tag => typeof tag === "string" && tag.trim()).slice(0, 12)
+              : undefined,
             round: Number(record.activeReview.round ?? 1),
             reviewerId: typeof record.activeReview.reviewerId === "string" ? record.activeReview.reviewerId : null,
             pin: typeof record.activeReview.pin === "string" ? record.activeReview.pin : null,
@@ -277,7 +294,11 @@ export function normalizeActionItem(raw: unknown): ActionItem | null {
       : {}),
     acceptance_criteria: String(record.acceptance_criteria || ""),
     origin: normalizeOrigin(record.origin),
-    parent_id: record.parent_id ? String(record.parent_id) : null,
+    ...(links && { boardLinks: links }),
+    currentStep: typeof record.currentStep === "string" ? record.currentStep : null,
+    sortOrder: typeof record.sortOrder === "number" && Number.isFinite(record.sortOrder) ? record.sortOrder : null,
+    // parent_id on the Lens projection also covers an incoming parent_of (not in outgoing links).
+    parent_id: parent?.fromId ?? inverse?.toRef ?? (record.parent_id ? String(record.parent_id) : null),
     kind: normalizeEnum<ActionItemKind>(record.kind, ["epic", "story", "ticket"], "ticket"),
     idea: record.idea === true,
     labels: normalizeStringArray(record.labels),
@@ -700,6 +721,9 @@ export function filterActionItems(
       item.linkedFile,
       item.linkedPullRequest,
       item.linkedIssue,
+      item.latestUpdate?.body,
+      item.boardLinks?.filter(link => link.state === "active" && link.fromId === item.id)
+        .map(link => link.toRef).join(" "),
       item.linearKey,
       item.linearUrl,
     ]
@@ -964,9 +988,13 @@ export function statusSince(item: Pick<ActionItem, "statusChangedAt" | "complete
   return item.statusChangedAt ?? item.completedAt ?? item.updatedAt;
 }
 
+/** O2: the obsolete hierarchy names never identify a ticket's kind. */
+export const isLegacyHierarchyKind = (value: string) => /^(story|epic)$/i.test(value.trim());
+
 /** The ticket's type from its `type:<name>` label (bug, feature, improvement, chore, ...), else null. */
 export function taskType(item: Pick<ActionItem, "labels">): string | null {
-  const label = item.labels.find((entry) => entry.startsWith("type:") && entry.length > 5);
+  const label = item.labels.find((entry) =>
+    entry.startsWith("type:") && entry.length > 5 && !isLegacyHierarchyKind(entry.slice(5)));
   return label ? label.slice(5) : null;
 }
 

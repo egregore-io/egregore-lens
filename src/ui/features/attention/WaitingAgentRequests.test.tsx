@@ -410,3 +410,68 @@ describe("WaitingAgentGroup", () => {
     await waitFor(() => expect(request.control.respond).toHaveBeenCalledWith("decline"));
   });
 });
+
+describe("phone request banner", () => {
+  afterEach(() => {
+    document.documentElement.removeAttribute("data-lens-mobile");
+    document.documentElement.removeAttribute("data-lens-phone");
+  });
+
+  it("keeps an expanded request targeted across arrivals and collapses on settlement", async () => {
+    document.documentElement.setAttribute("data-lens-mobile", "");
+    document.documentElement.setAttribute("data-lens-phone", "");
+    const a = waiting("alpha");
+    const b = waiting("beacon", "command", { openedAtMs: Date.now() });
+    const view = (requests: WaitingAgentRequest[]) =>
+      <WaitingAgentToast requests={requests} onOpenRequest={vi.fn()} />;
+    const { rerender } = render(view([a]));
+    expect(screen.queryByRole("button", { name: "Allow once" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: /Review ada/ }));
+    rerender(view([a, b]));
+    fireEvent.click(screen.getByRole("button", { name: "Allow once" }));
+    await waitFor(() => expect(a.control.respond).toHaveBeenCalledWith("provider-yes"));
+    expect(b.control.respond).not.toHaveBeenCalled();
+    rerender(view([b]));
+    expect(screen.getByRole("button", { name: /Review bea/ })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Allow once" })).toBeNull();
+  });
+
+  it("minimizes a question without responding or navigating", () => {
+    document.documentElement.setAttribute("data-lens-mobile", "");
+    document.documentElement.setAttribute("data-lens-phone", "");
+    const request = waiting("alpha", "question");
+    const open = vi.fn();
+    render(<WaitingAgentToast requests={[request]} onOpenRequest={open} />);
+    fireEvent.click(screen.getByRole("button", { name: /Review ada/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Minimize" }));
+    expect(screen.getByRole("button", { name: /Review ada/ })).toBeTruthy();
+    expect(open).not.toHaveBeenCalled();
+    expect(request.control.respond).not.toHaveBeenCalled();
+  });
+});
+
+it("retains a phone answer across minimizing and replies through the original form", async () => {
+  document.documentElement.setAttribute("data-lens-mobile", "");
+  document.documentElement.setAttribute("data-lens-phone", "");
+  try {
+    const request = waiting("alpha", "question");
+    request.control.presentation!.formPrompt = {
+      fields: [{ id: "format", type: "single", label: "Which format?",
+        options: [{ label: "EPUB", value: "epub" }],
+        otherField: { id: "other", label: "Other" } }],
+    };
+    render(<WaitingAgentToast requests={[request]} onOpenRequest={vi.fn()} />);
+    const expand = () => fireEvent.click(screen.getByRole("button", { name: /Review ada/ }));
+    expand();
+    const field = () => screen.getByPlaceholderText("Type your own answer...");
+    fireEvent.change(field(), { target: { value: "HTML" } });
+    fireEvent.click(screen.getByRole("button", { name: "Minimize" }));
+    expand();
+    expect((field() as HTMLInputElement).value).toBe("HTML");
+    fireEvent.click(screen.getByRole("radio", { name: "EPUB" }));
+    await waitFor(() => expect(request.control.respond).toHaveBeenCalledWith("accept", { format: "epub" }));
+  } finally {
+    document.documentElement.removeAttribute("data-lens-mobile");
+    document.documentElement.removeAttribute("data-lens-phone");
+  }
+});

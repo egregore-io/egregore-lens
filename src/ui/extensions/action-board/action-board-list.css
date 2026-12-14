@@ -171,13 +171,13 @@
   }
 
   /* ---------- the Board card face (screen 10) ---------- */
-  .lens-board-kanban-card.lens-abc-wrap { padding: 0; border: 0; background: none; box-shadow: none; }
-  .lens-abc { display: grid; gap: 7px; min-inline-size: 0; cursor: pointer; }
+  .lens-board-kanban-card.lens-abc-wrap { padding-block: var(--lens-space-4); }
+  .lens-abc { display: grid; grid-template-columns: minmax(0,1fr); gap: var(--lens-space-2); min-inline-size: 0; cursor: pointer; }
   .lens-abc svg { display: block; }
   .lens-abc-top, .lens-abc-foot { display: flex; align-items: center; gap: 7px; min-inline-size: 0; }
   .lens-abc-top .lens-abl-ref { flex: 0 0 auto; }
   .lens-abc-rt { display: inline-flex; align-items: center; gap: 6px; margin-inline-start: auto; }
-  .lens-abc-title { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; font-size: var(--lens-text-xs); line-height: 1.35; }
+  .lens-abc-title { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; font-size: var(--lens-text-base); font-weight: 600; line-height: var(--lens-line-tight); }
   .lens-abc-foot { min-block-size: 18px; }
   .lens-abc-foot > * { flex: 0 0 auto; }
   .lens-abc-foot > .lens-board-ticket-tags { flex: 1 1 0; max-inline-size: none; }
@@ -195,6 +195,13 @@
     color: inherit; background: transparent; font: inherit; font-size: var(--lens-text-micro); cursor: pointer;
   }
   .lens-board-group-select option { background: var(--lens-bg-secondary); color: var(--lens-text-primary); }
+  @container abpt (max-width: 52rem) {
+    .lens-board-list-sort { inline-size: 30px; }
+    .lens-board-list-sort > select { inline-size: 100%; padding: 0; color: transparent; }
+  }
+  html[data-lens-phone] .lens-board-list-sort { inline-size: 44px; block-size: 44px; }
+  html[data-lens-phone] .lens-board-list-sort > svg { inset-inline-start: 13px; inline-size: 16px; block-size: 16px; }
+  html[data-lens-phone] .lens-board-list-sort > select { inline-size: 100%; padding: 0; color: transparent; }
 
   /* ---------- the ticket's heading (rail and pop-up) ---------- */
   .lens-board-detail-ring { display: grid; place-items: center; flex: 0 0 auto; align-self: center; }

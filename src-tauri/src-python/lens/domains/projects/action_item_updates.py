@@ -152,6 +152,8 @@ def insert_update(
         if source not in ("ui", "cli", "bus"):
             raise ValueError(f"invalid update source: {source!r}")
         cleaned_findings = validate_findings(kind, findings)
+        from lens.project_document_rules import require_message
+        require_message("update", str(body or ""))
 
     cleaned_body = _clean_single_line(body, field="body", max_chars=MAX_BODY_CHARS)
     cleaned_author = _clean_single_line(author, field="author", max_chars=MAX_AUTHOR_CHARS)

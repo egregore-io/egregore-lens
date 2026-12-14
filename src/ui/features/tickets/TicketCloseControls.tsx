@@ -34,6 +34,7 @@ function ownerHintText(owner: TicketOwnerResolution): string {
 
 export function TicketClosePanel({
   ticketLabel,
+  doneBlocked = false,
   owner,
   busy,
   error,
@@ -43,6 +44,7 @@ export function TicketClosePanel({
   onCancel,
 }: {
   ticketLabel: string;
+  doneBlocked?: boolean;
   owner: TicketOwnerResolution;
   busy: boolean;
   error: string | null;
@@ -63,9 +65,10 @@ export function TicketClosePanel({
     inputRef.current?.focus({ preventScroll: true });
   }, []);
 
+  const cannotSubmit = busy || owner.status === "loading" || (outcome === "done" && doneBlocked);
   const submit = (event?: FormEvent) => {
     event?.preventDefault();
-    if (busy || owner.status === "loading") return;
+    if (cannotSubmit) return;
     void onSubmit(outcome, note);
   };
 
@@ -146,7 +149,7 @@ export function TicketClosePanel({
             type="submit"
             variant={outcome === "abandoned" ? "destructive" : "primary"}
             size="xs"
-            disabled={busy || owner.status === "loading"}
+            disabled={cannotSubmit}
           >
             {busy ? "Saving…" : outcome === "abandoned" ? "Abandon ticket" : "Close as Done"}
           </Button>
@@ -201,6 +204,7 @@ export function TicketCloseDialog({
   owner,
   busy,
   retryingNotify,
+  doneBlocked,
   error,
   notice,
   returnFocusTo = null,
@@ -212,6 +216,7 @@ export function TicketCloseDialog({
   owner: TicketOwnerResolution;
   busy: boolean;
   retryingNotify: boolean;
+  doneBlocked?: boolean;
   error: string | null;
   notice: TicketNotificationNotice | null;
   returnFocusTo?: HTMLElement | null;
@@ -306,6 +311,7 @@ export function TicketCloseDialog({
       ) : (
         <TicketClosePanel
           ticketLabel={ticketLabel}
+          doneBlocked={doneBlocked}
           owner={owner}
           busy={busy}
           error={error}

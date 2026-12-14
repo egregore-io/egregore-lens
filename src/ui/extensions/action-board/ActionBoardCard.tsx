@@ -1,6 +1,6 @@
 import type { ButtonHTMLAttributes, HTMLAttributes } from "react";
 import { Clock } from "lucide-react";
-import { Identicon } from "@/ui/design/primitives";
+import { Identicon, identiconMark } from "@/ui/design/primitives";
 import { formatRelativeTime } from "@/ui/design/utils/relativeTime";
 import { PeekFor, ReferenceText, TaskDiscussionMark } from "@/ui/extensions/host";
 import {
@@ -14,6 +14,7 @@ import { ActionItemLatestUpdateMark } from "./ActionBoardLatestUpdateMark";
 import type { BoardIntent } from "./actionBoardColumns";
 import { descriptionPreviewText } from "./taskDescriptionText";
 import { useTicketOwnerDisplay } from "./ticketOwnerNames";
+import { BoardMarks, BoardProgress, LinkedReviewer } from "./BoardProgress";
 
 type TaskMetaProps = {
   item: ActionItem;
@@ -27,6 +28,7 @@ type TaskMetaProps = {
 
 export function ActionItemMeta({ item, ownerLabelId, ageLabelId, subtasks, variant = "row" }: TaskMetaProps) {
   const assignee = item.assignee.id;
+  const reviewer = item.activeReview?.reviewerId?.trim();
   // T-981 r2.1: the owner reads by name; an unknown agent shows its id only on hover.
   const owner = useTicketOwnerDisplay()(item.egregoreProjectId, assignee);
   const progress = subtasks ? storyProgress(subtasks) : null;
@@ -43,12 +45,14 @@ export function ActionItemMeta({ item, ownerLabelId, ageLabelId, subtasks, varia
       <ActionItemAssociationMeta item={item} variant={variant} />
       {assignee && (
         <PeekFor openOnClick person={{ name: owner.unknown ? assignee : owner.name, role: "Owner of this task", projectId: item.egregoreProjectId || null }}>
-          <span className="lens-project-action-avatar" title={owner.title}>
+          <span className="lens-project-action-avatar" title={owner.title}
+            style={variant === "card" ? { "--board-owner": identiconMark(assignee).color } as React.CSSProperties : undefined}>
             <Identicon seed={assignee} className="lens-project-action-avatar-mark" />
-            <span id={ownerLabelId} className="lens-project-action-sr">{owner.name}</span>
+            <span id={ownerLabelId} className={variant === "card" ? "lens-board-card-owner" : "lens-project-action-sr"}>{owner.name}</span>
           </span>
         </PeekFor>
       )}
+      {variant === "card" && reviewer && reviewer !== assignee && <LinkedReviewer reviewer={reviewer} />}
       {item.priority !== "medium" && item.priority !== "none" && (
         <span role="img" title={PRIORITY_LABEL[item.priority]} aria-label={`${PRIORITY_LABEL[item.priority]} priority`}>
           <PriorityGlyph priority={item.priority} />
@@ -56,6 +60,7 @@ export function ActionItemMeta({ item, ownerLabelId, ageLabelId, subtasks, varia
       )}
       <ActionItemLatestUpdateMark item={item} />
       <TaskDiscussionMark taskId={item.id} />
+      {variant === "card" && item.project && <span className="lens-board-card-project">· {item.project}</span>}
       <span className="lens-project-action-age">
         <Clock aria-hidden="true" className="lens-project-action-glyph" />
         <span id={ageLabelId}>{formatRelativeTime(item.updatedAt)}</span>
@@ -84,9 +89,11 @@ export function ActionCardFace({
       <div className="lens-board-kanban-card-top">
         <ActionStatusChip status={item.status} scope={item.egregoreProjectId} target={item.id} cardTitle={title} onChange={onMove} />
         {item.ref && <CopyAlias alias={item.ref} what="task" />}
+        <BoardMarks item={item} withProgress />
         <ActionItemCardBlockedMark item={item} />
       </div>
-      {preview && <div className="lens-board-kanban-card-desc"><ReferenceText text={preview} /></div>}
+      {!item.latestUpdate && preview && <div className="lens-board-kanban-card-desc"><ReferenceText text={preview} /></div>}
+      <BoardProgress item={item} subtasks={subtasks} card />
       <div className="lens-project-action-card-meta">
         <ActionItemMeta item={item} ownerLabelId={ownerLabelId} ageLabelId={ageLabelId} subtasks={subtasks} variant="card" />
       </div>

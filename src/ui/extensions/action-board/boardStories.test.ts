@@ -1,5 +1,4 @@
-// Story 3 (C-103 to C-105, ruling 2): Group by Stories. Epic, story and
-// ticket are one record with a kind; a story shows progress from its
+// Group by Stories. Legacy kinds are retained, but a story is identified by its
 // subtasks; a subtask never appears as a top-level row.
 import { beforeEach, describe, expect, it } from "vitest";
 import { __actionColumnsTest } from "./actionBoardColumns";
@@ -47,12 +46,12 @@ describe("Group by Stories", () => {
     for (const subtask of [a, b, c, legacyChild]) expect(top).not.toContain(subtask);
     const byStory = new Map(groups.filter((group) => group.story).map((group) => [group.story!.id, group]));
     expect(byStory.get(story.id)!.rows.map((row) => row.id).sort()).toEqual([a.id, b.id, c.id].sort());
-    // A ticket with subtasks is a story too, and a story with none yet still shows (to add them).
+    // Only parent links count, even if the record was once explicitly a story.
     expect(byStory.get(legacyParent.id)!.rows).toEqual([legacyChild]);
-    expect(byStory.get(emptyStory.id)!.rows).toEqual([]);
+    expect(byStory.has(emptyStory.id)).toBe(false);
     const notInStory = groups.at(-1)!;
     expect(notInStory.label).toBe("Not in a story");
-    expect(notInStory.rows).toEqual([loose]);
+    expect(notInStory.rows).toEqual([loose, emptyStory]);
   });
 
   it("shows progress from the subtasks: in review or done, of those not dropped", () => {

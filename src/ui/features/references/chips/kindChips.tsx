@@ -215,7 +215,7 @@ const TicketChipTrigger = forwardRef<HTMLElement, {
           return;
         }
         if (alternate) {
-          if (openTicketAnywhere(alias, "popup", from) === "fallback") openPopup(from ?? null);
+          if (openTicketAnywhere(alias, "popup", from, "board") === "fallback") openPopup(from ?? null);
           return;
         }
         openRail(from);
@@ -241,15 +241,15 @@ export function TicketChip({ alias, written = alias, referenceKind = "ticket" }:
         : stage === "cancelled" ? "cancelled"
           : state?.status === "loading" ? "loading" : null;
   const reference: Reference = { kind: "ticket", text: written, value: alias, alias };
-  const openPopup = (from?: HTMLElement | null) => {
-    if (openReferenceOverlay({ kind: "ticket", alias, ...(from ? { from } : {}) })) return;
-    if (openTicketAnywhere(alias, "popup", from ?? null) !== "fallback") return;
-    if (!openReference(reference, context)) void goToSource({ kind: "ticket", alias }, context);
-  };
   const inActionBoard = useContext(InActionBoardHost);
   const railAvailable = useContext(ReferenceRailAvailable);
   const phone = usePhoneLayout();
   const onBoard = inActionBoard && railAvailable && !phone;
+  const openPopup = (from?: HTMLElement | null) => {
+    if (openReferenceOverlay({ kind: "ticket", alias, ...(onBoard ? { board: true } : {}), ...(from ? { from } : {}) })) return;
+    if (openTicketAnywhere(alias, "popup", from ?? null, onBoard ? "board" : undefined) !== "fallback") return;
+    if (!openReference(reference, context)) void goToSource({ kind: "ticket", alias }, context);
+  };
   const source: SourceTarget = { kind: "ticket", alias };
   const openRailTicket = (from?: HTMLElement | null) => {
     activation.engage();

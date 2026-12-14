@@ -218,7 +218,7 @@ function TicketPopup({
             <ActionBoardTicketDetail
               taskId={popup.taskId}
               initialTask={popup.initialTask}
-              initialThreadRef={popup.origin?.threadRef}
+              initialThreadRef={popup.threadRef ?? popup.origin?.threadRef}
               showBack={false}
               outsideBoard={Boolean(popup.outsideBoard)}
               onClose={close}

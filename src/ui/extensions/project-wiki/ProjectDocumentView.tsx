@@ -1,16 +1,22 @@
 // One Control Center document as Lens reads it: the header, the rendered
 // Markdown with its links, and (for plans) the comment rail beside it.
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ComponentType, type ReactNode } from "react";
 import {
   AlertTriangle,
+  BookOpen,
+  Check,
   CheckCircle2,
+  ExternalLink,
   Link as LinkIcon,
   MessageSquare,
+  PencilLine,
   Pin,
+  Puzzle,
   Reply,
   X,
 } from "lucide-react";
-import { Button } from "@/ui/design/primitives";
+import { Identicon } from "@/ui/design/primitives";
+import { Button, IconButton } from "@/ui/design/primitives";
 import { LoadingPlaceholder } from "@/ui/design/patterns";
 import {
   AssistantMarkdown,
@@ -19,6 +25,7 @@ import {
   MarkdownPathLink,
   ReferenceAnchor,
   ReferenceScope,
+  readProjectDoc,
   boardIntentCurrent,
   captureBoardIntent,
   referenceFor,
@@ -28,6 +35,7 @@ import {
   useProjectReferenceScope,
   referenceMark,
   surfaceUserActionError,
+  type AssistantMarkdownComponents,
   type ProjectDoc,
   type ProjectDocSummary,
   type ProjectPlanComment,
@@ -38,9 +46,39 @@ import {
   planCommentActionId,
   syncPlanCommentActionItem,
 } from "./planCommentStore";
-import { markdownWithWikiLinks, normalizeWikiTarget, type ProjectWikiKind } from "./projectWikiModel";
-import { ProjectDocumentHeader, ProjectDocumentOutline } from "./ProjectDocumentHeader";
-import { bodyWithoutTitle, documentOutline } from "./projectDocumentModel";
+import { markdownWithWikiLinks, nerveSectionOfDoc, normalizeWikiTarget, type ProjectWikiKind } from "./projectWikiModel";
+import { ProjectDocumentHeader } from "./ProjectDocumentHeader";
+import {
+  bodyWithoutTitle,
+  formatUpdated,
+  pageBlockAnchors,
+  pageFallbackOwner,
+  pageSourceOf,
+} from "./projectDocumentModel";
+import { frontmatterFrom, parsePage } from "./pageFormat/parse";
+import type { PageNode, ParsedPage } from "./pageFormat/types";
+import { pagePluginLabel, usePageComponentRegistry } from "./pageComponents/registry";
+import { registerBriefBodyComponents } from "./pageComponents/briefBody";
+import { ProjectPageBody, componentDrawsNothing } from "./ProjectPageRenderer";
+import { ProjectPageSource, type PageSourceEditorProps, type ProjectPageWriter } from "./ProjectPageSource";
+import { usePageCommentsSlot, usePageHistoryDoor, type PageBlockAnchor } from "./pageSlots";
+import { SectionArt } from "./SectionArt";
+import { nerveSectionLabel } from "./sections";
+
+import {
+  pageDraftKey,
+  usePageDraft,
+  usePageDraftStore,
+  pageEditRevision,
+  usePageEditor,
+  usePageSaveReceipts,
+  usePageSaveFence,
+  type PageEditorClaim,
+} from "./pageDrafts";
+import { nervePageReadState, noteNervePageReadChanged, useNerveHomeApi, useNerveReadReceipts } from "./nerveHomeApi";
+
+// The brief body pieces (C-055) are Lens core: every page can use them.
+registerBriefBodyComponents();
 
 export type WikiCommentState = {
   result: ProjectPlanCommentsResult | null;
@@ -56,6 +94,22 @@ export type PendingCommentSelection = {
   left: number;
 };
 
+/**
+ * The section the breadcrumb opens: the same reading the project index files the
+ * page under (nerveSectionOfDoc), with the page's own header as parsed taking the
+ * place of the backend's, so a legacy reference doc opens Designs, not "docs".
+ */
+function pageSectionId(doc: ProjectDoc, page: ParsedPage): string {
+  const { section, template } = page.frontmatter;
+  const header: Record<string, string | string[]> = { ...(doc.header ?? {}) };
+  if (section) header.section = section;
+  if (template) header.template = template;
+  return nerveSectionOfDoc({ ...doc, section: section || doc.section, header });
+}
+
+/** Ids for page editor claims: one per mounted page view. */
+let nextEditorId = 0;
+
 export function ProjectDocumentView({
   commentState,
   doc,
@@ -68,6 +122,14 @@ export function ProjectDocumentView({
   onReplyComment,
   onResolveComment,
   projectId,
+  projectName,
+  onOpenNerveHome,
+  onOpenSection,
+  onOpenInOwnTab,
+  pageWriter,
+  onDocSaved,
+  onReload,
+  pageSourceEditor,
 }: {
   commentState: WikiCommentState;
   doc: ProjectDoc | null;
@@ -82,6 +144,22 @@ export function ProjectDocumentView({
   onReplyComment: (commentId: string, body: string) => Promise<boolean> | boolean;
   onResolveComment: (commentId: string) => void;
   projectId: string;
+  /** For the breadcrumb ("<Project> Nerve Center"). */
+  projectName?: string;
+  /** Breadcrumb: back to the Nerve Center home; plain text when absent. */
+  onOpenNerveHome?: () => void;
+  /** Breadcrumb: open the page's section; plain text when absent. */
+  onOpenSection?: (sectionId: string) => void;
+  /** Opens the page in a tab of its own (an icon in the header); absent in that tab. */
+  onOpenInOwnTab?: () => void;
+  /** Saves the source in Edit (C-048); Edit is off when absent. */
+  pageWriter?: ProjectPageWriter;
+  /** The page as saved: the caller shows it. */
+  onDocSaved?: (doc: ProjectDoc) => void;
+  /** Read the page again (after a refused save). */
+  onReload?: () => void;
+  /** The code editor in Edit; the app's own unless a test passes another. */
+  pageSourceEditor?: ComponentType<PageSourceEditorProps>;
 }) {
   const frameRef = useRef<HTMLElement | null>(null);
   const markdownRef = useRef<HTMLDivElement | null>(null);
@@ -91,6 +169,33 @@ export function ProjectDocumentView({
     useState<PendingCommentSelection | null>(null);
   const [commentDraft, setCommentDraft] = useState("");
   const [selectedCommentId, setSelectedCommentId] = useState("");
+  const [mode, setMode] = useState<"read" | "edit">("read");
+  const [showComponents, setShowComponents] = useState(false);
+  // Unsaved Edit text and its save belong to the page's draft in the store above
+  // this view (pageDrafts.ts): Read, a reload, a breadcrumb or any other way out of
+  // the page keeps it; only Save or Discard changes drops it.
+  const draftStore = usePageDraftStore();
+  const draftKey = doc ? pageDraftKey(projectId, doc.path) : "";
+  const keptDraft = usePageDraft(draftStore, draftKey);
+  const saveFence = usePageSaveFence(draftStore, draftKey);
+  const saveReceipts = usePageSaveReceipts(draftStore, draftKey);
+  // One editor per page (the same page can be open in the Nerve Center and in its
+  // own tab): this view edits only while it holds the page's editor claim.
+  const [editorClaim] = useState<PageEditorClaim>(() => ({
+    id: `page-editor-${(nextEditorId += 1)}`,
+    place: onOpenInOwnTab ? "nerve-center" : "own-tab",
+  }));
+  const pageEditor = usePageEditor(draftStore, draftKey);
+  const holdsEditor = pageEditor?.id === editorClaim.id;
+  const editingElsewhere = Boolean(pageEditor && !holdsEditor);
+  const commentsSlot = usePageCommentsSlot();
+  const HistoryDoor = usePageHistoryDoor();
+  // C-043: the local person's read receipt for this page; null when the build keeps none.
+  const nerveApi = useNerveHomeApi();
+  const readReceipts = useNerveReadReceipts(nerveApi.markPageRead ? projectId : null);
+  const [readSaving, setReadSaving] = useState(false);
+  const registry = usePageComponentRegistry();
+  const pageView = useMemo(() => (doc ? readPage(doc) : null), [doc]);
   const comments = commentState.result?.comments ?? [];
   const openComments = comments.filter((comment) => !comment.resolved && !comment.drifted);
   const driftedComments = comments.filter((comment) => !comment.resolved && comment.drifted);
@@ -101,11 +206,28 @@ export function ProjectDocumentView({
     return installCommentHighlights(markdownRef.current, openComments);
   }, [doc, openComments]);
 
+  // A new page resets the view; the same page read again (a save, a file-watcher
+  // refresh, the loading gap in between) keeps the mode and any unsaved text.
+  const pageIdentity = doc?.path ?? null;
+  const shownPage = useRef<string | null>(null);
   useEffect(() => {
+    if (pageIdentity === null || pageIdentity === shownPage.current) return;
+    shownPage.current = pageIdentity;
     setPendingSelection(null);
     setCommentDraft("");
     setSelectedCommentId("");
-  }, [doc?.slug]);
+    setMode("read");
+  }, [pageIdentity]);
+
+  // Edit holds the page's editor claim until this view leaves Edit or unmounts.
+  useEffect(() => {
+    if (mode !== "edit" || !draftKey) return undefined;
+    return () => draftStore.releaseEditor(draftKey, editorClaim.id);
+  }, [draftKey, draftStore, editorClaim.id, mode]);
+  // Edit moved to the page's other copy ("Edit here instead" there): back to Read.
+  useEffect(() => {
+    if (mode === "edit" && editingElsewhere) setMode("read");
+  }, [editingElsewhere, mode]);
 
   // The plan-comment ticket follows its project's board by column KIND (see
   // syncPlanCommentActionItem). The board's columns are read for it; the sync
@@ -145,17 +267,202 @@ export function ProjectDocumentView({
     };
   }, [commentState.result, doc, projectId, columnsRevision]);
 
-  if (error) return <div className="lens-project-wiki-error">{error}</div>;
-  if (!doc) {
+  const markdownComponents: AssistantMarkdownComponents = {
+    a({ href, children, node, title, ...rest }) {
+      void node;
+      const target = wikiHrefTarget(href);
+      if (!target) {
+        // A ticket opens in a tab; a local path in a Files tab and
+        // a web link in the browser (the renderer's own link).
+        const reference = referenceFromHref(href);
+        if (reference?.kind === "ticket") {
+          return <TicketLink alias={reference.value} onOpen={onOpenTicket}>{children}</TicketLink>;
+        }
+        // A reference link's mark (its title) is never shown.
+        return <MarkdownPathLink href={href} {...rest} title={referenceMark(title) ? undefined : title}>{children}</MarkdownPathLink>;
+      }
+      const resolved = lookup.has(target);
+      return (
+        <button
+          className="lens-project-wiki-link"
+          data-resolved={resolved ? "true" : "false"}
+          type="button"
+          title={resolved ? "Open linked document" : "Not written yet"}
+          onClick={() => {
+            if (resolved) onFollowWikiLink(target);
+          }}
+        >
+          {children}
+        </button>
+      );
+    },
+  };
+
+  const homeLabel = projectName ? `${projectName} Nerve Center` : "Nerve Center";
+  const openInOwnTab = onOpenInOwnTab ? (
+    <IconButton size="icon-sm" variant="ghost" aria-label="Open in its own tab" title="Open in its own tab" onClick={onOpenInOwnTab}>
+      <ExternalLink aria-hidden="true" className="lens-page-icon" />
+    </IconButton>
+  ) : null;
+  // While the page loads or cannot be read, the breadcrumb (the way back) and
+  // "Open in its own tab" are already there.
+  const waitingBar =
+    onOpenNerveHome || openInOwnTab ? (
+      <header className="lens-project-wiki-doc-header lens-page-header">
+        <div className="lens-page-topbar">
+          <nav className="lens-page-crumb" aria-label="Breadcrumb">
+            <CrumbStep onClick={onOpenNerveHome}>{homeLabel}</CrumbStep>
+          </nav>
+          {openInOwnTab ? <div className="lens-page-actions">{openInOwnTab}</div> : null}
+        </div>
+      </header>
+    ) : null;
+  if (error) {
     return (
-      <LoadingPlaceholder
-        className="lens-project-wiki-empty"
-        label="Loading document..."
-      />
+      <>
+        {waitingBar}
+        <div className="lens-project-wiki-error">{error}</div>
+      </>
     );
   }
+  if (!doc || !pageView) {
+    return (
+      <>
+        {waitingBar}
+        <LoadingPlaceholder
+          className="lens-project-wiki-empty"
+          label="Loading document..."
+        />
+      </>
+    );
+  }
+  const { page, source, nodes, blocks } = pageView;
+  // Comments sit only on parts the page draws.
+  const drawnBlocks = blocks.filter((_, index) => !componentDrawsNothing(registry, nodes[index], page));
+  const editing = mode === "edit" && Boolean(pageWriter) && holdsEditor;
+  const plugins = page.frontmatter.plugins;
+  const loadedProviders = new Set(registry.list().map((definition) => definition.provider));
+  const componentCount = countComponents(page.nodes);
+  // Draft plans retain quote selection in their review rail; the per-block
+  // review buttons are available for every page that allows comments.
+  const draftPlan = doc.kind === "plans" && String(doc.status || "").toLowerCase() === "draft";
+  const pageCommentsOn = !["off", "false", "no"].includes(String(page.frontmatter.raw.comments ?? "").trim().toLowerCase());
+  const fallbackOwner = pageFallbackOwner(page.frontmatter) ?? doc.owner ?? undefined;
+  const sectionId = pageSectionId(doc, page);
+  const updatedLabel = `updated ${formatUpdated(doc.updated_at)}`;
+  // Read belongs to a revision: a receipt for other bytes than the ones shown is "changed".
+  const readState =
+    readReceipts && nerveApi.markPageRead ? nervePageReadState(readReceipts.get(doc.path), doc.sha256) : null;
+  const toggleRead = () => {
+    const markPageRead = nerveApi.markPageRead;
+    if (!markPageRead || !readState || readSaving) return;
+    const read = readState !== "read";
+    setReadSaving(true);
+    void markPageRead(projectId, doc.path, read)
+      .then(() => noteNervePageReadChanged())
+      .catch((err) =>
+        surfaceUserActionError(err, {
+          action: "project-page.mark-read",
+          area: "project-wiki",
+          details: { project_id: projectId, read },
+          message: read ? "Could not mark this page read." : "Could not mark this page unread.",
+        }),
+      )
+      .finally(() => setReadSaving(false));
+  };
+  const draftDirty = Boolean(pageWriter && keptDraft && keptDraft.text !== keptDraft.baseSource);
+  // Edit opens on the page's latest confirmed revision, by lineage (never file times):
+  // this copy's read, or, when that read is exactly what another copy's save replaced,
+  // that save's result (its hash is the next save's base).
+  const latestDoc = pageEditRevision(doc, saveReceipts);
+  const latestSource = latestDoc === doc ? source : pageSourceOf(latestDoc);
+  // Edit works on the page as it was when the typing began: a save of kept text
+  // over a newer file is refused (C-048) instead of overwriting it.
+  const editBase = keptDraft?.base ?? latestDoc;
+  const editSource = keptDraft?.baseSource ?? latestSource;
+  // Only the page's one editor writes its text: no view writes over text it did not type.
+  const isPageEditor = () => draftStore.editor(draftKey)?.id === editorClaim.id;
+  const openEdit = () => {
+    if (!pageWriter || !draftKey) return;
+    if (draftStore.claimEditor(draftKey, editorClaim)) setMode("edit");
+  };
+  const editHere = () => {
+    if (!pageWriter || !draftKey || draftStore.fence(draftKey)) return;
+    draftStore.takeEditor(draftKey, editorClaim);
+    setMode("edit");
+  };
+  const keepDraft = (text: string) => {
+    if (!isPageEditor()) return;
+    const current = draftStore.get(draftKey);
+    if (current) {
+      if (text === current.text) return;
+      // Back to the base with no save in flight: nothing is unsaved.
+      if (text === current.baseSource && !draftStore.fence(draftKey)) draftStore.set(draftKey, undefined);
+      else draftStore.set(draftKey, { ...current, text });
+      return;
+    }
+    if (text === latestSource) return;
+    draftStore.set(draftKey, { text, base: latestDoc, baseSource: latestSource, landed: false });
+  };
+  // Discard drops the text only; a save in flight keeps its own fence (pageDrafts.ts).
+  const discardDraft = () => {
+    const editor = draftStore.editor(draftKey);
+    if (editor && editor.id !== editorClaim.id) return;
+    draftStore.set(draftKey, undefined);
+  };
+  // A save settles on the page's draft, not on the editor that sent it: an editor
+  // remounted by Read and Edit, or a view left and opened again, sees the same save.
+  // Each send owns its fence; null means another send of this page is still out.
+  const startSave = (sent: string): number | null => {
+    if (!isPageEditor()) return null;
+    const shared = draftStore.get(draftKey);
+    // The text sent must be the page's text as it stands; never another copy's.
+    if (shared && shared.text !== sent) return null;
+    const fence = draftStore.beginSave(draftKey, sent, (shared?.base ?? latestDoc).sha256 ?? null);
+    if (!fence) return null;
+    const current = draftStore.get(draftKey);
+    draftStore.set(draftKey, current ? { ...current, text: sent } : { text: sent, base: latestDoc, baseSource: latestSource, landed: false });
+    return fence.id;
+  };
+  const endSave = (id: number) => draftStore.endSave(draftKey, id);
+  const settleSave = (saved: ProjectDoc, sent: string) => {
+    // A copy that still shows the revision this save replaced now edits from its result.
+    const replaced = draftStore.fence(draftKey)?.replaces;
+    if (replaced && saved.sha256) draftStore.recordSave(draftKey, { replaced, doc: saved });
+    else draftStore.clearReceipts(draftKey);
+    const current = draftStore.get(draftKey);
+    if (!current || current.text === sent) {
+      draftStore.set(draftKey, undefined);
+      setMode("read");
+    } else {
+      // Newer text was typed while the save was out: keep it, now on the saved revision.
+      draftStore.set(draftKey, {
+        ...current,
+        base: saved,
+        baseSource: pageSourceOf(saved),
+        landed: true,
+      });
+    }
+    onDocSaved?.(saved);
+    // New bytes: every read chip reads its receipts again (the page shows "changed").
+    noteNervePageReadChanged();
+  };
+  const OwnerChip = commentsSlot?.OwnerChip;
+  const Scope = commentsSlot?.Scope;
+  const Body = pageCommentsOn ? commentsSlot?.Body : undefined;
+  const BlockFrame = pageCommentsOn ? commentsSlot?.BlockFrame : undefined;
+  const Margin = pageCommentsOn ? commentsSlot?.Margin : undefined;
+  const BlockAction = pageCommentsOn ? commentsSlot?.BlockAction : undefined;
+  const renderMarkdownBlock = (markdown: string, key: string) => (
+    <div key={key} className="markdown-body lens-render-md lens-project-wiki-markdown lens-page-markdown">
+      <AssistantMarkdown
+        content={markdownWithWikiLinks(markdown)}
+        referencePathsInCode
+        components={markdownComponents}
+      />
+    </div>
+  );
   const commentsEnabled = doc.kind === "plans";
-  const outline = documentOutline(doc.body);
   const authoringEnabled =
     commentsEnabled && String(doc.status || "").toLowerCase() === "draft";
   const captureSelection = () => {
@@ -179,15 +486,148 @@ export function ProjectDocumentView({
     scrollToCommentQuote(markdownRef.current, comment.quote);
   };
 
+  const wrapBody = (body: ReactNode) => (Body ? <Body>{body}</Body> : body);
+  // One comments scope around the whole page (A4): the owner chip in the header and
+  // the comments in the body share it. Edit and pages with comments off keep the chip only.
+  const wrapPage = (article: ReactNode) =>
+    Scope ? (
+      <Scope
+        projectId={projectId}
+        pagePath={doc.path}
+        source={source}
+        blocks={drawnBlocks}
+        fallbackOwner={fallbackOwner}
+        pageAuthor={page.frontmatter.author ?? null}
+        legacySelection={draftPlan}
+        readRevision={async () => {
+          const saved = await readProjectDoc(projectId, doc.kind, doc.slug);
+          return saved.project_id === projectId && saved.path === doc.path && saved.kind === doc.kind && saved.slug === doc.slug
+            ? pageSourceOf(saved) : null;
+        }}
+        enabled={pageCommentsOn && !editing}
+        onPageChanged={onReload}
+      >
+        {article}
+      </Scope>
+    ) : (
+      article
+    );
+
   return (
     <ReferenceScope value={referenceScope}>
+    {wrapPage(
     <article ref={frameRef} className="lens-project-wiki-doc">
-      <header className="lens-project-wiki-doc-header">
-        <span className="lens-project-wiki-path">
-          {doc.kind}/{doc.slug}.md
-        </span>
-        <h2>{doc.title}</h2>
+      <header className="lens-project-wiki-doc-header lens-page-header">
+        <div className="lens-page-topbar">
+          <nav className="lens-page-crumb" aria-label="Breadcrumb">
+            <CrumbStep onClick={onOpenNerveHome}>{homeLabel}</CrumbStep>
+            <span aria-hidden="true">/</span>
+            <CrumbStep onClick={onOpenSection ? () => onOpenSection(sectionId) : undefined}>
+              {nerveSectionLabel(sectionId)}
+            </CrumbStep>
+          </nav>
+          <div className="lens-page-actions">
+            {OwnerChip ? (
+              <OwnerChip projectId={projectId} pagePath={doc.path} fallbackOwner={fallbackOwner} />
+            ) : fallbackOwner ? (
+              <FallbackOwnerChip name={fallbackOwner} />
+            ) : null}
+            {readState ? (
+              <button
+                type="button"
+                // "Mark read" until it is read, then a quiet "✓ Read" (not a pressed
+                // toggle, so it never looks like the Read / Edit switch beside it).
+                // Its name stays "Mark read" in both states; the pressed state says which.
+                className="lens-page-read-mark"
+                aria-label="Mark read"
+                aria-pressed={readState === "read"}
+                data-read-state={readState}
+                disabled={readSaving}
+                title={
+                  readState === "read"
+                    ? "You have read this page. Click to mark it unread."
+                    : readState === "changed"
+                      ? "This page changed since you read it."
+                      : "Mark this page read"
+                }
+                onClick={toggleRead}
+              >
+                {readState === "read" ? <Check aria-hidden="true" className="lens-page-icon" /> : null}
+                {readState === "read" ? "Read" : "Mark read"}
+              </button>
+            ) : null}
+            <button
+              type="button"
+              className="lens-page-toggle"
+              aria-pressed={showComponents}
+              disabled={editing}
+              title="Show which plugin draws each part of the page"
+              onClick={() => setShowComponents((on) => !on)}
+            >
+              <Puzzle aria-hidden="true" className="lens-page-icon" />
+              Components
+              {componentCount ? <span className="lens-page-toggle-count">{componentCount}</span> : null}
+            </button>
+            {pageWriter ? (
+              <div className="lens-page-mode" role="group" aria-label="Read or edit">
+                <button type="button" aria-pressed={!editing} onClick={() => setMode("read")}>
+                  <BookOpen aria-hidden="true" className="lens-page-icon" />
+                  Read
+                </button>
+                <button type="button" aria-pressed={editing} onClick={openEdit}>
+                  <PencilLine aria-hidden="true" className="lens-page-icon" />
+                  Edit
+                </button>
+              </div>
+            ) : null}
+            {openInOwnTab}
+          </div>
+        </div>
+        <div className="lens-page-cover" data-section={sectionId}>
+          {onOpenNerveHome && !editing && <>
+            <SectionArt section={sectionId} />
+            <span className="lens-page-kind">{nerveSectionLabel(sectionId)}</span>
+          </>}
+          <h1 className="lens-page-title">{doc.title}</h1>
+          <div className="lens-page-byline">
+            {HistoryDoor ? (
+              <HistoryDoor
+                projectId={projectId}
+                kind={doc.kind}
+                slug={doc.slug}
+                pagePath={doc.path}
+                updatedAt={doc.updated_at}
+                label={updatedLabel}
+              />
+            ) : (
+              <span className="lens-page-updated">{updatedLabel}</span>
+            )}
+            {plugins.length ? (
+              <>
+                <span aria-hidden="true">·</span>
+                <span className="lens-page-uses" title="This page may only use components from the plugins it lists">
+                  uses
+                  {plugins.map((plugin) => {
+                    const loaded = loadedProviders.has(plugin);
+                    return (
+                      <span
+                        key={plugin}
+                        className="lens-page-plugin-chip"
+                        data-loaded={loaded ? "true" : "false"}
+                        title={loaded ? pagePluginLabel(plugin) : `${pagePluginLabel(plugin)} is not loaded`}
+                      >
+                        {pagePluginLabel(plugin)}
+                      </span>
+                    );
+                  })}
+                </span>
+              </>
+            ) : null}
+          </div>
+        </div>
+        {/* The byline replaces the old header chips and the folded outline row. */}
         <ProjectDocumentHeader
+          linksOnly
           doc={doc}
           lookup={lookup}
           onOpenDocument={onFollowWikiLink}
@@ -210,17 +650,10 @@ export function ProjectDocumentView({
             ) : value;
           }}
         />
-        <ProjectDocumentOutline
-          entries={outline}
-          onJump={(entry) => {
-            const heading = markdownRef.current?.querySelectorAll("h2, h3")[entry.index] ?? null;
-            scrollWithinDocument(heading, "start");
-          }}
-        />
         {commentsEnabled ? (
           <div className="lens-project-wiki-comment-meta" aria-live="polite">
             <span>
-              Round {commentState.result?.round ?? 1}
+              Plan review · Round {commentState.result?.round ?? 1}
             </span>
             <span>
               {commentState.result?.open_count ?? 0} open
@@ -232,9 +665,76 @@ export function ProjectDocumentView({
           </div>
         ) : null}
       </header>
+      {editing && pageWriter && keptDraft?.landed ? (
+        <div className="lens-page-edit-alert" role="status">
+          <CheckCircle2 aria-hidden="true" className="lens-page-icon" />
+          <span>Your earlier save landed. The changes you made after it are not saved yet.</span>
+        </div>
+      ) : null}
+      {editing && pageWriter ? (
+        <ProjectPageSource
+          key={`${editBase.slug}:${editBase.updated_at}`}
+          doc={editBase}
+          source={editSource}
+          initialDraft={keptDraft?.text}
+          onDraftChange={keepDraft}
+          savePending={Boolean(saveFence)}
+          onSaveStart={startSave}
+          onSaveEnd={endSave}
+          projectId={projectId}
+          writer={pageWriter}
+          onSaved={settleSave}
+          onCancel={() => {
+            discardDraft();
+            setMode("read");
+          }}
+          onReload={() => {
+            discardDraft();
+            // Conflict recovery: the fresh read wins; no earlier save's receipt outranks it.
+            draftStore.clearReceipts(draftKey);
+            setMode("read");
+            onReload?.();
+          }}
+          {...(pageSourceEditor ? { Editor: pageSourceEditor } : {})}
+        />
+      ) : (
+      <>
+      {pageWriter && editingElsewhere ? (
+        <div className="lens-page-edit-alert" role="status">
+          <PencilLine aria-hidden="true" className="lens-page-icon" />
+          <span>Editing in another tab.</span>
+          {pageEditor?.place === "own-tab" && onOpenInOwnTab ? (
+            <Button type="button" size="xs" variant="ghost" onClick={onOpenInOwnTab}>
+              Switch there
+            </Button>
+          ) : null}
+          {/* Not while the other copy's save is out: Edit here opens on its confirmed revision. */}
+          <Button
+            type="button"
+            size="xs"
+            variant="ghost"
+            onClick={editHere}
+            disabled={Boolean(saveFence)}
+            title={saveFence ? "Saving… try again in a moment" : undefined}
+          >
+            Edit here instead
+          </Button>
+        </div>
+      ) : draftDirty ? (
+        <div className="lens-page-edit-alert" role="status">
+          <PencilLine aria-hidden="true" className="lens-page-icon" />
+          <span>Your unsaved changes to this page are kept in Edit.</span>
+          <Button type="button" size="xs" variant="ghost" onClick={openEdit}>
+            Back to Edit
+          </Button>
+          <Button type="button" size="xs" variant="ghost" onClick={discardDraft}>
+            Discard changes
+          </Button>
+        </div>
+      ) : null}
       <div
         className="lens-project-wiki-doc-layout"
-        data-comments={commentsEnabled ? "true" : "false"}
+        data-comments={commentsEnabled || Margin ? "true" : "false"}
       >
         <div className="lens-project-wiki-doc-reader">
           {authoringEnabled && pendingSelection ? (
@@ -253,44 +753,35 @@ export function ProjectDocumentView({
           ) : null}
           <div
             ref={markdownRef}
-            className="markdown-body lens-render-md lens-project-wiki-markdown"
+            className="lens-page-reader-body"
             onKeyUp={captureSelection}
             onMouseUp={captureSelection}
           >
-            <AssistantMarkdown
-              content={markdownWithWikiLinks(bodyWithoutTitle(doc.body, doc.title))}
-              referencePathsInCode
-              components={{
-                a({ href, children, node, title, ...rest }) {
-                  void node;
-                  const target = wikiHrefTarget(href);
-                  if (!target) {
-                    // A ticket opens in a tab; a local path in a Files tab and
-                    // a web link in the browser (the renderer's own link).
-                    const reference = referenceFromHref(href);
-                    if (reference?.kind === "ticket") {
-                      return <TicketLink alias={reference.value} onOpen={onOpenTicket}>{children}</TicketLink>;
-                    }
-                    // A reference link's mark (its title) is never shown.
-                    return <MarkdownPathLink href={href} {...rest} title={referenceMark(title) ? undefined : title}>{children}</MarkdownPathLink>;
-                  }
-                  const resolved = lookup.has(target);
-                  return (
-                    <button
-                      className="lens-project-wiki-link"
-                      data-resolved={resolved ? "true" : "false"}
-                      type="button"
-                      title={resolved ? "Open linked document" : "Not written yet"}
-                      onClick={() => {
-                        if (resolved) onFollowWikiLink(target);
-                      }}
-                    >
-                      {children}
-                    </button>
-                  );
-                },
-              }}
-            />
+            {wrapBody(
+              <ProjectPageBody
+                page={page}
+                nodes={nodes}
+                blocks={blocks}
+                projectId={projectId}
+                pagePath={doc.path}
+                pageSlug={doc.slug}
+                mode="read"
+                showComponents={showComponents}
+                renderMarkdown={renderMarkdownBlock}
+                renderBlockAction={
+                  BlockAction
+                    ? (block: PageBlockAnchor) => (
+                        <BlockAction projectId={projectId} pagePath={doc.path} block={block} commentsEnabled={pageCommentsOn} />
+                      )
+                    : undefined
+                }
+                renderBlockFrame={
+                  BlockFrame
+                    ? (block: PageBlockAnchor, children: ReactNode) => <BlockFrame block={block}>{children}</BlockFrame>
+                    : undefined
+                }
+              />,
+            )}
           </div>
         </div>
         {commentsEnabled ? (
@@ -314,7 +805,28 @@ export function ProjectDocumentView({
             selectedCommentId={selectedCommentId}
           />
         ) : null}
+        {Margin ? (
+          <div className="lens-page-margin">
+            <Margin
+              projectId={projectId}
+              pagePath={doc.path}
+              pageSlug={doc.slug}
+              kind={doc.kind}
+              page={page}
+              source={source}
+              blocks={drawnBlocks}
+              mode="read"
+              commentsEnabled={pageCommentsOn}
+              fallbackOwner={fallbackOwner}
+              getBlockElement={(id) =>
+                markdownRef.current?.querySelector<HTMLElement>(`[data-page-block="${cssEscape(id)}"]`) ?? null
+              }
+            />
+          </div>
+        ) : null}
       </div>
+      </>
+      )}
       <footer className="lens-project-wiki-footer">
         <div className="lens-project-wiki-links">
           <LinkIcon className="lens-project-wiki-button-icon" />
@@ -342,7 +854,8 @@ export function ProjectDocumentView({
         </div>
         <span>Updated {formatDate(doc.updated_at)}</span>
       </footer>
-    </article>
+    </article>,
+    )}
     </ReferenceScope>
   );
 }
@@ -396,7 +909,7 @@ function PlanCommentRail({
       <div className="lens-project-wiki-comments-header">
         <span>
           <MessageSquare className="lens-project-wiki-button-icon" />
-          Comments
+          Plan review
         </span>
         <span className="lens-project-wiki-count">
           {commentState.loading ? "loading" : `${commentState.result?.open_count ?? 0} open`}
@@ -407,7 +920,7 @@ function PlanCommentRail({
       ) : null}
       {!authoringEnabled ? (
         <div className="lens-project-wiki-comment-empty">
-          Commenting is available only while status is draft.
+          Quote threads can be started while the plan is a draft.
         </div>
       ) : null}
       {authoringEnabled && pendingSelection ? (
@@ -526,7 +1039,7 @@ function PlanCommentRail({
       ) : (
         <div className="lens-project-wiki-comment-empty">
           {authoringEnabled
-            ? "Select plan text to start a review thread."
+            ? "Select text to start a quote thread. Notes on page sections appear beside the text."
             : "No open comments."}
         </div>
       )}
@@ -665,12 +1178,12 @@ function TicketLink({
   );
 }
 
-export function scrollWithinDocument(target: Element | null, block: "start" | "center" = "start") {
+export function scrollWithinDocument(target: Element | null, position: "start" | "center" = "start") {
   const body = target?.closest(".lens-project-wiki-body");
   if (!target || !(body instanceof HTMLElement)) return;
   const box = target.getBoundingClientRect();
   const offset = box.top - body.getBoundingClientRect().top + body.scrollTop;
-  const top = block === "center" ? offset - (body.clientHeight - box.height) / 2 : offset - 8;
+  const top = position === "center" ? offset - (body.clientHeight - box.height) / 2 : offset - 8;
   if (typeof body.scrollTo === "function") body.scrollTo({ top: Math.max(0, top), behavior: "smooth" });
   else body.scrollTop = Math.max(0, top);
 }
@@ -680,3 +1193,68 @@ function wikiHrefTarget(href?: string) {
   return decodeURIComponent(href.slice("lens-wiki:".length));
 }
 
+
+/** The page read from the document: parsed source, the nodes to draw and their anchors. */
+function readPage(doc: ProjectDoc): {
+  page: ParsedPage;
+  source: string;
+  nodes: PageNode[];
+  blocks: PageBlockAnchor[];
+} {
+  const source = pageSourceOf(doc);
+  const parsed = parsePage(source).page;
+  // A body without its header (older readers): the header still comes from the index.
+  const page: ParsedPage =
+    source === doc.content || !doc.header ? parsed : { ...parsed, frontmatter: frontmatterFrom(doc.header) };
+  // The title line is not repeated when the header already shows it.
+  const nodes: PageNode[] = [];
+  let titleDropped = false;
+  for (const node of page.nodes) {
+    if (!titleDropped && node.type === "markdown") {
+      titleDropped = true;
+      const markdown = bodyWithoutTitle(node.markdown, doc.title).replace(/^\s*\n/, "");
+      if (!markdown.trim()) continue;
+      if (markdown !== node.markdown) {
+        const dropped = node.markdown.split("\n").length - markdown.split("\n").length;
+        nodes.push({ ...node, markdown, range: { startLine: node.range.startLine + dropped, endLine: node.range.endLine } });
+        continue;
+      }
+    }
+    titleDropped = true;
+    nodes.push(node);
+  }
+  return { page, source, nodes, blocks: pageBlockAnchors(nodes, source) };
+}
+
+function countComponents(nodes: readonly PageNode[]): number {
+  return nodes.reduce((total, node) => (node.type === "component" ? total + 1 + countComponents(node.children) : total), 0);
+}
+
+function cssEscape(value: string): string {
+  return typeof CSS !== "undefined" && typeof CSS.escape === "function" ? CSS.escape(value) : value.replace(/["\\]/g, "\\$&");
+}
+
+/** A breadcrumb step: a button when it can go somewhere, else plain text. */
+function CrumbStep({ onClick, children }: { onClick?: () => void; children: ReactNode }) {
+  return onClick ? (
+    <button type="button" className="lens-page-crumb-step" onClick={onClick}>
+      {children}
+    </button>
+  ) : (
+    <span className="lens-page-crumb-step">{children}</span>
+  );
+}
+
+/**
+ * The page owner until the file owner chip is mounted (lane A4): the header's owner,
+ * else its author, shown the same way as an owner (mark and name), never as "author".
+ */
+function FallbackOwnerChip({ name }: { name: string }) {
+  return (
+    <span className="lens-page-owner" title={`Owner: ${name}`}>
+      <Identicon seed={name} className="lens-page-owner-mark" />
+      <span className="lens-project-doc-sr-only">Owner: </span>
+      {name}
+    </span>
+  );
+}

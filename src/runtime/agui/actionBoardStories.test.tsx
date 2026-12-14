@@ -102,7 +102,7 @@ describe("the project board's List by Stories", () => {
     fireEvent.change(field, { target: { value: "Peek" } });
     fireEvent.keyDown(field, { key: "Enter" });
     await waitFor(() => {
-      const created = backend.state.calls.find((call) => call.command === "projects.action_item_create");
+      const created = backend.state.calls.find((call) => call.command === "board.item_create");
       expect(created?.args.item).toMatchObject({ title: "Peek", parent_id: "s1", egregoreProjectId: "p1" });
     });
   });

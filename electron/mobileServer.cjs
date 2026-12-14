@@ -11,10 +11,16 @@ const { createMobilePeer, MAX_FRAME } = require("./mobilePeer.cjs");
 
 // Public application identity only. The Gateway reads one owner-only JSON
 // file per application. Closing a window is not opting out of mobile.
-const androidApp = {
-  packageName: "io.egregorelabs.lens.phone",
-  sha256CertFingerprint: "90:EF:57:C9:A5:F0:A6:E3:50:9A:82:87:C8:84:4A:71:07:A4:FF:AA:C1:0D:AC:6C:9E:5A:BC:2E:CE:24:41:0D",
-};
+const androidApp = [
+  {
+    packageName: "io.egregorelabs.lens.phone",
+    sha256CertFingerprint: "90:EF:57:C9:A5:F0:A6:E3:50:9A:82:87:C8:84:4A:71:07:A4:FF:AA:C1:0D:AC:6C:9E:5A:BC:2E:CE:24:41:0D",
+  },
+  {
+    packageName: "io.egregorelabs.lens.phone",
+    sha256CertFingerprint: "46:F8:59:B2:97:DC:F4:52:3F:A7:84:A7:42:D8:B7:D5:6B:5F:87:50:B7:CE:46:D6:9E:04:70:3C:AC:E3:46:34",
+  },
+];
 
 function syncAndroidAppLink(env, enabled) {
   if (process.platform === "win32") return;

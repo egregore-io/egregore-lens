@@ -79,6 +79,10 @@ export type NexusConversationRow = {
   /** Stable upstream message identity, separate from the render key's stream
    * cursor prefix. Used to reconcile an optimistic WebStream input echo. */
   messageId?: string | null;
+  /** Native harness message/entry identity (e.g. Claude JSONL uuid, OpenCode message id). */
+  nativeMessageId?: string | null;
+  /** Native harness turn identity (e.g. Codex app-server turnId). */
+  nativeTurnId?: string | null;
   /** Producer clientMessageId correlation on operator input rows (preserved on
    * PACT user_input records as well as live operator rows). */
   clientMessageId?: string | null;
@@ -469,6 +473,7 @@ export function buildNexusChatContract(options: {
   profile?: NexusSessionModelProfile;
   telemetry?: NexusComposerTelemetry;
   subagents?: NexusComposerSubagents;
+  history?: NonNullable<Parameters<ChatPlaneContract["buildConversation"]>[0]["addOns"]>["history"];
   workingDirectory?: NexusComposerWorkingDirectory;
   runtimeMode?: NexusSessionRuntimeMode;
   terminalDoor?: Parameters<ChatPlaneContract["buildConversation"]>[0]["composer"]["terminalDoor"];
@@ -890,6 +895,7 @@ export function buildNexusChatContract(options: {
       profile: options.mode === "session" ? options.profile : undefined,
       ...(options.mode === "session" && options.telemetry ? { telemetry: options.telemetry } : {}),
       ...(options.mode === "session" && options.subagents ? { subagents: options.subagents } : {}),
+      ...(options.mode === "session" && options.history ? { history: options.history } : {}),
     },
   });
 }

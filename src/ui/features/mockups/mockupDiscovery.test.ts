@@ -251,3 +251,16 @@ describe("filterMockupCatalog", () => {
     expect(filterMockupCatalog(entries, "auth-mockups").map((e) => e.name)).toEqual(["login"]);
   });
 });
+
+it("binds discovery to active, versioned Board links and never resurrects a removed approval from metadata", () => {
+  const path = "/work/repo/mockups/notify.html";
+  const link = { id:"l", fromId:"uuid-1", kind:"documented_by", toType:"document", toRef:path,
+    toVersion:"v2", state:"active", metadata:{docType:"mockup", approved:true, sourceHash:"source"}, createdAt:1, updatedAt:1 };
+  const catalog = (boardLinks: typeof link[]) => buildProjectMockupCatalog({ files:[], tickets:[ticket({
+    boardLinks, metadata:{mockup_approved_path:path, mockup_approved_version:"v2"},
+  })] });
+  expect(catalog([link])[0]).toMatchObject({ state:"approved", approval:{path, version:"v2", hash:"source"} });
+  expect(catalog([link, {...link, updatedAt:2, metadata:{...link.metadata, approved:false}}])[0]?.state).toBe("in-review");
+  expect(catalog([])).toEqual([]);
+  expect(catalog([{...link, state:"pruned"}, {...link, fromId:"other"}])).toEqual([]);
+});

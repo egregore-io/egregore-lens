@@ -73,7 +73,7 @@ function clone<T>(value: T): T {
  * the write commits, then emit_change fires, then the command returns. */
 async function invoke(command: string, args: Record<string, unknown>) {
   switch (command) {
-    case "projects.action_items_list": {
+    case "board.items_list": {
       backend.listCalls += 1;
       const items = [...table.values()]
         .sort((a, b) => b.updatedAt - a.updatedAt)
@@ -81,13 +81,13 @@ async function invoke(command: string, args: Record<string, unknown>) {
       if (backend.hold) await new Promise<void>((resolve) => backend.held.push(resolve));
       return { items };
     }
-    case "projects.action_item_create": {
+    case "board.item_create": {
       const item = clone(args.item as PersistedActionItem);
       table.set(item.id, item);
       emitFrame("action_items_changed", { id: item.id, created: true });
       return clone(item);
     }
-    case "projects.action_item_update": {
+    case "board.item_update": {
       const id = String(args.id);
       const previous = table.get(id);
       if (!previous) throw new Error(`action item not found: ${id}`);
@@ -96,11 +96,11 @@ async function invoke(command: string, args: Record<string, unknown>) {
       emitFrame("action_items_changed", { id, updated: true });
       return clone(item);
     }
-    case "projects.action_item_delete": {
+    case "board.item_delete": {
       const id = String(args.id);
       table.delete(id);
       emitFrame("action_items_changed", { id, deleted: true });
-      return true;
+      return { ok: true, deleted: true, id };
     }
     default:
       throw new Error(`unexpected command ${command}`);
@@ -635,7 +635,7 @@ describe("Action Board store writer", () => {
     let caught: unknown;
     await act(async () => {
       try {
-        await updateActionBoardItem("missing", { status: "done" });
+        await updateActionBoardItem("missing", { title: "New title" });
       } catch (error) {
         caught = error;
       }

@@ -26,6 +26,7 @@ vi.mock("@/ui/extensions/host", async (importOriginal) => ({
 }));
 
 const backend = createFakeActionItemsBackend();
+const closeBoardItem = vi.fn(domain.closeBoardItem);
 
 function Bridge({ children }: { children?: ReactNode }) {
   useGlobalAguiBridge();
@@ -40,7 +41,7 @@ function item(id: string, patch: Partial<PersistedActionItem> = {}): PersistedAc
 }
 
 const tab = () => within(screen.getByTestId("project-tab"));
-const updates = () => backend.state.calls.filter((call) => call.command === "projects.action_item_update");
+const updates = () => backend.state.calls.filter((call) => call.command === "board.item_update");
 
 async function flush() {
   await act(async () => {
@@ -54,7 +55,7 @@ beforeEach(() => {
   resetProjectTabBoardScopesForTest();
   backend.install();
   installLensRuntime(createTestRuntime({
-    actionItems: domainActionItemsRuntime(),
+    actionItems: { ...domainActionItemsRuntime(), closeBoardItem },
     comments: domainCommentsRuntime(),
     projects: { list: domain.listProjects } as unknown as ReturnType<typeof createTestRuntime>["projects"],
   }));
@@ -79,7 +80,28 @@ async function boardView() {
 const card = (id: string) => screen.getByTestId("project-tab").querySelector(`.lens-board-kanban-card:has([data-ticket="${id}"])`) as HTMLElement;
 
 describe("Close controls on a board card", () => {
+  it("blocks repeat Done submissions after server refusal, but not Abandon", async () => {
+    closeBoardItem.mockResolvedValueOnce({ ok: false, code: "NOT_READY", message: "Agent close refused" });
+    await boardView();
+    fireEvent.keyDown(within(card("a1")).getByRole("button", { name: "More actions for Wire it" }), { key: "Enter" });
+    fireEvent.click(screen.getByRole("menuitem", { name: /Close/ }));
+    const dialog = within(await screen.findByRole("dialog", { name: /Close T-41/ }));
+    const submit = dialog.getByRole("button", { name: "Close as Done" }) as HTMLButtonElement;
+    fireEvent.click(submit);
+    await dialog.findByText("Agent close refused");
+    expect(submit.disabled).toBe(true);
+    fireEvent.keyDown(dialog.getByRole("textbox"), {key:"Enter"});
+    expect(closeBoardItem).toHaveBeenCalledOnce();
+    fireEvent.click(dialog.getByRole("button", { name:"Abandon" }));
+    expect(submit.disabled).toBe(false);
+  });
   it("closes a ticket as Done with a note from the card's menu", async () => {
+    const ready = item("a1", { ref: "T-41", title: "Wire it", status: "ready", updatedAt: 3 });
+    backend.table.set("a1", ready);
+    const columns = await domain.listActionColumns("p1");
+    columns.columns.push({ ...columns.columns[0], id: "ready", name: "Ready", kind: "review", position: 8 });
+    backend.columns.set("p1", columns);
+    closeBoardItem.mockResolvedValueOnce({ ok: true, canonicalItem: { ...ready, status: "done", updatedAt: 4 } });
     await boardView();
     fireEvent.keyDown(within(card("a1")).getByRole("button", { name: "More actions for Wire it" }), { key: "Enter" });
     fireEvent.click(screen.getByRole("menuitem", { name: /Close/ }));
@@ -88,7 +110,10 @@ describe("Close controls on a board card", () => {
     expect(dialog.getByRole("button", { name: "Abandon" })).toBeTruthy();
     fireEvent.change(dialog.getByRole("textbox", { name: "Closing note (optional)" }), { target: { value: "Landed in r12" } });
     fireEvent.click(dialog.getByRole("button", { name: "Close as Done" }));
-    await waitFor(() => expect(updates().at(-1)?.args).toMatchObject({ id: "a1", patch: { status: "done" } }));
+    await waitFor(() => expect(closeBoardItem).toHaveBeenCalledWith({
+      itemId: "a1", reason: "Landed in r12", expectedProjectId: "p1", expectedUpdatedAt: 3,
+    }));
+    expect(updates()).toHaveLength(0);
   });
 
   it("offers Reopen on a closed ticket's card", async () => {

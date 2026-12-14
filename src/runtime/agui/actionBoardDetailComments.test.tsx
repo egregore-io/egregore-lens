@@ -76,12 +76,12 @@ function renderDetail() {
   );
 }
 
-const panel = () => screen.getByRole("region", { name: "Task comments" });
+const panel = () => screen.getByRole("region", { name: /^(Task|Ticket) comments$/ });
 
 /** The detail renders once the store has loaded the selected item. */
 async function renderDetailWithPanel() {
   const view = renderDetail();
-  await screen.findByRole("region", { name: "Task comments" });
+  await screen.findByRole("region", { name: /^(Task|Ticket) comments$/ });
   return view;
 }
 const title = () => screen.getByRole("textbox", { name: "Title" }) as HTMLInputElement;
@@ -183,7 +183,7 @@ describe("Action Board task detail: comment threads", () => {
     await act(async () => {
       await domain.appendComment(thread.id, { kind: "note", body: "From another window" });
     });
-    expect(screen.queryByRole("region", { name: "Task comments" })).toBeNull();
+    expect(screen.queryByRole("region", { name: /^(Task|Ticket) comments$/ })).toBeNull();
     expect(title().value).toBe("Plan the release well");
     expect(screen.getByText("Unsaved")).toBeTruthy();
     expect(backend.table.get("a1")?.title).toBe("Plan release");
@@ -354,7 +354,7 @@ describe("Action Board task detail: sending a comment to the task's agent", () =
         />
       </Bridge>,
     );
-    await screen.findByRole("region", { name: "Task comments" });
+    await screen.findByRole("region", { name: /^(Task|Ticket) comments$/ });
 
     // The target is explicit and visible before sending: the assignee's agent.
     await within(panel()).findByPlaceholderText("Comment or ask triage about this");
@@ -437,7 +437,7 @@ describe("Action Board task detail: sending a comment to the task's agent", () =
         />
       </Bridge>,
     );
-    await screen.findByRole("region", { name: "Task comments" });
+    await screen.findByRole("region", { name: /^(Task|Ticket) comments$/ });
     await within(panel()).findByRole("button", { name: "Save comment" });
     // T-981 slice 3: no recipient picker; an @mention chooses who it goes to.
     expect(within(panel()).queryByRole("button", { name: /^Change recipient/ })).toBeNull();

@@ -100,13 +100,14 @@ export type CommentThreadsProps = {
    */
   delivery?: CommentDelivery | null;
   /**
+   * `conversation`: keep the selected thread expanded in the project reader.
    * `discussion`: fold existing conversations into one-line previews with a
    * single composer. `card`: a task card's discussion (the task card
    * mock-up): one thread's latest two comments in full, the earlier ones one
    * click away, then one reply row. Who a comment goes to, what is sent and
    * the thread rules are the same in every presentation.
    */
-  presentation?: "full" | "discussion" | "card";
+  presentation?: "full" | "discussion" | "conversation" | "card";
   /** A tight card (a Board card): the reply hint is one word and the recipient its avatar. */
   tight?: boolean;
   /**
@@ -123,6 +124,7 @@ export type CommentThreadsProps = {
    * Show only these of the subject's threads (the Files reader shows one section's
    * threads of a file). The new-thread composer opens when none is shown.
    */
+  entryAction?: (entry: CommentEntryView) => import("react").ReactNode;
   threadFilter?: (thread: CommentThreadView) => boolean;
   /**
    * When `threadFilter` narrows a multi-section subject (a file), tells
@@ -201,6 +203,7 @@ function CommentThreadsPanel({
   marks = false,
   initialThreadRef,
   threadOpenRequest,
+  entryAction,
   threadFilter,
   hasOlderThreads,
   scope,
@@ -257,7 +260,8 @@ function CommentThreadsPanel({
   );
   const [acks, setAcks] = useState<Readonly<Record<string, string>>>({});
   const card = presentation === "card";
-  const compact = presentation === "discussion" || card;
+  const conversation = presentation === "conversation";
+  const compact = conversation || presentation === "discussion" || card;
   // The card: earlier comments shown, per thread.
   const [earlierShown, setEarlierShown] = useState<Readonly<Record<string, boolean>>>({});
   const selectReply = (id: string) => {
@@ -483,10 +487,13 @@ function CommentThreadsPanel({
     };
   };
   // Names are on the Send button (marks included): exactly this comment's recipients.
-  const composerLabels = (base: string, decision: Decision) => {
+  const composerLabels = (base: string, decision: Decision, reply = false) => {
     const chosen = decision.targets;
     const names = chosen?.length ? namesOf(chosen) : null;
     const sendTitle = undefined;
+    if (conversation && reply && chosen && !names) {
+      return { sendText: "Reply", sendLabel: "Reply", sendTitle: "Save reply to this thread", placeholder: "Reply to this thread…" };
+    }
     if (!compact) return { sendLabel: names ? `${base} to ${names}` : base, sendTitle };
     const sendText = names ? `Send to ${names}` : chosen ? "Save comment" : "Send";
     if (marks) {
@@ -709,15 +716,16 @@ function CommentThreadsPanel({
     const composer =
       canWrite && replyable && (!compact || active) ? (
         <CommentComposer
+          draftKey={key}
           ref={focus.register(key)}
           label={`Comment on ${thread.alias}`}
-          {...composerLabels(`Send comment on ${thread.alias}`, decision)}
+          {...composerLabels(`Send comment on ${thread.alias}`, decision, true)}
           value={readCommentDraft(drafts, key)}
           busy={entry.busy !== null || target === undefined}
           acknowledgement={acks[key] ?? null}
-          onChange={(text) => {
+          onChange={(text, voiceContext) => {
             if (compact && replyThreads[local] !== thread.id) selectReply(thread.id);
-            edit(key, text);
+            edit(key, text, voiceContext);
           }}
           onSend={() => void sendTo(entry, target)}
           onSaveOnly={target === undefined ? () => void sendTo(entry, [], true) : undefined}
@@ -743,6 +751,7 @@ function CommentThreadsPanel({
     return (
       <li key={thread.id} className="lens-comments-thread-item" data-thread-id={thread.id}>
         <CommentThreadCard
+          expandedConversation={conversation && entry === (initial ?? replyThread ?? visibleThreads[0])}
           preview={compact}
           initiallyExpanded={entry === initial}
           openRequest={entry === initial ? threadOpenRequest : undefined}
@@ -870,6 +879,7 @@ function CommentThreadsPanel({
                     <CommentCardEntry
                       key={comment.id}
                       entry={comment}
+                      action={canWrite ? entryAction?.(comment) : undefined}
                       delivery={entryDelivery && comment.provenance === "local" ? entryDelivery(comment) : undefined}
                     />
                   ))}
@@ -881,6 +891,7 @@ function CommentThreadsPanel({
             <CommentReplyLine
               ref={focus.register(key)}
               voiceScope={taskId ? key : undefined}
+              draftKey={key}
               label={`Comment on ${thread.alias}`}
               {...replyLabels(`Send comment on ${thread.alias}`, decision, false)}
               value={readCommentDraft(drafts, key)}
@@ -927,6 +938,7 @@ function CommentThreadsPanel({
           <CommentReplyLine
             ref={focus.register(newKey)}
             voiceScope={taskId ? newKey : undefined}
+            draftKey={newKey}
             label={visibleThreads.length ? "First comment of a new comment thread" : "Start a comment thread"}
             {...replyLabels("Send first comment of a new comment thread", newDecision, true)}
             value={readCommentDraft(drafts, newKey)}
@@ -1021,15 +1033,16 @@ function CommentThreadsPanel({
       {showNewComposer ? (
         <div className="lens-comments-new-thread">
           <CommentComposer
+            draftKey={newKey}
             ref={focus.register(newKey)}
             label={visibleThreads.length ? "First comment of a new comment thread" : "Start a comment thread"}
             {...composerLabels("Send first comment of a new comment thread", newDecision)}
             value={readCommentDraft(drafts, newKey)}
             busy={state.openingThread || newTarget === undefined || Boolean(newThreadBlocked) || checkingNew}
             acknowledgement={null}
-            onChange={(text) => {
+            onChange={(text, voiceContext) => {
               if (compact) setComposingNew(local);
-              edit(newKey, text);
+              edit(newKey, text, voiceContext);
             }}
             onSend={() => void sendNew()}
             onSaveOnly={newTarget === undefined ? () => void sendNew(true) : undefined}

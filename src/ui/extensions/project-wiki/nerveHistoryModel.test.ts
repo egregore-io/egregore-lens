@@ -1,8 +1,3 @@
-// C45 Story 1 (docs/contracts/nerve-center.md, section 11): the history
-// view's model. ./nerveHistoryModel is not written yet, so every test here
-// is marked `it.fails`: it is expected to fail only because that module
-// cannot be loaded. When the model lands, remove `.fails`; the tests must
-// then pass exactly as written.
 import { describe, expect, it } from "vitest";
 
 type BylineState =
@@ -34,18 +29,15 @@ type HistoryModel = {
   diffLines(diff: { path: string; text: string }): DiffLine[];
 };
 
-// Not a literal import: the module does not exist yet, and the type check
-// must not resolve it.
-const MODEL_PATH = "./nerveHistoryModel";
 
 async function loadModel(): Promise<HistoryModel> {
-  return (await import(/* @vite-ignore */ MODEL_PATH)) as HistoryModel;
+  return await import("./nerveHistoryModel");
 }
 
 const AT = Date.UTC(2026, 10, 24, 8, 7);
 
-describe("C45 Story 1 history model (not built yet; each test pins a rule)", () => {
-  it.fails("keeps recorded, pending, failed, unavailable and not enrolled apart", async () => {
+describe("C45 Story 1 history model", () => {
+  it("keeps recorded, pending, failed, unavailable and not enrolled apart", async () => {
     const model = await loadModel();
     const recorded = model.historyByline({ state: "recorded", updatedAt: AT });
     const pending = model.historyByline({ state: "pending", savedAt: AT });
@@ -61,7 +53,7 @@ describe("C45 Story 1 history model (not built yet; each test pins a rule)", () 
     expect(notEnrolled.opensHistory).toBe(false);
   });
 
-  it.fails("never shows anything short of recorded as recorded history", async () => {
+  it("never shows anything short of recorded as recorded history", async () => {
     const model = await loadModel();
     for (const state of [
       { state: "pending", savedAt: AT },
@@ -77,7 +69,7 @@ describe("C45 Story 1 history model (not built yet; each test pins a rule)", () 
     }
   });
 
-  it.fails("labels a version by its recorded writer, never as its author", async () => {
+  it("labels a version by its recorded writer, never as its author", async () => {
     const model = await loadModel();
     const base: EntryInput = {
       commit: "a41c9e2",
@@ -103,7 +95,7 @@ describe("C45 Story 1 history model (not built yet; each test pins a rule)", () 
     for (const label of [observed, byHand]) expect(label).not.toMatch(/\bauthor\b/i);
   });
 
-  it.fails("reads one unified diff of one page into lines", async () => {
+  it("reads one unified diff of one page into lines", async () => {
     const model = await loadModel();
     const text = [
       "diff --git a/plans/a.md b/plans/a.md",

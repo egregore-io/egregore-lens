@@ -11,6 +11,8 @@ import {
   PROFILE_COMMAND_TIMEOUT_MS,
 } from "../transports/nativeBackend";
 import { CHANNEL_WINDOW_EVENTS, listenWindowEvent } from "../lanes/coreLanes";
+import { withProjectPageRefusals } from "../projectPages";
+import type { ProjectDecisionBacklink } from "./projectDocs";
 import type {
   InitResult,
   StoredCallMode,
@@ -411,6 +413,22 @@ export interface ProjectDocSummary {
   /** Ticked and total Markdown task boxes in the body. */
   checklist_done?: number;
   checklist_total?: number;
+  /** Iteration 6: the page's section (its `section:` header, else plans/reports
+   *  by folder; null for an unsectioned doc). */
+  section?: string | null;
+  /** SHA-256 of the file's bytes as read: pass it back as `expected_sha256`. */
+  sha256?: string;
+  /** Decision aliases ("D-112") the page cites, in order. */
+  decision_refs?: string[];
+  /** Who owns the page, by the file owner rule: the owner set in Lens, else
+   *  (never set) the header `author`. Null when nobody, or once cleared. */
+  contributors?: string[];
+  last_author?: string | null;
+  added?: number | null;
+  removed?: number | null;
+  page_owner?: string | null;
+  /** Where page_owner came from; absent when the backend did not resolve it. */
+  page_owner_source?: "record" | "page_author" | "mockup_owner" | "none" | null;
 }
 
 export interface ProjectDoc extends ProjectDocSummary {
@@ -431,6 +449,8 @@ export interface ProjectDocIndexResult {
   by_category: Record<string, ProjectDocSummary[]>;
   by_repo: Record<string, ProjectDocSummary[]>;
   links: Array<Record<string, string>>;
+  /** Decision alias -> the pages citing it (absent from older backends). */
+  decision_backlinks?: Record<string, ProjectDecisionBacklink[]>;
 }
 
 export interface ProjectDashboardLayoutResult {
@@ -639,6 +659,10 @@ export interface ActionItemUpdateAddInput {
 }
 
 export interface PersistedActionItem {
+  /** Read-only, batch-projected links touching this ticket. */
+  boardLinks?: readonly BoardLink[];
+  currentStep?: string | null;
+  sortOrder?: number | null;
   id: string;
   /**
    * Display alias `T-<n>` of `id`, served by the store. Unique within this
@@ -665,6 +689,8 @@ export interface PersistedActionItem {
   trackId?: string | null;
   assignee: ActionItemAssignee;
   activeReview?: {
+    holdCount?: number;
+    holdReasons?: string[];
     roundRef: string;
     round: number;
     reviewerId: string | null;
@@ -1036,7 +1062,8 @@ export type CommentFileBlock =
   | "html"
   | "rule"
   | "math"
-  | "block";
+  | "block"
+  | "component";
 
 /**
  * A comment placed in the file reader (crit's model): 1-based inclusive
@@ -1153,7 +1180,7 @@ export interface CommentFileOwnerResult {
   path: string;
   storage_kind: "record";
   owner: CommentFileOwner | null;
-  source: "record" | "mockup_owner" | "none";
+  source: "record" | "page_author" | "mockup_owner" | "none";
   project_id: string | null;
   explicitly_cleared?: boolean;
   last_writer?: CommentFileLastWriter | null;
@@ -1419,18 +1446,25 @@ export interface SaveSessionResult {
   meta: SessionMeta;
 }
 
+// The first desktop reads can queue behind Python startup. Preserve the
+// ordinary deadline once each inventory has answered at least once.
+let sessionsLoaded = false;
+let projectsLoaded = false;
+
 export async function listSessions(
   options: { fallback?: boolean } = {},
 ): Promise<SessionListResult> {
-  return invokeBackendWithDevFallback<SessionListResult>({
+  const result = await invokeBackendWithDevFallback<SessionListResult>({
     command: "sessions.list_sessions",
-    timeoutMs: 3000,
+    timeoutMs: sessionsLoaded || hasMobileBridge() ? 3000 : 10000,
     label: "list_sessions",
     fallback: options.fallback === false
       ? undefined
       : () => devJsonFallback<SessionListResult>("/__lens/sessions"),
     fallbackPolicy: "onlyWithoutBackend",
   });
+  sessionsLoaded = true;
+  return result;
 }
 
 export async function getSessionDetails(
@@ -1533,18 +1567,32 @@ export async function archiveSession(
 }
 
 export async function listProjects(): Promise<ProjectListResult> {
-  return invokeBackendWithDevFallback<ProjectListResult>({
+  const result = await invokeBackendWithDevFallback<ProjectListResult>({
     command: "projects.list_projects",
     // Phone bootstrap reads have their own bounded reconnect and RPC deadlines.
-    timeoutMs: hasMobileBridge() ? undefined : 3000,
+    timeoutMs: hasMobileBridge() ? undefined : projectsLoaded ? 3000 : 10000,
     label: "projects.list_projects",
     fallback: () => devJsonFallback<ProjectListResult>("/__lens/projects"),
     fallbackPolicy: "onlyWithoutBackend",
   });
+  projectsLoaded = true;
+  return result;
 }
 
-export async function createProject(name: string): Promise<ProjectMeta> {
-  return invokeBackend<ProjectMeta>("projects.create_project", { name });
+export interface ProjectSetupSuggestions {
+  harnesses: string[];
+  folders: string[];
+}
+
+export async function discoverProjectSetup(): Promise<ProjectSetupSuggestions> {
+  if (hasMobileBridge()) throw new Error("Project suggestions are available on desktop.");
+  return invokeBackend<ProjectSetupSuggestions>("projects.discover_project_setup", {});
+}
+
+export async function createProject(name: string, options?: {
+  purpose?: string; color?: string; icon?: string; cover?: string;
+}): Promise<ProjectMeta> {
+  return invokeBackend<ProjectMeta>("projects.create_project", { ...options, name });
 }
 
 export async function getProject(project_id: string): Promise<ProjectDetail> {
@@ -1573,6 +1621,11 @@ export async function readProjectDoc(
   });
 }
 
+/**
+ * Saves a project document. With `expected_sha256` (the `sha256` the editor
+ * read), the save is refused with a ProjectPageRefusedError (`page_changed`,
+ * carrying `currentSha256`, or `page_missing`) when the file changed since.
+ */
 export async function writeProjectDoc(
   project_id: string,
   kind: string,
@@ -1582,17 +1635,23 @@ export async function writeProjectDoc(
     author?: string | null;
     session_id?: string | null;
     profile_id?: string | null;
+    create_only?: boolean;
+    expected_sha256?: string | null;
   } = {},
 ): Promise<ProjectDoc> {
-  return invokeBackend<ProjectDoc>("projects.project_doc_write", {
-    project_id,
-    kind,
-    slug,
-    content,
-    author: options.author ?? null,
-    session_id: options.session_id ?? null,
-    profile_id: options.profile_id ?? null,
-  });
+  return withProjectPageRefusals(() =>
+    invokeBackend<ProjectDoc>("projects.project_doc_write", {
+      project_id,
+      kind,
+      slug,
+      content,
+      author: options.author ?? null,
+      session_id: options.session_id ?? null,
+      profile_id: options.profile_id ?? null,
+      ...(options.create_only ? { create_only: true } : {}),
+      expected_sha256: options.expected_sha256 ?? null,
+    }),
+  );
 }
 
 export async function promoteProjectDoc(
@@ -1758,13 +1817,41 @@ export async function resolveProjectPlanComment(
 }
 
 export async function listActionItems(): Promise<ActionItemsListResult> {
-  return invokeBackend<ActionItemsListResult>("projects.action_items_list", {});
+  return invokeBackend<ActionItemsListResult>("board.items_list", { projection: "lens" });
 }
 
 export async function createActionItem(
   item: PersistedActionItem,
 ): Promise<PersistedActionItem> {
-  return invokeBackend<PersistedActionItem>("projects.action_item_create", { item });
+  return createBoardItemWithLinks(item, []);
+}
+
+export function createBoardItemWithLinks(item: PersistedActionItem, links: readonly ManualBoardLink[]) {
+  const parents = links.filter(link => link.kind === "sub_task_of");
+  if (parents.length > 1 || (parents.length && item.parent_id && parents[0].toRef !== item.parent_id))
+    throw new Error("Choose one parent ticket.");
+  const manual = links.filter(link => link.kind !== "sub_task_of").map(link => ({
+    ...link, origin: "manual", metadata: { ...link.metadata, origin: "manual" },
+  }));
+  return invokeBackend<PersistedActionItem>("board.item_create", {
+    projection: "lens",
+    item: parents.length ? { ...item, parent_id: parents[0].toRef } : item,
+    ...(manual.length && { links: manual }),
+  });
+}
+
+export async function moveBoardPlanning(itemId: string, targetStatus: "backlog" | "todo",
+  fence: { expectedUpdatedAt: number; expectedProjectId: string }) {
+  const response = await invokeBackend<BoardResult<{item: PersistedActionItem}>>(
+    "board.item_move_planning", { projection: "lens", itemId, targetStatus, ...fence });
+  if (!response.ok) throw new Error(response.message);
+  if (response.item.id !== itemId || response.item.status !== targetStatus)
+    throw new Error("The ticket changed. Refresh the Board.");
+  return response.item;
+}
+
+export function reorderBoardTodo(input: { orderedItemIds: string[]; projectId: string }) {
+  return invokeBackend<BoardResult<{ orderedItemIds: string[] }>>("board.todo_reorder", input);
 }
 
 /**
@@ -1779,13 +1866,12 @@ export async function updateActionItem(
   patch: Partial<PersistedActionItem>,
   options: { expectedProjectId?: string; expectedUpdatedAt?: number; updateNote?: string } = {},
 ): Promise<PersistedActionItem> {
-  return invokeBackend<PersistedActionItem>("projects.action_item_update", {
-    id,
-    patch,
-    ...(options.expectedProjectId !== undefined ? { expected_project_id: options.expectedProjectId } : {}),
-    ...(options.expectedUpdatedAt !== undefined ? { expected_updated_at: options.expectedUpdatedAt } : {}),
-    ...(options.updateNote !== undefined ? { update_note: options.updateNote } : {}),
-  });
+  if (patch.status === "done") throw new Error("Use Close on a Ready ticket.");
+  const fields = { ...patch };
+  delete fields.boardLinks;
+  delete fields.sortOrder;
+  delete fields.currentStep;
+  return invokeBackend<PersistedActionItem>("board.item_update", { projection: "lens", id, patch: fields, ...options });
 }
 
 /**
@@ -1796,10 +1882,12 @@ export async function deleteActionItem(
   id: string,
   options: { delete_threads?: boolean } = {},
 ): Promise<boolean> {
-  return invokeBackend<boolean>("projects.action_item_delete", {
+  const result = await invokeBackend<BoardResult<{id:string; deleted:boolean}>>("board.item_delete", {
     id,
-    ...(options.delete_threads !== undefined ? { delete_threads: options.delete_threads } : {}),
+    ...(options.delete_threads !== undefined ? { deleteThreads: options.delete_threads } : {}),
   });
+  if (!result.ok) throw new Error(result.message);
+  return result.id === id && result.deleted;
 }
 
 export async function listActionItemAssociations(
@@ -1814,6 +1902,10 @@ export async function listActionItemAssociations(
  * seconds, unlike the legacy projects.action_item_updates_list projection. */
 export interface BoardLink {
   id: string;
+  origin?: "auto" | "manual";
+  rule?: string;
+  docState?: "draft" | "complete";
+  removable?: boolean;
   fromId: string;
   kind: string;
   toType: string;
@@ -1823,6 +1915,21 @@ export interface BoardLink {
   metadata: Record<string, unknown>;
   createdAt: number;
   updatedAt: number;
+}
+
+export type ManualBoardLink = Pick<BoardLink, "kind" | "toType" | "toRef"> & {
+  toVersion?: string;
+  metadata?: Record<string, string>;
+};
+
+export async function addBoardLink(input: Omit<ManualBoardLink, "metadata"> & {
+  fromId: string; metadata?: Record<string, string | boolean>;
+  expectedProjectId?: string; expectedUpdatedAt?: number;
+}) {
+  const result = await invokeBackend<BoardLink | { ok: false; message: string }>(
+    "board.link_add", { ...input, origin: "manual" });
+  if ("ok" in result) throw new Error(result.message);
+  return result;
 }
 
 export interface BoardReviewRound {
@@ -1848,6 +1955,32 @@ export interface BoardEvent {
   createdAt: number;
 }
 
+export interface ProjectSyncConfig {
+  pluginId: string;
+  mode: "local_only" | "egregore_sync" | "self_hosted";
+  conflictsCount: number;
+  lastSyncMs: number | null;
+  replicaStatus: string | null;
+}
+export interface ProjectClosePolicy {
+  earlOnlyKinds: string[];
+  pmAllowedKinds: string[];
+  earlCanCloseAnything: boolean;
+}
+
+export function getSyncConfig(pluginId: string) {
+  return invokeBackend<BoardResult<ProjectSyncConfig>>("board.sync_config_get", { pluginId });
+}
+export function setSyncConfig(pluginId: string, mode: ProjectSyncConfig["mode"]) {
+  return invokeBackend<BoardResult<ProjectSyncConfig>>("board.sync_config_set", { pluginId, mode });
+}
+export function getClosePolicy(projectId: string) {
+  return invokeBackend<BoardResult<{ projectId: string; policy: ProjectClosePolicy }>>("board.close_policy_get", { projectId });
+}
+export function setClosePolicy(projectId: string, policy: ProjectClosePolicy) {
+  return invokeBackend<BoardResult<{ projectId: string; policy: ProjectClosePolicy }>>("board.close_policy_set", { projectId, policy });
+}
+
 export function listBoardLinks(itemId: string) {
   return invokeBackend<{ links: BoardLink[] }>("board.links_list", { itemId });
 }
@@ -1858,6 +1991,84 @@ export function listReviewRounds(itemId: string) {
 
 export function listBoardEvents(itemId: string) {
   return invokeBackend<{ events: BoardEvent[] }>("board.events_list", { itemId, limit: 500 });
+}
+
+/** Condensed, redacted producer output; never a raw hook envelope. */
+export interface BoardActivityEvent {
+  eventId: string;
+  timestampMs: number;
+  agentId: string;
+  kind: string;
+  summary: string;
+  detailLines?: string[];
+  exitCode?: number;
+  durationMs?: number;
+  testTotals?: { passed: number; failed: number };
+}
+
+export interface BoardUnattributedItem {
+  id: string;
+  kind: string;
+  label: string;
+  pathOrRef: string;
+  agentId: string;
+  seenAtMs: number;
+  reason: string;
+}
+
+export interface BoardStartConflict {
+  itemId: string;
+  ref: string;
+  title: string;
+  agentId: string;
+}
+
+export function listBoardActivity(input: { itemId: string; cursor?: string; limit?: number; kinds?: string[] }) {
+  return invokeBackend<{ events: BoardActivityEvent[]; nextCursor: string | null }>("board.activity_list", input);
+}
+
+export function removeBoardLink(input: { itemId: string; linkId: string; suppressAuto?: boolean }) {
+  return invokeBackend<{ removed: boolean; tombstone?: unknown }>("board.link_remove", input);
+}
+
+type BoardResult<T = unknown> = ({ ok: true } & T) |
+  { ok: false; code: string; message: string; conflict?: BoardStartConflict | null };
+
+export function startBoardItem(input: { itemId: string; agentId?: string; parkCurrentItemId?: string }) {
+  return invokeBackend<BoardResult>("board.item_start", input);
+}
+
+export function pauseBoardItem(input: { itemId: string; reason?: string }) {
+  return invokeBackend<BoardResult>("board.item_pause", input);
+}
+
+export function closeBoardItem(input: { itemId: string; reason?: string; expectedUpdatedAt: number; expectedProjectId: string }) {
+  return invokeBackend<BoardResult<{canonicalItem: ActionItemsListResult["items"][number] | null}>>("board.item_close", input);
+}
+
+export function requestBoardSwitch(input: { fromItemId: string; toItemId: string; agentId: string; reason?: string }) {
+  return invokeBackend<unknown>("board.switch_request", input);
+}
+
+type NudgePause = { agentId: string; paused: boolean; untilMs: number | null; updatedAt: number | null };
+
+export function getNudgePause(agentId: string) {
+  return invokeBackend<NudgePause>("board.nudge_pause_get", { agentId });
+}
+
+export function setNudgePause(input: { agentId: string; paused: boolean; untilMs?: number }) {
+  return invokeBackend<BoardResult<NudgePause>>("board.nudge_pause_set", input);
+}
+
+export function listBoardUnattributed(input: { includeWithinGrace?: boolean; limit?: number } = {}) {
+  return invokeBackend<{ items: BoardUnattributedItem[] }>("board.unattributed_list", input);
+}
+
+export function resolveBoardUnattributed(input: { id: string } & (
+  | { action: "link"; itemId: string }
+  | { action: "dismiss"; itemId?: never }
+)) {
+  return invokeBackend<BoardResult>("board.unattributed_resolve", input);
 }
 
 export async function listActionItemUpdates(
@@ -2686,7 +2897,7 @@ export async function updateProject(
       | "trust_policy"
       | "metadata"
     >
-  > & { expected_status_revision?: number },
+  > & { expected_status_revision?: number; expected_metadata?: Project["metadata"] },
 ): Promise<Project> {
   return invokeBackend<Project>("projects.update_project", { project_id, ...patch });
 }

@@ -482,9 +482,30 @@ describe("ExplorerSurface file-owned opens", () => {
     mockOpenPaths = [notesPath];
   };
 
+  it("a fresh desktop pane stays closed through reveal, file opens and explicit close", () => {
+    const view = render(<FaceHarness />);
+    const tree = () => screen.queryByRole("region", { name: "File tree" });
+    expect(tree()).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Rail Files shortcut" }));
+    expect(tree()).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "All files" }));
+    expect(tree()).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Hide file tree" }));
+    expect(tree()).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "All files" }));
+    openNotes();
+    view.rerender(<FaceHarness />);
+    expect(tree()).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Hide file tree" }));
+    fireEvent.click(screen.getByRole("button", { name: "Rail Files shortcut" }));
+    expect(tree()).toBeNull();
+  });
+
   it("desktop keeps one tree beside the draft even when Files is revealed again", () => {
     openNotes();
     render(<FaceHarness />);
+    expect(screen.queryByRole("region", { name: "File tree" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Show file tree" }));
     const tree = screen.getByRole("region", { name: "Project files" });
     const draft = screen.getByRole("textbox", { name: "Draft text" });
     fireEvent.change(draft, { target: { value: "unsaved" } });
@@ -499,6 +520,7 @@ describe("ExplorerSurface file-owned opens", () => {
     info.kind = "remote";
     pickFilePath.mockResolvedValueOnce("/uploads/my notes.md");
     render(<FaceHarness />);
+    fireEvent.click(screen.getByRole("button", { name: "All files" }));
     fireEvent.click(screen.getByRole("button", { name: "Upload file" }));
     await waitFor(() => expect(selectOpenFile).toHaveBeenCalledExactlyOnceWith("/uploads/my notes.md"));
     expect(requestExplorerFileOpenMock).not.toHaveBeenCalled();
@@ -652,6 +674,7 @@ describe("ExplorerSurface file-owned opens", () => {
   it("regression v5a: the tree can sit beside an open file and close again", () => {
     openNotes();
     render(<FaceHarness />);
+    fireEvent.click(screen.getByRole("button", { name: "Show file tree" }));
     const side = screen.getByRole("region", { name: "File tree" });
     expect(within(side).getByRole("region", { name: "Project files" })).toBeTruthy();
     expect(screen.getByRole("region", { name: "Open file" })).toBeTruthy();

@@ -7,7 +7,8 @@
 // - decision: an open decision of the project's Decisions board (it awaits
 //   the person's answer by definition);
 // - ticket: a ticket assigned to the person whose status is not terminal
-//   (not done, not dropped), including one in review with them;
+//   (not done, not dropped), including one in review with them. Ready routes
+//   to the closer, not the builder: PM-only handoffs do not wait on Owner;
 // - discussion: an open thread on an open ticket whose latest entry was
 //   ADDRESSED TO the person (one of its recipients is the person) and that
 //   they have not answered since (it is still the latest entry). An agent's
@@ -176,6 +177,8 @@ function nowFirstLine(description: string): string {
 }
 
 function ticketAction(ticket: ActionableTicket): { action: ActionableAction; reason: string; why: string } {
+  if (ticket.status === "ready" || ticket.status === "ready_for_earl")
+    return { action: "review", reason: "Ready for Earl", why: "Ready for Earl: check the changes and accept or send back" };
   if (kindOf(ticket) === "review") return { action: "review", reason: "In review with you", why: "In review with you: review this build" };
   // The ticket's own words ask for an install (the board's Now line).
   if (/\binstall\b/i.test(nowLine(ticket.description))) return { action: "install", reason: "Assigned to you", why: "Assigned to you: it waits for your install" };
@@ -204,7 +207,9 @@ export function installWindowReviewMetadata(ticket: ActionableTicket, decision: 
 /** One ticket rule for the Overview, Projects Center and the Action Board. */
 export function ticketWaitsOnPerson(ticket: ActionableTicket, now: number): boolean {
   const kind = kindOf(ticket);
-  if (TERMINAL.has(kind) || !isPersonAssignee(ticket.assignee.id)) return false;
+  if (TERMINAL.has(kind) || ticket.status === "ready_for_pm") return false;
+  if (ticket.status === "ready" || ticket.status === "ready_for_earl") return true;
+  if (!isPersonAssignee(ticket.assignee.id)) return false;
   const metadata = ticket.metadata;
   const fullNow = nowLine(ticket.description);
   const firstNow = nowFirstLine(ticket.description);

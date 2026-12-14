@@ -1116,7 +1116,8 @@
   }
 
   .lens-create-project-body {
-    max-height: 70vh;
+    min-height: 0;
+    max-height: min(70vh, calc(100dvh - 12rem));
     overflow-y: auto;
     padding: var(--lens-space-5) var(--lens-space-6);
   }
@@ -1252,8 +1253,42 @@
     outline: none;
   }
 
+  .lens-create-project-covers {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: var(--lens-space-2);
+  }
+
+  .lens-create-project-covers button {
+    appearance: none;
+    overflow: hidden;
+    padding: 0 0 var(--lens-space-1);
+    background: var(--lens-bg-secondary);
+    color: var(--lens-text-secondary);
+    font-size: var(--lens-text-xs);
+    border: 0;
+    border-radius: var(--lens-radius-md);
+    cursor: pointer;
+  }
+
+  .lens-create-project-covers button:is(:hover, [aria-pressed="true"]) {
+    background: color-mix(in srgb, var(--lens-accent) 22%, var(--lens-bg-secondary));
+    color: var(--lens-text-primary);
+  }
+
+  .lens-create-project-covers button[aria-pressed="true"] {
+    box-shadow: 0 0 0 2px var(--lens-accent);
+  }
+
+  .lens-create-project-covers svg {
+    width: 100%;
+    height: 3rem;
+    display: block;
+    margin-bottom: var(--lens-space-1);
+  }
+
   .lens-create-project-section-title {
-    border-bottom: 1px solid;
+    cursor: pointer;
     padding-bottom: var(--lens-space-2);
     font-size: var(--lens-text-sm);
     line-height: 1.45;
@@ -1325,6 +1360,7 @@
 
   .lens-create-project-footer {
     justify-content: space-between;
+    flex-wrap: wrap;
     border-top: 1px solid;
     padding: var(--lens-space-4) var(--lens-space-6);
   }

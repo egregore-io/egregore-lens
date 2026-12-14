@@ -194,11 +194,30 @@ describe("Overview Action Board panel: a list that opens tickets outside itself"
     },
   );
 
-  it("marks a ticket done with its ring, through the store, without opening it", async () => {
+  it("closes a Ready ticket through the guarded Close action without opening the ticket", async () => {
+    const ready = item("a1", { ref: "T-1", title: "Wire it", updatedAt: 3, status: "ready" });
+    backend.table.set("a1", ready);
+    const columns = await domain.listActionColumns("p1");
+    columns.columns.push({ ...columns.columns[0]!, id:"ready", name:"Ready", kind:"review", position:8 });
+    backend.columns.set("p1", columns);
+    const closeBoardItem = vi.fn(async () => {
+      const canonicalItem = { ...ready, status: "done" };
+      backend.table.set("a1", canonicalItem);
+      return { ok:true as const, canonicalItem };
+    });
+    installLensRuntime(createTestRuntime({
+      actionItems: { ...domainActionItemsRuntime(), closeBoardItem },
+      comments: domainCommentsRuntime(),
+      projects: { list: domain.listProjects } as unknown as ReturnType<typeof createTestRuntime>["projects"],
+    }));
     render(<Bridge><Panel initiallyExpanded /></Bridge>);
-    fireEvent.click(await panel().findByRole("button", { name: "Mark Wire it done" }));
-    await waitFor(() => expect(backend.table.get("a1")?.status).toBe("done"));
-    expect(screen.queryByRole("dialog")).toBeNull();
+    await flush();
+    fireEvent.keyDown(await panel().findByRole("button", { name: "More actions for Wire it" }), { key: "Enter" });
+    fireEvent.click(await screen.findByRole("menuitem", { name: /Close/ }));
+    fireEvent.click(await screen.findByRole("button", { name: "Close as Done" }));
+    await waitFor(() => expect(closeBoardItem).toHaveBeenCalledWith({itemId:"a1", expectedProjectId:"p1", expectedUpdatedAt:3}));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(backend.state.updateCalls).toEqual([]);
     expect(backend.table.get("x1")?.status).toBe(EMPTY_DRAFT.status);
   });
 

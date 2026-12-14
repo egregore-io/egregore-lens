@@ -1,0 +1,218 @@
+@layer lens-features {
+  .lens-projects-dashboard-inner[data-glance] > .lens-projects-tab-panel[data-control-layout] { max-inline-size: none; margin-inline: 0; }
+  .pc-workspace {
+    --g: clamp(14px, 1.1cqi, 25px);
+    --p: clamp(20px, 1.65cqi, 36px);
+    --fg: var(--lens-text-primary);
+    --base: var(--lens-bg-secondary);
+    --tile: var(--lens-surface-raised);
+    --m: var(--lens-text-secondary);
+    --blue: color-mix(in srgb, var(--lens-project-blue) 64%, var(--fg));
+    --ink: color-mix(in srgb, var(--lens-project-indigo) 9%, var(--base));
+    --sky1: color-mix(in srgb, var(--lens-project-indigo) 63%, var(--base));
+    --sky2: color-mix(in srgb, var(--lens-project-purple) 72%, var(--fg));
+    --horizon: color-mix(in srgb, var(--lens-project-orange) 47%, var(--fg));
+    --sunlight: var(--lens-md-code);
+    --t0: var(--blue);
+    --t1: color-mix(in srgb, var(--lens-project-purple) 65%, var(--fg));
+    --t2: color-mix(in srgb, var(--lens-project-green) 62%, var(--fg));
+    padding: 0 2.45cqi 2em;
+    color: var(--fg);
+    font-size: clamp(14px, .84cqi, 19px);
+    line-height: 1.45;
+  }
+  [data-pc-accent]:not([data-pc-accent=Default]) .pc-workspace {
+    --sky1: color-mix(in srgb, var(--lens-accent) 63%, var(--base));
+    --sky2: color-mix(in srgb, var(--lens-accent) 72%, var(--fg));
+    --t0: var(--lens-accent);
+  }
+  [data-pc-finish=Outline] .pc-horizon > section { box-shadow: inset 0 0 0 1px var(--lens-border-strong); }
+  .pc-horizon {
+    display: grid;
+    grid-template-columns: 1.5fr 1fr 1.03fr;
+    gap: var(--g);
+    grid-template-areas: "hero hero progress" "active feed people";
+  }
+  .pc-horizon * { box-sizing: border-box; min-width: 0; }
+  .pc-horizon button, .pc-under > details > button {
+    cursor: pointer; background: none; color: inherit; padding: 0; border: 0; font: inherit; text-align: left;
+  }
+  .pc-horizon :is(button,h2,.by,.eyebrow,.legend), .pc-under > details > button {
+    display: flex; align-items: center; gap: .7em;
+  }
+  .pc-horizon button:hover, .pc-under > details > button:hover { color: var(--blue); }
+  .pc-horizon svg { flex-shrink: 0; }
+  .pc-workspace .person {
+    display: inline-flex; align-items: center; gap: 5px; vertical-align: middle; font-weight: 500;
+    border-radius: calc(var(--lens-radius-xl) / 2); background: color-mix(in srgb,var(--tone) 18%,transparent);
+    color: color-mix(in srgb,var(--tone) 46%,var(--fg)); white-space: nowrap; padding: .2em .55em;
+    font-size: .85em; max-width: 100%;
+  }
+  .pc-workspace .person > span { overflow: hidden; text-overflow: ellipsis; }
+  .pc-workspace .person svg { width: 1.04em; height: 1.04em; flex: none; }
+  .pc-horizon :is(h2,p) { margin: 0; }
+  .pc-horizon h2 { font-weight: 680; }
+  .pc-horizon .caption h2 {
+    display: block; font-size: clamp(36px,3.35cqi,78px); letter-spacing: -.056em;
+    line-height: 1.025; margin: .5em 0 .3em; max-width: 9ch; text-wrap: balance; font-weight: 750;
+  }
+  .pc-horizon .caption p, .pc-horizon button, .pc-horizon .eyebrow span { overflow-wrap: anywhere; }
+  .pc-horizon .eyebrow { flex-wrap: wrap; }
+  .pc-horizon .second b { min-width: 0; }
+  .pc-horizon .second small { flex: none; }
+  .pc-horizon .member small { margin-left: auto; text-align: end; }
+  .pc-horizon .log > span { flex: 1; }
+  .pc-horizon .log .summary { display: block; margin-top: .25em; font-size: .96em; line-height: 1.4; color: var(--lens-text-readable); }
+  .pc-horizon .member:disabled { cursor: default; }
+  .pc-horizon .moreRows { color: var(--blue); font-size: .9em; font-weight: 550; margin-top: .9em; padding: .28em 0; }
+  .pc-horizon .progress h2 { flex-wrap: wrap; }
+  .pc-under { display: flex; margin-block: var(--g); gap: var(--g); align-items: start; }
+  .pc-under > details, .pc-workspace > details { min-width: 0; flex: 1; border-radius: calc(var(--lens-radius-xl) * 1.5); background: var(--base); }
+  .pc-under > details > summary, .pc-workspace > details > summary { padding: 1em var(--p); cursor: pointer; }
+  .pc-under > details > button { padding: .6em var(--p); width: 100%; overflow-wrap: anywhere; }
+  .pc-under > details > button .person { margin-inline-start: auto; }
+  .pc-under > details > :is(section,p), .pc-workspace > details > div { padding: 0 var(--p) var(--p); }
+  .pc-under > details > summary::marker, .pc-workspace > details > summary::marker { color: var(--m); }
+  .pc-workspace > .lens-glance-page { margin-top: var(--g); }
+  .pc-workspace > details.pc-project-details { background: transparent; }
+  .pc-workspace > details.pc-project-details > summary {
+    padding: .6em 0; color: var(--m); font-size: .84em; list-style: none;
+    display: flex; flex-wrap: wrap; align-items: center; gap: .6em 1.2em;
+  }
+
+  .pc-horizon > section { background: var(--base); border-radius: clamp(18px,1.55cqi,32px); padding: var(--p); }
+  .pc-horizon .vista { grid-area: hero; isolation: isolate; position: relative; background: var(--ink); overflow: hidden; padding: 0; display: flex; flex-direction: column; justify-content: space-between; }
+  .pc-horizon .sky { position: absolute; right: 0; top: 0; height: 100%; width: 76%; z-index: -2; }
+  .pc-horizon .vista:before { content: ''; position: absolute; inset: 0; background: linear-gradient(90deg,var(--ink) 24%,transparent 66%),linear-gradient(0deg,var(--ink),transparent 22%); z-index: -1; }
+  .pc-horizon .caption { padding: clamp(26px,2.3cqi,52px); }
+  .pc-horizon .eyebrow { font-weight: 550; color: var(--horizon); font-size: .95em; }
+  .pc-horizon .eyebrow b { background: color-mix(in srgb,currentColor 12%,transparent); padding: .08em .58em; border-radius: 2em; }
+  .pc-horizon .caption p { max-width: 51%; color: var(--lens-text-readable); font-size: 1.04em; }
+  .pc-horizon .by { margin-top: 1.1em; }
+  .pc-horizon .review { background: var(--fg); color: var(--base); font-weight: 620; font-size: .95em; border-radius: 3em; padding: .78em 1.3em; gap: 1.4em; margin-top: 1.8em; }
+  .pc-horizon .second { padding: 1.25em clamp(26px,2.3cqi,52px); background: color-mix(in srgb,var(--lens-bg-primary) 28%,transparent); gap: 1em; width: 100%; }
+  .pc-horizon .second svg:first-child { color: var(--lens-md-code); }
+  .pc-horizon .second svg:last-child,.pc-horizon .member i { margin-left: auto; }
+  .pc-horizon small { color: var(--m); font-size: .84em; font-weight: 440; letter-spacing: 0; }
+  .pc-horizon .person { font-size: .85em; white-space: nowrap; padding: .2em .55em; }
+  .pc-horizon h2 { font-size: 1.25em; letter-spacing: -.035em; justify-content: space-between; margin-bottom: .8em; }
+  .pc-horizon h2 small { font-size: .67em; }
+  .pc-horizon .progress { grid-area: progress; display: flex; flex-direction: column; background: linear-gradient(145deg,color-mix(in srgb,var(--lens-project-indigo) 10%,var(--base)),var(--base)); }
+  .pc-horizon .meter { margin: auto; position: relative; width: min(66%,12.7cqi); display: grid; place-items: center; }
+  .pc-horizon .meter svg { width: 100%; transform: rotate(-90deg); }
+  .pc-horizon .meter>div { position: absolute; display: grid; text-align: center; }
+  .pc-horizon .meter strong { letter-spacing: -.08em; line-height: 1.15; font-size: clamp(26px,2.15cqi,50px); }
+  .pc-horizon sup { font-size: .47em; margin-left: 3px; letter-spacing: 0; }
+  .pc-horizon .meter small { font-size: .76em; }
+  .pc-horizon circle.rim,.pc-horizon circle.arc { stroke-width: 11; fill: none; stroke: var(--tile); }
+  .pc-horizon circle.arc { stroke: var(--tone); stroke-linecap: round; }
+  .pc-horizon .t0 { --tone: var(--t0); }
+  .pc-horizon .t1 { --tone: var(--t1); }
+  .pc-horizon .t2 { --tone: var(--t2); }
+  .pc-horizon i { width: .55em; height: .55em; border-radius: 50%; background: var(--tone); display: inline-block; flex-shrink: 0; }
+  .pc-horizon .legend { padding: .38em 0; width: 100%; font-size: .95em; }
+  .pc-horizon .meter+.legend { margin-top: 1em; }
+  .pc-horizon .legend b,.pc-horizon .log small { margin-left: auto; }
+  .pc-horizon .active { grid-area: active; }
+  .pc-horizon .people { grid-area: people; }
+  .pc-horizon .updates { grid-area: feed; }
+  .pc-horizon >section:not(.vista):not(.progress) { display: grid; grid-template-rows: auto repeat(4,1fr) auto; }
+  .pc-horizon .task,.pc-horizon .member,.pc-horizon .log { width: 100%; padding: .52em 0; gap: .9em; }
+  .pc-horizon .task { display: grid; grid-template-columns: auto 1fr 6em minmax(5em,auto); }
+  .pc-horizon .glyph { padding: .72em; display: grid; color: var(--blue); background: color-mix(in srgb,var(--blue) 11%,transparent); border-radius: calc(var(--lens-radius-xl) + 1px); }
+  .pc-horizon .what small { display: block; margin-top: 3px; }
+  .pc-horizon .what b,.pc-horizon .second b { font-weight: 560; }
+  .pc-horizon .what { min-width: 0; }
+  .pc-horizon .what b, .pc-horizon .second b, .pc-horizon .caption p { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .pc-horizon .state { display: flex; align-items: center; gap: .45em; color: var(--tone); font-size: .84em; }
+  .pc-horizon .task .person { justify-self: end; }
+  .pc-horizon .log { align-items: center; font-size: .93em; position: relative; }
+  .pc-horizon .log small { float: right; }
+  .pc-horizon .log:not(:last-child):after { content: ''; position: absolute; left: .23em; top: 62%; bottom: -40%; width: 1px; background: var(--lens-border-subtle); }
+  .pc-horizon .member { gap: 1em; }
+  .pc-horizon .member i { box-shadow: 0 0 0 4px color-mix(in srgb,var(--tone) 9%,transparent); }
+  @container project-glance (max-width:1500px){
+    .pc-horizon { grid-template-columns: 1.42fr 1fr 1fr; }
+    .pc-horizon .task { grid-template-columns: auto 1fr 6em; gap: 0 10px; }
+    .pc-horizon .task .person { grid-column: 3; grid-row: 1/3; }
+    .pc-horizon .glyph { grid-row: 1/3; }
+    .pc-horizon .state { grid-column: 2; }
+    .pc-horizon .what small { display: none; }
+    .pc-horizon .sky { width: 80%; }
+    .pc-horizon .caption p { max-width: 44%; }
+    .pc-horizon .meter { width: min(75%,205px); }
+  }
+  @container project-glance (max-width:1100px){
+    .pc-horizon { grid-template-columns: 1.14fr 1fr; grid-template-areas: "hero hero" "active progress" "feed people"; }
+    .pc-horizon .sky { width: 73%; }
+    .pc-horizon .meter { width: 165px; }
+    .pc-horizon .what small { display: block; }
+    .pc-horizon .task { padding: .95em 0; }
+    .pc-horizon .what small { display: none; }
+    .pc-horizon .caption p { max-width: 46%; }
+  }
+  @container project-glance (max-width:730px){
+    .pc-horizon { grid-template-columns: 100%; grid-template-areas: "hero" "progress" "active" "feed" "people"; }
+    .pc-horizon .sky { width: 92%; right: -10%; }
+    .pc-horizon .caption { padding: 22px; }
+    .pc-horizon .caption p { max-width: 49%; }
+    .pc-horizon .caption h2 { font-size: clamp(29px,6cqi,37px); }
+    .pc-horizon .second { padding: 16px 22px; font-size: .93em; }
+    .pc-horizon .second small { display: none; }
+    .pc-horizon .progress { display: grid; grid-template-columns: 34% 1fr; gap: 0 18px; }
+    .pc-horizon .progress h2 { grid-column: 1/-1; }
+    .pc-horizon .meter { grid-row: 2/5; width: min(100%,155px); }
+    .pc-horizon .meter+.legend { margin: 0; }
+    .pc-horizon .meter strong { font-size: clamp(21px,5cqi,30px); }
+    .pc-horizon .meter small { font-size: 10px; }
+    .pc-horizon .legend { font-size: .9em; }
+    .pc-horizon .task { grid-template-columns: auto 1fr 6em; }
+    .pc-horizon .vista:before { background: linear-gradient(90deg,var(--ink) 15%,transparent 80%),linear-gradient(0deg,var(--ink),transparent 30%); }
+  }
+  @container project-glance (max-width:495px){
+    .pc-horizon .sky { width: 100%; height: 79%; top: 0; right: -14%; }
+    .pc-horizon .vista:before { background: linear-gradient(90deg,var(--ink),transparent 85%),linear-gradient(0deg,var(--ink) 21%,transparent 50%); }
+    .pc-horizon .caption { padding: 20px; }
+    .pc-horizon .caption h2 { font-size: clamp(24px,7cqi,32px); margin-top: .8em; }
+    .pc-horizon .caption p { max-width: 61%; font-size: 13px; }
+    .pc-horizon .by small { font-size: 11px; }
+    .pc-horizon .review { margin-top: 1.25em; }
+    .pc-horizon .second { padding: 15px 20px; gap: 8px; }
+    .pc-horizon .legend { font-size: 12px; gap: 6px; }
+    .pc-horizon .progress { gap: 0 12px; padding: 16px; }
+    .pc-horizon .meter strong { font-size: 20px; }
+    .pc-horizon .task { grid-template-columns: 1fr auto; }
+    .pc-horizon .glyph { display: none; }
+    .pc-horizon .task .person { grid-column: 2; }
+    .pc-horizon .state { grid-column: 1; }
+    .pc-horizon .member { padding: .65em 0; }
+  }
+  .pc-horizon .state-waiting { --tone: var(--lens-md-code); }
+  .pc-horizon .moreRows { grid-row: 6; align-self: end; }
+  .pc-horizon .progress .meter { grid-row: 2 / 5; }
+  .pc-horizon .progress .legend { overflow-wrap: anywhere; }
+  .pc-horizon .progress .legend b { white-space: nowrap; }
+  .pc-horizon .task > :last-child { max-width: 8em; justify-self: end; }
+  @container projects-dashboard (max-width: 730px) {
+    .pc-workspace { padding-inline: 14px; }
+    .pc-under { display: grid; grid-template-columns: minmax(0,1fr); }
+  }
+  @container project-glance (max-width: 1500px) {
+    .pc-horizon .task > :last-child { grid-column: 3; grid-row: 1/3; }
+  }
+  @container project-glance (max-width: 620px) {
+    .pc-horizon >section:not(.vista):not(.progress) { grid-template-rows: auto; }
+    .pc-horizon .moreRows { grid-row: auto; }
+    .pc-horizon .task { grid-template-columns: 1fr minmax(0,auto); padding: .72em 0; }
+    .pc-horizon .task > :last-child { grid-column: 2; max-width: 7em; }
+    .pc-horizon .glyph { display: none; }
+    .pc-horizon .state { grid-column: 1; }
+    .pc-horizon .log { padding: .8em 0; }
+  }
+  .lens-glance-page > [data-pc-width] { min-width: 0; }
+  .lens-glance-page > [data-pc-width]:empty { display: none; }
+  @container project-glance (min-width: 750px) {
+    .lens-glance-page[data-arranged] { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); }
+    .lens-glance-page > [data-pc-width=full] { grid-column: 1/-1; }
+  }
+}

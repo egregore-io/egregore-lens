@@ -1093,3 +1093,70 @@ def test_project_status_receipt_survives_an_unrelated_edit_and_is_single_use(tmp
     assert restored.status_revision == receipt.status_revision + 1
     with pytest.raises(RuntimeError, match="status changed"):
         update(status="active", expected_status_revision=receipt.status_revision)
+
+
+def test_project_setup_creation_rejects_duplicate_normalized_names(tmp_path, monkeypatch):
+    _wire_db(tmp_path, monkeypatch)
+    from lens.domains.projects.crud import create_project_impl, list_projects_impl
+    from lens.schemas import CreateProjectArgs
+
+    handle = _FakeHandle()
+    first = _run(create_project_impl(CreateProjectArgs(
+        name="Étoile du Nord", purpose="  Find north  ", cover="Relay",
+        icon="star", color="blue",
+    ), handle))
+    assert first.purpose == "Find north"
+    assert first.metadata == {"cover": "Relay"}
+    assert (first.icon, first.color) == ("star", "blue")
+    with pytest.raises(RuntimeError, match="already exists"):
+        _run(create_project_impl(CreateProjectArgs(name="  ÉTOILE   DU nORd "), handle))
+    result = _run(list_projects_impl(handle))
+    assert [project.id for project in result.projects] == [first.id]
+
+
+def test_project_setup_is_shallow_and_does_not_launch_or_link(tmp_path, monkeypatch):
+    _wire_db(tmp_path, monkeypatch)
+    from lens.domains.projects.service import ProjectsService
+    from lens.domains.projects.crud import list_projects_impl
+
+    service = ProjectsService()
+    assert "projects.discover_project_setup" in _REGISTRY
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("PATH", str(tmp_path))
+    tools = tmp_path / "codex"
+    ran = tmp_path / "unexpected"
+    tools.write_text(f"#!/bin/sh\necho called > '{ran}'\n")
+    tools.chmod(0o755)
+    projects = tmp_path / "Projects"
+    (projects / "Overview" / "Nested").mkdir(parents=True)
+    (projects / ".private").mkdir()
+    (projects / "symlink").symlink_to(tmp_path, target_is_directory=True)
+    (projects / "note.md").touch()
+    handle = _FakeHandle()
+    result = _run(service.discover_project_setup(handle))
+    assert result.harnesses == ["codex"]
+    assert result.folders == [str(projects / "Overview")]
+    assert not ran.exists()
+    assert not _run(list_projects_impl(handle)).projects
+
+def test_project_theme_save_cannot_overwrite_concurrent_cover_change(tmp_path, monkeypatch):
+    _wire_db(tmp_path, monkeypatch)
+    from lens.domains.projects.crud import create_project_impl, update_project_impl
+    from lens.schemas import CreateProjectArgs, UpdateProjectArgs
+
+    handle = _FakeHandle()
+    project = _run(create_project_impl(CreateProjectArgs(name="Atlas"), handle))
+
+    def save(view, **values):
+        return _run(update_project_impl(UpdateProjectArgs(
+            project_id=project.id,
+            metadata={**view.metadata, **values},
+            expected_metadata=view.metadata,
+        ), handle))
+
+    initial = save(project, cover="Relay")
+    other_window = save(initial, cover="Forest")
+    with pytest.raises(RuntimeError, match="project settings changed"):
+        save(initial, appearance={"layout": "library"})
+    saved = save(other_window, appearance={"layout": "library"})
+    assert saved.metadata["cover"] == "Forest"

@@ -10,6 +10,7 @@ import {
   type ReactNode,
 } from "react";
 import { Code2 } from "lucide-react";
+import { MermaidFence } from "./MermaidFence";
 import { useLensRuntimeOptional } from "@/runtime";
 import { toast } from "@/stores/toasts";
 import { useLayoutPortOptional } from "@/stores/workbench/layout/layoutStore";
@@ -119,6 +120,27 @@ export function ChatCodeBlock(props: ChatCodeBlockProps) {
   const gutterDigits = String(lines.length).length;
   const runLanguage = resolveOperatorRunLanguage(languageName, code);
 
+  const renderSource = () => (
+    <pre className="lens-chat-code-block">
+      <code
+        className={className}
+        data-language={languageName || undefined}
+        style={{ "--code-gutter": `${gutterDigits}ch` } as CSSProperties}
+        {...codeProps}
+      >
+        {lines.map((line, index) => (
+          <span className="lens-chat-code-line" key={index}>
+            <span aria-hidden="true" className="lens-chat-code-lineno">
+              {index + 1}
+            </span>
+            <span className="lens-chat-code-linebody">
+              {line.length > 0 ? line : "\n"}
+            </span>
+          </span>
+        ))}
+      </code>
+    </pre>
+  );
   return (
     <div className="lens-chat-code" data-language={languageName || undefined}>
       <div className="lens-chat-code__head">
@@ -152,25 +174,9 @@ export function ChatCodeBlock(props: ChatCodeBlockProps) {
           {copied ? "Copied" : "Copy"}
         </button>
       </div>
-      <pre className="lens-chat-code-block">
-        <code
-          className={className}
-          data-language={languageName || undefined}
-          style={{ "--code-gutter": `${gutterDigits}ch` } as CSSProperties}
-          {...codeProps}
-        >
-          {lines.map((line, index) => (
-            <span className="lens-chat-code-line" key={index}>
-              <span aria-hidden="true" className="lens-chat-code-lineno">
-                {index + 1}
-              </span>
-              <span className="lens-chat-code-linebody">
-                {line.length > 0 ? line : "\n"}
-              </span>
-            </span>
-          ))}
-        </code>
-      </pre>
+      {languageName === "mermaid"
+        ? <MermaidFence key={code} source={code}>{renderSource()}</MermaidFence>
+        : renderSource()}
     </div>
   );
 }

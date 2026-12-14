@@ -4,6 +4,7 @@ import { Button, Input, TooltipProvider } from "@/ui/design/primitives";
 import type { ProjectDetail } from "@/ui/extensions/host";
 import { OverviewWidgetFrame } from "./OverviewWidgetFrame";
 import { CopyPathButton } from "./copyPathButton";
+import { repoWorkspaceKey } from "./projectRepoReads";
 import { RepoBranches } from "./repoBranches";
 
 export type WorkspaceResource = ProjectDetail["resources"][number];
@@ -129,6 +130,7 @@ export function ProjectReposPanel({
   onLinkPath(path: string): Promise<FolderLinkOutcome>;
 }) {
   const workspaces = linkedWorkspaces ?? [];
+  const linkedKey = repoWorkspaceKey(workspaces);
   const baseId = useId();
   const errorId = `${baseId}-error`;
   const [open, setOpen] = useState(false);
@@ -263,7 +265,7 @@ export function ProjectReposPanel({
                 >
                   <WorkspaceChip workspace={workspace} onDetach={onDetach} />
                   {/* C44 repo branches (repoBranches.tsx): a linked repo's branches and owners. */}
-                  <RepoBranches workspace={workspace} workspaces={workspaces} onLinkPath={onLinkPath} />
+                  <RepoBranches workspace={workspace} linkedKey={linkedKey} workspaces={workspaces} onLinkPath={onLinkPath} />
                 </li>
               ))}
             </ul>

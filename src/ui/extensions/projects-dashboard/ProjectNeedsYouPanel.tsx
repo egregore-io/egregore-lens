@@ -1,11 +1,18 @@
 import { DecisionNotificationMark } from "./DecisionNotificationMark";
-import { useCallback, useId, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
+import { LENS_PROJECTS_REFRESH_EVENT } from "@/lib/protocol";
 import { History, RotateCw, Star, TriangleAlert, Undo2 } from "lucide-react";
 import { LoadingPlaceholder, StatusBadge } from "@/ui/design/patterns";
 import { Button, Disclosure, Tooltip, TooltipProvider } from "@/ui/design/primitives";
-import { NeedsYouGroupHeading, WaitingAgentGroup, type ProjectDetail } from "@/ui/extensions/host";
+import {
+  DecisionChip,
+  indexProjectDocs,
+  NeedsYouGroupHeading,
+  WaitingAgentGroup,
+  type ProjectDetail,
+} from "@/ui/extensions/host";
 import { formatRelativeTime } from "@/ui/design/utils/relativeTime";
-import { DecisionAnswerCard } from "./DecisionAnswerCard";
+import { DecisionAnswerCard, DecisionTicketRefs, DecisionOrigins, type DecisionOrigin } from "./DecisionAnswerCard";
 import { OverviewWidgetFrame } from "./OverviewWidgetFrame";
 import { HomeConsolePanel } from "./projectsConsolePanel";
 import {
@@ -39,22 +46,114 @@ export type DecisionDiscussRender = (decision: AdmittedDecision) => ReactNode;
 /** No host sender: an answer is recorded and nobody is told. */
 const useNoNoteSender: UseDecisionNoteSender = () => null;
 
+/** The pages citing each decision alias (C-075), or none known. */
+export type DecisionOriginsByRef = ReadonlyMap<string, readonly DecisionOrigin[]>;
+const NO_ORIGINS: DecisionOriginsByRef = new Map();
+
+function originFrom(raw: unknown): DecisionOrigin | null {
+  if (!raw || typeof raw !== "object") return null;
+  const row = raw as Record<string, unknown>;
+  if (typeof row.slug !== "string" || !row.slug || typeof row.title !== "string") return null;
+  return Object.freeze({
+    kind: typeof row.kind === "string" ? row.kind : "docs",
+    slug: row.slug,
+    title: row.title.trim() || row.slug,
+    ...(typeof row.path === "string" ? { path: row.path } : {}),
+    ...(typeof row.section === "string" ? { section: row.section } : {}),
+  });
+}
+
+/**
+ * Lane A2's decision backlinks (alias to the pages that cite it, newest page first),
+ * admitted as plain rows. Reads `readProjectDecisionBacklinks`' `{ backlinks }` and the
+ * docs index's `{ decision_backlinks }` alike; a result with neither gives no origins.
+ */
+export function decisionOriginsFromIndex(index: unknown): DecisionOriginsByRef {
+  const row = index && typeof index === "object" ? (index as { backlinks?: unknown; decision_backlinks?: unknown }) : null;
+  const raw = row ? (row.backlinks ?? row.decision_backlinks) : null;
+  if (!raw || typeof raw !== "object") return NO_ORIGINS;
+  const byRef = new Map<string, readonly DecisionOrigin[]>();
+  for (const [ref, rows] of Object.entries(raw as Record<string, unknown>)) {
+    if (!Array.isArray(rows)) continue;
+    const origins = rows.map(originFrom).filter((origin): origin is DecisionOrigin => origin !== null);
+    if (origins.length) byRef.set(ref, Object.freeze(origins));
+  }
+  return byRef;
+}
+
+/** Reads a project's decision backlinks: lane A2's `readProjectDecisionBacklinks(projectId)`. */
+export type DecisionBacklinksReader = (projectId: string) => Promise<unknown>;
+
+/** Until the host's backlinks reader is passed in: the docs index, which also carries `decision_backlinks`. */
+const readBacklinksFromIndex: DecisionBacklinksReader = (projectId) => indexProjectDocs(projectId);
+
+/** "From <page>" for a project's decisions: read once, and again when the project changes. */
+export function useDecisionOrigins(
+  projectId: string | null | undefined,
+  readBacklinks: DecisionBacklinksReader = readBacklinksFromIndex,
+): DecisionOriginsByRef {
+  const [state, setState] = useState<{ projectId: string; origins: DecisionOriginsByRef } | null>(null);
+  useEffect(() => {
+    if (!projectId) return undefined;
+    let live = true;
+    const read = () => {
+      void Promise.resolve()
+        .then(() => readBacklinks(projectId))
+        .then(
+          (index) => {
+            if (live) setState({ projectId, origins: decisionOriginsFromIndex(index) });
+          },
+          () => undefined,
+        );
+    };
+    read();
+    const onChanged = (event: Event) => {
+      const detail = (event as CustomEvent<unknown>).detail;
+      const id = detail && typeof detail === "object" ? (detail as { id?: unknown }).id : undefined;
+      if (typeof id !== "string" || id === projectId) read();
+    };
+    window.addEventListener(LENS_PROJECTS_REFRESH_EVENT, onChanged);
+    return () => {
+      live = false;
+      window.removeEventListener(LENS_PROJECTS_REFRESH_EVENT, onChanged);
+    };
+  }, [projectId, readBacklinks]);
+  return state && state.projectId === projectId ? state.origins : NO_ORIGINS;
+}
+
+type OriginProps = {
+  /** The pages citing a decision; absent: no "From" line. */
+  originsFor?: (ref: string) => readonly DecisionOrigin[] | undefined;
+  /** Open a citing page; absent: the page names are plain text. */
+  onOpenOrigin?: (origin: DecisionOrigin) => void;
+};
+
 export function ProjectNeedsYouPanel({
   decisions,
+  tickets,
   projectId,
   detail,
   detailWitness,
   discuss,
   useNoteSender,
+  onOpenPage,
+  readDecisionBacklinks,
 }: {
   decisions: ProjectOpenDecisions;
+  tickets?: readonly { id: string; ref?: string | null }[];
   projectId?: string;
   detail?: ProjectDetail | null;
   detailWitness?: ProjectDetailWitness;
   discuss?: DecisionDiscussRender;
   useNoteSender?: UseDecisionNoteSender;
+  /** Open a page that cites a decision ("From <page>"). Absent: the page names are plain text. */
+  onOpenPage?: (origin: DecisionOrigin) => void;
+  /** The host's backlinks reader (`readProjectDecisionBacklinks`); absent: the docs index. */
+  readDecisionBacklinks?: DecisionBacklinksReader;
 }) {
   const baseId = useId();
+  const origins = useDecisionOrigins(projectId, readDecisionBacklinks);
+  const originsFor = useCallback((ref: string) => origins.get(ref), [origins]);
   const headingId = `${baseId}-heading`;
   const requests = useProjectWaitingRequests(projectId, detail, detailWitness);
   const waiting = requests.length > 0;
@@ -63,8 +162,11 @@ export function ProjectNeedsYouPanel({
   const noneOpen = view.state === "current" && count === 0;
   const total = count + requests.length;
   const partial = view.state !== "current";
+  const refs = useMemo(() => tickets && new Map(tickets.flatMap(ticket =>
+    ticket.ref ? [[ticket.id, ticket.ref] as const] : [])), [tickets]);
   return (
     <TooltipProvider>
+      <DecisionTicketRefs.Provider value={refs}>
       {noneOpen && !waiting ? (
         <>
           <DecisionNoticeLine decisions={decisions} />
@@ -72,8 +174,8 @@ export function ProjectNeedsYouPanel({
         </>
       ) : (
         <HomeConsolePanel
-          title={waiting ? "Needs you" : "Open decisions"}
-          meta={waiting ? undefined : "decisions · oldest first"}
+          title={waiting ? "Needs you" : tickets ? "Waiting on you" : "Open decisions"}
+          meta={waiting || tickets ? undefined : "decisions · oldest first"}
           headingId={headingId}
           adornment={<>
             {waiting && <StatusBadge role="img" aria-label={`${partial ? "At least " : ""}${total} need you`}>
@@ -84,10 +186,18 @@ export function ProjectNeedsYouPanel({
         >
           <WaitingAgentGroup requests={requests} />
           {waiting && count > 0 && <NeedsYouGroupHeading kind="decisions" count={count} />}
-          <NeedsYouBody decisions={decisions} baseId={baseId} discuss={discuss} useNoteSender={useNoteSender} />
+          <NeedsYouBody
+            decisions={decisions}
+            baseId={baseId}
+            discuss={discuss}
+            useNoteSender={useNoteSender}
+            originsFor={originsFor}
+            onOpenOrigin={onOpenPage}
+          />
         </HomeConsolePanel>
       )}
-      <DecidedPanel decisions={decisions} baseId={baseId} />
+      <DecidedPanel decisions={decisions} baseId={baseId} originsFor={originsFor} onOpenOrigin={onOpenPage} />
+      </DecisionTicketRefs.Provider>
     </TooltipProvider>
   );
 }
@@ -146,7 +256,12 @@ export function DecisionNoticeLine({ decisions }: { decisions: ProjectOpenDecisi
 }
 
 /** The decisions already made in this scope, newest first, each with Reopen. */
-function DecidedPanel({ decisions, baseId }: { decisions: ProjectOpenDecisions; baseId: string }) {
+function DecidedPanel({
+  decisions,
+  baseId,
+  originsFor,
+  onOpenOrigin,
+}: { decisions: ProjectOpenDecisions; baseId: string } & OriginProps) {
   const { decided, reopen, retryDecided, view } = decisions;
   const headingId = `${baseId}-decided-heading`;
   // Folded by default: what is already decided is reference, not work.
@@ -184,7 +299,16 @@ function DecidedPanel({ decisions, baseId }: { decisions: ProjectOpenDecisions; 
         }
       >
         <div id={`${baseId}-decided-body`} hidden={!open}>
-          {open ? <DecidedBody decided={decided} reopen={reopen} retryDecided={retryDecided} baseId={baseId} /> : null}
+          {open ? (
+            <DecidedBody
+              decided={decided}
+              reopen={reopen}
+              retryDecided={retryDecided}
+              baseId={baseId}
+              originsFor={originsFor}
+              onOpenOrigin={onOpenOrigin}
+            />
+          ) : null}
         </div>
       </HomeConsolePanel>
     </div>
@@ -197,12 +321,14 @@ function DecidedBody({
   reopen,
   retryDecided,
   baseId,
+  originsFor,
+  onOpenOrigin,
 }: {
   decided: Exclude<ProjectOpenDecisions["decided"], { state: "unavailable" }>;
   reopen: ProjectOpenDecisions["reopen"];
   retryDecided: ProjectOpenDecisions["retryDecided"];
   baseId: string;
-}) {
+} & OriginProps) {
   return (
     <>
       {decided.state === "loading" ? (
@@ -236,7 +362,13 @@ function DecidedBody({
           <ul className="lens-projects-home-rows lens-projects-decisions" aria-label="Decided, newest first">
             {decided.decisions.map((decision) => (
               <li key={decision.id}>
-                <DecidedCard decision={decision} baseId={baseId} reopen={reopen} />
+                <DecidedCard
+                  decision={decision}
+                  baseId={baseId}
+                  reopen={reopen}
+                  origins={originsFor?.(decision.ref)}
+                  onOpenOrigin={onOpenOrigin}
+                />
               </li>
             ))}
           </ul>
@@ -251,14 +383,18 @@ function DecidedBody({
   );
 }
 
-function DecidedCard({
+export function DecidedCard({
   decision,
   baseId,
   reopen,
+  origins,
+  onOpenOrigin,
 }: {
   decision: DecidedDecision;
   baseId: string;
   reopen: ProjectOpenDecisions["reopen"];
+  origins?: readonly DecisionOrigin[];
+  onOpenOrigin?: (origin: DecisionOrigin) => void;
 }) {
   const refId = `${baseId}-${decision.id}-dref`;
   const titleId = `${baseId}-${decision.id}-dtitle`;
@@ -294,6 +430,7 @@ function DecidedCard({
         <span className="lens-projects-decision-answer-label">Answer</span> {decision.answer}
         {decision.note ? <span className="lens-projects-decision-answer-note"> · {decision.note}</span> : null}
       </p>
+      <DecisionOrigins origins={origins} onOpen={onOpenOrigin} />
       {reopen ? (
         <div className="lens-projects-decision-actions">
           <Button variant="ghost" size="xs" disabled={busy} onClick={onReopen} aria-label={`Reopen ${decision.ref}`}>
@@ -377,12 +514,14 @@ export function NeedsYouBody({
   baseId,
   discuss,
   useNoteSender,
+  originsFor,
+  onOpenOrigin,
 }: {
   decisions: ProjectOpenDecisions;
   baseId: string;
   discuss?: DecisionDiscussRender;
   useNoteSender?: UseDecisionNoteSender;
-}) {
+} & OriginProps) {
   const { view, retry } = decisions;
   const reasonId = `${baseId}-reason`;
   const recorded = <DecisionNoticeLine decisions={decisions} />;
@@ -441,9 +580,17 @@ export function NeedsYouBody({
                 useNoteSender={useNoteSender ?? useNoNoteSender}
                 onRecorded={decisions.setNotice}
                 remove={decisions.remove}
+                origins={originsFor?.(decision.ref)}
+                onOpenOrigin={onOpenOrigin}
               />
             ) : (
-              <DecisionCard decision={decision} baseId={baseId} discuss={discuss} />
+              <DecisionCard
+                decision={decision}
+                baseId={baseId}
+                discuss={discuss}
+                origins={originsFor?.(decision.ref)}
+                onOpenOrigin={onOpenOrigin}
+              />
             )}
           </li>
         ))}
@@ -476,6 +623,8 @@ function ActionableDecision({
   useNoteSender,
   onRecorded,
   remove,
+  origins,
+  onOpenOrigin,
 }: {
   decision: AdmittedDecision;
   baseId: string;
@@ -484,6 +633,8 @@ function ActionableDecision({
   useNoteSender: UseDecisionNoteSender;
   onRecorded: (notice: DecisionNotice) => void;
   remove: ProjectOpenDecisions["remove"];
+  origins?: readonly DecisionOrigin[];
+  onOpenOrigin?: (origin: DecisionOrigin) => void;
 }) {
   // The host's hook: the same function for the life of the panel.
   const sender = useNoteSender(decision);
@@ -496,6 +647,8 @@ function ActionableDecision({
       thread={discuss ? discuss(decision) : undefined}
       onRecorded={onRecorded}
       remove={remove ?? undefined}
+      origins={origins}
+      onOpenOrigin={onOpenOrigin}
     />
   );
 }
@@ -504,10 +657,14 @@ function DecisionCard({
   decision,
   baseId,
   discuss,
+  origins,
+  onOpenOrigin,
 }: {
   decision: AdmittedDecision;
   baseId: string;
   discuss?: DecisionDiscussRender;
+  origins?: readonly DecisionOrigin[];
+  onOpenOrigin?: (origin: DecisionOrigin) => void;
 }) {
   const refId = `${baseId}-${decision.id}-ref`;
   const titleId = `${baseId}-${decision.id}-title`;
@@ -530,6 +687,7 @@ function DecisionCard({
       >
         {formatRelativeTime(decision.createdAt)}
       </time>
+      <DecisionOrigins origins={origins} onOpen={onOpenOrigin} />
       {decision.options.length > 0 ? (
         <ul className="lens-projects-decision-options" aria-label={`Options for ${decision.ref}`}>
           {decision.options.map((option) => (
@@ -625,5 +783,131 @@ export function DecisionOverlayCard({ decisionRef, projectId }: { decisionRef: s
     />
   ) : (
     <DecisionCard decision={decision} baseId={baseId} discuss={renderDecisionDiscuss} />
+  );
+}
+
+/**
+ * One decision as a linked record wherever it is cited (C-072 to C-074): the SAME card the
+ * Decisions tab draws, answerable while it is open and this window can write; once ruled,
+ * its decided card with the answer and Reopen. Answering here writes the one record, so
+ * the Decisions tab, its count and every chip read the new state.
+ */
+export function DecisionRecordView({
+  decisionRef,
+  decisions,
+  baseId,
+  discuss,
+  useNoteSender,
+  origins,
+  onOpenOrigin,
+}: {
+  decisionRef: string;
+  decisions: ProjectOpenDecisions;
+  baseId: string;
+  discuss?: DecisionDiscussRender;
+  useNoteSender?: UseDecisionNoteSender;
+  origins?: readonly DecisionOrigin[];
+  onOpenOrigin?: (origin: DecisionOrigin) => void;
+}) {
+  const { view, decided, retry } = decisions;
+  const listed = view.state === "current" || view.state === "stale";
+  const open = listed ? view.decisions.find((candidate) => candidate.ref === decisionRef) ?? null : null;
+  const ruled =
+    decided.state === "current" || decided.state === "stale"
+      ? decided.decisions.find((candidate) => candidate.ref === decisionRef) ?? null
+      : null;
+  const notice = <DecisionNoticeLine decisions={decisions} />;
+  if (open) {
+    return (
+      <>
+        {notice}
+        {decisions.answer ? (
+          <ActionableDecision
+            decision={open}
+            baseId={baseId}
+            answer={decisions.answer}
+            discuss={discuss}
+            useNoteSender={useNoteSender ?? useNoNoteSender}
+            onRecorded={decisions.setNotice}
+            remove={null}
+            origins={origins}
+            onOpenOrigin={onOpenOrigin}
+          />
+        ) : (
+          <DecisionCard decision={open} baseId={baseId} discuss={discuss} origins={origins} onOpenOrigin={onOpenOrigin} />
+        )}
+      </>
+    );
+  }
+  if (ruled) {
+    return (
+      <>
+        {notice}
+        <DecidedCard decision={ruled} baseId={baseId} reopen={decisions.reopen} origins={origins} onOpenOrigin={onOpenOrigin} />
+      </>
+    );
+  }
+  if (view.state === "unavailable") {
+    return (
+      <p className="lens-projects-decision-problem" role="alert">
+        <DecisionChip alias={decisionRef} /> Decisions are not available in this window.
+      </p>
+    );
+  }
+  if (view.state === "failed") {
+    return (
+      <div className="lens-projects-decision-problem" role="alert">
+        <DecisionChip alias={decisionRef} /> Couldn't read decisions.{" "}
+        {retry ? (
+          <Button variant="ghost" size="xs" onClick={retry}>
+            <RotateCw aria-hidden="true" className="lens-projects-button-icon" />
+            Retry
+          </Button>
+        ) : null}
+      </div>
+    );
+  }
+  if (view.state === "loading" || decided.state === "loading") {
+    return <LoadingPlaceholder className="lens-projects-decisions-note" label={`Loading ${decisionRef}…`} />;
+  }
+  return (
+    <>
+      {notice}
+      <p className="lens-projects-decision-problem" role="status">
+        <DecisionChip alias={decisionRef} /> {decisionRef} is not open in this project, and it is not among the
+        recent decided ones. Open the chip to see it.
+      </p>
+    </>
+  );
+}
+
+/** {@link DecisionRecordView} for one project's decisions, read and written like the Decisions tab. */
+export function DecisionRecordCard({
+  decisionRef,
+  projectId,
+  origins,
+  onOpenOrigin,
+}: {
+  decisionRef: string;
+  projectId: string | null;
+  origins?: readonly DecisionOrigin[];
+  onOpenOrigin?: (origin: DecisionOrigin) => void;
+}) {
+  const baseId = useId();
+  const scope = useMemo(() => (projectId ? { kind: "project" as const, projectId } : null), [projectId]);
+  // Every page of open decisions: a cited decision may be past the tab's first five.
+  const decisions = useProjectOpenDecisions(scope, true);
+  return (
+    <TooltipProvider>
+      <DecisionRecordView
+        decisionRef={decisionRef}
+        decisions={decisions}
+        baseId={baseId}
+        discuss={renderDecisionDiscuss}
+        useNoteSender={useDecisionCardSender}
+        origins={origins}
+        onOpenOrigin={onOpenOrigin}
+      />
+    </TooltipProvider>
   );
 }

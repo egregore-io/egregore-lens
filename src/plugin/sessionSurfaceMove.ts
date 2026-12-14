@@ -285,6 +285,30 @@ function findMatchingSessionSurfaces(
   return { bound, unbound };
 }
 
+/** T-888. Float is an explicit placement of the captured conversation.
+ * Use the layout's detach operation, which remembers the source tab and
+ * region even for a parked drawer. Respect independently opened copies. */
+export function floatBoundChatSurface(
+  layout: Pick<LayoutPort, "getState" | "state" | "floatSurface" | "focusFloatingSurface" | "openFloatingSurface">,
+  input: SurfaceOpenInput,
+) {
+  const { chatBinding, extensionId } = input;
+  if (!chatBinding || !extensionId || input.kind !== "extension") return;
+  const state = layout.getState?.() ?? layout.state;
+  const { bound } = findMatchingSessionSurfaces(state, extensionId, chatBinding);
+  const existing = bound.find(match => match.placement === "floating");
+  if (existing) {
+    layout.focusFloatingSurface(existing.overlayId);
+  } else if (bound.length) {
+    const { surface } = pickPrimary(bound, "main");
+    if (surface.closePolicy !== "locked" && surface.regionClaim !== "exclusive") {
+      layout.floatSurface(surface.id);
+    }
+  } else {
+    layout.openFloatingSurface(input);
+  }
+}
+
 function pickPrimary(
   matches: readonly LocatedSurface[],
   preferredRegion: "main" | "right",

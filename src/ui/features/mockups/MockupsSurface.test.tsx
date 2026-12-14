@@ -1,9 +1,11 @@
 // @vitest-environment jsdom
-import { useEffect } from "react";
+import { createSurfaceStateStore } from "@/stores/workbench/engine";
+import type { JsonObject } from "@/ui/workbench/contracts/surfaceInstanceState";
+import { useEffect, useSyncExternalStore } from "react";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ProjectIntegrationContribution, RegisteredExtension } from "@/ports";
-import type { PersistedActionItem } from "@/runtime/types/projects";
+import type { BoardLink, PersistedActionItem } from "@/runtime/types/projects";
 import type { ProjectActionItemsReadStatus, ProjectActionItemsReadWitness } from "@/ports/extensions/ProjectIntegrationPort";
 import { registerBundledExtension } from "@/ui/extensions/host";
 import type { PaneContributionRenderProps } from "@/ui/workbench/protocol";
@@ -64,7 +66,7 @@ vi.mock("@/ui/features/references/chips/kindChips", () => ({
   TicketChip: ({ alias }: { alias: string }) => <span data-testid="ticket-chip">{alias}</span>,
 }));
 
-const contract = { identity: { surfaceId: "surface-mockups" } } as unknown as PaneContributionRenderProps["contract"];
+const contract = { identity: { surfaceId: "surface-mockups" } } as unknown as NonNullable<PaneContributionRenderProps["contract"]>;
 
 const registered: RegisteredExtension[] = [];
 
@@ -117,7 +119,12 @@ function registerReviewBoard(ticket: PersistedActionItem | PersistedActionItem[]
     readStatus = { state: "stale", error: "Board unavailable" };
     for (const listener of listeners) listener();
   }
-  return { refresh, save, publish, completeRead, retainStale };
+  const addBoardLink = vi.fn(async (input: Pick<BoardLink,"fromId"|"metadata"|"kind"|"toRef"|"toType"|"toVersion">) => {
+    const link = { ...input, state:"active", id:"approved", createdAt:1, updatedAt:1 };
+    completeRead(fixture.visit, items.map(item => item.id === input.fromId ? { ...item, boardLinks:[link] } : item));
+    return link;
+  });
+  return { refresh, save, publish, completeRead, retainStale, addBoardLink };
 }
 
 async function openMockup(path: string, targetSurfaceId = "surface-mockups") {
@@ -188,6 +195,38 @@ describe("MockupsSurface (C47)", () => {
     expect((await screen.findByTestId("mockup-review")).getAttribute("data-source-agent")).not.toBe("Bravo");
     await openMockup("/real/topic-mockups/Channel.html");
     expect(screen.getByTestId("mockup-review").textContent).toContain("Channel.html");
+  });
+
+  it.each(["desktop", "phone"])("resolves a restored single-page index once on %s", async device => {
+    folderWith("index.html", "Actual.html");
+    const store = createSurfaceStateStore();
+    const id = contract.identity.surfaceId;
+    const doc = { path: "/alias/topic-mockups/index.html", ticketId: "T-42", sourceAgent: "Bravo" };
+    store.setState({ records: {
+      [id]: { surfaceKey: "native:mockups", definition: null, initial: {}, snapshot: { doc, notesOpen: true } },
+    } });
+    const patch = vi.fn((changes: JsonObject) => {
+      // Bound failures even without a desktop frame's nested update guard.
+      if (patch.mock.calls.length > 2) throw new Error("Repeated Mock-ups restore");
+      store.getState().patch(id, changes);
+    });
+    function Restored() {
+      const snapshot = useSyncExternalStore(store.subscribe, () => store.getState().records[id]!.snapshot);
+      const instanceState = { snapshot, patch, reset: vi.fn() };
+      return <MockupsSurface active contract={{ ...contract, instanceState }} />;
+    }
+    const pane = device === "phone"
+      ? <PhoneDrawerContext.Provider value={vi.fn()}><Restored /></PhoneDrawerContext.Provider>
+      : <SurfaceFrame frameKey={id} placement="rail" title="Mock-ups"
+          policy={() => ({ placement: "rail", title: "Mock-ups", handlers: {} })}><Restored /></SurfaceFrame>;
+    const mounted = render(pane);
+    const path = "/real/topic-mockups/Actual.html";
+    expect((await screen.findByTestId("mockup-review")).textContent).toContain(path);
+    mounted.unmount();
+    render(pane);
+    expect((await screen.findByTestId("mockup-review")).textContent).toContain(path);
+    expect(store.getState().records[id]!.snapshot).toEqual({ doc: { ...doc, path }, notesOpen: true });
+    expect(patch).toHaveBeenCalledTimes(1);
   });
 
   it.each([["index.html"], ["index.html", "Actual.html"]])("skips the menu with only one reviewable page: %s", async (...names) => {
@@ -382,7 +421,7 @@ describe("MockupsSurface (C47)", () => {
     expect(within(nextRow).queryByRole("button", { name: "Compare" })).toBeNull();
   });
 
-  it("integrates Approve popover in SurfaceFrame, records ticket metadata, and flips trigger to Approved", async () => {
+  it("integrates Approve popover in SurfaceFrame, writes a typed link, and flips trigger on Board readback", async () => {
     const ticket = {
       id: "uuid-1040",
       ref: "T-1040",
@@ -392,7 +431,7 @@ describe("MockupsSurface (C47)", () => {
       metadata: { existing: "keep" },
     } as unknown as PersistedActionItem;
 
-    const { save, refresh } = registerReviewBoard(ticket);
+    const { save, refresh, addBoardLink } = registerReviewBoard(ticket);
     const rawList = vi.fn();
     const rawUpdate = vi.fn();
 
@@ -403,6 +442,7 @@ describe("MockupsSurface (C47)", () => {
       },
       actionItems: {
         list: rawList,
+        addBoardLink,
         update: rawUpdate,
       },
       workspace: {
@@ -433,24 +473,13 @@ describe("MockupsSurface (C47)", () => {
     expect(screen.getByRole("note").textContent).toContain("1 open note");
     fireEvent.click(screen.getByRole("button", { name: "Approve v2" }));
 
-    await waitFor(() => expect(save).toHaveBeenCalledTimes(1));
-    expect(save).toHaveBeenCalledWith(
-      "uuid-1040",
-      {
-        metadata: expect.objectContaining({
-          existing: "keep",
-          mockup_approved_path: "/work/topic-mockups/notify-settings.html",
-          mockup_approved_version: "v2",
-          mockup_approved_hash: "hash-2",
-        }),
-      },
-      expect.objectContaining({
-        expectedProjectId: "p1",
-        expectedUpdatedAt: 50,
-        updateNote: expect.stringMatching(/^Approved notify-settings v2 · \d{4}-\d{2}-\d{2}$/),
-      }),
-      7,
-    );
+    await waitFor(() => expect(addBoardLink).toHaveBeenCalledTimes(1));
+    expect(addBoardLink).toHaveBeenCalledWith({
+      fromId:"uuid-1040", kind:"documented_by", toType:"document", toRef:"/work/topic-mockups/notify-settings.html",
+      toVersion:"v2", expectedProjectId:"p1", expectedUpdatedAt:50,
+      metadata:{ docType:"mockup", docKind:"mockup", sourceHash:"hash-2", approved:true, approvedAt:expect.any(String) },
+    });
+    expect(save).not.toHaveBeenCalled();
     expect(refresh).toHaveBeenCalled();
     expect(rawList).not.toHaveBeenCalled();
     expect(rawUpdate).not.toHaveBeenCalled();
@@ -459,10 +488,10 @@ describe("MockupsSurface (C47)", () => {
   });
 
   it("refuses a held approval click after the runtime visit changes", async () => {
-    const { save } = registerReviewBoard({
+    const { save, addBoardLink } = registerReviewBoard({
       id: "uuid-1040", ref: "T-1040", title: "Mockups approval", egregoreProjectId: "p1", updatedAt: 50,
     } as PersistedActionItem);
-    fixture.runtime = {};
+    fixture.runtime = { actionItems:{ addBoardLink } };
     fixture.headerState = sampleHeaderState({ versionLabel: "v2", sourceHash: "hash-2" });
     render(
       <SurfaceFrame frameKey="surface-mockups" placement="main" title="Mock-ups"
@@ -477,6 +506,7 @@ describe("MockupsSurface (C47)", () => {
     fixture.visit += 1; // The host moved before the already-rendered control was refreshed.
     fireEvent.click(confirm);
     expect((await screen.findByRole("alert")).textContent).toContain("The Action Board changed");
+    expect(addBoardLink).not.toHaveBeenCalled();
     expect(save).not.toHaveBeenCalled();
   });
 
@@ -486,8 +516,8 @@ describe("MockupsSurface (C47)", () => {
       egregoreProjectId: "p1", updatedAt: 50, metadata: { fromA: "old" },
     } as unknown as PersistedActionItem;
     const b = { ...a, title: "Ticket B", metadata: { fromB: "current" } };
-    const { save, refresh, completeRead, retainStale } = registerReviewBoard(a);
-    fixture.runtime = {};
+    const { save, refresh, completeRead, retainStale, addBoardLink } = registerReviewBoard(a);
+    fixture.runtime = { actionItems: { addBoardLink } };
     fixture.headerState = sampleHeaderState({ versionLabel: "v2", sourceHash: "hash-2" });
     const frame = () => (
       <SurfaceFrame frameKey="surface-mockups" placement="main" title="Mock-ups"
@@ -514,6 +544,7 @@ describe("MockupsSurface (C47)", () => {
     expect(screen.queryByText(/Ticket A/)).toBeNull();
     expect(confirm().disabled).toBe(true);
     fireEvent.click(confirm());
+    expect(addBoardLink).not.toHaveBeenCalled();
     expect(save).not.toHaveBeenCalled();
 
     await act(async () => {
@@ -521,19 +552,18 @@ describe("MockupsSurface (C47)", () => {
       finishB([a]); // Refresh resolves with retained rows, without an authoritative read.
     });
     expect(confirm().disabled).toBe(true);
+    expect(addBoardLink).not.toHaveBeenCalled();
     expect(save).not.toHaveBeenCalled();
 
     act(() => completeRead(8, [b]));
     await waitFor(() => expect(confirm().disabled).toBe(false));
     expect(screen.getAllByText(/Ticket B/).length).toBeGreaterThan(0);
     fireEvent.click(confirm());
-    await waitFor(() => expect(save).toHaveBeenCalledTimes(1));
-    const [id, patch, options, visit] = save.mock.calls[0]!;
-    expect(id).toBe(a.id);
-    expect(options).toMatchObject({ expectedProjectId: "p1", expectedUpdatedAt: 50 });
-    expect(visit).toBe(8);
-    expect(patch.metadata).toMatchObject({ fromB: "current", mockup_approved_hash: "hash-2" });
-    expect(patch.metadata).not.toHaveProperty("fromA");
+    await waitFor(() => expect(addBoardLink).toHaveBeenCalledTimes(1));
+    expect(addBoardLink.mock.calls[0]![0]).toMatchObject({
+      fromId:b.id, expectedProjectId:"p1", expectedUpdatedAt:50, metadata:{sourceHash:"hash-2"},
+    });
+    expect(save).not.toHaveBeenCalled();
   });
 
   it("never falls back to raw ticket calls or a lookalike integration", async () => {
@@ -687,9 +717,9 @@ describe("Approve finds the mock-up's ticket from the board's attached documents
   }
 
   it("links the one ticket with an earlier version attached, shows its ref in the header and approves to it", async () => {
-    const { save } = registerReviewBoard([boardTicket(1108), boardTicket(1200, 0)]);
+    const { addBoardLink } = registerReviewBoard([boardTicket(1108), boardTicket(1200, 0)]);
     const listAssociations = associations({ "uuid-1108": [legacyDlpmcg] });
-    fixture.runtime = { actionItems: { listAssociations } };
+    fixture.runtime = { actionItems: { listAssociations, addBoardLink } };
     fixture.headerState = sampleHeaderState({ versionLabel: "v2", sourceHash: "hash-2" });
     const row = renderFramed();
     await openFromChat(legacyPlaenm);
@@ -702,10 +732,8 @@ describe("Approve finds the mock-up's ticket from the board's attached documents
     expect(screen.getByText("T-1108 · Ticket 1108")).toBeTruthy();
     expect(screen.queryByRole("combobox", { name: "Ticket" })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Approve v2" }));
-    await waitFor(() => expect(save).toHaveBeenCalledTimes(1));
-    const [id, patch] = save.mock.calls[0]!;
-    expect(id).toBe("uuid-1108");
-    expect(patch.metadata).toMatchObject({ mockup_approved_path: legacyPlaenm, mockup_approved_version: "v2" });
+    await waitFor(() => expect(addBoardLink).toHaveBeenCalledTimes(1));
+    expect(addBoardLink.mock.calls[0]![0]).toMatchObject({fromId:"uuid-1108", toRef:legacyPlaenm, toVersion:"v2"});
   });
 
   it("links the ticket with the exact file attached over one with another file in the folder", async () => {

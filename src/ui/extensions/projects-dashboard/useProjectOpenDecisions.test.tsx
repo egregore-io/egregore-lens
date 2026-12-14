@@ -298,6 +298,21 @@ describe("useProjectOpenDecisions", () => {
         ...over,
       };
     }
+    it("keeps portfolio decision actions live without fetching the decided history", async () => {
+      const w = writer();
+      host.writer = w;
+      register(scriptedSource((owner) => ({ owner, state: "current", decisions: [openRow], openTotal: 1, readAt: 1 })));
+      function Portfolio() {
+        seen.push(useProjectOpenDecisions(p1, true, false));
+        return null;
+      }
+      render(<Portfolio />);
+      expect(seen.at(-1)?.decided.state).toBe("unavailable");
+      await act(() => seen.at(-1)!.answer!(shown(), { kind: "option", key: "b" }));
+      expect(w.answer).toHaveBeenCalledOnce();
+      expect(w.listDecided).not.toHaveBeenCalled();
+    });
+
     function mounted(w: ReturnType<typeof writer> | null) {
       host.writer = w;
       const source = scriptedSource((owner) => ({ owner, state: "current", decisions: [openRow], openTotal: 1, readAt: 1 }));

@@ -224,10 +224,10 @@ Enforcement: `electron/mockupHostCore.test.cjs` (node:test) and `electron/mockup
     agents it mentions; the project manager is no fallback (retired 2026-12-10, Operator's routing
     rule), and an unmentioned note with no owner is not sent.
 - **N3. Approve** records on the mock-up's project ticket via the bundled Action Board’s
-  host-only `ticketReview.save` (writing flat primitive
-  `mockup_approved_path`, `mockup_approved_version`, `mockup_approved_hash`, and
-  `mockup_approved_at` metadata keys plus an `updateNote`, guarded by `expectedProjectId` and
-  `expectedUpdatedAt`). The approval is bound to the displayed runtime visit and
+  typed `documented_by` link (target document path and exact version, with
+  `docType: "mockup"`, approval, source hash and time on the link), guarded
+  by `expectedProjectId` and `expectedUpdatedAt`. Legacy metadata is not
+  approval evidence on a link-aware projection. The approval is bound to the displayed runtime visit and
   official integration. Cached or stale rows do not arm Approve: the ticket
   must match a successful current-visit C38 read and the current shared row.
   The shared C38 source supplies the saved item to both

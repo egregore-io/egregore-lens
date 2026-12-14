@@ -467,10 +467,13 @@ def test_o10_ready_only_close_close_policy_sync_config_and_park_fence(
         assert listed2[c1.id].status == "paused"
         assert listed2[c2.id].status == "in_progress"
 
-        # O10: Close refused when item is not Ready
-        close_refused = await svc.item_close(_AnyArgs(itemId=c2.id), None)
-        assert close_refused["ok"] is False
-        assert close_refused["code"] == "NOT_READY"
+        # O10: Non-operator Close is refused when item is not Ready
+        with pytest.raises(board_store.NotReadyToCloseError) as exc_nr_agent:
+            board_store.close_item(item_id=c2.id, actor="vector", actor_role="agent")
+        assert exc_nr_agent.value.code == "NOT_READY"
+        with pytest.raises(board_store.NotReadyToCloseError) as exc_nr_pm:
+            board_store.close_item(item_id=c2.id, actor="triage", actor_role="pm")
+        assert exc_nr_pm.value.code == "NOT_READY"
 
         # Move c2 to ready -> stale expectedProjectId and stale expectedUpdatedAt are refused atomically
         ready_c2 = board_store.update_item(c2.id, status="ready", actor="triage")
@@ -608,3 +611,552 @@ def test_ensure_board_schema_upgrades_already_migrated_db_with_attribution_table
     )
     assert res["attributed"] is False
     assert len(attr.list_unattributed(include_within_grace=True)) == 1
+
+
+def test_o12_active_ticket_fallback_goes_unattributed_when_multiple_in_progress(
+    isolated_board_db: Path,
+) -> None:
+    """Spec O12: with >1 in_progress item and no active window, never pick by updated_at -> unattributed."""
+    import sqlite3
+
+    t1 = board_store.create_item(
+        title="Older active item",
+        status="in_progress",
+        owner="vector",
+        actor="triage",
+    )
+    t2 = board_store.create_item(
+        title="Newer active item",
+        status="in_progress",
+        owner="vector",
+        actor="triage",
+    )
+    # Clear active windows so we specifically exercise the legacy in_progress fallback
+    conn = sqlite3.connect(isolated_board_db)
+    conn.execute("DELETE FROM board_active_windows")
+    conn.execute("UPDATE board_items SET updated_at = 1000.0 WHERE id = ?", (t1["id"],))
+    conn.execute("UPDATE board_items SET updated_at = 2000.0 WHERE id = ?", (t2["id"],))
+    conn.commit()
+    conn.close()
+
+    res = attr.ingest_event(
+        {
+            "idempotencyKey": "k-o12-multi-active",
+            "source": "ext.build_queue",
+            "agentId": "vector",
+            "kind": "build.run",
+            "payload": {"runId": "a" * 32, "backend": "remote-builder", "status": "passed"},
+        }
+    )
+    assert res["attributed"] is False
+    assert res["rule"] == "unattributed"
+    unattr = attr.list_unattributed(include_within_grace=True)
+    assert len(unattr) == 1
+    assert unattr[0]["agentId"] == "vector"
+
+
+def test_board_atomic_create_links_projections_planning_moves_and_nudge_pause(
+    isolated_board_db: Path,
+) -> None:
+    """Verify atomic create links + rollback, full item projections, holdCount/holdReasons, planning moves, and O6 nudge pause."""
+    import asyncio
+    from lens.domains.board.service import BoardService, _AnyArgs
+
+    svc = BoardService()
+
+    async def _run() -> None:
+        parent = await svc.item_create(_AnyArgs(title="Parent epic", status="backlog", owner="vector"), None)
+        blocker = await svc.item_create(_AnyArgs(title="Blocker item", status="todo", owner="bravo"), None)
+
+        # Atomic rollback when a link is invalid (missing toRef) -> no orphan item created
+        before_count = len((await svc.items_list(_AnyArgs(), None))["items"])
+        with pytest.raises(ValueError):
+            await svc.item_create(
+                _AnyArgs(
+                    title="Should rollback",
+                    parentId=parent["id"],
+                    links=[{"kind": "blocks", "targetType": "item", "targetId": ""}],
+                ),
+                None,
+            )
+        assert len((await svc.items_list(_AnyArgs(), None))["items"]) == before_count
+
+        # Atomic create with parentId + typed links + steps metadata
+        child = await svc.item_create(
+            _AnyArgs(
+                title="Child ticket",
+                status="backlog",
+                owner="vector",
+                parentId=parent["id"],
+                metadata={"currentStep": "Build", "steps": [{"id": "s1", "label": "Build", "done": False}]},
+                links=[
+                    {"kind": "blocks", "targetType": "item", "targetId": blocker["id"], "origin": "manual"},
+                    {"kind": "documents", "targetType": "doc", "targetId": "internal-docs/plan.md", "metadata": {"docKind": "plan"}},
+                ],
+            ),
+            None,
+        )
+        assert child["parentId"] == parent["id"]
+        assert child["currentStep"] == "Build"
+        assert len(child["steps"]) == 1
+        assert len(child["links"]) == 2
+        assert len(child["boardLinks"]) == 3  # 2 outgoing + 1 incoming parent_of
+        assert any(
+            lnk["kind"] == "parent_of" and lnk["fromId"] == parent["id"] and lnk["toRef"] == child["id"]
+            for lnk in child["boardLinks"]
+        )
+        assert len(child["linkedDocs"]) == 1
+        assert child["linkedDocs"][0]["docKind"] == "plan"
+
+        parent_after = await svc.item_get(_AnyArgs(itemId=parent["id"]), None)
+        assert child["id"] in parent_after["childIds"]
+
+        # Review holdCount + holdReasons (short tags, never bodies)
+        r1 = board_store.start_review_round(item_id=child["id"], pin="abc111", reviewer_id="runner", actor="vector")
+        board_store.record_review_verdict(
+            item_id=child["id"],
+            round_ref=r1["roundRef"],
+            verdict="HOLD",
+            body="Long body text that must not appear in holdReasons",
+            hold_reasons=["missing-tests"],
+            actor="runner",
+        )
+        r2 = board_store.start_review_round(item_id=child["id"], pin="abc222", reviewer_id="runner", actor="vector")
+        board_store.record_review_verdict(
+            item_id=child["id"],
+            round_ref=r2["roundRef"],
+            verdict="HOLD",
+            body="Second long body",
+            hold_reasons=["redaction-gap"],
+            actor="runner",
+        )
+        projected = await svc.item_get(_AnyArgs(itemId=child["id"]), None)
+        assert projected["activeReview"]["holdCount"] == 2
+        assert projected["activeReview"]["holdReasons"] == ["missing-tests", "redaction-gap"]
+
+        # Planning move backlog <-> todo + reorder within todo (use parent which is in backlog)
+        moved = await svc.item_move_planning(_AnyArgs(itemId=parent["id"], targetStatus="todo", position=0), None)
+        assert moved["ok"] is True
+        assert moved["item"]["status"] == "todo"
+        assert moved["item"]["sortOrder"] == 0
+
+        reordered = await svc.todo_reorder(_AnyArgs(orderedItemIds=[blocker["id"], parent["id"]]), None)
+        assert reordered["ok"] is True
+        assert reordered["orderedItemIds"] == [blocker["id"], parent["id"]]
+        assert (await svc.item_get(_AnyArgs(itemId=blocker["id"]), None))["sortOrder"] == 0
+        assert (await svc.item_get(_AnyArgs(itemId=parent["id"]), None))["sortOrder"] == 1
+
+        # Reject invalid planning move target
+        bad_move = await svc.item_move_planning(_AnyArgs(itemId=parent["id"], targetStatus="done"), None)
+        assert bad_move["ok"] is False
+        assert bad_move["code"] == "INVALID_PLANNING_MOVE"
+
+        # O6 per-agent nudge pause + auto-expiry
+        p1 = await svc.nudge_pause_set(_AnyArgs(agentId="vector", paused=True, untilMs=9_999_999_999_000), None)
+        assert p1["ok"] is True and p1["paused"] is True
+        g1 = await svc.nudge_pause_get(_AnyArgs(agentId="vector"), None)
+        assert g1["paused"] is True
+        p2 = await svc.nudge_pause_set(_AnyArgs(agentId="vector", paused=True, untilMs=1), None)
+        assert p2["ok"] is True
+        g2 = await svc.nudge_pause_get(_AnyArgs(agentId="vector"), None)
+        assert g2["paused"] is False
+
+    asyncio.run(_run())
+
+
+def test_board_lens_projection_crud_move_and_delete(isolated_board_db: Path) -> None:
+    """Verify projection='lens' returns PersistedActionItem ms shape + boardLinks + legacy hydration + board.item_delete."""
+    import asyncio
+    from lens.domains.board.service import BoardService, _AnyArgs
+
+    svc = BoardService()
+
+    async def _run() -> None:
+        parent = await svc.item_create(
+            _AnyArgs(
+                projection="lens",
+                item={"id": "", "title": "Lens Parent", "status": "backlog", "createdAt": 1_700_000_000_000, "updatedAt": 1_700_000_000_000},
+            ),
+            None,
+        )
+        assert parent["createdAt"] >= 1_000_000_000_000  # ms, not seconds!
+        assert isinstance(parent["boardLinks"], list)
+
+        child = await svc.item_create(
+            _AnyArgs(
+                projection="lens",
+                item={
+                    "id": "",
+                    "title": "Lens Child",
+                    "status": "backlog",
+                    "parent_id": parent["id"],
+                    "assignee": {"id": "bravo", "name": "Bravo"},
+                    "createdAt": 1_700_000_000_000,
+                    "updatedAt": 1_700_000_000_000,
+                },
+                links=[{"kind": "documents", "toType": "doc", "toRef": "internal-docs/spec.md", "origin": "manual"}],
+            ),
+            None,
+        )
+        assert child["parent_id"] == parent["id"]
+        assert child["assignee"]["id"] == "bravo"
+        assert len(child["boardLinks"]) == 2  # outgoing doc + incoming parent_of
+
+        # Pruned links must stay excluded from boardLinks, links, linkedDocs, and parent_id
+        doc_link_id = next(l["id"] for l in child["boardLinks"] if l["kind"] == "documents")
+        board_store.remove_link(item_id=child["id"], link_id=doc_link_id, actor="bravo")
+        refreshed = await svc.item_get(_AnyArgs(id=child["id"], projection="lens"), None)
+        assert all(l["id"] != doc_link_id for l in refreshed["boardLinks"])
+        assert refreshed["linkedDocs"] == []
+
+        # Update with updateNote + expectedUpdatedAt
+        child_update_payload = dict(child)
+        child_update_payload["title"] = "Lens Child Updated"
+        updated = await svc.item_update(
+            _AnyArgs(
+                projection="lens",
+                item=child_update_payload,
+                expectedUpdatedAt=child["updatedAt"],
+                updateNote="Synced via board.item_update",
+            ),
+            None,
+        )
+        assert updated["title"] == "Lens Child Updated"
+        assert updated["latestUpdate"] is not None
+        assert updated["updateCount"] >= 1
+
+        # Planning move with projection='lens'
+        moved = await svc.item_move_planning(
+            _AnyArgs(itemId=child["id"], targetStatus="todo", position=0, projection="lens"),
+            None,
+        )
+        assert moved["ok"] is True
+        assert moved["item"]["status"] == "todo"
+        assert moved["item"]["updatedAt"] >= 1_000_000_000_000
+
+        # List with projection='lens' returns all hydrated items in ms
+        listed = await svc.items_list(_AnyArgs(projection="lens"), None)
+        ids = {it["id"] for it in listed["items"]}
+        assert parent["id"] in ids and child["id"] in ids
+
+        # Delete child via board.item_delete
+        deleted = await svc.item_delete(_AnyArgs(id=child["id"]), None)
+        assert deleted["ok"] is True and deleted["deleted"] is True
+        listed_after = await svc.items_list(_AnyArgs(projection="lens"), None)
+        assert child["id"] not in {it["id"] for it in listed_after["items"]}
+
+    asyncio.run(_run())
+
+
+def test_board_lens_single_tx_rollback_canonical_precedence_stale_move_and_board_only_fields(
+    isolated_board_db: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify single-tx link rollback, canonical board_items precedence, stale planning move rejection, and board-only lens fields."""
+    import asyncio
+    import sqlite3
+    from lens.domains.board.service import BoardService, _AnyArgs
+
+    svc = BoardService()
+
+    async def _run() -> None:
+        # 1. Late link error rollback: fail on the 2nd link inside the single transaction
+        real_insert = board_store._insert_link_conn
+        calls = {"n": 0}
+
+        def _flaky_insert(*args, **kwargs):
+            calls["n"] += 1
+            if calls["n"] == 2:
+                raise RuntimeError("injected late link failure")
+            return real_insert(*args, **kwargs)
+
+        monkeypatch.setattr(board_store, "_insert_link_conn", _flaky_insert)
+        with pytest.raises(RuntimeError, match="injected late link failure"):
+            await svc.item_create(
+                _AnyArgs(
+                    projection="lens",
+                    item={"id": "itm-rollback-1", "title": "Must rollback completely", "status": "backlog", "createdAt": 1_700_000_000_000, "updatedAt": 1_700_000_000_000},
+                    links=[
+                        {"kind": "documents", "toType": "doc", "toRef": "internal-docs/a.md", "origin": "manual"},
+                        {"kind": "documents", "toType": "doc", "toRef": "internal-docs/b.md", "origin": "manual"},
+                    ],
+                ),
+                None,
+            )
+        monkeypatch.setattr(board_store, "_insert_link_conn", real_insert)
+        conn = sqlite3.connect(isolated_board_db)
+        assert conn.execute("SELECT count(*) FROM action_items WHERE id = 'itm-rollback-1'").fetchone()[0] == 0
+        assert conn.execute("SELECT count(*) FROM board_items WHERE id = 'itm-rollback-1'").fetchone()[0] == 0
+        assert conn.execute("SELECT count(*) FROM board_links WHERE from_id = 'itm-rollback-1'").fetchone()[0] == 0
+        conn.close()
+
+        # 2. Canonical board_items precedence on conflicting legacy action_items row
+        item = await svc.item_create(
+            _AnyArgs(
+                projection="lens",
+                item={"id": "", "title": "Original Title", "status": "backlog", "createdAt": 1_700_000_000_000, "updatedAt": 1_700_000_000_000},
+            ),
+            None,
+        )
+        conn = sqlite3.connect(isolated_board_db)
+        conn.execute("UPDATE board_items SET status = 'todo', title = 'Canonical Title' WHERE id = ?", (item["id"],))
+        conn.commit()
+        conn.close()
+        projected = await svc.item_get(_AnyArgs(id=item["id"], projection="lens"), None)
+        assert projected["status"] == "todo"
+        assert projected["title"] == "Canonical Title"
+
+        # 3. Stale expectedUpdatedAt and expectedProjectId rejected on board.item_move_planning
+        stale_ts = await svc.item_move_planning(
+            _AnyArgs(itemId=item["id"], targetStatus="backlog", expectedUpdatedAt=12345),
+            None,
+        )
+        assert stale_ts["ok"] is False and stale_ts["code"] == "STALE_CONFLICT"
+        stale_proj = await svc.item_move_planning(
+            _AnyArgs(itemId=item["id"], targetStatus="backlog", expectedProjectId="wrong-proj"),
+            None,
+        )
+        assert stale_proj["ok"] is False and stale_proj["code"] == "STALE_CONFLICT"
+
+        # 4. Board-only row (not in action_items) projected via projection='lens' has all required Lens fields in ms
+        board_only = board_store.create_item(title="Board Only Ticket", status="backlog", owner="vector", actor="owner")
+        listed = await svc.items_list(_AnyArgs(projection="lens"), None)
+        bo = next(it for it in listed["items"] if it["id"] == board_only["id"])
+        for req_key in (
+            "id", "refNumber", "ref", "title", "description", "status", "priority",
+            "kind", "idea", "assignee", "egregoreProjectId", "project", "repo", "trackId",
+            "parent_id", "childIds", "labels", "tags", "blockedByRefs", "latestUpdate",
+            "updateCount", "boardLinks", "linkedDocs", "activeReview", "currentStep",
+            "sortOrder", "steps", "createdAt", "updatedAt", "statusChangedAt", "completedAt",
+        ):
+            assert req_key in bo, f"Missing required lens field {req_key} on board-only row"
+        assert bo["createdAt"] >= 1_000_000_000_000
+        assert bo["updatedAt"] >= 1_000_000_000_000
+
+        # 5. O7 mockup approval via board.link_add: upsert existing unapproved link -> approved=true + stale fences
+        draft_lnk = await svc.link_add(
+            _AnyArgs(
+                fromId=item["id"],
+                kind="documented_by",
+                toType="document",
+                toRef="internal-docs/mockups/board-v4.html",
+                toVersion="v4",
+                metadata={"docType": "mockup", "approved": False},
+                expectedProjectId="",
+                expectedUpdatedAt=projected["updatedAt"],
+            ),
+            None,
+        )
+        assert draft_lnk["metadata"]["approved"] is False
+
+        # Stale fences rejected atomically
+        stale_lnk = await svc.link_add(
+            _AnyArgs(
+                fromId=item["id"],
+                kind="documented_by",
+                toType="document",
+                toRef="internal-docs/mockups/board-v4.html",
+                toVersion="v4",
+                metadata={"docType": "mockup", "approved": True},
+                expectedUpdatedAt=12345,
+            ),
+            None,
+        )
+        assert stale_lnk["ok"] is False and stale_lnk["code"] == "STALE_CONFLICT"
+
+        # Matching fences promote existing unapproved link in place (same link id, no duplicate)
+        approved_lnk = await svc.link_add(
+            _AnyArgs(
+                fromId=item["id"],
+                kind="documented_by",
+                toType="document",
+                toRef="internal-docs/mockups/board-v4.html",
+                toVersion="v4",
+                metadata={"docType": "mockup", "approved": True},
+                expectedProjectId="",
+                expectedUpdatedAt=projected["updatedAt"],
+            ),
+            None,
+        )
+        assert approved_lnk["id"] == draft_lnk["id"]
+        assert approved_lnk["updatedInPlace"] is True
+        assert approved_lnk["metadata"]["approved"] is True
+        assert approved_lnk["metadata"]["docType"] == "mockup"
+
+    asyncio.run(_run())
+
+
+def test_board_item_close_operator_override_and_abandon(isolated_board_db: Path) -> None:
+    """Operator override in board.item_close: Owner can close or abandon from any status;
+    non-operators remain gated by Ready + close policy; stale fences still fail closed."""
+    import asyncio
+    import time
+    from lens.domains.board.service import BoardService, _AnyArgs
+    from lens.domains.projects.action_items import action_item_create_impl, action_items_list_impl
+    from lens.schemas import ActionItem, ActionItemCreateArgs
+
+    async def _run() -> None:
+        svc = BoardService()
+        now_ms = int(time.time() * 1000)
+
+        # 1. Operator can close as Done from any non-Ready status (backlog, todo, in_progress, paused, in_review, blocked)
+        for st in ("backlog", "todo", "in_progress", "paused", "in_review", "blocked"):
+            created = await action_item_create_impl(
+                ActionItemCreateArgs(
+                    item=ActionItem(
+                        id=f"op-done-{st}",
+                        title=f"Operator close from {st}",
+                        status=st,
+                        priority="medium",
+                        createdAt=now_ms,
+                        updatedAt=now_ms,
+                    )
+                ),
+                None,
+            )
+            if st == "in_progress":
+                # Open an active work window to verify close_item frees the agent's slot
+                board_store.start_item(item_id=created.id, agent_id="vector", actor="owner", actor_role="operator")
+                listed_before = {it.id: it for it in (await action_items_list_impl(None)).items}
+                exp_ts = listed_before[created.id].updatedAt
+            else:
+                exp_ts = created.updatedAt
+
+            res = await svc.item_close(
+                _AnyArgs(
+                    itemId=created.id,
+                    expectedProjectId="",
+                    expectedUpdatedAt=exp_ts,
+                    reason=f"Operator override close from {st}",
+                ),
+                None,
+            )
+            assert res["ok"] is True, f"Operator close from {st} failed: {res}"
+            assert res["item"]["status"] == "done"
+            assert res["item"]["completedAt"] is not None
+            assert res["canonicalItem"] is not None
+            assert res["canonicalItem"]["status"] == "done"
+            assert res["canonicalItem"]["latestUpdate"]["body"] == f"Operator override close from {st}"
+            assert res["event"]["payload"]["operatorOverride"] is True
+            assert res["event"]["payload"]["outcome"] == "done"
+
+        # Active window for vector on op-done-in_progress was closed, so vector can start a new item cleanly
+        fresh_after = board_store.create_item(title="Next ticket for vector", status="todo", actor="owner")
+        start_next = board_store.start_item(item_id=fresh_after["id"], agent_id="vector", actor="owner", actor_role="operator")
+        assert start_next["status"] == "in_progress"
+
+        # 2. Operator can abandon from any status (including active in_progress and already done)
+        for st, arg_kwargs in (
+            ("backlog", {"outcome": "abandoned"}),
+            ("in_progress", {"outcome": "dropped"}),
+            ("in_review", {"status": "cancelled"}),
+            ("done", {"outcome": "abandoned"}),
+        ):
+            created = await action_item_create_impl(
+                ActionItemCreateArgs(
+                    item=ActionItem(
+                        id=f"op-abn-{st}",
+                        title=f"Operator abandon from {st}",
+                        status=st,
+                        priority="low",
+                        createdAt=now_ms,
+                        updatedAt=now_ms,
+                    )
+                ),
+                None,
+            )
+            res = await svc.item_close(
+                _AnyArgs(
+                    itemId=created.id,
+                    expectedProjectId="",
+                    expectedUpdatedAt=created.updatedAt,
+                    reason=f"Abandoned from {st}",
+                    **arg_kwargs,
+                ),
+                None,
+            )
+            assert res["ok"] is True, f"Operator abandon from {st} failed: {res}"
+            assert res["item"]["status"] == "cancelled"
+            assert res["item"]["completedAt"] is None
+            assert res["canonicalItem"]["status"] == "cancelled"
+            assert res["canonicalItem"].get("completedAt") is None
+            assert res["canonicalItem"]["latestUpdate"]["body"] == f"Abandoned from {st}"
+            assert res["event"]["payload"]["outcome"] == "abandoned"
+            assert res["event"]["payload"]["operatorOverride"] is True
+
+        # 3. Stale fences STILL fail closed for operator (zero writes)
+        fenced = await action_item_create_impl(
+            ActionItemCreateArgs(
+                item=ActionItem(
+                    id="op-fenced",
+                    title="Fenced ticket",
+                    status="in_review",
+                    priority="medium",
+                    createdAt=now_ms,
+                    updatedAt=now_ms,
+                )
+            ),
+            None,
+        )
+        stale_ts = await svc.item_close(_AnyArgs(itemId=fenced.id, expectedUpdatedAt=12345), None)
+        assert stale_ts["ok"] is False and stale_ts["code"] == "STALE_CONFLICT"
+        stale_proj = await svc.item_close(_AnyArgs(itemId=fenced.id, expectedProjectId="wrong-proj"), None)
+        assert stale_proj["ok"] is False and stale_proj["code"] == "STALE_CONFLICT"
+        assert board_store.get_item(fenced.id)["status"] == "in_review"
+
+        # 4. Invalid outcome / non-terminal status returns INVALID_INPUT (not NOT_FOUND) with zero writes
+        bad_outcome = await svc.item_close(_AnyArgs(itemId=fenced.id, outcome="bogus"), None)
+        assert bad_outcome["ok"] is False and bad_outcome["code"] == "INVALID_INPUT"
+        bad_status = await svc.item_close(_AnyArgs(itemId=fenced.id, status="in_progress"), None)
+        assert bad_status["ok"] is False and bad_status["code"] == "INVALID_INPUT"
+        assert board_store.get_item(fenced.id)["status"] == "in_review"
+
+        # 5. Non-operators (agent, spoofed owner+agent role, and PM) remain strictly gated
+        #    - Non-Ready -> NOT_READY (both done and abandoned)
+        for bad_actor, bad_role in (("vector", "agent"), ("owner", "agent"), ("triage", "pm")):
+            with pytest.raises(board_store.NotReadyToCloseError) as exc_nr:
+                board_store.close_item(item_id=fenced.id, actor=bad_actor, actor_role=bad_role)
+            assert exc_nr.value.code == "NOT_READY"
+            with pytest.raises(board_store.NotReadyToCloseError) as exc_nr_ab:
+                board_store.close_item(
+                    item_id=fenced.id, actor=bad_actor, actor_role=bad_role, outcome="abandoned"
+                )
+            assert exc_nr_ab.value.code == "NOT_READY"
+
+        #    - Ready item: worker agent & spoofed owner+agent role still refused with CLOSE_POLICY_REFUSED
+        ready_chore = board_store.create_item(
+            title="Ready chore", subtype="chore", project_id="p-override", status="ready", actor="owner"
+        )
+        for bad_actor, bad_role in (("vector", "agent"), ("owner", "agent")):
+            with pytest.raises(board_store.ClosePolicyRefusedError) as exc_cp:
+                board_store.close_item(item_id=ready_chore["id"], actor=bad_actor, actor_role=bad_role)
+            assert exc_cp.value.code == "CLOSE_POLICY_REFUSED"
+
+        #    - PM can close Ready pmAllowedKinds (chore), cannot close Ready ownerOnlyKinds (feature)
+        ready_feat = board_store.create_item(
+            title="Ready feature", subtype="feature", project_id="p-override", status="ready", actor="owner"
+        )
+        with pytest.raises(board_store.ClosePolicyRefusedError) as exc_pm_feat:
+            board_store.close_item(item_id=ready_feat["id"], actor="triage", actor_role="pm")
+        assert exc_pm_feat.value.code == "CLOSE_POLICY_REFUSED"
+        pm_chore_ok = board_store.close_item(item_id=ready_chore["id"], actor="triage", actor_role="pm")
+        assert pm_chore_ok["status"] == "done"
+
+        #    - Operator override still closes even when close_policy has ownerCanCloseAnything=False
+        await svc.close_policy_set(
+            _AnyArgs(
+                projectId="p-override",
+                policy={"ownerOnlyKinds": ["feature"], "pmAllowedKinds": ["chore"], "ownerCanCloseAnything": False},
+            ),
+            None,
+        )
+        strict_chore = board_store.create_item(
+            title="Strict policy chore", subtype="chore", project_id="p-override", status="todo", actor="owner"
+        )
+        op_strict = await svc.item_close(_AnyArgs(itemId=strict_chore["id"]), None)
+        assert op_strict["ok"] is True
+        assert op_strict["item"]["status"] == "done"
+        assert op_strict["canonicalItem"] is not None
+        assert op_strict["canonicalItem"]["status"] == "done"
+
+    asyncio.run(_run())

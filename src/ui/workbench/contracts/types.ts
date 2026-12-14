@@ -780,6 +780,11 @@ export type ChatScaffoldAddOnCapability = {
 };
 
 export type ChatHistoryAddOnCapability = {
+  /** Optional per-action overrides so harnesses like agy can disable branch while enabling rewind. */
+  canBranch?: boolean;
+  branchDisabledReason?: string;
+  canRewind?: boolean;
+  rewindDisabledReason?: string;
   branchFromMessage(
     messageOrdinal: number,
     options?: {

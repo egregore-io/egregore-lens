@@ -657,7 +657,15 @@ function ProjectScopedRail({
   const visibleRunning = egregoreChatEnabled ? scope.runningSessions : NO_SESSIONS;
   const links = useSessionProjectLinks();
   const place = useProjectsDashboardPlace(projectId, dashboardActive);
-  const nerve = useProjectNerveIndex(projectId);
+  const nerveBand = useRef<HTMLElement>(null);
+  const [nerveVisible, setNerveVisible] = useState(() => typeof IntersectionObserver === "undefined");
+  useEffect(() => {
+    if (!nerveBand.current || typeof IntersectionObserver === "undefined") return;
+    const observer = new IntersectionObserver(([entry]) => setNerveVisible(entry.isIntersecting));
+    observer.observe(nerveBand.current);
+    return () => observer.disconnect();
+  }, []);
+  const nerve = useProjectNerveIndex(nerveVisible ? projectId : null);
   const [openKind, setOpenKind] = useState<ProjectWikiKind | null>(null);
   useEffect(() => setOpenKind(null), [projectId]);
   // Provider-linked members (e.g. linked agents). Not sessions: they never
@@ -798,7 +806,7 @@ function ProjectScopedRail({
         </button>
       </div>
 
-      <section className="lens-rail-project-band" aria-label="Nerve Center" data-rail-band="project-nerve">
+      <section ref={nerveBand} className="lens-rail-project-band" aria-label="Nerve Center" data-rail-band="project-nerve">
         <SectionHeader label="Nerve Center" count={nerve.total ?? undefined} />
         <div className="lens-rail-section-body u-stack">
           <button

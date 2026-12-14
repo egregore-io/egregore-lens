@@ -1,0 +1,54 @@
+@layer lens-features {
+  .project-pocket > header.project-section-line {
+    border-bottom: var(--lens-border-width) solid var(--lens-border-default);
+    padding-bottom: var(--lens-space-2);
+    margin-bottom: 0;
+    gap: var(--lens-space-1);
+  }
+  .project-pocket > header > strong {
+    color: var(--lens-text-secondary);
+    font: 600 var(--lens-text-xl)/var(--lens-line-tight) var(--lens-font-display);
+  }
+  .project-pocket .pov-needs .project-need-heading {
+    margin: 0;
+    padding: 0;
+    gap: var(--lens-space-1);
+  }
+  .project-pocket .project-need-heading button {
+    margin-inline-start: auto;
+    padding-inline: 0;
+    color: var(--lens-accent-hover);
+  }
+  .project-pocket .project-need-heading:has([data-attention=true])::before,
+  .project-pocket .pocket-ref::before {
+    content: "";
+    width: var(--lens-space-2);
+    height: var(--lens-space-2);
+    background: var(--lens-warning);
+    border-radius: var(--lens-radius-full);
+  }
+  .project-pocket .pocket-ref {
+    color: var(--lens-accent-hover);
+    background: var(--lens-accent-faint);
+    border: 0;
+  }
+  .project-pocket .pocket-ref:not([data-decision])::before { background: var(--lens-good); }
+  .project-pocket .pocket-owner {
+    background: color-mix(in srgb, var(--pocket-owner) 14%, transparent);
+    color: color-mix(in srgb, var(--pocket-owner) 65%, var(--lens-text-primary));
+    border: 0;
+  }
+  .project-pocket .pocket-owner svg { inline-size: 1em; block-size: 1em; }
+  .project-pocket .project-need-toggle {
+    grid-template-columns: auto minmax(0,1fr) auto;
+    padding-inline: 0;
+  }
+  .project-pocket .project-need-toggle :is(.project-need-kind, .project-need-who) { display: none; }
+  .project-pocket .project-need-toggle .project-need-ref { display: inline-flex; }
+  .project-pocket .project-need-toggle .project-need-title { white-space: normal; }
+  .project-pocket > section > .project-section-line button,
+  .project-pocket > section > button small {
+    font-size: var(--lens-text-xs);
+    font-weight: 400;
+  }
+}

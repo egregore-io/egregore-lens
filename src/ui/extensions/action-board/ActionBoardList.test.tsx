@@ -60,6 +60,24 @@ afterEach(async () => {
   await act(async () => undefined);
 });
 
+it("sorts inside each group without changing the source order", () => {
+  const items = [ticket("todo", {title:"Zulu", priority:"urgent"}), ticket("todo", {title:"Alpha"})];
+  const list = render(<ActionBoardList items={items} sort="title" scope="p1" openId={null} onOpen={vi.fn()} />);
+  const rows = () => screen.getAllByRole("button", {name:/^Open T-/}).map(row => row.getAttribute("aria-label"));
+  expect(rows()).toEqual(["Open T-2 Alpha", "Open T-1 Zulu"]);
+  list.rerender(<ActionBoardList items={items} sort="triage" scope="p1" openId={null} onOpen={vi.fn()} />);
+  expect(rows()).toEqual(["Open T-1 Zulu", "Open T-2 Alpha"]);
+  expect(items[0]?.title).toBe("Zulu");
+});
+
+it("offers decision tickets via Type without showing them by default", () => {
+  render(<Tab items={[ticket("todo", {title:"Question", labels:["type:decision"]})]} />);
+  expect(screen.queryByRole("button", {name:"Open T-1 Question"})).toBeNull();
+  fireEvent.click(screen.getByRole("button", {name:"Type"}));
+  fireEvent.click(screen.getByRole("menuitemcheckbox", {name:"Decision"}));
+  expect(screen.getByRole("button", {name:"Open T-1 Question"})).toBeTruthy();
+});
+
 describe("a click on a row", () => {
   it("opens a phone double tap exactly once, without the desktop double-click dialog", () => {
     document.documentElement.dataset.lensMobile = "true";

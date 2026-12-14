@@ -290,7 +290,7 @@ describe("Needs you through the real path", () => {
 
     backend.state.failDecisionList = new Error("projects.action_decisions_list: Backend offline");
     await act(async () => {
-      await backend.invoke("projects.action_item_create", { item: { id: "t1", title: "A task", metadata: {} } });
+      await backend.invoke("board.item_create", { item: { id: "t1", title: "A task", metadata: {} } });
     });
     await screen.findByRole("img", { name: "3 open decisions, not current" });
     expect(screen.getAllByRole("article")).toHaveLength(3);

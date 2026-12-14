@@ -1,5 +1,11 @@
 # Action Board store
 
+Optional actionItems capabilities: searchBoardItems (board.items_search) returns
+ranked item IDs and passages within the requested scope; generateBoardReport
+(board.report_generate) takes an explicit project or item request and returns
+the saved report path and plain-language warnings. Only install these adapters
+when supported. No capability means local search only and no generation control.
+
 Status: Implemented in source (backend storage, verbs and runtime types) and
 in the renderer's Action Board store (track cache and writers).
 Owner: Action Board (Lens product state). Projects owns the `projects` rows a
@@ -10,6 +16,28 @@ The Action Board keeps its product records in the Lens store, the SQLite file
 `cache/ui-cache.sqlite3` opened by `lens.stores.scaffold_cache._connect_ui_cache_db`.
 The same file holds `projects` and `action_items`, so a write that spans them
 is one transaction.
+
+## Board item projection
+
+For v4, the renderer reads board.items_list with projection "lens". Board
+rows own lifecycle state. Legacy-only items and fields are projected by the
+service, never merged or written a second time in the UI. This supersedes the
+older projects.action_item CRUD examples below. Existing project track,
+comment and update-history commands remain separate.
+
+board.item_create takes the item and manual links together. Parent references
+become hierarchy links in the same transaction. Subtasks determine grouping;
+Story is not a ticket type. board.item_update is for edits, not Close.
+board.item_delete returns the deleted id. Link removal requests suppression
+only for automatic links. Removed and pruned links must not reappear.
+
+Manual planning uses board.item_move_planning with a project and timestamp
+fence; only Backlog and To do participate. board.todo_reorder takes ordered
+ticket ids. board.item_start may park only the exact confirmed conflict id.
+board.item_close checks the caller server-side: the operator can close from any
+status; an agent refusal disables repeat Done submissions in the panel. Missing
+capabilities never authorize a status patch. board.nudge_pause_get/set are
+per agent, not per ticket. Inbox queuing is shown only on confirmed enqueue.
 
 ## Storage class: non-rebuildable product data
 
@@ -393,7 +421,22 @@ the same verbs):
   person acted on, never queued for whichever runtime is current later; it
   shows once the store accepted it, and a refusal leaves no row and is shown
   on the board (board split (a), Bravo 2026-11-24).
-- **Moving a ticket to another column** (drag, Mark done, Reopen) is a status
+- **Manual planning (O10).** Only Backlog ↔ To do moves are permitted;
+  each column must still be not-started. Parents follow subtasks. Close and
+  Reopen remain explicit lifecycle operations, not drag destinations.
+  Even without a Ready column, Close uses board.item_close with expectedProjectId
+  and expectedUpdatedAt. A refusal never falls back to a status patch.
+  Start and Resume require an assigned agent, turnover criteria and, for UI
+  work, an approved mock-up version. Start and Pause use board.item_start
+  and board.item_pause with server-derived identity. Only an explicit
+  confirmation may resubmit with the exact conflicting parkCurrentItemId.
+  Board and List filters are saved separately per scope via extension
+  storage, phone-scoped on mobile. Ideas never contribute to ticket counts.
+  List sorting applies within groups. Decision-tagged items only appear
+  with an explicit decision type filter; C43 decisions stay separate.
+  Both card layouts read reviewer identity and HOLD summaries from the
+  active review projection, never an inferred count or per-card query.
+- **Moving a ticket to another column** is a status
   write through the update door of the visit the person acted on: the ticket
   moves once the store accepted it; a refusal (a column the board no longer
   has) leaves it where it was and is shown on the board. The assistant's
@@ -964,3 +1007,29 @@ Each status write advances this revision. An optional
 project contains the revision of that write. Archive Undo supplies that
 receipt and restores the displayed prior status. Other project edits keep
 the revision so, for example, renaming a project preserves the receipt.
+
+### T-1104 writing checks
+
+Ticket title changes and status updates use the shared
+`lens.project_document_rules` checks before saving. A title keeps IDs and
+paths in the description. An urgent update explains the urgency.
+Updates longer than eight lines or 120 words need a document link.
+Existing limits on single-line updates still apply. The CLI prints
+advisory wording and mention suggestions. A review round may return
+`documentChecks` with prompts for missing work, verification and
+documentation links. These prompts do not determine the review verdict.
+
+## Project statistics snapshot
+
+`projects.project_statistics` takes a project ID, 7 or 14 local calendar days
+including today, and an IANA time zone. It returns epoch milliseconds for
+the window and contributing events, plus eligible ticket and undated closure
+counts. The UI marks a truncated response as partial.
+
+Use top-level metric-enabled tickets excluding ideas and dropped work.
+Opening and completion use recorded timestamps. Cycle time requires a
+recorded start and completion in chronological order. Group closures by
+current assignment. Count every explicit review verdict in the interval.
+Count a linked build run once by ID using its latest link in the interval.
+The pass denominator includes only passed and failed results. Interrupted
+and unknown outcomes remain separate. No links means no measured run count.

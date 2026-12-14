@@ -34,12 +34,17 @@ function errorName(code: string) {
 }
 
 export function recognizePhone(signal: AbortSignal, onRecording: (stop: () => void) => void,
-  onPartial: (text: string) => void): Promise<string> {
+  onPartial: (text: string) => void, onInterrupted?: () => void): Promise<string> {
   return new Promise((resolve, reject) => {
     const host = window as SpeechHost;
     const port = host.lensSpeech;
+    const Speech = host.SpeechRecognition ?? host.webkitSpeechRecognition;
     const lang = navigator.language || "en-US";
     let settled = false, listening = false, stopping = false;
+    let waiting = false, started = false, generation = 0;
+    let saved = "", confirmed = "", quiet = 0;
+    const betweenAttempts = () => {};
+    const join = (words: string) => saved && words ? saved + " " + words : saved || words;
     let timer: ReturnType<typeof setTimeout>;
     let dispose = () => {};
     let abort = () => {};
@@ -55,83 +60,120 @@ export function recognizePhone(signal: AbortSignal, onRecording: (stop: () => vo
       dispose();
       if (error) {
         try { abort(); } catch { /* recognizer already closed */ }
-        reject(new DOMException("Speech input interrupted", errorName(error)));
+        const words = join(confirmed);
+        if (words && errorName(error) !== "AbortError" && !signal.aborted && !document.hidden) {
+          onInterrupted?.();
+          resolve(words);
+        } else {
+          reject(new DOMException("Speech input interrupted", errorName(error)));
+        }
       } else {
         resolve(text.trim());
       }
     }
     const cancel = () => finish("", "aborted");
     const visibility = () => { if (document.hidden) cancel(); };
-    const fail = (code: string) => code === "no-speech" ? finish("") : finish("", code || "unavailable");
+    function complete(words: string) {
+      if (settled || waiting) return;
+      saved = join(words.trim());
+      confirmed = "";
+      if (stopping || !listening) return finish(saved);
+      // A pause closes a recognizer attempt, not the user's recording.
+      waiting = true;
+      clearTimeout(timer);
+      dispose();
+      if (port) {
+        port.onmessage = betweenAttempts;
+        dispose = () => { if (port.onmessage === betweenAttempts) port.onmessage = null; };
+      }
+      abort = () => {};
+      onPartial(saved);
+      quiet = words.trim() ? 0 : Math.min(quiet + 1, 5);
+      timer = setTimeout(begin, 100 * 2 ** quiet);
+    }
+    const fail = (code: string) => code === "no-speech" ? complete(confirmed) : finish("", code || "unavailable");
     const timeout = () => fail("timeout");
     function requestFinal() {
       if (settled || stopping) return;
       stopping = true;
+      if (waiting) return finish(saved);
+      if (!started) {
+        try { abort(); } catch { /* attempt already ended */ }
+        return finish(saved);
+      }
       clearTimeout(timer);
       timer = setTimeout(timeout, 10_000);
       try { stop(); } catch { fail("unavailable"); }
     }
     function ready() {
-      if (settled || listening) return;
-      listening = true;
+      if (settled || started || stopping) return;
+      started = true;
       clearTimeout(timer);
-      timer = setTimeout(requestFinal, 60_000);
+      if (listening) return;
+      listening = true;
       onRecording(requestFinal);
     }
 
     if (signal.aborted || document.hidden) return cancel();
-    timer = setTimeout(timeout, 20_000);
     signal.addEventListener("abort", cancel, { once: true });
     window.addEventListener("pagehide", cancel);
     document.addEventListener("visibilitychange", visibility);
     // No await before start: speech recognition needs the tap's user activation.
-    try {
-      if (port) {
-        if (port.onmessage) return fail("busy");
-        const id = Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, "0")).join("");
-        const post = (action: string) => port.postMessage(JSON.stringify({ id, action, lang }));
-        abort = () => post("cancel");
-        stop = () => post("stop");
-        dispose = () => { port.onmessage = null; };
-        port.onmessage = event => {
-          if (settled) return;
-          let message;
-          try { message = JSON.parse(event.data); } catch { return; }
-          if (message?.id !== id) return;
-          if (message.type === "ready") ready();
-          else if (message.type === "error") fail(message.error);
-          else if (typeof message.text === "string") {
-            if (message.type === "partial") onPartial(message.text);
-            if (message.type === "final") finish(message.text);
-          }
+    begin();
+    function begin() {
+      if (settled || stopping) return;
+      if (document.hidden || signal.aborted) return cancel();
+      waiting = started = false;
+      timer = setTimeout(timeout, 20_000);
+      const attempt = ++generation;
+      const stale = () => settled || waiting || attempt !== generation;
+      try {
+        if (port) {
+          if (port.onmessage && port.onmessage !== betweenAttempts) return fail("busy");
+          const id = Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, "0")).join("");
+          const post = (action: string) => port.postMessage(JSON.stringify({ id, action, lang }));
+          abort = () => post("cancel");
+          stop = () => post("stop");
+          const receive = (event: {data: string}) => {
+            if (stale()) return;
+            let message;
+            try { message = JSON.parse(event.data); } catch { return; }
+            if (message?.id !== id) return;
+            if (message.type === "ready") ready();
+            else if (message.type === "error") fail(message.error);
+            else if (typeof message.text === "string") {
+              if (message.type === "partial") onPartial(join(message.text));
+              if (message.type === "final") complete(message.text);
+            }
+          };
+          port.onmessage = receive;
+          dispose = () => { if (port.onmessage === receive) port.onmessage = null; };
+          post("start");
+          return;
+        }
+        if (!Speech) return fail("unavailable");
+        const api = new Speech();
+        stop = () => api.stop();
+        abort = () => api.abort();
+        dispose = () => { api.onstart = api.onerror = api.onresult = api.onend = null; };
+        api.lang = lang;
+        api.interimResults = true;
+        api.continuous = true;
+        api.onstart = () => { if (!stale()) ready(); };
+        api.onresult = ({ results }) => {
+          if (stale()) return;
+          // The result list is cumulative. Rebuild provisional words, don't append revisions.
+          const rows = Array.from(results);
+          const words = (r: Result) => r[0].transcript.trim();
+          confirmed = rows.filter(r => r.isFinal).map(words).join(" ");
+          onPartial(join(rows.map(words).join(" ")));
         };
-        post("start");
-        return;
+        api.onerror = event => { if (!stale()) fail(event.error); };
+        api.onend = () => { if (!stale()) complete(confirmed); };
+        api.start();
+      } catch (error) {
+        fail(error instanceof Error ? error.name : "unavailable");
       }
-      const Speech = host.SpeechRecognition ?? host.webkitSpeechRecognition;
-      if (!Speech) return fail("unavailable");
-      const api = new Speech();
-      let confirmed = "";
-      stop = () => api.stop();
-      abort = () => api.abort();
-      dispose = () => { api.onstart = api.onerror = api.onresult = api.onend = null; };
-      api.lang = lang;
-      api.interimResults = true;
-      api.continuous = true;
-      api.onstart = ready;
-      api.onresult = ({ results }) => {
-        if (settled) return;
-        // The result list is cumulative. Rebuild provisional words, don't append revisions.
-        const rows = Array.from(results);
-        const words = (r: Result) => r[0].transcript.trim();
-        confirmed = rows.filter(r => r.isFinal).map(words).join(" ");
-        onPartial(rows.map(words).join(" "));
-      };
-      api.onerror = event => event.error === "no-speech" ? finish(confirmed) : fail(event.error);
-      api.onend = () => finish(confirmed);
-      api.start();
-    } catch (error) {
-      fail(error instanceof Error ? error.name : "unavailable");
     }
   });
 }

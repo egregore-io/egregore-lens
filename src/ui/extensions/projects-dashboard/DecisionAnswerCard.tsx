@@ -1,9 +1,10 @@
 import { DecisionNotificationMark } from "./DecisionNotificationMark";
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import { Star, X } from "lucide-react";
 import { Button, Identicon } from "@/ui/design/primitives";
 import { formatRelativeTime } from "@/ui/design/utils/relativeTime";
-import { PeekFor } from "@/ui/extensions/host";
+import { PeekFor, TicketChip } from "@/ui/extensions/host";
+import "./DecisionPage.css";
 import {
   fullTime,
   isoTime,
@@ -15,6 +16,7 @@ import {
 } from "./projectDecisions";
 
 type Mode = "approve" | "discuss" | "change";
+export const DecisionTicketRefs = createContext<ReadonlyMap<string, string> | undefined>(undefined);
 const MODES: ReadonlyArray<readonly [Mode, string]> = [
   ["approve", "Approve"],
   ["discuss", "Discuss"],
@@ -41,6 +43,45 @@ type Status = (Omit<DecisionNotice, "tone"> & {
   notSent?: readonly string[];
 }) | null;
 
+/** A page that cites a decision (C-075): the docs index's decision backlinks (lane A2). */
+export type DecisionOrigin = Readonly<{ kind: string; slug: string; title: string; path?: string; section?: string | null }>;
+
+/**
+ * "From <page>": the pages that cite this decision, each a door to the page when the
+ * host can open one, else plain text. Nothing when no page cites it.
+ */
+export function DecisionOrigins({
+  origins,
+  onOpen,
+}: {
+  origins?: readonly DecisionOrigin[];
+  onOpen?: (origin: DecisionOrigin) => void;
+}) {
+  if (!origins || origins.length === 0) return null;
+  return (
+    <p className="lens-decision-origins">
+      <span className="lens-decision-origins-label">From</span>
+      {origins.map((origin, index) => (
+        <span key={`${origin.kind}:${origin.slug}`} className="lens-decision-origin">
+          {index > 0 ? ", " : " "}
+          {onOpen ? (
+            <button
+              type="button"
+              className="lens-decision-origin-link"
+              aria-label={`Open the page ${origin.title}`}
+              onClick={() => onOpen(origin)}
+            >
+              {origin.title}
+            </button>
+          ) : (
+            <span className="lens-decision-origin-name">{origin.title}</span>
+          )}
+        </span>
+      ))}
+    </p>
+  );
+}
+
 /**
  * One open decision the user can act on, in the shape of the original
  * project board's card: the question and its context in full, the options as
@@ -63,6 +104,8 @@ export function DecisionAnswerCard({
   thread,
   onRecorded,
   remove,
+  origins,
+  onOpenOrigin,
 }: {
   decision: AdmittedDecision;
   baseId: string;
@@ -77,8 +120,14 @@ export function DecisionAnswerCard({
   onRecorded?: (notice: DecisionNotice) => void;
   /** Take this decision off the board. Absent: no Remove control. */
   remove?: (decision: AdmittedDecision) => Promise<DecisionWriteOutcome>;
+  /** The pages that cite this decision ("From <page>"). Absent or empty: no line. */
+  origins?: readonly DecisionOrigin[];
+  /** Open a citing page. Absent: the page names are plain text. */
+  onOpenOrigin?: (origin: DecisionOrigin) => void;
 }) {
   const refId = `${baseId}-${decision.id}-ref`;
+  const refs = useContext(DecisionTicketRefs);
+  const ticket = decision.linkedTicketId && refs?.get(decision.linkedTicketId);
   const titleId = `${baseId}-${decision.id}-title`;
   const [picked, setPicked] = useState<string | null>(null);
   const [mode, setMode] = useState<Mode>("approve");
@@ -96,7 +145,7 @@ export function DecisionAnswerCard({
   // is NOW shows on its Send as a preview only: Send resolves it again from live data.
   const audience = mode === "discuss" && sender?.audience ? sender.audience(note) : null;
   const discussNames = audience ? (audience.labels.length ? audience.labels.join(", ") : null) : recipient;
-  const showBox = mode !== "approve" || noteOpen;
+  const showBox = !!refs || mode !== "approve" || noteOpen;
   useEffect(() => {
     if (focusBox) box.current?.focus();
   }, [focusBox]);
@@ -272,15 +321,18 @@ export function DecisionAnswerCard({
           ? sender.reason
           : null;
   const boxText = BOX[mode](decision.ref);
+  const refChip = (
+    <PeekFor decision={decision.ref}>
+      <span id={refId} className="lens-projects-decision-ref">
+        {decision.ref}
+      </span>
+    </PeekFor>
+  );
 
   return (
     <article className="lens-decision-card" aria-labelledby={`${refId} ${titleId}`}>
       <header className="lens-decision-card-head">
-        <PeekFor decision={decision.ref}>
-          <span id={refId} className="lens-projects-decision-ref">
-            {decision.ref}
-          </span>
-        </PeekFor>
+        {!refs && refChip}
         <h3 id={titleId} className="lens-decision-card-title">
           {decision.title}
         </h3>
@@ -289,7 +341,7 @@ export function DecisionAnswerCard({
           dateTime={isoTime(decision.createdAt)}
           title={`Asked by ${decision.askedBy.label} · ${fullTime(decision.createdAt)}`}
         >
-          {formatRelativeTime(decision.createdAt)}
+          {refs && "Proposed · "}{formatRelativeTime(decision.createdAt)}
         </time>
         {remove ? (
           <Button
@@ -305,6 +357,12 @@ export function DecisionAnswerCard({
           </Button>
         ) : null}
       </header>
+      {refs && <div className="lens-decision-source">
+        {refChip}
+        <span>Proposed by {decision.askedBy.label}</span>
+        {ticket && <>Decides <TicketChip alias={ticket} /></>}
+      </div>}
+      <DecisionOrigins origins={origins} onOpen={onOpenOrigin} />
       {decision.context ? <p className="lens-decision-card-body">{decision.context}</p> : null}
       {decision.recommendation ? (
         <p className="lens-decision-card-rec">
@@ -313,12 +371,12 @@ export function DecisionAnswerCard({
       ) : null}
       {decision.options.length > 0 ? (
         <div className="lens-decision-tiles" role="group" aria-label={`Options for ${decision.ref}`}>
-          {decision.options.map((option) => (
+          {(refs ? [...decision.options].sort((a,b) => Number(b.recommended) - Number(a.recommended)) : decision.options).map((option) => (
             <button
               key={option.key}
               type="button"
               className="lens-decision-tile"
-              aria-pressed={picked === option.key}
+              aria-pressed={picked === option.key || (!!refs && mode === "approve" && !picked && option.recommended)}
               disabled={busy}
               onClick={() => {
                 setPicked((current) => (current === option.key ? null : option.key));
@@ -398,10 +456,12 @@ export function DecisionAnswerCard({
             size="sm"
             className="lens-decision-send"
             data-mode={mode}
+            aria-label={sendLabel}
+            title={sendLabel}
             disabled={busy || cannotSend}
             onClick={() => void go()}
           >
-            {sendLabel}
+            {refs && mode === "approve" && target ? "Record decision" : sendLabel}
           </Button>
         </div>
         {hint ? <p className="lens-decision-status lens-decision-hint">{hint}</p> : null}
@@ -429,7 +489,7 @@ export function DecisionAnswerCard({
           {status?.notification && <DecisionNotificationMark notification={status.notification} onRetried={setStatus} />}
         </p>
       </div>
-      {thread ? <div className="lens-decision-thread">{thread}</div> : null}
+      {thread ? <div className="lens-decision-thread">{refs && <h4>Discussion</h4>}{thread}</div> : null}
     </article>
   );
 }

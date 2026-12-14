@@ -92,6 +92,12 @@ const nexusAgentBinding: ChatPaneBinding = {
 
 `target` is durable carrier data. It must be a plain, acyclic object whose property values are JSON-compatible: strings, finite numbers, booleans, null, arrays, and plain objects only. Functions, symbols, class instances, Dates, Maps, Sets, cyclic graphs, `undefined`, and values that would be dropped or changed by JSON serialization are invalid. Core validates this shape generically, before dedupe, hashing, persistence, or native-boundary serialization, and rejects invalid bindings fail-closed.
 
+### Mermaid diagrams (T-1126)
+
+Files Read and chat render Mermaid fences lazily as non-interactive SVG images.
+Copy retains the original text. Enlargement scrolls within the block. Unsupported
+configuration, malformed diagrams and render failures show source with an error.
+
 ### Whole-message actions (T-1022)
 
 A writable chat declares its whole-message action with
@@ -467,6 +473,10 @@ Nexus supplies a microphone action. Phone dictation defaults to Android SpeechRe
 or browser SpeechRecognition, started on the tap without a model probe. Interim words
 preview only; the final transcript is inserted raw. The draft guard
 still applies. No implicit switch to another audio provider.
+Until Stop, a natural recognizer end or silence restarts the same provider.
+Retain confirmed words across attempts, never interim guesses. Cancel or
+background discards the recording. On service failure keep confirmed words
+with an interruption notice. No elapsed-time limit on phone recognition.
 
 On desktop or with High quality selected on phone, a tap captures the draft, obtains a
 registry entry for speech-to-text and only after `model_ready` requests microphone access.

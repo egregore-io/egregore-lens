@@ -66,3 +66,35 @@ test("chat-sim renders the busy Queue/Steer affordance in the auxiliary bar", as
     .click();
   await expect(page.getByRole("button", { name: "Steer message" })).toBeVisible();
 });
+
+test("jump to latest floats without shortening the transcript or moving the composer", async ({ page }) => {
+  await page.setViewportSize({ width: 1100, height: 480 });
+  await page.goto("/?chat-sim=1");
+  const messages = page.locator("[data-lens-copilot-messages]");
+  const jump = page.locator("[data-lens-jump-to-latest]");
+  const composer = page.locator(".lens-composer-shell").first();
+  await expect(page.getByText("second point")).toBeVisible();
+  await expect(composer).toBeVisible();
+  await page.evaluate(() => document.fonts.ready);
+  const geometry = () => messages.evaluate(el => ({
+    height: el.clientHeight,
+    padding: getComputedStyle(el).paddingBottom,
+  }));
+  await expect.poll(() => messages.evaluate(el => el.scrollHeight - el.clientHeight)).toBeGreaterThan(100);
+  const before = await geometry();
+  const dock = await composer.boundingBox();
+  await messages.evaluate(el => { el.scrollTop = 0; });
+  await expect(jump).toBeVisible();
+  expect(await geometry()).toEqual(before);
+  expect(await composer.boundingBox()).toEqual(dock);
+  const caret = (await jump.boundingBox())!;
+  expect(caret.y + caret.height).toBeLessThanOrEqual(dock!.y);
+  expect(Math.abs(caret.x + caret.width / 2 - dock!.x - dock!.width / 2)).toBeLessThan(2);
+  expect(await messages.evaluate((el, rect) =>
+    [rect.x - 12, rect.x + rect.width + 12].every(x =>
+      el.contains(document.elementFromPoint(x, rect.y + rect.height / 2))), caret)).toBe(true);
+  await jump.click();
+  await expect(jump).toHaveCount(0);
+  await expect.poll(() => messages.evaluate(el => el.scrollHeight - el.clientHeight - el.scrollTop)).toBeLessThan(2);
+  expect(await geometry()).toEqual(before);
+});

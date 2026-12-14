@@ -223,6 +223,21 @@ export function listItemMatches(shown: string, item: ListItemSourceText): boolea
 }
 
 /** One line naming an item, for its button and its reply box. */
+function inlineLabel(tokens: Token[]): string {
+  return tokens.map(token => {
+    if (token.type === "html") return "";
+    if ("tokens" in token && token.tokens?.length) return inlineLabel(token.tokens);
+    return "text" in token ? token.text : token.raw;
+  }).join("");
+}
+
+/** Parse the selected line before clipping so long links and emphasis stay intact. */
+export function replyChipLabel(item: Pick<ListItemSourceText, "text" | "depth">): string {
+  const line = listItemLabel(item, Infinity).replace(/^(?:[-*+]|#{1,6})\s+/, "");
+  const text = inlineLabel(Lexer.lexInline(line)).trim() || line;
+  return listItemLabel({ text, depth: 1 });
+}
+
 export function listItemLabel(item: Pick<ListItemSourceText, "text" | "depth">, max = 80): string {
   const lines = item.text.split("\n");
   const own = (item.depth === 2 ? lines[1] : lines[0]) ?? "";

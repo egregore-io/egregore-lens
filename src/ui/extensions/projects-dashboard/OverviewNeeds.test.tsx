@@ -8,7 +8,7 @@ import { TaskDescription } from "../action-board/ActionBoardTaskOpen";
 import type { ProjectOpenDecisions } from "./useProjectOpenDecisions";
 import type { PersistedActionItem, ProjectDetail } from "@/ui/extensions/host";
 import type { ProjectTaskCommentThread } from "@/ports/comments/CommentsPort";
-import { OverviewNeeds, useOverviewNeeds } from "./OverviewNeeds";
+import { OverviewNeeds, ProjectNeedsTab, useOverviewNeeds } from "./OverviewNeeds";
 
 const save = vi.hoisted(() => vi.fn());
 const official = vi.hoisted(() => vi.fn());
@@ -48,7 +48,7 @@ const ticket = {
   title: "Review package",
   description: "**Now:** Check the release.",
   egregoreProjectId: "p",
-  status: "in_review",
+  status: "ready_for_owner",
   createdAt: 1000,
   updatedAt: 2000,
   assignee: { type: "user", id: "owner" },
@@ -117,6 +117,27 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
+it("caps the Overview at five asks, not counting Undo, and keeps the full tab open", () => {
+  vi.useFakeTimers();
+  const actions = Array.from({ length: 7 }, (_, i) => ({
+    ...ticket, id: String(i), ref: "T-" + i, updatedAt: 2000 + i,
+  }));
+  const page = render(<Panel {...base} actions={actions} />);
+  const packages = () => screen.getAllByRole("button", { name: /Review package/ });
+  expect(packages()).toHaveLength(4); // one decision plus four tickets
+  expect(screen.getByTestId("header-count").textContent).toBe("8");
+  fireEvent.click(screen.getByRole("button", { name: "Show all 8" }));
+  expect(packages()).toHaveLength(7);
+  fireEvent.click(packages()[6]!);
+  fireEvent.click(screen.getByText("Accept"));
+  fireEvent.click(screen.getByRole("button", { name: "Show fewer" }));
+  expect(packages()).toHaveLength(4);
+  fireEvent.click(screen.getByText("Undo"));
+  page.rerender(<ProjectNeedsTab {...base} actions={actions} />);
+  expect(packages()).toHaveLength(7);
+  expect(screen.queryByRole("button", { name: /Show all/ })).toBeNull();
+});
+
 it("puts the exact project's amber agent requests above decisions and removes them on settlement", () => {
   const openLane = vi.fn();
   const request: WaitingAgentRequest = {
@@ -163,6 +184,18 @@ it("puts the exact project's amber agent requests above decisions and removes th
   expect(panel.queryByRole("heading", { name: /Agents waiting/ })).toBeNull();
   expect(panel.getByRole("heading", { name: /Decisions, reviews and tickets/ })).toBeTruthy();
   expect(screen.getByTestId("header-count").textContent).toBe("2");
+  act(() => {
+    waiting.rows = Array.from({ length: 6 }, (_, i) => ({
+      ...request, key: "r" + i, openedAtMs: 6 - i, title: "Request " + i,
+    }));
+    waiting.publish();
+  });
+  expect(panel.getAllByText(/^Request /)).toHaveLength(5);
+  expect(panel.queryByText("Request 0")).toBeNull();
+  expect(panel.queryByText("Choose a window")).toBeNull();
+  fireEvent.click(panel.getByRole("button", { name: "Show all 8" }));
+  expect(panel.getAllByText(/^Request /)).toHaveLength(6);
+  expect(panel.getByRole("button", { name: /Choose a window/ })).toBeTruthy();
 });
 
 it("drops retired project provenance when clicking a retained Open in the side panel after unlink", () => {

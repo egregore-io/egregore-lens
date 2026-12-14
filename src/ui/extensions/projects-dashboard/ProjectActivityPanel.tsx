@@ -34,6 +34,7 @@ import {
   ProjectReferenceScope,
   actionItemKind,
   isActionItemDone,
+  openReferenceOverlay,
   useOpenTaskTabOptional,
   type PersistedActionItem,
   type ProjectActivityEntry,
@@ -272,7 +273,9 @@ export function ProjectActivityPanel({
   collapsedRows,
 }: ProjectActivityPanelProps) {
   const openTaskTabFromHost = useOpenTaskTabOptional();
-  const openTask = onOpenTask ?? openTaskTabFromHost;
+  const openTask = onOpenTask ?? ((alias: string) => {
+    if (!openReferenceOverlay({ kind: "ticket", alias })) openTaskTabFromHost?.(alias);
+  });
 
   const [actorFilter, setActorFilter] = useState("");
   const [kindFilter, setKindFilter] = useState("");

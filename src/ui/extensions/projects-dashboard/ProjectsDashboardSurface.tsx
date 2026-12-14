@@ -2,6 +2,7 @@ import {
   useCallback,
   useEffect,
   useInsertionEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -10,7 +11,7 @@ import {
 } from "react";
 import { egregoreChatEnabled } from "@/lib/buildFeatures";
 import {
-  BookOpen,
+  ArrowLeft, BookOpen, ListChecks, ChevronDown, LayoutDashboard, MessagesSquare, Network, Plus, Settings2,
   Check,
   Code2,
   ArrowUpRight,
@@ -28,8 +29,8 @@ import {
   Textarea,
 } from "@/ui/design/primitives";
 import { StatusBadge } from "@/ui/design/patterns";
+import { portfolioCovers } from "@/ui/design/ProjectLandscape";
 import {
-  createExtensionStorage,
   ensureProjectConciergeSession,
   enterProjectCodingMode,
   getProject,
@@ -39,6 +40,7 @@ import {
   projectStatusDigest,
   projectIconForValue,
   readProjectDashboardLayout,
+  readProjectDecisionBacklinks,
   registeredExtensionsRevision,
   requestFleetChatWindow,
   subscribeRegisteredExtensions,
@@ -51,6 +53,7 @@ import {
   updateProject,
   useNavigation,
   useOpenExtensionSurface,
+  openReferenceOverlay,
   openTicketAnywhere,
 } from "@/ui/extensions/host";
 import { isBackendTimeoutError } from "@/lib/backendTimeout";
@@ -59,15 +62,19 @@ import { RegionErrorBoundary } from "@/ui/workbench/layout/RegionErrorBoundary";
 import { LENS_PROJECTS_REFRESH_EVENT } from "@/lib/protocol";
 import { projectDocumentOpenInput } from "../project-wiki/projectDocumentTabs";
 import { PROJECTS_CENTER_TITLE, projectsDashboardViewRef, publishProjectsDashboardPlace } from "./projectsDashboardNavigation";
+import { invalidateProjectBranches } from "./projectRepoReads";
 import { projectRefreshConcerns } from "./useProjectLinkedFleet";
 import { projectIntegrationViewRef } from "./projectIntegrationNavigation";
 import type { OwnedProjectIntegration } from "./projectDependencyState";
 import { useProjectDependency } from "./useProjectDependency";
 import { ProjectCommentThreads, openDecisionThreadCount, projectCommentThreadRows } from "./ProjectCommentThreads";
+import { ProjectReports } from "./ProjectReports";
 import { ProjectOverviewAtAGlance, type GlanceHeaderContent } from "./ProjectOverviewAtAGlance";
+import { ProjectStatistics } from "./ProjectStatistics";
 import { ProjectOverview } from "./ProjectOverview";
 import {
   projectDashboardStrip,
+  projectDashboardTabLabel,
   projectDashboardTabForScopeChange,
   projectIntegrationTabs,
   type ActiveProjectDashboardTab,
@@ -77,13 +84,20 @@ import {
 import { ProjectManagerControl } from "./ProjectManagerControl";
 import { useProjectRuntimeLinkActions } from "./projectRuntimeLinkActions";
 import type {
+  ProjectIntegrationRenderProps,
   ProjectIntegrationActivationSnapshot,
   ProjectIntegrationOpenTarget,
 } from "@/ports";
+import { codingResourceIsReadOnly } from "./projectCodingModel";
+import { readAppearance, type Appearance, type ThemeTab } from "./projectAppearance";
+import "./projectDock.css";
+import { ProjectThemes } from "./ProjectThemes";
 import { ProjectsHome } from "./ProjectsHome";
 import type { InventoryWitness } from "./projectWaitingRequests";
 import { useProjectActionItems } from "./useProjectActionItems";
 import { ProjectNeedsYouPanel } from "./ProjectNeedsYouPanel";
+import { ProjectNeedsTab } from "./OverviewNeeds";
+import type { DecisionOrigin } from "./DecisionAnswerCard";
 import { renderDecisionDiscuss, useDecisionCardSender } from "./DecisionDiscussSlot";
 import { decisionsTabCount } from "./projectDecisions";
 import {
@@ -92,6 +106,9 @@ import {
 } from "./useProjectOpenDecisions";
 import { projectTrackers } from "./overviewTrackers";
 import { ProjectRolesTab } from "./roles";
+import { usePhoneLayout } from "@/ui/design/utils/phonePeek";
+import { ProjectSettings } from "./ProjectSettings";
+import { ProjectCodingFiles } from "./ProjectCodingFiles";
 import {
   registerExtensionSubView,
   subscribeExtensionSubViewRequests,
@@ -99,17 +116,31 @@ import {
 } from "@/ui/extensions/host";
 import { PROJECTS_DASHBOARD_SURFACE_ID, dashboardPlaceFromSubView, dashboardSubView } from "./projectsDashboardSubView";
 import { ProjectNerveCenterTab, type NerveCenterPage, type NerveCenterTarget } from "./ProjectNerveCenterTab";
-import { isWorkspaceResource, type FolderLinkOutcome } from "./projectWorkspaces";
+import { isWorkspaceResource, ProjectReposPanel, type FolderLinkOutcome } from "./projectWorkspaces";
+import { PageDraftsProvider } from "../project-wiki/pageDrafts";
 import "./projects-dashboard.css";
 
 type DashboardScope = { kind: "home" } | { kind: "project"; projectId: string };
-const dashboardStorage = createExtensionStorage("projects-dashboard");
+
 /** The per-project surface's name (it was the project dashboard and the wiki). */
 export const CONTROL_CENTER_TITLE = "Control Center";
 /** The Control Center's documents panel (plans, docs, reports). */
 export const DOCUMENTS_TITLE = "Documents";
 
-export function ProjectsDashboardSurface({
+/**
+ * The projects dashboard. Nerve Center pages read their drafts from the app's
+ * one draft store (APP_PAGE_DRAFTS, keyed per page), so moving between tabs,
+ * projects or Back keeps unsaved page text.
+ */
+export function ProjectsDashboardSurface(props: ExtensionSurfaceRenderProps) {
+  return (
+    <PageDraftsProvider>
+      <DashboardSurface {...props} />
+    </PageDraftsProvider>
+  );
+}
+
+function DashboardSurface({
   contract,
   extension,
   pane,
@@ -119,6 +150,8 @@ export function ProjectsDashboardSurface({
   const projectsSource = runtime.projects;
   const projectsSourceLatest = useRef(projectsSource);
   projectsSourceLatest.current = projectsSource;
+  const returnTo = useRef<import("./ProjectsHome").ProjectReturn | null>(null);
+  const portfolioScenes = useRef<ReadonlyMap<string, string>>(new Map());
   const projectsPane = useRef<HTMLDivElement>(null);
   const surfaceParams = contract.params ?? pane.params ?? {};
   const projectCapability = contract.capabilities.project.available
@@ -233,10 +266,11 @@ export function ProjectsDashboardSurface({
     () => [...listRegisteredProjectIntegrations()],
     [extensionRegistryRevision],
   );
-  const actionItemsSource = projectIntegrations.find(
+  const boardIntegration = projectIntegrations.find(
     ({ extension: owner, integration }) =>
       owner.id === "lens.action-board" && integration.id === "action-board",
-  )?.integration.actionItems;
+  )?.integration;
+  const actionItemsSource = boardIntegration?.actionItems;
   const { actions, actionsUnavailable, loadedActionSource } = useProjectActionItems(actionItemsSource);
   // One visit token per project visit, derived during render (so a render
   // that never commits publishes nothing) and published at commit time by
@@ -297,22 +331,12 @@ export function ProjectsDashboardSurface({
   const boardTarget = selectedBoardTarget?.visit === projectGeneration ? selectedBoardTarget : null;
   // The Overview's edit mode ("Edit widgets"): view state, never stored;
   // leaving the Overview or the project ends it.
-  const [overviewLayout, setOverviewLayout] = useState<"glance" | "widgets">(() => {
-    try {
-      return dashboardStorage.readJson<unknown>("overview:layout:v1", "glance") === "widgets" ? "widgets" : "glance";
-    } catch {
-      return "glance";
-    }
-  });
+  // Pre-theme installs stored a global widget preference. Never let that
+  // override a project's chosen Control Center, including on a restored tab.
+  const [widgetVisit, setWidgetVisit] = useState<ProjectVisit | null>(null);
   const toggleOverviewLayout = () => {
-    const next = overviewLayout === "glance" ? "widgets" : "glance";
-    setOverviewLayout(next);
+    setWidgetVisit(current => current === projectGeneration ? null : projectGeneration);
     setOverviewEditing(false);
-    try {
-      dashboardStorage.writeJson("overview:layout:v1", next);
-    } catch {
-      // The layout still switches for this visit if storage is unavailable.
-    }
   };
   const [overviewEditing, setOverviewEditing] = useState(false);
   // A decision landing in progress (a D-n clicked elsewhere, see below): its
@@ -332,8 +356,9 @@ export function ProjectsDashboardSurface({
     () => integrationTabs.find((entry) => entry.id === dashboardTab) ?? null,
     [dashboardTab, integrationTabs],
   );
+  const phone = usePhoneLayout();
   const effectiveDashboardTab: ActiveProjectDashboardTab =
-    dashboardTab.startsWith("integration:") && !activeIntegrationTab
+    (dashboardTab.startsWith("integration:") && !activeIntegrationTab) || (!phone && dashboardTab === "reports")
       ? "overview"
       : dashboardTab;
   // Once an active integration tab unregisters, commit the fallback to
@@ -359,12 +384,16 @@ export function ProjectsDashboardSurface({
   // through the generic extension sub-view bridge. They are never surface
   // params (restorableParams stays ["projectId"], a remount opens Overview);
   // a user change records the place, a restore applies it without recording.
+  // C-018: the open Nerve Center section is part of the place, so Back and
+  // Forward step through sections as well as pages.
+  const nerveSection = nerveState.target.section ?? null;
   const dashboardPlace = useMemo(
     () => (scope.kind === "project"
-      ? dashboardSubView({ tab: effectiveDashboardTab, page: nerveState.page })
+      ? dashboardSubView({ tab: effectiveDashboardTab, page: nerveState.page, section: nerveSection, taskId: boardTarget?.taskId, threadId: boardTarget?.threadId })
       : null),
-    [effectiveDashboardTab, nerveState.page, scope.kind],
+    [effectiveDashboardTab, nerveState.page, nerveSection, scope.kind, boardTarget],
   );
+  const [preview, setPreview] = useState<{ visit: ProjectVisit; value: Appearance; center: ThemeTab } | null>(null);
   const dashboardPlaceRef = useRef(dashboardPlace);
   dashboardPlaceRef.current = dashboardPlace;
   // The project bar's "you are here" (C-015): the main Control Center
@@ -372,9 +401,13 @@ export function ProjectsDashboardSurface({
   const publishedProjectId = scope.kind === "project" ? scope.projectId : null;
   useEffect(() => {
     if (!inMain || !publishedProjectId) return undefined;
-    publishProjectsDashboardPlace(publishedProjectId, { tab: effectiveDashboardTab, page: nerveState.page });
+    publishProjectsDashboardPlace(publishedProjectId, {
+      tab: effectiveDashboardTab,
+      page: nerveState.page,
+      section: nerveSection,
+    });
     return () => publishProjectsDashboardPlace(null, null);
-  }, [inMain, publishedProjectId, effectiveDashboardTab, nerveState.page]);
+  }, [inMain, publishedProjectId, effectiveDashboardTab, nerveState.page, nerveSection]);
   // Keyed by this exact instance: derivation reads the main view's own
   // adapter, so a second instance (a split) never answers for it.
   const surfaceInstanceId = contract.identity?.surfaceId ?? null;
@@ -403,9 +436,11 @@ export function ProjectsDashboardSurface({
       // already open) must not swallow the user's next real change.
       const key = JSON.stringify([currentProjectId, dashboardSubView(place)]);
       restoredPlaceKey.current = key !== recordedPlaceKey.current ? key : null;
-      setBoardTarget(null);
+      setBoardTarget(place.taskId ? { visit: projectGeneration, taskId: place.taskId, threadId: place.threadId } : null);
+      setPreview(null);
+      setWidgetVisit(null);
       setDashboardTabState({ visit: projectGeneration, tab: place.tab });
-      setNerveState({ visit: projectGeneration, target: {}, page: place.page });
+      setNerveState({ visit: projectGeneration, target: { section: place.section ?? null }, page: place.page });
     };
     take();
     return subscribeExtensionSubViewRequests(extension.id, PROJECTS_DASHBOARD_SURFACE_ID, take);
@@ -477,8 +512,14 @@ export function ProjectsDashboardSurface({
     () => (projectId ? { kind: "project" as const, projectId } : null),
     [projectId],
   );
-  const atAGlance = effectiveDashboardTab === "overview" && overviewLayout === "glance";
-  const openDecisions = useProjectOpenDecisions(decisionsScope, atAGlance);
+  const phoneOverview = phone && effectiveDashboardTab === "overview" && !editAsked && !editRequested;
+
+  const sectionLabel = activeIntegrationTab?.label ?? projectDashboardTabLabel(effectiveDashboardTab as ProjectDashboardTab);
+  const atAGlance = effectiveDashboardTab === "overview" && (phoneOverview || widgetVisit !== projectGeneration);
+  useEffect(() => {
+    if (effectiveDashboardTab !== "overview" || widgetVisit !== projectGeneration) setWidgetVisit(null);
+  }, [effectiveDashboardTab, projectGeneration, widgetVisit]);
+  const openDecisions = useProjectOpenDecisions(decisionsScope, true);
 
   useEffect(() => {
     setOverviewEditing(false);
@@ -561,6 +602,7 @@ export function ProjectsDashboardSurface({
 
   useEffect(() => {
     let active = true;
+    let reading = false;
     let retryTimer: number | null = null;
     let timeoutAttempts = 0;
     const clearRetry = () => {
@@ -570,7 +612,8 @@ export function ProjectsDashboardSurface({
       }
     };
     setProjectsListError("");
-    const refresh = () => {
+    const refresh = (event?: Event) => {
+      if (event) invalidateProjectBranches(runtime, event);
       clearRetry();
       const request = ++projectsInventoryReads.current.started;
       setProjectsInventoryState((prev) => ({
@@ -580,6 +623,10 @@ export function ProjectsDashboardSurface({
         sequence: request,
         current: false,
       }));
+      // Every signal retires the published witness immediately. While the
+      // bridge is busy collapse superseding requests into one trailing read.
+      if (reading) return;
+      reading = true;
       void projectsSource.list().then(result => {
         if (!active || request !== projectsInventoryReads.current.started) return;
         timeoutAttempts = 0;
@@ -617,6 +664,9 @@ export function ProjectsDashboardSurface({
         }
         timeoutAttempts = 0;
         setProjectsListError(errorMessage(err, "Could not load projects."));
+      }).finally(() => {
+        reading = false;
+        if (active && request !== projectsInventoryReads.current.started) refresh();
       });
     };
     refresh();
@@ -632,7 +682,7 @@ export function ProjectsDashboardSurface({
       }));
       window.removeEventListener(LENS_PROJECTS_REFRESH_EVENT, refresh);
     };
-  }, [projectsSource]);
+  }, [projectsSource, runtime]);
 
 
   useEffect(() => {
@@ -735,6 +785,12 @@ export function ProjectsDashboardSurface({
     if (!projectId) return actions;
     return actions.filter((item) => item.egregoreProjectId === projectId);
   }, [actions, projectId]);
+  const openProjectTicket = (id: string | null, threadRef?: string) => {
+    const alias = scopedActions.find(item => item.id === id)?.ref;
+    if (alias && openReferenceOverlay({ kind: "ticket", alias, threadRef })) return;
+    if (id && !threadRef && openTicketAnywhere(id, "popup") !== "fallback") return;
+    openActionBoardTab(id, threadRef);
+  };
   const discussions = TaskDiscussionSummaries.useProject(projectId || null, scopedActions);
   const boardUnavailable = !actionItemsSource || actionsUnavailable || actionItemsSource.readStatus?.()?.state === "stale";
   const commentsUnavailable = boardUnavailable || discussions.unavailable;
@@ -772,12 +828,27 @@ export function ProjectsDashboardSurface({
   // Documents (the hero shortcut) and a plan named by an Overview tracker go
   // to the Nerve Center tab; a plan opens as its page there.
   const openProjectWiki = useCallback(
-    (slug?: string) => {
+    (slug?: string, kind: "plans" | "reports" = "plans") => {
       if (scope.kind !== "project") return;
       chooseDashboardTab("nerve-center");
       setNerveState({
         visit: projectGeneration,
-        target: slug ? { kind: "plans", slug } : {},
+        target: slug ? { kind, slug } : {},
+        page: null,
+      });
+    },
+    [chooseDashboardTab, projectGeneration, scope.kind],
+  );
+  // "From <page>" on a decision (C-075) opens that page in the Nerve Center tab,
+  // in its own section.
+  const openDecisionOrigin = useCallback(
+    (origin: DecisionOrigin) => {
+      if (scope.kind !== "project") return;
+      const kind = origin.kind === "plans" || origin.kind === "reports" ? origin.kind : "docs";
+      chooseDashboardTab("nerve-center");
+      setNerveState({
+        visit: projectGeneration,
+        target: { kind, slug: origin.slug, section: origin.section ?? null },
         page: null,
       });
     },
@@ -920,8 +991,10 @@ export function ProjectsDashboardSurface({
       });
   }, [loadProjectDetail, navigation, scope, sessionCapability]);
 
-  const renderProjectHero = (glance?: GlanceHeaderContent) => (
+  const renderProjectHero = (glance?: GlanceHeaderContent, settings = false) => (
     <ProjectHero
+      key={`hero-${projectId}`}
+      settings={settings}
       glance={glance}
       onOpenActionBoard={() => openActionBoardTab(null)}
       autoEdit={editRequested || editAsked}
@@ -947,6 +1020,65 @@ export function ProjectsDashboardSurface({
     />
   );
 
+  const currentDetail = projectDetail?.project.id === projectId ? projectDetail : null;
+
+  const editing = preview?.visit === projectGeneration ? preview : null;
+  const theme = editing?.value ?? readAppearance(currentDetail?.project.metadata?.appearance);
+  const center: ThemeTab = effectiveDashboardTab === "nerve-center" ? "nerve"
+    : effectiveDashboardTab === "action-board" ? "jobs"
+    : effectiveDashboardTab === "threads" ? "threads"
+    : effectiveDashboardTab === "overview" ? "control" : editing?.center ?? "control";
+  const showThemes = () => {
+    if (editing) { setPreview(null); return; }
+    setPreview({ visit: projectGeneration, value: theme, center });
+    setWidgetVisit(null);
+    chooseDashboardTab("overview");
+  };
+  const showCenter = (next: ThemeTab) => {
+    if (currentProjectGeneration.current !== projectGeneration) return;
+    setPreview(old => old?.visit === projectGeneration ? { ...old, center: next } : old);
+    if (next === "control") setWidgetVisit(null);
+    chooseDashboardTab(next === "nerve" ? "nerve-center" : next === "jobs" ? "action-board"
+      : next === "threads" ? "threads" : "overview");
+  };
+  const agentEntry = integrationTabs.find(entry => entry.owned.integration.projectManagerDeclaration);
+  type Context = NonNullable<ProjectIntegrationRenderProps["agentLaunch"]>;
+  const [agentRequest, setAgentRequest] = useState<{
+    visit: ProjectVisit; entry: ProjectIntegrationTabEntry["id"]; request: NonNullable<Context["request"]>;
+  } | null>(null);
+  const [filterAuthor, setFilterAuthor] = useState<{ visit: ProjectVisit; name: string } | null>(null);
+  const requestSequence = useRef(0);
+  function launch(action: "launch" | "link", initialPrompt = "") {
+    if (!agentEntry || !currentDetail || currentProjectGeneration.current !== projectGeneration) return;
+    setAgentRequest({ visit: projectGeneration, entry: agentEntry.id,
+      request: { action, initialPrompt, id: String(++requestSequence.current) } });
+    chooseDashboardTab(agentEntry.id);
+  }
+  const agentLaunch: Context | undefined = currentDetail && activeIntegrationTab === agentEntry && agentEntry ? {
+    projectName: currentDetail.project.name,
+    recentDiscussions: commentRows?.slice(0, 3).map(({ task, threadId }) => ({
+      id: threadId, title: task.title, ref: task.ref ?? "",
+      open: () => {
+        if (currentProjectGeneration.current === projectGeneration) openProjectTicket(task.id, threadId);
+      },
+    })) ?? null,
+    folders: currentDetail.resources.flatMap(folder =>
+      folder.project_id === projectId && isWorkspaceResource(folder) && folder.path && !codingResourceIsReadOnly(folder)
+        ? [{ id: folder.id, label: folder.label, path: folder.path }] : []),
+    request: agentRequest?.visit === projectGeneration && agentRequest.entry === agentEntry.id ? agentRequest.request : undefined,
+    onConsumed: id => setAgentRequest(old => old?.visit === projectGeneration && old.request.id === id ? null : old),
+    onThreads: name => {
+      if (currentProjectGeneration.current !== projectGeneration) return;
+      setFilterAuthor({ visit: projectGeneration, name });
+      chooseDashboardTab("threads");
+    },
+  } : undefined;
+  useEffect(() => {
+    if (agentRequest && (agentRequest.visit !== projectGeneration || agentRequest.entry !== effectiveDashboardTab)) setAgentRequest(null);
+    if (filterAuthor && (filterAuthor.visit !== projectGeneration || effectiveDashboardTab !== "threads")) setFilterAuthor(null);
+    if (preview && preview.visit !== projectGeneration) setPreview(null);
+  }, [projectGeneration, effectiveDashboardTab, agentRequest, filterAuthor, preview]);
+
   const openProjectDecision = (decisionRef: string) => {
     setBoardTarget(null);
     setOverviewEditing(false);
@@ -954,12 +1086,30 @@ export function ProjectsDashboardSurface({
     if (decisionRef && projectId) setLandingRef({ ref: decisionRef, projectId });
   };
 
+  const ProjectMark = selectedProject?.icon ? projectIconForValue(selectedProject.icon) ?? Network : Network;
+  const contentPane = useRef<HTMLDivElement>(null);
+  const positions = useMemo(() => new Map<string, number>(), [projectGeneration]);
+  const scrollKey = JSON.stringify(dashboardPlace);
+  useLayoutEffect(() => {
+    const panel = contentPane.current;
+    if (!panel) return;
+    panel.scrollTop = positions.get(scrollKey) ?? 0;
+    const remember = () => {
+      positions.set(scrollKey, panel.scrollTop);
+      if (positions.size > 64) positions.delete(positions.keys().next().value!);
+    };
+    panel.addEventListener("scroll", remember);
+    return () => panel.removeEventListener("scroll", remember);
+  }, [positions, scrollKey]);
+  function selectWorkspaceTab(tab: ActiveProjectDashboardTab) {
+    setPreview(null);
+    chooseDashboardTab(tab);
+  }
   return (
     <div ref={projectsPane} className={"lens-projects-dashboard" + (scope.kind === "home" ? " lens-projects-dashboard-home" : "")}>
       {/* Must stay the FIRST child: see ProjectVisitFence. */}
       <ProjectVisitFence visit={projectGeneration} current={currentProjectGeneration} />
-      {/* One header for every tab (gate 2, fix 1): the tab row first, in the same place on
-          every tab; the project's identity is Overview's hero, inside the page. */}
+      {/* Workspace navigation stays mounted across project tabs. */}
       <div className="lens-projects-dashboard-inner" data-project={scope.kind === "project" || undefined}
         data-glance={scope.kind === "project" && atAGlance || undefined}>
         {(error || projectsListError) ? (
@@ -967,7 +1117,7 @@ export function ProjectsDashboardSurface({
         ) : null}
 
         {scope.kind === "home" ? (
-          <ProjectsHome
+          <ProjectsHome returnTo={returnTo}
             actions={actions}
             actionsUnavailable={!actionItemsSource || actionsUnavailable || loadedActionSource !== actionItemsSource || actionItemsSource.readStatus?.()?.state === "stale"}
             actionItemsSource={actionItemsSource ?? null}
@@ -977,7 +1127,7 @@ export function ProjectsDashboardSurface({
             projectsInventoryWitness={projectsInventoryWitness}
             homePaneId={pane.id}
             homeActive={contract.active}
-            onOpenProject={openDashboardScope}
+            onOpenProject={(id, scenes) => { portfolioScenes.current = scenes; openDashboardScope(id); }}
             onOpenItem={(itemKey, title) => {
               const params = { homePaneId: pane.id, itemKey };
               if (contract.capabilities.layout.available) {
@@ -1005,22 +1155,76 @@ export function ProjectsDashboardSurface({
           />
         ) : null}
 
-        {scope.kind === "project" ? (
-          <div className="lens-projects-tab-row">
+        {scope.kind === "project" && (
+          <div className="lens-projects-tab-row pc-dock">
+            <div className="pc-crumbs">
+              <button type="button" onClick={() => openDashboardScope(null)}><ArrowLeft size={16} />Projects</button>
+              <span>/</span>
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <button className="pc-switch" type="button" title="Switch project">
+                    <ProjectMark size={16} /><b>{selectedProject?.name ?? "Project"}</b><ChevronDown size={14} />
+                  </button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="start">
+                  {visibleProjects.map(item => <DropdownMenuItem key={item.id} onSelect={() => openDashboardScope(item.id)}>
+                    {item.name}{item.id === projectId && <Check size={15} />}
+                  </DropdownMenuItem>)}
+                </DropdownMenuContent>
+              </DropdownMenu>
+            </div>
             <ProjectDashboardTabs
-              active={effectiveDashboardTab}
+              active={activeIntegrationTab && activeIntegrationTab === agentEntry ? "overview" : effectiveDashboardTab}
               decisions={openDecisions}
-              integrationTabs={integrationTabs}
+              integrationTabs={integrationTabs.filter(entry => entry !== agentEntry)}
               openCommentCount={openCommentCount}
-              onChange={chooseDashboardTab}
+              onChange={selectWorkspaceTab}
+              themesOpen={Boolean(editing)}
             />
-            {effectiveDashboardTab === "overview" && (
-              <Button size="icon-sm" variant="quiet" className="lens-overview-layout-toggle"
-                aria-label={atAGlance ? "Widget layout" : "At a glance"}
-                title={atAGlance ? "Widget layout" : "At a glance"} onClick={toggleOverviewLayout}>
-                <LayoutGrid size={15} aria-hidden="true" />
-              </Button>
-            )}
+            <div className="pc-quick">
+              <details key={effectiveDashboardTab} onBlur={event => {
+                if (!event.currentTarget.contains(event.relatedTarget)) event.currentTarget.open = false;
+              }} onKeyDown={event => {
+                if (event.key !== "Escape") return;
+                event.currentTarget.open = false;
+                event.currentTarget.querySelector("summary")?.focus();
+              }}>
+                <summary role="button" aria-label={`Create in ${selectedProject?.name ?? "project"}`}><Plus size={18} /></summary>
+                <div onClick={event => {
+                  if ((event.target as Element).closest("button")) event.currentTarget.closest("details")!.open = false;
+                }}>
+                  {agentEntry && currentDetail && <>
+                    <button type="button" onClick={() => launch("link")}>Link existing</button>
+                    <button type="button" onClick={() => launch("launch")}>Launch agent</button>
+                  </>}
+                  {(["decisions", "needs-you", "coding-files", "reports", "statistics"] as const).map(tab =>
+                    <button key={tab} type="button" onClick={() => selectWorkspaceTab(tab)}>
+                      {tab === "statistics" ? "Statistics" : projectDashboardTabLabel(tab)}
+                    </button>)}
+                  {effectiveDashboardTab === "overview" && !phone &&
+                    <button type="button" className="lens-overview-layout-toggle" onClick={toggleOverviewLayout}>
+                      <LayoutGrid size={15} /> {atAGlance ? "Widget layout" : "At a glance"}
+                    </button>}
+                  {effectiveDashboardTab !== "overview" ? (
+                    <ProjectActionsMenu
+                      className="lens-projects-tab-actions"
+                      shortcuts={projectShortcuts({ codingModeAvailable, onOpenCodingMode: openCodingMode, onOpenProjectWiki: () => openProjectWiki() })}
+                      onNewSession={startNewSession}
+                      onHome={() => openDashboardScope(null)}
+                      onEdit={projectDetail?.project.id === scope.projectId ? () => {
+                        chooseDashboardTab("overview");
+                        setEditAsked(true);
+                      } : undefined}
+                      onOpenConcierge={openConcierge}
+                    />
+                  ) : null}
+                </div>
+              </details>
+              <button type="button" aria-label="Project settings" title="Project settings"
+                aria-pressed={effectiveDashboardTab === "roles" || Boolean(editing)} onClick={() => selectWorkspaceTab("roles")}>
+                <Settings2 size={18} />
+              </button>
+            </div>
             {effectiveDashboardTab === "overview" && !atAGlance ? (
               <Button
                 size="sm"
@@ -1036,31 +1240,42 @@ export function ProjectsDashboardSurface({
                 {overviewEditing ? "Done editing" : "Edit widgets"}
               </Button>
             ) : null}
-            {effectiveDashboardTab !== "overview" ? (
-              <ProjectActionsMenu
-                className="lens-projects-tab-actions"
-                shortcuts={projectShortcuts({ codingModeAvailable, onOpenCodingMode: openCodingMode, onOpenProjectWiki: () => openProjectWiki() })}
-                onNewSession={startNewSession}
-                onHome={() => openDashboardScope(null)}
-                onEdit={projectDetail?.project.id === scope.projectId ? () => {
-                  chooseDashboardTab("overview");
-                  setEditAsked(true);
-                } : undefined}
-                onOpenConcierge={openConcierge}
-              />
-            ) : null}
           </div>
-        ) : null}
+        )}
 
+        {currentDetail && editing && <ProjectThemes key={projectId} project={currentDetail.project} active={center}
+          preview={theme} change={value => setPreview({ visit: projectGeneration, value, center })}
+          navigate={showCenter} close={() => setPreview(null)} onSaved={project => {
+            if (currentProjectGeneration.current !== projectGeneration) return;
+            setDetailState(old => old.detail?.project.id === project.id ? { ...old, detail: { ...old.detail, project } } : old);
+            setPreview(null);
+          }} />}
         {scope.kind === "project" ? (
-          <div
-            aria-labelledby={`project-dashboard-tab-${effectiveDashboardTab}`}
+          <div ref={contentPane}
+            data-jobs-layout={effectiveDashboardTab === "action-board" ? theme.jobs.layout : undefined}
+            data-threads-layout={effectiveDashboardTab === "threads" ? theme.threads.layout : undefined}
+            data-control-layout={effectiveDashboardTab === "overview" ? theme.control.layout : undefined}
+            data-nerve-layout={effectiveDashboardTab === "nerve-center" ? theme.nerve.layout : undefined}
+            data-pc-accent={["overview", "nerve-center", "action-board", "threads"].includes(effectiveDashboardTab) ? theme[center].accent : undefined}
+            data-pc-finish={["overview", "nerve-center", "action-board", "threads"].includes(effectiveDashboardTab) ? theme[center].finish : undefined}
+            aria-labelledby={phone || activeIntegrationTab === agentEntry || effectiveDashboardTab === "statistics" ? undefined : `project-dashboard-tab-${effectiveDashboardTab}`}
+            aria-label={phone || activeIntegrationTab === agentEntry || effectiveDashboardTab === "statistics" ? sectionLabel : undefined}
             className="lens-projects-tab-panel"
             id="project-dashboard-panel"
-            role="tabpanel"
+            role={phone ? "region" : "tabpanel"}
           >
-            {atAGlance ? (
-              <ProjectOverviewAtAGlance key={scope.projectId}
+            {effectiveDashboardTab === "statistics" ? (
+              <ProjectStatistics key={scope.projectId} projectId={scope.projectId} name={selectedProject?.name ?? "Project"}
+                owner={actionItemsSource} revision={JSON.stringify(scopedActions.map(item => [item.id, item.updatedAt, item.status, item.assignee?.id]))}
+                onBack={() => chooseDashboardTab("overview")} />
+            ) : atAGlance ? (
+              <ProjectOverviewAtAGlance key={scope.projectId} widgets={theme.control.widgets}
+                layout={theme.control.layout}
+                navigate={chooseDashboardTab}
+                editing={Boolean(editAsked || editRequested)}
+                showAgents={agentEntry ? () => chooseDashboardTab(agentEntry.id) : undefined}
+                onStatistics={() => chooseDashboardTab("statistics")}
+                onOpenReport={slug => openProjectWiki(slug, "reports")}
                 projectId={scope.projectId} detail={projectDetail} detailWitness={detailWitness} sessions={projectSessions} statusDigest={statusDigest}
                 actions={scopedActions} actionsUnavailable={boardUnavailable || loadedActionSource !== actionItemsSource}
                 decisions={openDecisions} integrations={projectIntegrations}
@@ -1070,11 +1285,7 @@ export function ProjectsDashboardSurface({
                 onBrowseFolder={browseFolder}
                 onDetachFolder={(resourceId) => void detachFolder(resourceId)}
                 onLinkFolder={linkFolder}
-                onOpenTicket={(id) => {
-                  // A ticket opens as a rail tab (story 6); with no opener
-                  // registered, the project's Action Board shows it.
-                  if (openTicketAnywhere(id, "rail") === "fallback") openActionBoardTab(id);
-                }}
+                onOpenTicket={openProjectTicket}
                 renderHeader={renderProjectHero}
               />
             ) : effectiveDashboardTab === "overview" ? (<>
@@ -1082,6 +1293,7 @@ export function ProjectsDashboardSurface({
               <ProjectOverview
                 key={scope.projectId}
                 projectId={scope.projectId}
+                onStatistics={() => chooseDashboardTab("statistics")}
                 projectName={selectedProject?.name}
                 detail={projectDetail}
                 detailWitness={detailWitness}
@@ -1101,7 +1313,7 @@ export function ProjectsDashboardSurface({
                 onSelectAction={setSelectedActionId}
                 onSelectThread={setSelectedThreadId}
                 onNavigate={(target) => navigation.to(projectIntegrationViewRef(target))}
-                onOpenActionBoardTab={openActionBoardTab}
+                onOpenActionBoardTab={openProjectTicket}
                 onOpenSession={openSession}
                 onOpenPlan={(slug) => openProjectWiki(slug)}
                 onOpenDecision={openProjectDecision}
@@ -1124,30 +1336,65 @@ export function ProjectsDashboardSurface({
               />
             ) : effectiveDashboardTab === "threads" ? (
               <ProjectCommentThreads
+                initialSearch={filterAuthor?.visit === projectGeneration ? filterAuthor.name : ""}
+                onLaunch={agentEntry && currentDetail ? text => launch("launch", text) : undefined}
+                onTasks={actionItemsSource ? () => chooseDashboardTab("action-board") : undefined}
                 key={scope.projectId}
                 projectId={scope.projectId}
                 rows={commentRows}
                 unavailable={commentsUnavailable}
                 onRetry={discussions.unavailable ? discussions.retry : undefined}
                 decisions={decisionThreads}
-                onOpen={openActionBoardTab}
+                onOpen={openProjectTicket}
               />
+            ) : effectiveDashboardTab === "needs-you" ? (
+              <ProjectNeedsTab key={scope.projectId} projectId={scope.projectId} detail={projectDetail}
+                detailWitness={detailWitness} actions={scopedActions}
+                actionsUnavailable={boardUnavailable || loadedActionSource !== actionItemsSource}
+                decisions={openDecisions}
+                discussionThreads={commentsUnavailable || loadedActionSource !== actionItemsSource ? null : discussions.threads} />
+            ) : effectiveDashboardTab === "reports" ? (
+              <ProjectReports projectId={scope.projectId} open={slug => openProjectWiki(slug, "reports")} all />
+            ) : effectiveDashboardTab === "coding-files" ? (
+              <ProjectCodingFiles key={scope.projectId} detail={projectDetail}
+                tickets={boardUnavailable || loadedActionSource !== actionItemsSource ? null : scopedActions}
+                openTicket={openProjectTicket}>
+              <ProjectReposPanel key={scope.projectId}
+                workspaces={projectDetail?.resources.filter(isWorkspaceResource) ?? null}
+                onBrowse={browseFolder} onDetach={resourceId => void detachFolder(resourceId)}
+                onLinkPath={linkFolder} showEmptyLinkLabel />
+              </ProjectCodingFiles>
             ) : effectiveDashboardTab === "roles" ? (
-              <ProjectRolesTab key={scope.projectId} projectId={scope.projectId} projectName={selectedProject?.name} />
+              projectDetail?.project.id === scope.projectId ?
+              <ProjectSettings defaultCover={portfolioScenes.current.get(scope.projectId) ??
+                portfolioCovers(visibleProjects.filter(p => p.status !== "archived")).get(scope.projectId)}
+                onThemes={showThemes} key={scope.projectId} detail={projectDetail} entries={integrationTabs}
+                folders={<ProjectReposPanel key={scope.projectId}
+                  workspaces={projectDetail.resources.filter(isWorkspaceResource)}
+                  onBrowse={browseFolder} onDetach={resourceId => void detachFolder(resourceId)}
+                  onLinkPath={linkFolder} showEmptyLinkLabel />}
+                board={Boolean(actionItemsSource)} go={chooseDashboardTab}
+                onSaved={project => setDetailState(current => current.detail?.project.id === project.id
+                  ? { ...current, detail: { ...current.detail, project } } : current)}>
+                <ProjectRolesTab projectId={scope.projectId} projectName={selectedProject?.name} />
+              </ProjectSettings> : <p>Loading project settings…</p>
             ) : effectiveDashboardTab === "decisions" ? (
               <div className="lens-projects-project-decisions" ref={decisionsPanelRef}>
                 <ProjectNeedsYouPanel
                   key={scope.projectId}
+                  tickets={boardUnavailable || loadedActionSource !== actionItemsSource ? [] : scopedActions}
                   decisions={openDecisions}
                   projectId={scope.projectId}
                   detail={projectDetail}
                   detailWitness={detailWitness}
                   discuss={renderDecisionDiscuss}
                   useNoteSender={useDecisionCardSender}
+                  readDecisionBacklinks={readProjectDecisionBacklinks}
+                  onOpenPage={openDecisionOrigin}
                 />
               </div>
             ) : activeIntegrationTab ? (
-              <ProjectIntegrationTabView
+              <ProjectIntegrationTabView agentLaunch={agentLaunch}
                 key={`${scope.projectId}:${activeIntegrationTab.id}`}
                 entry={activeIntegrationTab}
                 projectId={scope.projectId}
@@ -1161,6 +1408,7 @@ export function ProjectsDashboardSurface({
               />
             ) : (
               <ProjectNerveCenterTab
+                layout={theme.nerve.layout}
                 key={scope.projectId}
                 projectId={scope.projectId}
                 projectName={selectedProject?.name}
@@ -1196,14 +1444,34 @@ function ProjectDashboardTabs({
   decisions,
   integrationTabs,
   openCommentCount,
+  themesOpen,
   onChange,
 }: {
   active: ActiveProjectDashboardTab;
   decisions: ProjectOpenDecisions;
   integrationTabs: readonly ProjectIntegrationTabEntry[];
   openCommentCount: number | null;
+  themesOpen: boolean;
   onChange(tab: ActiveProjectDashboardTab): void;
 }) {
+  const strip = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const row = strip.current;
+    const tab = row?.querySelector<HTMLElement>('[aria-selected="true"]');
+    if (!row || !tab) return;
+    // Keep the selected label visible on narrow panes without moving the page.
+    const reveal = () => {
+      const bounds = row.getBoundingClientRect();
+      const label = tab.getBoundingClientRect();
+      if (label.left < bounds.left) row.scrollLeft += label.left - bounds.left;
+      else if (label.right > bounds.right) row.scrollLeft += label.right - bounds.right;
+    };
+    reveal();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(reveal);
+    observer.observe(row);
+    return () => observer.disconnect();
+  }, [active]);
   const counts: Partial<Record<ProjectDashboardTab, ReturnType<typeof decisionsTabCount>>> = {
     decisions: decisionsTabCount(decisions.view),
     threads: {
@@ -1226,44 +1494,54 @@ function ProjectDashboardTabs({
         }
       : { id: item.id, label: item.label },
   );
+  const primary = ["overview", "nerve-center", "action-board", "threads"];
+  const ordered = [...primary.flatMap(id => items.filter(item => item.id === id)),
+    ...items.filter(item => !primary.includes(item.id))];
   return (
-    <div className="lens-projects-tabs" role="tablist" aria-label={CONTROL_CENTER_TITLE}>
-      {items.map((item, index) => (
+    <div ref={strip} className="lens-projects-tabs" role="tablist" aria-label={CONTROL_CENTER_TITLE}>
+      {ordered.map((item, index) => {
+        const Icon = item.id === "overview" ? LayoutDashboard : item.id === "nerve-center" ? BookOpen
+          : item.id === "threads" ? MessagesSquare : item.id === "action-board" ? ListChecks : null;
+        return (
         <button
           key={item.id}
           aria-controls="project-dashboard-panel"
+          data-secondary={!Icon || undefined}
+          data-highlight={active === item.id && !themesOpen || undefined}
           aria-selected={active === item.id}
           data-project-dashboard-tab={item.id}
           id={`project-dashboard-tab-${item.id}`}
           onClick={() => onChange(item.id)}
           onKeyDown={(event) => {
-            let nextIndex: number | null = null;
-            if (event.key === "ArrowRight") nextIndex = (index + 1) % items.length;
-            if (event.key === "ArrowLeft") nextIndex = (index - 1 + items.length) % items.length;
-            if (event.key === "Home") nextIndex = 0;
-            if (event.key === "End") nextIndex = items.length - 1;
-            if (nextIndex === null) return;
+            let nextIndex: number;
+            if (event.key === "ArrowRight") nextIndex = (index + 1) % primary.length;
+            else if (event.key === "ArrowLeft") nextIndex = (index + primary.length - 1) % primary.length;
+            else if (event.key === "Home") nextIndex = 0;
+            else if (event.key === "End") nextIndex = primary.length - 1;
+            else return;
             event.preventDefault();
-            const next = items[nextIndex]!.id;
+            const next = ordered[nextIndex]!.id;
             onChange(next);
             event.currentTarget.parentElement
               ?.querySelector<HTMLButtonElement>(`[data-project-dashboard-tab="${next}"]`)
               ?.focus();
           }}
           role="tab"
-          tabIndex={active === item.id ? 0 : -1}
+          tabIndex={(!primary.includes(active) ? item.id === "overview" : active === item.id) ? 0 : -1}
           type="button"
-          aria-label={item.count?.name}
-          title={item.title}
+          aria-label={item.count?.name ?? item.label}
+          title={item.title ?? item.label}
         >
-          {item.label}
+          {Icon && <Icon size={16} aria-hidden="true" />}
+          <span>{item.id === "overview" ? "Control Center" : item.label}</span>
           {item.count?.text != null ? (
             <StatusBadge aria-hidden="true" className="lens-projects-tab-count">
               {item.count.text}
             </StatusBadge>
           ) : null}
         </button>
-      ))}
+      );})}
+
     </div>
   );
 }
@@ -1278,6 +1556,7 @@ const readTabReady = () => READY_TAB_ACTIVATION;
  * error boundary, with activation gating and existing `open` admission.
  */
 function ProjectIntegrationTabView({
+  agentLaunch,
   entry,
   projectId,
   runtimeLinks,
@@ -1288,6 +1567,7 @@ function ProjectIntegrationTabView({
   currentVisit,
   refreshProjectDetail,
 }: {
+  agentLaunch?: ProjectIntegrationRenderProps["agentLaunch"];
   entry: ProjectIntegrationTabEntry;
   projectId: string;
   runtimeLinks: ProjectDetail["runtime_links"];
@@ -1354,6 +1634,7 @@ function ProjectIntegrationTabView({
 
   const view = (
     <owned.integration.Render
+      {...(agentLaunch && owned.integration.projectManagerDeclaration ? { agentLaunch } : {})}
       mode="expanded"
       projectId={projectId}
       runtimeLinks={projectLinks}
@@ -1414,7 +1695,7 @@ function ProjectActionBoardTab({
   if (!View) {
     return (
       <div className="lens-project-integration-reduced lens-projects-board-tab-note" role="status">
-        <span>The Action Board is not available in this window.</span>
+        <span>The Action Board is not available in this window. Install or enable Action Board to see project tasks.</span>
       </div>
     );
   }
@@ -1595,6 +1876,7 @@ function ProjectActionsMenu({ className, shortcuts, onNewSession, onHome, onEdit
 }
 
 function ProjectHero({
+  settings,
   glance,
   onOpenActionBoard,
   autoEdit,
@@ -1609,6 +1891,7 @@ function ProjectHero({
   onOpenProjectWiki,
   onProjectUpdated,
 }: {
+  settings: boolean;
   glance?: GlanceHeaderContent;
   onOpenActionBoard(): void;
   autoEdit: boolean;
@@ -1690,7 +1973,7 @@ function ProjectHero({
         {Mark ? <Mark size={25} aria-hidden="true" /> : (project?.name ?? fallbackName).slice(0, 2).toLocaleUpperCase()}
         {glance?.working && <i className="lens-glance-working-dot" />}
       </span>
-      {glance ? (
+      {settings ? <h2 className="lens-projects-title">{project?.name ?? fallbackName}</h2> : glance ? (
         // v27 hero: a kicker, the project's name, then its purpose in full.
         <div className="lens-glance-heading">
           <div className="lens-glance-kicker">Project Control Center</div>
@@ -1705,7 +1988,8 @@ function ProjectHero({
             <ArrowUpRight size={14} aria-hidden="true" />Action Board
           </Button>
         </>}
-        {!glance && <div className="lens-projects-hero-secondary" ref={secondaryRef}>
+        {settings && project && !editing && <Button size="sm" variant="outline" onClick={beginEdit}>Edit project</Button>}
+        {!glance && !settings && <div className="lens-projects-hero-secondary" ref={secondaryRef}>
           {shortcuts.map(({ label, Icon, open, disabled, title }) => (
             <Button key={label} size="sm" variant="ghost" disabled={disabled} title={title} onClick={open}>
               <Icon aria-hidden="true" className="lens-projects-button-icon" />
@@ -1713,11 +1997,11 @@ function ProjectHero({
             </Button>
           ))}
         </div>}
-        {egregoreChatEnabled && !glance && <Button size="sm" variant="quiet" onClick={onNewSession}>
+        {egregoreChatEnabled && !glance && !settings && <Button size="sm" variant="quiet" onClick={onNewSession}>
           <MessageSquarePlus aria-hidden="true" className="lens-projects-button-icon" />
           New session
         </Button>}
-        <DropdownMenu onOpenChange={(open) => { if (open) syncShortcutVisibility(); }}>
+        {!settings && <DropdownMenu onOpenChange={(open) => { if (open) syncShortcutVisibility(); }}>
           <DropdownMenuTrigger asChild>
             <Button size="icon-sm" variant="ghost" aria-label="More project actions" title="More project actions">
               <MoreHorizontal aria-hidden="true" className="lens-projects-button-icon" />
@@ -1739,7 +2023,7 @@ function ProjectHero({
             {project && !editing && <DropdownMenuItem onSelect={beginEdit}>Edit</DropdownMenuItem>}
             {egregoreChatEnabled && <DropdownMenuItem onSelect={onOpenConcierge}>Concierge</DropdownMenuItem>}
           </DropdownMenuContent>
-        </DropdownMenu>
+        </DropdownMenu>}
       </div>
       {editing ? (
         <div className="lens-projects-hero-edit">

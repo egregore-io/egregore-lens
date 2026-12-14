@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 // Story 4 in the real project board (rulings 3, C-109 to C-116): Ideas is the
-// board's uncounted place (jot, note, Promote to a ticket, story or epic in a
+// board's uncounted place (jot, note, Promote to a ticket in a
 // chosen column, discard; Move to Ideas from a ticket's menu), and a column
 // switched out of metrics leaves the board header and the quick pills alike.
 // Store, columns, decoder and bridge are real; the backend is the fake.
@@ -44,7 +44,7 @@ function item(id: string, patch: Partial<PersistedActionItem> = {}): PersistedAc
 
 const tab = () => within(screen.getByTestId("project-tab"));
 const rowTitles = () => Array.from(screen.getByTestId("project-tab").querySelectorAll(".lens-abl-tt")).map((node) => node.textContent);
-const updates = () => backend.state.calls.filter((call) => call.command === "projects.action_item_update");
+const updates = () => backend.state.calls.filter((call) => call.command === "board.item_update");
 
 async function flush() {
   await act(async () => {
@@ -115,7 +115,7 @@ describe("Ideas", () => {
     fireEvent.change(input, { target: { value: "Agents react with an emoji" } });
     fireEvent.keyDown(input, { key: "Enter" });
     await waitFor(() => expect(tab().getByText("Agents react with an emoji")).toBeTruthy());
-    const created = backend.state.calls.find((call) => call.command === "projects.action_item_create")!;
+    const created = backend.state.calls.find((call) => call.command === "board.item_create")!;
     expect(created.args.item).toMatchObject({ title: "Agents react with an emoji", idea: true, egregoreProjectId: "p1" });
   });
 
@@ -128,7 +128,7 @@ describe("Ideas", () => {
     const invoke = bridge.invoke.bind(bridge);
     let refuse = true;
     (bridge as { invoke: typeof invoke }).invoke = ((command: string, args?: Record<string, unknown>) =>
-      command === "projects.action_item_create" && refuse ? Promise.reject(new Error("store is busy")) : invoke(command, args)) as typeof invoke;
+      command === "board.item_create" && refuse ? Promise.reject(new Error("store is busy")) : invoke(command, args)) as typeof invoke;
     const input = tab().getByRole("textbox", { name: "New idea" }) as HTMLInputElement;
     fireEvent.change(input, { target: { value: "First thought" } });
     fireEvent.keyDown(input, { key: "Enter" });
@@ -154,7 +154,7 @@ describe("Ideas", () => {
     const bridge = window.lensElectron!;
     const invoke = bridge.invoke.bind(bridge);
     (bridge as { invoke: typeof invoke }).invoke = ((command: string, args?: Record<string, unknown>) =>
-      command === "projects.action_item_create" ? Promise.reject(new Error("store is busy")) : invoke(command, args)) as typeof invoke;
+      command === "board.item_create" ? Promise.reject(new Error("store is busy")) : invoke(command, args)) as typeof invoke;
     const input = tab().getByRole("textbox", { name: "New idea" });
     fireEvent.change(input, { target: { value: "Keep this unsaved idea" } });
     fireEvent.keyDown(input, { key: "Enter" });
@@ -226,7 +226,7 @@ describe("Ideas", () => {
     }
   });
 
-  it("promotes an idea to a story in a chosen column, and discards another", async () => {
+  it("promotes an idea to a ticket in a planning column, and discards another", async () => {
     backend.table.set("i2", item("i2", { ref: "T-5", title: "Drop me", idea: true, updatedAt: 0 }));
     renderTab();
     fireEvent.click(await waitFor(() => tab().getByRole("button", { name: /Ideas/ })));
@@ -234,12 +234,12 @@ describe("Ideas", () => {
     const row = tab().getByText("Pin a hover card").closest("li")!;
     fireEvent.click(within(row).getByRole("button", { name: "Promote" }));
     const panel = within(screen.getByRole("dialog", { name: "Promote Pin a hover card" }));
-    fireEvent.click(panel.getByRole("radio", { name: /Story/ }));
-    // Only open columns are offered.
+    expect(panel.queryByRole("radiogroup", { name: "Kind" })).toBeNull();
+    expect(panel.queryByRole("radio", { name: "In Progress" })).toBeNull();
     expect(panel.queryByRole("radio", { name: "Done" })).toBeNull();
-    fireEvent.click(panel.getByRole("radio", { name: "In Progress" }));
-    fireEvent.click(panel.getByRole("button", { name: "Create story" }));
-    await waitFor(() => expect(updates().at(-1)?.args).toMatchObject({ id: "i1", patch: { idea: false, kind: "story", status: "in_progress" } }));
+    fireEvent.click(panel.getByRole("radio", { name: "Backlog" }));
+    fireEvent.click(panel.getByRole("button", { name: "Create ticket" }));
+    await waitFor(() => expect(updates().at(-1)?.args).toMatchObject({ id: "i1", patch: { idea: false, kind: "ticket", status: "backlog" } }));
     fireEvent.click(tab().getByRole("button", { name: "Discard Drop me" }));
     await waitFor(() => expect(backend.table.has("i2")).toBe(false));
   });

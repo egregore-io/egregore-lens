@@ -35,8 +35,17 @@ class ProjectsCliContext(BaseModel):
     profile_binding: str
 
 
+class ProjectSetupSuggestions(BaseModel):
+    harnesses: list[str]
+    folders: list[str]
+
+
 class CreateProjectArgs(BaseModel):
     name: str
+    purpose: str = ""
+    color: str | None = None
+    icon: str | None = None
+    cover: str | None = None
 
 
 class ProjectTrustPolicy(BaseModel):
@@ -166,6 +175,10 @@ class ProjectConciergeSessionArgs(BaseModel):
 
 
 class ProjectDocSummary(BaseModel):
+    contributors: list[str] = []
+    last_author: str | None = None
+    added: int | None = None
+    removed: int | None = None
     project_id: str
     kind: str
     slug: str
@@ -188,6 +201,20 @@ class ProjectDocSummary(BaseModel):
     # Markdown task boxes in the body: a progress that cannot go stale.
     checklist_done: int = 0
     checklist_total: int = 0
+    # Iteration 6 (T-808): the section the page belongs to (its ``section:``
+    # header, else plans/reports by folder; None for an unsectioned doc), the
+    # SHA-256 of the file's bytes as read (the base for a guarded write), and
+    # the decision aliases (``D-<n>``) the page cites, in order.
+    section: str | None = None
+    sha256: str = ""
+    decision_refs: list[str] = []
+    # Who owns the page, by the file owner rule (``comments.file_owner_get``):
+    # the file owner set in Lens, else (never set) the header ``author``, else
+    # the folder's ``.mockup-owner``. ``page_owner_source`` is ``record`` |
+    # ``page_author`` | ``mockup_owner`` | ``none`` (a cleared owner reads
+    # ``none``); None when the page's owner was not resolved.
+    page_owner: str | None = None
+    page_owner_source: str | None = None
 
 
 class ProjectDoc(BaseModel):
@@ -216,6 +243,11 @@ class ProjectDoc(BaseModel):
     header: dict[str, Any] = {}
     checklist_done: int = 0
     checklist_total: int = 0
+    section: str | None = None
+    sha256: str = ""
+    decision_refs: list[str] = []
+    page_owner: str | None = None
+    page_owner_source: str | None = None
 
 
 class ProjectDocsListArgs(BaseModel):
@@ -243,6 +275,11 @@ class ProjectDocWriteArgs(BaseModel):
     author: str | None = None
     session_id: str | None = None
     profile_id: str | None = None
+    # C-048: the ``sha256`` of the page as the editor read it. When given, the
+    # write is refused (``page_changed``) if the file on disk no longer has
+    # these bytes, or (``page_missing``) if it is gone.
+    expected_sha256: str | None = None
+    create_only: StrictBool = False
 
 
 class ProjectDocPromoteArgs(BaseModel):
@@ -262,6 +299,327 @@ class ProjectDocIndexResult(BaseModel):
     by_category: dict[str, list[ProjectDocSummary]] = {}
     by_repo: dict[str, list[ProjectDocSummary]] = {}
     links: list[dict[str, str]] = []
+    # C-075: decision alias -> the pages that cite it (collected at index time).
+    decision_backlinks: dict[str, list["ProjectDecisionBacklink"]] = {}
+
+
+# --- Iteration 6 (T-808): Nerve Center pages ---------------------------------
+#
+# Refusals cross the bridge as ``RuntimeError`` text that starts with
+# ``[lens:<code>]`` (see ``lens.domains.projects.page_templates``); the
+# TS runtime turns that into a typed ``ProjectPageRefusedError``.
+ProjectPageRefusalCode = Literal[
+    "page_changed",
+    "page_missing",
+    "unknown_section",
+    "unknown_template",
+    "empty_title",
+    "empty_query",
+    "invalid_section",
+    "section_exists",
+    "destination_refused",
+    "not_a_page",
+    "bad_field",
+]
+
+
+class ProjectDecisionBacklink(BaseModel):
+    kind: str
+    slug: str
+    title: str
+    path: str
+    section: str | None = None
+
+
+ProjectDocIndexResult.model_rebuild()
+
+
+class ProjectDecisionBacklinksArgs(BaseModel):
+    project_id: str
+
+
+class ProjectDecisionBacklinksResult(BaseModel):
+    project_id: str
+    backlinks: dict[str, list[ProjectDecisionBacklink]] = {}
+
+
+class ProjectDocsSearchArgs(BaseModel):
+    project_id: str
+    query: str
+    limit: int = 20
+
+
+class ProjectDocsSearchHit(BaseModel):
+    sha256: str | None = None
+    project_id: str
+    kind: str
+    slug: str
+    title: str
+    path: str
+    section: str | None = None
+    # "title" when the title matched, else "body".
+    match: Literal["title", "body"]
+    # One line around the first match (at most 160 characters).
+    snippet: str
+    # 1-based line of the first body match; None for a title match.
+    line: int | None = None
+    updated_at: int
+
+
+class ProjectDocsSearchResult(BaseModel):
+    project_id: str
+    query: str
+    results: list[ProjectDocsSearchHit] = []
+    # True when a cap (results, files or bytes) stopped the scan early.
+    truncated: bool = False
+
+
+class ProjectPageInventoryArgs(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    project_id: str
+
+
+class ProjectStatisticsArgs(ProjectPageInventoryArgs):
+    days: Literal[7, 14]
+    timezone: str = Field(min_length=1, max_length=128)
+
+
+class StatisticsTicket(BaseModel):
+    ref: str
+    opened_ms: int | None
+    closed_ms: int | None
+    assignee: str
+    cycle_minutes: float | None
+
+
+class StatisticsReview(BaseModel):
+    ref: str
+    at_ms: int
+    verdict: Literal["passed", "held"]
+
+
+class StatisticsBuild(BaseModel):
+    ref: str
+    run_id: str
+    at_ms: int
+    status: Literal["passed", "failed", "interrupted", "unknown"]
+
+
+class ProjectStatisticsResult(ProjectStatisticsArgs):
+    start_ms: int
+    end_ms: int
+    total: int
+    missing: int
+    partial: bool
+    tickets: list[StatisticsTicket]
+    reviews: list[StatisticsReview]
+    builds: list[StatisticsBuild]
+
+
+class ProjectPageInventoryResult(BaseModel):
+    state: Literal["not_enrolled", "enrolled", "enrollment_interrupted", "refused"]
+    reason: str | None
+    digest: str
+    tracked_count: int
+    excluded_count: int
+
+
+class ProjectPageEnrollArgs(ProjectPageInventoryArgs):
+    digest: StrictStr
+    confirmed: StrictBool
+
+
+class ProjectPageEnrollResult(BaseModel):
+    status: Literal["enrolled", "refused"]
+    reason: str | None
+    baseline_commit: str | None
+    deferred: list[str]
+
+
+class ProjectPageHistoryArgs(ProjectPageInventoryArgs):
+    kind: Literal["plans", "docs", "reports", "templates"]
+    slug: str
+    before: str | None = None
+    limit: StrictInt = Field(default=25, ge=1, le=100)
+
+
+class ProjectPageDiffArgs(ProjectPageInventoryArgs):
+    kind: Literal["plans", "docs", "reports", "templates"]
+    slug: str
+    commit: str
+
+
+class ProjectPageHistoryEntry(BaseModel):
+    commit: str
+    parent: str | None
+    recorded_at: int
+    claimed_at: int
+    saved_at: int | None
+    source: Literal["save", "observed", "baseline", "outside_commit"]
+    writer_kind: Literal["local_user", "unknown", "claimed"]
+    writer_label: str
+    summary: str
+    recorded_by_lens: bool
+
+
+class ProjectPagePendingEntry(BaseModel):
+    action_id: str
+    seq: int
+    path: str
+    saved_at: int
+    source: Literal["save", "observed"]
+    state: Literal["pending", "failed", "partial", "unknown", "held"]
+    reason: str
+
+
+class ProjectPageHistoryResult(BaseModel):
+    state: Literal["ok", "not_enrolled", "unavailable"]
+    reason: str | None = None
+    entries: list[ProjectPageHistoryEntry] = []
+    pending: list[ProjectPagePendingEntry] = []
+    has_more: bool = False
+    next_before: str | None = None
+
+
+class ProjectPageDiffResult(BaseModel):
+    lens_transport: ClassVar[LensTransport] = "whole_or_refused"
+    commit: str
+    parent: str | None
+    path: str
+    text: str
+    added: int
+    removed: int
+    truncated: bool
+    content: str | None
+
+
+class ProjectSection(BaseModel):
+    id: str
+    label: str
+    # The folder new pages of this section are written to (plans/docs/reports).
+    kind: str
+    # The template "New" uses by default, or None for a blank page.
+    template: str | None = None
+    icon: str | None = None
+    hidden: bool = False
+    # "seeded" for the initial sections, "project" for added ones.
+    source: Literal["seeded", "project"] = "seeded"
+    # Who made the section: "Lens" for the seeded ones.
+    created_by: str = "Lens"
+    created_at: int = 0
+    # Pages whose section is this one (filled on read).
+    page_count: int = 0
+
+
+class ProjectSectionsArgs(BaseModel):
+    project_id: str
+
+
+class ProjectSectionsResult(BaseModel):
+    project_id: str
+    path: str
+    sections: list[ProjectSection] = []
+
+
+class ProjectSectionAddArgs(BaseModel):
+    project_id: str
+    label: str
+    template: str | None = None
+    icon: str | None = None
+    created_by: str | None = None
+
+
+class ProjectSectionUpdateArgs(BaseModel):
+    project_id: str
+    section_id: str
+    label: str | None = None
+    hidden: bool | None = None
+    template: str | None = None
+    # True to set ``template`` to None (a blank page) rather than leave it.
+    clear_template: bool = False
+    icon: str | None = None
+
+
+class ProjectPageTemplateReviewArgs(ProjectPageInventoryArgs):
+    template: StrictStr
+    sha256: StrictStr
+    confirmed: StrictBool
+
+
+class ProjectPageTemplate(BaseModel):
+    approved: bool = False
+    sha256: str
+    pending_content: str | None = None
+    approved_content: str | None = None
+    created_by: str | None = None
+    id: str
+    label: str
+    description: str = ""
+    icon: str | None = None
+    section: str | None = None
+    plugins: list[str] = []
+    # "built_in" ships with Lens; "project" lives in the home's templates/.
+    source: Literal["built_in", "project"] = "built_in"
+    path: str
+
+
+class ProjectPageTemplatesArgs(BaseModel):
+    project_id: str
+
+
+class ProjectPageTemplatesResult(BaseModel):
+    project_id: str
+    templates: list[ProjectPageTemplate] = []
+
+
+class ProjectPageCreateArgs(BaseModel):
+    project_id: str
+    section: str
+    title: str
+    # None uses the section's template; "" asks for a blank page.
+    template: str | None = None
+    created_by: str | None = None
+    session_id: str | None = None
+    profile_id: str | None = None
+    # Starter values for the template's ``{{name}}`` placeholders, e.g. the
+    # quick New brief's ``ticket`` and ``bottom_line`` (C-041). One line each.
+    fields: dict[str, str] | None = None
+
+
+class ProjectPageCreateResult(BaseModel):
+    project_id: str
+    section: str
+    template: str | None = None
+    page: ProjectDocSummary
+
+
+class ProjectPageRead(BaseModel):
+    path: str
+    read_at: int
+    read_sha256: str
+    # True when the file's bytes differ from the ones marked read (or it is gone).
+    changed_since_read: bool = False
+
+
+class ProjectPageReadsArgs(BaseModel):
+    project_id: str
+
+
+class ProjectPageReadsResult(BaseModel):
+    project_id: str
+    reads: list[ProjectPageRead] = []
+
+
+class ProjectPageMarkReadArgs(BaseModel):
+    project_id: str
+    path: str
+    read: bool = True
+
+
+class ProjectPageMarkReadResult(BaseModel):
+    project_id: str
+    path: str
+    read: ProjectPageRead | None = None
 
 
 class ProjectDashboardLayoutArgs(BaseModel):
@@ -1040,6 +1398,7 @@ class ActionDecisionEventsListResult(BaseModel):
 
 class UpdateProjectArgs(BaseModel):
     project_id: str
+    expected_metadata: dict[str, Any] | None = None
     expected_status_revision: StrictInt | None = None
     name: str | None = None
     description: str | None = None

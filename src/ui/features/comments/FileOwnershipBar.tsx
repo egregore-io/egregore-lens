@@ -217,7 +217,7 @@ export function FileOwnershipBar({
   // still go to whom they mention.
   const ownerLive = Boolean(ownerTarget && isLiveTarget(ownerTarget));
   const storageProvenance =
-    ownership?.source === "none" && autoPickReason
+    ownership?.source === "page_author" ? "From the page’s author line" : ownership?.source === "none" && autoPickReason
       ? `Auto-picked (${autoPickReason})`
       : ownership?.source === "mockup_owner"
         ? "Synced from legacy .mockup-owner"

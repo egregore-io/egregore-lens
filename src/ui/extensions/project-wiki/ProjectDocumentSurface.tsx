@@ -5,12 +5,12 @@ import {
   addProjectPlanComment,
   useDocumentNoteMentions,
   getProjectPlanComments,
-  listProjectDocs,
   readProjectDoc,
   replyProjectPlanComment,
   resolveProjectPlanComment,
   surfaceUserActionError,
   useOpenTaskTabOptional,
+  writeProjectDoc,
   openReferenceOverlay,
   type ExtensionSurfaceRenderProps,
   type ProjectDoc,
@@ -23,8 +23,24 @@ import {
   type WikiCommentState,
 } from "./ProjectDocumentView";
 import { projectDocumentOpenInput, projectDocumentRef, type ProjectDocumentRef } from "./projectDocumentTabs";
-import { PROJECT_WIKI_KINDS, buildWikiDocLookup, sortProjectDocs } from "./projectWikiModel";
+import { buildWikiDocLookup } from "./projectWikiModel";
+import { useProjectNerveIndex } from "./nerveIndex";
+import type { ProjectPageWriter } from "./ProjectPageSource";
+import { PageDraftsProvider } from "./pageDrafts";
 import "./project-wiki.css";
+import "./nerve-home.css";
+import "./page.css";
+import "./components.css";
+
+/**
+ * Save in Edit (C-048): the backend writes only when the file still has the
+ * hash it had when it was opened, and refuses with page_changed or
+ * page_missing otherwise. No race window between a check and the write.
+ */
+export const guardedWritePage: ProjectPageWriter = (input) =>
+  writeProjectDoc(input.projectId, input.kind, input.slug, input.content, {
+    expected_sha256: input.expectedSha256,
+  });
 
 const NO_COMMENTS: WikiCommentState = { result: null, loading: false, error: "", submitting: "" };
 
@@ -49,7 +65,11 @@ export function ProjectDocumentSurface({ contract, pane }: ExtensionSurfaceRende
   if (!ref) {
     return <div className="lens-project-wiki lens-project-wiki-empty">This document is no longer available.</div>;
   }
-  return <ProjectDocumentPane documentRef={ref} onTitle={onTitle} onOpenDocument={openDocumentTab} />;
+  return (
+    <PageDraftsProvider>
+      <ProjectDocumentPane documentRef={ref} onTitle={onTitle} onOpenDocument={openDocumentTab} />
+    </PageDraftsProvider>
+  );
 }
 
 /**
@@ -61,52 +81,86 @@ export function ProjectDocumentPane({
   documentRef,
   onTitle,
   onOpenDocument,
+  projectName,
+  onOpenNerveHome,
+  onOpenSection,
+  onOpenInOwnTab,
+  pageWriter = guardedWritePage,
 }: {
   documentRef: ProjectDocumentRef;
   onTitle?: (title: string) => void;
   onOpenDocument: (ref: ProjectDocumentRef & { title?: string }) => void;
+  /** Breadcrumb: the project's name ("<Project> Nerve Center"). */
+  projectName?: string;
+  /** Breadcrumb: back to the Nerve Center home (the Nerve Center tab passes it). */
+  onOpenNerveHome?: () => void;
+  /** Breadcrumb: open a section of the Nerve Center. */
+  onOpenSection?: (sectionId: string) => void;
+  /** The header's "Open in its own tab" (the Nerve Center tab passes it). */
+  onOpenInOwnTab?: () => void;
+  /** Saves a page in Edit; the backend's guarded write unless a caller passes its own. */
+  pageWriter?: ProjectPageWriter;
 }) {
   const { projectId, kind, slug } = documentRef;
   const [doc, setDoc] = useState<ProjectDoc | null>(null);
   const [docError, setDocError] = useState("");
-  const [allDocs, setAllDocs] = useState<Parameters<typeof buildWikiDocLookup>[0]>({ plans: [], docs: [], reports: [] });
   const [commentState, setCommentState] = useState<WikiCommentState>(NO_COMMENTS);
+  const [readCount, setReadCount] = useState(0);
 
+  // The page the pane holds now. Reading ANOTHER page clears the view while it
+  // loads; reading the same page again (a refused save's newer version, the page
+  // comments' file watcher) keeps it mounted, so open comment and Edit drafts
+  // survive, and swaps in the new source when it arrives.
+  const loadedPage = useRef("");
   useEffect(() => {
     if (!projectId || !slug) return;
     let cancelled = false;
-    setDoc(null);
-    setDocError("");
+    const target = `${projectId}\u0000${kind}\u0000${slug}`;
+    const samePage = loadedPage.current === target;
+    if (!samePage) {
+      loadedPage.current = "";
+      setDoc(null);
+      setDocError("");
+    }
     readProjectDoc(projectId, kind, slug)
       .then((next) => {
-        if (!cancelled) setDoc(next);
+        if (cancelled) return;
+        if (next.project_id !== projectId || next.kind !== kind || next.slug !== slug) {
+          throw new Error("Received a different page. Reopen the page to try again.");
+        }
+        loadedPage.current = target;
+        setDoc(next);
+        setDocError("");
       })
       .catch((err) => {
-        if (!cancelled) setDocError(errorMessage(err, "Could not load document."));
+        if (cancelled) return;
+        if (samePage) {
+          // The page shown stays; the failed refresh is reported, not swapped in.
+          surfaceUserActionError(err, {
+            action: "project-doc.refresh",
+            area: "project-wiki",
+            details: { project_id: projectId, kind, slug },
+            message: "Could not read the newer version of this page.",
+          });
+          return;
+        }
+        setDocError(errorMessage(err, "Could not load document."));
       });
     return () => {
       cancelled = true;
     };
-  }, [kind, projectId, slug]);
+  }, [kind, projectId, slug, readCount]);
 
-  // The other documents, to resolve this one's links.
-  useEffect(() => {
-    if (!projectId) return;
-    let cancelled = false;
-    void Promise.all(
-      PROJECT_WIKI_KINDS.map((each) =>
-        listProjectDocs(projectId, each)
-          .then((result) => [each, sortProjectDocs(each, result.docs)] as const)
-          .catch(() => [each, []] as const),
-      ),
-    ).then((entries) => {
-      if (!cancelled) setAllDocs(Object.fromEntries(entries) as typeof allDocs);
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [projectId]);
-  const lookup = useMemo(() => buildWikiDocLookup(allDocs), [allDocs]);
+  // Direct opens of plain pages need no directory scans. For links, use
+  // the same project-scoped index the rail and the library already own.
+  const linked = doc && (doc.wikilinks?.length || doc.depends_on?.length || doc.related?.length ||
+    doc.content?.includes("[[") || doc.content?.includes("lens-wiki:"));
+  const index = useProjectNerveIndex(linked ? projectId : null);
+  const lookup = useMemo(() => {
+    const all: Parameters<typeof buildWikiDocLookup>[0] = { plans: [], docs: [], reports: [] };
+    for (const { kind: group, docs } of index.kinds) if (docs) all[group] = [...docs];
+    return buildWikiDocLookup(all);
+  }, [index]);
 
   useEffect(() => {
     if (doc?.title) onTitle?.(doc.title);
@@ -278,6 +332,13 @@ export function ProjectDocumentPane({
           onReplyComment={replyToPlanComment}
           onResolveComment={resolvePlanComment}
           projectId={projectId}
+          projectName={projectName}
+          onOpenNerveHome={onOpenNerveHome}
+          onOpenSection={onOpenSection}
+          onOpenInOwnTab={onOpenInOwnTab}
+          pageWriter={pageWriter}
+          onDocSaved={setDoc}
+          onReload={() => setReadCount((count) => count + 1)}
         />
       </main>
     </div>

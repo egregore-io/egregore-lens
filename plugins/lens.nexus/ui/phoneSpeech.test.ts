@@ -57,24 +57,63 @@ it.each(["webkitSpeechRecognition", "SpeechRecognition"])("starts %s in the tap,
   expect(api.abort).not.toHaveBeenCalled();
 });
 
-it("preserves confirmed transcripts on spontaneous end; unconfirmed words stay out", async () => {
+it("restarts on spontaneous end and retains only finals until explicit stop", async () => {
+  vi.useFakeTimers();
   vi.stubGlobal("SpeechRecognition", WebSpeech);
-  const { promise } = record();
+  const { promise, recording, preview } = record();
   const api = WebSpeech.current;
   api.onstart!();
+  vi.advanceTimersByTime(120_000);
+  expect(api.stop).not.toHaveBeenCalled();
   api.onresult!({ results: [result("Ticket", true), result("maybe")] });
   api.onend!();
-  await expect(promise).resolves.toBe("Ticket");
+  await vi.advanceTimersByTimeAsync(500);
+  const next = WebSpeech.current;
+  expect(next).not.toBe(api);
+  next.onstart!();
+  next.onresult!({ results: [result("one", true)] });
+  expect(preview).toHaveBeenLastCalledWith("Ticket one");
+  expect(recording).toHaveBeenCalledOnce();
+  recording.mock.calls[0][0]();
+  expect(next.stop).toHaveBeenCalledOnce();
+  next.onend!();
+  await expect(promise).resolves.toBe("Ticket one");
 });
 
 it("keeps preceding final words when a continuous session ends with silence", async () => {
+  vi.useFakeTimers();
   vi.stubGlobal("SpeechRecognition", WebSpeech);
-  const { promise } = record();
+  const { promise, recording } = record();
   const api = WebSpeech.current;
   api.onstart!();
   api.onresult!({ results: [result("Finished.", true)] });
   api.onerror!({ error: "no-speech" });
+  await vi.advanceTimersByTimeAsync(10);
+  recording.mock.calls[0][0]();
   await expect(promise).resolves.toBe("Finished.");
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+it("restarts native recognition with a fresh id; cancel while waiting never reopens it", async () => {
+  vi.useFakeTimers();
+  const port = bridge();
+  const { promise, controller, preview } = record();
+  const send = (n: number, type: string, text = "") => port.onmessage!({ data: JSON.stringify({
+    id: JSON.parse(port.postMessage.mock.calls[n][0]).id, type, text,
+  }) });
+  send(0,"ready");
+  send(0,"final","One");
+  await vi.advanceTimersByTimeAsync(500);
+  expect(port.postMessage).toHaveBeenCalledTimes(2);
+  send(1,"ready");
+  send(0,"final","stale");
+  send(1,"partial","two");
+  expect(preview).toHaveBeenLastCalledWith("One two");
+  send(1,"final","two");
+  controller.abort();
+  await expect(promise).rejects.toMatchObject({name:"AbortError"});
+  await vi.advanceTimersByTimeAsync(500);
+  expect(port.postMessage).toHaveBeenCalledTimes(2);
 });
 
 it("prefers the native port, ignores other sessions and releases the listener", async () => {
@@ -120,13 +159,29 @@ it("cancels on background and discards late words", async () => {
   expect(preview).not.toHaveBeenCalled();
 });
 
+it("keeps confirmed words on a failed restart without retrying a permission error", async () => {
+  vi.useFakeTimers();
+  vi.stubGlobal("SpeechRecognition", WebSpeech);
+  const interrupted = vi.fn();
+  const promise = recognizePhone(new AbortController().signal, vi.fn(), vi.fn(), interrupted);
+  const api = WebSpeech.current;
+  api.onstart!();
+  api.onresult!({ results: [result("Confirmed", true), result("uncertain")] });
+  api.onend!();
+  await vi.advanceTimersByTimeAsync(500);
+  WebSpeech.current.onerror!({ error: "not-allowed" });
+  await expect(promise).resolves.toBe("Confirmed");
+  expect(interrupted).toHaveBeenCalledOnce();
+  expect(vi.getTimerCount()).toBe(0);
+});
+
 it("bounds startup and finalization without auto-restarting", async () => {
   vi.useFakeTimers();
   vi.stubGlobal("SpeechRecognition", WebSpeech);
   for (const ready of [false, true]) {
-    const { promise } = record();
+    const { promise, recording } = record();
     const api = WebSpeech.current;
-    if (ready) api.onstart!();
+    if (ready) { api.onstart!(); recording.mock.calls[0][0](); }
     vi.advanceTimersByTime(75_000);
     await expect(promise).rejects.toMatchObject({ name: "TimeoutError" });
     expect(api.abort).toHaveBeenCalledOnce();

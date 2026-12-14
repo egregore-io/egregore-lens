@@ -479,6 +479,46 @@ function CopyRow({ label, value }: { label: string; value: string }) {
 }
 
 /** Details only (v23 A-163 / A-166: model and folder live in the composer, not duplicated here). */
+export function AgentAutoContinueToggle({
+  ui,
+  agentKey,
+  laneKey,
+}: {
+  ui: NexusUi;
+  agentKey: string;
+  laneKey?: string | null;
+}) {
+  const [enabled, setEnabled] = useState(() => ui.isAutoContinueEnabled(agentKey));
+  useEffect(() => {
+    setEnabled(ui.isAutoContinueEnabled(agentKey));
+    const onChanged = (event: Event) => {
+      if (!(event instanceof CustomEvent) || !event.detail) return;
+      const detail = event.detail as { agentKey?: string; enabled?: boolean };
+      if (detail.agentKey === agentKey.trim().toLowerCase() && typeof detail.enabled === "boolean") {
+        setEnabled(detail.enabled);
+      }
+    };
+    window.addEventListener("lens:nexus-auto-continue-changed", onChanged);
+    return () => window.removeEventListener("lens:nexus-auto-continue-changed", onChanged);
+  }, [ui, agentKey]);
+
+  return (
+    <label className="nx-auto-approve" data-testid="nexus-agent-auto-continue">
+      <input
+        type="checkbox"
+        className="nx-auto-approve-input"
+        checked={enabled}
+        onChange={(event) => {
+          const next = event.target.checked;
+          setEnabled(next);
+          ui.setAutoContinueEnabled(agentKey, next, laneKey ?? undefined);
+        }}
+      />
+      <span className="nx-auto-approve-label">Auto-continue on API error</span>
+    </label>
+  );
+}
+
 export function LaneDetailsCard({
   name,
   avatarSeed,
@@ -788,8 +828,21 @@ function useAgentLaneHeader(ui: NexusUi, params: LaneParams, binding: SurfaceRen
       session={member.sessionId || null}
       autoApprove={
         autoApproveScope ? (
-          <AgentAutoApprove key={autoApproveScopeKey} ctx={ui.ctx} scope={autoApproveScope} />
-        ) : undefined
+          <>
+            <AgentAutoApprove key={autoApproveScopeKey} ctx={ui.ctx} scope={autoApproveScope} />
+            <AgentAutoContinueToggle
+              ui={ui}
+              agentKey={member.name || target}
+              laneKey={laneKey}
+            />
+          </>
+        ) : (
+          <AgentAutoContinueToggle
+            ui={ui}
+            agentKey={member.name || target}
+            laneKey={laneKey}
+          />
+        )
       }
     />
   ) : undefined;

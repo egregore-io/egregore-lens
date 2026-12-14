@@ -798,6 +798,7 @@ export function createFakeCommentsStore({
         ...("reply_to_entry_id" in entry ? { reply_to_entry_id: entry.reply_to_entry_id } : {}),
         ...("reply_capability_id" in entry ? { reply_capability_id: entry.reply_capability_id } : {}),
       });
+      if (entry.metadata) stored.metadata = clone(entry.metadata);
       if (entry.recipients) stored.recipients = clone(entry.recipients);
       return clone(stored);
     },

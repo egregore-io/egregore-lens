@@ -22,6 +22,7 @@ import {
   unregisterExtension,
 } from "@/stores/extensions/extensionHost";
 import { ACTION_BOARD_EXTENSION_META, registerActionBoardExtension } from "@/ui/extensions/action-board/register";
+import { buildExtensionSurfaceOpenInputs } from "@/stores/extensions/extensionStore";
 import { openTaskTab, openTaskTabReplacing } from "@/plugin/taskDiscussionSideOpen";
 import { PROJECTS_EXTENSION_META, registerProjectsExtension } from "@/ui/extensions/projects-dashboard/register";
 import { goToSource } from "@/ui/features/references/chips/referenceSource";
@@ -5304,11 +5305,42 @@ describe("plugin ctx.nav", () => {
       await board.dispose();
     }
   });
-  // T-910 (Owner 2026-12-09, main-v3; replaces "opens a ticket in the rail when the rail is
-  // closed, through every door", hand check 2026-11-25): a ticket opens as a tab in the top
-  // (chat) pane, through every door: a new task tab, a known one (focused, never a second
-  // tab), and the board's swap in place. The rail is not involved.
-  it("opens a ticket as a tab in the top pane through every door, one tab per ticket, swap in place", async () => {
+  it.each([false, true])("opens the first Board List ticket after restart in the rail and swaps it (parked detail %s)", async (parked) => {
+    const board = registerBundledExtension(ACTION_BOARD_EXTENSION_META, registerActionBoardExtension, { source: "legacy-builtin" });
+    try {
+      let probe!: NavProbe;
+      render(<PluginNavWrapper onProbe={(next) => { probe = next; }}><ChatRegions /></PluginNavWrapper>);
+      const regions = () => probe.layout.state.regions;
+      if (parked) {
+        // A global Board launches with an exclusive companion, then hides the right region.
+        const inputs = buildExtensionSurfaceOpenInputs({ extensionId: "lens.action-board", surfaceId: "action-board", params: {} });
+        act(() => {
+          probe.layout.openTab!(inputs[0]!);
+          probe.layout.openSurface(inputs[1]!);
+        });
+        act(() => probe.layout.closeRegion("right"));
+        expect(surfaceIdsInTree(regions().right.previousTree ?? null)).toContain(inputs[1]!.surfaceId);
+      }
+      const main = regions().main.activeSurfaceId;
+      const select = (ref: string, previous: string | null) => {
+        let selected: string | null = null;
+        act(() => { selected = openTaskTabReplacing(probe.layout, ref, previous); });
+        expect(selected).toBeTruthy();
+        expect(regions().main.activeSurfaceId).toBe(main);
+        expect(regions().right.mode).toBe("open");
+        expect(regions().right.activeSurfaceId).toBe(selected);
+        return selected;
+      };
+      const first = select("T-12", null);
+      const next = select("T-13", first);
+      expect(surfaceIdsInTree(regions().right.tree)).not.toContain(first);
+      expect(select("T-13", next)).toBe(next);
+    } finally {
+      await board.dispose();
+    }
+  });
+  // T-910 still governs ordinary references and replacing an existing main ticket.
+  it("opens a ticket as a tab in the top pane for references, one tab per ticket, swap in place", async () => {
     const board = registerBundledExtension(ACTION_BOARD_EXTENSION_META, registerActionBoardExtension, { source: "legacy-builtin" });
     try {
       let probe!: NavProbe;

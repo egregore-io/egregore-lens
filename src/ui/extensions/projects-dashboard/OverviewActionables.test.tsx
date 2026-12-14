@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-// The Overview's Actionables, wired: a ticket opens in the right rail, a
+// The Overview's Actionables, wired: a ticket opens in an overlay, a
 // decision as its answer card in a pop-up, a question at its comment (the
 // ticket opened at that thread). Sources unread: the count says so.
 import { useState } from "react";
@@ -7,11 +7,12 @@ import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } 
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 const openTaskTab = vi.fn();
-// The board's one action (registered by the Action Board): "rail" when a board door took it.
-const openTicketAnywhere = vi.fn((..._args: unknown[]) => "rail");
+const overlay = vi.hoisted(() => vi.fn(() => true));
+const openTicketAnywhere = vi.fn((..._args: unknown[]) => "popup");
 vi.mock("@/ui/extensions/host", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/ui/extensions/host")>()),
   useOpenTaskTabOptional: () => openTaskTab,
+  openReferenceOverlay: overlay,
   openTicketAnywhere: (...args: unknown[]) => openTicketAnywhere(...args),
 }));
 const senders = vi.hoisted(() => ({current: null as unknown}));
@@ -48,7 +49,7 @@ afterEach(() => {
   senders.current = null;
   openTaskTab.mockClear();
   openTicketAnywhere.mockClear();
-  openTicketAnywhere.mockImplementation(() => "rail");
+  openTicketAnywhere.mockImplementation(() => "popup");
 });
 
 describe("the Overview's Actionables", () => {
@@ -61,7 +62,7 @@ describe("the Overview's Actionables", () => {
     expect(partial.result.current.unknown).toBe(true);
   });
 
-  it("opens a ticket in the rail, a question at its comment, a decision as its card in a pop-up", async () => {
+  it("opens a ticket in an overlay, a question at its comment, a decision as its card in a pop-up", async () => {
     const onOpenActionBoardTab = vi.fn();
     const owned = decisions();
     function Block() {
@@ -74,11 +75,10 @@ describe("the Overview's Actionables", () => {
       );
     }
     render(<Block />);
-    // Hand check 2026-11-25 (rail closed: it opened in the Action Board tab's detail): a ticket
-    // goes through the board's openTicket(id, "rail"), like the list, the board and the widget.
+    // Project rows are outside the Action Board, even with a rail door mounted.
     const row = screen.getByRole("button", { name: /^Open T-1 Gateway r9 fixes/ });
     fireEvent.click(row);
-    expect(openTicketAnywhere).toHaveBeenCalledWith("t1", "rail", row);
+    expect(openTicketAnywhere).toHaveBeenCalledWith("t1", "popup", row);
     fireEvent.click(row, { ctrlKey: true });
     expect(openTicketAnywhere).toHaveBeenLastCalledWith("t1", "popup", row);
     fireEvent(row, new MouseEvent("auxclick", { bubbles: true, button: 1 }));
@@ -86,10 +86,11 @@ describe("the Overview's Actionables", () => {
     expect(openTicketAnywhere).toHaveBeenLastCalledWith("t1", "popup", row);
     expect(openTaskTab).not.toHaveBeenCalled();
     expect(onOpenActionBoardTab).not.toHaveBeenCalled();
-    // No board mounted to take it: the rail through the layout, never the tab's detail while a layout exists.
+    // A cold board still resolves the alias through the overlay.
     openTicketAnywhere.mockImplementation(() => "fallback");
     fireEvent.click(row);
-    expect(openTaskTab).toHaveBeenCalledWith("T-1");
+    expect(overlay).toHaveBeenCalledWith({ kind: "ticket", alias: "T-1" });
+    expect(openTaskTab).not.toHaveBeenCalled();
     expect(onOpenActionBoardTab).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole("button", { name: /^Open T-2 Recorder window: answer/ }));
     expect(onOpenActionBoardTab).toHaveBeenCalledWith("t2", "th1");

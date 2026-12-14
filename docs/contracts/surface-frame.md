@@ -90,6 +90,14 @@ surface supplies only its INDIVIDUAL items, as data. One row, about 36 px:
    explicit Close dismisses it. A locked occupant keeps its slot.
    Pop out makes the floating pane active and focuses its frame. Escape
    or Ctrl+W there returns the pane and focuses its frame in the origin.
+
+   **T-888.** On desktop, Float in an agent row’s context menu uses
+   `nav.openSurface` with `floating: true` and the exact conversation binding.
+   The host admits this placement on chat surfaces only. It focuses a
+   matching float first, detaches a matching tile with its return position
+   (including a parked rail), or creates a fresh floating conversation if
+   none is open. A same-name session with a different binding stays in place.
+   No companion pane opens. Phone rows omit this desktop action.
 4. **Folded into the corner at rest (v23 corner capsule).** On a fine
    pointer the general controls are folded into three faint dots at the
    row's top-right corner. The pointer at that corner, keyboard focus on one
@@ -189,8 +197,9 @@ useSurfaceHeader({
 | Ticket, rail and pop-up (`actionBoardTicketHeader.tsx`) | status ring, number | title (folds first), owner picker, priority, update age, Edit | the ticket's own Pop out; the pop-up's Dock and Link; the body keeps its reading title, status and type chips. Its owner, priority, age and Edit appear only in the frame |
 | File viewer (`FileViewer.tsx`) | path crumb, file name (in the Files rail: the pane's own "Files"; the path and owner move to the hover strip, T-1019) | saved state while editing, Find opens the mounted source editor's search field in either keymap | frame-row Read \| Edit; the labeled switch is always in the file pane, including the right rail |
 
-**T-1271 — Files owns the editor.** Desktop Files shows the project and
-working-folder tree beside the active editor by default. Up reveals the
+**T-1271 — Files owns the editor.** Desktop Files starts with the project and
+working-folder tree closed, even without an active file. The pane's saved
+treeOpen choice survives tab changes, reveal and restore (T-1327). Up reveals the
 file, All files focuses the tree, and collapsing it leaves the same editor
 mounted. On phones All files and the selected file share the full width
 in turn. Code, Markdown, PDF, contributed editors including Slides, and plain HTML

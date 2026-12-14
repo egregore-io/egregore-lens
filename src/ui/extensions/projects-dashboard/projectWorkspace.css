@@ -1,0 +1,175 @@
+@layer lens-features {
+  .project-sections.pc-settings, .lens-threads-tab.pc-discussions {
+    --pc-tile: color-mix(in srgb, var(--lens-text-primary) 7%, var(--lens-bg-primary));
+    max-width: none;
+    max-inline-size: none;
+    padding: 0;
+    color: var(--lens-text-primary);
+    font-size: clamp(14px, .81cqi, 18px);
+    line-height: 1.47;
+    margin: 0;
+  }
+  :is(.pc-settings,.pc-discussions) > header { margin-block: 1.52em 2.2em; }
+  :is(.pc-settings,.pc-discussions) > header :is(h1,h2) {
+    font-size: clamp(28px, 2.33cqi, 48px);
+    font-weight: 630;
+    letter-spacing: -.06em;
+    line-height: 1.1;
+    margin: 0;
+  }
+  :is(.pc-settings,.pc-discussions) > header p { margin: .55em 0 0; font-size: inherit; color: var(--lens-text-secondary); }
+  .pc-settings-body { display: grid; grid-template-columns: 24% minmax(0, 1fr); gap: 4.5%; }
+  .pc-settings-body > section { width: 100%; max-width: 1080px; min-width: 0; }
+  .pc-settings-body nav { display: flex; flex-direction: column; gap: .25em; }
+  .pc-settings-body nav button, .pc-discussions .lens-board-view-btn {
+    border: none; border-radius: calc(var(--lens-radius-xl) * 11 / 12); background: transparent; cursor: pointer;
+    padding: .68em 1em; text-align: start; font: inherit; color: var(--lens-text-secondary);
+    display: flex; align-items: center; gap: .65em;
+  }
+  .pc-settings-body nav button:is(:hover,[aria-pressed=true]), .pc-discussions .lens-board-view-btn:is(:hover,[aria-pressed=true]) {
+    background: var(--pc-tile); color: var(--lens-text-primary);
+  }
+  .pc-settings .pc-banner { height: clamp(130px, 11cqi, 228px); position: relative; border-radius: calc(var(--lens-radius-xl) * 17 / 12); overflow: hidden; }
+  .pc-settings :is(.pc-banner,.pc-covers button) > svg { position: absolute; inset: 0; width: 100%; height: 100%; }
+  .pc-settings .pc-banner strong {
+    position: absolute; bottom: .76em; left: .9em; display: flex; align-items: center; gap: .7em;
+    max-width: 85%; font-size: 1.45em; line-height: 1.16;
+  }
+  .pc-covers { position: relative; display: flex; gap: .52em; align-items: center; margin-top: 1em; }
+  .pc-covers > button {
+    flex: 1 1 0; min-width: 0; max-width: 64px; position: relative; aspect-ratio: 1.45;
+    border-radius: var(--lens-radius-control); overflow: hidden; cursor: pointer; background: var(--pc-tile);
+  }
+  .pc-covers > button[aria-pressed=true] { outline: 2px solid var(--lens-text-primary); outline-offset: 2px; }
+  .pc-settings .pc-covers details { margin: 0 0 0 auto; padding: 0; border: 0; }
+  .pc-settings .pc-covers summary { display: flex; align-items: center; background: var(--pc-tile); border-radius: var(--lens-radius-lg); padding: .55em .9em; }
+  .pc-settings .pc-covers summary::before { display: none; }
+  .pc-covers details > div { position: absolute; right: 0; width: min(100%, 290px); background: var(--lens-bg-secondary); z-index: 2; padding: 1em; border-radius: var(--lens-radius-xl); }
+  .pc-settings form label { display: block; font: inherit; color: inherit; margin: 1.25em 0; }
+  .pc-settings form label :is(input:not([type=checkbox]),textarea), .pc-discussions .pc-thread-filters input {
+    display: block; padding: .74em 1em; font: inherit; color: inherit; width: 100%; background: var(--pc-tile);
+    border: 0; border-radius: calc(var(--lens-radius-xl) * 11 / 12); height: auto; margin-top: .4em;
+  }
+  .pc-settings footer { display: flex; align-items: center; justify-content: end; gap: .8em; margin-top: 2em; }
+  .pc-settings footer span { margin-right: auto; }
+  .pc-settings footer button, .pc-discussions header button { font-size: inherit; height: auto; padding: .68em 1em; border-radius: calc(var(--lens-radius-xl) * 11 / 12); }
+  .pc-settings footer button[type=submit], .pc-discussions header button { background: var(--lens-text-primary); color: var(--lens-bg-primary); }
+  @container projects-dashboard (max-width: 1100px) {
+    .pc-settings-body { grid-template-columns: 192px minmax(0,1fr); gap: 1.7em; }
+  }
+  @container projects-dashboard (max-width: 740px) {
+    .pc-settings-body { display: block; }
+    .pc-settings-body nav { flex-direction: row; flex-wrap: wrap; margin-bottom: 1.6em; }
+    .pc-settings-body nav button { padding-inline: .75em; }
+    .pc-settings-body nav svg { display: none; }
+    :is(.pc-settings,.pc-discussions) > header { margin-block: .9em 1.38em; }
+  }
+}
+@layer lens-features {
+  .pc-discussions .lens-threads-head { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 1em; }
+  .pc-thread-grid { --pc-thread-split: 1; display: grid; grid-template-columns: 26% minmax(0,1fr) 22%; gap: 2.3%; }
+  .pc-thread-grid > * { min-width: 0; overflow-wrap: anywhere; }
+  .pc-thread-grid .pc-thread-filters { display: grid; grid-template-columns: minmax(0,1fr); gap: .7em; margin-bottom: .7em; }
+  .pc-thread-grid .lens-board-view-toggle-group { background: transparent; padding: 0; border: 0; }
+  .pc-thread-grid .lens-board-view-btn { font-size: inherit; min-height: 2.7em; padding: .55em .95em; }
+  .pc-thread-grid .lens-project-action-item { border: 0; border-radius: var(--lens-radius-xl); }
+  .pc-thread-grid .lens-project-action-item:is([data-open],:hover), .pc-thread-grid aside section { background: var(--pc-tile); }
+  .pc-thread-grid .lens-projects-comment-row {
+    display: grid; grid-template-columns: minmax(0,1fr) auto; padding: .9em; font: inherit; gap: .25em;
+  }
+  .pc-thread-grid .lens-board-ref-column { width: auto; justify-content: start; font-size: .88em; }
+  .pc-thread-grid .lens-project-action-row-toggle { grid-area: 2 / 1 / auto / -1; font: inherit; text-align: start; }
+  .pc-thread-grid .lens-projects-comment-title { font-size: 1.06em; font-weight: 580; }
+  .pc-thread-grid .lens-projects-comment-preview { font-size: .92em; }
+  .pc-thread-detail > button:first-child { float: right; }
+  .pc-thread-detail > small { color: var(--lens-project-blue); }
+  .pc-thread-grid h3 { margin: 0 0 .6em; font-size: 1.18em; font-weight: 600; }
+  .pc-thread-detail > h3 { font-size: 1.55em; letter-spacing: -.04em; }
+  .pc-thread-grid aside section { padding: 1.2em; border-radius: calc(var(--lens-radius-control) * 2); margin-bottom: 1.35em; }
+  @container projects-dashboard (max-width: 1000px) {
+    .pc-thread-grid { grid-template-columns: 32% minmax(0,1fr); }
+    .pc-thread-grid aside { grid-column: 2; }
+  }
+  @container projects-dashboard (max-width: 740px) {
+    .pc-thread-grid { --pc-thread-split: 0; display: block; }
+    .pc-thread-grid:has(.pc-thread-detail) .pc-thread-list { display: none; }
+    .pc-thread-grid aside { margin-top: 1em; }
+  }
+}
+@layer lens-features {
+  .lens-projects-dashboard:has(.pc-dock, .project-statistics, .lens-projects-home) {
+    --lens-bg-primary: var(--lens-stage-base);
+    background-color: var(--lens-stage-base);
+    scrollbar-gutter: auto;
+  }
+}
+@layer lens-features {
+  .pc-settings.project-settings footer button[type=reset]:not(:disabled) {
+    background: transparent; color: var(--lens-text-secondary);
+  }
+  .pc-settings footer { border-top: none; }
+  .pc-thread-filters input { min-width: 0; }
+  .pc-thread-grid .lens-board-view-toggle-group { justify-content: start; }
+}
+@layer lens-features {
+  .pc-find-thread { display: flex; position: relative; align-items: center; }
+  .pc-find-thread > svg { position: absolute; left: .88em; color: var(--lens-text-secondary); pointer-events: none; }
+  .pc-discussions .pc-thread-filters .pc-find-thread input { width: 100%; padding-left: 2.65em; }
+  @container projects-dashboard (max-width: 520px) {
+    .pc-discussions .lens-threads-head > div { flex-basis: 100%; }
+  }
+}
+
+@layer lens-features {
+  /* The board folds expanded rows. The thread list stays beside its reader. */
+  .pc-thread-grid .lens-project-action-item[data-open] > .lens-project-action-row > .lens-project-action-row-toggle > .lens-projects-comment-text {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .pc-thread-grid .lens-projects-comment-ref { display: inline-flex; align-items: center; gap: .5em; white-space: nowrap; font: inherit; }
+  .pc-thread-grid [data-open] .lens-projects-comment-ref { color: var(--lens-project-blue); }
+  .pc-thread-grid aside button {
+    display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: .85em;
+    align-items: center; width: 100%; text-align: start; cursor: pointer; font: inherit; font-weight: 570;
+    background: transparent; border: none; padding: .8em 0; color: inherit;
+  }
+  .pc-thread-grid aside button:hover { color: var(--lens-project-blue); }
+  .pc-thread-grid aside button > svg:first-child {
+    width: 2.5em; height: 2.5em; padding: .68em; border-radius: var(--lens-radius-lg); color: var(--lens-project-blue);
+    background: color-mix(in srgb, var(--lens-project-blue) 12%, transparent);
+  }
+  .pc-thread-grid aside button > svg:last-child { width: .95em; color: var(--lens-text-muted); }
+  .pc-thread-grid aside button small { display: block; color: var(--lens-text-secondary); margin-top: .35em; font-size: .9em; font-weight: 400; }
+  .pc-thread-people { display: flex; flex-wrap: wrap; gap: .55em; }
+  .pc-thread-people .person {
+    display: inline-flex; align-items: center; gap: .36em; max-width: 100%; font-size: .92em;
+    color: color-mix(in srgb, var(--tone) 46%,var(--lens-text-primary));
+    background: color-mix(in srgb, var(--tone) 18%,transparent);
+    border-radius: var(--lens-radius-md); padding: .21em .52em;
+  }
+  .pc-thread-people .person svg { width: 1em; height: 1em; flex: none; }
+  .pc-thread-detail .lens-comments, .pc-thread-detail .lens-comments-threads, .pc-thread-detail .lens-comments-thread-item {
+    display: block; width: 100%; min-width: 0; margin: 0; padding: 0; border: none; background: transparent; font: inherit;
+  }
+  .pc-thread-detail .lens-comments-conversation { display: grid; grid-template-columns: minmax(0,1fr); gap: 1em; }
+  .pc-thread-detail .lens-comments-conversation > .lens-comments-thread-actions { justify-self: end; display: flex; gap: .5em; align-items: center; }
+  .pc-thread-detail .lens-comments-entries { gap: 1.6em; }
+  .pc-thread-detail .lens-comments-entry { background: transparent; padding: 0; border: 0; gap: .55em; }
+  .pc-thread-detail .lens-comments-entry-who { flex: 0 1 auto; background: var(--pc-tile); border-radius: var(--lens-radius-md); padding: .18em .4em; }
+  .pc-thread-detail .lens-comments-entry-meta { margin-inline-start: 0; flex: 0 1 auto; }
+  .pc-thread-detail .lens-comments-entry-head { justify-content: start; }
+  .pc-thread-detail .lens-comments-entry-head :is(.lens-comments-author,.lens-comments-time) { font-size: .9em; }
+  .pc-thread-detail .lens-comments-body { font: inherit; line-height: 1.55; color: var(--lens-text-primary); }
+  .pc-thread-detail .lens-comments-composer {
+    display: grid; grid-template-columns: minmax(0,1fr); background: var(--pc-tile); border-radius: var(--lens-radius-xl);
+    padding: .85em 1em; width: 100%; margin-top: 1.4em; gap: .6em;
+  }
+  .pc-thread-detail .lens-comments-composer .lens-comments-input {
+    background: transparent; box-shadow: none; border: none; font: inherit; color: inherit;
+    padding: 0; width: 100%; min-height: 3em; max-width: none;
+  }
+  .pc-thread-detail .lens-comments-composer-row > button:last-child {
+    margin-inline-start: auto; background: var(--lens-text-primary); color: var(--lens-bg-primary);
+    padding: .62em 1.12em; border-radius: var(--lens-radius-lg); font-size: .92em; height: auto;
+  }
+}

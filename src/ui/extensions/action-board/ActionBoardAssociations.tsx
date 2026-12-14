@@ -1,6 +1,7 @@
 import "./ActionBoardAssociations.css";
 import {
   useCallback,
+  useContext,
   useEffect,
   useMemo,
   useRef,
@@ -37,7 +38,8 @@ import {
   type ActionItemLinkKind,
 } from "@/ui/extensions/host";
 import { actionDisplayTitle, type ActionItem } from "./actionBoardModel";
-import { readActionBoardItems, useActionItemAssociations } from "./actionBoardStore";
+import { addManualBoardLink, readActionBoardItems, useActionItemAssociations } from "./actionBoardStore";
+import { BoardLinkPicker, TicketLinks } from "./BoardLinkPicker";
 import { StatusRing } from "./ActionBoardShared";
 import { linkActivation } from "@/ui/design/utils/linkActivation";
 import { openLinkedTicketPopup } from "./actionBoardTicketOpen";
@@ -342,6 +344,9 @@ function AssociationVisit({
   const hiddenThumbCount = imageDocs.length - visibleImageDocs.length;
 
   const visibleLinks = showAllLinks ? links : links.slice(0, MAX_VISIBLE_LINKS);
+  const board = useContext(TicketLinks);
+  const boardLinks = board?.rows.filter(row => row.toType === "item" && !links.some(l => l.id === row.id)) ?? [];
+  const boardDocs = board?.rows.filter(row => row.toType !== "item" && !documents.some(doc => doc.id === row.id)) ?? [];
   const hiddenLinkCount = links.length - visibleLinks.length;
 
   // A request belongs to this ticket visit, not to a particular grid render.
@@ -637,7 +642,7 @@ function AssociationVisit({
 
   return (
     <>
-      {ticketPage && <button className="ticket-fold ticket-docs" type="button" aria-expanded={showDocs} onClick={()=>setDocs(!showDocs)}>Documents <small>{documents.length}</small></button>}
+      {ticketPage && <button className="ticket-fold ticket-docs" type="button" aria-expanded={showDocs} onClick={()=>setDocs(!showDocs)}>Documents <small>{documents.length + boardDocs.length}</small></button>}
       <section hidden={ticketPage && !showDocs}
         className="lens-task-section lens-assoc-section"
         aria-label="Documents"
@@ -665,6 +670,7 @@ function AssociationVisit({
           </IconButton>
         </div>
 
+        {board && boardDocs.map(board.render)}
         {addingDoc ? (
           <div className="lens-assoc-addbox">
             <div className="lens-assoc-addin">
@@ -871,7 +877,7 @@ function AssociationVisit({
         ) : null}
       </section>
 
-      {ticketPage && <button type="button" className="ticket-fold ticket-related" aria-expanded={showRelated} onClick={()=>setRelated(!showRelated)}>Related <small>{links.length}</small></button>}
+      {ticketPage && <button type="button" className="ticket-fold ticket-related" aria-expanded={showRelated} onClick={()=>setRelated(!showRelated)}>Related <small>{links.length + boardLinks.length}</small></button>}
       <section hidden={ticketPage && !showRelated} className="lens-task-section lens-assoc-section" aria-label="Related" data-section="related">
         <div className="lens-task-section-head">
           {ticketPage ? null : <span className="lens-task-section-label">Related</span>}
@@ -891,6 +897,7 @@ function AssociationVisit({
           </IconButton>
         </div>
 
+        {board && boardLinks.map(board.render)}
         {addingLink ? (
           <div className="lens-assoc-addbox">
             <div className="lens-assoc-addin">
@@ -1072,7 +1079,16 @@ function AssociationVisit({
         ) : null}
       </section>
 
-      {ticketPage && <button className="ticket-add" type="button" onClick={()=>{setRelated(true);setAddingLink(true);}}>+ Add link</button>}
+      {ticketPage && <BoardLinkPicker key={item.id} items={candidates} scope={item.egregoreProjectId || ""}
+        allowParent={!item.idea && !item.parent_id && !candidates.some(c => c.parent_id === item.id)}
+        sources={documents.map(doc => doc.target)}
+        links={(board?.rows ?? []).filter(row => row.fromId === item.id).map(({kind,toType,toRef}) => ({kind,toType,toRef}))}
+        onAdd={async link => {
+          const gen = activeRef.current.gen;
+          await addManualBoardLink(item, link);
+          if (!isCurrent(item.id, gen)) return;
+          if (link.toType === "item") setRelated(true); else setDocs(true);
+        }}/>}
       {previewDoc && previewDataUrl ? (
         <div
           className="lens-assoc-modal-backdrop"

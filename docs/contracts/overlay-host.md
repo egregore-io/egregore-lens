@@ -35,6 +35,16 @@ The toast may answer a command or file-edit offer through its guarded
 responder. Other elicitation actions are seated in Needs you. The toast
 has no write authority over the request lifetime.
 
+### Phone top banner (T-1322)
+
+On phones the same viewport sits below the title on every screen. It scrolls
+within the space above the visible composer. Global offers start collapsed.
+Opening a banner pins its request through other arrivals. Settlement returns
+the next offer to compact mode. Minimizing preserves an unfinished answer.
+Questions and forms may use the Needs you responder inline. Matching composer
+controls yield to the same keyed offer. Other session controls project into
+this viewport through a portal. Toast expiry and desktop placement stay unchanged.
+
 ## 1. The derived record
 
 ```ts

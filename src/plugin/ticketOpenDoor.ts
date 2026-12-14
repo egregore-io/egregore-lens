@@ -8,7 +8,7 @@
  * its own way.
  */
 export type TicketOpenTarget = "rail" | "popup";
-export type TicketOpener = (id: string, target?: TicketOpenTarget, from?: Element | null) => TicketOpenTarget | "fallback";
+export type TicketOpener = (id: string, target?: TicketOpenTarget, from?: Element | null, source?: "board") => TicketOpenTarget | "fallback";
 
 type Registration = { open: TicketOpener; onRailOpened?(): void };
 let current: Registration | null = null;
@@ -21,8 +21,8 @@ export function registerTicketOpener(open: TicketOpener, onRailOpened?: () => vo
   };
 }
 
-export function openTicketAnywhere(id: string, target: TicketOpenTarget = "rail", from: Element | null = null): TicketOpenTarget | "fallback" {
-  return current?.open(id, target, from) ?? "fallback";
+export function openTicketAnywhere(id: string, target: TicketOpenTarget = "rail", from: Element | null = null, source?: "board"): TicketOpenTarget | "fallback" {
+  return current?.open(id, target, from, source) ?? "fallback";
 }
 
 /** The layout has revealed a ticket. Its owner can now dismiss the source popup. */

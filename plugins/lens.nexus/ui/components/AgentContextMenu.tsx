@@ -570,6 +570,7 @@ export function AgentContextMenuContent({
   onOpenInMain,
   onOpenAsTabInMain,
   onOpenInRail,
+  onFloat,
   onOpenDetails,
   currentJobRole,
   onSetJobRole,
@@ -594,6 +595,7 @@ export function AgentContextMenuContent({
   /** T-910 r2.1: "Open as tab in main" (the same open, as a deliberate tab). */
   onOpenAsTabInMain?: () => void;
   onOpenInRail?: () => void;
+  onFloat?: () => void;
   onOpenDetails?: () => void;
   currentJobRole?: string | null;
   onSetJobRole?: (jobRoleId: string | null) => void;
@@ -639,6 +641,9 @@ export function AgentContextMenuContent({
         <ContextMenuItem data-desktop-rail-action="" onSelect={onOpenInRail}>
           {opensAsDm ? "Open DM in rail" : "Open agent session in rail"}
         </ContextMenuItem>
+      ) : null}
+      {onFloat ? (
+        <ContextMenuItem data-desktop-rail-action="" onSelect={onFloat}>Float</ContextMenuItem>
       ) : null}
       {onOpenDetails ? (
         <ContextMenuItem onSelect={onOpenDetails}>Details</ContextMenuItem>

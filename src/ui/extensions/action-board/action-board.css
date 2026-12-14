@@ -1391,7 +1391,7 @@
     position: relative;
     display: grid;
     min-width: 0;
-    gap: var(--lens-space-1);
+    gap: var(--lens-space-2);
   }
 
   /* The title is the first keyboard target; identity sits above it visually. */
@@ -2364,9 +2364,111 @@
 
   /* --- The board in a project page's tab: toolbar, board, inline detail --- */
   .lens-board-project-view {
-    border: 1px solid var(--lens-border-subtle);
-    border-radius: var(--lens-radius-lg);
+    max-inline-size: var(--lens-chat-max-width);
+    margin-inline: auto;
+    padding-block: var(--lens-space-1);
+  }
+
+  .lens-board-project-view .lens-board-kanban-col:not([data-drag-over="true"]) {
+    border-color: transparent;
+    border-radius: 0;
+  }
+  .lens-board-project-view .lens-board-kanban-col-body {
+    gap: 0;
+    padding: 0;
+  }
+  .lens-board-project-view .lens-board-kanban-card {
+    border: none;
+    border-radius: 0;
+    box-shadow: none;
+    padding: var(--lens-space-4) 0;
+  }
+  .lens-board-project-view .lens-board-kanban-card:not(:hover, [data-selected="true"]) {
+    background: transparent;
+  }
+  .lens-board-project-view .lens-board-kanban-card + .lens-board-kanban-card {
+    border-block-start: var(--lens-border-width) solid var(--lens-border-default);
+  }
+  .lens-board-project-view .lens-board-kanban-col:not([data-drag-over="true"]),
+  .lens-board-project-view .lens-board-kanban-col-header {
     background: var(--lens-bg-primary);
+  }
+
+  .lens-board-project-view .lens-board-kanban-col-header {
+    border: 0;
+    gap: var(--lens-space-1);
+    color: var(--lens-text-secondary);
+  }
+
+  .lens-board-project-view .lens-board-column:not([data-collapsed="true"]) .lens-board-kanban-col-title {
+    padding: var(--lens-space-2);
+    padding-inline-end: 0;
+    border-radius: var(--lens-radius-control) 0 0 var(--lens-radius-control);
+    font-size: var(--lens-text-xs);
+    background: var(--lens-accent-faint);
+    color: var(--lens-accent-hover);
+    font-weight: 500;
+  }
+  .lens-board-project-view .lens-board-column[data-collapsed="false"] .lens-board-kanban-col-header {
+    gap: 0;
+    padding-inline-start: 0;
+    min-block-size: var(--lens-size-header);
+  }
+  .lens-board-project-view .lens-board-column[data-collapsed="false"] .lens-board-kanban-col-count {
+    margin-inline-start: 0;
+    padding-block: var(--lens-space-2);
+    padding-inline-end: var(--lens-space-2);
+    border-radius: 0 var(--lens-radius-control) var(--lens-radius-control) 0;
+    background: var(--lens-accent-faint);
+    color: var(--lens-accent-hover);
+    line-height: 1.45;
+  }
+  .lens-board-project-view .lens-board-kanban-col-count::before { content: " · "; white-space: pre; }
+  .lens-board-project-view .lens-board-column[data-collapsed="false"] .lens-project-action-dot { margin-inline-end: var(--lens-space-1); }
+
+  /* The project page uses one reading column. Keep the actual status
+     sections and drop targets, including empty and folded columns. */
+  .lens-board-project-view .lens-board-columns-frame:has(> .lens-board-kanban-scroll) {
+    margin-inline: 0;
+  }
+  .lens-board-project-view .lens-board-columns-frame:has(> .lens-board-kanban-scroll)::before,
+  .lens-board-project-view .lens-board-columns-frame:has(> .lens-board-kanban-scroll)::after {
+    content: none;
+  }
+  .lens-board-project-view .lens-board-columns-frame .lens-board-kanban-scroll {
+    max-block-size: none;
+    overflow: visible;
+    scroll-snap-type: none;
+  }
+  .lens-board-project-view .lens-board-column-add:has(.lens-board-column-add-button) {
+    padding-inline: var(--lens-space-1) 0;
+  }
+  .lens-board-project-view .lens-board-kanban-scroll > .lens-board-column-track {
+    flex-wrap: wrap;
+    align-items: flex-start;
+    gap: var(--lens-space-2);
+  }
+  .lens-board-project-view .lens-board-kanban-col {
+    flex: 1 0 100%;
+    min-block-size: 0;
+    min-inline-size: 0 !important;
+    margin-inline-end: 0 !important;
+  }
+  .lens-board-project-view .lens-board-kanban-col[data-collapsed="true"] {
+    container-type: normal;
+    flex: 0 1 auto;
+    max-inline-size: 100%;
+  }
+  .lens-board-project-view .lens-board-kanban-col[data-collapsed="true"] .lens-board-kanban-col-header {
+    flex-direction: row;
+    padding: var(--lens-space-1);
+    gap: var(--lens-space-1);
+  }
+  .lens-board-project-view .lens-board-kanban-col[data-collapsed="true"] h2 {
+    writing-mode: horizontal-tb;
+    white-space: normal;
+    font-weight: 500;
+    color: var(--lens-text-muted);
   }
 
   .lens-board-project-view-toolbar {

@@ -1,3 +1,4 @@
+import { BannerControl } from "../../notifications/PhoneBanner";
 import { usePhoneLayout } from "@/ui/design/utils/phonePeek";
 import {
   useCallback,
@@ -367,20 +368,23 @@ function ControlRequestActionSection({
       />
     );
   }
+  const active = pager.activeRequest;
   return (
-    <ControlRequestRow
-      entry={pager.activeRequest.entry}
-      presentation={pager.activeRequest.presentation}
-      respond={pager.activeRequest.respond}
-      pressGuard={pressGuard}
-      queueIndex={pager.activeIndex}
-      queueCount={pager.queueCount}
-      onPrev={pager.onPrev}
-      onNext={pager.onNext}
-      pendingPagerFocusRef={pendingPagerFocusRef}
-      onToggleTranscript={onToggleTranscript}
-      transcriptOpen={transcriptOpen}
-    />
+    <BannerControl requestKey={active.key} title={active.presentation?.title || "Request"}>
+      <ControlRequestRow
+        entry={pager.activeRequest.entry}
+        presentation={pager.activeRequest.presentation}
+        respond={pager.activeRequest.respond}
+        pressGuard={pressGuard}
+        queueIndex={pager.activeIndex}
+        queueCount={pager.queueCount}
+        onPrev={pager.onPrev}
+        onNext={pager.onNext}
+        pendingPagerFocusRef={pendingPagerFocusRef}
+        onToggleTranscript={onToggleTranscript}
+        transcriptOpen={transcriptOpen}
+      />
+    </BannerControl>
   );
 }
 

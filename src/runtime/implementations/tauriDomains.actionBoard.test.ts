@@ -62,6 +62,30 @@ const track: ActionTrack = {
   updated_at: 1,
 };
 
+it("routes ticket activity, suppression, ownership and attribution through distinct board commands", async () => {
+  vi.mocked(invokeBackend).mockClear();
+  const board = createTauriPythonRuntime().actionItems;
+  const action = { itemId: "i" };
+  await board.listBoardActivity!({ itemId: "i", cursor: "c", kinds: ["cmd.exec"] });
+  await board.removeBoardLink!({ itemId: "i", linkId: "l", suppressAuto: true });
+  await board.startBoardItem!({ ...action, parkCurrentItemId: "other" });
+  await board.pauseBoardItem!(action);
+  await board.closeBoardItem!({ ...action, expectedUpdatedAt: 123, expectedProjectId: "project" });
+  await board.requestBoardSwitch!({ fromItemId: "i", toItemId: "j", agentId: "agent" });
+  await board.listBoardUnattributed!();
+  await board.resolveBoardUnattributed!({ id: "u", action: "link", itemId: "i" });
+  expect(vi.mocked(invokeBackend).mock.calls).toEqual([
+    ["board.activity_list", { itemId: "i", cursor: "c", kinds: ["cmd.exec"] }],
+    ["board.link_remove", { itemId: "i", linkId: "l", suppressAuto: true }],
+    ["board.item_start", { ...action, parkCurrentItemId: "other" }],
+    ["board.item_pause", action],
+    ["board.item_close", { ...action, expectedUpdatedAt: 123, expectedProjectId: "project" }],
+    ["board.switch_request", { fromItemId: "i", toItemId: "j", agentId: "agent" }],
+    ["board.unattributed_list", {}],
+    ["board.unattributed_resolve", { id: "u", action: "link", itemId: "i" }],
+  ]);
+});
+
 describe("action board runtime domain: tracks", () => {
   beforeEach(() => {
     vi.mocked(invokeBackend).mockClear();
@@ -128,12 +152,29 @@ describe("action board runtime domain: tracks", () => {
     await updateActionItem("item-1", { egregoreProjectId: "project-2", trackId: "track-9" });
 
     expect(vi.mocked(invokeBackend).mock.calls).toStrictEqual([
-      ["projects.action_item_create", { item }],
-      ["projects.action_item_update", { id: "item-1", patch: { trackId: null } }],
+      ["board.item_create", { projection: "lens", item }],
+      ["board.item_update", { projection: "lens", id: "item-1", patch: { trackId: null } }],
       [
-        "projects.action_item_update",
-        { id: "item-1", patch: { egregoreProjectId: "project-2", trackId: "track-9" } },
+        "board.item_update",
+        { projection: "lens", id: "item-1", patch: { egregoreProjectId: "project-2", trackId: "track-9" } },
       ],
+    ]);
+  });
+
+  it("uses fenced Board planning moves and never closes via an update", async () => {
+    const api = createTauriPythonRuntime().actionItems;
+    const fence = { expectedUpdatedAt: 123, expectedProjectId: "p" };
+    await expect(api.update("a", { status: "done" })).rejects.toThrow("Ready");
+    vi.mocked(invokeBackend).mockResolvedValueOnce({ ok: false, message: "stale" });
+    await expect(api.movePlanning!("a", "todo", fence)).rejects.toThrow("stale");
+    await api.reorderTodo!({ orderedItemIds: ["b", "a"], projectId: "p" });
+    await api.getNudgePause!("bravo");
+    await api.setNudgePause!({ agentId: "bravo", paused: true });
+    expect(vi.mocked(invokeBackend).mock.calls).toEqual([
+      ["board.item_move_planning", { projection: "lens", itemId: "a", targetStatus: "todo", ...fence }],
+      ["board.todo_reorder", { orderedItemIds: ["b", "a"], projectId: "p" }],
+      ["board.nudge_pause_get", { agentId: "bravo" }],
+      ["board.nudge_pause_set", { agentId: "bravo", paused: true }],
     ]);
   });
 

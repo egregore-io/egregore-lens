@@ -356,6 +356,20 @@ describe("project rail CHANNELS + and AGENTS context menu", () => {
     expect(nameInput.getAttribute("aria-invalid")).toBeNull();
   });
 
+  it("floats the linked session even when an unrelated agent has the same name", async () => {
+    const lifecycleAgent = makeMember({ name: "rover", agentId: "a_rover", sessionId: "s_rover" });
+    const harness = makeHarness({ members: [
+      makeMember({ name: "rover", agentId: "another", sessionId: "elsewhere" }), lifecycleAgent,
+    ] });
+    render(<ProjectNexusIntegrationView mode="summary" projectId="proj-1"
+      runtimeLinks={[makeLink(NEXUS_AGENT_LINK_KIND, "a_rover", "rover")]}
+      selectedId={null} onSelect={vi.fn()} ui={harness.ui} />);
+    fireEvent.contextMenu(screen.getByRole("button", { name: /^rook,/i }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Float" }));
+    expect(harness.openAgentSessionInRail).toHaveBeenCalledWith("rover",
+      { agentId: "a_rover", sessionId: "s_rover", gatewayUrl: GATEWAY }, "float");
+  });
+
   it("opens the existing agent context menu (exact actions and order) on right-click in AGENTS and runs rename/kill/delete", async () => {
     const lifecycleAgent = makeMember({ name: "rover", agentId: "a_rover", sessionId: "s_rover" });
     const harness = makeHarness({ members: [lifecycleAgent], threads: [] });
@@ -377,15 +391,17 @@ describe("project rail CHANNELS + and AGENTS context menu", () => {
     const items = await screen.findAllByRole("menuitem");
     expect(items.map((el) => el.textContent?.trim())).toEqual([
       "Open agent session in main",
+      "Open as tab in main",
       "Open agent session in rail",
+      "Float",
       "Rename agent",
       "Kill runtime",
       "Delete agent…",
     ]);
-    expect(items[4]?.getAttribute("data-variant")).toBe("destructive");
+    expect(items[6]?.getAttribute("data-variant")).toBe("destructive");
 
     // 1. Rename agent
-    fireEvent.click(items[2]!);
+    fireEvent.click(items[4]!);
     const input = await screen.findByLabelText("Rename rover");
     fireEvent.change(input, { target: { value: "rover-2" } });
     fireEvent.keyDown(input, { key: "Enter" });

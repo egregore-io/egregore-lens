@@ -397,6 +397,97 @@ class BoundSession:
             )
         return catalog
 
+    async def _session_history_rpc(
+        self, method: str, params: dict[str, Any]
+    ) -> dict[str, Any]:
+        """Issue one exact-bound session history ACP RPC (`session/fork` or `_nexus/session/rewind`)."""
+        transport = await self._client._transport()
+        if (
+            not self._client.sessions._active
+            or self._client.configured_gateway != self.target.gateway
+        ):
+            raise NexusProtocolError("session history source is no longer current")
+        request_id = uuid.uuid4().hex
+        acp_query = f"agentId={quote(self.target.agent_id, safe='')}"
+        if self.target.node:
+            acp_query += f"&node={quote(self.target.node, safe='')}"
+        response = await transport.post(
+            f"/api/v1/sessions/{quote(self.target.session_id, safe='')}/acp?{acp_query}",
+            {"jsonrpc": "2.0", "id": request_id, "method": method, "params": params},
+        )
+        if not isinstance(response, dict) or response.get("jsonrpc") != "2.0":
+            raise NexusProtocolError(f"Malformed ACP response for {method}")
+        if "error" in response:
+            err = response["error"]
+            msg = err.get("message") if isinstance(err, dict) else str(err)
+            raise NexusProtocolError(msg or f"{method} was rejected")
+        result = response.get("result")
+        if not isinstance(result, dict):
+            raise NexusProtocolError(f"Missing ACP result for {method}")
+        return result
+
+    async def fork_session(
+        self,
+        *,
+        message_id: str | None = None,
+        message_ordinal: int | None = None,
+        native_message_id: str | None = None,
+        native_turn_id: str | None = None,
+        cwd: str | None = None,
+        label: str | None = None,
+        mode: str | None = None,
+    ) -> dict[str, Any]:
+        """Fork this session non-destructively via standard ACP `session/fork`."""
+        params: dict[str, Any] = {"sessionId": self.target.session_id}
+        if message_id:
+            params["messageId"] = message_id
+        if message_ordinal is not None:
+            params["messageOrdinal"] = message_ordinal
+        if native_message_id:
+            params["nativeMessageId"] = native_message_id
+        if native_turn_id:
+            params["nativeTurnId"] = native_turn_id
+        if cwd:
+            params["cwd"] = cwd
+        if label:
+            params["label"] = label
+        if mode:
+            params["mode"] = mode
+        return await self._session_history_rpc("session/fork", params)
+
+    async def rewind_session(
+        self,
+        *,
+        message_id: str | None = None,
+        message_ordinal: int | None = None,
+        native_message_id: str | None = None,
+        native_turn_id: str | None = None,
+        target_prompt_text: str | None = None,
+        steps_from_newest: int | None = None,
+        context_only: bool = True,
+        reason: str | None = None,
+    ) -> dict[str, Any]:
+        """Rewind this session via `_nexus/session/rewind` (non-destructive; always forks)."""
+        params: dict[str, Any] = {
+            "sessionId": self.target.session_id,
+            "contextOnly": bool(context_only),
+        }
+        if message_id:
+            params["messageId"] = message_id
+        if message_ordinal is not None:
+            params["messageOrdinal"] = message_ordinal
+        if native_message_id:
+            params["nativeMessageId"] = native_message_id
+        if native_turn_id:
+            params["nativeTurnId"] = native_turn_id
+        if target_prompt_text:
+            params["targetPromptText"] = target_prompt_text
+        if steps_from_newest is not None:
+            params["stepsFromNewest"] = steps_from_newest
+        if reason:
+            params["reason"] = reason
+        return await self._session_history_rpc("_nexus/session/rewind", params)
+
     async def configure_model(
         self, *, runtime_id: str, revision: int, model_id: str,
         config_id: str | None = None, effort: str | None = None,

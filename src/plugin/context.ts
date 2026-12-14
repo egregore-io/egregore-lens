@@ -122,6 +122,7 @@ export type PluginNavSurfacePlacement = Readonly<{
    *  into this surface's target region instead of focusing in place or
    *  opening a duplicate. */
   moveToRegion?: boolean;
+  floating?: boolean;
   regionAffinity?: RegionId;
   /** T-910 r2.1: "Open as tab in main". The open goes the usual way but tabs
    *  in beside main's one thing instead of replacing it (a deliberate tab);

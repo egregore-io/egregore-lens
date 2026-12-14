@@ -182,6 +182,7 @@ it.each(["desktop", "phone"])("global permission reaches Needs you and inline Al
     await act(async () => { agents!({payload:await host.call("fixture.open")}); });
     const group = await screen.findByRole("region", {name:"Agents waiting"}, {timeout:5000});
     expect(within(group).getByLabelText("Unopened")).toBeTruthy();
+    if (mobile) fireEvent.click(screen.getByRole("button", {name: /^Review /}));
     const approve = screen.getByRole("button", {name:"Permit fixture once"});
     expect(approve.closest(".lens-waiting-toast")).toBeTruthy();
     expect(await host.call("fixture.posts")).toEqual([]);

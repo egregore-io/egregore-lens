@@ -22,6 +22,12 @@ their existing owners.
 
 ## Invariants
 
+While the reader is detached, Jump to latest floats over the transcript, centered
+above this pane’s composer. Count distinct new messages since detaching,
+excluding prepended history and edits. Following the tail or changing lanes
+clears the count. Only the button intercepts input. It never covers the composer,
+reserves a row, changes transcript padding or shifts the layout.
+
 ### Restoring a Nexus agent lane
 
 A kept window belongs to the proved local operator and project on one Gateway,

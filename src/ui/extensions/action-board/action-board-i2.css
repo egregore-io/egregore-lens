@@ -169,6 +169,9 @@
      so a query left behind never leaves an overlay taking the pills' clicks
      (Bravo's R2 hold). A query left behind marks the icon with an accent dot. */
   @container abpt (max-width: 640px) {
+    .lens-board-project-toolbar :is(.lens-board-new-btn,.lens-board-view-toggle-group button,.lens-board-ideas-door) {
+      min-block-size: var(--lens-size-header);
+    }
     .lens-board-project-toolbar .lens-board-search-wrap { flex: 0 0 32px; min-inline-size: 32px; overflow: visible; }
     .lens-board-project-toolbar .lens-board-search-input { padding: 0; color: transparent; cursor: pointer; }
     .lens-board-project-toolbar .lens-board-search-input::placeholder { color: transparent; }
@@ -216,7 +219,65 @@
     background: var(--lens-surface-inset);
   }
   .lens-board-segment .lens-board-view-btn { border-radius: var(--lens-radius-sm); }
-  .lens-board-project-toolbar .lens-board-new-btn { flex: 0 0 auto; }
+  .lens-board-project-toolbar .lens-board-new-btn {
+    flex: none;
+    margin-inline-start: auto;
+    min-block-size: var(--lens-space-8);
+    font-size: var(--lens-text-xs);
+  }
+  .lens-board-project-heading {
+    margin: 0;
+    font: 600 var(--lens-text-xl)/var(--lens-line-tight) var(--lens-font-display);
+    letter-spacing: -.025em;
+  }
+  .lens-board-project-toolbar .lens-board-segment {
+    border: 0;
+    background: transparent;
+    gap: var(--lens-space-1);
+  }
+  .lens-board-project-toolbar .lens-board-view-btn[data-active="true"] {
+    color: var(--lens-accent-hover);
+    background: var(--lens-accent-faint);
+  }
+  .lens-board-project-toolbar .lens-board-new-btn svg { display: none; }
+  /* Keep the title, view switch and primary action together. Search and
+     filters take their own line; the filter popover must not be clipped. */
+  .lens-board-project-view .lens-board-project-toolbar {
+    padding: 0;
+    gap: 0 var(--lens-space-1);
+  }
+  .lens-board-project-toolbar .lens-board-project-heading { margin-inline-end: auto; }
+  .lens-board-project-toolbar .lens-board-toolbar-spacer {
+    flex-basis: 100%;
+    order: 1;
+  }
+  .lens-board-project-toolbar > :is(.lens-board-search-wrap, .lens-abl-filters, .lens-board-list-sort, [aria-label="Group by"]) {
+    order: 2;
+  }
+  .lens-board-project-toolbar .lens-board-view-btn {
+    font-size: var(--lens-text-xs);
+    padding-inline: var(--lens-space-1);
+  }
+  .lens-board-project-toolbar .lens-board-segment .lens-board-view-btn svg,
+  .lens-board-project-toolbar .lens-board-ideas-door svg { display: none; }
+  .lens-board-project-toolbar .lens-board-ideas-door {
+    border: none;
+    color: var(--lens-text-muted);
+    font-size: var(--lens-text-xs);
+  }
+  .lens-board-project-toolbar .lens-board-ideas-door[aria-pressed="true"] {
+    background: var(--lens-accent-faint);
+    color: var(--lens-accent-hover);
+  }
+  .lens-board-project-toolbar .lens-board-calendar { order: 2; }
+  .lens-board-project-toolbar .lens-board-calendar svg {
+    inline-size: var(--lens-text-base);
+    block-size: var(--lens-text-base);
+  }
+  .lens-board-project-toolbar :is(.lens-board-new-btn,.lens-board-view-toggle-group button,.lens-board-ideas-door) {
+    border-radius: var(--lens-radius-control);
+  }
+  .lens-board-project-toolbar .lens-board-new-btn { padding-inline: var(--lens-space-3); font-weight: 500; }
 }
 
 @layer lens-features {

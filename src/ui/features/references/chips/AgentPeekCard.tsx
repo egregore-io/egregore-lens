@@ -19,6 +19,8 @@ import {
   MessageSquareWarning,
   Moon,
   PanelRight,
+  Pin,
+  PinOff,
   SendHorizontal,
   SquareArrowOutUpRight,
   Terminal,
@@ -51,7 +53,7 @@ import { AgentMark, peerColour, splitPeerAgentName } from "./ReferenceChip";
 import { HarnessIcon } from "./HarnessIcon";
 import { PeekMessageBody } from "./PeekMessageBody";
 import { decodePeekMessageText, peekPreviewSnippet } from "./peekMessageContent";
-import type { PeekActions, PeekTarget } from "./ReferencePeek";
+import { usePeekPin, type PeekActions, type PeekTarget } from "./ReferencePeek";
 import { PeekShell } from "./PeekShell";
 
 function clock(when: number | null | undefined): string {
@@ -139,6 +141,7 @@ export function AgentPeekCard({
   const currentKey = () => scopedPeekKey(target.reference.kind, target.entry);
   const peekKey = useSyncExternalStore(subscribeScopedReferences, currentKey, currentKey);
   const [session, setSession] = useState<AgentPeekSession | null>(null);
+  const peekPin = usePeekPin();
   const [sessionResolved, setSessionResolved] = useState(false);
 
   useEffect(() => {
@@ -460,10 +463,23 @@ export function AgentPeekCard({
               {data.work}
             </div>
           ) : (
-            <div className="lens-peek-snip">Not on anything the app knows of</div>
+            <div className="lens-peek-snip">Idle</div>
           )}
         </div>
         <div className="lens-agent-peek-ctl">
+          {!phone && peekPin ? (
+            <button
+              type="button"
+              className="lens-agent-peek-icb"
+              aria-label={peekPin.pinned ? "Unpin peek" : "Pin peek"}
+              aria-pressed={peekPin.pinned}
+              title={peekPin.pinned ? "Unpin peek" : "Pin peek in place"}
+              data-pinned={peekPin.pinned ? "true" : undefined}
+              onClick={peekPin.togglePin}
+            >
+              {peekPin.pinned ? <PinOff aria-hidden="true" /> : <Pin aria-hidden="true" />}
+            </button>
+          ) : null}
           {!phone && onOpenMain ? (
             <button
               type="button"

@@ -71,6 +71,8 @@ _WRITE_TOOL_NAMES = frozenset({
     "file_write",
     "file_edit",
 })
+_PAGE_HEADER_MAX_BYTES = 16 * 1024
+_PAGE_SUFFIXES = frozenset({".md", ".markdown"})
 _TOOL_PATH_KEYS = ("path", "file_path", "file", "target_path", "Path", "TargetFile", "FilePath")
 
 
@@ -104,6 +106,41 @@ def _read_mockup_owner(path: str) -> str | None:
         if handle:
             return handle
     return None
+
+
+def page_header_author(text: str) -> str | None:
+    """The ``author:`` of a page's leading ``---`` header, as a handle, else None.
+
+    Only a top-level key counts (an indented ``author:`` under another key is
+    not the page's author).
+    """
+    lines = str(text or "").splitlines()
+    if not lines or lines[0].strip() != "---":
+        return None
+    for line in lines[1:]:
+        if line.strip() == "---":
+            return None
+        if not line or line[0] in (" ", "\t") or ":" not in line:
+            continue
+        key, value = line.split(":", 1)
+        if key.strip().lower() == "author":
+            return _normalize_handle(value)
+    return None
+
+
+def _read_page_author(path: str) -> str | None:
+    """Bounded read-only fallback to a Markdown page's header ``author:``."""
+    page = Path(path)
+    if page.suffix.lower() not in _PAGE_SUFFIXES:
+        return None
+    try:
+        if page.is_symlink() or not page.is_file():
+            return None
+        with page.open("rb") as handle:
+            raw = handle.read(_PAGE_HEADER_MAX_BYTES)
+    except OSError:
+        return None
+    return page_header_author(raw.decode("utf-8", errors="replace"))
 
 
 def _owner_from_handle(handle: str) -> CommentFileOwner:
@@ -517,7 +554,8 @@ async def comment_file_owner_get_impl(
         project_id = project_for_path(conn, path)
         state, stored = _read_stored_owner(conn, path)
         if state == "missing":
-            migrated = _read_mockup_owner(path)
+            author = _read_page_author(path)
+            migrated = author or _read_mockup_owner(path)
             if migrated is None and _AUTO_PICK_LAST_WRITER_ENABLED:
                 last_writer = _last_file_writer(conn, path)
         else:
@@ -548,7 +586,7 @@ async def comment_file_owner_get_impl(
             path=path,
             storage_kind="record",
             owner=_owner_from_handle(migrated),
-            source="mockup_owner",
+            source="page_author" if author else "mockup_owner",
             project_id=project_id,
             explicitly_cleared=False,
             last_writer=None,
@@ -562,6 +600,43 @@ async def comment_file_owner_get_impl(
         explicitly_cleared=False,
         last_writer=last_writer,
     )
+
+
+def page_owners(pages: list[tuple[str, str | None]]) -> dict[str, tuple[str | None, str]]:
+    """The owner each page shows, by the same rule as ``comments.file_owner_get``.
+
+    ``pages`` is ``(absolute path, header author)`` with the header already
+    read by the caller. Returns ``path -> (owner label or None, source)``:
+    the stored owner (``record``); nobody once cleared (``none``); else the
+    header author (``page_author``); else the ``.mockup-owner`` sidecar.
+    Without a comment store the stored rows read as missing.
+    """
+    stored: dict[str, tuple[str, CommentFileOwner | None]] = {}
+    if pages:
+        try:
+            from lens.domains.comments.threads import _comment_read
+
+            with _comment_read() as conn:
+                for path, _author in pages:
+                    stored[path] = _read_stored_owner(conn, path)
+        except Exception:
+            stored = {}
+    result: dict[str, tuple[str | None, str]] = {}
+    for path, author in pages:
+        state, owner = stored.get(path, ("missing", None))
+        if state == "stored" and owner is not None:
+            result[path] = (owner.label or owner.id, "record")
+            continue
+        if state == "cleared":
+            result[path] = (None, "none")
+            continue
+        handle = _normalize_handle(author)
+        if handle is not None:
+            result[path] = (_owner_from_handle(handle).label, "page_author")
+            continue
+        migrated = _read_mockup_owner(path)
+        result[path] = ((_owner_from_handle(migrated).label, "mockup_owner") if migrated else (None, "none"))
+    return result
 
 
 async def comment_file_owner_set_impl(

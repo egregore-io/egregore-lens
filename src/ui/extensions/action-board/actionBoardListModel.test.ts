@@ -7,11 +7,14 @@ import {
   assigneeGroups,
   discussionState,
   filterListItems,
+  filterOptions,
+  listComparator,
   formatAge,
   isPersonAssignee,
   isStale,
   listSignals,
   needsYouReason,
+  needsMockup,
   nowLine,
   updateLine,
   statusGroups,
@@ -25,6 +28,26 @@ import {
 const MIN = 60_000;
 const HOUR = 60 * MIN;
 const NOW = 1_800_000_000_000;
+
+it("requires approval for the current linked version, not a superseded or unversioned mock-up", () => {
+  const item = ticket("todo", { metadata: { ui_part: "Both", mockup_approved_path:"view.html", mockup_approved_version:"v1" } });
+  const link = {id:"link", kind:"documented_by", state:"active", fromId:item.id, toType:"document", toRef:"view.html",
+    toVersion:"v2", metadata:{docType:"mockup", approved:true}, createdAt: 1, updatedAt:1};
+  expect(needsMockup({...item, boardLinks:[link]})).toBe(false);
+  expect(needsMockup({...item, boardLinks:[{...link, toVersion:null}]})).toBe(true);
+  expect(needsMockup({...item, boardLinks:[{...link, metadata:{docType:"mockup"}}]})).toBe(true);
+  expect(needsMockup({...item, boardLinks:[{...link, toVersion:"v1", metadata:{docType:"mockup"}}]})).toBe(true);
+  expect(needsMockup({...item, boardLinks:[{...link, state:"pruned"}]})).toBe(true);
+  expect(needsMockup({...item, boardLinks:[]})).toBe(true);
+});
+
+it("marks planned UI work until an approved version is linked", () => {
+  const metadata = { ui_part: "Both", mockup_approved_path: "view.html" };
+  expect(needsMockup(ticket("todo", { metadata }))).toBe(true);
+  expect(needsMockup(ticket("todo", { metadata: { ...metadata, mockup_approved_version: "v2" } }))).toBe(false);
+  expect(needsMockup(ticket("backlog", { metadata: { ui_part: "No UI" } }))).toBe(false);
+  expect(needsMockup(ticket("done", { metadata }))).toBe(false);
+});
 
 let serial = 0;
 function ticket(status: string, patch: Partial<ActionItem> = {}): ActionItem {
@@ -48,6 +71,27 @@ const ctx = (patch: Partial<ListContext> = {}): ListContext => ({ now: NOW, scop
 beforeEach(() => {
   __actionColumnsTest.reset();
   serial = 0;
+});
+
+it("keeps decision tickets out of default views and totals until Type explicitly includes them", () => {
+  const question = ticket("todo", {labels:["type:decision"]});
+  const task = ticket("todo", {labels:["type:bug"]});
+  const rows = [question, task];
+  expect(filterOptions(rows).types).toContain("decision");
+  expect(filterListItems(rows, EMPTY_LIST_FILTER, ctx())).toEqual([task]);
+  expect(summaryCounts(rows, ctx()).all).toBe(1);
+  expect(filterListItems(rows, { ...EMPTY_LIST_FILTER, facets:{Status:new Set(["To do"])} }, ctx())).not.toContain(question);
+  const decisions = { ...EMPTY_LIST_FILTER, types:new Set(["decision"]) };
+  expect(filterListItems(rows, decisions, ctx())).toEqual([question]);
+  expect(summaryCounts(rows, ctx(), decisions).all).toBe(2);
+});
+
+it("orders tickets by priority by default and supports update time and natural title order", () => {
+  const urgent = ticket("todo", {title:"Fix 10", priority:"urgent", updatedAt:10});
+  const recent = ticket("todo", {title:"Fix 2", priority:"low", updatedAt:20});
+  expect([recent, urgent].sort(listComparator("triage"))).toEqual([urgent, recent]);
+  expect([urgent, recent].sort(listComparator("updated"))).toEqual([recent, urgent]);
+  expect([urgent, recent].sort(listComparator("title"))).toEqual([recent, urgent]);
 });
 
 describe("time in status", () => {
@@ -220,5 +264,17 @@ describe("filters", () => {
     expect(ids({ priorities: new Set(["urgent", "low"] as const) })).toEqual([bug.id, feature.id]);
     expect(ids({ summary: "you" })).toEqual([mine.id]);
     expect(ids({ summary: "review" })).toEqual([mine.id]);
+    expect(ids({ facets: { Mine: new Set(["Yes"]) } })).toEqual([mine.id]);
+  });
+
+  it("intersects reviewer, HOLD and stuck signals from the current review only", () => {
+    const held = ticket("in_progress", {
+      activeReview: { roundRef: "r3", round: 3, reviewerId: "nimbus", verdict: "HOLD" },
+    });
+    const passed = ticket("in_review", {
+      activeReview: { roundRef: "r4", round: 4, reviewerId: "nimbus", verdict: "PASS" },
+    });
+    const facets = { Reviewer: new Set(["nimbus"]), "Has HOLD": new Set(["Yes"]), "Possibly stuck": new Set(["Yes"]) };
+    expect(filterListItems([held, passed], { ...EMPTY_LIST_FILTER, facets }, ctx())).toEqual([held]);
   });
 });

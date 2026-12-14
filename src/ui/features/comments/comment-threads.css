@@ -1083,7 +1083,8 @@
       flex: 1 1 100%;
     }
 
-    .lens-comments-reply-row > :is(.lens-comments-send, .lens-comments-voice) {
+    .lens-comments-reply-row > .lens-comments-send,
+    .lens-comments-reply-row > .lens-comments-voice {
       margin-inline-start: auto;
     }
   }

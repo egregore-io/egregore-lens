@@ -6,7 +6,7 @@
 // actionables source), longest waiting first. Each row: its kind mark, its
 // title, who asks, how long it has waited and the one action it needs; the
 // hover says why. A click opens it where it lives (the caller decides:
-// ticket in the rail, decision as a pop-up card, discussion at its comment).
+// ticket in the overlay, decision as a pop-up card, discussion at its comment).
 import { Chip, EmptyState, PanelSurface, SectionHeaderCount, StyledRow, TicketPresenter } from "@/ui/design/patterns";
 import { useId, type MouseEvent } from "react";
 import { CircleDot, Diamond, MessageCircle, SquareTerminal } from "lucide-react";
@@ -64,7 +64,7 @@ export function ActionablesBlock({ items, onOpen, unknown = false }: {
                 aria-label={`Open ${item.ref ? `${item.ref} ` : ""}${item.title}: ${ACTION_WORD[item.action].toLowerCase()}`}
                 title={item.why}
                 {...(item.target.kind === "ticket"
-                  ? linkActivation((alternate, from) => onOpen(item, from, alternate ? "popup" : "rail"))
+                  ? linkActivation((_, from) => onOpen(item, from, "popup"))
                   : { onClick: (event: MouseEvent<HTMLButtonElement>) => onOpen(item, event.currentTarget) })}
               >
                 <KindMark kind={item.kind} />

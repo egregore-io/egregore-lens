@@ -543,6 +543,7 @@ function TicketBody({ alias, task, ...props }: CardProps & { alias: string; task
           owner={closeAction.owner}
           busy={closeAction.busy}
           error={closeAction.error}
+          doneBlocked={closeAction.doneBlocked}
           onSubmit={async (outcome, note) => {
             const result = await closeAction.closeTicket(outcome, note);
             if (result.ok) setCloseOpen(false);
@@ -1056,7 +1057,7 @@ function ScopedPeek(props: CardProps) {
               <HarnessIcon harness={data.harness} />
               <AgentPresence state={presence} />
             </div>
-            {data.work ? null : <div className="lens-peek-snip">Not on anything the app knows of</div>}
+            {data.work ? null : <div className="lens-peek-snip">Idle</div>}
           </div>
         </div>
       } foot={<Foot {...props} />}>

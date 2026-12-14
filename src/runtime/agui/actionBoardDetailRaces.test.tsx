@@ -75,7 +75,7 @@ function holdUpdates() {
     patch: Record<string, unknown>;
   }> = [];
   window.lensElectron!.invoke = ((command: string, args: Record<string, unknown>) =>
-    command === "projects.action_item_update"
+    command === "board.item_update"
       ? new Promise<unknown>((resolve, reject) => {
           const held = { resolve, reject, patch: args.patch as Record<string, unknown> };
           pending.push(held);
@@ -497,7 +497,7 @@ describe("a refusal restores its predecessor's accepted result, not what it sent
       args: Record<string, unknown>;
     }> = [];
     window.lensElectron!.invoke = ((command: string, args: Record<string, unknown>) =>
-      command === "projects.action_item_update"
+      command === "board.item_update"
         ? new Promise<unknown>((resolve, reject) => {
             const held = { resolve, reject, args };
             pending.push(held);
@@ -506,7 +506,9 @@ describe("a refusal restores its predecessor's accepted result, not what it sent
         : apply(command, args)) as typeof apply;
     const commit = async (index: number) => {
       await act(async () => {
-        pending[index].resolve(await apply("projects.action_item_update", pending[index].args));
+        // Simulate an independently completed ticket while a field edit is pending.
+        if (index === 0) backend.table.get("a")!.completedAt = 123456;
+        pending[index].resolve(await apply("board.item_update", pending[index].args));
       });
     };
     return { pending, commit };
@@ -521,8 +523,9 @@ describe("a refusal restores its predecessor's accepted result, not what it sent
     fireEvent.click(screen.getByRole("button", { name: "More fields" })); // Edit is in place; the full form is behind More fields
     await waitFor(() => expect(title().value).toBe("Original"));
     fireEvent.click(screen.getByRole("tab", { name: "Planning" }));
-    fireEvent.change(screen.getByRole("combobox", { name: "Status" }), { target: { value: "done" } });
+    expect(screen.queryByRole("combobox", { name: "Status" })).toBeNull();
     fireEvent.click(screen.getByRole("tab", { name: "Details" }));
+    fireEvent.change(title(), { target: { value: "Updated" } });
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
     await waitFor(() => expect(pending).toHaveLength(1));
     fireEvent.change(description(), { target: { value: "Second request" } });
@@ -538,7 +541,7 @@ describe("a refusal restores its predecessor's accepted result, not what it sent
     expect(screen.getByText("Unsaved")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
     await waitFor(() => expect(pending).toHaveLength(3));
-    expect((pending[2].args.patch as Record<string, unknown>).completedAt).toBe(completedAt);
+    expect((pending[2].args.patch as Record<string, unknown>).completedAt).toBeUndefined();
     await commit(2);
     expect(backend.table.get("a")!.completedAt).toBe(completedAt);
     expect(backend.table.get("a")!.description).toBe("Second request");
@@ -553,21 +556,22 @@ describe("a refusal restores its predecessor's accepted result, not what it sent
     fireEvent.click(screen.getByRole("button", { name: "More fields" })); // Edit is in place; the full form is behind More fields
     await waitFor(() => expect(title().value).toBe("Original"));
     fireEvent.click(screen.getByRole("tab", { name: "Planning" }));
-    fireEvent.change(screen.getByRole("combobox", { name: "Status" }), { target: { value: "done" } });
+    expect(screen.queryByRole("combobox", { name: "Status" })).toBeNull();
     fireEvent.click(screen.getByRole("tab", { name: "Details" }));
+    fireEvent.change(title(), { target: { value: "Updated" } });
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
     await waitFor(() => expect(pending).toHaveLength(1));
     // Sent without a completion time; the backend assigns one.
-    expect((pending[0].args.patch as Record<string, unknown>).completedAt).toBeNull();
+    expect((pending[0].args.patch as Record<string, unknown>).completedAt).toBeUndefined();
     await commit(0);
-    const completedAt = backend.table.get("a")!.completedAt;
+    expect(backend.table.get("a")!.completedAt).toBe(123456);
     expect(screen.queryByText("Unsaved")).toBeNull();
     fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
     fireEvent.click(screen.getByRole("button", { name: "More fields" })); // Edit is in place; the full form is behind More fields
     fireEvent.change(description(), { target: { value: "Later" } });
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
     await waitFor(() => expect(pending).toHaveLength(2));
-    expect((pending[1].args.patch as Record<string, unknown>).completedAt).toBe(completedAt);
+    expect((pending[1].args.patch as Record<string, unknown>).completedAt).toBeUndefined();
   });
 });
 

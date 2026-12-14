@@ -32,6 +32,14 @@ class CliError(RuntimeError):
         self.code = code
 
 
+def check_manual_entry(kind: str, text: str) -> None:
+    from lens.project_document_rules import check_message
+    for issue in check_message(kind, text):
+        if issue.level == "error":
+            raise CliError(str(issue))
+        print(f"lens: {issue}", file=sys.stderr)
+
+
 def ticket_ref(value: str) -> str:
     value = value.upper()
     if not re.fullmatch(r"T-[1-9][0-9]*", value):
@@ -286,6 +294,17 @@ async def execute(args, client, stdin) -> None:
             })
             print(json.dumps(res, ensure_ascii=False))
             return
+    if args.noun == "page" and verb == "save":
+        content = stdin.read()
+        if not content.strip():
+            raise CliError("Provide the whole page on stdin.")
+        result = await client.invoke("projects.project_doc_write", {
+            "project_id": args.project, "kind": args.kind, "slug": args.slug,
+            "author": args.who, "content": content,
+            **({"create_only": True} if args.create_only else {"expected_sha256": args.expected_sha256}),
+        })
+        print(json.dumps({"path": result["path"], "sha256": result["sha256"]}, ensure_ascii=False))
+        return
     if args.noun == "thread":
         match = re.fullmatch(r"(T-[1-9][0-9]*)/(TH-[1-9][0-9]*)", args.ref.upper())
         if not match:
@@ -340,6 +359,7 @@ async def execute(args, client, stdin) -> None:
         description = stdin.read().strip()
         if not description:
             raise CliError("give the description on stdin (current truth only)")
+        check_manual_entry("ticket", args.title)
         hits = search(items, args.title)
         print("Similar tickets (check before filing):")
         print_hits(hits, args.title, 8)
@@ -377,6 +397,7 @@ async def execute(args, client, stdin) -> None:
         body = " ".join(args.text.split())
         if not body or len(body) > 500:
             raise CliError("update must contain 1–500 characters after whitespace normalization")
+        check_manual_entry("update", args.text)
         result = await client.invoke("projects.action_item_update_add", {
             "item_id": item["id"], "body": body, "kind": args.kind, "author": args.who, "source": "cli",
             "expected_project_id": item.get("egregoreProjectId") or "",
@@ -397,6 +418,7 @@ async def execute(args, client, stdin) -> None:
                 raise CliError("give the new description on stdin")
             patch, note = {"description": text}, "Description rewritten (current scope)"
         elif verb == "title":
+            check_manual_entry("ticket", args.title)
             patch, note = {"title": args.title}, "Title changed"
         else:
             patch, note = {"assignee": {"type": "user", "id": args.agent}}, f"Assigned {assignee(item) or '-'} -> {args.agent}"
@@ -426,6 +448,16 @@ def parser() -> argparse.ArgumentParser:
     root.add_argument("--home", type=Path, help="Lens data home (must match the running Lens)")
     plugins = root.add_subparsers(dest="plugin", required=True)
     nouns = plugins.add_parser("projects").add_subparsers(dest="noun", required=True)
+    pages = nouns.add_parser("page").add_subparsers(dest="verb", required=True)
+    save = pages.add_parser("save", help="Write a page from stdin after validation")
+    save.add_argument("project", type=nonempty)
+    save.add_argument("kind", choices=("plans", "docs", "reports", "templates"))
+    save.add_argument("slug", type=nonempty)
+    save.add_argument("--who", default=os.environ.get("LENS_WHO"))
+    guard = save.add_mutually_exclusive_group(required=True)
+    guard.add_argument("--create-only", action="store_true")
+    guard.add_argument("--expected-sha256", type=nonempty)
+    pages.add_parser("check", help="Check Markdown or print a starter without contacting Lens")
     tickets = nouns.add_parser("ticket").add_subparsers(dest="verb", required=True)
     for verb in ("list", "show", "search", "update", "status", "describe", "title", "assign", "link", "create"):
         command = tickets.add_parser(verb)
@@ -489,6 +521,10 @@ def parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
+    words = sys.argv[1:] if argv is None else argv
+    if words[:3] == ["projects", "page", "check"]:
+        from lens.project_document_rules import main as check
+        return check(words[3:])
     args = parser().parse_args(argv)
     try:
         if hasattr(args, "who"):

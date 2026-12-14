@@ -309,6 +309,7 @@ class NativeConfigSessionModelCatalog(WireModel):
     model_catalog: HeadedSessionModelCatalog | None = Field(default=None, alias="modelCatalog")
     # Switch delivery facts are forwarded, never interpreted as an applied receipt.
     model_switch: dict[str, Any] | None = Field(default=None, alias="modelSwitch")
+    history_capabilities: dict[str, Any] | None = Field(default=None, alias="historyCapabilities")
     methods: list[StrictStr]
 
     @field_validator("version", mode="before")

@@ -368,6 +368,22 @@ beforeEach(() => {
   vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
 });
 
+describe("agent row Float through the installed manifest", () => {
+  it("floats a Fleet session and focuses the same window from the agent rail", async () => {
+    const { current } = await mountWorkbench();
+    await openFromMenu(fleetRow(), "Float");
+    const [first] = current().layout.state.floating;
+    expect(first).toBeTruthy();
+    expect(current().layout.state.surfaces[first!.ref.surfaceId]).toMatchObject({
+      extensionSurfaceId: "nexus-conversation", params: AGENT_A_SESSION,
+    });
+    await openFromMenu(railRow(), "Float");
+    expect(current().layout.state.floating.map(f => f.id)).toEqual([first!.id]);
+    expect(surfacesOf(current, "nexus-conversation")).toHaveLength(1);
+    expect(surfacesOf(current, "nexus-agent-brief")).toHaveLength(0);
+  });
+});
+
 describe("opening an agent session in the rail keeps its chat there", () => {
   it("rail row menu, nothing open yet: the rail's active tab is the chat and no Brief opens", async () => {
     const { current } = await mountWorkbench();

@@ -5,7 +5,7 @@
 export type OverlayRef =
   | { kind: "command-palette" }
   | { kind: "session-search" }
-  | { kind: "create-project" }
+  | { kind: "create-project"; suggestedFolder?: string }
   | { kind: "ticket-popup"; taskId: string; taskRef?: string | null; version: number }
   | { kind: "reference-overlay"; seq: number }
   | { kind: "overview-decision"; decisionId: string; version: number }

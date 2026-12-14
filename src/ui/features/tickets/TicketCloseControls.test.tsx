@@ -103,10 +103,18 @@ function makeTicket(patch: Partial<ActionItem> = {}): ActionItem {
 }
 
 let updateMock: ReturnType<typeof vi.fn>;
+let closeMock: ReturnType<typeof vi.fn>;
 let lookupRefMock: ReturnType<typeof vi.fn>;
 let storedTickets: Record<string, PersistedActionItem>;
 
 function installRuntime(options: { omitUpdate?: boolean } = {}) {
+  closeMock = vi.fn(async ({itemId, reason}: {itemId: string; reason?: string}) => {
+    const current = storedTickets[itemId];
+    const canonicalItem = { ...current, status: "done", updatedAt: current.updatedAt + 100,
+      ...(reason ? {latestUpdate: {id:"close", kind:"note" as const, body:reason, author:"user", auto:false, createdAt:current.updatedAt + 100}} : {}) };
+    storedTickets[itemId] = canonicalItem;
+    return {ok: true, canonicalItem};
+  });
   updateMock = vi.fn(
     async (
       id: string,
@@ -170,6 +178,7 @@ function installRuntime(options: { omitUpdate?: boolean } = {}) {
       listColumns: vi.fn(async (scope: string) => builtInColumns(scope)),
       listUpdates: vi.fn(async () => ({ updates: [] })),
       update: options.omitUpdate ? undefined : updateMock,
+      closeBoardItem: options.omitUpdate ? undefined : closeMock,
     },
   };
   installLensRuntime(runtime as never);
@@ -282,16 +291,11 @@ describe("Seat 1: Ticket Card (ActionDetail)", () => {
     fireEvent.change(noteInput, { target: { value: "Merged and verified in r5" } });
     fireEvent.click(screen.getByRole("button", { name: "Close as Done" }));
 
-    await waitFor(() => expect(updateMock).toHaveBeenCalledTimes(1));
-    expect(updateMock).toHaveBeenCalledWith(
-      "t-42",
-      expect.objectContaining({ status: "done" }),
-      {
-        expectedProjectId: "p1",
-        expectedUpdatedAt: item.updatedAt,
-        updateNote: "Merged and verified in r5",
-      },
-    );
+    await waitFor(() => expect(closeMock).toHaveBeenCalledTimes(1));
+    expect(closeMock).toHaveBeenCalledWith({
+      itemId: "t-42", expectedProjectId: "p1", expectedUpdatedAt: item.updatedAt, reason: "Merged and verified in r5",
+    });
+    expect(updateMock).not.toHaveBeenCalled();
 
     await waitFor(() => expect(deliveryMocks.send).toHaveBeenCalledTimes(1));
     const sent = deliveryMocks.send.mock.calls[0][0];
@@ -580,19 +584,16 @@ describe("Seat 3: Ticket Peek (ReferenceText -> TicketPeek)", () => {
     });
     fireEvent.click(within(peek).getByRole("button", { name: "Close as Done" }));
 
-    await waitFor(() => expect(updateMock).toHaveBeenCalledTimes(1));
-    expect(updateMock).toHaveBeenCalledWith(
-      "t-42",
-      expect.objectContaining({ status: "done" }),
-      expect.objectContaining({ updateNote: "Fixed via peek" }),
-    );
+    await waitFor(() => expect(closeMock).toHaveBeenCalledTimes(1));
+    expect(closeMock).toHaveBeenCalledWith(expect.objectContaining({itemId: "t-42", reason: "Fixed via peek"}));
+    expect(updateMock).not.toHaveBeenCalled();
     await waitFor(() => expect(deliveryMocks.send).toHaveBeenCalledTimes(1));
 
     // Peek refreshes immediately to Done + Reopen button
     const reopenBtn = await within(peek).findByRole("button", { name: "Reopen ticket" });
     fireEvent.click(reopenBtn);
 
-    await waitFor(() => expect(updateMock).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(updateMock).toHaveBeenCalledTimes(1));
     expect(updateMock).toHaveBeenLastCalledWith(
       "t-42",
       expect.objectContaining({ status: "todo", completedAt: null }),

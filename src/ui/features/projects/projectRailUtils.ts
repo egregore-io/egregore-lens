@@ -53,24 +53,6 @@ export function findProjectByName(projects: ProjectMeta[], name: string) {
   );
 }
 
-export function projectFolderResourceInput(projectName: string, folderPath: string) {
-  const normalizedPath = folderPath.trim().replace(/\/+$/, "") || folderPath.trim();
-  if (!normalizedPath) return null;
-  const pathParts = normalizedPath.split("/").filter(Boolean);
-  const label = pathParts[pathParts.length - 1] || projectName;
-  return {
-    kind: "folder",
-    label,
-    uri: normalizedPath.startsWith("/") ? `file://${normalizedPath}` : normalizedPath,
-    path: normalizedPath,
-    external_source: null,
-    external_id: null,
-    role: "supporting",
-    trust_level: "ask",
-    metadata: {},
-  };
-}
-
 export function upsertProject(projects: ProjectMeta[], project: ProjectMeta) {
   const byId = new Map(projects.map((item) => [item.id, item]));
   byId.set(project.id, project);

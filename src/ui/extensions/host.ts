@@ -247,6 +247,8 @@ export {
 export { FileTreePane } from "@/ui/features/explorer/FileTreePane";
 // Bundled-extension door to the core comment threads panel (C40): the named
 // component and its public prop/subject types only. Not a plugin grant.
+// Nerve Center page comments (iteration 6, A4) use the file-reader parts from
+// the same door, since a page comment is a file comment on the page's path.
 export {
   CommentThreads,
   DecisionDiscussion,
@@ -256,15 +258,40 @@ export {
   useDecisionOutcomeSender,
   useTaskDiscussionSummaryMap,
   useTaskDiscussionUnread,
+  canSend,
+  sendComment,
+  resolveCommentRecipients,
+  allTargetsOf,
+  FileChangeLog,
+  FileCommentPanel,
+  FileOwnerChip,
+  FileOwnershipBar,
+  formatOwnerDisplay,
+  HUMAN_OWNER_DEFAULT,
+  resolveOwnerTarget,
+  useFileComments,
+  useFileOwnership,
+  blockForLine,
+  blockPlacement,
+  selectionPlacement,
+  sourceLines,
+  threadInBlock,
+  useRuntimeCommentsPort,
   type CommentRange,
   type CommentSubjectInput,
   type CommentThreadsProps,
+  type FileCommentFocus,
+  type FileCommentMark,
+  type FileCommentsState,
+  type FileOwnershipController,
+  type SourceBlock,
 } from "@/ui/features/comments";
 // Bundled-extension door to comment delivery (C40 "Sending to an agent"):
 // where a project's task comments can be sent, built by the extension host
 // from the project's linked agents and their provider (C35). Not a plugin grant.
 export { useProjectCommentDelivery } from "@/stores/extensions/commentDelivery";
 export { useDocumentNoteMentions } from "@/ui/features/comments/DocumentNote";
+export { useCommentVoice } from "@/ui/features/comments/commentVoice";
 export { ReplyField as DocumentNoteField } from "@/ui/features/chat/quotes/ReplyField";
 export type { CommentMentionControl } from "@/ui/features/comments/CommentMentions";
 export { useProjectLinkedTargets } from "@/stores/extensions/projectLinkedTargets";
@@ -299,6 +326,7 @@ export {
   PROJECT_CODING_WORKBENCH_VIEW_ID,
 } from "@/ui/features/projects/codingModeState";
 export {
+  listRegisteredExtensions,
   listRegisteredProjectDashboardWidgets,
   listRegisteredProjectIntegrations,
   registeredExtensionsRevision,
@@ -505,3 +533,56 @@ export {
   saveProjectSkillFile,
 } from "@/stores/extensions/extensionRuntime";
 export type { ProjectSkillFile } from "@/runtime/types/projects";
+
+// Iteration 6 Nerve Center pages (T-808): search inside a project's pages,
+// sections, templates, create a page, Mark read and decision backlinks. A
+// refused call throws ProjectPageRefusedError (code + plain message).
+export {
+  addProjectSection,
+  createProjectPage,
+  listProjectPageReads,
+  listProjectPageTemplates,
+  markProjectPageRead,
+  readProjectPageHistory,
+  readProjectPageDiff,
+  readProjectStatistics,
+  readProjectPageInventory,
+  enrollProjectPages,
+  reviewProjectPageTemplate,
+  usePageRulingsReader,
+  readProjectDecisionBacklinks,
+  readProjectSections,
+  searchProjectDocs,
+  updateProjectSection,
+} from "@/stores/extensions/extensionRuntime";
+export {
+  PROJECT_PAGE_REFUSALS,
+  ProjectPageRefusedError,
+  projectPageReadState,
+  projectPageRefusalOf,
+  type ProjectPageRefusalCode,
+} from "@/runtime/projectPages";
+export type {
+  ProjectDecisionBacklink,
+  ProjectPageKey,
+  ProjectHistoryEntry,
+  ProjectPageHistory,
+  ProjectPageDiff,
+  ProjectStatisticsSnapshot,
+  ProjectPageInventory,
+  ProjectPageEnrollment,
+  ProjectDecisionBacklinksResult,
+  ProjectDocsSearchHit,
+  ProjectDocsSearchResult,
+  ProjectPageCreateInput,
+  ProjectPageCreateResult,
+  ProjectPageMarkReadResult,
+  ProjectPageRead,
+  ProjectPageReadsResult,
+  ProjectPageTemplate,
+  ProjectPageTemplatesResult,
+  ProjectSection,
+  ProjectSectionAddInput,
+  ProjectSectionsResult,
+  ProjectSectionUpdateInput,
+} from "@/runtime/types/projects";

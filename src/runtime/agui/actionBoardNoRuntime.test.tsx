@@ -115,7 +115,7 @@ describe("Action Board with no runtime", () => {
         >[0])}
       />,
     );
-    const comments = await screen.findByRole("region", { name: "Task comments" });
+    const comments = await screen.findByRole("region", { name: /^(Task|Ticket) comments$/ });
     expect(within(comments).getByText("Comments are not available in this window.")).toBeTruthy();
     expect(within(comments).queryByRole("textbox")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Edit" }));

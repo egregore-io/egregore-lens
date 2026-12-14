@@ -21,7 +21,6 @@ import type { ProjectAgentWorkdir } from "@/ports";
 import { useLensRuntimeOptional } from "@/runtime";
 import type { LensRuntimeContract } from "@/runtime/LensRuntimeContract";
 import type {
-  ProjectRepoBranchesResult,
   ProjectRuntimeLink,
 } from "@/runtime/types/projects";
 import {
@@ -53,6 +52,7 @@ import {
   type RepoRow,
 } from "./repoBranchesModel";
 import { useProjectLinkedFleet, useProjectRuntimeLinks } from "./useProjectLinkedFleet";
+import { repoWorkspaceKey, useRepoRead } from "./projectRepoReads";
 import "./repo-branches.css";
 
 /** Above this many rows the list gets a filter box. */
@@ -89,13 +89,6 @@ export async function readAgentWorkdirs(
   return out;
 }
 
-type ReadState =
-  | Readonly<{ phase: "loading"; result: null; error: null }>
-  | Readonly<{ phase: "ready"; result: ProjectRepoBranchesResult; error: null }>
-  | Readonly<{ phase: "error"; result: null; error: string }>;
-
-const LOADING: ReadState = { phase: "loading", result: null, error: null };
-
 function lastSegment(path: string): string {
   return path.replace(/\/+$/, "").split("/").filter(Boolean).pop() ?? "";
 }
@@ -109,8 +102,10 @@ function lastSegment(path: string): string {
 export function RepoBranches({
   workspace,
   workspaces,
+  linkedKey = repoWorkspaceKey(workspaces),
   onLinkPath,
 }: {
+  linkedKey?: string;
   workspace: WorkspaceResource;
   workspaces: readonly WorkspaceResource[];
   /** The card's own folder link (C44), used to link a worktree before assigning it. */
@@ -122,7 +117,7 @@ export function RepoBranches({
     <RepoBranchesPanel
       runtime={runtime}
       workspace={workspace}
-      workspaces={workspaces}
+      linkedKey={linkedKey}
       onLinkPath={onLinkPath}
     />
   );
@@ -131,12 +126,12 @@ export function RepoBranches({
 function RepoBranchesPanel({
   runtime,
   workspace,
-  workspaces,
+  linkedKey,
   onLinkPath,
 }: {
   runtime: LensRuntimeContract;
   workspace: WorkspaceResource;
-  workspaces: readonly WorkspaceResource[];
+  linkedKey: string;
   onLinkPath(path: string): Promise<FolderLinkOutcome>;
 }) {
   const projectId = workspace.project_id;
@@ -144,34 +139,18 @@ function RepoBranchesPanel({
   const baseId = useId();
   const listId = `${baseId}-branches`;
   const [expanded, setExpanded] = useState(false);
-  const [state, setState] = useState<ReadState>(LOADING);
+  const { state, read } = useRepoRead(runtime, workspace, linkedKey);
   const [workdirs, setWorkdirs] = useState<readonly ProjectAgentWorkdir[]>([]);
   const [filter, setFilter] = useState("");
   const [showAll, setShowAll] = useState(false);
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [notice, setNotice] = useState<{ key: string; text: string } | null>(null);
-  const readSeq = useRef(0);
   const workdirSeq = useRef(0);
 
   // The project's linked agents, only while the list is open.
   const links = useProjectRuntimeLinks(expanded ? projectId : null);
   const fleet = useProjectLinkedFleet({ projectId: expanded ? projectId : null, links });
   const agents = useMemo(() => repoAgents(fleet.members), [fleet.members]);
-
-  const read = useCallback(() => {
-    const seq = ++readSeq.current;
-    setState(LOADING);
-    Promise.resolve()
-      .then(() => runtime.projects.repoBranches(projectId, workspace.id))
-      .then(
-        (result) => {
-          if (seq === readSeq.current) setState({ phase: "ready", result, error: null });
-        },
-        (error: unknown) => {
-          if (seq === readSeq.current) setState({ phase: "error", result: null, error: refusalText(error) });
-        },
-      );
-  }, [projectId, runtime, workspace.id]);
 
   const readWorkdirs = useCallback(() => {
     const seq = ++workdirSeq.current;
@@ -180,28 +159,11 @@ function RepoBranchesPanel({
     });
   }, [links, projectId]);
 
-  // Once on mount (for the count); retired on unmount or another repo.
-  useEffect(() => {
-    read();
-    return () => {
-      readSeq.current += 1;
-      workdirSeq.current += 1;
-    };
-  }, [read]);
-
   // While open: the agents' working directories, re-read when the links change.
   useEffect(() => {
     if (expanded) readWorkdirs();
+    return () => { workdirSeq.current++; };
   }, [expanded, readWorkdirs]);
-
-  // While open: a folder linked or detached elsewhere on the card re-reads.
-  const linkedKey = workspaces.map((item) => item.id).join("|");
-  const seenLinkedKey = useRef(linkedKey);
-  useEffect(() => {
-    if (seenLinkedKey.current === linkedKey) return;
-    seenLinkedKey.current = linkedKey;
-    if (expanded) read();
-  }, [expanded, linkedKey, read]);
 
   const result = state.result;
   const rows = useMemo(

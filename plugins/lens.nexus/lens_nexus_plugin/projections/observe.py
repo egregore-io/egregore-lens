@@ -5236,9 +5236,20 @@ class ObserveReader:
                     self.turn_active = next_turn_active
                     should_emit_turn_active = True
             if should_emit_turn_active:
-                self._emit_mutation({
-                    "op": "turn_active", "turnActive": next_turn_active
-                })
+                turn_mutation: dict[str, Any] = {
+                    "op": "turn_active",
+                    "turnActive": next_turn_active,
+                }
+                if event_type == "RUN_ERROR":
+                    turn_mutation["turnFailed"] = True
+                    raw_err = (
+                        event.get("message") or event.get("error")
+                        if isinstance(event, dict)
+                        else None
+                    )
+                    if isinstance(raw_err, str) and raw_err.strip():
+                        turn_mutation["turnError"] = raw_err.strip()
+                self._emit_mutation(turn_mutation)
         if event_type in ("RUN_FINISHED", "RUN_ERROR"):
             self._settle_terminal_rows(
                 failed=event_type == "RUN_ERROR",
@@ -6092,6 +6103,8 @@ class ObserveReader:
                         row["occurrenceId"] = occurrence
                     if channel == "reasoning":
                         row["channel"] = "reasoning"
+                    if _event_is_api_error_message(event):
+                        row["isApiErrorMessage"] = True
                     if len(self._open_messages) > 64:
                         self._open_messages.clear()
                         getattr(self, "_open_message_open_cursors", {}).clear()
@@ -7896,6 +7909,14 @@ def _snapshot_row(row: dict[str, Any]) -> dict[str, Any]:
     return bounded_row(row)
 
 
+def _event_is_api_error_message(event: Any) -> bool:
+    return isinstance(event, dict) and (
+        event.get("isApiErrorMessage") is True
+        or event.get("is_api_error_message") is True
+        or event.get("isAbortedMidStream") is True
+    )
+
+
 def _normalize(event: Any) -> dict[str, Any] | None:
     """AG-UI event → row: operator-injected input vs agent output text.
     Defensive: anything with readable text survives as an opaque row."""
@@ -7917,7 +7938,7 @@ def _normalize(event: Any) -> dict[str, Any] | None:
         return None
     role = "operator" if "input" in kind or event.get("role") == "user" else "agent"
     when = event.get("timestamp") or event.get("when") or int(time.time() * 1000)
-    return {
+    row: dict[str, Any] = {
         "id": f"event:{event_key}",
         "messageId": None,
         "streamEventId": event.get("streamEventId"),
@@ -7926,6 +7947,9 @@ def _normalize(event: Any) -> dict[str, Any] | None:
         "when": int(when),
         "text": text,
     }
+    if _event_is_api_error_message(event):
+        row["isApiErrorMessage"] = True
+    return row
 
 
 class ObserveRegistry:

@@ -320,7 +320,7 @@ describe("ProjectWikiSurface silent-failure surfacing", () => {
     );
   });
 
-  it("keeps the fixed plan grouping tabs open on Ctrl+W", async () => {
+  it("keeps the permanent plan grouping tabs open on Ctrl+W", async () => {
     renderWiki();
     const group = await screen.findByRole("button", { name: "repo" });
     group.focus();
@@ -349,7 +349,9 @@ describe("ProjectWikiSurface silent-failure surfacing", () => {
     expect(await screen.findByRole("button", { name: /Roadmap/ })).toBeTruthy();
   });
 
-  it("reads the header as chips, its task boxes as progress and its headings as an outline", async () => {
+  // Orbit's shot review (iteration 6): on the page shell the byline replaces the old
+  // header chips, the progress chip, the other-keys row and the folded outline.
+  it("draws the header's links under the byline, without the old chips or outline row", async () => {
     const nerve = { ...summary, slug: "01-nerve-center", title: "Phase 1 — Nerve Center" };
     listProjectDocsMock.mockImplementation(async (_projectId: string, kind: string) => ({
       project_id: "project-1",
@@ -369,11 +371,10 @@ describe("ProjectWikiSurface silent-failure surfacing", () => {
     renderDocument();
 
     await screen.findByRole("heading", { name: "Roadmap" });
-    // Written status, and beside it the progress its boxes give.
-    expect(screen.getByRole("img", { name: "2 of 3 tasks ticked" })).toBeTruthy();
-    expect(screen.getByTitle("date: 2026-11-23")).toBeTruthy();
+    expect(screen.queryByRole("img", { name: "2 of 3 tasks ticked" })).toBeNull();
+    expect(screen.queryByTitle("date: 2026-11-23")).toBeNull();
+    expect(screen.queryByText("supersedes")).toBeNull();
     expect(screen.getByTitle("related: T-119")).toBeTruthy();
-    expect(screen.getByText("supersedes").parentElement?.textContent).toBe("supersedes wiki-panel");
     // A document it depends on opens in its own tab; one not written yet stays plain.
     fireEvent.click(await screen.findByRole("button", { name: /Phase 1 — Nerve Center/ }));
     expect(openSurfaceMock).toHaveBeenCalledWith(
@@ -383,9 +384,8 @@ describe("ProjectWikiSurface silent-failure surfacing", () => {
       }),
     );
     expect(screen.getByTitle("depends on: 02-missing (not written yet)")).toBeTruthy();
-    // The outline lists the sections; the title is not repeated in the body.
-    expect(screen.getByRole("button", { name: "Context" })).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Tasks" })).toBeTruthy();
+    // No outline row; the title is not repeated in the body.
+    expect(screen.queryByRole("button", { name: "Context" })).toBeNull();
     expect(screen.getByTestId("markdown").textContent).not.toContain("# Roadmap");
     expect(screen.getByTestId("markdown").textContent).toContain("Intro");
   });

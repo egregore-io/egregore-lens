@@ -1,8 +1,7 @@
 """C45 Nerve Center document history: inventory, set-up, enrollment and the writer.
 
 Contract: docs/contracts/nerve-center.md, ratified at 737477d4 as the
-contract and fixture baseline. Three implementation pins live here and
-nothing beyond them:
+contract and fixture baseline. Implemented here:
 
 - the read-only pre-enrollment inventory (classify, inventory), passed by
   Bravo at 07df00f9;
@@ -12,8 +11,8 @@ nothing beyond them:
   the host already published is queued, then committed to main only when
   its order is proved, through a private index, git's own index lock, a
   compare-and-swap of main and Lens's ledger. Anything short of recorded
-  stops without further publication or repair. No Files hook, observer,
-  finish_partial, background drain or history read lives here.
+  stops without further publication or repair. History and diff only inspect persisted evidence.
+  Neither retries nor finishes a write.
 
 classify() and inventory() only read: they run no git command and never
 create, initialise, repair, adopt, move or remove anything. set_up_new()
@@ -66,7 +65,7 @@ real folder with `HEAD`, `objects/` and `refs/`; `.git/lens/format` exactly
 "lens.nerve_history.v1 <32 lowercase hex>"; `.git/lens/branch` exactly
 "main". Anything less is reported as invalid and refused, never repaired.
 
-Finishing, the observer and the history reads are later slices.
+Finishing and the observer are separate.
 """
 from __future__ import annotations
 
@@ -83,7 +82,9 @@ import stat
 import subprocess
 import sys
 import time
+from collections import OrderedDict
 from dataclasses import dataclass, field
+from threading import Lock
 from pathlib import Path, PosixPath
 from typing import Literal
 
@@ -553,6 +554,7 @@ class GitRunner:
         author_time_ms: int | None = None,
         pin: tuple[int, int] | None = None,
         index_dir_fd: int | None = None,
+        preview_diff: bool = False,
     ) -> bytes:
         """`pin` = (work tree descriptor, git dir descriptor): git then runs on those open folders through
         /proc/self/fd, so a folder renamed or replaced meanwhile is never the one written. `index_dir_fd`
@@ -590,6 +592,9 @@ class GitRunner:
         except OSError as exc:
             raise GitFailed(subcommand, None, exc.strerror or type(exc).__name__) from exc
         if len(completed.stdout) > _MAX_OUTPUT:
+            if subcommand == "diff" and preview_diff and completed.returncode == 0:
+                # C45 §8. The extra byte lets the bridge flag a truncated display.
+                return completed.stdout[:_MAX_OUTPUT + 1]
             raise GitFailed(subcommand, completed.returncode, "more than 2 MiB of output")
         if completed.returncode != 0:
             detail = completed.stderr.decode("utf-8", "replace").strip()[-400:] or "no message"
@@ -2452,7 +2457,7 @@ def _remove_ops(repo: _Repo, entry: _Entry, keep_json: bool = False) -> None:
     if ops_fd is None:
         return
     try:
-        for suffix in (".index", ".index.lock") + (() if keep_json else (".json",)):
+        for suffix in (".index", ".index.lock", ".failed") + (() if keep_json else (".json",)):
             try:
                 os.unlink(f"{entry.name}{suffix}", dir_fd=ops_fd)
             except FileNotFoundError:
@@ -3017,6 +3022,14 @@ def _attempt(repo: _Repo, key: _Key, runner: GitRunner) -> CaptureOutcome:
         try:
             built = _build_capture(repo, entry, runner, pre)
         except (GitFailed, OSError) as exc:
+            # A retryable failure has no publication evidence. Persist a
+            # separate status marker so reads can report it after restart.
+            ops_fd = _subdir(repo.lens_fd, "ops", create=True)
+            assert ops_fd is not None
+            try:
+                _write_durable(ops_fd, f"{entry.name}.failed", b"failed")
+            finally:
+                os.close(ops_fd)
             return _outcome("failed", f"{exc}")
         lock = _take_index_lock(repo)
         if lock is None:
@@ -3222,7 +3235,274 @@ def capture_pending(home: Path | str, *, runner: GitRunner) -> list[CaptureOutco
         repo.close()
 
 
+# Read-only history and single-page diffs
+_GIT_ERRORS = (InspectionFailed, GitFailed, OSError)
+_LOG_FORMAT = "--format=%H%x00%P%x00%ct%x00%at%x00%an%x00%s"
+
+
+class HistoryRefused(RuntimeError):
+    """A request outside the tracked path, branch or read bounds."""
+
+
+def _check_commit(commit: str) -> None:
+    if not re.fullmatch(r"(?:[a-f0-9]{40}|[a-f0-9]{64})", commit):
+        raise HistoryRefused("Choose a complete commit id from this page's history.")
+
+
+def _parent(runner, tip: str | None, commit: str, path: str) -> str | None:
+    if not tip:
+        raise HistoryRefused("This project has no history yet.")
+    try:
+        runner.run("merge-base", "--is-ancestor", commit, tip)
+        row = runner.run("log", "--first-parent", "--max-count=1", "--format=%H %P", commit, "--", path)
+    except GitFailed as exc:
+        raise HistoryRefused("This revision is outside this project's history.") from exc
+    ids = row.decode("ascii").split()
+    if not ids or ids[0] != commit:
+        raise HistoryRefused("This revision did not change this page.")
+    return ids[1] if len(ids) > 1 else None
+
+
+
+@dataclass(frozen=True)
+class _HistoryEntry:
+    commit: str
+    parent: str | None
+    recorded_at: int
+    claimed_at: int
+    saved_at: int | None
+    source: str
+    writer_kind: str
+    writer_label: str
+    summary: str
+    recorded_by_lens: bool
+
+
+@dataclass(frozen=True)
+class _Pending:
+    action_id: str
+    seq: int
+    path: str
+    saved_at: int
+    source: str
+    state: str
+    reason: str
+
+
+@dataclass(frozen=True)
+class History:
+    state: str
+    reason: str | None = None
+    entries: list[_HistoryEntry] = field(default_factory=list)
+    pending: list[_Pending] = field(default_factory=list)
+    has_more: bool = False
+    next_before: str | None = None
+
+
+@dataclass(frozen=True)
+class Diff:
+    commit: str
+    parent: str | None
+    path: str
+    text: str
+    content: str | None
+    added: int
+    removed: int
+    truncated: bool
+
+
+def _pending(repo, runner, path):
+    # Use the same reachability proof as capture_pending, but never retry a write.
+    for folder in ("queue", "held"):
+        for entry in _read_entries(repo, folder):
+            if entry.path != path:
+                continue
+            state, reason = "pending", "Awaiting history confirmation"
+            if folder == "held":
+                state, reason = "held", "Needs attention"
+            elif (evidence := _evidence(repo, entry)) is not None:
+                proof = _report_evidence(repo, entry, runner, evidence)
+                state, reason = proof.state, proof.reason or reason
+            elif _has_failed(repo, entry):
+                state, reason = "failed", "The last capture failed before publication."
+            yield _Pending(entry.action_id, entry.seq, path, entry.saved_at_ms, "save", state, reason)
+
+
+def _has_failed(repo: _Repo, entry: _Entry) -> bool:
+    ops_fd = _subdir(repo.lens_fd, "ops", create=False)
+    if ops_fd is None:
+        return False
+    try:
+        return _lstat_at(ops_fd, f"{entry.name}.failed", "failed capture") is not None
+    finally:
+        os.close(ops_fd)
+
+
+def _history_receipts(repo: _Repo, path: str):
+    # Baseline detail rows alone cannot prove enrollment. All lines here
+    # have already been filtered by repository identity and confirmation.
+    lines = _receipts(repo)
+    enrolled = {
+        (r["enrollment_id"], r["commit"]) for r in lines
+        if r.get("kind") == "enrollment" and r.get("ref") == BRANCH_REF and isinstance(r.get("enrollment_id"), str)
+    }
+    return {
+        r["commit"]: r for r in lines
+        if r.get("path") == path and (
+            r.get("kind") == "save"
+            or (r.get("kind") == "baseline_page" and isinstance(r.get("enrollment_id"), str)
+                and (r["enrollment_id"], r["commit"]) in enrolled)
+        )
+    }
+
+
+def _claimed_writer(receipt, git_author: str = "") -> str:
+    if receipt.get("writer") == "claimed":
+        return f"{receipt.get('claim')} (claimed)"
+    if receipt.get("writer") == "local_user":
+        return "Local user"
+    return f"{git_author} (claimed)" if not receipt and git_author else "Unknown"
+
+
+
+# Cache only Git's immutable log projection. Each read still pins the repository,
+# checks the live branch tip and cursor, and proves pending/confirmed receipts.
+# A new commit, another project or a replaced checkout cannot reuse this entry.
+_log_pages: OrderedDict[tuple[str, str, str, int], tuple[bytes, ...]] = OrderedDict()
+_log_lock = Lock()
+
+
+def _page_log(repo: _Repo, runner: _Pinned, tip: str, path: str, limit: int) -> tuple[bytes, ...]:
+    key = (repo.identity, tip, path, limit)
+    with _log_lock:
+        if key in _log_pages:
+            _log_pages.move_to_end(key)
+            return _log_pages[key]
+    lines = runner.run(
+        "log", "--first-parent", _LOG_FORMAT, f"--max-count={limit + 1}", tip, "--", path,
+    )
+    rows = tuple(lines.splitlines())
+    if len(lines) <= 64 * 1024:
+        with _log_lock:
+            _log_pages[key] = rows
+            if len(_log_pages) > 128:
+                _log_pages.popitem(last=False)
+    return rows
+
+
+def history(home: Path | str, rel_path: str, *, runner: GitRunner, limit: int = 25,
+            before: str | None = None) -> History:
+    """Read only this page on main using a bounded, exclusive commit cursor."""
+    if type(limit) is not int or not 1 <= limit <= 100 or _string_reason(rel_path):
+        raise HistoryRefused("Choose one tracked page and a limit from 1 through 100.")
+    if before is not None:
+        _check_commit(before)
+    home = Path(os.path.abspath(home))
+    rel = rel_path
+    repo = None
+    pending = []
+    try:
+        repo = _open_repo(home)
+        if repo is None:
+            if (home / ".git").exists() or (home / ".git").is_symlink():
+                return History(state="unavailable", reason="This folder has no supported history repository.")
+            return History(state="not_enrolled")
+        runner = _Pinned(runner, repo.home_fd, repo.git_fd)
+        pending = list(_pending(repo, runner, rel))
+        receipts = _history_receipts(repo, rel)
+        tip = _branch_tip(runner)
+        if before:
+            tip = _parent(runner, tip, before, rel)
+        rows = _page_log(repo, runner, tip, rel, limit) if tip else ()
+        entries = []
+        for row in rows[:limit]:
+            commit, parents, recorded, claimed, author, title = row.decode("utf-8", "replace").split("\0", 5)
+            receipt = receipts.get(commit, {})
+            entries.append(_HistoryEntry(
+                commit=commit, parent=parents.partition(" ")[0] or None,
+                recorded_at=int(recorded)*1000, claimed_at=int(claimed)*1000, saved_at=receipt.get("saved_at"),
+                source="baseline" if receipt.get("kind") == "baseline_page" else receipt.get("kind", "outside_commit"),
+                writer_kind=receipt.get("writer", "claimed" if author and not receipt else "unknown"), writer_label=_claimed_writer(receipt, author),
+                summary=title[:300], recorded_by_lens=bool(receipt),
+            ))
+        has_more = len(rows) > limit
+        return History(state="ok", entries=entries, pending=pending, has_more=has_more,
+                                        next_before=entries[-1].commit if has_more else None)
+    except (*_GIT_ERRORS, ValueError, KeyError):
+        return History(state="unavailable", reason="Cannot read the project's Git history.", pending=pending)
+    finally:
+        if repo:
+            repo.close()
+
+
+def _patch(runner, path, parent, commit):
+    empty = (hashlib.sha1 if len(commit) == 40 else hashlib.sha256)(b"tree 0\x00").hexdigest()
+    return runner.run("diff", "--no-ext-diff", "--no-textconv", "--no-color", "--no-renames", "--unified=3",
+                      parent or empty, commit, "--", path, preview_diff=True)
+
+
+def _snapshot(patch: bytes, oid: str) -> str | None:
+    """Decode the single-page addition from the empty tree. Trust only a matching Git blob."""
+    lines = iter(patch.split(b"\n"))
+    for line in lines:
+        if line.startswith(b"@@ "):
+            break
+    data = bytearray()
+    for line in lines:
+        if line.startswith(b"+"):
+            data.extend(line[1:] + b"\n")
+        elif line.startswith(b"\\ ") and data:
+            data.pop()
+    if _blob_id(bytes(data), len(oid)) != oid:
+        return None
+    return data.decode("utf-8")
+
+
+def _stats(patch: bytes) -> tuple[int, int]:
+    body = patch.partition(b"\n@@ ")[2]
+    return body.count(b"\n+"), body.count(b"\n-")
+
+
+
+def diff(home: Path | str, rel_path: str, commit: str, *, runner: GitRunner, with_content: bool = True) -> Diff:
+    """Diff this commit against its first parent. A baseline uses an empty tree."""
+    if _string_reason(rel_path):
+        raise HistoryRefused("Choose a tracked page.")
+    _check_commit(commit)
+    path = rel_path
+    repo = None
+    try:
+        repo = _open_repo(Path(os.path.abspath(home)))
+        if not repo:
+            raise HistoryRefused("Page history is not enabled for this project.")
+        runner = _Pinned(runner, repo.home_fd, repo.git_fd)
+        parent = _parent(runner, _branch_tip(runner), commit, path)
+        old, current = (_tip_entry(runner, rev, path) for rev in (parent, commit))
+        if old == current:
+            raise HistoryRefused("This revision did not change this page.")
+        for mode, kind, oid in filter(None, [old, current]):
+            if mode not in {"100644", "100755"} or kind != "blob" or int(runner.run("cat-file", "-s", oid)) > MAX_PAGE_BYTES:
+                raise HistoryRefused("This revision is not a supported Markdown page.")
+        patch = _patch(runner, path, parent, commit)
+        added, removed = _stats(patch)
+        content = _snapshot(_patch(runner, path, None, commit) if parent else patch, current[2]) if current and with_content else None
+        return Diff(commit=commit, parent=parent, path=path,
+                                     text=patch[:MAX_PAGE_BYTES].decode("utf-8", "replace"),
+                                     added=added, removed=removed, truncated=len(patch) > MAX_PAGE_BYTES,
+                                     content=content)
+    except (*_GIT_ERRORS, ValueError, KeyError) as exc:
+        raise HistoryRefused("Cannot read this page revision.") from exc
+    finally:
+        if repo:
+            repo.close()
+
+
 __all__ = [
+    "HistoryRefused",
+    "History",
+    "Diff",
+    "history",
+    "diff",
     "ALREADY_ENROLLED",
     "CaptureOutcome",
     "IGNORED_BY_GIT",

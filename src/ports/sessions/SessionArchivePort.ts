@@ -38,7 +38,9 @@ export type SessionArchivePort = {
     input: ProjectResourceInput,
   ): Promise<ProjectResource>;
   archiveSession(sessionId: string, archived: boolean): Promise<SessionMeta>;
-  createProject(name: string): Promise<ProjectMeta>;
+  createProject(name: string, options?: {
+    purpose?: string; color?: string; icon?: string; cover?: string;
+  }): Promise<ProjectMeta>;
   deleteSession(sessionId: string): Promise<boolean>;
   generateSessionTitle(sessionId: string): Promise<SessionMeta>;
   getSessionTranscript(sessionId: string): Promise<ChatMessage[]>;

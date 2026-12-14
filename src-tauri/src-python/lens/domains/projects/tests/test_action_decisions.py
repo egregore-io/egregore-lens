@@ -214,7 +214,7 @@ def test_service_registers_exactly_the_decision_verbs() -> None:
 
     ProjectsService()
     registered = {wire for wire in _REGISTRY if wire.startswith("projects.") and "decision" in wire}
-    assert registered == DECISION_WIRES | {"projects.action_decision_metadata_update", "projects.action_decision_outcome_prepare", "projects.action_decision_outcome_receipt"}
+    assert registered == DECISION_WIRES | {"projects.project_decision_backlinks", "projects.action_decision_metadata_update", "projects.action_decision_outcome_prepare", "projects.action_decision_outcome_receipt"}
 
 
 def test_no_function_of_the_module_takes_authority_fields() -> None:

@@ -1,18 +1,19 @@
 import type { OwnedProjectIntegration } from "./projectDependencyState";
 
 /**
- * The project page's built-in tabs, in strip order (v23/v27: Overview, Action
- * Board, Nerve Center, then integration tabs such as Nexus, then Decisions and
- * Threads). Metrics is a section of Overview, not a tab (ruling 8). Selection
+ * Keep the action-board and roles route IDs for saved links and Back/Forward.
+ * Metrics is a section of Overview, not a tab. Selection
  * is view state: it is not persisted or restored (the surface restores only
  * projectId), so every project switch or remount starts at Overview.
  */
-export const PROJECT_DASHBOARD_TABS = Object.freeze(["overview", "action-board", "nerve-center", "decisions", "threads", "roles"] as const);
+export const PROJECT_DASHBOARD_TABS = Object.freeze([
+  "overview", "action-board", "decisions", "needs-you", "nerve-center", "coding-files", "roles", "threads",
+] as const);
 
 /** Integration tabs (Nexus and the like) sit after this built-in tab. */
-const INTEGRATION_TABS_AFTER: ProjectDashboardTab = "nerve-center";
+const INTEGRATION_TABS_AFTER: ProjectDashboardTab = "threads";
 
-export type ProjectDashboardTab = (typeof PROJECT_DASHBOARD_TABS)[number];
+export type ProjectDashboardTab = (typeof PROJECT_DASHBOARD_TABS)[number] | "reports" | "statistics";
 
 /** Generic key for a manifest-declared integration tab (C35 "Project tab"). */
 export type ProjectIntegrationTabId = `integration:${string}:${string}`;
@@ -27,11 +28,15 @@ export type ProjectIntegrationTabEntry = Readonly<{
 
 const LABELS: Record<ProjectDashboardTab, string> = {
   overview: "Overview",
-  "action-board": "Action Board",
+  statistics: "Project statistics",
+  reports: "Recent reports",
+  "action-board": "Jobs",
+  "needs-you": "Needs you",
+  "coding-files": "Coding/Files",
   "nerve-center": "Nerve Center",
   decisions: "Decisions",
   threads: "Threads",
-  roles: "Roles",
+  roles: "Settings",
 };
 
 export function projectDashboardTabLabel(tab: ProjectDashboardTab): string {
@@ -66,7 +71,7 @@ export type ProjectDashboardStripItem =
   | Readonly<{ kind: "integration"; id: ProjectIntegrationTabId; label: string; entry: ProjectIntegrationTabEntry }>;
 
 /** The whole strip in order: built-in tabs with the integration tabs seated
- *  after Nerve Center. */
+ *  after Threads. */
 export function projectDashboardStrip(
   integrationTabs: readonly ProjectIntegrationTabEntry[],
 ): ProjectDashboardStripItem[] {

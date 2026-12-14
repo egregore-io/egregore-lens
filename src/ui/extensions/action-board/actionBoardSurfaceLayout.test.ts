@@ -11,6 +11,18 @@ function cssRule(selector: string, source = css): string {
 }
 
 describe("Action Board surface layout", () => {
+  it("inherits the pane theme rather than painting over its plate or redefining Lens tokens", () => {
+    const projects = readFileSync(new URL("../projects-dashboard/projects-dashboard.css", import.meta.url), "utf8");
+    const create = readFileSync(new URL("./action-board-creation.css", import.meta.url), "utf8");
+    const ticket = readFileSync(new URL("./ticketPage.css", import.meta.url), "utf8");
+    const cards = readFileSync(new URL("./board-progress.css", import.meta.url), "utf8");
+    for (const sheet of [css, projects, create, ticket, cards]) {
+      expect(sheet).not.toMatch(/--lens-stage-base|--lens-[\w-]+\s*:/);
+    }
+    expect(cssRule(".lens-board-surface")).toContain("var(--lens-bg-primary)");
+    expect(cssRule(".lens-projects-dashboard", projects)).toContain("var(--lens-bg-primary)");
+  });
+
   it("centres the ticket dialog and keeps scrolling inside its body at every window width", () => {
     const layer = cssRule(".lens-ticket-popup-layer", listCss);
     expect(layer).toContain("justify-content: center");

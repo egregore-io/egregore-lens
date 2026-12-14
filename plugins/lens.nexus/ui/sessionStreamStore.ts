@@ -133,6 +133,8 @@ export type NexusStreamRow = {
   /** Stable source occurrence identity; native messageId is provenance only. */
   occurrenceId?: string | null;
   messageId?: string | null;
+  /** Native upstream turn identity (e.g. Codex turnId) when recorded on the row. */
+  turnId?: string | null;
   streamEventId?: string | number | null;
   role: string;
   channel?: "reasoning" | "compaction" | "command" | null;
@@ -153,6 +155,8 @@ export type NexusStreamRow = {
   settled?: boolean;
   /** Authoritative turn-end marker attested by ObserveReader on RUN_FINISHED. */
   turnEnded?: boolean;
+  /** Structured Claude/harness flag marking a synthetic API/transport error message (T-895). */
+  isApiErrorMessage?: boolean;
 };
 
 /** The agent-hook document a saved Gateway record carries, if it is one. */
@@ -708,6 +712,10 @@ export type NexusSessionStreamMutation = {
   turnActive?: boolean;
   /** False for activity corrections that did not observe a live turn ending. */
   turnEndObserved?: boolean;
+  /** True when a live turn ended on RUN_ERROR rather than RUN_FINISHED (T-895). */
+  turnFailed?: boolean;
+  /** Optional error text carried by RUN_ERROR (T-895). */
+  turnError?: string | null;
   /** False for non-live / warm-retained reads that must not advance activityRevision. */
   liveTurnObserved?: boolean;
   redirectMode?: NexusRedirectMode;
@@ -4478,6 +4486,11 @@ export class NexusSessionStreamStore {
         for (const listener of [...scoped]) listener();
       }
     }
+  }
+
+  /** Notify mounted subscribers for one lane without mutating stream rows. */
+  touchLane(session: string): void {
+    this.notify(session);
   }
 
   private notify(session?: string, compactionChanged = false): void {

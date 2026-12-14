@@ -1,6 +1,7 @@
 .lens-copilot {
   display: grid;
-  grid-template-rows: minmax(0, 1fr) auto auto;
+  position: relative;
+  grid-template-rows: minmax(0, 1fr) auto;
   min-height: 0;
   height: 100%;
 }
@@ -26,27 +27,39 @@
   margin-block-start: 12px;
 }
 
-/* This overlay never contributes to the virtual transcript's scroll height. */
-.lens-copilot__latest {
-  position: sticky;
-  z-index: 1;
-  inset-block-end: calc(10px + var(--lens-copilot-bottom-occlusion, 0px));
-  block-size: 0;
-}
-
+/* The transcript keeps its full scroll area. Only the button floats above
+   the bottom fade (10), below composer chrome (20). On phones the composer
+   follows the transcript in normal flow. */
 [data-lens-mobile] .lens-copilot__latest {
-  inset-block-end: 10px;
+  inset-block-end: var(--lens-space-2);
 }
 
-.lens-copilot__latest > [data-lens-jump-to-latest] {
+.lens-copilot__latest {
   position: absolute;
-  inset-block-end: 0;
-  inset-inline-end: 0;
-  min-inline-size: 44px;
-  min-block-size: 44px;
-  border-radius: 50%;
+  grid-row: 1 / 2;
+  inset-block-end: max(var(--lens-space-2), var(--lens-copilot-bottom-occlusion, 0px));
+  inset-inline: 0;
+  margin-inline: auto;
+  inline-size: max-content;
+  z-index: 11;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--lens-space-1);
+  min-inline-size: calc(2 * var(--lens-space-8));
+  block-size: var(--lens-space-6);
+  padding-inline: var(--lens-space-3);
+  border: 0;
+  border-radius: var(--lens-radius-full);
   background: var(--lens-surface-raised);
-  border: 1px solid var(--lens-border-strong);
+  color: var(--lens-text-secondary);
+  font-size: var(--lens-text-xs);
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+}
+
+.lens-copilot__latest:is(:hover, :focus-visible) {
+  background: var(--lens-bg-hover);
   color: var(--lens-text-primary);
 }
 

@@ -29,6 +29,8 @@ _TERMINAL_STATUSES = frozenset({"done", "dropped", "cancelled", "decided", "with
 _VALID_TYPES = frozenset({"ticket", "idea", "decision"})
 _PM_ROLES = frozenset({"pm", "earl", "owner", "operator", "user", "system"})
 _PM_ACTORS = frozenset({"user", "earl", "trisha", "system", "pm"})
+_OPERATOR_ROLES = frozenset({"earl", "owner", "operator", "user"})
+_OPERATOR_ACTORS = frozenset({"earl", "user"})
 
 
 class PmOnlyError(PermissionError):
@@ -80,6 +82,13 @@ class ClosePolicyRefusedError(PermissionError):
     def __init__(self, message: str, *, allowed_closers: list[str]) -> None:
         super().__init__(message)
         self.allowed_closers = allowed_closers
+
+
+class InvalidCloseOutcomeError(ValueError):
+    """Raised when close_item receives an invalid close outcome or non-terminal status."""
+
+    code = "INVALID_INPUT"
+    status_code = 400
 
 
 READY_STATUSES = frozenset({"ready", "ready_for_earl", "ready_for_pm"})
@@ -305,30 +314,37 @@ def _find_active_in_progress_for_agent_conn(
 
 
 def resolve_active_ticket_at_conn(conn: Any, agent_id: str, timestamp_ms: int) -> str | None:
-    """Resolve an agent's ONE active in_progress ticket at ``timestamp_ms`` (§10.3 Priority 5)."""
+    """Resolve an agent's ONE active in_progress ticket at ``timestamp_ms`` (§10.3 Priority 5, O12).
+
+    Never guesses by ``updated_at`` when more than one ``in_progress`` item exists;
+    ambiguous multi-active state returns ``None`` so the event routes to unattributed.
+    """
     clean_agent = (agent_id or "").strip()
     if not clean_agent:
         return None
-    row = conn.execute(
+    windows = conn.execute(
         """
-        SELECT item_id FROM board_active_windows
+        SELECT DISTINCT item_id FROM board_active_windows
         WHERE agent_id = ? AND started_at_ms <= ? AND (ended_at_ms IS NULL OR ended_at_ms >= ?)
-        ORDER BY started_at_ms DESC LIMIT 1
+        LIMIT 2
         """,
         (clean_agent, int(timestamp_ms), int(timestamp_ms)),
-    ).fetchone()
-    if row is not None:
-        return str(row[0])
-    # Fallback for legacy items already in_progress before window tracking existed
+    ).fetchall()
+    if len(windows) == 1:
+        return str(windows[0][0])
+    if len(windows) > 1:
+        return None
+    # Fallback for legacy items already in_progress before window tracking existed:
+    # strictly require ONE in_progress item (never pick by updated_at).
     legacy = conn.execute(
         """
         SELECT id FROM board_items
         WHERE owner = ? AND status = 'in_progress'
-        ORDER BY updated_at DESC LIMIT 1
+        LIMIT 2
         """,
         (clean_agent,),
-    ).fetchone()
-    return str(legacy[0]) if legacy is not None else None
+    ).fetchall()
+    return str(legacy[0][0]) if len(legacy) == 1 else None
 
 
 def resolve_active_ticket_at(agent_id: str, timestamp_ms: int) -> str | None:
@@ -544,6 +560,19 @@ def list_review_rounds_conn(conn: Any, item_id: str) -> list[dict[str, Any]]:
             verdict_meta = json.loads(verdict_row[1]) if verdict_row[1] else {}
             verdict = str(verdict_meta.get("verdict") or verdict_row[0])
 
+        raw_reason = verdict_meta.get("holdReason") or verdict_meta.get("reasonTag") or verdict_meta.get("reason")
+        raw_tags = verdict_meta.get("holdReasons") or verdict_meta.get("tags")
+        reason_tags: list[str] = []
+        if isinstance(raw_tags, list):
+            for tag in raw_tags:
+                s = str(tag or "").strip()
+                if s and len(s) <= 48 and s not in reason_tags:
+                    reason_tags.append(s)
+        if isinstance(raw_reason, str) and raw_reason.strip():
+            s = raw_reason.strip()[:48]
+            if s not in reason_tags:
+                reason_tags.append(s)
+
         rounds.append(
             {
                 "linkId": str(lnk_id),
@@ -552,6 +581,7 @@ def list_review_rounds_conn(conn: Any, item_id: str) -> list[dict[str, Any]]:
                 "pin": str(pin) if pin else (str(meta.get("pin") or "") or None),
                 "reviewerId": reviewer_id,
                 "verdict": verdict,
+                "holdReasons": reason_tags,
                 "body": str(verdict_meta.get("body") or ""),
                 "receipt": verdict_meta.get("receipt"),
                 "repro": verdict_meta.get("repro"),
@@ -567,8 +597,122 @@ def project_active_review_conn(conn: Any, item_id: str) -> dict[str, Any] | None
     rounds = list_review_rounds_conn(conn, item_id)
     if not rounds:
         return None
+    hold_count = 0
+    hold_reasons: list[str] = []
+    for rnd in rounds:
+        v = str(rnd.get("verdict") or "").strip().lower()
+        if v in ("hold", "held"):
+            hold_count += 1
+            for tag in rnd.get("holdReasons") or []:
+                s = str(tag).strip()[:48]
+                if s and s not in hold_reasons:
+                    hold_reasons.append(s)
     active = [r for r in rounds if r["state"] == "active"]
-    return active[-1] if active else rounds[-1]
+    chosen = dict(active[-1] if active else rounds[-1])
+    chosen["holdCount"] = hold_count
+    chosen["holdReasons"] = hold_reasons
+    return chosen
+
+
+_DOC_LINK_KINDS = frozenset(
+    {
+        "documents",
+        "rca",
+        "brief",
+        "spec",
+        "plan",
+        "report",
+        "receipt",
+        "research",
+        "mockup",
+        "design",
+        "approved_mockup",
+    }
+)
+
+
+def _project_item_links_conn(conn: Any, item_id: str) -> dict[str, Any]:
+    out_rows = conn.execute(
+        """
+        SELECT id, kind, to_type, to_ref, to_version, state, metadata_json, created_at, updated_at
+        FROM board_links
+        WHERE from_id = ? AND state NOT IN ('removed', 'pruned')
+        ORDER BY created_at ASC, id ASC
+        """,
+        (item_id,),
+    ).fetchall()
+    links: list[dict[str, Any]] = []
+    child_ids: list[str] = []
+    linked_docs: list[dict[str, Any]] = []
+    parent_id: str | None = None
+    for lid, kind, to_type, to_ref, to_ver, state, meta_json, c_at, u_at in out_rows:
+        meta = json.loads(meta_json) if meta_json else {}
+        entry = {
+            "id": str(lid),
+            "fromId": item_id,
+            "kind": str(kind),
+            "toType": str(to_type),
+            "toRef": str(to_ref),
+            "toVersion": str(to_ver) if to_ver else None,
+            "state": str(state),
+            "origin": str(meta.get("origin") or "manual"),
+            "metadata": meta,
+            "createdAt": coerce_epoch_seconds_required(c_at, 0.0),
+            "updatedAt": coerce_epoch_seconds_required(u_at, 0.0),
+        }
+        links.append(entry)
+        k_low = str(kind).lower()
+        if k_low == "parent_of" and str(to_type) == "item":
+            child_ids.append(str(to_ref))
+        elif k_low == "sub_task_of" and str(to_type) == "item" and parent_id is None:
+            parent_id = str(to_ref)
+        if k_low in _DOC_LINK_KINDS or str(to_type).lower() in ("doc", "file", "mockup", "document"):
+            linked_docs.append(
+                {
+                    "linkId": str(lid),
+                    "kind": str(kind),
+                    "docKind": str(meta.get("docKind") or meta.get("doc_kind") or kind),
+                    "path": str(to_ref),
+                    "state": str(state),
+                    "origin": str(meta.get("origin") or "manual"),
+                }
+            )
+    in_parent_rows = conn.execute(
+        """
+        SELECT id, from_id, kind, to_type, to_ref, to_version, state, metadata_json, created_at, updated_at
+        FROM board_links
+        WHERE kind = 'parent_of' AND to_type = 'item' AND to_ref = ? AND state NOT IN ('removed', 'pruned')
+        ORDER BY created_at DESC, id DESC
+        """,
+        (item_id,),
+    ).fetchall()
+    board_links: list[dict[str, Any]] = list(links)
+    for lid, from_id, kind, to_type, to_ref, to_ver, state, meta_json, c_at, u_at in in_parent_rows:
+        if parent_id is None:
+            parent_id = str(from_id)
+        meta = json.loads(meta_json) if meta_json else {}
+        board_links.append(
+            {
+                "id": str(lid),
+                "fromId": str(from_id),
+                "kind": str(kind),
+                "toType": str(to_type),
+                "toRef": str(to_ref),
+                "toVersion": str(to_ver) if to_ver else None,
+                "state": str(state),
+                "origin": str(meta.get("origin") or "manual"),
+                "metadata": meta,
+                "createdAt": coerce_epoch_seconds_required(c_at, 0.0),
+                "updatedAt": coerce_epoch_seconds_required(u_at, 0.0),
+            }
+        )
+    return {
+        "links": links,
+        "boardLinks": board_links,
+        "parentId": parent_id,
+        "childIds": child_ids,
+        "linkedDocs": linked_docs,
+    }
 
 
 def _row_to_item(conn: Any, row: tuple[Any, ...]) -> dict[str, Any]:
@@ -598,6 +742,8 @@ def _row_to_item(conn: Any, row: tuple[Any, ...]) -> dict[str, Any]:
     ) = row
     alias = _primary_alias(conn, str(item_id))
     active_review = project_active_review_conn(conn, str(item_id))
+    meta = json.loads(meta_json) if meta_json else {}
+    link_proj = _project_item_links_conn(conn, str(item_id))
     return {
         "id": str(item_id),
         "ref": alias,
@@ -613,7 +759,15 @@ def _row_to_item(conn: Any, row: tuple[Any, ...]) -> dict[str, Any]:
         "trackId": str(track_id) if track_id else None,
         "turnOverWhen": json.loads(tow_json) if tow_json else [],
         "labels": json.loads(labels_json) if labels_json else [],
-        "metadata": json.loads(meta_json) if meta_json else {},
+        "metadata": meta,
+        "sortOrder": meta.get("sortOrder") if isinstance(meta.get("sortOrder"), (int, float)) else None,
+        "currentStep": meta.get("currentStep") if isinstance(meta.get("currentStep"), str) else None,
+        "steps": meta.get("steps") if isinstance(meta.get("steps"), list) else [],
+        "parentId": link_proj["parentId"],
+        "childIds": link_proj["childIds"],
+        "links": link_proj["links"],
+        "boardLinks": link_proj["boardLinks"],
+        "linkedDocs": link_proj["linkedDocs"],
         "decision": json.loads(dec_json) if dec_json else None,
         "activeReview": active_review,
         "statusChangedAt": coerce_epoch_seconds(status_changed_at, default=None),
@@ -708,6 +862,8 @@ def create_item(
     metadata: dict[str, Any] | None = None,
     decision: dict[str, Any] | None = None,
     decides_item_ids: list[str] | None = None,
+    parent_id: str | None = None,
+    links: list[dict[str, Any]] | None = None,
     item_id: str | None = None,
     actor: str = "user",
 ) -> dict[str, Any]:
@@ -716,6 +872,9 @@ def create_item(
     clean_title = (title or "").strip()
     if not clean_title:
         raise ValueError("Item title is required")
+    if item_type == "ticket":
+        from lens.project_document_rules import require_message
+        require_message("ticket", clean_title)
     if item_type == "decision" and not (decides_item_ids and len(decides_item_ids) >= 1):
         raise ValueError("A decision must link to at least one ticket via decides_item_ids")
 
@@ -774,6 +933,42 @@ def create_item(
                 kind="decides",
                 to_type="item",
                 to_ref=str(target_id),
+                metadata={"origin": "manual"},
+                now=now,
+            )
+        if isinstance(parent_id, str) and parent_id.strip():
+            clean_parent = parent_id.strip()
+            if conn.execute("SELECT 1 FROM board_items WHERE id = ?", (clean_parent,)).fetchone() is None:
+                raise ValueError(f"Unknown parent item: {clean_parent}")
+            _insert_link_conn(
+                conn,
+                from_id=clean_parent,
+                kind="parent_of",
+                to_type="item",
+                to_ref=eff_id,
+                metadata={"origin": "manual"},
+                now=now,
+            )
+        for raw_link in links or []:
+            if not isinstance(raw_link, dict):
+                raise ValueError("Each link entry must be an object")
+            l_kind = str(raw_link.get("kind") or "").strip()
+            l_to_type = str(raw_link.get("toType") or raw_link.get("targetType") or raw_link.get("to_type") or "item").strip()
+            l_to_ref = str(raw_link.get("toRef") or raw_link.get("targetId") or raw_link.get("to_ref") or "").strip()
+            l_to_ver = raw_link.get("toVersion") or raw_link.get("to_version")
+            l_meta = dict(raw_link.get("metadata") or {}) if isinstance(raw_link.get("metadata"), dict) else {}
+            if "origin" not in l_meta:
+                l_meta["origin"] = str(raw_link.get("origin") or "manual")
+            if not l_kind or not l_to_ref:
+                raise ValueError("Each link requires non-empty kind and toRef/targetId")
+            _insert_link_conn(
+                conn,
+                from_id=eff_id,
+                kind=l_kind,
+                to_type=l_to_type,
+                to_ref=l_to_ref,
+                to_version=str(l_to_ver) if l_to_ver else None,
+                metadata=l_meta,
                 now=now,
             )
         event = _stage_board_event(
@@ -844,6 +1039,9 @@ def update_item(
         now_ms = int(now * 1000)
 
         new_title = title.strip() if title is not None else before["title"]
+        if before["type"] == "ticket" and new_title != before["title"]:
+            from lens.project_document_rules import require_message
+            require_message("ticket", new_title)
         new_desc = description if description is not None else before["description"]
         new_status = status.strip() if status is not None else before["status"]
         new_priority = priority.strip().lower() if priority is not None else before["priority"]
@@ -1158,6 +1356,8 @@ def add_link(
     origin: str = "manual",
     rule: str | None = None,
     doc_state: str | None = None,
+    expected_project_id: str | None = None,
+    expected_updated_at: Any = None,
 ) -> dict[str, Any]:
     norm_origin = "auto" if str(origin).strip().lower() == "auto" else "manual"
     norm_rule = (rule or ("manual" if norm_origin == "manual" else "auto")).strip()
@@ -1178,6 +1378,39 @@ def add_link(
         if item_row is None:
             raise ValueError(f"Unknown board item: {from_id}")
         item = _row_to_item(conn, item_row)
+        if expected_project_id is not None:
+            stored_proj = str(item.get("projectId") or "")
+            if stored_proj != str(expected_project_id or ""):
+                raise StaleConflictError(
+                    f"Stale project scope on link_add for {from_id}",
+                    conflict={
+                        "itemId": from_id,
+                        "expectedProjectId": str(expected_project_id or ""),
+                        "actualProjectId": stored_proj,
+                    },
+                )
+        if expected_updated_at is not None:
+            exp_num = float(expected_updated_at)
+            stored_s = float(item["updatedAt"])
+            stored_ms = int(round(stored_s * 1000))
+            legacy_ms: int | None = None
+            try:
+                lrow = conn.execute("SELECT updated_at FROM action_items WHERE id = ?", (from_id,)).fetchone()
+                if lrow is not None and lrow[0] is not None:
+                    legacy_ms = int(lrow[0])
+            except Exception:
+                legacy_ms = None
+            matches_board = abs(exp_num - stored_ms) <= 1.0 or abs(exp_num - stored_s) <= 0.002
+            matches_legacy = legacy_ms is not None and abs(exp_num - legacy_ms) <= 1.0
+            if not matches_board and not matches_legacy:
+                raise StaleConflictError(
+                    f"Stale updatedAt on link_add for {from_id}",
+                    conflict={
+                        "itemId": from_id,
+                        "expectedUpdatedAt": expected_updated_at,
+                        "actualUpdatedAt": legacy_ms if legacy_ms is not None else stored_ms,
+                    },
+                )
 
         if norm_origin == "auto":
             # Tombstone blocks live hooks and audit from re-creating removed auto-links.
@@ -1277,6 +1510,79 @@ def add_link(
                 """,
                 (from_id, clean_kind, _target_key(clean_to_type, clean_to_ref)),
             )
+            # Upsert an existing active link with matching (from_id, kind, to_type, to_ref[, to_version])
+            # in place (e.g. promoting an unapproved mockup link to approved=true without duplicates).
+            clean_ver = to_version.strip() if isinstance(to_version, str) and to_version.strip() else None
+            if clean_ver is not None:
+                existing_manual = conn.execute(
+                    """
+                    SELECT id, to_version, metadata_json, created_at
+                    FROM board_links
+                    WHERE from_id = ? AND kind = ? AND to_type = ? AND to_ref = ?
+                      AND (to_version = ? OR to_version IS NULL) AND state = 'active'
+                    ORDER BY updated_at DESC LIMIT 1
+                    """,
+                    (from_id, clean_kind, clean_to_type, clean_to_ref, clean_ver),
+                ).fetchone()
+            else:
+                existing_manual = conn.execute(
+                    """
+                    SELECT id, to_version, metadata_json, created_at
+                    FROM board_links
+                    WHERE from_id = ? AND kind = ? AND to_type = ? AND to_ref = ? AND state = 'active'
+                    ORDER BY updated_at DESC LIMIT 1
+                    """,
+                    (from_id, clean_kind, clean_to_type, clean_to_ref),
+                ).fetchone()
+            if existing_manual is not None:
+                ex_id, ex_ver, ex_meta_raw, ex_created = existing_manual
+                ex_meta = json.loads(ex_meta_raw) if ex_meta_raw else {}
+                now = time.time()
+                updated_meta = dict(ex_meta)
+                updated_meta.update(merged_meta)
+                new_ver = clean_ver if clean_ver is not None else ex_ver
+                conn.execute(
+                    """
+                    UPDATE board_links
+                    SET to_version = ?, metadata_json = ?, revision = revision + 1, updated_at = ?
+                    WHERE id = ?
+                    """,
+                    (new_ver, json.dumps(updated_meta, ensure_ascii=False), now, ex_id),
+                )
+                link = _decorate_link_dict(
+                    {
+                        "id": str(ex_id),
+                        "fromId": from_id,
+                        "kind": clean_kind,
+                        "toType": clean_to_type,
+                        "toRef": clean_to_ref,
+                        "toVersion": new_ver,
+                        "state": "active",
+                        "metadata": updated_meta,
+                        "createdAt": coerce_epoch_seconds_required(ex_created, 0.0),
+                        "updatedAt": now,
+                        "updatedInPlace": True,
+                    }
+                )
+                event = _stage_board_event(
+                    conn,
+                    event_type="link.updated",
+                    item_id=from_id,
+                    actor=actor,
+                    payload={
+                        "itemId": from_id,
+                        "itemRef": item["ref"] or from_id,
+                        "itemType": item["type"],
+                        "title": item["title"],
+                        "projectId": item["projectId"],
+                        "actor": actor,
+                        "link": link,
+                    },
+                )
+                conn.commit()
+                board_lane.committed()
+                link["event"] = event
+                return link
 
         link = _decorate_link_dict(
             _insert_link_conn(
@@ -1596,17 +1902,119 @@ def _allowed_closers_for_item(item: dict[str, Any], policy: dict[str, Any]) -> l
     return ["earl", "pm"] if policy.get("earlCanCloseAnything", True) else ["earl"]
 
 
+def _classify_close_caller(actor: str, actor_role: str | None) -> tuple[bool, bool]:
+    """Return ``(is_operator, is_pm)``, honoring an explicit ``actor_role`` first."""
+    norm_role = (actor_role or "").strip().lower()
+    norm_actor = (actor or "").strip().lower()
+    if norm_role:
+        if norm_role in _OPERATOR_ROLES:
+            return True, False
+        if norm_role == "pm":
+            return False, True
+        return False, False
+    if norm_actor in _OPERATOR_ACTORS:
+        return True, False
+    if norm_actor in ("trisha", "pm") or norm_actor.startswith("pm"):
+        return False, True
+    return False, False
+
+
+def _resolve_close_target_conn(
+    conn: Any,
+    scope: str,
+    *,
+    outcome: str | None = None,
+    status: str | None = None,
+) -> tuple[str, str]:
+    """Resolve ``(target_status, target_kind)`` where ``target_kind`` is ``'done'`` or ``'dropped'``."""
+    from lens.stores.action_column_rules import _built_ins, read_scope_columns
+
+    has_cols_tbl = (
+        conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'action_columns'"
+        ).fetchone()
+        is not None
+    )
+    scope_cols = read_scope_columns(conn, scope) if has_cols_tbl else _built_ins(scope)
+
+    raw_outcome = (outcome or "").strip().lower()
+    raw_status = (status or "").strip()
+
+    want_kind: str | None = None
+    if raw_outcome:
+        if raw_outcome == "done":
+            want_kind = "done"
+        elif raw_outcome in ("abandoned", "dropped", "cancelled"):
+            want_kind = "dropped"
+        else:
+            raise InvalidCloseOutcomeError(
+                f"Invalid close outcome {outcome!r}; expected 'done' or 'abandoned'."
+            )
+
+    if raw_status:
+        col = scope_cols.get(raw_status)
+        if col is not None:
+            if col.kind not in ("done", "dropped"):
+                raise InvalidCloseOutcomeError(
+                    f"Status {raw_status!r} is not a terminal close column (kind={col.kind!r})."
+                )
+            if want_kind is not None and col.kind != want_kind:
+                raise InvalidCloseOutcomeError(
+                    f"Status {raw_status!r} has kind {col.kind!r}, which conflicts with outcome {outcome!r}."
+                )
+            return col.id, col.kind
+        low_status = raw_status.lower()
+        if low_status == "done":
+            if want_kind == "dropped":
+                raise InvalidCloseOutcomeError(
+                    f"Status {raw_status!r} conflicts with outcome {outcome!r}."
+                )
+            return "done", "done"
+        if low_status in ("abandoned", "dropped", "cancelled"):
+            if want_kind == "done":
+                raise InvalidCloseOutcomeError(
+                    f"Status {raw_status!r} conflicts with outcome {outcome!r}."
+                )
+            want_kind = "dropped"
+        else:
+            raise InvalidCloseOutcomeError(
+                f"Unknown or non-terminal close status {raw_status!r}."
+            )
+
+    if want_kind is None or want_kind == "done":
+        return "done", "done"
+
+    dropped_col = next((c for c in scope_cols.columns if c.kind == "dropped"), None)
+    return (dropped_col.id if dropped_col is not None else "cancelled"), "dropped"
+
+
+def _sanitize_close_note(reason: str) -> str:
+    cleaned = re.sub(r"[\r\n\t]+", " ", reason or "")
+    cleaned = re.sub(r"[\x00-\x1f\x7f]", "", cleaned)
+    cleaned = re.sub(r"\s{2,}", " ", cleaned).strip()
+    return cleaned[:500]
+
+
 def close_item(
     *,
     item_id: str,
     actor: str = "earl",
     actor_role: str | None = "operator",
     reason: str = "",
+    outcome: str | None = None,
+    status: str | None = None,
     expected_updated_at: float | int | None = None,
     expected_project_id: str | None = None,
 ) -> dict[str, Any]:
-    """Close an item atomically inside a single BEGIN IMMEDIATE transaction enforcing
-    O10 (Ready-only), §3 close policy, and optional expectedUpdatedAt / expectedProjectId fences."""
+    """Close or abandon an item atomically inside a single BEGIN IMMEDIATE transaction.
+
+    - Server-side caller authorization: the human operator (Owner) may close or
+      abandon any ticket from any status (operator override).
+    - Non-operators (PM and agents) still enforce O10 (Ready-only) and §3 project
+      close policy.
+    - Optional ``expectedUpdatedAt`` / ``expectedProjectId`` fences are enforced
+      for all callers.
+    """
     conn = _connect_ui_cache_db()
     try:
         ensure_board_v2_schema(conn)
@@ -1662,54 +2070,60 @@ def close_item(
                     },
                 )
 
-        if before["status"] not in READY_STATUSES:
-            raise NotReadyToCloseError(
-                f'Refused: Close is only allowed on Ready items; {before["ref"] or item_id} is currently "{before["status"]}".'
-            )
-
         scope = str(before.get("projectId") or "").strip()
-        prow = conn.execute("SELECT value FROM board_meta WHERE key = ?", (f"close_policy:{scope}",)).fetchone()
-        raw_policy = json.loads(prow[0]) if prow and prow[0] else None
-        policy = _normalize_close_policy(raw_policy)
-        allowed = _allowed_closers_for_item(before, policy)
-        norm_role = (actor_role or "").strip().lower()
-        norm_actor = (actor or "").strip().lower()
-        is_operator = norm_role in ("earl", "owner", "operator", "user") or norm_actor in ("earl", "user")
-        is_pm = norm_role == "pm" or norm_actor in ("trisha", "pm") or norm_actor.startswith("pm")
-        if is_operator and "earl" in allowed:
-            pass
-        elif is_pm and "pm" in allowed:
-            pass
+        target_status, target_kind = _resolve_close_target_conn(
+            conn,
+            scope,
+            outcome=outcome,
+            status=status,
+        )
+        is_operator, is_pm = _classify_close_caller(actor, actor_role)
+        operator_override = False
+
+        if is_operator:
+            operator_override = before["status"] not in READY_STATUSES
         else:
-            raise ClosePolicyRefusedError(
-                f'Refused: close policy requires {" or ".join(allowed)} to close {before["ref"] or item_id}.',
-                allowed_closers=allowed,
-            )
+            if before["status"] not in READY_STATUSES:
+                raise NotReadyToCloseError(
+                    f'Refused: Close is only allowed on Ready items; {before["ref"] or item_id} is currently "{before["status"]}".'
+                )
+            prow = conn.execute("SELECT value FROM board_meta WHERE key = ?", (f"close_policy:{scope}",)).fetchone()
+            raw_policy = json.loads(prow[0]) if prow and prow[0] else None
+            policy = _normalize_close_policy(raw_policy)
+            allowed = _allowed_closers_for_item(before, policy)
+            if is_pm and "pm" in allowed:
+                pass
+            else:
+                raise ClosePolicyRefusedError(
+                    f'Refused: close policy requires {" or ".join(allowed)} to close {before["ref"] or item_id}.',
+                    allowed_closers=allowed,
+                )
 
         now = max(time.time(), float(before["updatedAt"]) + 0.001)
         now_ms = int(now * 1000)
+        completed_val = now if target_kind == "done" else None
         conn.execute(
             """
             UPDATE board_items
-            SET status = 'done', status_changed_at = ?, completed_at = ?,
+            SET status = ?, status_changed_at = ?, completed_at = ?,
                 revision = revision + 1, updated_at = ?
             WHERE id = ?
             """,
-            (now, now, now, item_id),
+            (target_status, now, completed_val, now, item_id),
         )
         _close_active_windows_for_item_conn(
             conn,
             item_id=item_id,
             ended_by=actor,
-            end_reason="done",
+            end_reason=target_status,
             now_ms=now_ms,
         )
         _sync_canonical_action_item_conn(
             conn,
             item_id,
-            status="done",
+            status=target_status,
             now=now,
-            completed_at=now,
+            completed_at=completed_val,
         )
         after = _row_to_item(conn, _select_item_row(conn, item_id))
         canonical_item: dict[str, Any] | None = None
@@ -1723,6 +2137,44 @@ def close_item(
                     canonical_item = json.loads(crow[0])
                 except ValueError:
                     canonical_item = None
+                upd_tbl = conn.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'action_item_updates'"
+                ).fetchone()
+                if upd_tbl is not None:
+                    from lens.domains.projects.action_item_updates import (
+                        batch_update_summaries,
+                        insert_update,
+                        record_auto_updates,
+                    )
+
+                    record_auto_updates(
+                        conn,
+                        item_id=item_id,
+                        old_status=str(before["status"]),
+                        new_status=target_status,
+                        old_assignee_id=str(before.get("owner") or ""),
+                        new_assignee_id=str(after.get("owner") or ""),
+                        now_s=now,
+                        author=actor or "user",
+                    )
+                    clean_note = _sanitize_close_note(reason)
+                    if clean_note:
+                        insert_update(
+                            conn,
+                            item_id=item_id,
+                            kind="note",
+                            body=clean_note,
+                            author=actor or "user",
+                            source="ui",
+                            now_s=now,
+                        )
+                    if isinstance(canonical_item, dict):
+                        latest, count = batch_update_summaries(conn, [item_id]).get(item_id, (None, 0))
+                        canonical_item["latestUpdate"] = (
+                            latest.model_dump(mode="json") if latest is not None else None
+                        )
+                        canonical_item["updateCount"] = count
+        resolved_outcome = "done" if target_kind == "done" else "abandoned"
         event = _stage_board_event(
             conn,
             event_type="item.status_changed",
@@ -1736,8 +2188,14 @@ def close_item(
                 "title": after["title"],
                 "projectId": after["projectId"],
                 "actor": actor,
+                "outcome": resolved_outcome,
+                "operatorOverride": operator_override,
                 "before": {"status": before["status"], "owner": before["owner"]},
-                "after": {"status": "done", "owner": after["owner"], "completedAt": after["completedAt"]},
+                "after": {
+                    "status": target_status,
+                    "owner": after["owner"],
+                    "completedAt": after["completedAt"],
+                },
             },
         )
         conn.commit()
@@ -1965,6 +2423,10 @@ def start_review_round(
                 "pin": pin,
             },
         )
+        from lens.project_document_rules import check_turnover
+        checks = check_turnover({str(row[0]) for row in conn.execute(
+            "SELECT DISTINCT kind FROM board_links WHERE from_id=? AND state='active'", (item_id,)
+        )})
         conn.commit()
     except Exception:
         conn.rollback()
@@ -1977,6 +2439,7 @@ def start_review_round(
         "roundRef": round_ref,
         "round": next_round_num,
         "linkId": round_link["id"],
+        **({"documentChecks": checks} if checks else {}),
         "reviewerId": reviewer_id.strip() if reviewer_id and reviewer_id.strip() else None,
         "pin": pin,
         "event": event,
@@ -1991,6 +2454,7 @@ def record_review_verdict(
     body: str = "",
     receipt: str | None = None,
     repro: str | None = None,
+    hold_reasons: list[str] | None = None,
     actor: str = "reviewer",
 ) -> dict[str, Any]:
     """Record PASS or HOLD on a specific review round, linking receipt and (on HOLD) repro,
@@ -2015,6 +2479,11 @@ def record_review_verdict(
         if round_row is None:
             raise ValueError(f"Unknown review round {round_ref} for item {item_id}")
 
+        clean_hold_reasons = [
+            str(tag).strip()[:48]
+            for tag in (hold_reasons or [])
+            if str(tag or "").strip()
+        ]
         verdict_ref = f"{round_ref}:verdict:{norm_verdict.lower()}"
         _insert_link_conn(
             conn,
@@ -2029,6 +2498,7 @@ def record_review_verdict(
                 "body": body,
                 "receipt": receipt,
                 "repro": repro,
+                "holdReasons": clean_hold_reasons,
                 "actor": actor,
             },
             now=now,
@@ -2298,3 +2768,216 @@ def delete_legacy_action_item(conn: Any, item_id: str, *, actor: str = "user") -
         payload={"itemId": item_id, "actor": actor},
         deleted=True,
     )
+
+
+_PLANNING_STATUSES = frozenset({"backlog", "todo"})
+
+
+def move_item_planning(
+    item_id: str,
+    target_status: str,
+    *,
+    position: int | None = None,
+    expected_updated_at: Any = None,
+    expected_project_id: str | None = None,
+    actor: str = "user",
+) -> dict[str, Any]:
+    """Move a planning item cleanly between ``backlog`` and ``todo`` (with optional stale scope/timestamp fences)."""
+    target = (target_status or "").strip().lower()
+    if target not in _PLANNING_STATUSES:
+        raise ValueError(f"Planning move targetStatus must be 'backlog' or 'todo', got {target_status!r}")
+    now = time.time()
+    conn = _connect_ui_cache_db()
+    try:
+        ensure_board_v2_schema(conn)
+        conn.execute("BEGIN IMMEDIATE")
+        row = _select_item_row(conn, item_id)
+        if row is None:
+            raise ValueError(f"Unknown board item: {item_id}")
+        before = _row_to_item(conn, row)
+        if expected_project_id is not None:
+            stored_proj = str(before.get("projectId") or "")
+            if stored_proj != str(expected_project_id or ""):
+                raise StaleConflictError(
+                    f"Stale project scope on planning move for {item_id}",
+                    conflict={
+                        "itemId": item_id,
+                        "expectedProjectId": str(expected_project_id or ""),
+                        "actualProjectId": stored_proj,
+                    },
+                )
+        if expected_updated_at is not None:
+            exp_num = float(expected_updated_at)
+            stored_s = float(before["updatedAt"])
+            stored_ms = int(round(stored_s * 1000))
+            if abs(exp_num - stored_ms) > 1.0 and abs(exp_num - stored_s) > 0.002:
+                raise StaleConflictError(
+                    f"Stale updatedAt on planning move for {item_id}",
+                    conflict={
+                        "itemId": item_id,
+                        "expectedUpdatedAt": expected_updated_at,
+                        "actualUpdatedAt": stored_ms,
+                    },
+                )
+        if before["status"] not in _PLANNING_STATUSES:
+            raise ValueError(
+                f"Planning move only applies to backlog/todo items (current status: {before['status']})"
+            )
+        meta = dict(before.get("metadata") or {})
+        if position is not None:
+            meta["sortOrder"] = int(position)
+        conn.execute(
+            """
+            UPDATE board_items
+            SET status = ?, metadata_json = ?, status_changed_at = ?, revision = revision + 1, updated_at = ?
+            WHERE id = ?
+            """,
+            (target, json.dumps(meta, ensure_ascii=False), now, now, item_id),
+        )
+        _sync_canonical_action_item_conn(conn, item_id, status=target, now=now)
+        event = _stage_board_event(
+            conn,
+            event_type="item.planning_moved",
+            item_id=item_id,
+            actor=actor,
+            payload={
+                "itemId": item_id,
+                "itemRef": before["ref"],
+                "actor": actor,
+                "before": {"status": before["status"], "sortOrder": before.get("sortOrder")},
+                "after": {"status": target, "sortOrder": meta.get("sortOrder")},
+            },
+        )
+        after = _row_to_item(conn, _select_item_row(conn, item_id))
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        board_lane.discard()
+        raise
+    finally:
+        conn.close()
+    board_lane.committed()
+    after["event"] = event
+    return after
+
+
+def reorder_todo_items(
+    ordered_item_ids: list[str],
+    *,
+    project_id: str | None = None,
+    actor: str = "user",
+) -> dict[str, Any]:
+    """Atomically set deterministic ``sortOrder`` for ``todo`` items."""
+    clean_ids = [str(i).strip() for i in (ordered_item_ids or []) if str(i).strip()]
+    now = time.time()
+    conn = _connect_ui_cache_db()
+    updated_ids: list[str] = []
+    try:
+        ensure_board_v2_schema(conn)
+        conn.execute("BEGIN IMMEDIATE")
+        for idx, iid in enumerate(clean_ids):
+            row = _select_item_row(conn, iid)
+            if row is None:
+                continue
+            item = _row_to_item(conn, row)
+            if item["status"] != "todo":
+                continue
+            if project_id is not None and item.get("projectId") != project_id:
+                continue
+            meta = dict(item.get("metadata") or {})
+            meta["sortOrder"] = idx
+            conn.execute(
+                """
+                UPDATE board_items
+                SET metadata_json = ?, revision = revision + 1, updated_at = ?
+                WHERE id = ?
+                """,
+                (json.dumps(meta, ensure_ascii=False), now, iid),
+            )
+            updated_ids.append(iid)
+        event = _stage_board_event(
+            conn,
+            event_type="todo.reordered",
+            item_id=updated_ids[0] if updated_ids else "board",
+            actor=actor,
+            payload={
+                "orderedItemIds": updated_ids,
+                "projectId": project_id,
+                "actor": actor,
+            },
+        )
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        board_lane.discard()
+        raise
+    finally:
+        conn.close()
+    board_lane.committed()
+    return {"ok": True, "orderedItemIds": updated_ids, "event": event}
+
+
+def get_agent_nudge_pause(agent_id: str, *, now_ms: int | None = None) -> dict[str, Any]:
+    """O6 per-agent nudge pause state (auto-expires if ``untilMs`` has passed)."""
+    clean_agent = (agent_id or "").strip()
+    ts_ms = int(now_ms) if now_ms is not None else int(time.time() * 1000)
+    if not clean_agent:
+        return {"agentId": "", "paused": False, "untilMs": None, "updatedAt": None}
+    conn = _connect_ui_cache_db()
+    try:
+        ensure_board_v2_schema(conn)
+        row = conn.execute(
+            "SELECT value FROM board_meta WHERE key = ?",
+            (f"nudge_pause:{clean_agent}",),
+        ).fetchone()
+        if row is None:
+            return {"agentId": clean_agent, "paused": False, "untilMs": None, "updatedAt": None}
+        data = json.loads(str(row[0]))
+        paused = bool(data.get("paused", False))
+        until_ms = data.get("untilMs")
+        if paused and isinstance(until_ms, (int, float)) and ts_ms >= int(until_ms):
+            paused = False
+        return {
+            "agentId": clean_agent,
+            "paused": paused,
+            "untilMs": int(until_ms) if isinstance(until_ms, (int, float)) else None,
+            "updatedAt": data.get("updatedAt"),
+        }
+    finally:
+        conn.close()
+
+
+def set_agent_nudge_pause(
+    agent_id: str,
+    *,
+    paused: bool,
+    until_ms: int | None = None,
+    actor: str = "earl",
+) -> dict[str, Any]:
+    """O6: pause or resume Action Board nudges for a single agent."""
+    clean_agent = (agent_id or "").strip()
+    if not clean_agent:
+        raise ValueError("agentId is required")
+    now = time.time()
+    payload = {
+        "agentId": clean_agent,
+        "paused": bool(paused),
+        "untilMs": int(until_ms) if paused and until_ms is not None else None,
+        "updatedAt": now,
+        "actor": actor,
+    }
+    conn = _connect_ui_cache_db()
+    try:
+        ensure_board_v2_schema(conn)
+        conn.execute("BEGIN IMMEDIATE")
+        conn.execute(
+            "INSERT OR REPLACE INTO board_meta (key, value, updated_at) VALUES (?, ?, ?)",
+            (f"nudge_pause:{clean_agent}", json.dumps(payload, ensure_ascii=False), now),
+        )
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+    return {"ok": True, **payload}

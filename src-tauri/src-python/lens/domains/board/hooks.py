@@ -647,9 +647,24 @@ def flush_due_intents(
                         """,
                         (inbox_msg["id"], ts_ms, k),
                     )
+                board_store._stage_board_event(
+                    conn,
+                    event_type="inbox.queued",
+                    item_id=item_id,
+                    actor="lens.action-board",
+                    payload={
+                        "itemId": item_id,
+                        "recipientId": recipient_id,
+                        "messageId": inbox_msg["id"],
+                        "rule": ",".join(dict.fromkeys(rules)),
+                        "topic": topic,
+                        "queuedInInbox": True,
+                    },
+                )
                 conn.commit()
             finally:
                 conn.close()
+            board_store.board_lane.committed()
             delivered.append(
                 {
                     "recipientId": recipient_id,
@@ -658,6 +673,7 @@ def flush_due_intents(
                     "channel": "inbox",
                     "topic": topic,
                     "messageId": inbox_msg["id"],
+                    "queuedInInbox": True,
                     "keys": keys,
                 }
             )

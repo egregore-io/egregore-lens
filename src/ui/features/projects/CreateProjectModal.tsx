@@ -1,4 +1,5 @@
 import { useMemo, useRef, useState } from "react";
+import { COVERS, ProjectLandscape } from "@/ui/design/ProjectLandscape";
 import { Folder, FolderPlus, Plus, Trash2 } from "lucide-react";
 import { Button, IconButton, Input, Spinner, Textarea } from "@/ui/design/primitives";
 import { FormField, ModalDialog } from "@/ui/design/patterns";
@@ -10,15 +11,19 @@ import { pickFolderPath } from "./projectRailFolders";
 import {
   findProjectByName,
   normalizeProjectName,
-  projectFolderResourceInput,
 } from "./projectRailUtils";
 
-export function CreateProjectModal({ close }: OverlayRenderProps<"create-project">) {
+export function CreateProjectModal({ close, overlayRef }: OverlayRenderProps<"create-project">) {
   const archivePort = useSessionArchivePort();
   const windows = useWindowPort();
   const [name, setName] = useState("");
   const [foldersText, setFoldersText] = useState("");
-  const [folderEntries, setFolderEntries] = useState<string[]>([]);
+  const [folderEntries, setFolderEntries] = useState<string[]>(overlayRef.suggestedFolder ? [overlayRef.suggestedFolder] : []);
+  const [purpose, setPurpose] = useState("");
+  const [cover, setCover] = useState<string>();
+  const [createdId, setCreatedId] = useState<string>();
+  const inFlight = useRef(false);
+  const linked = useRef(new Set<string>());
   const [selectedColor, setSelectedColor] = useState(
     PROJECT_THEME_COLORS[4].value,
   );
@@ -34,44 +39,36 @@ export function CreateProjectModal({ close }: OverlayRenderProps<"create-project
     return Array.from(new Set(paths));
   }, [folderEntries, foldersText]);
 
-  const handleCreate = async (
-    projectName: string,
-    paths: string[],
-    options?: { color?: string | null; icon?: string | null },
-  ): Promise<void> => {
-    const normalized = normalizeProjectName(projectName);
-    if (!normalized) throw new Error("Project name is required.");
-    // Fetch the current project list to check for duplicates.
-    const existingProjects = await archivePort.listProjects().catch(() => []);
-    const existing = findProjectByName(existingProjects, normalized);
-    if (existing) throw new Error(`Project "${existing.name}" already exists.`);
-    let project = await archivePort.createProject(normalized);
-    if (options?.color || options?.icon) {
-      const updated = await archivePort.updateProject(project.id, {
-        color: options.color ?? null,
-        icon: options.icon ?? null,
+  const handleCreate = async () => {
+    let id = createdId;
+    if (!id) {
+      const normalized = normalizeProjectName(name);
+      if (!normalized) throw new Error("Project name is required.");
+      const existing = findProjectByName(await archivePort.listProjects(), normalized);
+      if (existing) throw new Error(`Project "${existing.name}" already exists.`);
+      const project = await archivePort.createProject(normalized, {
+        purpose: purpose.trim(), cover, color: selectedColor, icon: selectedIcon,
       });
-      project = {
-        ...project,
-        color: updated.color,
-        icon: updated.icon,
-        updated_at: updated.updated_at,
-      };
+      id = project.id;
+      setCreatedId(id);
     }
-    for (const folderPath of paths) {
-      const input = projectFolderResourceInput(project.name, folderPath);
-      if (!input) continue;
-      await archivePort.addProjectResource(project.id, input);
+    try {
+      for (const path of folderPaths) {
+        if (linked.current.has(path)) continue;
+        await archivePort.linkProjectFolder(id, path);
+        linked.current.add(path);
+      }
+    } finally {
+      window.dispatchEvent(new CustomEvent("lens:sessions-refresh"));
     }
-    // Notify the projects rail to refresh its list.
-    window.dispatchEvent(new CustomEvent("lens:sessions-refresh"));
   };
 
+  const remaining = folderPaths.filter(path => !linked.current.has(path)).length;
   const footer = (
     <>
       <span className="lens-create-project-note">
-        {folderPaths.length
-          ? `${folderPaths.length} folder${folderPaths.length === 1 ? "" : "s"} will be linked`
+        {remaining
+          ? `${remaining} folder${remaining === 1 ? "" : "s"} to link`
           : "Folders can be added later"}
       </span>
       <div className="u-row u-gap-3">
@@ -83,21 +80,21 @@ export function CreateProjectModal({ close }: OverlayRenderProps<"create-project
           disabled={submitting}
           onClick={() => close()}
         >
-          Cancel
+          {createdId ? "Finish later" : "Cancel"}
         </Button>
         <Button
           type="submit"
           variant="secondary"
           size="sm"
           className="lens-create-project-submit"
-          disabled={submitting || !name.trim()}
+          disabled={submitting || pickingFolder || !name.trim()}
         >
           {submitting ? (
             <Spinner size="sm" className="lens-create-project-icon-sm lens-projects-spin" />
           ) : (
             <FolderPlus className="lens-create-project-icon-sm" />
           )}
-          Create
+          {createdId ? "Retry" : "Create"}
         </Button>
       </div>
     </>
@@ -121,17 +118,17 @@ export function CreateProjectModal({ close }: OverlayRenderProps<"create-project
       formProps={{
         onSubmit: async (event) => {
           event.preventDefault();
+          if (inFlight.current || pickingFolder) return;
+          inFlight.current = true;
           setError(null);
           try {
             setSubmitting(true);
-            await handleCreate(name, folderPaths, {
-              color: selectedColor,
-              icon: selectedIcon,
-            });
+            await handleCreate();
             close();
           } catch (e) {
             setError(String(e instanceof Error ? e.message : e));
           } finally {
+            inFlight.current = false;
             setSubmitting(false);
           }
         },
@@ -147,11 +144,27 @@ export function CreateProjectModal({ close }: OverlayRenderProps<"create-project
                 <Input
                   autoFocus
                   className="lens-create-project-input"
+                  disabled={submitting || !!createdId}
                   value={name}
                   onChange={(event) => setName(event.target.value)}
                   placeholder="Egregore Lens"
                 />
               </FormField>
+              <FormField label="Purpose" labelClassName="lens-create-project-label" className="lens-create-project-field">
+                <Input className="lens-create-project-input" aria-label="Purpose" disabled={submitting || !!createdId} value={purpose}
+                  placeholder="What is this project for? Optional" onChange={event => setPurpose(event.target.value)} />
+              </FormField>
+              <span className="lens-create-project-label">Cover</span>
+              <div className="lens-create-project-covers">
+                {COVERS.map((title, index) => (
+                  <button key={title}
+                    type="button" aria-label={title} aria-pressed={cover === title} disabled={submitting || !!createdId}
+                    onClick={() => setCover(cover === title ? undefined : title)}>
+                    <ProjectLandscape index={index} />
+                    {title}
+                  </button>
+                ))}
+              </div>
             </section>
 
             <section className="lens-create-project-section">
@@ -191,7 +204,7 @@ export function CreateProjectModal({ close }: OverlayRenderProps<"create-project
                   ) : (
                     <Plus className="lens-create-project-icon-sm" />
                   )}
-                  Add Path
+                  Link folder
                 </Button>
                 <Input
                   ref={folderPickerInputRef}
@@ -209,6 +222,7 @@ export function CreateProjectModal({ close }: OverlayRenderProps<"create-project
                 />
               </div>
 
+              <p className="lens-create-project-note">Link folders or repositories here. Pages stay in this project's private Lens library. Creating a project starts no agents.</p>
               <div className="lens-folder-field">
                 <div className="lens-folder-header u-row u-gap-2">
                   <Folder className="lens-create-project-icon u-shrink-0" />
@@ -239,12 +253,14 @@ export function CreateProjectModal({ close }: OverlayRenderProps<"create-project
                             );
                           }}
                           placeholder="/home/developer/Projects/..."
+                          disabled={submitting || linked.current.has(folderPath.trim())}
                           spellCheck={false}
                         />
                         <IconButton
                           type="button"
                           variant="ghost"
                           size="icon-xs"
+                          disabled={submitting || linked.current.has(folderPath.trim())}
                           className="lens-folder-remove u-shrink-0"
                           onClick={() => {
                             setFolderEntries((prev) =>
@@ -264,6 +280,8 @@ export function CreateProjectModal({ close }: OverlayRenderProps<"create-project
 
                 <Textarea
                   className="lens-folder-paste"
+                  disabled={submitting}
+                  aria-label="Folder paths"
                   value={foldersText}
                   onChange={(event) => setFoldersText(event.target.value)}
                   placeholder="Or paste paths here, one per line..."
@@ -273,10 +291,8 @@ export function CreateProjectModal({ close }: OverlayRenderProps<"create-project
               </div>
             </section>
 
-            <section className="lens-create-project-custom">
-              <h3 className="lens-create-project-section-title">
-                Customization
-              </h3>
+            <details className="lens-create-project-custom">
+              <summary className="lens-create-project-section-title">Colour and icon</summary>
               <div className="lens-create-project-grid">
                 <div className="lens-create-project-option-col">
                   <span className="lens-create-project-sub-label">
@@ -295,6 +311,7 @@ export function CreateProjectModal({ close }: OverlayRenderProps<"create-project
                             ? "lens-project-swatch-active"
                             : ""
                         }`}
+                        disabled={submitting || !!createdId}
                         onClick={() => setSelectedColor(color.value)}
                       />
                     ))}
@@ -318,7 +335,8 @@ export function CreateProjectModal({ close }: OverlayRenderProps<"create-project
                           className={`lens-project-icon-option ${
                             active ? "lens-project-icon-option-active" : ""
                           }`}
-                          onClick={() => setSelectedIcon(value)}
+                          disabled={submitting || !!createdId}
+                        onClick={() => setSelectedIcon(value)}
                         >
                           <Icon className="lens-create-project-icon-lg" />
                         </IconButton>
@@ -327,10 +345,11 @@ export function CreateProjectModal({ close }: OverlayRenderProps<"create-project
                   </div>
                 </div>
               </div>
-            </section>
+            </details>
 
             {error && (
-              <div className="lens-create-project-error">
+              <div role="alert" className="lens-create-project-error">
+                {createdId && "Project created. Check the remaining folders. "}
                 {error}
               </div>
             )}

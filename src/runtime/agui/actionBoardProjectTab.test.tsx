@@ -174,6 +174,27 @@ describe("Action Board in a project tab", () => {
     expect(createActionBoardProjectIntegration().ProjectView).toBe(ActionBoardProjectView);
   });
 
+  it("keeps the locked project's view and search when Jobs changes layout", async () => {
+    const jobs = (layout: string) => (
+      <Bridge>
+        <div data-jobs-layout={layout}><Tab /></div>
+      </Bridge>
+    );
+    const { rerender } = render(jobs("comfortable"));
+    await waitFor(() => expect(rowTitles(screen.getByTestId("project-tab"))).toEqual(["Wire it", "Ship it"]));
+    expect(tab().getByRole("heading", { name: "Jobs" })).toBeTruthy();
+    fireEvent.click(tab().getByRole("button", { name: "Board" }));
+    fireEvent.change(tab().getByRole("textbox", { name: "Search tickets" }), { target: { value: "ship" } });
+    for (const layout of ["compact", "cards"]) {
+      rerender(jobs(layout));
+      expect(tab().getByRole("button", { name: "Board" }).getAttribute("aria-pressed")).toBe("true");
+      expect(tab().getByRole("toolbar", { name: "Project One board" })).toBeTruthy();
+      expect(tab().getByDisplayValue("ship")).toBeTruthy();
+      await waitFor(() => expect(screen.getByTestId("project-tab").textContent).not.toContain("Wire it"));
+      expect(screen.getByTestId("project-tab").textContent).toContain("Ship it");
+    }
+  });
+
   it("shows the real board locked to the project, with its views and tracks, and leaves the right slot alone", async () => {
     backend.seedTrack({ project_id: "p1", name: "Design" });
     render(
@@ -296,22 +317,22 @@ describe("Action Board in a project tab", () => {
     fireEvent.click(tab().getByRole("button", { name: "Open T-1 Wire it" }));
     fireEvent.click(tab().getByRole("button", { name: "Board" }));
     fireEvent.click(tab().getByRole("button", { name: "Open T-2 Ship it" }));
-    fireEvent.click(tab().getByRole("button", { name: "Calendar" }));
+    fireEvent.click(tab().getByRole("button", { name: "Calendar view" }));
     fireEvent.click(tab().getByText("Wire it"));
     expect(openRail.mock.calls.map(([ref]) => ref)).toEqual(["T-2", "T-1", "T-2", "T-1"]);
     expect(tab().queryByRole("complementary")).toBeNull();
     expect(screen.queryByRole("dialog")).toBeNull();
   });
 
-  it("keeps the project total and selected filters when switching board views", async () => {
+  it("keeps the project total and restores each view’s own selected filters", async () => {
     backend.table.set("a2", item("a2", { ref: "T-2", title: "Ship it", status: "in_review" }));
     render(<Bridge><Tab /></Bridge>);
     const review = await tab().findByRole("button", { name: "1 in review" });
     fireEvent.click(review);
     expect(tab().queryByRole("button", { name: "Open T-1 Wire it" })).toBeNull();
     fireEvent.click(tab().getByRole("button", { name: "Board" }));
-    expect(tab().getByRole("button", { name: "1 in review" }).getAttribute("aria-pressed")).toBe("true");
-    expect(tab().queryByRole("button", { name: "Open T-1 Wire it" })).toBeNull();
+    expect(tab().getByRole("button", { name: "1 in review" }).getAttribute("aria-pressed")).toBe("false");
+    expect(tab().getByRole("button", { name: "Open T-1 Wire it" })).toBeTruthy();
     expect(tab().getByRole("button", { name: "Open T-2 Ship it" })).toBeTruthy();
     fireEvent.change(tab().getByRole("textbox", { name: "Search tickets" }), { target: { value: "Ship" } });
     // Adapted (iteration 2, C-095/C-097): the project total is the All pill; grouping is a segment.
@@ -333,9 +354,9 @@ describe("Action Board in a project tab", () => {
     fireEvent.click(tab().getByRole("button", { name: "New action" }));
     fireEvent.click(tab().getByRole("button", { name: /manual/i }));
     await waitFor(() =>
-      expect(backend.state.calls.some((call) => call.command === "projects.action_item_create")).toBe(true),
+      expect(backend.state.calls.some((call) => call.command === "board.item_create")).toBe(true),
     );
-    const created = backend.state.calls.find((call) => call.command === "projects.action_item_create")!;
+    const created = backend.state.calls.find((call) => call.command === "board.item_create")!;
     expect(created.args.item).toMatchObject({ egregoreProjectId: "p1", project: "Project One" });
   });
 

@@ -1073,6 +1073,7 @@ export function ComposerInput({
   // a submit is settling so a double-click cannot accidentally trigger Stop).
   const showStop = !onSubmit && inFlight && !submitting && !hasDraftContent &&
     !(submitByDefault && hasPendingContent);
+  const replies = !onSubmit && hasPendingContent ? rowActions.pendingItemCount ?? 0 : 0;
   const sendButton = showStop ? (
     <IconButton
       type="button"
@@ -1115,9 +1116,11 @@ export function ComposerInput({
       size="icon-sm"
       onClick={() => void submit()}
       disabled={submitDisabled}
+      aria-description={replies ? `${replies} pending ${replies === 1 ? "reply" : "replies"}` : undefined}
       className="lens-composer-action lens-composer-send"
     >
       <ArrowUp className="lens-composer-icon" />
+      {replies > 0 && <span className="lens-composer-reply-count" aria-hidden="true">{replies}</span>}
     </IconButton>
   );
 

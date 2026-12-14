@@ -1,4 +1,5 @@
 import { Button } from "@/ui/design/primitives";
+import { checkMove } from "./manualMove";
 import { Plus } from "lucide-react";
 import {
   BoardGestureRefused,
@@ -174,7 +175,12 @@ export function ActionBoardProjectIntegrationView({
   const move = (id: string, stage: ActionStatus, intent: BoardIntent) => {
     if (!boardIntentCurrent(intent)) return;
     setOptimisticStages((current) => new Map(current).set(id, stage));
-    void dispatchBoardGesture(intent, () => updateActionBoardItem(id, { status: stage }), {
+    void dispatchBoardGesture(intent, () => {
+      const current = itemsNow.current.find(candidate => candidate.id === id);
+      if (!current) throw new Error("This ticket is no longer available.");
+      checkMove(current, stage, itemsNow.current);
+      return updateActionBoardItem(id, { status: stage });
+    }, {
       currentScope: () => {
         const now = itemsNow.current.find((candidate) => candidate.id === id);
         return now ? now.egregoreProjectId || "" : null;

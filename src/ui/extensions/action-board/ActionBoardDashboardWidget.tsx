@@ -92,7 +92,9 @@ function ActionsWidget({
     // The store binds the write to the visit it is sent on (inside the
     // dispatch: the check's own visit), so an A1 reply never caches into A2;
     // a reply that settles after Lens moved on clears the mark too.
-    const pending = dispatchBoardGesture(intent, () => updateActionBoardItem(item.id, { status: doneTo }));
+    const pending = dispatchBoardGesture(intent, () => updateActionBoardItem(item.id, { status: doneTo }, undefined, {
+      expectedProjectId: itemScope(item), expectedUpdatedAt: item.updatedAt,
+    }));
     pending.then(() => { if (!boardIntentCurrent(intent)) restore(); }, restore);
     reportBoardGesture(intent, pending, setRefusal, refusalWords);
   };

@@ -41,6 +41,7 @@ export type ChatRowActionsContextValue = {
   quoteRow(rowId: string): void;
   resendMessage?: (text: string) => Promise<void> | void;
   retryOutgoing?: (rowId: string) => Promise<void> | void;
+  pendingItemCount?: number;
   activeReply: ChatMessageReplyTarget | null;
   clearReply(): void;
 };

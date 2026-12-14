@@ -39,6 +39,7 @@ function ownerProvenanceHint(
   if (ownership.source === "none" && ownership.owner && autoPickReason) {
     return `Auto-picked (${autoPickReason})`;
   }
+  if (ownership.source === "page_author") return `From the page's author line (${display})`;
   if (ownership.source === "mockup_owner") return `From legacy .mockup-owner (${display})`;
   if (ownership.source === "record") return `Stored in Lens (${display})`;
   return "No owner assigned";

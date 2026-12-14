@@ -1,4 +1,4 @@
-import type { HTMLAttributes, ReactNode } from "react";
+import type { HTMLAttributes, ReactNode, Ref } from "react";
 import { X } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Button } from "../../primitives";
@@ -20,8 +20,8 @@ export function Toast({
   );
 }
 
-export function ToastViewport({ children }: { children: ReactNode }) {
-  return <div className="lens-toast-viewport">{children}</div>;
+export function ToastViewport({ children, viewportRef }: { children: ReactNode; viewportRef?: Ref<HTMLDivElement> }) {
+  return <div ref={viewportRef} className="lens-toast-viewport">{children}</div>;
 }
 
 export function ToastAction({

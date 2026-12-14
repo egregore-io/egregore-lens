@@ -1,12 +1,19 @@
-import type { ReactNode } from "react";
-import { useActionColumns } from "@/ui/extensions/host";
+import { useEffect, useState, type ReactNode } from "react";
+import { ControlLayouts } from "./ControlLayouts";
+import type { Appearance, GlanceWidget } from "./projectAppearance";
+import { countedActionItems, knownActionItemKind, useActionColumns } from "@/ui/extensions/host";
+import { CurrentWork, LinkedAgents, RecentActivity, RecentlyClosed } from "./HorizonCards";
+import type { ProjectDashboardTab } from "./projectDashboardTabs";
+import "./project-sections.css";
 import type { ProjectOverviewProps } from "./ProjectOverview";
 import { OverviewNeeds, useOverviewNeeds } from "./OverviewNeeds";
 import { OverviewManagerAvatar, OverviewTrackRows, useOverviewFleet } from "./OverviewRightColumn";
-import { OverviewActiveWork, OverviewActivityFold, OverviewTiles } from "./OverviewGlance";
+import { OverviewActiveWork, OverviewActivityFold, OverviewOutcomes, OverviewTiles } from "./OverviewGlance";
 import { ProjectMetricsSection } from "./ProjectMetricsSection";
 import { isWorkspaceResource, ProjectReposPanel } from "./projectWorkspaces";
 import "./project-glance.css";
+import { ProjectHorizon } from "./ProjectHorizon";
+import { ProjectReports } from "./ProjectReports";
 
 export type GlanceHeaderContent = { manager: ReactNode; working: boolean };
 
@@ -15,50 +22,127 @@ type Props = Pick<ProjectOverviewProps,
   "decisions" | "integrations" | "discussionThreads" | "onOpenSession" | "onOpenPlan" | "onOpenDecision" | "onOpenThread" |
   "onBrowseFolder" | "onDetachFolder" | "onLinkFolder"
 > & {
+  widgets?: GlanceWidget[];
+  layout: Appearance["control"]["layout"];
   renderHeader(content: GlanceHeaderContent): ReactNode;
+  navigate?(tab: ProjectDashboardTab): void;
+  showAgents?(): void;
+  editing?: boolean;
+  onStatistics?(): void;
+  onOpenReport?(slug: string): void;
   onOpenTicket(id: string): void;
 };
 
 const NO_TRACK_NAMES: ReadonlyMap<string, string> = new Map();
 
-/**
- * Overview at a glance, in v27's order (C-011, Plank 2 Dec): the hero, four
- * tiles (Working now folds into Active agents), Needs you, Folders, Metrics (folded),
- * Active work & tracks, and Activity last (folded, remembered per project).
- * Trackers (plans) live on the Nerve Center tab home.
- */
 export function ProjectOverviewAtAGlance(props: Props) {
   const { projectId, detail, actions, actionsUnavailable } = props;
   const fleet = useOverviewFleet({ projectId, detail, sessions: props.sessions, onOpenSession: props.onOpenSession });
   const needs = useOverviewNeeds(props);
   useActionColumns(projectId);
-  return <div className="lens-glance">
-    {props.renderHeader({
-      working: Boolean(fleet.working),
-      manager: <OverviewManagerAvatar fleet={fleet} projectName={detail?.project.name ?? "project"} />,
-    })}
-    <div className="lens-glance-stack lens-glance-page">
-      <OverviewTiles fleet={fleet} projectId={projectId} tickets={actions}
-        ticketsUnavailable={actionsUnavailable} onOpenTicket={props.onOpenTicket} />
-      <OverviewNeeds needs={needs} />
-      <ProjectReposPanel
+  const [foldersOpen, setFoldersOpen] = useState(false);
+  const [history, setHistory] = useState(!!props.editing);
+  useEffect(() => { if (props.editing) setHistory(true); }, [props.editing]);
+  const tickets = countedActionItems(actionsUnavailable ? [] : actions.filter(t => t.egregoreProjectId === projectId))
+    .sort((a, b) => b.updatedAt - a.updatedAt);
+  const current = tickets.filter(t => {
+    const kind = knownActionItemKind(t);
+    return kind === "active" || kind === "waiting" || kind === "review";
+  });
+  const closed = tickets.filter(t => knownActionItemKind(t) === "done");
+  const included = tickets.filter(ticket => knownActionItemKind(ticket) !== "dropped");
+  const partial = included.some(ticket => knownActionItemKind(ticket) === null);
+  const zone = Intl.DateTimeFormat().resolvedOptions().timeZone.split("/").pop()?.replaceAll("_", " ");
+  const stamp = new Date(needs.now);
+  const queue = props.navigate && (() => props.navigate?.("action-board"));
+  const content = {
+    tiles: <OverviewTiles fleet={fleet} projectId={projectId} tickets={actions}
+        ticketsUnavailable={actionsUnavailable} onOpenTicket={props.onOpenTicket} />,
+    needs: <OverviewNeeds needs={needs} />,
+    reports: props.onOpenReport && <ProjectReports projectId={projectId} open={props.onOpenReport} />,
+    folders: <ProjectReposPanel
         workspaces={detail?.resources.filter(isWorkspaceResource) ?? null}
         onBrowse={props.onBrowseFolder}
         onDetach={props.onDetachFolder}
         onLinkPath={props.onLinkFolder}
         showEmptyLinkLabel
-      />
-      <ProjectMetricsSection sessionCount={props.sessions?.length ?? null} />
-      <div className="lens-glance-work-group">
+      />,
+    metrics: <ProjectMetricsSection onStatistics={props.onStatistics} sessionCount={props.sessions?.length ?? null} />,
+    work: <div className="lens-glance-work-group">
         <OverviewActiveWork projectId={projectId} tickets={actions} ticketsUnavailable={actionsUnavailable}
-          trackNames={NO_TRACK_NAMES} onOpenTicket={props.onOpenTicket} />
-        <section className="lens-glance-tracks" aria-label="Tracks">
+          trackNames={NO_TRACK_NAMES} onOpenTicket={props.onOpenTicket} now={needs.now} />
+        <OverviewOutcomes projectId={projectId} tickets={actionsUnavailable ? [] : actions}
+          decided={props.decisions.decided} onOpenTicket={props.onOpenTicket} />
+
+      </div>,
+    activity: <OverviewActivityFold projectId={projectId} onOpenDecision={props.onOpenDecision}
+        onOpenThread={props.onOpenThread} />,
+  };
+  const header = props.renderHeader({
+    working: Boolean(fleet.working),
+    manager: <OverviewManagerAvatar fleet={fleet} projectName={detail?.project.name ?? "project"} />,
+  });
+  const agents = <LinkedAgents fleet={fleet} all={props.showAgents} />;
+  const activity = <RecentActivity projectId={projectId} open={entry => {
+        if (entry.target_kind === "decision") props.onOpenDecision?.(entry.target_ref ?? entry.target_id);
+        else if (entry.target_kind === "thread") props.onOpenThread?.(entry.target_id);
+        else {
+          const ticket = tickets.find(t => t.id === entry.target_id || (entry.ticket_ref && entry.ticket_ref === t.ref));
+          if (ticket) props.onOpenTicket(ticket.id);
+          else setHistory(true);
+        }
+      }} />;
+  return <div className="lens-glance pc-workspace">
+    {props.layout !== "horizon" ? <ControlLayouts layout={props.layout} projectId={projectId}
+      name={detail?.project.name ?? "Project"} actions={actions} unavailable={actionsUnavailable}
+      current={current} closed={closed} linked={fleet.sourceUnknown && !fleet.linked?.length ? undefined : fleet.linked?.length}
+      decisions={"openTotal" in props.decisions.view ? props.decisions.view.openTotal : undefined}
+      integrations={props.integrations} agents={agents} activity={activity} folders={detail?.resources.filter(isWorkspaceResource)}
+      open={props.onOpenTicket} queue={queue} files={() => props.navigate?.("coding-files")} showAgents={props.showAgents} />
+      : <ProjectHorizon projectId={projectId} name={detail?.project.name ?? "Project"}
+      tickets={actions} unavailable={actionsUnavailable} onOpen={props.onOpenTicket} onQueue={queue}
+      tracks={<section className="progress" aria-label="Tracks">
+        <OverviewTrackRows dial projectId={projectId} actions={actions} actionsUnavailable={actionsUnavailable}
+          integrations={props.integrations} />
+      </section>}>
+      <CurrentWork tickets={current} unavailable={actionsUnavailable} open={props.onOpenTicket} all={queue} />
+      {activity}
+      {agents}
+    </ProjectHorizon>}
+    {props.widgets ? <div className="lens-glance-stack lens-glance-page" data-arranged>
+      <details data-pc-width="full" open={history} onToggle={event => setHistory(event.currentTarget.open)}>
+        <summary>Project details</summary>{header}
+      </details>
+      {props.widgets.map(({id, size}) => <div key={id} data-pc-width={size}>{content[id]}</div>)}
+    </div> : <>
+      {props.layout === "horizon" && <div className="pc-under">
+        {!actionsUnavailable && <RecentlyClosed tickets={closed} open={props.onOpenTicket} />}
+        <details onToggle={event => setFoldersOpen(event.currentTarget.open)}>
+          <summary>Folders</summary>
+          {(foldersOpen || (detail && !detail.resources.some(isWorkspaceResource))) && content.folders}
+        </details>
+      </div>}
+      {(needs.count > 0 || needs.receipts.length > 0) && content.needs}
+      <details className="pc-project-details" open={history} onToggle={event => setHistory(event.currentTarget.open)}>
+        <summary aria-label="Project details">
+          <span>{detail?.project.name} · {stamp.toLocaleDateString("en-GB", {day: "numeric", month: "short", year: "numeric"})}
+            {" · "}{stamp.toLocaleTimeString("en-GB", {hour: "2-digit", minute: "2-digit"})} {zone}</span>
+          {!actionsUnavailable && !partial && <span>{closed.length} of {included.length} tickets closed overall.</span>}
+
+        </summary>
+        {header}
+        <div className="lens-glance-stack lens-glance-page">
+          {content.tiles}
+          {!needs.count && !needs.receipts.length && content.needs}
+          {history && props.layout !== "horizon" && content.folders}
+          {content.reports}
+          {content.metrics}
+          {content.work}
+          {history && content.activity}
           <OverviewTrackRows projectId={projectId} actions={actions} actionsUnavailable={actionsUnavailable}
             integrations={props.integrations} />
-        </section>
-      </div>
-      <OverviewActivityFold projectId={projectId} onOpenDecision={props.onOpenDecision}
-        onOpenThread={props.onOpenThread} />
-    </div>
+        </div>
+      </details>
+    </>}
   </div>;
 }

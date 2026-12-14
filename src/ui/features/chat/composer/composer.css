@@ -66,7 +66,24 @@
   /* Wire dcComposer send: MONOCHROME primary action — ink arrow on a
      text-primary fill (white circle/black arrow on dark, flipped on
      light), same ruling as the rail New-chat slab. No theme accent. */
+  .lens-composer-reply-count {
+    position: absolute;
+    top: -0.35rem;
+    right: -0.3rem;
+    min-width: 1.05rem;
+    padding-inline: 0.2rem;
+    border-radius: var(--lens-radius-full);
+    background: var(--lens-accent);
+    color: var(--lens-text-on-accent);
+    font-size: var(--lens-text-micro);
+    font-weight: 600;
+    line-height: 1.05rem;
+    text-align: center;
+    pointer-events: none;
+  }
+
   .lens-composer-send {
+    position: relative;
     display: flex;
     width: var(--lens-space-7);
     height: var(--lens-space-7);

@@ -5,7 +5,8 @@ paragraphs, headings and list items offer replies. Phone editing sits in flow be
 block. Done and Back collapse it without sending. First nonblank edits determine
 number and send order; clearing removes the number. Desktop keeps its keyboard
 tray, where Done advances like Enter. Both show a borderless composer field with a source chip.
-One ordinary Send carries each source quote and answer, then composer text.
+The source chip shows plain text. On desktop and phone, Send counts this
+chat’s nonblank item answers even with an empty composer. One ordinary Send carries each source quote and answer, then composer text.
 Only the accepted snapshot clears, never later edits or a different lane.
 Blocks never gain a reply outline, border or shadow. Unanswered blocks reveal
 only the arrow (underlined for keyboard focus) on hover, keyboard focus or a
@@ -104,8 +105,11 @@ Reads cannot consume send admission. Never hold a send
 behind snapshot reads. Report non-admission explicitly and distinguish it
 from an unknown outcome after transport loss; never replay a mutation.
 When all ordinary slots are occupied, one ticket view can still request
-associations, updates and comment threads (one extra call per command,
-per peer). Byte limits still apply. Only explicitly allowlisted reads
+associations, updates, comment threads, board links, review rounds, events
+and attributed activity (one extra call per command, per peer).
+`board.unattributed_list` is an ordinary deferrable read without a reserved
+ticket slot. Board writes are never deferrable reads. Byte limits still
+apply. Only explicitly allowlisted reads
 (replica, ticket and extra read lists) can wait: up to 96 additional calls
 on the client, four running per connection on the host with at most 20 s
 waiting for a worker. The host caps ordinary active calls at 64, reserving
@@ -261,6 +265,9 @@ Phone dictation defaults to the phone service. Voice settings may opt this origi
 into High quality (Whisper). The APK offers a top-frame-only `lensSpeech` message
 port at the selected node's Lens page. Match start/stop/cancel and partial/final
 responses by request ID; tear down on backgrounding, navigation or node change.
+One tap owns a recording across natural speech-service stops. Renew with a new
+request ID after each native final or silence. Timeouts cover startup and
+explicit Stop only. No later attempt may reopen a cancelled recording.
 Prefer Android on-device recognition when available. Browser and OS speech
 services may require network access. Insert raw text; only explicit Send forwards
 voice context for Gateway cleanup. Optional authenticated ping diagnostics carry only a

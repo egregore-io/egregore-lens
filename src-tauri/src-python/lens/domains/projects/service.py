@@ -1,6 +1,7 @@
 """Projects domain command service."""
 from __future__ import annotations
 
+import asyncio
 import logging
 from typing import TYPE_CHECKING, Any
 
@@ -82,7 +83,34 @@ from lens.schemas import (
     ProjectDashboardLayoutResult,
     ProjectDashboardLayoutWriteArgs,
     ProjectDetail,
+    ProjectDecisionBacklinksArgs,
+    ProjectDecisionBacklinksResult,
     ProjectDoc,
+    ProjectDocsSearchArgs,
+    ProjectDocsSearchResult,
+    ProjectPageHistoryArgs,
+    ProjectPageHistoryResult,
+    ProjectPageDiffArgs,
+    ProjectPageDiffResult,
+    ProjectStatisticsArgs,
+    ProjectStatisticsResult,
+    ProjectPageInventoryArgs,
+    ProjectPageInventoryResult,
+    ProjectPageEnrollArgs,
+    ProjectPageEnrollResult,
+    ProjectPageCreateArgs,
+    ProjectPageCreateResult,
+    ProjectPageMarkReadArgs,
+    ProjectPageMarkReadResult,
+    ProjectPageReadsArgs,
+    ProjectPageReadsResult,
+    ProjectPageTemplateReviewArgs,
+    ProjectPageTemplatesArgs,
+    ProjectPageTemplatesResult,
+    ProjectSectionAddArgs,
+    ProjectSectionsArgs,
+    ProjectSectionsResult,
+    ProjectSectionUpdateArgs,
     ProjectDocIndexArgs,
     ProjectDocIndexResult,
     ProjectDocPromoteArgs,
@@ -93,6 +121,7 @@ from lens.schemas import (
     ProjectGitChangesArgs,
     ProjectGitChangesResult,
     ProjectListResult,
+    ProjectSetupSuggestions,
     ProjectsCliContext,
     ProjectManagerChangeArgs,
     ProjectManagerGetArgs,
@@ -171,6 +200,109 @@ class ProjectsService(CommandService):
         """wire: projects.project_doc_index"""
         from lens.domains.projects.docs import project_doc_index_impl
         return await project_doc_index_impl(body, app_handle)
+
+    # Iteration 6 (T-808): Nerve Center search, sections, templates, create,
+    # read receipts and decision backlinks.
+    @register_command
+    async def project_docs_search(self, body: ProjectDocsSearchArgs, app_handle: "AppHandle") -> ProjectDocsSearchResult:
+        """wire: projects.project_docs_search"""
+        from lens.domains.projects.docs import project_docs_search_impl
+        return await project_docs_search_impl(body, app_handle)
+
+    @register_command
+    async def project_decision_backlinks(
+        self, body: ProjectDecisionBacklinksArgs, app_handle: "AppHandle"
+    ) -> ProjectDecisionBacklinksResult:
+        """wire: projects.project_decision_backlinks"""
+        from lens.domains.projects.docs import project_decision_backlinks_impl
+        return await project_decision_backlinks_impl(body, app_handle)
+
+    @register_command
+    async def project_sections_read(self, body: ProjectSectionsArgs, app_handle: "AppHandle") -> ProjectSectionsResult:
+        """wire: projects.project_sections_read"""
+        from lens.domains.projects.page_templates import project_sections_read_impl
+        return await project_sections_read_impl(body, app_handle)
+
+    @register_command
+    async def project_section_add(self, body: ProjectSectionAddArgs, app_handle: "AppHandle") -> ProjectSectionsResult:
+        """wire: projects.project_section_add"""
+        from lens.domains.projects.page_templates import project_section_add_impl
+        return await project_section_add_impl(body, app_handle)
+
+    @register_command
+    async def project_section_update(
+        self, body: ProjectSectionUpdateArgs, app_handle: "AppHandle"
+    ) -> ProjectSectionsResult:
+        """wire: projects.project_section_update"""
+        from lens.domains.projects.page_templates import project_section_update_impl
+        return await project_section_update_impl(body, app_handle)
+
+    @register_command
+    async def project_page_history(self, body: ProjectPageHistoryArgs, app_handle: "AppHandle") -> ProjectPageHistoryResult:
+        """wire: projects.project_page_history"""
+        from lens.domains.projects.page_history import project_page_history
+        return await asyncio.to_thread(project_page_history, body)
+
+    @register_command
+    async def project_page_diff(self, body: ProjectPageDiffArgs, app_handle: "AppHandle") -> ProjectPageDiffResult:
+        """wire: projects.project_page_diff"""
+        from lens.domains.projects.page_history import project_page_diff
+        return await asyncio.to_thread(project_page_diff, body)
+
+    @register_command
+    async def project_statistics(self, body: ProjectStatisticsArgs, app_handle: "AppHandle") -> ProjectStatisticsResult:
+        """wire: projects.project_statistics"""
+        from lens.domains.projects.statistics import project_statistics
+        snapshot = await asyncio.to_thread(project_statistics, body.project_id, body.days, body.timezone)
+        return ProjectStatisticsResult.model_validate(snapshot)
+
+    @register_command
+    async def project_page_inventory(self, body: ProjectPageInventoryArgs, app_handle: "AppHandle") -> ProjectPageInventoryResult:
+        """wire: projects.project_page_inventory"""
+        from lens.domains.projects.page_history import project_page_inventory
+        return await asyncio.to_thread(project_page_inventory, body)
+
+    @register_command
+    async def project_page_enroll(self, body: ProjectPageEnrollArgs, app_handle: "AppHandle") -> ProjectPageEnrollResult:
+        """wire: projects.project_page_enroll"""
+        from lens.domains.projects.page_history import project_page_enroll
+        return await asyncio.to_thread(project_page_enroll, body)
+
+    @register_command
+    async def project_page_template_review(
+        self, body: ProjectPageTemplateReviewArgs, app_handle: "AppHandle"
+    ) -> ProjectPageTemplatesResult:
+        """wire: projects.project_page_template_review"""
+        from lens.domains.projects.page_templates import project_page_template_review_impl
+        return await project_page_template_review_impl(body, app_handle)
+
+    @register_command
+    async def project_page_templates(
+        self, body: ProjectPageTemplatesArgs, app_handle: "AppHandle"
+    ) -> ProjectPageTemplatesResult:
+        """wire: projects.project_page_templates"""
+        from lens.domains.projects.page_templates import project_page_templates_impl
+        return await project_page_templates_impl(body, app_handle)
+
+    @register_command
+    async def project_page_create(self, body: ProjectPageCreateArgs, app_handle: "AppHandle") -> ProjectPageCreateResult:
+        """wire: projects.project_page_create"""
+        from lens.domains.projects.page_templates import project_page_create_impl
+        return await project_page_create_impl(body, app_handle)
+
+    @register_command
+    async def project_page_reads(self, body: ProjectPageReadsArgs, app_handle: "AppHandle") -> ProjectPageReadsResult:
+        """wire: projects.project_page_reads"""
+        from lens.domains.projects.page_reads import project_page_reads_impl
+        return await project_page_reads_impl(body, app_handle)
+
+    @register_command
+    async def project_page_mark_read(
+        self, body: ProjectPageMarkReadArgs, app_handle: "AppHandle"
+    ) -> ProjectPageMarkReadResult:
+        """wire: projects.project_page_mark_read"""
+        from lens.domains.projects.page_reads import project_page_mark_read_impl
+        return await project_page_mark_read_impl(body, app_handle)
 
     @register_command
     async def project_dashboard_layout_read(self, body: ProjectDashboardLayoutArgs, app_handle: "AppHandle") -> ProjectDashboardLayoutResult:
@@ -259,6 +391,13 @@ class ProjectsService(CommandService):
         """wire: projects.list_projects"""
         from lens.domains.projects.crud import list_projects_impl
         return await list_projects_impl(app_handle)
+
+    @register_command
+    async def discover_project_setup(self, app_handle: "AppHandle") -> ProjectSetupSuggestions:
+        """wire: projects.discover_project_setup"""
+        import asyncio
+        from lens.domains.projects.discovery import discover_project_setup
+        return await asyncio.to_thread(discover_project_setup)
 
     @register_command
     async def create_project(self, body: CreateProjectArgs, app_handle: "AppHandle") -> Project:

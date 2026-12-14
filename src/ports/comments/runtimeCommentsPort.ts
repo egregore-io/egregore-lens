@@ -460,7 +460,7 @@ function threadView(thread: CommentThread): CommentThreadView {
 }
 
 const FILE_BLOCKS = new Set<CommentFileBlockKind>([
-  "paragraph", "heading", "list", "list_item", "table", "code", "image", "blockquote", "html", "rule", "math", "block",
+  "paragraph", "heading", "list", "list_item", "table", "code", "image", "blockquote", "html", "rule", "math", "block", "component",
 ]);
 
 function lineNumber(value: unknown): number | null {
@@ -567,7 +567,7 @@ function fileOwnershipView(result: CommentFileOwnerResult): CommentFileOwnership
     storageKind: "record",
     owner,
     source:
-      result.source === "record" || result.source === "mockup_owner"
+      result.source === "record" || result.source === "page_author" || result.source === "mockup_owner"
         ? result.source
         : "none",
     projectId: typeof result.project_id === "string" && result.project_id ? result.project_id : null,
@@ -616,7 +616,13 @@ const FALLBACK_LABEL: Record<CommentProvenance, string> = {
 
 function entryView(entry: CommentEntry): CommentEntryView {
   const provenance = provenanceOf(entry);
+  const mentions = entry.metadata?.v === 1 && Array.isArray(entry.metadata.mentions)
+    ? entry.metadata.mentions.flatMap(({ recipient, label }) =>
+      recipient?.kind === "nexus-agent" && typeof label === "string"
+        ? [{ projectId: recipient.project_id, label }] : [])
+    : [];
   return {
+    ...(mentions.length ? { agentMentions: mentions } : {}),
     id: entry.id,
     alias: entry.ref,
     number: entry.number,

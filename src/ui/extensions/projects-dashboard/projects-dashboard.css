@@ -566,6 +566,46 @@
     margin-top: var(--lens-space-5, 1.5rem);
   }
 
+  /* "From <page>": the pages that cite a decision (C-075), on every card form. */
+  .lens-decision-origins {
+    margin: 0;
+    min-width: 0;
+    color: var(--lens-text-muted);
+    font-size: var(--lens-text-xs);
+    overflow-wrap: anywhere;
+  }
+
+  .lens-projects-decision > .lens-decision-origins {
+    grid-column: 2 / -1;
+  }
+
+  .lens-decision-origins-label {
+    color: var(--lens-text-muted);
+  }
+
+  .lens-decision-origin-name {
+    color: var(--lens-text-secondary);
+  }
+
+  .lens-decision-origin-link {
+    padding: 0;
+    border: 0;
+    background: none;
+    color: var(--lens-accent);
+    font: inherit;
+    cursor: pointer;
+  }
+
+  .lens-decision-origin-link:hover {
+    text-decoration: underline;
+  }
+
+  .lens-decision-origin-link:focus-visible {
+    outline: 2px solid var(--lens-border-focus);
+    outline-offset: 1px;
+    border-radius: var(--lens-radius-xs);
+  }
+
   /* An open decision the user can act on: the original project board's card. */
   .lens-decision-card {
     display: grid;
@@ -2242,6 +2282,8 @@
 
   .lens-projects-tabs button {
     position: relative;
+    flex: none;
+    white-space: nowrap;
     min-height: 2.5rem;
     border: 0;
     background: transparent;
@@ -2256,7 +2298,7 @@
   .lens-projects-tabs button[aria-selected="true"]::after {
     position: absolute;
     right: 0;
-    bottom: -1px;
+    bottom: 0;
     left: 0;
     height: 1px;
     background: var(--lens-text-primary);
@@ -2283,6 +2325,7 @@
   .lens-projects-dashboard-inner[data-project] > .lens-projects-tab-row {
     margin-block: 0 var(--lens-space-4);
     min-block-size: 42px;
+    flex-wrap: nowrap;
   }
 
   /* Off Overview, the project's actions sit at the tab row's end. */
@@ -2293,7 +2336,10 @@
 
   .lens-projects-tab-row > .lens-projects-tabs {
     min-width: 0;
-    flex-wrap: wrap;
+    flex: 1 1 auto;
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    gap: var(--lens-space-3);
     margin-top: 0;
     border-bottom: 0;
   }

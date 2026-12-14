@@ -348,6 +348,15 @@ export type ProjectCommentDeliverySource = {
 };
 
 export type ProjectIntegrationRenderProps = {
+  /** Expanded project manager integration only. An instruction is always reviewed before launch. */
+  agentLaunch?: Readonly<{
+    projectName: string;
+    folders: readonly { id: string; label: string; path: string }[];
+    request?: { id: string; action: "launch" | "link"; initialPrompt: string };
+    onConsumed?(id: string): void;
+    onThreads?(name: string): void;
+    recentDiscussions?: readonly { id: string; title: string; ref: string; open(): void }[] | null;
+  }>;
   mode: "summary" | "expanded";
   projectId: string;
   runtimeLinks: readonly ProjectIntegrationRuntimeLink[];

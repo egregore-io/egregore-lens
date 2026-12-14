@@ -13,7 +13,10 @@ export type LensSuggestion = {
 export type LensChatViewModel = {
   activeProvider?: string | null;
   bootError: string | null;
+  canBranch?: boolean;
+  branchDisabledReason?: string;
   canRewind: boolean;
+  rewindDisabledReason?: string;
   chatId: string;
   draft: string;
   inFlight: boolean;
@@ -64,7 +67,10 @@ export function chatContractToViewModel(
   return {
     activeProvider,
     bootError: contract.core.lifecycle.bootError,
-    canRewind: history.available,
+    canBranch: history.available && (history.canBranch ?? true),
+    branchDisabledReason: history.available ? history.branchDisabledReason : history.reason,
+    canRewind: history.available && (history.canRewind ?? true),
+    rewindDisabledReason: history.available ? history.rewindDisabledReason : history.reason,
     chatId: contract.core.identity.chatId,
     draft: contract.core.composer.draft ?? "",
     inFlight: contract.core.lifecycle.inFlight,

@@ -1,7 +1,7 @@
 // The Overview's Actionables, wired: the host's one actionables source fed
 // with what the page already reads (the project's tickets, its open
 // decisions, its ticket comment threads), the block at the very top of the
-// Action Board widget, and where a row opens: a ticket in the right rail, a
+// Action Board widget, and where a row opens: a ticket in the overlay, a
 // decision as its answer card in the single centralized OverlayHost modal
 // (T-639 Step 6: no local createPortal), a question at its comment (the ticket
 // opened at that thread).
@@ -163,11 +163,10 @@ export function OverviewActionablesBlock({ actionables, decisions, onOpenActionB
     };
   }, [ownerId]);
 
-  const open = (item: Actionable, from: Element | null, ticketTarget: TicketOpenTarget = "rail") => {
+  const open = (item: Actionable, from: Element | null, ticketTarget: TicketOpenTarget = "popup") => {
     const target = item.target;
     if (target.kind === "ticket") {
-      // The board's own action, like the list, the board and the widget: the rail (reopened when
-      // closed), swapping its ticket tab. No board to take it: the rail through the layout.
+      // Prefer a loaded ticket; otherwise resolve the reference through the overlay host.
       if (openTicketAnywhere(target.taskId, ticketTarget, from) !== "fallback") return;
       if (ticketTarget === "popup" && target.ref && openReferenceOverlay({ kind: "ticket", alias: target.ref })) return;
       if (target.ref && openTaskTab) openTaskTab(target.ref);

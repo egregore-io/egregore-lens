@@ -374,3 +374,48 @@ mounted by one marked line in `projectWorkspaces.tsx`; styles in
   a stale assignment, refusals, truncation and the filter, Refresh, a
   failing provider, `worktree_of`, re-read on a changed card, mounted only
   under repos.
+
+## First visit and creation (T-1138)
+
+Desktop Projects may run `projects.discover_project_setup` on a first visit
+or when asked. Results are suggestions only. The host checks for a short
+fixed list of launchers on PATH, without executing them or inspecting
+logins. It samples visible, immediate, non-symlink directories under
+`~/Projects`. Suggestions are ephemeral, never enrolled automatically,
+and unavailable on a mobile connection. The local choice to skip setup
+does not create a project, change settings or start an agent.
+
+`projects.create_project` takes the required name plus optional purpose,
+cover name, color and icon. The host checks normalized name uniqueness in
+the insert transaction. The cover is stored as project metadata. Folders
+chosen at creation are linked individually after creation by the link verb
+above. A retry keeps the returned project ID and skips successful links.
+The internal project library stays separate from the attached sources.
+
+## Center themes (T-1138)
+
+Settings stores each tab’s selection in the current project's
+`metadata.appearance`. Control Center defaults to Horizon, Nerve Center
+to Spotlight, Threads to Conversation and Jobs to Comfortable. Each
+selection has a named layout, accent and card finish. Lens default uses
+the current global theme tokens. Reset applies to the selected tab alone.
+The Jobs layout changes the presentation of the existing Action Board
+project view. Action Board still owns the tickets and its view switcher.
+An optional Control Center widget list includes each supported widget once
+in reading order with a full or half width. Narrow panes use a single column.
+
+A version 1 JSON bundle contains a name, an appearance and optional page
+templates. Older bundles with only Control and Nerve selections leave
+the receiving project’s Jobs and Threads settings intact. Older stored
+projects inherit Lens defaults for missing tabs. Only named choices are valid. Reject unknown fields, arbitrary
+CSS, duplicate template slugs and incomplete widget lists. Imported data
+stays in the current project's preview until explicit acceptance. Editing
+the JSON requires a fresh preview before acceptance. Staging a template
+is a separate create-only write subject to the Nerve Center review rules.
+
+On apply, refresh the captured project. Refuse a changed revision, an
+archived project or a departed visit. When writing appearance or cover,
+`projects.update_project` also checks the supplied `expected_metadata`
+against the stored object and the status revision in the same conditional
+write. A concurrent change leaves the newer settings intact. Cancel
+discards the preview and resetting one tab leaves the others unchanged.

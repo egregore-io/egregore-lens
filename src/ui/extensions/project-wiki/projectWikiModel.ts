@@ -1,4 +1,6 @@
 import type { ProjectDocSummary } from "@/ui/extensions/host";
+import { BUILT_IN_TEMPLATES } from "./nerveHomeApi";
+import { NERVE_SECTIONS, NERVE_SECTION_IDS, type NerveSectionId } from "./sections";
 
 export type ProjectWikiKind = "plans" | "docs" | "reports";
 export type ProjectWikiView = { mode: "index" } | { mode: "doc"; slug: string };
@@ -136,4 +138,139 @@ function normalizedCount(value: unknown): number {
         : 0;
   if (!Number.isFinite(numeric)) return 0;
   return Math.floor(numeric);
+}
+
+// --- Nerve Center sections (iteration 6, C-033 to C-038) -------------------
+
+/** Words a page may use for a seeded section (id, label, singular). */
+const SECTION_WORDS = new Map<string, NerveSectionId>([
+  ...NERVE_SECTIONS.flatMap((section) => [
+    [section.id, section.id] as const,
+    [section.label.toLowerCase(), section.id] as const,
+  ]),
+  ["brief", "briefs"],
+  ["report", "reports"],
+  ["plan", "plans"],
+  ["spec", "specs"],
+  ["design", "specs"],
+  ["designs", "specs"],
+  ["runbook", "documents"],
+  ["contract", "documents"],
+  ["runbooks", "documents"],
+  ["contracts", "documents"],
+  ["decision", "decisions"],
+  ["rca", "rcas"],
+  ["document", "documents"],
+]);
+
+function seededSectionFromWord(value: unknown): NerveSectionId | null {
+  if (typeof value !== "string") return null;
+  return SECTION_WORDS.get(value.trim().toLowerCase()) ?? null;
+}
+
+function headerText(doc: ProjectDocSummary, key: string): string {
+  const value = doc.header?.[key];
+  if (Array.isArray(value)) return String(value[0] ?? "").trim();
+  return typeof value === "string" ? value.trim() : "";
+}
+
+/**
+ * The section a page belongs to. Its own `section:` header first (a project's
+ * own section shows as written), then its `template:`, then where it lives:
+ * plans and reports are their own sections, other reference material goes into Documents.
+ */
+export function nerveSectionOfDoc(doc: ProjectDocSummary): string {
+  // The backend's own reading of the header (A2: `section` on every summary), then the header itself.
+  const fromBackend = (doc as { section?: unknown }).section;
+  const declared = (typeof fromBackend === "string" ? fromBackend.trim() : "") || headerText(doc, "section");
+  if (declared) return seededSectionFromWord(declared) ?? declared;
+  const template = headerText(doc, "template").toLowerCase();
+  if (template) {
+    const builtIn = BUILT_IN_TEMPLATES.find(
+      (entry) => entry.id === template || template.startsWith(`${entry.id}-`),
+    );
+    if (builtIn?.section) return builtIn.section;
+  }
+  if (doc.kind === "plans") return "plans";
+  if (doc.kind === "reports" || doc.kind === "inbox") return "reports";
+  const byCategory = seededSectionFromWord(doc.category);
+  if (byCategory) return byCategory;
+  return "documents";
+}
+
+/**
+ * Who a row names: the page's file owner, else its `author:` header shown the
+ * same way (Plank, design answer 2). The backend resolves it (`page_owner`),
+ * so an owner Owner cleared names nobody. Without that answer: the header's
+ * `owner:`, else `author:`. Null when nobody is named.
+ */
+export function nerveDocOwner(doc: ProjectDocSummary): string | null {
+  if (doc.page_owner_source) return doc.page_owner?.trim() || null;
+  const owner = doc.owner?.trim();
+  if (owner) return owner;
+  return headerText(doc, "author") || null;
+}
+
+/** Every page once (by path), newest first. */
+export function flattenNerveDocs(
+  lists: ReadonlyArray<readonly ProjectDocSummary[] | null | undefined>,
+): ProjectDocSummary[] {
+  const byPath = new Map<string, ProjectDocSummary>();
+  for (const list of lists) {
+    for (const doc of list ?? []) {
+      if (!byPath.has(doc.path)) byPath.set(doc.path, doc);
+    }
+  }
+  return [...byPath.values()].sort((left, right) => right.updated_at - left.updated_at);
+}
+
+/**
+ * Pages per section: the seeded seven in order (each present even with no
+ * pages), then any project's own sections the pages name, in the order met.
+ */
+export function groupNerveDocsBySection(
+  docs: readonly ProjectDocSummary[],
+  sectionIds: readonly string[] = NERVE_SECTION_IDS,
+): Map<string, ProjectDocSummary[]> {
+  const groups = new Map<string, ProjectDocSummary[]>(sectionIds.map((id) => [id, []]));
+  for (const doc of docs) {
+    const section = nerveSectionOfDoc(doc);
+    const list = groups.get(section);
+    if (list) list.push(doc);
+    else groups.set(section, [doc]);
+  }
+  return groups;
+}
+
+/** The pages in one section ("all" keeps every page). */
+export function filterNerveDocs(
+  docs: readonly ProjectDocSummary[],
+  section: string,
+): ProjectDocSummary[] {
+  return section === "all" ? [...docs] : docs.filter((doc) => nerveSectionOfDoc(doc) === section);
+}
+
+/** Owners and authors of the pages, most recently active first. Past writers need history (Part B). */
+export function nerveContributors(docs: readonly ProjectDocSummary[]): string[] {
+  const seen = new Set<string>();
+  const names: string[] = [];
+  for (const doc of [...docs].sort((left, right) => right.updated_at - left.updated_at)) {
+    for (const name of [nerveDocOwner(doc), ...(doc.contributors ?? [])]) {
+    if (!name) continue;
+    const key = name.toLocaleLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    names.push(name);
+    }
+  }
+  return names;
+}
+
+/** "triage writes here", "triage and Plank write here", "triage, Plank and 3 others write here". */
+export function nerveContributorsLine(names: readonly string[]): string {
+  if (!names.length) return "";
+  if (names.length === 1) return `${names[0]} writes here`;
+  if (names.length === 2) return `${names[0]} and ${names[1]} write here`;
+  const others = names.length - 2;
+  return `${names[0]}, ${names[1]} and ${others} ${others === 1 ? "other" : "others"} write here`;
 }

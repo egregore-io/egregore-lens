@@ -1,10 +1,9 @@
 import { describe, expect, it } from "vitest";
 import type { PersistedActionItem } from "@/runtime/types/projects";
 import {
-  buildMockupApprovalUpdate,
+  buildMockupApprovalLink,
   deriveMockupState,
   findTicketByIdOrRef,
-  formatApprovalUpdateNote,
   normalizeMockupPath,
   readMockupApproval,
   sameMockupFamily,
@@ -148,43 +147,17 @@ describe("deriveMockupState", () => {
   });
 });
 
-describe("buildMockupApprovalUpdate", () => {
-  it("preserves existing metadata, writes flat primitive approval keys, and sets expected guards + note", () => {
-    const now = new Date("2026-12-06T12:34:56.000Z");
-    const item = ticket({
-      metadata: {
-        mockup_path: "/work/mockups/notify-v1a.html",
-        custom_flag: true,
-        priority_rank: 2,
-      },
-    });
-
-    expect(formatApprovalUpdateNote("notify", "v1b", now)).toBe("Approved notify v1b · 2026-12-06");
-    expect(
-      buildMockupApprovalUpdate(item, {
-        path: "/work/mockups/notify-v1b.html",
-        name: "notify",
-        versionLabel: "v1b",
-        sourceHash: "h1b",
-        now,
-      }),
-    ).toEqual({
-      patch: {
-        metadata: {
-          mockup_path: "/work/mockups/notify-v1a.html",
-          custom_flag: true,
-          priority_rank: 2,
-          mockup_approved_path: "/work/mockups/notify-v1b.html",
-          mockup_approved_version: "v1b",
-          mockup_approved_hash: "h1b",
-          mockup_approved_at: "2026-12-06T12:34:56.000Z",
-        },
-      },
-      options: {
-        expectedProjectId: "proj-1",
-        expectedUpdatedAt: 1700000000,
-        updateNote: "Approved notify v1b · 2026-12-06",
-      },
+describe("buildMockupApprovalLink", () => {
+  it("writes one versioned typed approval with revision guards, not unrelated ticket metadata", () => {
+    const item = ticket({metadata:{ private:"not copied" }});
+    expect(buildMockupApprovalLink(item, {
+      path:"/work/mockups/notify-v1b.html", versionLabel:"v1b", sourceHash:"h1b",
+      now:new Date("2026-12-06T12:34:56.000Z"),
+    })).toEqual({
+      fromId:item.id, kind:"documented_by", toType:"document",
+      toRef:"/work/mockups/notify-v1b.html", toVersion:"v1b",
+      expectedProjectId:"proj-1", expectedUpdatedAt:1700000000,
+      metadata:{ docType:"mockup", docKind:"mockup", approved:true, sourceHash:"h1b", approvedAt:"2026-12-06T12:34:56.000Z" },
     });
   });
 });
@@ -216,6 +189,14 @@ describe("ticketsAttachingMockup", () => {
   it("finds the ticket a newer version inherits from a file attached in the same <topic>-mockups folder", () => {
     const matches = ticketsAttachingMockup(`${folder}/signup-v2.html`, [attached("uuid-1108", `${folder}/signup-v1.html`)], [primaryTicket, secondaryTicket]);
     expect(matches.map((item) => item.ref)).toEqual(["T-1108"]);
+  });
+
+  it("inherits a typed Board mock-up from the topic folder but ignores removed links", () => {
+    const link = { id:"l", fromId:primaryTicket.id, kind:"documented_by", toType:"document", toRef:folder+"/signup-v1.html",
+      toVersion:"v1", state:"active", metadata:{docKind:"mockup"}, createdAt:1, updatedAt:1 };
+    const linked = { ...primaryTicket, boardLinks:[link] };
+    expect(ticketsAttachingMockup(folder+"/signup-v2.html", [], [linked])).toEqual([linked]);
+    expect(ticketsAttachingMockup(folder+"/signup-v2.html", [], [{...linked, boardLinks:[{...link,state:"pruned"}]}])).toEqual([]);
   });
 
   it("prefers the ticket with the exact file attached over a folder match", () => {

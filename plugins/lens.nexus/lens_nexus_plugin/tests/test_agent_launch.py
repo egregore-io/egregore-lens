@@ -590,3 +590,32 @@ def test_agent_launch_without_name_returns_the_a_handle(monkeypatch):
         "name": "a_s_generated",
         "sessionId": "s_generated",
     }
+
+
+def test_project_launch_keeps_reviewed_gateway_through_metadata_write(monkeypatch):
+    backend = NexusBackend(_Host())
+    marker = object()
+    calls = []
+
+    async def capture(url, **kw):
+        assert url == "https://gateway.example"
+        assert kw["expected_source_generation"] == "view-1"
+        return None, url, marker
+
+    async def submit(path, body, **kw):
+        calls.append((path, kw["captured_scope"]))
+        assert "expectedGatewayUrl" not in body
+        return {"sessionId": "s_alpha"}
+
+    monkeypatch.setattr(backend, "_captured_source", capture)
+    monkeypatch.setattr(backend, "_post_json", submit)
+    monkeypatch.setattr(backend, "_patch_json", submit)
+    result = _run(backend.agent_launch(NexusAgentLaunchArgs(
+        kind="codex", name="Alpha", project="Atlas",
+        expectedGatewayUrl="https://gateway.example", expectedSourceGeneration="view-1",
+    ), object()))
+    assert result.session_id == "s_alpha"
+    assert calls == [
+        ("/api/v1/agents", ("https://gateway.example", marker)),
+        ("/api/v1/agents/Alpha/metadata", ("https://gateway.example", marker)),
+    ]

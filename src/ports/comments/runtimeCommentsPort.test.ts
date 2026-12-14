@@ -717,6 +717,14 @@ describe("comments port: file-reader comments", () => {
     expect(thread.location).toMatchObject({ contentHash, startLine: 36, endLine: 38 });
   });
 
+  it("keeps a page component's kind from open through listing the saved thread", async () => {
+    const tag = { startLine: 20, endLine: 22, anchor: '<TicketClose id="T-603">', block: "component" as const };
+    await port.openThread({ kind: "file", path, placement: tag });
+    expect(wire("comments.thread_open")[0].subject).toMatchObject({ block: "component" });
+    const [{ thread }] = (await port.listThreads({ kind: "file", path })).threads;
+    expect(thread.location).toMatchObject({ block: "component", startLine: 20, endLine: 22 });
+  });
+
   it("refuses a file thread without the lines it is about, before any call", async () => {
     await expect(port.openThread({ kind: "file", path })).rejects.toMatchObject({ code: "invalid" });
     expect(wire("comments.thread_open")).toEqual([]);
@@ -837,4 +845,16 @@ describe("comments port: decision subjects", () => {
     });
     expect(backend.comments.threads.size).toBe(0);
   });
+});
+
+it("projects recorded agent mentions for filtering without exposing delivery addresses", async () => {
+  const thread = await port.openThread(taskSubject);
+  backend.comments.storeEntry(thread.id, {
+    body: "Question",
+    metadata: { v: 1, mentions: [{
+      label: "Timber", recipient: { project_id: "p1", kind: "nexus-agent", source: "gateway", target_id: "agent1" },
+    }] },
+  });
+  const page = await port.listEntries(thread.id);
+  expect(page.entries[0].agentMentions).toEqual([{ projectId: "p1", label: "Timber" }]);
 });

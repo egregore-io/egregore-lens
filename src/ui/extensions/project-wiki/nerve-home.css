@@ -1,0 +1,676 @@
+/* Nerve Center home and sections (iteration 6, lane A1). Starts empty; nothing moves here from project-wiki.css. */
+@layer lens-features {
+  /* The tab sizes its own layout: at narrow widths the section strip leads. */
+  .lens-nerve-shell {
+    container: lens-nerve / inline-size;
+    gap: var(--lens-space-3);
+  }
+
+  .lens-nerve-home,
+  .lens-nerve-section {
+    display: grid;
+    gap: var(--lens-space-4);
+    inline-size: 100%;
+    max-inline-size: 64rem;
+    margin-inline: auto;
+    padding: var(--lens-space-4) var(--lens-space-4) var(--lens-space-6);
+    min-inline-size: 0;
+  }
+
+  .lens-nerve-button-icon,
+  .lens-nerve-row-icon {
+    inline-size: 14px;
+    block-size: 14px;
+    flex: none;
+  }
+
+  .lens-nerve-row-icon {
+    color: var(--lens-text-secondary);
+  }
+
+  .lens-nerve-count {
+    color: var(--lens-text-muted);
+    font-family: var(--lens-font-mono);
+    font-size: var(--lens-text-xs);
+    font-weight: 400;
+  }
+
+  .lens-nerve-sr-only {
+    position: absolute;
+    inline-size: 1px;
+    block-size: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+
+  .lens-nerve-card {
+    border: 1px solid var(--lens-border-subtle);
+    border-radius: var(--lens-radius-lg);
+    background: var(--lens-bg-tertiary);
+  }
+
+  /* --- Section strip: the spine's stand-in at narrow widths ---------- */
+
+  .lens-nerve-strip {
+    display: none;
+    flex-wrap: wrap;
+    gap: var(--lens-space-1);
+    padding: var(--lens-space-3) var(--lens-space-4) 0;
+  }
+
+  @container lens-nerve (max-width: 900px) {
+    .lens-nerve-strip {
+      display: flex;
+    }
+  }
+
+  .lens-nerve-strip-item {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--lens-space-1);
+    padding: var(--lens-space-1) var(--lens-space-2);
+    border: 1px solid var(--lens-border-subtle);
+    border-radius: var(--lens-radius-pill);
+    background: transparent;
+    color: var(--lens-text-secondary);
+    font-size: var(--lens-text-xs);
+    white-space: nowrap;
+    cursor: pointer;
+  }
+
+  .lens-nerve-strip-item:hover {
+    background: var(--lens-bg-hover);
+    color: var(--lens-text-primary);
+  }
+
+  .lens-nerve-strip-item[aria-current="page"] {
+    border-color: var(--lens-accent-ring);
+    background: var(--lens-accent-wash);
+    color: var(--lens-text-primary);
+  }
+
+  /* --- Header (C-028) ------------------------------------------------ */
+
+  .lens-nerve-home-head,
+  .lens-nerve-section-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: var(--lens-space-3);
+  }
+
+  .lens-nerve-home-head .lens-project-wiki-title {
+    font-family: var(--lens-font-display);
+    font-size: var(--lens-text-xl);
+    font-weight: 500;
+  }
+
+  .lens-nerve-home-acts {
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--lens-space-1);
+  }
+
+  .lens-nerve-home-acts .lens-nerve-folder {
+    margin: 0;
+  }
+
+  /* --- Search and who writes here (C-029, C-030) --------------------- */
+
+  .lens-nerve-search-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--lens-space-3);
+  }
+
+  .lens-nerve-search {
+    display: flex;
+    flex: 1 1 18rem;
+    align-items: center;
+    gap: var(--lens-space-2);
+    min-inline-size: 0;
+    padding: var(--lens-space-2) var(--lens-space-3);
+    border: 1px solid var(--lens-border-subtle);
+    border-radius: var(--lens-radius-md);
+    background: var(--lens-surface-inset);
+    color: var(--lens-text-muted);
+  }
+
+  .lens-nerve-search:focus-within {
+    border-color: var(--lens-border-focus);
+  }
+
+  .lens-nerve-search input {
+    flex: 1 1 auto;
+    min-inline-size: 0;
+    border: 0;
+    background: transparent;
+    color: var(--lens-text-primary);
+    font-size: var(--lens-text-sm);
+    outline: none;
+  }
+
+  .lens-nerve-search-clear {
+    display: inline-flex;
+    padding: 0;
+    border: 0;
+    background: none;
+    color: var(--lens-text-muted);
+    cursor: pointer;
+  }
+
+  .lens-nerve-avatar {
+    inline-size: 18px;
+    block-size: 18px;
+    flex: none;
+    border-radius: var(--lens-radius-sm);
+  }
+
+  .lens-nerve-plan-rows ul,
+  .lens-nerve-doc-list,
+  .lens-nerve-section-rows,
+  .lens-nerve-catalogue {
+    display: grid;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+
+  .lens-nerve-recent-main {
+    display: grid;
+    gap: var(--lens-space-0);
+    min-inline-size: 0;
+  }
+
+  .lens-nerve-row-time {
+    color: var(--lens-text-muted);
+    font-family: var(--lens-font-mono);
+    font-size: var(--lens-text-xs);
+    white-space: nowrap;
+  }
+
+  .lens-nerve-row-title {
+    min-inline-size: 0;
+    overflow: hidden;
+    color: var(--lens-text-primary);
+    font-size: var(--lens-text-sm);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .lens-nerve-row-snippet {
+    min-inline-size: 0;
+    overflow: hidden;
+    color: var(--lens-text-secondary);
+    font-size: var(--lens-text-xs);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .lens-nerve-quiet {
+    margin: 0;
+    color: var(--lens-text-muted);
+    font-size: var(--lens-text-sm);
+  }
+
+  .lens-nerve-last-writer {color:var(--lens-text-secondary);font-size:var(--lens-text-xs)}
+  .lens-nerve-changes {white-space:nowrap;font-family:var(--lens-font-mono);font-size:var(--lens-text-xs);color:var(--lens-danger)}
+  .lens-nerve-changes b {color:var(--lens-good)}
+  /* --- Pages list with section pills (C-036, C-037) ------------------ */
+
+  .lens-nerve-docs {
+    display: grid;
+    gap: var(--lens-space-2);
+    min-inline-size: 0;
+  }
+
+  .lens-nerve-docs-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--lens-space-2);
+  }
+
+  .lens-nerve-pills {
+    display: inline-flex;
+    flex-wrap: wrap;
+    gap: var(--lens-space-1);
+  }
+
+  .lens-nerve-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--lens-space-1);
+    padding: var(--lens-space-1) var(--lens-space-3);
+    border: 1px solid var(--lens-border-subtle);
+    border-radius: var(--lens-radius-pill);
+    background: transparent;
+    color: var(--lens-text-secondary);
+    font-size: var(--lens-text-xs);
+    white-space: nowrap;
+    cursor: pointer;
+  }
+
+  .lens-nerve-pill b {
+    color: var(--lens-text-muted);
+    font-weight: 400;
+  }
+
+  .lens-nerve-pill[aria-pressed="true"] {
+    border-color: var(--lens-border-strong);
+    background: var(--lens-bg-active);
+    color: var(--lens-text-primary);
+  }
+
+  .lens-nerve-doc-row,
+  .lens-nerve-section-row {
+    display: grid;
+    align-items: center;
+    gap: var(--lens-space-3);
+    inline-size: 100%;
+    padding: var(--lens-space-2) var(--lens-space-4);
+    border: 0;
+    background: transparent;
+    color: var(--lens-text-primary);
+    text-align: start;
+    cursor: pointer;
+  }
+
+  .lens-nerve-doc-row {
+    grid-template-columns: 18px minmax(0, 1fr) auto 3.5rem 14px;
+  }
+
+  .lens-nerve-section-row {
+    grid-template-columns: 14px minmax(0, 1fr) auto minmax(0, 9rem) 3.5rem 14px;
+  }
+
+  .lens-nerve-doc-list > li + li,
+  .lens-nerve-section-rows > li + li {
+    border-top: 1px solid var(--lens-border-subtle);
+  }
+
+  .lens-nerve-doc-row:hover,
+  .lens-nerve-section-row:hover {
+    background: var(--lens-bg-hover);
+  }
+
+  .lens-nerve-row-time {
+    text-align: end;
+  }
+
+  .lens-nerve-row-chevron {
+    inline-size: 14px;
+    block-size: 14px;
+    color: var(--lens-text-muted);
+  }
+
+  .lens-nerve-section-chip,
+  .lens-nerve-read-chip {
+    padding: var(--lens-space-0) var(--lens-space-2);
+    border: 1px solid var(--lens-border-subtle);
+    border-radius: var(--lens-radius-sm);
+    color: var(--lens-text-secondary);
+    font-family: var(--lens-font-mono);
+    font-size: var(--lens-text-xs);
+    white-space: nowrap;
+  }
+
+  .lens-nerve-read-chip[data-state="new"],
+  .lens-nerve-read-chip[data-state="changed"] {
+    border-color: var(--lens-accent-ring);
+    color: var(--lens-text-primary);
+  }
+
+  .lens-nerve-owner {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--lens-space-1);
+    min-inline-size: 0;
+  }
+
+  .lens-nerve-owner-name {
+    min-inline-size: 0;
+    overflow: hidden;
+    color: var(--lens-text-secondary);
+    font-size: var(--lens-text-xs);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  @container lens-nerve (max-width: 520px) {
+    .lens-nerve-doc-row {
+      grid-template-columns: 18px minmax(0, 1fr) 3.5rem;
+    }
+
+    .lens-nerve-doc-row .lens-nerve-section-chip,
+    .lens-nerve-doc-row .lens-nerve-row-chevron,
+    .lens-nerve-section-row .lens-nerve-owner-name,
+    .lens-nerve-section-row .lens-nerve-row-chevron {
+      display: none;
+    }
+
+    .lens-nerve-section-row {
+      grid-template-columns: 14px minmax(0, 1fr) auto auto 3.5rem;
+    }
+  }
+
+  .lens-nerve-empty {
+    display: grid;
+    justify-items: center;
+    gap: var(--lens-space-2);
+    padding: var(--lens-space-5) var(--lens-space-4);
+    color: var(--lens-text-secondary);
+    font-size: var(--lens-text-sm);
+    text-align: center;
+  }
+
+  .lens-nerve-empty b {
+    color: var(--lens-text-primary);
+    font-weight: 500;
+  }
+
+  .lens-nerve-empty-icon {
+    inline-size: 18px;
+    block-size: 18px;
+    color: var(--lens-text-muted);
+  }
+
+  .lens-nerve-error {
+    padding: var(--lens-space-2) var(--lens-space-3);
+    border: 1px solid var(--lens-danger);
+    border-radius: var(--lens-radius-md);
+    color: var(--lens-text-primary);
+    font-size: var(--lens-text-xs);
+  }
+
+  /* --- A section's landing (C-038) ----------------------------------- */
+
+  .lens-nerve-crumb {
+    display: flex;
+    align-items: center;
+    gap: var(--lens-space-2);
+    color: var(--lens-text-muted);
+    font-size: var(--lens-text-xs);
+  }
+
+  .lens-nerve-crumb-link {
+    padding: 0;
+    border: 0;
+    background: none;
+    color: var(--lens-text-secondary);
+    font: inherit;
+    cursor: pointer;
+  }
+
+  .lens-nerve-crumb-link:hover {
+    color: var(--lens-text-primary);
+    text-decoration: underline;
+  }
+
+  .lens-nerve-section-heading {
+    display: grid;
+    gap: var(--lens-space-1);
+    min-inline-size: 0;
+  }
+
+  .lens-nerve-section-title {
+    margin: 0;
+    font-family: var(--lens-font-display);
+    font-size: var(--lens-text-xl);
+    font-weight: 500;
+  }
+
+  .lens-nerve-section-facts {
+    margin: 0;
+    color: var(--lens-text-secondary);
+    font-size: var(--lens-text-sm);
+  }
+
+  .lens-nerve-subhead {
+    margin: 0 0 var(--lens-space-2);
+    color: var(--lens-text-secondary);
+    font-size: var(--lens-text-xs);
+    font-weight: 500;
+  }
+
+  .lens-nerve-inbox-row {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto auto;
+    align-items: center;
+    gap: var(--lens-space-3);
+    padding: var(--lens-space-2) var(--lens-space-4);
+  }
+
+  /* --- Dialogs (C-039, C-040, C-041) --------------------------------- */
+
+  .lens-nerve-dialog {
+    display: grid;
+    inline-size: min(44rem, 100%);
+    max-block-size: min(46rem, 100%);
+    grid-template-rows: auto minmax(0, 1fr) auto;
+  }
+
+  .lens-nerve-dialog .lens-modal-titlebar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--lens-space-2);
+    padding: var(--lens-space-3) var(--lens-space-4);
+    border-bottom: 1px solid var(--lens-border-subtle);
+  }
+
+  .lens-nerve-dialog-title {
+    display: inline-flex;
+    align-items: baseline;
+    gap: var(--lens-space-2);
+    margin: 0;
+    color: var(--lens-text-primary);
+    font-size: var(--lens-text-sm);
+    font-weight: 500;
+  }
+
+  .lens-nerve-dialog-sub {
+    color: var(--lens-text-muted);
+    font-size: var(--lens-text-xs);
+    font-weight: 400;
+  }
+
+  .lens-nerve-dialog-body {
+    display: grid;
+    align-content: start;
+    gap: var(--lens-space-3);
+    min-block-size: 0;
+    overflow: auto;
+    padding: var(--lens-space-4);
+  }
+
+  .lens-nerve-catalogue-row {
+    display: grid;
+    grid-template-columns: 14px minmax(7rem, 1fr) repeat(3, minmax(0, auto));
+    align-items: center;
+    gap: var(--lens-space-3);
+    inline-size: 100%;
+    padding: var(--lens-space-2);
+    border: 0;
+    border-radius: var(--lens-radius-md);
+    background: transparent;
+    color: var(--lens-text-primary);
+    font-size: var(--lens-text-sm);
+    text-align: start;
+    cursor: pointer;
+  }
+
+  button.lens-nerve-catalogue-row:hover {
+    background: var(--lens-bg-hover);
+  }
+
+  .lens-nerve-catalogue-row[data-static] {
+    grid-template-columns: minmax(6rem, auto) minmax(0, 1fr) repeat(2, minmax(0, auto));
+    cursor: default;
+  }
+
+  .lens-nerve-catalogue-name {
+    display: inline-flex;
+    align-items: baseline;
+    gap: var(--lens-space-2);
+    min-inline-size: 0;
+  }
+
+  .lens-nerve-catalogue-fact,
+  .lens-nerve-catalogue-desc {
+    min-inline-size: 0;
+    color: var(--lens-text-secondary);
+    font-size: var(--lens-text-xs);
+  }
+
+  .lens-nerve-catalogue-fact {
+    white-space: nowrap;
+  }
+
+  .lens-nerve-dialog-note {
+    margin: 0;
+    color: var(--lens-text-secondary);
+    font-size: var(--lens-text-xs);
+    line-height: var(--lens-line-relaxed);
+  }
+
+  .lens-nerve-howto {
+    color: var(--lens-text-secondary);
+    font-size: var(--lens-text-xs);
+  }
+
+  .lens-nerve-howto summary {
+    color: var(--lens-text-primary);
+    cursor: pointer;
+  }
+
+  .lens-nerve-howto ol {
+    display: grid;
+    gap: var(--lens-space-1);
+    margin: var(--lens-space-2) 0 0;
+    padding-inline-start: var(--lens-space-5);
+    line-height: var(--lens-line-relaxed);
+  }
+
+  .lens-nerve-dialog-foot {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--lens-space-2);
+    padding: var(--lens-space-3) var(--lens-space-4);
+    border-top: 1px solid var(--lens-border-subtle);
+  }
+
+  .lens-nerve-dialog-reason {
+    color: var(--lens-text-muted);
+    font-size: var(--lens-text-xs);
+  }
+
+  .lens-nerve-dialog-acts {
+    display: inline-flex;
+    gap: var(--lens-space-2);
+  }
+
+  .lens-nerve-template-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(11rem, 1fr));
+    gap: var(--lens-space-2);
+  }
+
+  .lens-nerve-template-tile {
+    display: grid;
+    align-content: start;
+    gap: var(--lens-space-1);
+    padding: var(--lens-space-3);
+    border: 1px solid var(--lens-border-subtle);
+    border-radius: var(--lens-radius-lg);
+    background: var(--lens-bg-tertiary);
+    color: var(--lens-text-secondary);
+    font-size: var(--lens-text-xs);
+    text-align: start;
+    cursor: pointer;
+  }
+
+  .lens-nerve-template-tile b {
+    color: var(--lens-text-primary);
+    font-size: var(--lens-text-sm);
+    font-weight: 500;
+  }
+
+  .lens-nerve-template-tile:hover {
+    background: var(--lens-bg-hover);
+  }
+
+  .lens-nerve-template-tile[data-on] {
+    border-color: var(--lens-accent-ring);
+    background: var(--lens-accent-wash);
+  }
+
+  .lens-nerve-create-fields {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: var(--lens-space-3);
+  }
+
+  .lens-nerve-field {
+    display: grid;
+    gap: var(--lens-space-1);
+    min-inline-size: 0;
+    color: var(--lens-text-secondary);
+    font-size: var(--lens-text-xs);
+  }
+
+  .lens-nerve-field i {
+    color: var(--lens-text-muted);
+    font-style: normal;
+  }
+
+  .lens-nerve-field-wide {
+    grid-column: 1 / -1;
+  }
+
+  .lens-nerve-input-mono {
+    font-family: var(--lens-font-mono);
+  }
+
+  .lens-nerve-select {
+    min-block-size: 2rem;
+    padding: 0 var(--lens-space-2);
+    border: 1px solid var(--lens-border-default);
+    border-radius: var(--lens-radius-control);
+    background: var(--lens-surface-control);
+    color: var(--lens-text-primary);
+    font-size: var(--lens-text-sm);
+  }
+
+  @media (max-width: 759px) {
+    .lens-nerve-create-fields {
+      grid-template-columns: minmax(0, 1fr);
+    }
+
+    .lens-nerve-catalogue-row,
+    .lens-nerve-catalogue-row[data-static] {
+      grid-template-columns: 14px minmax(0, 1fr);
+    }
+
+    .lens-nerve-catalogue-row[data-static] {
+      grid-template-columns: minmax(0, 1fr);
+    }
+
+    .lens-nerve-catalogue-fact,
+    .lens-nerve-catalogue-desc {
+      grid-column: 2;
+      white-space: normal;
+    }
+
+    .lens-nerve-catalogue-row[data-static] > * {
+      grid-column: 1;
+    }
+  }
+}

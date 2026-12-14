@@ -1,23 +1,13 @@
-import type { ActionItemUpdate, BoardEvent } from "@/runtime/types/projects";
+import type { ActionItemUpdate, BoardEvent, BoardActivityEvent } from "@/runtime/types/projects";
 
 /** §10.11. Hook summaries arrive pre-redacted and condensed by their producer.
  * Never stringify the event payload or take arbitrary tool input as summary. */
-export interface TicketEvent {
-  eventId: string;
-  timestampMs: number;
-  agentId: string;
-  kind: string;
-  summary: string;
-  detailLines?: string[];
-  exitCode?: number;
-  durationMs?: number;
-  testTotals?: { passed: number; failed: number };
-}
+export type TicketEvent = BoardActivityEvent;
 
 export const filters = ["All", "Edits", "Commands", "Tests", "Git", "Builds"] as const;
 export function activityGroup(kind: string) {
   if (/^(file\.(edit|write)|doc\.upsert)$/.test(kind)) return "Edits";
-  if (/^(command|shell|tool\.command)(\.|$)/.test(kind)) return "Commands";
+  if (kind === "cmd.exec" || /^(command|shell|tool\.command)(\.|$)/.test(kind)) return "Commands";
   if (/^test(\.|$)/.test(kind)) return "Tests";
   if (/^git\./.test(kind)) return "Git";
   if (/^build(\.|$)/.test(kind)) return "Builds";
@@ -43,6 +33,14 @@ function boardRow(event: BoardEvent): TicketEvent | null {
       return { ...base, kind: type, summary: [field(payload, "verdict"), field(payload, "body")].filter(Boolean).join(" · ") };
     case "item.created":
       return { ...base, kind: type, summary: "Ticket created" };
+    case "inbox.queued": {
+      // Acknowledged by the inbox transaction, not inferred from skipInbox:
+      // coalescing with urgent notices may still have bypassed the inbox.
+      const recipient = field(payload, "recipientId");
+      if (payload.queuedInInbox !== true || payload.itemId !== event.key || !recipient ||
+          !field(payload, "rule").split(",").includes("assigned")) return null;
+      return { ...base, kind: type, summary: `Assignment to ${recipient} · queued in inbox` };
+    }
     case "item.assigned":
     case "item.reassigned": {
       const owner = field(payload.after, "owner");
@@ -97,9 +95,21 @@ export function ticketEvents(
     else rows.set(row.eventId, row);
   }
   for (const tool of tools) {
-    if (!activityGroup(tool.kind)) continue;
-    const eventId = "tool:" + tool.eventId;
-    rows.set(eventId, { ...tool, eventId });
+    const { eventId: id, kind, timestampMs, agentId, summary, detailLines, exitCode, durationMs, testTotals } = tool;
+    const group = activityGroup(kind);
+    if (!group || !id || !Number.isFinite(timestampMs) || !summary) continue;
+    // Only the producer's condensed fields belong in the display projection.
+    // A hook envelope may also carry raw input, output or receipt data.
+    const eventId = "tool:" + id;
+    const row: TicketEvent = {
+      eventId, kind, timestampMs, agentId,
+      summary: group === "Commands" ? summary.slice(0, 240) : summary,
+    };
+    if (detailLines?.length) row.detailLines = detailLines;
+    if (exitCode != null) row.exitCode = exitCode;
+    if (durationMs != null) row.durationMs = durationMs;
+    if (testTotals) row.testTotals = { passed: testTotals.passed, failed: testTotals.failed };
+    rows.set(eventId, row);
   }
   return [...rows.values()].sort((a, b) => b.timestampMs - a.timestampMs);
 }

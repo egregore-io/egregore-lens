@@ -3,6 +3,7 @@ import type { UnlistenFn } from "@tauri-apps/api/event";
 import type * as Ipc from "./implementations/tauriCommands";
 import type * as Domain from "./implementations/tauriDomains";
 import type * as SkillFiles from "./implementations/projectSkillFiles";
+import type * as ProjectDocs from "./implementations/projectDocs";
 import type * as ArtifactServer from "./transports/electronArtifactServer";
 
 export type LensRuntimeKind =
@@ -99,6 +100,7 @@ export interface LensThemesRuntime {
 
 export interface LensProjectsRuntime {
   list: typeof Domain.listProjects;
+  discover?: typeof Domain.discoverProjectSetup;
   create: typeof Domain.createProject;
   get: typeof Domain.getProject;
   update: typeof Domain.updateProject;
@@ -107,6 +109,28 @@ export interface LensProjectsRuntime {
   writeDoc: typeof Domain.writeProjectDoc;
   promoteDoc: typeof Domain.promoteProjectDoc;
   indexDocs: typeof Domain.indexProjectDocs;
+  /** Iteration 6 Nerve Center pages: search inside one project's pages (C-029). */
+  searchDocs: typeof ProjectDocs.searchProjectDocs;
+  /** The project's sections (sections.json, seeded with the six; C-038). */
+  readSections: typeof ProjectDocs.readProjectSections;
+  addSection: typeof ProjectDocs.addProjectSection;
+  /** Rename, hide or show a section, or change its template. */
+  updateSection: typeof ProjectDocs.updateProjectSection;
+  /** Built-in and project page templates (C-039). */
+  listPageTemplates: typeof ProjectDocs.listProjectPageTemplates;
+  /** Write a template into a section under a free name (C-040). */
+  createPage: typeof ProjectDocs.createProjectPage;
+  /** Read receipts for the one local person (C-043). */
+  listPageReads: typeof ProjectDocs.listProjectPageReads;
+  markPageRead: typeof ProjectDocs.markProjectPageRead;
+  pageHistory: typeof ProjectDocs.readProjectPageHistory;
+  pageDiff: typeof ProjectDocs.readProjectPageDiff;
+  statistics: typeof ProjectDocs.readProjectStatistics;
+  pageInventory: typeof ProjectDocs.readProjectPageInventory;
+  enrollPages: typeof ProjectDocs.enrollProjectPages;
+  reviewTemplate: typeof ProjectDocs.reviewProjectPageTemplate;
+  /** Decision alias -> pages citing it (C-075). */
+  decisionBacklinks: typeof ProjectDocs.readProjectDecisionBacklinks;
   readDashboardLayout: typeof Domain.readProjectDashboardLayout;
   writeDashboardLayout: typeof Domain.writeProjectDashboardLayout;
   /** A project's skill file (lens-projects or role-<role id>) with its versions (T-646). */
@@ -148,8 +172,17 @@ export interface LensProjectsRuntime {
 }
 
 export interface LensActionItemsRuntime {
+  searchBoardItems?(args: { query: string; projectId?: string; limit: number }): Promise<{
+    matches: Array<{ itemId: string; passage: string; highlight?: string }>;
+  }>;
+  generateBoardReport?(args: ({ itemId: string } | { projectId: string }) & {
+    kind: "report" | "technical" | "post_mortem" | "review_failure" | "stale_test" | "24_hour";
+  }): Promise<{ path: string; warnings: string[] }>;
   list: typeof Domain.listActionItems;
   create: typeof Domain.createActionItem;
+  createWithLinks?: typeof Domain.createBoardItemWithLinks;
+  movePlanning?: typeof Domain.moveBoardPlanning;
+  reorderTodo?: typeof Domain.reorderBoardTodo;
   update: typeof Domain.updateActionItem;
   delete: typeof Domain.deleteActionItem;
   listAssociations: typeof Domain.listActionItemAssociations;
@@ -160,8 +193,23 @@ export interface LensActionItemsRuntime {
   updateLink: typeof Domain.updateActionItemLink;
   removeLink: typeof Domain.removeActionItemLink;
   listUpdates?: typeof Domain.listActionItemUpdates;
+  getSyncConfig?: typeof Domain.getSyncConfig;
+  setSyncConfig?: typeof Domain.setSyncConfig;
+  getClosePolicy?: typeof Domain.getClosePolicy;
+  setClosePolicy?: typeof Domain.setClosePolicy;
   listBoardLinks?: typeof Domain.listBoardLinks;
+  addBoardLink?: typeof Domain.addBoardLink;
+  getNudgePause?: typeof Domain.getNudgePause;
+  setNudgePause?: typeof Domain.setNudgePause;
   listBoardEvents?: typeof Domain.listBoardEvents;
+  listBoardActivity?: typeof Domain.listBoardActivity;
+  removeBoardLink?: typeof Domain.removeBoardLink;
+  startBoardItem?: typeof Domain.startBoardItem;
+  pauseBoardItem?: typeof Domain.pauseBoardItem;
+  closeBoardItem?: typeof Domain.closeBoardItem;
+  requestBoardSwitch?: typeof Domain.requestBoardSwitch;
+  listBoardUnattributed?: typeof Domain.listBoardUnattributed;
+  resolveBoardUnattributed?: typeof Domain.resolveBoardUnattributed;
   listReviewRounds?: typeof Domain.listReviewRounds;
   addUpdate?: typeof Domain.addActionItemUpdate;
   listTracks: typeof Domain.listActionTracks;

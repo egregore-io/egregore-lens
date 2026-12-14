@@ -3,11 +3,12 @@ import { useCallback } from "react";
 import { TASK_DISCUSSION_RESOLVER_ID, taskDiscussionRefs } from "@/ports/extensions/taskDiscussionTarget";
 import type { LayoutPort } from "@/ports/layout/LayoutPort";
 import { useLayoutPort, useLayoutPortOptional } from "@/stores/workbench/layout";
+import { isSlotStateAllowed } from "@/stores/workbench/layout/viewSlotLocks";
 import { isPhoneWorkbench } from "@/stores/workbench/layout/phoneFilesDrawer";
 import type { SurfaceOpenInput } from "@/ui/workbench/protocol";
 import { buildExtensionSurfaceOpenInputs } from "@/stores/extensions/extensionStore";
 import { registerChatPaneBindingResolver } from "@/ui/workbench/protocol/chatPaneBinding";
-import { findLeaf, findSurfaceRegion } from "@/ui/workbench/protocol/layoutReducer";
+import { findLeaf, findSurfaceRegion, surfaceIdsInTree } from "@/ui/workbench/protocol/layoutReducer";
 import { regionHasExclusiveOccupant } from "@/ui/workbench/protocol/surfaceCardinality";
 
 /** C40 discussions have a durable message address but no runtime session. */
@@ -37,10 +38,7 @@ function openPhoneTicket(layout: LayoutPort, input: SurfaceOpenInput) {
   return true;
 }
 
-/**
- * Open a task (`T-24`) in a right-panel tab of its own, the same door a task
- * discussion opens through, with no comment thread selected.
- */
+/** Ordinary ticket references use the default pane target. */
 export function useOpenTaskTab(): (taskRef: string) => void {
   const layout = useLayoutPort();
   return useCallback((taskRef: string) => openTaskTab(layout, taskRef), [layout]);
@@ -54,10 +52,9 @@ export function useOpenTaskTabOptional(): ((taskRef: string) => void) | null {
 }
 
 /** The same door without a hook (a reference opened from any surface that has the layout). */
-export function openTaskTab(layout: LayoutPort, taskRef: string): void {
-  // T-910 (Owner 2026-12-09, superseding the right-rail rule of 2026-11-25):
-  // a ticket opens as a tab in the pane right of the current one, or, when
-  // it is already open anywhere, its tab is focused where it is and flashes.
+export function openTaskTab(layout: LayoutPort, taskRef: string, target?: "rail"): void {
+  // Board selections name the rail even before there is a tab to replace.
+  // References retain T-910 placement and existing tickets still focus in place.
   const refs = taskDiscussionRefs({ taskRef });
   const [input] = refs
     ? buildExtensionSurfaceOpenInputs({
@@ -74,7 +71,22 @@ export function openTaskTab(layout: LayoutPort, taskRef: string): void {
   }
   if (input && layout.openTab && !regionHasExclusiveOccupant(layout.state, "main")) {
     if (layout.state.maximized) layout.restoreMaximizedSurface();
-    layout.openTab(input);
+    if (target) {
+      // Board startup parks its exclusive detail companion in previousTree.
+      // Release only that hidden placeholder or the rail will float the ticket.
+      const { regions: { right }, surfaces } = layout.state;
+      if (right.mode === "closed" && input.surfaceId && !surfaces[input.surfaceId]) {
+        const parked = surfaceIdsInTree(right.previousTree ?? null);
+        const detail = parked.length === 1 ? surfaces[parked[0]!] : undefined;
+        if (detail?.extensionId === ACTION_BOARD_EXTENSION_ID &&
+            detail.extensionSurfaceId === "action-board-detail" && detail.regionClaim === "exclusive" &&
+            isSlotStateAllowed("right", true)) {
+          layout.restoreRegion("right");
+          layout.closeSurface(detail.id);
+        }
+      }
+      layout.openTab(input, { target });
+    } else layout.openTab(input);
     notifyTicketRailOpened();
     return;
   }
@@ -159,7 +171,7 @@ export function openTaskDiscussionSide(
  * caller opened before): the same tab position becomes the new task, so
  * clicking ticket after ticket swaps one tab instead of piling up tabs.
  * When `replacing` is gone, floating, not a task tab, or already this task,
- * it is the ordinary door (`openTaskTab`). Returns the task tab's surface id.
+ * request the rail through `openTaskTab`. Returns the task tab's surface id.
  */
 export function openTaskTabReplacing(layout: LayoutPort, taskRef: string, replacing: string | null): string | null {
   const refs = taskDiscussionRefs({ taskRef });
@@ -179,7 +191,7 @@ export function openTaskTabReplacing(layout: LayoutPort, taskRef: string, replac
   const region = old ? state.regions[old.regionAffinity] : undefined;
   if (!old || floating || old.chatBinding?.resolverId !== TASK_DISCUSSION_RESOLVER_ID || !region ||
       (region.id !== "right" && region.id !== "main") || state.maximized || state.surfaces[input.surfaceId]) {
-    openTaskTab(layout, refs.taskRef);
+    openTaskTab(layout, refs.taskRef, "rail");
     return input.surfaceId;
   }
   if (region.id !== "main" && region.mode !== "open") layout.restoreRegion(region.id);

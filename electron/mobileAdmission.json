@@ -1,8 +1,8 @@
 {
   "maxRequests": 48,
   "globalRequests": 64,
-  "extraReads": ["nexus.models", "nexus.status", "nexus.rail_unread", "sessions.list", "profiles.list", "nexus.voice_models", "build_queue.runs"],
-  "ticketReads": ["projects.action_item_associations_list", "projects.action_item_updates_list", "comments.threads_list", "board.links_list", "board.review_rounds_list", "board.events_list"],
+  "extraReads": ["nexus.models", "nexus.status", "nexus.rail_unread", "sessions.list", "profiles.list", "nexus.voice_models", "build_queue.runs", "build_queue.chip", "board.unattributed_list", "board.close_policy_get", "board.sync_config_get"],
+  "ticketReads": ["projects.action_item_associations_list", "projects.action_item_updates_list", "comments.threads_list", "board.links_list", "board.review_rounds_list", "board.events_list", "board.activity_list"],
   "maxSends": 16,
   "sendControls": ["writeImageAttachment", "writeFileAttachment", "sessions.stop_send"],
   "sendCommands": [

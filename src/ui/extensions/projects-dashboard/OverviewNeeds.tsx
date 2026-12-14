@@ -2,6 +2,7 @@ import { SubjectDiscussionProvider } from "@/ui/extensions/host";
 import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { MessageSquareWarning } from "lucide-react";
 import { PanelSurface } from "@/ui/design/patterns";
+import { Button } from "@/ui/design/primitives";
 import { ProjectNeedEmpty, ProjectNeedHeading, ProjectNeedReceipt, ProjectNeedRow } from "./ProjectNeedPresentation";
 import {
   currentActionItemsVisit,
@@ -106,6 +107,11 @@ export function useOverviewNeeds({
 }
 
 type OverviewNeedsView = ReturnType<typeof useOverviewNeeds>;
+export function ProjectNeedsTab(props: Input) {
+  const needs = useOverviewNeeds(props);
+  return <OverviewNeeds needs={needs} full />;
+}
+
 function NeedRow({
   row,
   receipt,
@@ -128,8 +134,26 @@ function NeedRow({
   </ProjectNeedRow>;
 }
 
-export function OverviewNeeds({ needs }: { needs: OverviewNeedsView }) {
+const PREVIEW_SIZE = 5;
+
+export function OverviewNeeds({ needs, full = false, phone = false, onSeeAll }: {
+  needs: OverviewNeedsView; full?: boolean; phone?: boolean; onSeeAll?(): void;
+}) {
   const [expanded, setExpanded] = useState<string | null>(null);
+  const [showAll, setShowAll] = useState(false);
+  const limit = phone ? 3 : PREVIEW_SIZE;
+  const canExpand = !full && needs.count > limit;
+  const preview = canExpand && !showAll;
+  // Match WaitingAgentGroup's oldest-first order before slicing. Receipts are
+  // not open asks: always retain Undo, even for actions below the fold.
+  const requests = preview && needs.requests.length > limit
+    ? [...needs.requests].sort((a, b) => a.openedAtMs - b.openedAtMs).slice(0, limit)
+    : needs.requests;
+  const receipts = new Map(needs.receipts.map(receipt => [receipt.row.key, receipt]));
+  let remaining = limit - requests.length;
+  const rows = preview
+    ? needs.rows.filter(row => receipts.has(row.key) || remaining-- > 0)
+    : needs.rows;
   const requestPrefix = "request/";
   const committed = !!expanded && needs.receipts.some((receipt) => receipt.row.key === expanded);
   useEffect(() => {
@@ -137,22 +161,24 @@ export function OverviewNeeds({ needs }: { needs: OverviewNeedsView }) {
   }, [committed]);
   return (
     <SubjectDiscussionProvider><PanelSurface variant="flush" className="project-need-panel pov-needs" role="region" aria-label="Needs you">
-      <ProjectNeedHeading variant="widget" count={needs.count} partial={needs.unknown} leading={<MessageSquareWarning aria-hidden="true"/>}/>
+      <ProjectNeedHeading variant="widget" count={needs.count} partial={needs.unknown}
+        leading={!phone && <MessageSquareWarning aria-hidden="true"/>}
+        action={onSeeAll && <Button variant="ghost" size="sm" aria-label="See all needs" onClick={onSeeAll}>See all</Button>}/>
       <WaitingAgentGroup
-        requests={needs.requests}
+        requests={requests}
         openKey={expanded?.startsWith(requestPrefix) ? expanded.slice(requestPrefix.length) : null}
         onOpenChange={(key) => setExpanded(key ? requestPrefix + key : null)}
       />
-      {!!needs.rows.length && <NeedsYouGroupHeading kind="decisions" count={needs.count - needs.requests.length} />}
-      {needs.rows.length ? (
+      {!!rows.length && (!phone || !!requests.length) && <NeedsYouGroupHeading kind="decisions" count={rows.length - receipts.size} />}
+      {rows.length ? (
         <ul>
-          {needs.rows.map((row) => (
+          {rows.map((row) => (
             <NeedRow
               key={row.key}
               row={row}
               open={expanded === row.key}
               decisions={needs.decisions}
-              receipt={needs.receipts.find((r) => r.row.key === row.key)}
+              receipt={receipts.get(row.key)}
               now={needs.now}
               toggle={() => setExpanded(expanded === row.key ? null : row.key)}
             />
@@ -167,6 +193,10 @@ export function OverviewNeeds({ needs }: { needs: OverviewNeedsView }) {
               : "Nothing needs you"}
         </ProjectNeedEmpty>
       )}
+      {canExpand && !phone && <Button variant="ghost" size="xs" aria-expanded={showAll}
+        onClick={() => setShowAll(!showAll)}>
+        {showAll ? "Show fewer" : "Show all " + needs.count}
+      </Button>}
     </PanelSurface></SubjectDiscussionProvider>
   );
 }

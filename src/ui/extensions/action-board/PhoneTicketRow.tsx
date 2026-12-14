@@ -1,12 +1,13 @@
-import { useEffect, useId, useState } from "react";
-import { usePhoneOverlay, usePhonePreview } from "@/lib/phoneHistory";
+import { useEffect, useState } from "react";
+import { usePhonePreview } from "@/lib/phoneHistory";
 import { lensRuntimeVisit } from "@/runtime";
-import { CheckCircle2, ChevronRight, ListTodo, PanelsTopLeft, RotateCcw, Sparkles } from "lucide-react";
+import { CheckCircle2, ChevronRight, ListTodo, RotateCcw, Sparkles } from "lucide-react";
 import { PhoneSheet } from "@/ui/design/primitives/PhoneSheet";
 import { usePhoneLayout, usePhonePeekGesture } from "@/ui/design/utils/phonePeek";
 import { isTicketClosed } from "@/ui/extensions/host";
 import { actionDisplayTitle, statusLabel, type ActionItem } from "./actionBoardModel";
 import { descriptionPreviewText } from "./taskDescriptionText";
+import { TicketLifecycle } from "./TicketLifecycle";
 import "./action-board-mobile.css";
 
 type RowActions = {
@@ -23,7 +24,6 @@ type RowActions = {
 export function usePhoneTicketRow({ item, enabled = true, onOpen, onCloseTicket, onReopenTicket, onMoveToIdeas }: RowActions) {
   const phone = usePhoneLayout();
   const [visit, setVisit] = useState<{ menu: boolean; from: HTMLElement } | null>(null);
-  const rowId = useId();
   const runtime = lensRuntimeVisit();
   const target = phone && enabled ? JSON.stringify(["ticket-row", runtime, item.egregoreProjectId, item.id]) : undefined;
   useEffect(() => { setVisit(null); }, [target]);
@@ -36,17 +36,8 @@ export function usePhoneTicketRow({ item, enabled = true, onOpen, onCloseTicket,
     go: onOpen,
     menu: (from) => setVisit({ menu: true, from }),
   });
-  // Both row primitives forward data attributes; the React id belongs to just
-  // this mount, while the history target can be reacquired on a fresh mount.
-  const gesture = { ...handlers, "data-phone-ticket-row": target ? rowId : undefined };
-  const restoreMenu = () => {
-    const from = document.querySelector<HTMLElement>(`[data-phone-ticket-row="${rowId}"]`);
-    if (!from || !target || runtime !== lensRuntimeVisit()) return false;
-    setVisit({ menu: true, from });
-    return true;
-  };
-  usePhonePreview(!!target && visit?.menu === false, close);
-  usePhoneOverlay(!!target && visit?.menu === true, restoreMenu, target && `menu:${target}`);
+  const gesture = handlers;
+  usePhonePreview(!!target && !!visit, close);
   if (!phone || !enabled || !visit) return { phone, gesture, sheet: null };
 
   const { from, menu } = visit;
@@ -59,10 +50,12 @@ export function usePhoneTicketRow({ item, enabled = true, onOpen, onCloseTicket,
       mark={<ListTodo aria-hidden="true" size={20} />}
       onClose={close}
     >
+      <p className="lens-board-phone-title">{actionDisplayTitle(item)}</p>
+      {item.description?.trim() && <p className="lens-board-phone-description">
+        {descriptionPreviewText(item.description.slice(0, 800)).slice(0, 400)}
+      </p>}
       {menu ? <>
-        <button type="button" className="lens-phone-sheet-action" onClick={() => setVisit({ menu: false, from })}>
-          <PanelsTopLeft aria-hidden="true" size={20} /> Peek
-        </button>
+        {item.status === "in_progress" && <TicketLifecycle item={item} />}
         <button type="button" className="lens-phone-sheet-action" onClick={open}>
           <ListTodo aria-hidden="true" size={20} /> Open ticket
         </button>
@@ -82,10 +75,6 @@ export function usePhoneTicketRow({ item, enabled = true, onOpen, onCloseTicket,
         )}
         <button type="button" className="lens-phone-sheet-cancel" onClick={close}>Cancel</button>
       </> : <>
-        <p className="lens-board-phone-title">{actionDisplayTitle(item)}</p>
-        {item.description?.trim() && <p className="lens-board-phone-description">
-          {descriptionPreviewText(item.description.slice(0, 800)).slice(0, 400)}
-        </p>}
         <button type="button" className="lens-phone-sheet-primary" onClick={open}>
           Open ticket <ChevronRight aria-hidden="true" size={20} />
         </button>

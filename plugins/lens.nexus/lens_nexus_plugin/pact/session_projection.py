@@ -174,6 +174,7 @@ def _turn_rows(turn: dict[str, Any]) -> list[dict[str, Any]]:
             message_id = _aux_value(aux, "message_id") or source_row_id
             fallback_id = str(component.get("id") or turn.get("id") or "")
             row_id = str(source_row_id or message_id or fallback_id)
+            turn_id = _aux_value(aux, "turn_id")
             rows.append(
                 {
                     "id": row_id,
@@ -181,6 +182,7 @@ def _turn_rows(turn: dict[str, Any]) -> list[dict[str, Any]]:
                     **({"occurrenceId": str(aux["occurrence_id"])}
                        if _aux_value(aux, "occurrence_id") else {}),
                     "messageId": str(message_id or row_id),
+                    **({"turnId": str(turn_id)} if turn_id else {}),
                     "streamEventId": _aux_value(aux, "stream_event_id"),
                     "sourceSeq": _aux_value(aux, "source_seq"),
                     "role": role,

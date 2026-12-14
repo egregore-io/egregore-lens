@@ -12,7 +12,7 @@ import {
   ListItemReplyScope,
   type ChatListItemReplies,
 } from "./ListItemReply";
-import { listItemMatches, type ListItemSourceText } from "./listItemSource";
+import { replyChipLabel, listItemMatches, type ListItemSourceText } from "./listItemSource";
 
 afterEach(cleanup);
 
@@ -188,4 +188,11 @@ describe("list item reply buttons", () => {
     expect(third.getAttribute("data-selected")).toBe("true");
     expect((await buttons())[0]!.getAttribute("data-selected")).toBeNull();
   });
+});
+
+it("keeps nested Markdown, code punctuation and long destinations out of reply chip markup", () => {
+  expect(replyChipLabel({ depth: 1, text: "- **T-1321,** the jump-to-latest button;" }))
+    .toBe("T-1321, the jump-to-latest button;");
+  expect(replyChipLabel({ depth: 2, text: "Context\n- [**View**](https://example.com/" + "a".repeat(100) + ") and `file_name`" }))
+    .toBe("View and file_name");
 });

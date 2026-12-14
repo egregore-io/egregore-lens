@@ -11,6 +11,7 @@ import { SessionStoreProvider } from "@/stores/session/sessions";
 import { WindowStoreProvider } from "@/stores/workbench/windows";
 import { WorkbenchEngineProvider } from "@/stores/workbench/engine";
 import { ControlRequestsHost } from "@/ui/features/chat/ControlRequests";
+import { PhoneBannerProvider } from "@/ui/features/notifications/PhoneBanner";
 import { ToastHost } from "@/ui/features/notifications/ToastHost";
 import { useHookRequestPluginActivation } from "@/plugin/registerManifestPlugins";
 import { useOpenWaitingAgentRequest } from "@/ui/extensions/projects-dashboard/waitingRequestNavigation";
@@ -82,8 +83,10 @@ export default function App() {
           <SessionStoreProvider>
             <TooltipProvider>
               <UsageMonitorHost />
-              <WorkbenchShell toasts={<WorkbenchToasts startBackgroundRequests />} />
-              <ControlRequestsHost />
+              <PhoneBannerProvider>
+                <WorkbenchShell toasts={<WorkbenchToasts startBackgroundRequests />} />
+                <ControlRequestsHost />
+              </PhoneBannerProvider>
             </TooltipProvider>
           </SessionStoreProvider>
         </WindowStoreProvider>

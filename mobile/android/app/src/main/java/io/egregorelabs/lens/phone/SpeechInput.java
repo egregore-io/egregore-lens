@@ -162,7 +162,10 @@ final class SpeechInput {
         @Override public void onReadyForSpeech(Bundle params) {
             if (active != this) return;
             if (!resumed || !allowed.getAsBoolean()) finish("error", "aborted");
-            else if (!stopping) reply.postMessage(request.response("ready", null));
+            else if (!stopping) {
+                timer.removeCallbacks(timeout); // Bound startup only, not active dictation.
+                reply.postMessage(request.response("ready", null));
+            }
         }
 
         @Override public void onError(int code) {

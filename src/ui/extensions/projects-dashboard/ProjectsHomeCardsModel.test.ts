@@ -34,7 +34,16 @@ describe("Projects Center card metrics and archive prompts", () => {
       { egregoreProjectId: "b", status: "in_review" },
       { egregoreProjectId: "a", status: "done", blocked: true },
       { egregoreProjectId: "a", status: "cancelled", blocked: true },
-    ])).toEqual({ review: 2, blocked: 2 });
+    ].map((row, id) => ({ ...row, id: String(id) })))).toEqual({ review: 2, blocked: 2, progress: 0, ready: 0, todo: 0, backlog: 0 });
+  });
+
+  it("separates active work and Ready from review without double-counting child tasks and ideas", () => {
+    const ticket = (id: string, status: string) => ({ id, status, egregoreProjectId: "a" });
+    expect(projectsHomeTicketCounts("a", [
+      ticket("1", "in_progress"), ticket("2", "ready"), ticket("3", "ready_for_pm"),
+      ticket("4", "ready_for_owner"), ticket("5", "in_review"),
+      { ...ticket("6", "in_progress"), parent_id: "1" }, { ...ticket("7", "in_review"), idea: true },
+    ])).toEqual({ progress: 1, review: 1, blocked: 0, ready: 2, todo: 0, backlog: 0 });
   });
 
   it("waits for five whole quiet days, observes recent activity and requires known idle presence", () => {

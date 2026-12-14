@@ -17,6 +17,7 @@ import {
   useSyncExternalStore,
 } from "react";
 import type { LayoutPort } from "@/ports/layout/LayoutPort";
+import { openReferenceOverlay } from "./chips/referenceOverlay";
 import { openTaskTab } from "@/plugin/taskDiscussionSideOpen";
 import { useLensRuntimeOptional, type LensRuntimeContract } from "@/runtime";
 import { useLayoutPortOptional } from "@/stores/workbench/layout";
@@ -53,12 +54,13 @@ import {
 
 type Navigator = { to(ref: ReturnType<typeof projectsDashboardViewRef>): void };
 
-// Core: a ticket opens its task in a right-panel tab of its own.
+// Non-chip references use the same overlay as chat; embedded hosts may lack one.
 const ticket = referenceKind("ticket");
 if (ticket) {
   registerReferenceKind({
     ...ticket,
     open(ref, context) {
+      if (openReferenceOverlay({ kind: "ticket", alias: ref.value })) return true;
       const layout = context.layout as LayoutPort | undefined;
       if (!layout) return false;
       openTaskTab(layout, ref.value);

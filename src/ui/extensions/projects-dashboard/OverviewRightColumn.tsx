@@ -1,3 +1,4 @@
+import { TrackDial } from "./ProjectHorizon";
 import { useEffect, useState, type ReactNode } from "react";
 import { egregoreChatEnabled } from "@/lib/buildFeatures";
 import { ChevronDown, ChevronUp, FileText, Folder, UserRound } from "lucide-react";
@@ -28,6 +29,7 @@ type AgentRow = {
 };
 export type OverviewFleet = {
   rows: AgentRow[];
+  linked?: (AgentRow & { role?: string | null })[];
   manager: AgentRow | null;
   working: number | null;
   partial: boolean;
@@ -68,6 +70,7 @@ export function useOverviewFleet({ projectId, detail, sessions, onOpenSession }:
   const managerLink = ref && links.find(link => link.project_id === projectId && link.id === ref.link_row_id &&
     link.kind === ref.kind && link.source === ref.source && link.target_id === ref.target_id);
   const rows: AgentRow[] = [];
+  const linked: NonNullable<OverviewFleet["linked"]> = [];
   let manager: AgentRow | null = null;
   for (const member of members) {
     const connected = member.state === "online";
@@ -80,6 +83,8 @@ export function useOverviewFleet({ projectId, detail, sessions, onOpenSession }:
       open: member.openable && (connected || member.state === "offline") ? () => open(member) : null,
     };
     if (member.linkId === managerLink?.id) manager = row;
+    if (manager === row) linked.unshift({ ...row, role: "Project manager" });
+    else linked.push({ ...row, role: member.jobRole });
     if (connected) rows.push(row);
   }
   // A saved conversation alone makes no claim about an idle agent.
@@ -96,7 +101,7 @@ export function useOverviewFleet({ projectId, detail, sessions, onOpenSession }:
     member.state === "unavailable" || member.state === "unresolved" || (member.state === "online" && !member.activity),
   );
   return {
-    rows, manager, working: working || (partial ? null : 0), partial,
+    rows, linked, manager, working: working || (partial ? null : 0), partial,
     active: rows.length || (sourceUnknown ? null : 0), sourceUnknown,
   };
 }
@@ -172,16 +177,19 @@ export function OverviewRightColumn({ projectId, fleet, actions, actionsUnavaila
 
 /** A project's tracks with their progress (Overview's Tracks panel, and the
  *  tracks under Active work & tracks at a glance). */
-export function OverviewTrackRows({ projectId, actions, actionsUnavailable, integrations = [] }: {
+export function OverviewTrackRows({ projectId, actions, actionsUnavailable, integrations = [], dial }: {
+  dial?: boolean;
   projectId: string; actions: readonly PersistedActionItem[]; actionsUnavailable: boolean;
   integrations?: readonly OwnedProjectIntegration[];
 }) {
   const TrackData = officialProjectIntegration(integrations, "action-board")?.integration.TrackData;
+  const empty = (message: string) => <>{dial && <h2>Tracked tickets</h2>}<EmptyState body={message} /></>;
   return <>
       {TrackData && !actionsUnavailable ? <TrackData>{({ tracks, status }) => {
-        if (status.state !== "current") return <EmptyState body="Track data unavailable." />;
+        if (status.state !== "current") return empty("Track data unavailable.");
         const groups = overviewTracks(projectId, tracks, actions);
-        if (!groups.length) return <EmptyState body="No tracks." />;
+        if (!groups.length) return empty("No tracks.");
+        if (dial) return <TrackDial groups={groups} />;
         return <><ul>{groups.map(group => {
           const known = `${group.done} done, ${group.review} in review, ${group.active} in progress, ${group.remaining} remaining`;
           const breakdown = group.unknown
@@ -196,6 +204,6 @@ export function OverviewTrackRows({ projectId, actions, actionsUnavailable, inte
         })}</ul>
         <div className="overview-track-legend">{trackLegend.map(([bucket, word]) =>
           <span key={bucket}><i data-kind={bucket} data-activity-tone={activityTone(trackStatus[bucket])} aria-hidden="true" />{word}</span>)}</div></>;
-      }}</TrackData> : <EmptyState body="Track data unavailable." />}
+      }}</TrackData> : empty("Track data unavailable.")}
   </>;
 }

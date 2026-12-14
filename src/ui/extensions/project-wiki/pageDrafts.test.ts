@@ -1,0 +1,117 @@
+// Page drafts and their save fences (iteration 6, Bravo's hold 3 finding 2).
+import { describe, expect, it } from "vitest";
+import { createPageDraftStore, pageDraftKey, pageEditRevision } from "./pageDrafts";
+import type { ProjectDoc } from "@/ui/extensions/host";
+
+const KEY = pageDraftKey("project-1", "/home/owner/project/.internal/docs/page.md");
+const BASE = { path: "/home/owner/project/.internal/docs/page.md", content: "base" } as ProjectDoc;
+
+describe("page save fences", () => {
+  it("one send at a time per page; only the send that took the fence releases it", () => {
+    const store = createPageDraftStore();
+    const first = store.beginSave(KEY, "A");
+    expect(first).not.toBeNull();
+    expect(store.beginSave(KEY, "B")).toBeNull();
+    store.endSave(KEY, first!.id + 1);
+    expect(store.fence(KEY)).toEqual(first);
+    store.endSave(KEY, first!.id);
+    expect(store.fence(KEY)).toBeUndefined();
+    const second = store.beginSave(KEY, "B");
+    // A late cleanup of the first send leaves the second send's fence alone.
+    store.endSave(KEY, first!.id);
+    expect(store.fence(KEY)).toEqual(second);
+  });
+
+  it("discarding the draft leaves a send's fence in place", () => {
+    const store = createPageDraftStore();
+    store.set(KEY, { text: "A", base: BASE, baseSource: "base", landed: false });
+    const fence = store.beginSave(KEY, "A");
+    store.set(KEY, undefined);
+    expect(store.get(KEY)).toBeUndefined();
+    expect(store.fence(KEY)).toEqual(fence);
+  });
+});
+
+describe("one editor per page", () => {
+  it("a second view cannot claim Edit; taking it over moves it; only the holder releases it", () => {
+    const store = createPageDraftStore();
+    const nerve = { id: "a", place: "nerve-center" } as const;
+    const tab = { id: "b", place: "own-tab" } as const;
+    expect(store.claimEditor(KEY, nerve)).toBe(true);
+    expect(store.claimEditor(KEY, tab)).toBe(false);
+    expect(store.editor(KEY)).toEqual(nerve);
+    store.takeEditor(KEY, tab);
+    expect(store.editor(KEY)).toEqual(tab);
+    store.releaseEditor(KEY, nerve.id);
+    expect(store.editor(KEY)).toEqual(tab);
+    store.releaseEditor(KEY, tab.id);
+    expect(store.editor(KEY)).toBeUndefined();
+  });
+});
+
+describe("the edit base by save lineage (hold 6)", () => {
+  const doc = (sha: string, updatedAt: number) => ({ ...BASE, sha256: sha, updated_at: updatedAt }) as ProjectDoc;
+
+  it("a read of exactly what a save replaced edits from the save, whatever the file times", () => {
+    const saved = doc("sha-A", 100);
+    expect(pageEditRevision(doc("sha-0", 100), [{ replaced: "sha-0", doc: saved }])).toBe(saved);
+    expect(pageEditRevision(doc("sha-0", 900), [{ replaced: "sha-0", doc: saved }])).toBe(saved);
+  });
+
+  it("a read of the save's result stays on it, and a newer outside change stands", () => {
+    const receipts = [{ replaced: "sha-0", doc: doc("sha-A", 100) }];
+    expect(pageEditRevision(doc("sha-A", 100), receipts).sha256).toBe("sha-A");
+    const outside = doc("sha-X", 1);
+    expect(pageEditRevision(outside, receipts)).toBe(outside);
+  });
+
+  it("follows a chain of saves, and a read with no hash stands", () => {
+    const b = doc("sha-B", 1);
+    const receipts = [
+      { replaced: "sha-0", doc: doc("sha-A", 1) },
+      { replaced: "sha-A", doc: b },
+    ];
+    expect(pageEditRevision(doc("sha-0", 1), receipts)).toBe(b);
+    const unhashed = { ...BASE } as ProjectDoc;
+    expect(pageEditRevision(unhashed, receipts)).toBe(unhashed);
+  });
+
+  it("conflict recovery clears the receipts", () => {
+    const store = createPageDraftStore();
+    store.recordSave(KEY, { replaced: "sha-0", doc: doc("sha-A", 1) });
+    expect(store.receipts(KEY)).toHaveLength(1);
+    store.clearReceipts(KEY);
+    expect(store.receipts(KEY)).toHaveLength(0);
+  });
+});
+
+describe("the edit base cannot cycle (hold 7)", () => {
+  const doc = (sha: string) => ({ ...BASE, sha256: sha, updated_at: 1 }) as ProjectDoc;
+  // Saves A -> B, then B -> A (a restore), then A -> C.
+  const restore = [
+    { replaced: "sha-A", doc: doc("sha-B") },
+    { replaced: "sha-B", doc: doc("sha-A") },
+    { replaced: "sha-A", doc: doc("sha-C") },
+  ];
+
+  it("from a stale A, A to B, B to A, A to C reaches C", () => {
+    expect(pageEditRevision(doc("sha-A"), restore).sha256).toBe("sha-C");
+  });
+
+  it("from a stale B, the same chain reaches C", () => {
+    expect(pageEditRevision(doc("sha-B"), restore).sha256).toBe("sha-C");
+  });
+
+  it("a no-op save A to A, then A to B, reaches B", () => {
+    const chain = [
+      { replaced: "sha-A", doc: doc("sha-A") },
+      { replaced: "sha-A", doc: doc("sha-B") },
+    ];
+    expect(pageEditRevision(doc("sha-A"), chain).sha256).toBe("sha-B");
+  });
+
+  it("a sha the chain never saw is an outside change: the read stands", () => {
+    const outside = doc("sha-X");
+    expect(pageEditRevision(outside, restore)).toBe(outside);
+  });
+});

@@ -7,6 +7,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
+  ProjectDetail,
   ProjectRepoBranchesResult,
   ProjectRepoWorktree,
   ProjectRuntimeLink,
@@ -22,6 +23,7 @@ const h = vi.hoisted(() => ({
   fleetCalls: [] as Array<string | null>,
 }));
 
+vi.mock("./ProjectSettings", () => ({ buildProfile: () => ({}) }));
 vi.mock("@/runtime", () => ({ useLensRuntimeOptional: () => h.runtime }));
 vi.mock("@/ui/extensions/host", () => ({ listRegisteredProjectIntegrations: () => h.integrations }));
 vi.mock("./useProjectLinkedFleet", () => ({
@@ -32,6 +34,8 @@ vi.mock("./useProjectLinkedFleet", () => ({
   },
 }));
 
+import { invalidateProjectBranches } from "./projectRepoReads";
+import { ProjectCodingFiles } from "./ProjectCodingFiles";
 import { ProjectReposPanel } from "./projectWorkspaces";
 import { RepoBranches, REPO_BRANCH_FILTER_THRESHOLD } from "./repoBranches";
 
@@ -173,6 +177,96 @@ function rowOf(list: HTMLElement, name: string): HTMLElement {
 }
 
 describe("RepoBranches", () => {
+  it("shares a read across panels and remounts without a time limit but revalidates when opened", async () => {
+    const one = renderBranches();
+    const two = renderBranches();
+    await waitFor(() => expect(screen.getAllByRole("button", { name: "Branches of lens: 4 branches" })).toHaveLength(2));
+    expect(repoBranches).toHaveBeenCalledTimes(1);
+    one.unmount();
+    two.unmount();
+    const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 86_400_000);
+    try {
+      renderBranches();
+      await open();
+    } finally {
+      clock.mockRestore();
+    }
+    expect(repoBranches).toHaveBeenCalledTimes(2);
+  });
+
+  it("retires a pending read when the same resource moves to a different path", async () => {
+    let finish!: (value: ProjectRepoBranchesResult) => void;
+    repoBranches.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    const view = renderBranches();
+    await waitFor(() => expect(repoBranches).toHaveBeenCalledOnce());
+    const moved = { ...lens, path: "/w/other" };
+    repoBranches.mockResolvedValueOnce(branchesResult({ path: moved.path }));
+    view.rerender(<RepoBranches workspace={moved} workspaces={[moved]} onLinkPath={view.onLinkPath} />);
+    await screen.findByRole("button", { name: "Branches of lens: 4 branches" });
+    await act(async () => finish(branchesResult({ branches: [], worktrees: [] })));
+    expect(screen.getByRole("button", { name: "Branches of lens: 4 branches" })).toBeTruthy();
+  });
+
+  it("invalidates on project workspace changes, not sibling projects or page reads", async () => {
+    renderBranches();
+    await screen.findByRole("button", { name: "Branches of lens: 4 branches" });
+    const changed = (detail: unknown) => new CustomEvent("lens:projects-refresh", { detail });
+    const apply = (event: Event) => invalidateProjectBranches(h.runtime as Parameters<typeof invalidateProjectBranches>[0], event);
+    await act(async () => {
+      apply(changed({ id: "p2", resource_removed: "repo" }));
+      apply(changed({ id: "p1", page_read: "plan.md" }));
+    });
+    expect(repoBranches).toHaveBeenCalledOnce();
+    await act(async () => {
+      const event = changed({ id: "p1", resource_updated: "r-lens" });
+      apply(event);
+      apply(event);
+    });
+    expect(repoBranches).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not reuse a failed branch lookup after a remount", async () => {
+    repoBranches.mockRejectedValueOnce(new Error("path does not exist: /w/lens"));
+    const view = renderBranches();
+    await screen.findByRole("button", { name: "Branches of lens: branches could not be read" });
+    view.unmount();
+    renderBranches();
+    await screen.findByRole("button", { name: "Branches of lens: 4 branches" });
+    expect(repoBranches).toHaveBeenCalledTimes(2);
+  });
+
+  it("defers collapsed Coding/Files branches and retries a missing repository", async () => {
+    repoBranches.mockRejectedValueOnce(new Error("path does not exist: /w/lens"));
+    repoBranches.mockResolvedValue(branchesResult({ worktrees: [] }));
+    const detail = { project: { id: "p1" }, resources: [lens] } as unknown as ProjectDetail;
+    render(<ProjectCodingFiles detail={detail} tickets={[]} openTicket={vi.fn()}>
+      <RepoBranches workspace={lens} workspaces={[lens]} onLinkPath={vi.fn()} />
+    </ProjectCodingFiles>);
+    expect((await screen.findByRole("alert")).textContent).toContain("Linked repository missing.");
+    expect(screen.queryByRole("button", { name: /^Branches of/ })).toBeNull();
+    expect(repoBranches).toHaveBeenCalledOnce();
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    expect(await screen.findByText("Worktrees · 0")).toBeTruthy();
+    fireEvent.click(screen.getByText("Linked folders"));
+    await screen.findByRole("button", { name: /^Branches of lens:/ });
+    expect(repoBranches).toHaveBeenCalledTimes(2);
+  });
+
+  it("invalidates a shared snapshot without accepting an older in-flight response", async () => {
+    let finish!: (value: ProjectRepoBranchesResult) => void;
+    repoBranches.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    renderBranches();
+    await waitFor(() => expect(repoBranches).toHaveBeenCalledOnce());
+    await act(async () => {
+      invalidateProjectBranches(h.runtime as Parameters<typeof invalidateProjectBranches>[0],
+        new CustomEvent("lens:projects-refresh", { detail: { id: "p1", runtime_link_removed: "link" } }));
+    });
+    await screen.findByRole("button", { name: "Branches of lens: 4 branches" });
+    await act(async () => finish(branchesResult({ branches: [], worktrees: [] })));
+    expect(screen.getByRole("button", { name: "Branches of lens: 4 branches" })).toBeTruthy();
+    expect(repoBranches).toHaveBeenCalledTimes(2);
+  });
+
   it("is collapsed to the count, read once for it, and reads nothing about agents", async () => {
     renderBranches();
     const toggle = await screen.findByRole("button", { name: "Branches of lens: 4 branches" });

@@ -82,16 +82,16 @@ describe("board views", () => {
     await waitFor(() => expect(screen.getByRole("button", { name: "Ideas: 1" })).toBeTruthy());
   });
 
-  it("the project toolbar holds search, the pills, Ideas, the views, the grouping and New ticket in one row", async () => {
+  it("the project toolbar holds search, the pills, Ideas, the views, the grouping and New ticket", async () => {
     render(<Bridge><div data-testid="project-tab"><ActionBoardProjectView projectId="p1" projectName="Project One" /></div></Bridge>);
     const toolbar = await waitFor(() => within(tab().getByRole("toolbar", { name: "Project One board" })));
     expect(toolbar.getByRole("textbox", { name: "Search tickets" })).toBeTruthy();
     await waitFor(() => expect(toolbar.getByRole("button", { name: "All: 2 counted" })).toBeTruthy());
     for (const name of [/need you/, /in review/, /blocked/, /stale/]) expect(toolbar.getByRole("button", { name })).toBeTruthy();
     expect(toolbar.getByRole("button", { name: "Ideas: 1" })).toBeTruthy();
-    for (const name of ["List", "Board", "Calendar"]) expect(toolbar.getByRole("button", { name })).toBeTruthy();
+    for (const name of ["List", "Board", "Calendar view"]) expect(toolbar.getByRole("button", { name })).toBeTruthy();
     expect(within(toolbar.getByRole("group", { name: "Group by" })).getAllByRole("button").map((b) => b.textContent))
-      .toEqual(["Status", "Stories", "Owner", "Priority"]);
+      .toEqual(["Status", "Stories", "Owner", "Priority", "Type"]);
     expect(toolbar.getByRole("button", { name: "New ticket" })).toBeTruthy();
     // The grouping belongs to the List only.
     fireEvent.click(toolbar.getByRole("button", { name: "Board" }));

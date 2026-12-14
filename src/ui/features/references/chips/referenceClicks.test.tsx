@@ -187,6 +187,15 @@ describe("a click never opens a split", () => {
     expect(calls.popup).toEqual([]);
   });
 
+  it("keeps Board navigation when an alternate click needs the alias lookup fallback", async () => {
+    render(<ProjectReferenceScope inActionBoard projectId="p1"><View text="See T-242" /></ProjectReferenceScope>);
+    await waitFor(() => expect(chip("ticket").dataset.chipState).toBe("ready"));
+    fireEvent.click(chip("ticket"), { ctrlKey: true });
+    await waitFor(() => expect(calls.popup).toHaveLength(1));
+    expect(ticketOpen.readTicketPopup()?.outsideBoard).toBeFalsy();
+    expect(calls.layout).toEqual([]);
+  });
+
   it("opens the ActionBoardTicketPopup modal (never pinning ReferencePeek) inside an ordinary docked ChatPanel despite its default rail preference", async () => {
     const prevResizeObserver = globalThis.ResizeObserver;
     globalThis.ResizeObserver = class {
@@ -219,7 +228,8 @@ describe("a click never opens a split", () => {
       expect(screen.queryByRole("dialog", { name: "T-242 preview" })).toBeNull();
       expect(calls.layout).toEqual([]);
 
-      // Keyboard focus still opens the hover peek, and clicking the chip dismisses it and opens the popup.
+      // Close the first modal before returning keyboard focus to the covered chat.
+      act(() => ticketOpen.closeTicketPopup({ restoreFocus: false }));
       act(() => chip("ticket").focus());
       await screen.findByRole("dialog", { name: "T-242 preview" }, { timeout: 2000 });
       expect(calls.layout).toEqual([]);
@@ -347,7 +357,7 @@ describe("the right-click menu, the same for every kind", () => {
     // T-910 r2: "Open as tab in main" (Owner) follows the rail open.
     expect(await menuOf(chip("ticket"))).toEqual(["Go to board", "Open in overlay", "Open in right rail", "Open as tab in main", "Copy link", "Copy id"]);
     pick("Go to board");
-    await settle();
+    await waitFor(() => expect(calls.to).toHaveLength(1));
     expect(calls.to).toEqual([expect.objectContaining({ extensionSurfaceId: "projects-dashboard", params: expect.objectContaining({ projectId: "p1", tab: "action-board" }) })]);
     expect(calls.layout).toEqual([["openSurface", "right"]]);
     expect(noSplit()).toBe(true);

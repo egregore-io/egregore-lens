@@ -1,0 +1,34 @@
+@layer lens-features {
+  .board-link-picker {
+    font-size:var(--lens-text-sm); color:var(--lens-text-primary);
+    margin-block:16px; min-width:0; overflow-wrap:anywhere;
+  }
+  .board-link-row, .board-link-tags { display:flex; align-items:center; flex-wrap:wrap; gap:8px; }
+  .ticket-aside > .board-link-picker { order:5; }
+  .board-link-row { justify-content:space-between; }
+  .board-link-row > button { color:var(--lens-project-blue); }
+  .board-link-picker :is(button,select) {
+    cursor:pointer; min-height:30px; max-width:100%; border-radius:6px; padding-inline:6px;
+  }
+  .board-link-picker button:hover { background:var(--lens-bg-hover); }
+  .board-link-tags { margin-top:8px; }
+  .board-link-tags button {
+    --tone:var(--lens-project-blue);
+    display:inline-flex; align-items:center; gap:6px; text-align:left;
+    background:color-mix(in srgb,var(--tone) 14%,transparent);
+    color:color-mix(in srgb,var(--tone) 46%,var(--lens-text-primary));
+  }
+  .board-link-tags button[data-kind="rca"] { --tone:var(--lens-project-orange); }
+  .board-link-tags button[data-kind="receipt"] { --tone:var(--lens-md-code); }
+  .board-link-tags button:is([data-kind="plan"],[data-kind="research"]) { --tone:var(--lens-tool-nexus); }
+  .board-link-tags button[data-kind="report"] { --tone:var(--lens-project-green); }
+  .board-link-tags button:is([data-kind="design"],[data-kind="mockup"]) { --tone:var(--lens-project-purple); }
+  .board-link-tags svg { height:14px; width:14px; flex:none; color:var(--tone); }
+  .board-link-tags svg:last-child, .board-link-picker small { color:var(--lens-text-secondary); }
+  .board-link-find { margin-top:8px; background:var(--lens-bg-secondary); border-radius:8px; padding:12px; }
+  .board-link-find select { min-width:0; background:var(--lens-bg-tertiary); color:inherit; }
+  .board-link-find input { width:100%; min-width:0; background:none; color:inherit; padding:6px; margin:8px 0; }
+  .board-link-results { max-height:12rem; overflow:auto; }
+  .board-link-results button { display:block; text-align:left; width:100%; white-space:normal; }
+  html[data-lens-phone] .board-link-picker :is(button,select,input) { min-height:44px; }
+}

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { LENS_PROJECTS_REFRESH_EVENT } from "@/lib/protocol";
 import { useLensRuntime } from "@/runtime";
-import type { ProjectRuntimeLink } from "@/runtime/types/projects";
+import type { ProjectRuntimeLink, ProjectDetail } from "@/runtime/types/projects";
 import {
   listRegisteredProjectIntegrations,
   registeredExtensionsRevision,
@@ -49,6 +49,7 @@ export function useProjectRuntimeLinks(
 
 /** The same links, with the re-read (for a writer that just changed them). */
 export function useProjectRuntimeLinkState(projectId: string | null): {
+  detail?: ProjectDetail;
   links: readonly ProjectRuntimeLink[];
   refresh(): void;
   loaded: boolean;
@@ -57,6 +58,7 @@ export function useProjectRuntimeLinkState(projectId: string | null): {
   const runtime = useLensRuntime();
   const [state, setState] = useState<{
     projectId: string | null;
+    detail?: ProjectDetail;
     links: readonly ProjectRuntimeLink[];
     sequence: number;
   }>({ projectId: null, links: NO_LINKS, sequence: 0 });
@@ -70,7 +72,7 @@ export function useProjectRuntimeLinkState(projectId: string | null): {
     runtime.projects.get(projectId).then(
       (detail) => {
         if (sequence !== request.current || detail?.project?.id !== projectId) return;
-        setState({ projectId, links: detail.runtime_links ?? NO_LINKS, sequence });
+        setState({ projectId, detail, links: detail.runtime_links ?? NO_LINKS, sequence });
       },
       () => { /* A failed read leaves the capture retired. */ },
     );
@@ -97,7 +99,7 @@ export function useProjectRuntimeLinkState(projectId: string | null): {
   const { sequence } = state;
   const loaded = matches && sequence !== 0 && request.current === sequence;
   const isCurrent = useCallback(() => loaded && request.current === sequence, [loaded, sequence]);
-  return { links: matches ? state.links : NO_LINKS, refresh, loaded, isCurrent };
+  return { detail: loaded ? state.detail : undefined, links: matches ? state.links : NO_LINKS, refresh, loaded, isCurrent };
 }
 
 export type ProjectLinkedFleet = {
@@ -125,17 +127,19 @@ export function useProjectLinkedFleetForProject(projectId: string | null): Proje
 
 /** The rail's entry point with the links themselves (agents and channels). */
 export function useProjectLinkedFleetAndLinks(projectId: string | null): ProjectLinkedFleet & {
+  detail?: ProjectDetail;
   links: readonly ProjectRuntimeLink[];
   refreshLinks(): void;
   loaded: boolean;
   isCurrent(): boolean;
 } {
-  const { links, refresh, loaded, isCurrent } = useProjectRuntimeLinkState(projectId);
+  const { links, detail, refresh, loaded, isCurrent } = useProjectRuntimeLinkState(projectId);
   const { members, open: openMember, hasFleetProvider } = useProjectLinkedFleet({ projectId, links });
   const open = useCallback((member: ProjectFleetLinkMember) => {
     if (isCurrent() && members.includes(member)) openMember(member);
   }, [isCurrent, members, openMember]);
   return {
+    detail,
     members: loaded ? members : NO_MEMBERS,
     links: loaded ? links : NO_LINKS,
     hasFleetProvider, open, refreshLinks: refresh, loaded, isCurrent,

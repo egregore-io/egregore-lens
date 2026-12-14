@@ -12,6 +12,20 @@ import {
   type ActionItem,
 } from "./actionBoardModel";
 
+it("matches projected work references and update text but not removed documents", () => {
+  const item = normalizeActionItem({ id: "t", title: "Work",
+    latestUpdate: { id: "u", kind: "note", body: "Staging verified", author: "bravo", createdAt: 23, auto: false },
+    boardLinks: [{ fromId:"t", state:"active", toRef:"specs/board.md" },
+      { fromId:"t", state:"pruned", toRef:"obsolete.md" }],
+  })!;
+  const find = (search: string) => filterActionItems([item], {
+    search, filter:"all", routeProject:"", routeProjectId:"",
+  });
+  expect(find("board.md")).toEqual([item]);
+  expect(find("staging")).toEqual([item]);
+  expect(find("obsolete")).toEqual([]);
+});
+
 describe("action item track normalisation", () => {
   it("keeps a stored trackId", () => {
     expect(normalizeActionItem({ id: "a1", trackId: "track-1" })?.trackId).toBe("track-1");
@@ -39,7 +53,7 @@ describe("action item track normalisation", () => {
     expect(updateCount).toBe(0);
     // Adapted (board successor 3, Bravo ruling (a)): a missing status stays missing (""), never an invented "todo".
     // A row from before time in status reads it from its last write (as the store does).
-    expect(rest).toEqual({ ...EMPTY_DRAFT, ...legacy, title: "Old row", status: "", statusChangedAt: 2 });
+    expect(rest).toEqual({ ...EMPTY_DRAFT, ...legacy, title: "Old row", status: "", statusChangedAt: 2, currentStep: null, sortOrder: null });
   });
 
   it("preserves derived association fields when served by the backend", () => {

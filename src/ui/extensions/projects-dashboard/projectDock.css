@@ -1,0 +1,126 @@
+@layer lens-features {
+  .lens-projects-dashboard-inner[data-project]:has(> .pc-dock),
+  .lens-projects-dashboard-inner[data-project]:has(> .lens-projects-tab-panel > .project-statistics) {
+    --pc-gutter: clamp(16px,3cqi,84px);
+    padding: 0;
+  }
+  .pc-dock + .lens-projects-tab-panel:is([data-control-layout],[data-nerve-layout]) { padding-block-start: clamp(14px,.81cqi,18px); }
+  .pc-dock + .lens-projects-tab-panel:not([data-control-layout],[data-nerve-layout]) { padding: 0 var(--pc-gutter); }
+  .lens-projects-dashboard-inner[data-project] > .lens-projects-tab-row.pc-dock {
+    position: sticky; inset-block-start: 0; z-index: 14; background: var(--lens-bg-primary);
+    padding: 1.05em var(--pc-gutter); gap: clamp(16px,2cqi,44px); justify-content: space-between;
+    font: clamp(14px,.81cqi,18px)/1.47 var(--lens-font-ui); border: 0; margin: 0;
+    --pc-blue: color-mix(in srgb,var(--lens-project-blue) 64%, var(--lens-text-primary));
+  }
+  .pc-dock :is(.pc-crumbs,.pc-quick,button,summary) {
+    min-width: 0; display: flex; align-items: center; gap: .66em;
+  }
+  .pc-dock :is(button,summary), .pc-dock .lens-projects-tabs button {
+    background: transparent; font: inherit; border: none; padding: 0; color: var(--lens-text-secondary);
+    font-weight: 490; font-size: .97em; min-height: 34px; white-space: nowrap; cursor: pointer;
+  }
+  .pc-dock .pc-crumbs { gap: .83em; color: var(--lens-text-secondary); }
+  .pc-dock .pc-crumbs > button:first-child, .pc-dock svg { flex: none; }
+  .pc-dock .pc-crumbs .pc-switch { gap: .51em; font-size: 1.05em; }
+  .pc-dock .pc-switch b {
+    max-width: min(13cqi,13em); overflow: hidden; text-overflow: ellipsis; font-size: 1.08em;
+    color: var(--lens-text-primary); letter-spacing: -.033em;
+  }
+  .pc-dock .pc-switch svg:first-child {
+    width: 29px; height: 29px; padding: 6px; border-radius: var(--lens-radius-lg); color: var(--pc-blue);
+    background: color-mix(in srgb,var(--lens-project-blue) 18%, transparent);
+  }
+  .pc-dock.lens-projects-tab-row > .lens-projects-tabs {
+    gap: 4px; overflow: auto; scrollbar-width: none; flex: 0 1 auto;
+  }
+  .pc-dock .lens-projects-tabs > button {
+    flex: none; justify-content: center; padding: .64em .94em; border-radius: calc(var(--lens-radius-lg) + 1px); height: 2.76em;
+  }
+  .pc-dock .lens-projects-tabs > button[aria-selected=true]::after { content: none; }
+  .pc-dock .lens-projects-tabs > button[data-highlight], .pc-dock .pc-quick button[aria-pressed=true] {
+    background: var(--lens-surface-raised); color: var(--lens-text-primary);
+  }
+  .pc-dock .lens-projects-tabs > button[data-highlight] svg { color: var(--pc-blue); }
+  .pc-dock .lens-projects-tabs > button[data-project-dashboard-tab=roles],
+  .pc-dock .lens-projects-tabs > button[data-secondary],
+  .pc-dock .lens-projects-tab-count { display: none; }
+  .pc-dock .pc-quick { gap: .32em; flex: none; }
+  .pc-dock .pc-quick :is(summary,button[aria-label="Project settings"]) {
+    justify-content: center; width: 2.4em; height: 2.4em; border-radius: var(--lens-radius-lg);
+  }
+  .pc-dock .pc-quick details { position: relative; }
+  .pc-dock .pc-quick details > div {
+    position: absolute; right: 0; z-index: 1; display: grid; padding: .5em; gap: .2em;
+    background: var(--lens-surface-raised); border-radius: 1em; box-shadow: var(--lens-shadow-elevated);
+    width: min(18em,75cqi); max-height: 63vh; overflow: auto;
+  }
+  .pc-dock .pc-quick details button { padding: .45em .85em; margin: 0; border-radius: .65em; }
+  .pc-dock :is(button,summary):hover { background: var(--lens-bg-hover); color: var(--lens-text-primary); }
+  .pc-dock .lens-projects-tab-actions { margin-inline-start: 0; }
+  .pc-dock .lens-projects-tab-actions::after { content: "More project actions"; }
+  @container projects-dashboard (min-width: 1850px) {
+    .lens-projects-dashboard-inner[data-project] > .lens-projects-tab-row.pc-dock { justify-content: start; gap: 4em; }
+    .pc-dock .pc-quick { margin-left: auto; }
+  }
+  @container projects-dashboard (max-width: 1100px) {
+    .pc-dock .lens-projects-tabs > button { padding: .63em .65em; }
+    .pc-dock .lens-projects-tabs > button svg { display: none; }
+  }
+  @container projects-dashboard (max-width: 900px) {
+    .lens-projects-dashboard-inner[data-project] > .lens-projects-tab-row.pc-dock {
+      display: grid; grid-template-columns: minmax(0,1fr) auto; gap: .55em; padding-block: .72em .65em;
+    }
+    .pc-dock .pc-switch b { max-width: 40cqi; }
+    .pc-dock.lens-projects-tab-row > .lens-projects-tabs { grid-area: 2/1/3/-1; justify-content: flex-start; }
+    .pc-dock .lens-projects-tabs > button { flex: 1; gap: .4em; height: auto; min-height: 38px; min-width: fit-content; }
+    .pc-dock .lens-projects-tabs > button svg { display: block; }
+  }
+  @container projects-dashboard (max-width: 740px) {
+    .pc-dock .lens-projects-tabs > button svg { display: none; }
+  }
+  @container projects-dashboard (max-width: 590px) {
+    .lens-projects-dashboard-inner[data-project] > .lens-projects-tab-row.pc-dock { gap: .48em; padding-block: .68em .62em; }
+    .pc-dock .pc-switch b { max-width: 35cqi; }
+    .pc-dock.lens-projects-tab-row > .lens-projects-tabs { gap: 3px; justify-content: space-between; }
+    .pc-dock .lens-projects-tabs > button { flex: 1; min-height: 36px; gap: .3em; padding: .52em .54em; font-size: .92em; }
+    .pc-dock .lens-projects-tabs > button:not([data-project-dashboard-tab=overview],[data-project-dashboard-tab=nerve-center],[data-secondary]) {
+      flex: 0 0 36px;
+      svg { display: block; width: 18px; height: 18px; }
+      span { display: none; }
+    }
+    .pc-dock .pc-quick { gap: .26em; }
+  }
+  @container projects-dashboard (max-width: 355px) {
+    .pc-dock.lens-projects-tab-row > .lens-projects-tabs { gap: 1px; }
+    .pc-dock .lens-projects-tabs > button { padding: .45em .22em; font-size: .86em; }
+    .pc-dock .lens-projects-tabs > button:not([data-project-dashboard-tab=overview],[data-project-dashboard-tab=nerve-center],[data-secondary]) {
+      flex-basis: 30px;
+    }
+  }
+}
+
+
+@layer lens-features {
+  /* Hold the dock outside the scrollport. A long page must never move
+     the tabs, the switcher, or their hit targets. */
+  .lens-projects-dashboard:has(> .lens-projects-dashboard-inner[data-project]) {
+    height: 100%; min-height: 0; overflow: hidden; scrollbar-gutter: auto;
+  }
+  .lens-projects-dashboard .lens-projects-dashboard-inner[data-project] {
+    display: flex; flex-direction: column; height: 100%; min-height: 0;
+  }
+  .lens-projects-dashboard-inner[data-project] > .pc-dock { flex: none; order: -1; }
+  .lens-projects-dashboard-inner[data-project] > :is(.lens-projects-tab-panel,.pc-themes[data-mode=gallery]) {
+    flex: 1 1 auto; min-height: 0; overflow: auto; overscroll-behavior: contain; scrollbar-gutter: stable;
+  }
+  .lens-projects-dashboard-inner[data-project] > .pc-themes:not([data-mode=gallery]) { flex: none; }
+  .lens-projects-dashboard-inner[data-project] > .pc-dock + .lens-projects-tab-panel:has(> .project-statistics) { padding: 0; }
+  .lens-projects-tab-panel[data-threads-layout=compact] .pc-thread-grid .lens-projects-comment-row { padding: .46em .62em; gap: .12em; }
+  .lens-projects-tab-panel[data-threads-layout=compact] .pc-thread-detail .lens-comments-entries { gap: .75em; }
+  @container projects-dashboard (min-width: 1001px) {
+    .lens-projects-tab-panel[data-threads-layout=focus] .pc-thread-grid { grid-template-columns: 23% minmax(0,1fr); }
+    .lens-projects-tab-panel[data-threads-layout=focus] .pc-thread-grid aside { grid-column: 2; display: flex; gap: 1em; align-items: start; }
+    .lens-projects-tab-panel[data-threads-layout=focus] .pc-thread-grid aside section { flex: 1; min-width: 0; }
+    .lens-projects-tab-panel[data-threads-layout=compact] .pc-thread-grid { grid-template-columns: 32% minmax(0,1fr) 20%; gap: 1.4%; }
+  }
+}

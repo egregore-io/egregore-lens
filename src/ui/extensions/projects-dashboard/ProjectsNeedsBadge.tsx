@@ -91,6 +91,7 @@ function ProjectsNeedsBadgeReader({
   const boardStaleOrFailed = !source || actionsUnavailable || source.readStatus?.()?.state === "stale";
   const { counts, readers, fleets, projections } = useProjectsHomeProjection({
     projects: active,
+    showCards: false,
     actions,
     actionsUnavailable: boardStaleOrFailed || loadedActionSource !== source,
     now,

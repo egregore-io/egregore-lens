@@ -28,6 +28,7 @@ import {
   addProjectRuntimeLink,
   addScopedProjectRuntimeLink,
   createProject,
+  discoverProjectSetup,
   createActionItem,
   deleteActionItem,
   ensureProjectConciergeSession,
@@ -63,6 +64,15 @@ describe("projects runtime domain", () => {
     vi.mocked(invokeBackend).mockClear();
   });
 
+  it("keeps discovery read-only and passes initial fields through the one create command", async () => {
+    await discoverProjectSetup();
+    await createProject("North", { purpose: "Direction", color: "blue", icon: "star", cover: "Peaks" });
+    expect(vi.mocked(invokeBackend).mock.calls).toEqual([
+      ["projects.discover_project_setup", {}],
+      ["projects.create_project", { name: "North", purpose: "Direction", color: "blue", icon: "star", cover: "Peaks" }],
+    ]);
+  });
+
   it("uses the canonical projects wire for project detail", async () => {
     await getProject("project-1");
 
@@ -76,16 +86,17 @@ describe("projects runtime domain", () => {
 
     await listActionItems();
     await createActionItem(item);
-    await updateActionItem("item-1", { status: "done" });
+    await updateActionItem("item-1", { title: "Reviewed" });
+    vi.mocked(invokeBackend).mockResolvedValueOnce({ok:true, deleted:true, id:"item-1"});
     await deleteActionItem("item-1");
     await listActionItemUpdates("item-1");
     await addActionItemUpdate({ item_id: "item-1", body: "Ready", kind: "sent_to_review" });
 
     expect(vi.mocked(invokeBackend).mock.calls.map((call) => call[0])).toEqual([
-      "projects.action_items_list",
-      "projects.action_item_create",
-      "projects.action_item_update",
-      "projects.action_item_delete",
+      "board.items_list",
+      "board.item_create",
+      "board.item_update",
+      "board.item_delete",
       "projects.action_item_updates_list",
       "projects.action_item_update_add",
     ]);

@@ -30,7 +30,9 @@ import {
 } from "@/ui/extensions/action-board/actionBoardTicketOpen";
 import { registerTicketPopupOverlay } from "@/ui/extensions/action-board/ActionBoardTicketPopup";
 import StreamdownMarkdown from "@/ui/features/chat/rendering/StreamdownMarkdown";
-import { ChatTicketReferenceTarget, ReferenceScope, TicketReferenceTarget } from "../ReferenceScope";
+import { createChatPlaneContract } from "@/plugin/chat-plane";
+import { ChatPanel } from "@/ui/features/chat/ChatPanel";
+import { ReferenceScope } from "../ReferenceScope";
 import { registerScopedReferenceKind } from "../references";
 import { resetReferenceDataForTests } from "./referenceData";
 import { resetReferenceOverlayForTests } from "./referenceOverlay";
@@ -112,6 +114,7 @@ describe("ticket chip click outside Action Board opens ActionBoardTicketPopup", 
   });
 
   afterEach(async () => {
+    vi.unstubAllGlobals();
     for (const dispose of disposers.splice(0)) dispose();
     cleanup();
     if (extensionDispose) {
@@ -809,19 +812,24 @@ describe("ticket chip click outside Action Board opens ActionBoardTicketPopup", 
       }),
     );
 
+    vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
+    const message = { id: "reply", role: "assistant" as const, content: "Please inspect T-242 in the popup.", timestamp: 1 };
     const mounted = render(
       <WorkbenchEngineProvider>
         <LayoutStoreProvider ephemeral>
-          <ChatTicketReferenceTarget.Provider value="popup">
-            <TicketReferenceTarget.Provider value="popup">
-              <ReferenceScope value={{ gateway: "g" }}>
-                <OverlayHost />
-                <div className="lens-chat-message" data-testid="chat-message-surface">
-                  <StreamdownMarkdown content="Please inspect T-242 in the popup." />
-                </div>
-              </ReferenceScope>
-            </TicketReferenceTarget.Provider>
-          </ChatTicketReferenceTarget.Provider>
+          <ReferenceScope value={{ gateway: "g" }}>
+            <OverlayHost />
+            <div data-testid="chat-message-surface">
+              <ChatPanel surfaceId="chat" contract={createChatPlaneContract().buildConversation({
+                identity: { chatId: "chat", scope: "primary", surfaceId: "chat" },
+                transcript: {
+                  messages: [message],
+                  rows: [{ ...message, kind: "message" }],
+                },
+                composer: { submit: async () => undefined },
+              })} />
+            </div>
+          </ReferenceScope>
         </LayoutStoreProvider>
       </WorkbenchEngineProvider>,
     );

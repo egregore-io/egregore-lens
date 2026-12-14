@@ -615,10 +615,12 @@ export function makeRailSection(ui: NexusUi) {
       ui.openAgentSession(target.name, target.authority, { asTab: true });
     }, [resolveMemberOpenTarget, ui]);
 
-    const handleOpenAgentInRail = useCallback((member: NexusMember) => {
+    const handleOpenAgentInRail = useCallback((member: NexusMember, floating = false) => {
       const target = resolveMemberOpenTarget(member);
       if (!target) return;
-      if (typeof ui.openAgentSessionInRail === "function") {
+      if (floating) {
+        ui.openAgentSessionInRail?.(target.name, target.authority, "float");
+      } else if (typeof ui.openAgentSessionInRail === "function") {
         ui.openAgentSessionInRail(target.name, target.authority);
       } else {
         const openMode =
@@ -1592,7 +1594,7 @@ type AgentRowProps = {
   onOpenBrief?: (member: NexusMember) => void;
   onOpenInMain: (member: NexusMember) => void;
   onOpenAsTabInMain: (member: NexusMember) => void;
-  onOpenInRail: (member: NexusMember) => void;
+  onOpenInRail: (member: NexusMember, floating?: boolean) => void;
   onOpenDetails?: (member: NexusMember) => void;
   onSetJobRole?: (member: NexusMember, jobRoleId: string | null) => Promise<void> | void;
   onRestart?: (member: NexusMember) => void;
@@ -2075,6 +2077,7 @@ const AgentRow = memo(function AgentRow({
             onOpenInMain={() => onOpenInMain(member)}
             onOpenAsTabInMain={() => onOpenAsTabInMain(member)}
             onOpenInRail={() => onOpenInRail(member)}
+            onFloat={() => onOpenInRail(member, true)}
             onOpenDetails={onOpenDetails ? () => onOpenDetails(member) : undefined}
             currentJobRole={member.jobRole}
             onSetJobRole={

@@ -68,10 +68,21 @@ final class Passkey {
     static boolean acceptCookie(String value) {
         if (value == null || value.contains("\n") || value.contains("\r")) return false;
         String[] fields = value.split(";", -1);
-        if (fields.length != 5 || !fields[0].matches("nexus_device_session=nx_dev_[A-Za-z0-9_-]{43}")) return false;
+        if (fields.length < 5 || fields.length > 6 || !fields[0].matches("nexus_device_session=nx_dev_[A-Za-z0-9_-]{43}")) return false;
         Set<String> attributes = new HashSet<>();
-        for (int i = 1; i < fields.length; i++) attributes.add(fields[i].trim().toLowerCase(Locale.ROOT));
-        return attributes.contains("path=/") && attributes.contains("secure") &&
+        boolean sawMaxAge = false;
+        for (int i = 1; i < fields.length; i++) {
+            String attr = fields[i].trim().toLowerCase(Locale.ROOT);
+            if (attr.startsWith("max-age=")) {
+                if (sawMaxAge || !attr.matches("max-age=[1-9][0-9]{0,9}")) return false;
+                sawMaxAge = true;
+            } else if (!attributes.add(attr)) {
+                return false;
+            }
+        }
+        int expectedFixed = sawMaxAge ? fields.length - 2 : fields.length - 1;
+        return attributes.size() == 4 && expectedFixed == 4 &&
+            attributes.contains("path=/") && attributes.contains("secure") &&
             attributes.contains("httponly") && attributes.contains("samesite=lax");
     }
 

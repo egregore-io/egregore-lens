@@ -1,0 +1,142 @@
+/* Only the project tab owns this layout. Overview, peeks and the answer
+   dialog reuse the writer but keep their compact controls. */
+.lens-projects-project-decisions {
+  container: decision-page / inline-size;
+  max-inline-size: var(--lens-chat-max-width);
+  margin-inline: auto;
+  margin-block-start: 0;
+  padding: var(--lens-space-2) var(--lens-space-4);
+  box-sizing: border-box;
+  & .lens-projects-home-panel {
+    border: 0;
+    background: transparent;
+    padding: 0;
+  }
+  & .lens-projects-home-panel > header :is(h2, span) {
+    font: inherit; font-size: var(--lens-text-xs); letter-spacing: normal;
+    color: var(--lens-text-muted); text-transform: none;
+  }
+  & .lens-decision-card {
+    padding-block: var(--lens-space-3);
+    border: none;
+    gap: var(--lens-space-3);
+    grid-template-columns: minmax(0, 1fr);
+    align-items: start;
+  }
+  & .lens-decision-card > * { min-inline-size: 0; }
+  & .lens-decision-card-head {
+    grid-template-columns: 1fr auto auto;
+    & time:first-child { grid-column: 2; color: var(--lens-text-muted); }
+    align-items: center;
+  }
+  & .lens-decision-card-title {
+    grid-column: 1 / -1;
+    order: 1;
+    font-size: var(--lens-text-xl);
+    line-height: var(--lens-line-tight);
+  }
+  & .lens-projects-decision-ref {
+    color: color-mix(in srgb,var(--lens-project-purple) 48%,var(--lens-text-primary));
+    background: color-mix(in srgb,var(--lens-project-purple) 18%,transparent);
+    padding: var(--lens-space-1) var(--lens-space-2);
+    border-radius: var(--lens-radius-sm);
+    width: fit-content;
+  }
+  & .lens-decision-source {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--lens-space-2);
+    font-size: var(--lens-text-sm);
+    color: var(--lens-text-secondary);
+    overflow-wrap: anywhere;
+  }
+  & .lens-projects-home-panel > header h2::before {
+    content: "";
+    display: inline-block;
+    margin-inline-end: var(--lens-space-2);
+    width: var(--lens-space-2);
+    height: var(--lens-space-2);
+    border-radius: var(--lens-radius-full);
+    background: var(--lens-warning);
+  }
+  & .lens-decision-card-rec, & .lens-decision-tile {
+    background: transparent;
+    border: 0;
+    padding-inline: 0;
+  }
+  & .lens-decision-tile {
+    min-block-size: var(--lens-size-header);
+    box-shadow: none;
+    display: grid;
+    grid-template-columns: auto minmax(0, auto) 1fr;
+    align-items: baseline;
+    row-gap: var(--lens-space-1);
+    overflow-wrap: anywhere;
+  }
+  & .lens-decision-tile-text { display: contents; }
+  & .lens-decision-tile-description { grid-column: 2 / -1; color: var(--lens-text-muted); }
+  & .lens-decision-tile-letter {
+    border-radius: var(--lens-radius-full);
+    color: transparent;
+    border: var(--lens-border-width) solid var(--lens-text-muted);
+    inline-size: var(--lens-text-xs);
+    block-size: var(--lens-text-xs);
+    align-self: start;
+    margin-top: var(--lens-space-1);
+    overflow: hidden;
+  }
+  & .lens-decision-tile[aria-pressed=true] .lens-decision-tile-letter {
+    background: var(--lens-project-blue);
+    border-color: var(--lens-project-blue);
+    color: transparent;
+    outline: calc(var(--lens-border-width) * 2) solid var(--lens-bg-primary);
+    outline-offset: calc(var(--lens-border-width) * -3);
+  }
+  & .lens-decision-tiles, & .lens-decision-send-row {
+    border-top: var(--lens-border-width) solid var(--lens-border-default);
+    padding-block-start: var(--lens-space-4);
+  }
+  & .lens-decision-tile-tag {
+    grid-column: 3;
+    grid-row: 1;
+    justify-self: start;
+    padding: 0;
+    background: transparent;
+    color: var(--lens-accent-hover);
+    font-weight: var(--lens-font-weight-regular);
+  }
+  & .lens-decision-tile-tag svg { color: var(--lens-good); }
+  & .lens-decision-compose textarea {
+    min-height: var(--lens-size-header);
+    border: none;
+    padding-inline: 0;
+    field-sizing: content;
+  }
+  & .lens-decision-seg, & .lens-decision-seg button { border: none; }
+  & .lens-decision-seg button[aria-pressed=true] { background: transparent; color: var(--lens-accent-hover); }
+  & .lens-decision-thread {
+    background: var(--lens-bg-secondary);
+    padding: var(--lens-space-4);
+    border: var(--lens-border-width) solid var(--lens-border-default);
+    border-radius: var(--lens-radius-xl);
+    overflow-wrap: anywhere;
+  }
+  & .lens-decision-thread h4 { margin: 0 0 var(--lens-space-2); }
+  & .lens-decision-send:not(:disabled) {
+    background: var(--lens-text-primary); color: var(--lens-bg-primary);
+    padding-inline: var(--lens-space-4);
+    min-height: calc(var(--lens-size-header) - var(--lens-space-2));
+    border-radius: var(--lens-radius-control);
+  }
+  & .lens-decision-send { max-width: 100%; white-space: normal; overflow-wrap: anywhere; height: auto; }
+}
+@container decision-page (min-width: 44rem) {
+  .lens-projects-project-decisions .lens-decision-card:has(.lens-decision-thread) {
+    grid-template-columns: minmax(0, 1fr) minmax(var(--lens-size-bottom), 34%);
+    column-gap: var(--lens-space-6);
+    & > * { grid-column: 1; }
+    & > .lens-decision-card-head, & > .lens-decision-source { grid-column: 1 / -1; }
+    & > .lens-decision-thread { grid-column: 2; grid-row: 3 / span 4; }
+  }
+}

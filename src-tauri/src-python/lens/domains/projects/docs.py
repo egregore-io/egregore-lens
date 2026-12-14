@@ -1,10 +1,14 @@
 """Project document helpers and command implementations."""
 from __future__ import annotations
 
+import asyncio
+import hashlib
 import json
 import logging
 import os
 import re
+import tempfile
+import threading
 import time
 import uuid
 from datetime import datetime, timezone
@@ -14,6 +18,7 @@ from typing import TYPE_CHECKING, Any
 from lens.json_safety import count_transport_truncation_markers
 from lens.appspace import SESSIONS_ROOT
 from lens.bridge_events import emit_change
+from lens.project_document_rules import _document_header, check_page, source_roots
 from lens.domains.projects._helpers import (
     _ensure_project_internal_workspace,
     _json_object,
@@ -23,8 +28,14 @@ from lens.domains.projects._helpers import (
 )
 from lens.schemas import (
     Project,
+    ProjectDecisionBacklink,
+    ProjectDecisionBacklinksArgs,
+    ProjectDecisionBacklinksResult,
     ProjectDoc,
     ProjectDocIndexResult,
+    ProjectDocsSearchArgs,
+    ProjectDocsSearchHit,
+    ProjectDocsSearchResult,
     ProjectDocPromoteArgs,
     ProjectDocReadArgs,
     ProjectDocSummary,
@@ -45,11 +56,78 @@ _PROJECT_DOC_KINDS = {
     "reports",
     "inbox",
     "artifacts",
+    # Iteration 6: a project's own page templates (C45 already tracks the folder).
+    "templates",
 }
 
 _PROJECT_DOC_INDEX_KINDS = {"plans", "docs", "reports"}
 _PROJECT_COMMENT_KINDS = {"plans", "code"}
 _IMPECCABLE_CRITIQUE_SLUG_PREFIX = "impeccable-critique-"
+
+# The section a page without a ``section:`` header belongs to, by folder.
+_KIND_DEFAULT_SECTION = {"plans": "plans", "reports": "reports", "docs": "documents"}
+_SECTION_ID_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,63}$")
+
+
+class ProjectPageRefused(RuntimeError):
+    """A typed refusal of a Nerve Center page operation.
+
+    It crosses the bridge as ``[lens:<code>] <message>`` (the bridge prefixes the
+    wire name); the TS runtime reads the code back into ``ProjectPageRefusedError``.
+    ``detail`` is carried as ``key=value`` pairs inside the bracket.
+    """
+
+    def __init__(self, code: str, message: str, **detail: str) -> None:
+        self.code = code
+        self.detail = {key: str(value) for key, value in detail.items()}
+        self.human_message = message
+        extra = "".join(f" {key}={value}" for key, value in self.detail.items())
+        super().__init__(f"[lens:{code}{extra}] {message}")
+
+
+def _sha256_bytes(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def _file_sha256(path: Path) -> str | None:
+    try:
+        return _sha256_bytes(path.read_bytes())
+    except FileNotFoundError:
+        return None
+
+
+# ``D-<n>`` as a whole token: not inside another word or alias (``TD-1``, ``D-1a``).
+_DECISION_REF_RE = re.compile(r"(?<![A-Za-z0-9_-])D-([1-9][0-9]{0,15})(?![A-Za-z0-9_])")
+
+
+def _decision_refs(body: str) -> list[str]:
+    """Decision aliases a page cites, in first-seen order, outside fenced code."""
+    refs: list[str] = []
+    seen: set[str] = set()
+    in_fence = False
+    for line in str(body or "").splitlines():
+        if _FENCE_RE.match(line):
+            in_fence = not in_fence
+            continue
+        if in_fence:
+            continue
+        for match in _DECISION_REF_RE.finditer(line):
+            ref = f"D-{match.group(1)}"
+            if ref not in seen:
+                seen.add(ref)
+                refs.append(ref)
+    return refs
+
+
+def _page_section(kind: str, header: dict[str, Any], slug: str = "") -> str | None:
+    value = header.get("section")
+    if isinstance(value, str):
+        cleaned = value.strip().lower()
+        if _SECTION_ID_RE.match(cleaned):
+            return cleaned
+    if re.search(r"(?:^|-)(?:rca|root-cause|incident|postmortem)(?:-|$)", slug, re.I):
+        return "rcas"
+    return _KIND_DEFAULT_SECTION.get(kind)
 
 
 def _slugify_project_doc_slug(value: str) -> str:
@@ -60,9 +138,22 @@ def _slugify_project_doc_slug(value: str) -> str:
     slug = "-".join(part for part in slug.split("-") if part)
     if not slug:
         raise RuntimeError("project document slug cannot be empty")
-    if len(slug) > 120:
-        slug = slug[:120].rstrip("-")
+    if len(slug) > _PROJECT_DOC_SLUG_MAX:
+        slug = slug[:_PROJECT_DOC_SLUG_MAX].rstrip("-")
     return slug
+
+
+_PROJECT_DOC_SLUG_MAX = 120
+
+
+def _suffixed_project_doc_slug(base_slug: str, index: int) -> str:
+    """``base_slug`` with ``-<index>`` (index 1 is the bare slug), trimmed so the
+    whole slug fits the cap: a capped title plus a suffix must not normalize
+    back onto the first page's slug and open its file."""
+    if index <= 1:
+        return base_slug
+    suffix = f"-{index}"
+    return f"{base_slug[: _PROJECT_DOC_SLUG_MAX - len(suffix)].rstrip('-')}{suffix}"
 
 
 def _validate_project_doc_kind(kind: str) -> str:
@@ -85,25 +176,30 @@ def _project_doc_dir(project_id: str, kind: str) -> Path:
     project = _read_project(project_id)
     if project is None:
         raise RuntimeError(f"project not found: {project_id}")
+    home = _project_internal_workspace_dir(project.id)
+    target = home / kind
+    if home.is_symlink() or target.is_symlink():
+        raise ProjectPageRefused("destination_refused", "Select a folder inside this project.")
     _ensure_project_internal_workspace(project.id, project.name)
-    target = _project_internal_workspace_dir(project.id) / kind
     target.mkdir(parents=True, exist_ok=True)
     return target
 
 
 def _project_doc_path(project_id: str, kind: str, slug: str) -> Path:
-    return _project_doc_dir(project_id, kind) / f"{_slugify_project_doc_slug(slug)}.md"
+    page = _project_doc_dir(project_id, kind) / f"{_slugify_project_doc_slug(slug)}.md"
+    if page.is_symlink() or (page.exists() and not page.is_file()):
+        raise ProjectPageRefused("destination_refused", "Select a regular file inside this project.")
+    return page
 
 
 def _available_project_doc_path(project_id: str, kind: str, slug: str) -> tuple[str, Path]:
     base_slug = _slugify_project_doc_slug(slug)
-    candidate_slug = base_slug
-    index = 2
+    index = 1
     while True:
+        candidate_slug = _suffixed_project_doc_slug(base_slug, index)
         path = _project_doc_path(project_id, kind, candidate_slug)
         if not path.exists():
             return candidate_slug, path
-        candidate_slug = f"{base_slug}-{index}"
         index += 1
 
 
@@ -152,52 +248,6 @@ def _frontmatter_values(content: str) -> dict[str, str]:
         key, value = stripped.split(":", 1)
         metadata[key.strip().lower().replace("-", "_")] = value.strip().strip("\"'")
     return metadata
-
-
-def _header_scalar(value: str) -> str:
-    return value.strip().strip("\"'")
-
-
-def _header_value(raw: str) -> str | list[str]:
-    """One header value as written: an inline ``[a, b]`` list or a plain string."""
-    value = raw.strip()
-    if value.startswith("[") and value.endswith("]"):
-        return [item for item in (_header_scalar(part) for part in value[1:-1].split(",")) if item]
-    return _header_scalar(value)
-
-
-def _document_header(content: str) -> dict[str, str | list[str]]:
-    """Every key of a document's header block, in order, as written.
-
-    The header is the leading ``---`` block. A value is a string, or a list
-    when written ``[a, b]`` or as ``- item`` lines under an empty key. Keys
-    are lower-cased with ``-`` read as ``_``. Unknown keys are kept, never
-    rejected; a missing or unterminated block is an empty header.
-    """
-    text = str(content or "")
-    lines = text.splitlines()
-    if not lines or lines[0].strip() != "---":
-        return {}
-    header: dict[str, str | list[str]] = {}
-    current: str | None = None
-    for line in lines[1:]:
-        stripped = line.strip()
-        if stripped == "---":
-            return header
-        if not stripped or stripped.startswith("#"):
-            continue
-        if stripped.startswith("- ") and current is not None and line[:1] in (" ", "\t", "-"):
-            existing = header.get(current)
-            items = existing if isinstance(existing, list) else []
-            items.append(_header_scalar(stripped[2:]))
-            header[current] = items
-            continue
-        if ":" not in stripped:
-            continue
-        key, value = stripped.split(":", 1)
-        current = key.strip().lower().replace("-", "_")
-        header[current] = _header_value(value) if value.strip() else ""
-    return {}
 
 
 _CHECKBOX_RE = re.compile(r"^\s*(?:[-*+]|\d+[.)])\s+\[([ xX])\]\s")
@@ -250,8 +300,10 @@ def _project_doc_wikilinks(content: str) -> list[str]:
     return links
 
 
-def _project_doc_summary(project_id: str, kind: str, path: Path) -> ProjectDocSummary:
-    content = path.read_text(encoding="utf-8")
+def _project_doc_summary(project_id: str, kind: str, path: Path, raw: bytes | None = None) -> ProjectDocSummary:
+    if raw is None:
+        raw = path.read_bytes()
+    content = raw.decode("utf-8")
     metadata, body = _split_frontmatter(content)
     slug = path.stem
     if kind == "plans":
@@ -282,12 +334,36 @@ def _project_doc_summary(project_id: str, kind: str, path: Path) -> ProjectDocSu
         header=header,
         checklist_done=done,
         checklist_total=total,
+        section=_page_section(kind, header, slug),
+        sha256=_sha256_bytes(raw),
+        decision_refs=_decision_refs(body),
     )
 
 
+def _with_page_owners(docs: list[ProjectDocSummary]) -> list[ProjectDocSummary]:
+    """Each page with its owner: the file owner when one is set, else its
+    header author (Plank, iteration 6). One store read for the whole list."""
+    from lens.domains.comments.file_ownership import page_owners
+
+    def author_of(doc: ProjectDocSummary) -> str | None:
+        value = doc.header.get("author")
+        return value if isinstance(value, str) and value else None
+
+    owners = page_owners([(doc.path, author_of(doc)) for doc in docs])
+    out: list[ProjectDocSummary] = []
+    for doc in docs:
+        owner, source = owners.get(doc.path, (None, "none"))
+        out.append(doc.model_copy(update={"page_owner": owner, "page_owner_source": source}))
+    return out
+
+
 def _project_doc_from_path(project_id: str, kind: str, path: Path) -> ProjectDoc:
-    summary = _project_doc_summary(project_id, kind, path)
-    content = path.read_text(encoding="utf-8")
+    # One raw snapshot: the summary's sha256 hashes these exact bytes, which is
+    # what a guarded write compares against (C-048), so an unchanged CRLF page
+    # saves. The text handed to the editor has universal newlines, as before.
+    raw = path.read_bytes()
+    summary = _with_page_owners([_project_doc_summary(project_id, kind, path, raw)])[0]
+    content = raw.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
     _metadata, body = _split_frontmatter(content)
     return ProjectDoc(
         **summary.model_dump(),
@@ -330,8 +406,11 @@ def _project_attached_repo_paths(project_id: str) -> list[Path]:
 
 def _impeccable_critique_slug(path: Path) -> str:
     base = _slugify_project_doc_slug(path.stem)
-    max_base = 120 - len(_IMPECCABLE_CRITIQUE_SLUG_PREFIX)
-    return f"{_IMPECCABLE_CRITIQUE_SLUG_PREFIX}{base[:max_base]}".rstrip("-")
+    # Equal names in linked repositories must never resolve to the first
+    # linked folder. Keep the identity stable across reordering and unlink.
+    locator = hashlib.sha256(os.fsencode(path)).hexdigest()[:20]
+    prefix = f"{_IMPECCABLE_CRITIQUE_SLUG_PREFIX}{locator}-"
+    return (prefix + base)[:_PROJECT_DOC_SLUG_MAX].rstrip("-")
 
 
 def _impeccable_critique_paths(project_id: str) -> list[Path]:
@@ -339,10 +418,12 @@ def _impeccable_critique_paths(project_id: str) -> list[Path]:
     seen: set[str] = set()
     for repo_path in _project_attached_repo_paths(project_id):
         critique_dir = repo_path / ".impeccable" / "critique"
-        if not critique_dir.is_dir():
+        if not critique_dir.is_dir() or critique_dir.resolve() != critique_dir:
             continue
         for path in sorted(critique_dir.glob("*.md")):
-            marker = str(path.resolve(strict=False))
+            if path.is_symlink() or not path.is_file() or not is_project_doc_page(path):
+                continue
+            marker = str(path)
             if marker in seen:
                 continue
             seen.add(marker)
@@ -357,8 +438,10 @@ def _metadata_int(metadata: dict[str, str], key: str) -> int:
         return 0
 
 
-def _impeccable_critique_summary(project_id: str, path: Path) -> ProjectDocSummary:
-    content = path.read_text(encoding="utf-8")
+def _impeccable_critique_summary(project_id: str, path: Path, raw: bytes | None = None) -> ProjectDocSummary:
+    if raw is None:
+        raw = path.read_bytes()
+    content = raw.decode("utf-8")
     metadata = _frontmatter_values(content)
     _allowed_metadata, body = _split_frontmatter(content)
     stat = path.stat()
@@ -385,12 +468,16 @@ def _impeccable_critique_summary(project_id: str, path: Path) -> ProjectDocSumma
             "p1_count": metadata.get("p1_count") or "",
             "original_slug": metadata.get("slug") or path.stem,
         },
+        section="reports",
+        sha256=_sha256_bytes(raw),
+        decision_refs=_decision_refs(body),
     )
 
 
 def _impeccable_critique_doc(project_id: str, path: Path) -> ProjectDoc:
-    summary = _impeccable_critique_summary(project_id, path)
-    content = path.read_text(encoding="utf-8")
+    raw = path.read_bytes()
+    summary = _impeccable_critique_summary(project_id, path, raw)
+    content = raw.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
     _metadata, body = _split_frontmatter(content)
     return ProjectDoc(
         **summary.model_dump(),
@@ -424,12 +511,13 @@ def _project_doc_summaries(project_id: str, kind: str) -> list[ProjectDocSummary
     folder = _project_doc_dir(project_id, kind)
     docs: list[ProjectDocSummary] = []
     for path in sorted(folder.glob("*.md")):
-        if not is_project_doc_page(path):
+        if not is_project_doc_page(path) or path.is_symlink() or not path.is_file():
             continue
         try:
             docs.append(_project_doc_summary(project_id, kind, path))
         except Exception:
             logger.exception("[projects] failed to read project doc %s", path)
+    docs = _with_page_owners(docs)
     if kind == "reports":
         for path in _impeccable_critique_paths(project_id):
             try:
@@ -493,8 +581,11 @@ def _project_doc_index_payload(project_id: str) -> ProjectDocIndexResult:
         by_repo.setdefault(plan.repo or "unassigned", []).append(plan)
 
     links: list[dict[str, str]] = []
+    pages: list[ProjectDocSummary] = []
     for kind in sorted(_PROJECT_DOC_INDEX_KINDS):
-        for doc in _project_doc_summaries(project_id, kind):
+        documents = plans if kind == "plans" else _project_doc_summaries(project_id, kind)
+        for doc in documents:
+            pages.append(doc)
             for target in doc.wikilinks:
                 links.append({
                     "from_kind": kind,
@@ -509,18 +600,44 @@ def _project_doc_index_payload(project_id: str) -> ProjectDocIndexResult:
         by_category=by_category,
         by_repo=by_repo,
         links=links,
+        decision_backlinks=_decision_backlinks(pages),
     )
+
+
+def _decision_backlinks(pages: list[ProjectDocSummary]) -> dict[str, list[ProjectDecisionBacklink]]:
+    """C-075: each cited decision alias -> the pages citing it, newest page first."""
+    backlinks: dict[str, list[ProjectDecisionBacklink]] = {}
+    for page in sorted(pages, key=lambda item: item.updated_at, reverse=True):
+        for ref in page.decision_refs:
+            backlinks.setdefault(ref, []).append(ProjectDecisionBacklink(
+                kind=page.kind,
+                slug=page.slug,
+                title=page.title,
+                path=page.path,
+                section=page.section,
+            ))
+    return backlinks
+
+
+def _project_pages(project_id: str) -> list[ProjectDocSummary]:
+    """Every indexed page of the project: its home's plans, docs and reports,
+    and the attached repos' critique reports."""
+    pages: list[ProjectDocSummary] = []
+    for kind in sorted(_PROJECT_DOC_INDEX_KINDS):
+        pages.extend(_project_doc_summaries(project_id, kind))
+    return pages
 
 
 def _write_project_doc_indexes(project_id: str) -> ProjectDocIndexResult:
     project = _read_project(project_id)
     if project is None:
         raise RuntimeError(f"project not found: {project_id}")
-    _ensure_project_internal_workspace(project.id, project.name)
+    plans_dir = _project_doc_dir(project.id, "plans")
+    project_dir = plans_dir.parent
     payload = _project_doc_index_payload(project.id)
-    project_dir = _project_internal_workspace_dir(project.id)
-    plans_dir = project_dir / "plans"
-    plans_dir.mkdir(parents=True, exist_ok=True)
+    for output in (plans_dir / "index.md", plans_dir / ".index.json", project_dir / ".links.json"):
+        if output.is_symlink() or (output.exists() and not output.is_file()):
+            raise ProjectPageRefused("destination_refused", "Keep generated indexes within this project.")
     plans_dir.joinpath("index.md").write_text(
         _render_plans_index_markdown(project.id, payload.plans),
         encoding="utf-8",
@@ -670,12 +787,20 @@ async def project_docs_list_impl(
     app_handle: "AppHandle",
 ) -> ProjectDocsListResult:
     kind = _validate_project_doc_kind(body.kind)
-    if kind == "plans":
-        _write_project_doc_indexes(body.project_id)
+    project_id = _validate_project_id(body.project_id)
+    # Index publication belongs to save, promotion and explicit reindex. A rail
+    # count must neither rewrite generated files nor rescan the other folders.
+    from lens.domains.projects.page_history import add_contributors
+
+    def read_kind() -> list[ProjectDocSummary]:
+        pages = _project_doc_summaries(project_id, kind)
+        add_contributors(project_id, pages)
+        return pages
+
     return ProjectDocsListResult(
-        project_id=_validate_project_id(body.project_id),
+        project_id=project_id,
         kind=kind,
-        docs=_project_doc_summaries(body.project_id, kind),
+        docs=await asyncio.to_thread(read_kind),
     )
 
 
@@ -694,15 +819,82 @@ async def project_doc_read_impl(
     return _project_doc_from_path(_validate_project_id(body.project_id), kind, path)
 
 
+def _validate_page_text(project_id: str, content: str, *, starter_id: str | None = None) -> None:
+    # Load project context only for documents that cite real resources.
+    from lens.domains.projects.action_items import _read_connection
+
+    sources = source_roots(_project_attached_repo_paths(project_id)) if "<CodeTrace" in content else {}
+    refs = set(re.findall(r"\b[DT]-[1-9][0-9]{0,15}\b", content))
+    found = set()
+    if refs and ("<Ticket" in content or "<Decision" in content):
+        with _read_connection() as conn:
+            for prefix, table in (("T", "action_items"), ("D", "action_decisions")):
+                numbers = [int(ref[2:]) for ref in refs if ref.startswith(prefix)]
+                for i in range(0, len(numbers), 500):
+                    part = numbers[i:i + 500]
+                    placeholders = ",".join("?" for _ in part)
+                    found.update(f"{prefix}-{row[0]}" for row in conn.execute(
+                        f"SELECT ref_number FROM {table} WHERE project_id = ? AND ref_number IN ({placeholders})",
+                        (project_id, *part),
+                    ))
+    problems = check_page(content, sources=sources, resolve_ref=found.__contains__, starter_id=starter_id)
+    if problems:
+        raise ProjectPageRefused("bad_field", "\n".join(str(issue) for issue in problems[:10]))
+
+
 async def project_doc_write_impl(
     body: ProjectDocWriteArgs,
     app_handle: "AppHandle",
 ) -> ProjectDoc:
+    return await asyncio.to_thread(_write_document, body, app_handle)
+
+
+def _write_document(body: ProjectDocWriteArgs, app_handle: "AppHandle") -> ProjectDoc:
     project_id = _validate_project_id(body.project_id)
     kind = _validate_project_doc_kind(body.kind)
     slug = _slugify_project_doc_slug(body.slug)
+    if kind == "reports" and slug.startswith(_IMPECCABLE_CRITIQUE_SLUG_PREFIX):
+        raise ProjectPageRefused("destination_refused", "Linked reports are read-only. Open their source to edit.")
     path = _project_doc_path(project_id, kind, slug)
     next_content = str(body.content or "")
+    with _PAGE_WRITE_LOCK:
+        _check_expected_sha256(path, body.expected_sha256)
+        return _project_doc_write_locked(body, app_handle, project_id, kind, slug, path, next_content)
+
+
+# One writer at a time, so a guarded write's check and its write see the same file.
+_PAGE_WRITE_LOCK = threading.RLock()
+
+
+def _check_expected_sha256(path: Path, expected: str | None) -> None:
+    """C-048: refuse a write whose base is not the file on disk now."""
+    if expected is None:
+        return
+    wanted = str(expected).strip().lower()
+    current = _file_sha256(path)
+    if current is None:
+        raise ProjectPageRefused(
+            "page_missing",
+            "This page was moved or deleted since you opened it, so your changes were not saved.",
+        )
+    if current != wanted:
+        raise ProjectPageRefused(
+            "page_changed",
+            "This page changed since you opened it, so your changes were not saved. "
+            "Reload it to see the new version, then make your change again.",
+            current=current,
+        )
+
+
+def _project_doc_write_locked(
+    body: ProjectDocWriteArgs,
+    app_handle: "AppHandle",
+    project_id: str,
+    kind: str,
+    slug: str,
+    path: Path,
+    next_content: str,
+) -> ProjectDoc:
     previous_content = path.read_text(encoding="utf-8") if path.exists() else None
     if count_transport_truncation_markers(next_content) > count_transport_truncation_markers(previous_content or ""):
         # A text carrying the Electron bridge's truncation note is a shortened
@@ -730,16 +922,41 @@ async def project_doc_write_impl(
                 open_count=_project_plan_open_comment_count(project_id, slug),
             )
             raise RuntimeError(block_reason)
-    path.write_text(next_content, encoding="utf-8")
-    _stamp_project_plan_comment_round(
-        project_id=project_id,
-        kind=kind,
-        slug=slug,
-        content=next_content,
-        author=body.author,
-        profile_id=body.profile_id,
-    )
-    _reanchor_project_plan_comments(project_id, kind, slug, next_content)
+    if kind in PROJECT_PAGE_KINDS or kind == "templates":
+        _validate_page_text(project_id, next_content, starter_id=slug if kind == "templates" else None)
+    from lens.domains.projects.page_history import saving
+    data = next_content.encode("utf-8")
+    with saving(path, data, body.author):
+        with tempfile.NamedTemporaryFile(mode="wb", dir=path.parent, delete=False) as tmp:
+            temporary = Path(tmp.name)
+            try:
+                tmp.write(data)
+                tmp.flush()
+                if path.exists():
+                    temporary.chmod(path.stat().st_mode & 0o777)
+                _check_expected_sha256(path, body.expected_sha256)
+                tmp.close()
+                if body.create_only:
+                    try:
+                        os.link(temporary, path)
+                    except FileExistsError:
+                        raise ProjectPageRefused("page_changed", "A file with this name already exists.") from None
+                else:
+                    os.replace(temporary, path)
+            finally:
+                temporary.unlink(missing_ok=True)
+    if kind in _PROJECT_COMMENT_KINDS:
+        # Quote comments exist only on plans; for any other kind the comment
+        # store refuses the kind, which used to fail a write already on disk.
+        _stamp_project_plan_comment_round(
+            project_id=project_id,
+            kind=kind,
+            slug=slug,
+            content=next_content,
+            author=body.author,
+            profile_id=body.profile_id,
+        )
+        _reanchor_project_plan_comments(project_id, kind, slug, next_content)
     if kind in _PROJECT_DOC_INDEX_KINDS:
         _write_project_doc_indexes(project_id)
     event_kind = "artifact.created" if kind in {"inbox", "artifacts"} else (
@@ -762,10 +979,165 @@ async def project_doc_write_impl(
     return _project_doc_from_path(project_id, kind, path)
 
 
+def search_project_docs(
+    project_id: str,
+    query: str,
+    limit: int = 20,
+) -> ProjectDocsSearchResult:
+    """C-029: a bounded, case-insensitive substring search over one project's
+    indexed pages (title and body; the header is not searched).
+
+    Title matches rank first, then body matches; newest first within each.
+    Caps: ``_SEARCH_MAX_RESULTS`` results, ``_SEARCH_MAX_FILES`` files,
+    ``_SEARCH_FILE_BYTES`` per file and ``_SEARCH_TOTAL_BYTES`` in all;
+    ``truncated`` says a cap stopped the scan.
+    """
+    project_id = _validate_project_id(project_id)
+    needle = " ".join(str(query or "").split()).lower()[:_SEARCH_QUERY_MAX]
+    if not needle:
+        raise ProjectPageRefused("empty_query", "Type something to search for.")
+    limit = max(1, min(int(limit or 20), _SEARCH_MAX_RESULTS))
+    candidates: list[tuple[str, Path]] = []
+    for kind in sorted(_PROJECT_DOC_INDEX_KINDS):
+        for path in sorted(_project_doc_dir(project_id, kind).glob("*.md")):
+            if is_project_doc_page(path) and path.is_file() and not path.is_symlink():
+                candidates.append((kind, path))
+    for path in _impeccable_critique_paths(project_id):
+        candidates.append(("critique", path))
+
+    truncated = False
+    scanned_bytes = 0
+    title_hits: list[ProjectDocsSearchHit] = []
+    body_hits: list[ProjectDocsSearchHit] = []
+    for index, (kind, path) in enumerate(candidates):
+        if index >= _SEARCH_MAX_FILES or scanned_bytes >= _SEARCH_TOTAL_BYTES:
+            truncated = True
+            break
+        try:
+            with path.open("rb") as handle:
+                raw = handle.read(_SEARCH_FILE_BYTES + 1)
+            stat = path.stat()
+        except OSError:
+            continue
+        if len(raw) > _SEARCH_FILE_BYTES:
+            raw = raw[:_SEARCH_FILE_BYTES]
+            truncated = True
+        scanned_bytes += len(raw)
+        content = raw.decode("utf-8", errors="replace")
+        header = _document_header(content)
+        _metadata, body = _split_frontmatter(content)
+        if kind == "critique":
+            doc_kind, slug = "reports", _impeccable_critique_slug(path)
+            title = _project_doc_title(body, path.stem)
+            section: str | None = "reports"
+        else:
+            doc_kind, slug = kind, path.stem
+            title = _project_doc_title(body, slug)
+            section = _page_section(kind, header, slug)
+        common = dict(
+            project_id=project_id,
+            kind=doc_kind,
+            slug=slug,
+            sha256=_sha256_bytes(raw) if len(raw) == stat.st_size else None,
+            title=title,
+            path=str(path.resolve(strict=False)),
+            section=section,
+            updated_at=int(stat.st_mtime * 1000),
+        )
+        if needle in title.lower():
+            title_hits.append(ProjectDocsSearchHit(
+                **common, match="title", snippet=_search_first_body_line(body), line=None,
+            ))
+            continue
+        found = _search_body(body, needle)
+        if found is not None:
+            line_number, snippet = found
+            body_hits.append(ProjectDocsSearchHit(**common, match="body", snippet=snippet, line=line_number))
+
+    title_hits.sort(key=lambda hit: hit.updated_at, reverse=True)
+    body_hits.sort(key=lambda hit: hit.updated_at, reverse=True)
+    hits = title_hits + body_hits
+    if len(hits) > limit:
+        truncated = True
+    return ProjectDocsSearchResult(
+        project_id=project_id,
+        query=needle,
+        results=hits[:limit],
+        truncated=truncated,
+    )
+
+
+_SEARCH_QUERY_MAX = 200
+_SEARCH_MAX_RESULTS = 50
+_SEARCH_MAX_FILES = 2000
+_SEARCH_FILE_BYTES = 512 * 1024
+_SEARCH_TOTAL_BYTES = 16 * 1024 * 1024
+_SNIPPET_MAX = 160
+
+
+def _clip_snippet(line: str, start: int, length: int) -> str:
+    text = line.strip()
+    offset = len(line) - len(line.lstrip())
+    start = max(0, start - offset)
+    if len(text) <= _SNIPPET_MAX:
+        return text
+    half = (_SNIPPET_MAX - length) // 2
+    left = max(0, min(start - half, len(text) - _SNIPPET_MAX))
+    right = left + _SNIPPET_MAX
+    clipped = text[left:right].strip()
+    return ("…" if left > 0 else "") + clipped + ("…" if right < len(text) else "")
+
+
+def _search_body(body: str, needle: str) -> tuple[int, str] | None:
+    """The 1-based line (in the body) and snippet of the first match, if any."""
+    for number, line in enumerate(str(body or "").splitlines(), start=1):
+        position = line.lower().find(needle)
+        if position >= 0:
+            return number, _clip_snippet(line, position, len(needle))
+    return None
+
+
+def _search_first_body_line(body: str) -> str:
+    """The first line of prose under the title: the snippet of a title match."""
+    for line in str(body or "").splitlines():
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#") or stripped.startswith("<"):
+            continue
+        return _clip_snippet(stripped, 0, 0)
+    return ""
+
+
+async def project_docs_search_impl(
+    body: ProjectDocsSearchArgs,
+    app_handle: "AppHandle",
+) -> ProjectDocsSearchResult:
+    return search_project_docs(body.project_id, body.query, body.limit)
+
+
+async def project_decision_backlinks_impl(
+    body: ProjectDecisionBacklinksArgs,
+    app_handle: "AppHandle",
+) -> ProjectDecisionBacklinksResult:
+    project_id = _validate_project_id(body.project_id)
+    return ProjectDecisionBacklinksResult(
+        project_id=project_id,
+        backlinks=_decision_backlinks(_project_pages(project_id)),
+    )
+
+
 async def project_doc_promote_impl(
     body: ProjectDocPromoteArgs,
     app_handle: "AppHandle",
 ) -> ProjectDoc:
+    return await asyncio.to_thread(_promote_document, body, app_handle)
+
+
+def _promote_document(body: ProjectDocPromoteArgs, app_handle: "AppHandle") -> ProjectDoc:
+    with _PAGE_WRITE_LOCK:
+        return _promote_document_locked(body, app_handle)
+
+
+def _promote_document_locked(body: ProjectDocPromoteArgs, app_handle: "AppHandle") -> ProjectDoc:
     project_id = _validate_project_id(body.project_id)
     target_kind = _validate_project_doc_kind(body.target_kind)
     if target_kind not in {"reports", "artifacts"}:
@@ -775,7 +1147,13 @@ async def project_doc_promote_impl(
     if not source_path.exists():
         raise RuntimeError(f"project inbox document not found: {source_slug}")
     target_slug, target_path = _available_project_doc_path(project_id, target_kind, source_slug)
-    source_path.replace(target_path)
+    from lens.domains.projects.page_history import saving
+    data = source_path.read_bytes()
+    if target_kind == "reports":
+        _validate_page_text(project_id, data.decode("utf-8"))
+    with saving(target_path, data, None):
+        os.link(source_path, target_path)
+        source_path.unlink()
     if target_kind in _PROJECT_DOC_INDEX_KINDS:
         _write_project_doc_indexes(project_id)
     _emit_project_doc_bus_fact(

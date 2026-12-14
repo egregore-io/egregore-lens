@@ -880,6 +880,19 @@ describe("Nexus project integration: linking agents", () => {
     expect(screen.queryByRole("listbox")).toBeNull();
   });
 
+  it("refuses a replaced channel even when its name and Gateway are unchanged", async () => {
+    const actions = fakeActions();
+    const channel = { name: "atlas", threadId: "first", members: [], lastAt: 1 };
+    const harness = mutableUi({ threads: [channel] });
+    render(view({ runtimeLinkActions: actions, ui: harness.ui }));
+    openPicker();
+    const option = screen.getByRole("option", { name: /atlas/ });
+    harness.setThreadsQuietly([{ ...channel, threadId: "replacement" }]);
+    fireEvent.click(option);
+    expect(actions.add).not.toHaveBeenCalled();
+    await screen.findByRole("alert");
+  });
+
   it("refuses an option captured before the connected Gateway changed", async () => {
     const actions = fakeActions();
     const harness = mutableUi({ members: [member({ name: "alpha", agentId: "a_alpha", sessionId: "s1" })] });
@@ -1163,11 +1176,132 @@ describe("Nexus project integration: compact rows", () => {
   });
 });
 
+describe("project agent launch", () => {
+  const fromThread = {
+    projectName: "Atlas",
+    folders: [{ id: "repo", label: "Server", path: "/workspace/server" }],
+    request: { id: "thread-4", action: "launch" as const, initialPrompt: "Review TH-4." },
+  };
+  function setup() {
+    const store = mutableUi({
+      threads: [{ name: "testing", threadId: "th_1", members: [], lastAt: 10 }],
+      members: [member({ name: "Bravo", agentId: "a_bravo", sessionId: "s_bravo" })],
+    });
+    const invoke = vi.fn().mockResolvedValue({ name: "Alpha", sessionId: "s_alpha" });
+    const addThreadMember = vi.fn().mockResolvedValue(undefined);
+    const actions = fakeActions();
+    const ui = { ...store.ui, ctx: { backend: { invoke } }, addThreadMember };
+    const props = { mode: "expanded" as const, ui, agentLaunch: fromThread, runtimeLinkActions: actions };
+    const host = render(view(props));
+    return { store, invoke, addThreadMember, actions, props, host };
+  }
+  const review = () => fireEvent.click(screen.getByRole("button", { name: "Review launch" }));
+  const confirm = () => fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Launch agent" }));
+
+  it("reviews a thread task, links only the returned session and retries only the failed join", async () => {
+    const { store, invoke, actions, addThreadMember } = setup();
+    addThreadMember.mockRejectedValueOnce(new Error("not available"));
+    invoke.mockImplementationOnce(async () => {
+      store.setMembers([member({ name: "Alpha", sessionId: "s_alpha", agentId: "a_alpha" })]);
+      return { name: "Alpha", sessionId: "s_alpha" };
+    });
+    fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Alpha" } });
+    expect(screen.getByDisplayValue("Review TH-4.")).toBeTruthy();
+    fireEvent.click(screen.getByRole("checkbox", { name: /testing/ }));
+    review();
+    expect(invoke).not.toHaveBeenCalled();
+    expect(within(screen.getByRole("dialog")).getByText("Review TH-4.")).toBeTruthy();
+    confirm();
+    const retry = await screen.findByRole("button", { name: /Retry.*testing/ });
+    expect(invoke).toHaveBeenCalledWith("agent_launch", expect.objectContaining({
+      name: "Alpha", project: "Atlas", cwd: "/workspace/server", initialPrompt: expect.stringContaining("Review TH-4."),
+    }));
+    expect(actions.add).toHaveBeenCalledWith(expect.objectContaining({ targetId: "a_alpha", source: GATEWAY }));
+    fireEvent.click(retry);
+    await waitFor(() => expect(addThreadMember).toHaveBeenCalledTimes(2));
+    expect(addThreadMember).toHaveBeenCalledWith("testing", "Alpha", { gatewayUrl: GATEWAY, sourceEpoch: 0, threadId: "th_1" });
+    expect(invoke).toHaveBeenCalledTimes(1);
+    expect(actions.add).toHaveBeenCalledTimes(1);
+  });
+
+  it("blocks a duplicate name and refuses a gateway change between review and confirm", () => {
+    const { store, invoke } = setup();
+    fireEvent.change(screen.getByLabelText("Name"), { target: { value: "bravo" } });
+    expect(screen.getByRole<HTMLButtonElement>("button", { name: "Review launch" }).disabled).toBe(true);
+    fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Alpha" } });
+    review();
+    store.setGatewayQuietly(OTHER_GATEWAY);
+    confirm();
+    expect(screen.getByRole("alert").textContent).toMatch(/Gateway|changed/i);
+    expect(invoke).not.toHaveBeenCalled();
+  });
+
+  it("checks an interrupted launch without replaying it or linking a namesake", async () => {
+    const { invoke, store, actions } = setup();
+    invoke.mockRejectedValueOnce(new Error("lost connection"));
+    fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Alpha" } });
+    review();
+    confirm();
+    const check = await screen.findByRole("button", { name: "Check runtime" });
+    act(() => store.setMembers([member({ name: "Alpha", sessionId: "other", agentId: "a_other" })]));
+    fireEvent.click(check);
+    await screen.findByText(/Verify its session/);
+    expect(invoke).toHaveBeenCalledOnce();
+    expect(actions.add).not.toHaveBeenCalled();
+  });
+
+  it("waits for the receipt session and only links that session on refresh", async () => {
+    const { invoke, store, actions } = setup();
+    invoke.mockImplementationOnce(async () => {
+      store.setMembers([member({ name: "Alpha", sessionId: "other", agentId: "a_other" })]);
+      return { name: "Alpha", sessionId: "s_alpha" };
+    });
+    fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Alpha" } });
+    review();
+    confirm();
+    const check = await screen.findByRole("button", { name: "Check runtime" });
+    expect(actions.add).not.toHaveBeenCalled();
+    act(() => store.setMembers([member({ name: "Alpha", sessionId: "s_alpha", agentId: "a_alpha" })]));
+    fireEvent.click(check);
+    await screen.findByText(/Project link · Linked/);
+    expect(actions.add).toHaveBeenCalledWith(expect.objectContaining({ targetId: "a_alpha" }));
+    expect(invoke).toHaveBeenCalledOnce();
+  });
+
+  it("can skip the project link and join nothing", async () => {
+    const { invoke, actions, addThreadMember } = setup();
+    fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Alpha" } });
+    fireEvent.click(screen.getByRole("checkbox", { name: /Link to Atlas/ }));
+    review();
+    confirm();
+    await screen.findByText("Project link skipped");
+    expect(actions.add).not.toHaveBeenCalled();
+    expect(addThreadMember).not.toHaveBeenCalled();
+    expect(invoke).toHaveBeenCalledOnce();
+  });
+
+  it("cannot link a late launch to a different project", async () => {
+    const { host, props, store, invoke, actions } = setup();
+    let finish!: (value: unknown) => void;
+    invoke.mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }));
+    fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Alpha" } });
+    review();
+    confirm();
+    host.rerender(view({ ...props, projectId: "another", agentLaunch: { projectName: "New", folders: [] } }));
+    await act(async () => {
+      store.setMembers([member({ name: "Alpha", sessionId: "s_alpha", agentId: "a_alpha" })]);
+      finish({ name: "Alpha", sessionId: "s_alpha" });
+    });
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(actions.add).not.toHaveBeenCalled();
+  });
+});
+
 describe("Nexus project integration: expanded project hub (Nexus tab)", () => {
-  it("declares the Nexus project tab in the plugin manifest", () => {
+  it("declares the Agents project tab in the plugin manifest", () => {
     expect(nexusManifest.contributes.projectIntegrations[0]).toMatchObject({
       id: "nexus",
-      projectTab: { label: "Nexus" },
+      projectTab: { label: "Agents" },
     });
   });
 
@@ -1914,7 +2048,7 @@ describe("Nexus project integration: manifest entry", () => {
         runtimeLinks: { write: ["nexus-agent", "nexus-thread"] },
         projectManagerKind: "nexus-agent",
         fleet: { kinds: ["nexus-agent"], label: "Nexus agent" },
-        projectTab: { label: "Nexus" },
+        projectTab: { label: "Agents" },
       },
     ]);
   });
@@ -2038,6 +2172,7 @@ function view(
 ) {
   return (
     <ProjectNexusIntegrationView
+      {...(props.agentLaunch ? { agentLaunch: props.agentLaunch } : {})}
       ui={props.ui ?? fakeUi()}
       mode={props.mode ?? "summary"}
       projectId={props.projectId ?? "project-7"}

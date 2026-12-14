@@ -1,14 +1,13 @@
 // Ideas (ruling 3, Owner 2026-12-02; drawn in v25): the board's uncounted
 // place. What used to sit in a "Later" column lives here, per project: jot a
-// line, add an optional note, Promote it to a ticket, story or epic in a
+// line, add an optional note, promote it to a ticket in a
 // chosen column, or discard it. An idea is a record like any ticket (it keeps
 // its alias and history), with `idea` set: it is on no board view and in no
 // count until it is promoted.
 import { useEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent } from "react";
-import { ArrowUp, BookOpen, Layers, Plus, Sparkles, Ticket, Trash2 } from "lucide-react";
+import { ArrowUp, Plus, Sparkles, Trash2 } from "lucide-react";
 import { Button, IconButton, Textarea } from "@/ui/design/primitives";
 import { formatRelativeTime } from "@/ui/design/utils/relativeTime";
-import { cn } from "@/lib/utils";
 import { isImeComposing } from "@/ui/design/utils/composerKeys";
 import {
   captureBoardIntent,
@@ -17,7 +16,7 @@ import {
   useActionColumns,
   type BoardIntent,
 } from "./actionBoardColumns";
-import { actionDisplayTitle, type ActionItem, type ActionItemKind } from "./actionBoardModel";
+import { actionDisplayTitle, type ActionItem } from "./actionBoardModel";
 import { createBoardTicket } from "./ActionBoardCreation";
 import {
   backendRefusalText,
@@ -27,12 +26,6 @@ import {
   updateActionBoardItem,
 } from "./actionBoardStore";
 import "./action-board-i2.css";
-
-const PROMOTE_KINDS: ReadonlyArray<{ kind: ActionItemKind; label: string; hint: string; Icon: typeof Ticket }> = [
-  { kind: "ticket", label: "Ticket", hint: "one piece of work", Icon: Ticket },
-  { kind: "story", label: "Story", hint: "holds tickets as subtasks", Icon: Layers },
-  { kind: "epic", label: "Epic", hint: "holds stories", Icon: BookOpen },
-];
 
 /** The ideas a board shows: its project's, or every project's on the global board. */
 export function ideasOf(items: readonly ActionItem[], scope: string | null): ActionItem[] {
@@ -202,8 +195,15 @@ export function ActionBoardIdeas({ ideas, scope, projectName, projectLabel }: {
         </ul>
       ) : null}
       {ideas.length ? (
-        <ul className="lens-board-ideas-list">
-          {ideas.map((item) => (
+        (["Idea", "Refinement", "Plan"] as const).map(stage => {
+          const rows = ideas.filter(item => {
+            const value = String(item.metadata.idea_stage ?? "").toLowerCase();
+            return stage.toLowerCase() === (value === "refinement" || value === "plan" ? value : "idea");
+          });
+          return <section key={stage}>
+          <h3 className="lens-board-ideas-count">{stage} · {rows.length}</h3>
+          <ul className="lens-board-ideas-list">
+          {rows.map((item) => (
             <IdeaRow
               key={item.id}
               item={item}
@@ -213,14 +213,16 @@ export function ActionBoardIdeas({ ideas, scope, projectName, projectLabel }: {
               onToggle={() => { setOpenId(openId === item.id ? null : item.id); setPromoting(null); }}
               onPromoteMenu={() => setPromoting(promoting === item.id ? null : item.id)}
               onNote={(description) => run(item, (intent) => updateActionBoardItem(item.id, { description }, gestureVisit(intent)))}
-              onPromote={(kind, status) => {
+              onPromote={(status) => {
                 setPromoting(null);
-                run(item, (intent) => updateActionBoardItem(item.id, { idea: false, kind, status }, gestureVisit(intent)));
+                run(item, (intent) => updateActionBoardItem(item.id, { idea: false, kind: "ticket", status }, gestureVisit(intent)));
               }}
               onDiscard={() => discard(item)}
             />
           ))}
-        </ul>
+          </ul>
+          </section>;
+        })
       ) : (
         <div className="lens-board-ideas-empty">
           <Sparkles aria-hidden="true" />
@@ -240,7 +242,7 @@ function IdeaRow({ item, open, promoting, projectLabel, onToggle, onPromoteMenu,
   onToggle(): void;
   onPromoteMenu(): void;
   onNote(description: string): void;
-  onPromote(kind: ActionItemKind, status: string): void;
+  onPromote(status: string): void;
   onDiscard(): void;
 }) {
   const title = actionDisplayTitle(item);
@@ -257,7 +259,7 @@ function IdeaRow({ item, open, promoting, projectLabel, onToggle, onPromoteMenu,
       </span>
       <span className="lens-board-idea-acts">
         <Button variant="outline" size="xs" type="button" aria-haspopup="dialog" aria-expanded={promoting}
-          title="Make it a ticket, story or epic on the board" onClick={onPromoteMenu}>
+          title="Make it a ticket on the board" onClick={onPromoteMenu}>
           <ArrowUp aria-hidden="true" />Promote
         </Button>
         <IconButton variant="ghost" size="icon-xs" type="button" aria-label={`Discard ${title}`} title="Discard" onClick={onDiscard}>
@@ -284,30 +286,22 @@ function IdeaRow({ item, open, promoting, projectLabel, onToggle, onPromoteMenu,
   );
 }
 
-/** Promote to: a kind, a column of the idea's own board (not a finished one), then Create. */
+/** Promote into a planning column on the idea's own board. */
 function PromotePanel({ item, onPromote, onCancel }: {
   item: ActionItem;
-  onPromote(kind: ActionItemKind, status: string): void;
+  onPromote(status: string): void;
   onCancel(): void;
 }) {
   const board = useActionColumns(item.egregoreProjectId || "");
-  const open = board.columns.filter((column) => column.kind !== "done" && column.kind !== "dropped");
-  const [kind, setKind] = useState<ActionItemKind>("ticket");
+  const open = board.columns.filter(column =>
+    column.kind === "not_started" && (column.id === "backlog" || column.id === "todo"));
   const [status, setStatus] = useState(board.fallback_id);
   const chosen = open.some((column) => column.id === status) ? status : open[0]?.id ?? "";
   return (
     <div className="lens-board-idea-promote" role="dialog" aria-label={`Promote ${actionDisplayTitle(item)}`}
       onKeyDown={(event) => { if (event.key === "Escape") { event.stopPropagation(); onCancel(); } }}>
-      <div className="lens-board-idea-promote-h">Promote to</div>
-      <div role="radiogroup" aria-label="Kind">
-        {PROMOTE_KINDS.map(({ kind: value, label, hint, Icon }) => (
-          <button key={value} type="button" role="radio" aria-checked={kind === value}
-            className={cn("lens-board-idea-kind")} onClick={() => setKind(value)}>
-            <Icon aria-hidden="true" /><span>{label}</span><em>{hint}</em>
-          </button>
-        ))}
-      </div>
-      <div className="lens-board-idea-promote-h">Into</div>
+      <div className="lens-board-idea-promote-h">Create ticket in</div>
+      {!chosen && <p role="status">No Backlog or To do column available.</p>}
       <div className="lens-board-idea-cols" role="radiogroup" aria-label="Column">
         {open.map((column) => (
           <button key={column.id} type="button" role="radio" aria-checked={chosen === column.id}
@@ -316,8 +310,8 @@ function PromotePanel({ item, onPromote, onCancel }: {
       </div>
       <div className="lens-board-idea-promote-foot">
         <Button variant="ghost" size="xs" type="button" onClick={onCancel}>Cancel</Button>
-        <Button variant="primary" size="xs" type="button" disabled={!chosen} onClick={() => onPromote(kind, chosen)}>
-          Create {kind}
+        <Button variant="primary" size="xs" type="button" disabled={!chosen} onClick={() => onPromote(chosen)}>
+          Create ticket
         </Button>
       </div>
     </div>

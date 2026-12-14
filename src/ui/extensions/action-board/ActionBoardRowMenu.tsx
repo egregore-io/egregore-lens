@@ -246,6 +246,7 @@ export function useBoardRowCloseHost({
       busy={closeAction.busy}
       retryingNotify={closeAction.retryingNotify}
       error={closeAction.error}
+      doneBlocked={closeAction.doneBlocked}
       notice={closeAction.notice}
       returnFocusTo={pending?.kind === "close" ? pending.invoker : null}
       onSubmit={closeAction.closeTicket}

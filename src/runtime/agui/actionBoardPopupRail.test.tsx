@@ -12,7 +12,7 @@ import { registerBundledExtension } from "@/ui/extensions/host";
 import { OverlayHost } from "@/ui/workbench/overlays/OverlayHost";
 import { resetReferenceDataForTests } from "@/ui/features/references/chips/referenceData";
 import { ACTION_BOARD_EXTENSION_META, registerActionBoardExtension } from "@/ui/extensions/action-board/register";
-import { openTicketPopup, ticketTargetOf, useOpenTicket } from "@/ui/extensions/action-board/actionBoardTicketOpen";
+import { openTicketPopup, readTicketPopup, ticketTargetOf, useOpenTicket } from "@/ui/extensions/action-board/actionBoardTicketOpen";
 import { EMPTY_DRAFT } from "@/ui/extensions/action-board/actionBoardModel";
 
 const parent = { ...EMPTY_DRAFT, id: "parent", ref: "T-31", title: "Parent ticket", createdAt: 1, updatedAt: 1 };
@@ -66,6 +66,7 @@ it.each([
       else fireEvent.click(link, { ctrlKey: gesture === "ctrl", metaKey: gesture === "cmd" });
       if (gesture !== "plain") {
         expect(await screen.findByRole("dialog", { name: parent.ref })).toBeTruthy();
+        expect(readTicketPopup()?.outsideBoard).toBeFalsy();
         expect(screen.queryByRole("dialog", { name: child.ref })).toBeNull();
         expect(layout.state.regions.right.activeSurfaceId).toBe(before.activeSurfaceId);
       } else {

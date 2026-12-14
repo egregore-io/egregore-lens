@@ -35,7 +35,7 @@ import {
 } from "./chatReplies";
 import type { ChatQuoteNavigation } from "./ChatQuoteCards";
 import type { ChatListItemReplies } from "./ListItemReply";
-import { listItemLabel, listItemMatches, type ListItemSourceText } from "./listItemSource";
+import { replyChipLabel, listItemMatches, type ListItemSourceText } from "./listItemSource";
 import { CHAT_ROW_ATTRIBUTE } from "./messageSelection";
 
 const NO_QUOTES: readonly ChatQuote[] = [];
@@ -354,7 +354,7 @@ export function useChatQuotes({
         const reply: ChatItemReply = {
           id,
           instance: `${id}\u0000${nextInstance}`,
-          label: listItemLabel(item),
+          label: replyChipLabel(item),
           rowId,
           messageId,
           start: item.start,
@@ -510,7 +510,7 @@ export function useChatQuotes({
 
   // A new contract when this flips, so the composer redraws Send; it asks
   // `hasPendingContent` again when it sends.
-  const sendable = items.some(hasItemAnswer);
+  const sendable = addressed.length > 0;
   const quotedContract = useMemo(() => {
     void sendable;
     return withChatQuotes(contract, capture, clearSent);
@@ -546,15 +546,17 @@ export function useChatQuotes({
     [addItem, itemOwner, items, addressed],
   );
 
+  const pendingItemCount = stillBound(contract) ? addressed.length : 0;
   const rowActions = useMemo<ChatRowActionsContextValue>(
     () => ({
       messageAction,
       replyToRow,
       quoteRow: (rowId: string) => addQuote(rowId, null),
+      pendingItemCount,
       activeReply: replyTarget,
       clearReply,
     }),
-    [addQuote, clearReply, messageAction, replyTarget, replyToRow],
+    [addQuote, clearReply, messageAction, pendingItemCount, replyTarget, replyToRow],
   );
 
   return {

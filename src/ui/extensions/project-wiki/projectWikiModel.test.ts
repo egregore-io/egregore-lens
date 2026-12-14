@@ -2,6 +2,13 @@ import { describe, expect, it } from "vitest";
 import type { ProjectDocSummary } from "@/ui/extensions/host";
 import {
   buildWikiDocLookup,
+  filterNerveDocs,
+  flattenNerveDocs,
+  groupNerveDocsBySection,
+  nerveContributors,
+  nerveContributorsLine,
+  nerveDocOwner,
+  nerveSectionOfDoc,
   groupProjectDocs,
   groupsFromProjectDocRecord,
   markdownWithWikiLinks,
@@ -10,6 +17,7 @@ import {
   planCommentCountForDoc,
   sortProjectDocs,
 } from "./projectWikiModel";
+import { nerveSectionsOf } from "./nerveIndex";
 
 const baseDoc = {
   project_id: "project-1",
@@ -135,5 +143,115 @@ describe("project wiki model", () => {
         doc({ slug: "plan-a", metadata: { open_comments: 4 } }),
       ),
     ).toBe(4);
+  });
+});
+
+describe("Nerve Center sections (C-033 to C-038)", () => {
+  it("files a page by its section header, then its template, then where it lives", () => {
+    expect(nerveSectionOfDoc(doc({ kind: "docs", header: { section: "Designs" } }))).toBe("specs");
+    expect(nerveSectionOfDoc(doc({ kind: "docs", header: { section: "brief" } }))).toBe("briefs");
+    // A project's own section shows as written.
+    expect(nerveSectionOfDoc(doc({ kind: "docs", header: { section: "Research notes" } }))).toBe("Research notes");
+    expect(nerveSectionOfDoc(doc({ kind: "docs", header: { template: "brief" } }))).toBe("briefs");
+    expect(nerveSectionOfDoc(doc({ kind: "reports", header: { template: "report-24h" } }))).toBe("reports");
+    expect(nerveSectionOfDoc(doc({ kind: "plans" }))).toBe("plans");
+    expect(nerveSectionOfDoc(doc({ kind: "reports" }))).toBe("reports");
+    expect(nerveSectionOfDoc(doc({ kind: "docs", category: "runbook" }))).toBe("documents");
+    // A reference doc is a document unless it declares a section or template.
+    expect(nerveSectionOfDoc(doc({ kind: "docs", repo: "egregore-lens" }))).toBe("documents");
+    expect(nerveSectionOfDoc(doc({ kind: "docs" }))).toBe("documents");
+  });
+
+  it("names the owner, else the author header shown the same way, never a guess", () => {
+    expect(nerveDocOwner(doc({ owner: "triage", header: { author: "Plank" } }))).toBe("triage");
+    expect(nerveDocOwner(doc({ owner: " ", header: { author: "Plank" } }))).toBe("Plank");
+    expect(nerveDocOwner(doc({}))).toBeNull();
+  });
+
+  it("takes the backend's page owner when it gives one: the file owner, the author while never set, nobody once cleared", () => {
+    expect(nerveDocOwner(doc({ owner: "triage", header: { author: "Plank" }, page_owner: "quartz", page_owner_source: "record" }))).toBe("quartz");
+    expect(nerveDocOwner(doc({ header: { author: "Plank" }, page_owner: "Plank", page_owner_source: "page_author" }))).toBe("Plank");
+    expect(nerveDocOwner(doc({ owner: "triage", header: { author: "Plank" }, page_owner: null, page_owner_source: "none" }))).toBeNull();
+  });
+
+  it("keeps every seeded section, even empty, and adds a project's own after them", () => {
+    const docs = [
+      doc({ slug: "a", path: "/a.md", kind: "plans" }),
+      doc({ slug: "b", path: "/b.md", kind: "docs", header: { section: "Research" } }),
+    ];
+    const groups = groupNerveDocsBySection(docs);
+    expect([...groups.keys()]).toEqual(["plans", "specs", "briefs", "reports", "documents", "decisions", "rcas", "Research"]);
+    expect(groups.get("plans")?.map((entry) => entry.slug)).toEqual(["a"]);
+    expect(groups.get("briefs")).toEqual([]);
+    expect(filterNerveDocs(docs, "all")).toHaveLength(2);
+    expect(filterNerveDocs(docs, "Research").map((entry) => entry.slug)).toEqual(["b"]);
+  });
+
+  it("lists each page once, newest first", () => {
+    const shared = doc({ slug: "s", path: "/s.md", updated_at: 5 });
+    const flat = flattenNerveDocs([[shared, doc({ slug: "old", path: "/old.md", updated_at: 1 })], [shared], null]);
+    expect(flat.map((entry) => entry.slug)).toEqual(["s", "old"]);
+  });
+
+  it("says who writes here from owners and authors, most recent first (past writers wait for history)", () => {
+    const names = nerveContributors([
+      doc({ path: "/1", owner: "triage", updated_at: 1 }),
+      doc({ path: "/2", owner: "Plank", updated_at: 3 }),
+      doc({ path: "/3", header: { author: "TRIAGE" }, updated_at: 2 }),
+      doc({ path: "/4", updated_at: 4 }),
+    ]);
+    expect(names).toEqual(["Plank", "TRIAGE"]);
+    expect(nerveContributorsLine([])).toBe("");
+    expect(nerveContributorsLine(["Plank"])).toBe("Plank writes here");
+    expect(nerveContributorsLine(["Plank", "triage"])).toBe("Plank and triage write here");
+    expect(nerveContributorsLine(["Plank", "triage", "Bravo", "nel"])).toBe("Plank, triage and 2 others write here");
+  });
+});
+
+describe("the bar's Nerve Center index by section (C-017)", () => {
+  it("groups read kinds into the six sections, Designs labelled, and waits until every kind is read", () => {
+    const plans = [doc({ slug: "p", path: "/p.md", kind: "plans" })];
+    const docs = [doc({ slug: "d", path: "/d.md", kind: "docs", repo: "lens" })];
+    const read = nerveSectionsOf([
+      { kind: "reports", label: "Reports", docs: [] },
+      { kind: "plans", label: "Plans", docs: plans },
+      { kind: "docs", label: "Docs", docs },
+    ]);
+    expect(read.map((section) => `${section.label} ${section.docs?.length}`)).toEqual([
+      "Plans 1", "Specs 0", "Briefs 0", "Reports 0", "Documents 1", "Decisions 0", "RCAs 0",
+    ]);
+    const unread = nerveSectionsOf([
+      { kind: "reports", label: "Reports", docs: null },
+      { kind: "plans", label: "Plans", docs: plans },
+      { kind: "docs", label: "Docs", docs },
+    ]);
+    expect(unread.every((section) => section.docs === null)).toBe(true);
+  });
+
+  it("follows the project's section list: its order and labels, empty ones at 0, hidden ones and their pages left out", () => {
+    const kinds = [
+      { kind: "reports" as const, label: "Reports", docs: [] },
+      { kind: "plans" as const, label: "Plans", docs: [doc({ slug: "p", path: "/p.md", kind: "plans" })] },
+      {
+        kind: "docs" as const,
+        label: "Docs",
+        docs: [
+          doc({ slug: "r", path: "/r.md", kind: "docs", header: { section: "documents" } }),
+          doc({ slug: "x", path: "/x.md", kind: "docs", header: { section: "Loose" } }),
+        ],
+      },
+    ];
+    const records = [
+      { id: "plans", label: "Plans" },
+      { id: "research", label: "Research notes" },
+      { id: "documents", label: "Documents", hidden: true },
+      { id: "specs", label: "Designs" },
+    ];
+    expect(nerveSectionsOf(kinds, records).map((section) => `${section.label} ${section.docs?.length}`)).toEqual([
+      "Plans 1", "Research notes 0", "Designs 0", "Loose 1",
+    ]);
+    expect(nerveSectionsOf([{ ...kinds[0], docs: null }, kinds[1], kinds[2]], records).map((section) => section.id)).toEqual([
+      "plans", "research", "specs",
+    ]);
   });
 });

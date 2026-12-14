@@ -129,14 +129,16 @@ describe("Action Board task detail", () => {
     expect(screen.queryByRole("textbox", { name: "Title" })).toBeNull();
     expect(screen.queryByRole("combobox", { name: "Priority" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Delete" })).toBeNull();
-    const comments = await screen.findByRole("region", { name: "Task comments" });
+    const comments = await screen.findByRole("region", { name: /^(Task|Ticket) comments$/ });
     const composer = await within(comments).findByRole("textbox");
     fireEvent.change(composer, { target: { value: "A read-only view can take a comment" } });
     expect((composer as HTMLTextAreaElement).value).toBe("A read-only view can take a comment");
     const status = screen.getByRole("button", { name: /^Change status/ });
     fireEvent.keyDown(status, { key: "Enter" });
-    fireEvent.click(await screen.findByRole("menuitem", { name: "Done" }));
-    await waitFor(() => expect(backend.state.updateCalls.at(-1)).toEqual({ id: "a1", patch: { status: "done" } }));
+    const done = await screen.findByRole("menuitem", { name: "Done" });
+    expect((done as HTMLButtonElement).disabled || done.getAttribute("aria-disabled") === "true").toBe(true);
+    fireEvent.click(done);
+    expect(backend.state.updateCalls).toHaveLength(0);
     expect(screen.queryByRole("tablist")).toBeNull();
   });
 
@@ -248,7 +250,7 @@ describe("Action Board detail: alias and delete", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Delete" }));
     await waitFor(() => expect(backend.table.has("a1")).toBe(false));
     expect(screen.queryByRole("dialog")).toBeNull();
-    const deletes = backend.state.calls.filter((call) => call.command === "projects.action_item_delete");
+    const deletes = backend.state.calls.filter((call) => call.command === "board.item_delete");
     expect(deletes.map((call) => call.args)).toEqual([{ id: "a1" }]);
   });
 
@@ -263,12 +265,12 @@ describe("Action Board detail: alias and delete", () => {
     expect(dialog.textContent).toContain("T-4 has 2 comment threads.");
     expect(backend.table.has("a1")).toBe(true);
     const deletes = () =>
-      backend.state.calls.filter((call) => call.command === "projects.action_item_delete").map((call) => call.args);
+      backend.state.calls.filter((call) => call.command === "board.item_delete").map((call) => call.args);
     expect(deletes()).toEqual([{ id: "a1" }]);
 
     fireEvent.click(within(dialog).getByRole("button", { name: "Delete task and 2 comment threads" }));
     await waitFor(() => expect(backend.table.has("a1")).toBe(false));
-    expect(deletes()).toEqual([{ id: "a1" }, { id: "a1", delete_threads: true }]);
+    expect(deletes()).toEqual([{ id: "a1" }, { id: "a1", deleteThreads: true }]);
     expect(backend.comments.taskThreadCount("a1")).toBe(0);
   });
 
@@ -333,7 +335,7 @@ describe("Action Board detail: cache-write failures are not backend failures", (
 
 describe("Action Board detail: the delete-with-threads confirmation", () => {
   const deletes = () =>
-    backend.state.calls.filter((call) => call.command === "projects.action_item_delete").map((call) => call.args);
+    backend.state.calls.filter((call) => call.command === "board.item_delete").map((call) => call.args);
 
   beforeEach(() => {
     backend.table.set("b1", action("b1", { ref: "T-5", title: "Other task", trackId: null }));

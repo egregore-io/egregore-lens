@@ -42,7 +42,7 @@ const LIVE_FLEET = {
   refresh: async () => null,
 };
 
-const columns = vi.hoisted(() => ({ done: "finished" as string | null, active: "building" as string | null }));
+const columns = vi.hoisted(() => ({ done: "finished" as string | null, active: "building" as string | null, ready: false }));
 const nav = vi.hoisted(() => ({
   openTicketAnywhere: vi.fn<(...args: unknown[]) => "rail" | "popup" | "fallback">(() => "fallback"),
   openReferenceOverlay: vi.fn<(...args: unknown[]) => boolean>(() => true),
@@ -52,6 +52,7 @@ const nav = vi.hoisted(() => ({
 beforeEach(() => {
   columns.done = "finished";
   columns.active = "building";
+  columns.ready = false;
   nav.openTicketAnywhere.mockReset().mockReturnValue("fallback");
   nav.openReferenceOverlay.mockReset().mockReturnValue(true);
   nav.openTaskTab = vi.fn();
@@ -104,6 +105,9 @@ vi.mock("@/ui/extensions/host", async (original) => ({
   ...(await original<object>()),
   listRegisteredProjectIntegrations: integrations,
   doneColumnOf: () => columns.done,
+  actionColumnsFor: (scope: string) => ({
+    columns: columns.ready && scope === "p" ? [{ id: "ready", kind: "review" }] : [],
+  }),
   firstActionColumnOfKind: () => columns.active ? ({ id: columns.active }) : null,
   dispatchBoardGesture: (_intent: unknown, write: () => unknown) => Promise.resolve(write()),
   openTicketAnywhere: (...args: unknown[]) => nav.openTicketAnywhere(...args),
@@ -117,7 +121,7 @@ const ticket = {
   ref: "T-1",
   title: "Layouts",
   description: "Review the columns.",
-  status: "in_review",
+  status: "ready_for_owner",
   assignee: { type: "user", id: "owner" },
   origin: { type: "agent", id: "triage" },
   egregoreProjectId: "p",
@@ -176,7 +180,7 @@ afterEach(() => {
 it("shares the actionables rule, opens only one row, shows six and lets a row open in the item rail", () => {
   const tickets = Array.from({ length: 7 }, (_, i) => ({ ...ticket, id: "t" + i, title: "Layout " + i }));
   const { onOpenItem } = view(
-    needs([...tickets, { ...ticket, title: "Elsewhere", assignee: { type: "user", id: "agent" } }]),
+    needs([...tickets, { ...ticket, status: "in_review", title: "Elsewhere", assignee: { type: "user", id: "agent" } }]),
   );
   expect(screen.queryByText("Elsewhere")).toBeNull();
   expect(screen.queryByText("Layout 6")).toBeNull();
@@ -188,6 +192,42 @@ it("shares the actionables rule, opens only one row, shows six and lets a row op
   expect(screen.getByText("Fits more columns")).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: /Open Choose a layout in the side panel/i }));
   expect(onOpenItem).toHaveBeenCalledWith(needs()[0].key);
+});
+
+it("expands the home summary in place and keeps the filtered actions reachable", () => {
+  render(<ProjectsHomeNeedsProvider rows={needs()} onOpenItem={vi.fn()}>
+    <ProjectsHomeNeeds scope="queue" summary />
+  </ProjectsHomeNeedsProvider>);
+  const row = () => screen.queryByRole("button", { name: "Lens, Layouts" });
+  expect(row()).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "See all" }));
+  expect(row()).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Show less" }));
+  expect(row()).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Ready for Owner · 1" }));
+  expect(row()).toBeTruthy();
+});
+
+it("filters tickets needing oversight and offers Accept only for those tickets on governed boards", () => {
+  columns.ready = true;
+  view(needs([
+    { ...ticket, status: "in_review" },
+    { ...ticket, id: "working", title: "Building", status: "in_progress" },
+    { ...ticket, id: "ready", title: "Shipped", status: "ready_for_owner", assignee: { type: "profile", id: "builder" },
+      metadata: { what_changed: "Updated the layout.", how_to_test: "Resize the pane." } },
+  ]));
+  fireEvent.click(screen.getByRole("button", { name: "Lens, Layouts" }));
+  expect(screen.queryByText("Accept")).toBeNull();
+  expect(screen.getByText("Open")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Lens, Building" }));
+  expect(screen.queryByText("Done")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Ready for Owner · 1" }));
+  expect(screen.queryByText("Building")).toBeNull();
+  expect(screen.queryByText("Layouts")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Lens, Shipped" }));
+  expect(screen.getByText("What changed").parentElement?.textContent).toContain("Updated the layout.");
+  expect(screen.getByText("How to test").parentElement?.textContent).toContain("Resize the pane.");
+  expect(screen.getByText("Accept")).toBeTruthy();
 });
 
 it("records a decision choice and undoes it at the revision the writer returned, even after its row disappears", async () => {
@@ -334,13 +374,19 @@ it("shows the real discussion via CommentThreads with recipients and delivers re
         message: "[lens] @ray Three",
       }],
     });
-    view(needs([{ ...ticket, assignee: { type: "user", id: "a_ray" } }], [thread]));
+    view(needs([{ ...ticket, status: "in_review", assignee: { type: "user", id: "a_ray" } }], [thread]));
     fireEvent.click(screen.getByRole("button", { name: "Lens, Layouts" }));
     expect(await screen.findByText("How many columns?")).toBeTruthy();
     // Owner 12-10: the reply goes to the task's owner, its assignee ray, whose chip LEADS the
     // field while writing; the asking agent (triage) is no default (no recipient picker).
     const field = await screen.findByRole<HTMLTextAreaElement>("textbox", { name: "Comment on TH-1" });
     expect(screen.queryByRole("button", { name: /^Change recipient/ })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Open" }));
+    expect(nav.openReferenceOverlay).toHaveBeenCalledWith({
+      kind: "ticket", alias: "T-1", threadRef: "th", from: screen.getByRole("button", { name: "Open" }),
+    });
+    expect(nav.openTaskTabReplacing).not.toHaveBeenCalled();
+    nav.openReferenceOverlay.mockReturnValueOnce(false);
     fireEvent.click(screen.getByRole("button", { name: "Open" }));
     expect(nav.openTaskTabReplacing).toHaveBeenCalledWith("T-1", null, "th");
     fireEvent.change(screen.getByRole("textbox", { name: "Comment on TH-1" }), { target: { value: "Three" } });
@@ -523,7 +569,7 @@ it("offers Discuss for tickets and decisions without acting on either", async ()
   expect(answer).not.toHaveBeenCalled(); expect(update).not.toHaveBeenCalled();
 });
 
-it("opens a no-project Needs you ticket in the Action Board rail when no board surface is mounted", async () => {
+it("opens a no-project Needs you ticket in the overlay and falls back only without a host", async () => {
   const unscopedProject = { id: "", name: "Action Board" } as ProjectMeta;
   const noProjectTicket = {
     ...ticket,
@@ -546,19 +592,19 @@ it("opens a no-project Needs you ticket in the Action Board rail when no board s
   view(rows);
   fireEvent.click(screen.getByRole("button", { name: "Action Board, Send the modmail" }));
   fireEvent.click(screen.getByRole("button", { name: "Open" }));
-  expect(nav.openTicketAnywhere).toHaveBeenCalledWith("t-556", "rail", expect.anything());
-  expect(nav.openTaskTab).toHaveBeenCalledWith("T-556");
-  expect(nav.openReferenceOverlay).not.toHaveBeenCalled();
+  expect(nav.openReferenceOverlay).toHaveBeenCalledWith(expect.objectContaining({
+    kind: "ticket", alias: "T-556", from: screen.getByRole("button", { name: "Open" }),
+  }));
+  expect(nav.openTicketAnywhere).not.toHaveBeenCalled();
+  expect(nav.openTaskTab).not.toHaveBeenCalled();
   // No-project ticket honestly tells the user there is no agent to send to.
   expect(await screen.findByText("This task has no project, so there is no agent to send it to.")).toBeTruthy();
 
-  // Negative/fallback: when no layout task-tab opener is present, fall back to reference overlay.
-  cleanup();
-  nav.openTaskTab = null;
-  view(rows);
-  fireEvent.click(screen.getByRole("button", { name: "Action Board, Send the modmail" }));
+  // Without an overlay host or a Board door, use the layout opener.
+  nav.openReferenceOverlay.mockReturnValue(false);
   fireEvent.click(screen.getByRole("button", { name: "Open" }));
-  expect(nav.openReferenceOverlay).toHaveBeenCalledWith({ kind: "ticket", alias: "T-556" });
+  expect(nav.openTicketAnywhere).toHaveBeenCalledWith("t-556", "popup", expect.anything());
+  expect(nav.openTaskTab).toHaveBeenCalledWith("T-556");
 
   // Negative/board-present: when a mounted board handles Open, do not open a second rail tab.
   cleanup();
@@ -822,4 +868,21 @@ it("preserves unsent draft and recipient choice across ticket/install row collap
   } finally {
     unregisterExtension("test.nexus");
   }
+});
+
+it("pages through live portfolio requests without answering them on selection", () => {
+  const open = vi.fn();
+  render(<ProjectsHomeNeedsProvider rows={needs()} onOpenItem={open}>
+    <ProjectsHomeNeeds scope="queue" portfolio />
+  </ProjectsHomeNeedsProvider>);
+  const current = () => screen.getByRole("article").querySelector("h2")!.textContent;
+  const initial = current();
+  fireEvent.click(screen.getByRole("button", { name: "Next request" }));
+  expect(current()).not.toBe(initial);
+  fireEvent.click(screen.getByRole("button", { name: "Previous request" }));
+  expect(current()).toBe(initial);
+  fireEvent.click(screen.getByRole("button", { name: /Needs you/ }));
+  expect(screen.queryByRole("article")).toBeNull();
+  expect(answer).not.toHaveBeenCalled();
+  expect(open).not.toHaveBeenCalled();
 });

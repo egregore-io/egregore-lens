@@ -5,7 +5,7 @@ import type { ExtensionSurfaceRenderProps } from "@/ports";
 import { createTestRuntime } from "@/runtime/implementations/testRuntime";
 import { installLensRuntime } from "@/runtime/LensRuntimeProvider";
 import { createFakeActionItemsBackend, domainActionItemsRuntime, domainCommentsRuntime } from "@/runtime/agui/__tests__/fakeActionItemsBackend";
-import { listProjects } from "@/runtime/implementations/tauriDomains";
+import { createBoardItemWithLinks, listProjects, type ManualBoardLink } from "@/runtime/implementations/tauriDomains";
 import { ProjectIntegrationBento } from "@/ui/extensions/projects-dashboard/ProjectIntegrationBento";
 import { createActionBoardProjectIntegration } from "@/ui/extensions/action-board/ActionBoardProjectIntegration";
 import { ActionBoardNewSurface } from "@/ui/extensions/action-board/ActionBoardCreation";
@@ -32,8 +32,11 @@ vi.mock("@/ui/extensions/host", async (original) => {
   };
 });
 const backend = createFakeActionItemsBackend();
+const createDecision = vi.fn(domainActionItemsRuntime().createDecision);
 const create = vi.fn(async (item: Parameters<ReturnType<typeof domainActionItemsRuntime>["create"]>[0]) =>
   domainActionItemsRuntime().create({ ...item, ref: "T-27" }));
+const createWithLinks = vi.fn((item: Parameters<typeof create>[0], links: readonly ManualBoardLink[]) =>
+  createBoardItemWithLinks({ ...item, ref:"T-27" }, links));
 
 beforeEach(() => {
   backend.reset();
@@ -42,7 +45,7 @@ beforeEach(() => {
   window.localStorage.clear();
   resetProjectTabBoardScopesForTest();
   installLensRuntime(createTestRuntime({
-    actionItems: { ...domainActionItemsRuntime(), create },
+    actionItems: { ...domainActionItemsRuntime(), create, createDecision, createWithLinks },
     comments: domainCommentsRuntime(),
     projects: { list: listProjects } as never,
   }));
@@ -80,23 +83,45 @@ it.each(["project tab", "Overview"])("opens + New from %s in the right rail, can
     expect(create).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole("button", { name: "New ticket" }));
     fireEvent.change(screen.getByLabelText("Title"), { target: { value: "Real ticket" } });
-    fireEvent.change(screen.getByLabelText("Description"), { target: { value: "Evidence" } });
-    fireEvent.click(screen.getByRole("button", { name: "Bug" }));
+    fireEvent.change(screen.getByLabelText("Story"), { target: { value: "Evidence" } });
+    fireEvent.change(screen.getByLabelText("Type"), { target: { value: "Bug" } });
+    fireEvent.change(screen.getByLabelText("Steps to reproduce"), { target: { value: "Open it" } });
+    fireEvent.change(screen.getByLabelText("Turn over when"), { target: { value: "Verified" } });
+    fireEvent.click(screen.getByRole("button", { name: "Both" }));
+    fireEvent.click(screen.getByText("Assignment and planning"));
     fireEvent.click(screen.getByRole("button", { name: "High" }));
     fireEvent.click(screen.getByRole("button", { name: "board" }));
     const assignee = screen.getByRole("option", { name: "Mara" }) as HTMLOptionElement;
     fireEvent.change(screen.getByLabelText("Assignee"), { target: { value: assignee.value } });
-    fireEvent.change(screen.getByLabelText("Parent ticket"), { target: { value: "parent" } });
-    fireEvent.change(screen.getByLabelText("Status"), { target: { value: "in_progress" } });
+    fireEvent.click(screen.getByText("+ Add link"));
+    fireEvent.change(screen.getByLabelText("Link kind"), { target: { value: "sub_task_of" } });
+    fireEvent.click(screen.getByText("T-4 · Parent"));
+    await screen.findByLabelText("Remove Parent · T-4 · manual");
+    fireEvent.click(await screen.findByText("+ Add link"));
+    fireEvent.change(screen.getByLabelText("Link kind"), {target:{value:"rca"}});
+    fireEvent.change(screen.getByLabelText("Find a link"), {target:{value:"reports/test.md"}});
+    fireEvent.click(screen.getByText("reports/test.md"));
+    await screen.findByLabelText("Remove RCA · reports/test.md · manual");
+    expect(screen.queryByRole("option", { name: "In progress" })).toBeNull();
+    fireEvent.change(screen.getByLabelText("Status"), { target: { value: "todo" } });
     await screen.findByRole("option", { name: "Launch" });
     fireEvent.change(screen.getByLabelText("Track"), { target: { value: "tr1" } });
-    fireEvent.click(screen.getByRole("button", { name: "Create" }));
+    fireEvent.click(screen.getByRole("button", { name: "Create item" }));
     await waitFor(() => expect(openRail).toHaveBeenCalled());
     expect(openRail.mock.calls.at(-1)?.[0]).toBe("T-27");
-    expect(create).toHaveBeenCalledTimes(1);
+    expect(create).not.toHaveBeenCalled();
+    expect(createWithLinks).toHaveBeenCalledTimes(1);
+    expect(backend.state.calls.filter(call => call.command === "board.item_create")).toEqual([{
+      command:"board.item_create", args:{
+        projection:"lens", item:expect.objectContaining({ title:"Real ticket", parent_id:"parent" }),
+        links:[{ kind:"documented_by", toType:"document", toRef:"reports/test.md", origin:"manual",
+          metadata:{ docKind:"rca", origin:"manual" } }],
+      },
+    }]);
     expect([...backend.table.values()].find(item => item.title === "Real ticket")).toMatchObject({
-      description: "Evidence", project: "One", egregoreProjectId: "p1", parent_id: "parent", assignee: { type: "user", id: "a-42" },
-      status: "in_progress", priority: "high", trackId: "tr1", labels: ["type:bug", "board"],
+      description: "Evidence", project: "Project One", egregoreProjectId: "p1", parent_id: "parent", assignee: { type: "user", id: "a-42" },
+      status: "todo", priority: "high", trackId: "tr1", labels: ["type:bug", "board"],
+      acceptance_criteria: "Verified", metadata: { ui_part: "Both", steps_to_reproduce: "Open it" },
     });
     const rows = [...backend.table.values()].map(item => normalizeActionItem(item)!);
     expect(filterOptions(rows).assignees).toEqual(["a-42"]);
@@ -135,22 +160,106 @@ it.each([
   render(<ActionBoardNewSurface {...props as unknown as ExtensionSurfaceRenderProps} />);
   await screen.findByRole("option", { name: "QA" });
   fireEvent.change(screen.getByLabelText("Title"), { target: { value: "Assigned" } });
+  fireEvent.click(screen.getByRole("button", { name: "No UI" }));
   const option = screen.getByRole("option", { name: label }) as HTMLOptionElement;
   fireEvent.change(screen.getByLabelText("Assignee"), { target: { value: option.value } });
-  fireEvent.click(screen.getByRole("button", { name: "Create" }));
+  fireEvent.click(screen.getByRole("button", { name: "Create item" }));
   await waitFor(() => expect([...backend.table.values()].find(item => item.title === "Assigned")?.assignee).toEqual(expected));
+});
+
+it("prepares a manual follow-up without filing until confirmation", async () => {
+  const params = { projectId:"p1", project:"One", trackId:"tr1", followUpOf:"parent",
+    source:"TH-7#2", asked_for:"Mara · T-4 · TH-7#2\nRecheck the cache." };
+  const contract = { params, actions: { close: vi.fn() } };
+  render(<ActionBoardNewSurface {...{contract} as unknown as ExtensionSurfaceRenderProps} />);
+  await screen.findByRole("option", { name: "Launch" });
+  expect(createWithLinks).not.toHaveBeenCalled();
+  fill("Title", "Recheck the cache");
+  fireEvent.click(screen.getByRole("button", { name: "No UI" }));
+  fireEvent.click(screen.getByRole("button", { name: "Create item" }));
+  await waitFor(() => expect(createWithLinks).toHaveBeenCalledWith(expect.objectContaining({
+    trackId: "tr1", egregoreProjectId: "p1", metadata: expect.objectContaining({ asked_for: params.asked_for }),
+  }), [{ kind: "follow_up_of", toType: "item", toRef: "parent" }]));
+});
+
+function openForm() {
+  const close = vi.fn();
+  const props = { contract: { params: { projectId: "p1", project: "One" }, actions: { close } } };
+  render(<ActionBoardNewSurface {...props as unknown as ExtensionSurfaceRenderProps} />);
+  return close;
+}
+
+function fill(label: string, value: string) {
+  fireEvent.change(screen.getByLabelText(label), { target: { value } });
+}
+
+it("requires UI scope, lint, duplicate reason and explicit No UI confirmation", async () => {
+  openForm();
+  await screen.findByRole("option", { name: "Mara" });
+  const save = () => fireEvent.click(screen.getByRole("button", { name: "Create item" }));
+  fill("Title", "T-4 Parent");
+  save();
+  expect(screen.getByRole("alert").textContent).toMatch(/ID/);
+  fill("Title", "Parent");
+  fill("Story", "Change the icon");
+  save();
+  expect(screen.getByRole("alert").textContent).toMatch(/separate/);
+  fill("Why file separately?", "Different platform");
+  save();
+  expect(screen.getByRole("alert").textContent).toMatch(/UI part/);
+  fireEvent.click(screen.getByRole("button", { name: "No UI" }));
+  save();
+  expect(create).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("checkbox", { name: "Confirm no UI changes" }));
+  save();
+  await waitFor(() => expect(create).toHaveBeenCalledTimes(1));
+  expect(create.mock.calls[0]![0].metadata).toMatchObject({ duplicate_reason: "Different platform", ui_part: "No UI" });
+});
+
+it("creates an idea without ticket-only fields", async () => {
+  openForm();
+  fill("Type", "Idea");
+  fill("Title", "Offline voice");
+  fill("Owner’s words", "Transcribe while offline");
+  expect(screen.queryByLabelText("Assignee")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Create item" }));
+  await waitFor(() => expect(create).toHaveBeenCalledTimes(1));
+  expect(create.mock.calls[0]![0]).toMatchObject({ title: "Idea: Offline voice", idea: true, description: "Transcribe while offline" });
+});
+
+it("requires an exact same-project ticket before writing a decision with the first option recommended", async () => {
+  const close = openForm();
+  createDecision.mockResolvedValueOnce({ ref: "D-2" } as Awaited<ReturnType<typeof createDecision>>);
+  fill("Type", "Decision");
+  fill("Title", "Deployment approach");
+  fill("Question", "Which target?");
+  fill("Recommended option", "Phone");
+  fill("Alternative", "Desktop");
+  const save = () => fireEvent.click(screen.getByRole("button", { name: "Create item" }));
+  save();
+  expect(createDecision).not.toHaveBeenCalled();
+  await screen.findByRole("option", { name: "T-4 Parent" });
+  fill("Decides", "parent");
+  save();
+  await waitFor(() => expect(close).toHaveBeenCalledTimes(1));
+  expect(createDecision).toHaveBeenCalledWith(expect.objectContaining({
+    project_id: "p1", linked_ticket_id: "parent", context: "Which target?", recommended_key: "a",
+    options: [{ label: "Phone" }, { label: "Desktop" }],
+  }));
+  expect(create).not.toHaveBeenCalled();
 });
 
 it.each(["List", "Board"])("quick-add in %s uses the group's status and Escape cancels the next entry", async (view) => {
   render(<ActionBoardProjectView projectId="p1" projectName="One" />);
   await screen.findByText("Parent");
   if (view === "Board") fireEvent.click(screen.getByRole("button", { name: "Board" }));
-  fireEvent.click(screen.getByRole("button", { name: /Add a ticket to In progress/i }));
+  expect(screen.queryByRole("button", { name: /Add a ticket to In progress/i })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: /Add a ticket to Todo/i }));
   const input = screen.getByRole("textbox", { name: "New ticket title" });
   fireEvent.change(input, { target: { value: "Second" } });
   fireEvent.submit(input.closest("form")!);
   await waitFor(() => expect(input).toHaveProperty("value", ""));
-  expect([...backend.table.values()].find(item => item.title === "Second")).toMatchObject({ status: "in_progress", egregoreProjectId: "p1" });
+  expect([...backend.table.values()].find(item => item.title === "Second")).toMatchObject({ status: "todo", egregoreProjectId: "p1" });
   fireEvent.keyDown(input, { key: "Escape" });
   expect(screen.queryByRole("textbox", { name: "New ticket title" })).toBeNull();
   expect(create).toHaveBeenCalledTimes(1);

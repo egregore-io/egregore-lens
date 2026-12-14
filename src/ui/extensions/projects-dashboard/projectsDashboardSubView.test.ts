@@ -13,10 +13,27 @@ describe("Control Center sub-view (C-005)", () => {
     expect(dashboardPlaceFromSubView({ tab: "integration:lens.nexus:nexus" })).toEqual({ tab: "integration:lens.nexus:nexus", page: null });
   });
 
+  it("round-trips the open Nerve Center section, with or without a page (C-018)", () => {
+    const landing = { tab: "nerve-center" as const, page: null, section: "briefs" };
+    expect(dashboardSubView(landing)).toEqual({ tab: "nerve-center", section: "briefs" });
+    expect(dashboardPlaceFromSubView(dashboardSubView(landing))).toEqual(landing);
+    const page = { tab: "nerve-center" as const, page: { kind: "docs" as const, slug: "close" }, section: "specs" };
+    expect(dashboardPlaceFromSubView(dashboardSubView(page))).toEqual(page);
+    expect(dashboardSubView({ tab: "nerve-center", page: null, section: null })).toEqual({ tab: "nerve-center" });
+    expect(dashboardPlaceFromSubView({ tab: "threads", section: "briefs" })).toEqual({ tab: "threads", page: null });
+  });
+
   it("falls back to Overview for an unknown tab and drops a page outside the Nerve Center", () => {
     expect(dashboardPlaceFromSubView({ tab: "metrics" })).toEqual({ tab: "overview", page: null });
     expect(dashboardPlaceFromSubView({ tab: "threads", page: "plans:x" })).toEqual({ tab: "threads", page: null });
     expect(dashboardPlaceFromSubView({ tab: "nerve-center", page: "bogus:x" })).toEqual({ tab: "nerve-center", page: null });
     expect(dashboardPlaceFromSubView(null)).toEqual({ tab: "overview", page: null });
   });
+});
+
+it("round-trips a Jobs ticket and discussion only on the Action Board route", () => {
+  const place = { tab: "action-board", page: null, taskId: "a1", threadId: "t1" } as const;
+  expect(dashboardPlaceFromSubView(dashboardSubView(place))).toEqual(place);
+  expect(dashboardPlaceFromSubView({ tab: "threads", taskId: "a1" })).toEqual({ tab: "threads", page: null });
+  expect(dashboardPlaceFromSubView({ tab: "action-board", threadId: "t1" })).toEqual({ tab: "action-board", page: null });
 });

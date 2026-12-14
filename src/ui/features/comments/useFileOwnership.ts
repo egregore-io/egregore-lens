@@ -203,6 +203,11 @@ export type FileOwnershipController = {
   loading: boolean;
   saving: boolean;
   error: string | null;
+  /**
+   * The `revision` the shown ownership was read (or written) for. An owner inferred
+   * from the file's text is only evidence for that revision.
+   */
+  ownershipRevision?: string;
   /** Resolved live linked target for an agent owner, or null when human/unassigned/not found. */
   ownerTarget: CommentDeliveryTarget | null;
   /** Project manager fallback target when linked in the active project. */
@@ -242,6 +247,7 @@ export function useFileOwnership({
   autoPickCandidates,
   lastSent,
   onCommentsUpdated,
+  revision,
 }: {
   port: CommentsPort | null;
   path: string | null;
@@ -251,8 +257,16 @@ export function useFileOwnership({
   autoPickCandidates?: readonly FileOwnerAutoPickCandidate[];
   lastSent?: CommentLastSentView | null;
   onCommentsUpdated?: () => void;
+  /**
+   * The file's content revision as shown (optional). A new revision reads the owner
+   * again: a fallback derived from the file's text (a page's header author) can change
+   * with the text while no owner-change event fires.
+   */
+  revision?: string;
 }): FileOwnershipController {
   const visit = useMemo<Visit>(() => ({ port, path }), [port, path]);
+  const revisionNow = useRef(revision);
+  revisionNow.current = revision;
   const live = useRef<Visit | null>(null);
   const ownerSeq = useRef(0);
   const unsentSeq = useRef(0);
@@ -260,6 +274,7 @@ export function useFileOwnership({
     visit: Visit | null;
     ownership: CommentFileOwnershipView | null;
     locallyCleared: boolean;
+    ownershipRevision?: string;
     loading: boolean;
     saving: boolean;
     error: string | null;
@@ -327,6 +342,7 @@ export function useFileOwnership({
         return;
       }
       const mine = ++ownerSeq.current;
+      const readFor = revisionNow.current;
       publish(ownerVisit, (current) => ({ ...current, loading: true }));
       try {
         const result = await reader.getFileOwner(shown);
@@ -335,6 +351,7 @@ export function useFileOwnership({
           ...current,
           ownership: result,
           locallyCleared: result.owner ? false : current.locallyCleared,
+          ownershipRevision: readFor,
           loading: false,
           error: null,
         }));
@@ -408,6 +425,14 @@ export function useFileOwnership({
       }
     };
   }, [readOwner, readUnsent, visit]);
+
+  const readRevision = useRef(revision);
+  useEffect(() => {
+    if (readRevision.current === revision) return;
+    readRevision.current = revision;
+    if (!visit.port || !visit.path || typeof visit.port.getFileOwner !== "function") return;
+    void readOwner(visit);
+  }, [readOwner, revision, visit]);
 
   // Refresh full unsent list whenever margin marks update (covers local appends/closes).
   useEffect(() => {
@@ -568,6 +593,7 @@ export function useFileOwnership({
           ...current,
           ownership: result,
           locallyCleared: nextOwner === null,
+          ownershipRevision: revisionNow.current,
           saving: false,
           error: null,
           lastSend: null,
@@ -662,6 +688,7 @@ export function useFileOwnership({
     path,
     ownership: effectiveOwnership,
     autoPickReason: autoPick?.reason ?? null,
+    ownershipRevision: own.ownershipRevision,
     loading: own.loading,
     saving: own.saving,
     error: own.error,

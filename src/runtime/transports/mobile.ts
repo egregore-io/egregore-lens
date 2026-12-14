@@ -27,13 +27,14 @@ type Pending = {
 
 const FRAME_LIMIT = 32 * 1024 * 1024;
 const REQUEST_TIMEOUT = 60_000;
+const KEEPALIVE_INTERVAL_MS = 5 * 60_000;
 // Sends never wait for snapshots or cross a socket boundary.
 const sendCommands = new Set([...admission.sendCommands, ...admission.sendControls]);
 const tracedCommands = new Set(admission.sendCommands);
 const pendingSends = new Map<string, Pending>();
 let interruptedSend = false;
 export function hasInterruptedSend() { return interruptedSend; }
-const RETRY_DELAYS = [150, 500, 1500, 4000, 8000];
+const RETRY_DELAYS = [150, 500, 1500, 4000, 8000, 15000];
 const observers = new Set<() => void>();
 const subscriptions = new Map<string, Set<Listener>>();
 const channels = new Map<string, Channel>();
@@ -57,8 +58,10 @@ let connected: () => void;
 let retry: ReturnType<typeof setTimeout> | undefined;
 let attempts = 0;
 let refused = false;
+let authRequired = false;
 let stable: ReturnType<typeof setTimeout> | undefined;
 let probe: ReturnType<typeof setTimeout> | undefined;
+let keepalive: ReturnType<typeof setInterval> | undefined;
 let sequence = 0;
 type CloseCause = "socket" | "offline" | "pageshow" | "probe" | "restore" | "frame";
 type SocketTrace = { connectionId: string; startedAt: number; backgrounded: boolean; networkChanged: boolean };
@@ -82,6 +85,10 @@ const pageHidden = () => typeof document !== "undefined" && document.visibilityS
 
 export function getMobileConnectionStatus(): MobileConnectionStatus {
   return status;
+}
+
+export function isMobileAuthRequired(): boolean {
+  return authRequired;
 }
 
 export function subscribeMobileConnection(listener: () => void): () => void {
@@ -297,6 +304,12 @@ async function activate(current: WebSocket) {
   }
   if (peer !== current || current.readyState !== WebSocket.OPEN) return;
   stable = setTimeout(() => { if (socket === current) attempts = 0; }, 10_000);
+  clearInterval(keepalive);
+  keepalive = setInterval(() => {
+    if (peer !== current || current.readyState !== WebSocket.OPEN) return;
+    try { send({ type: "ping" }); }
+    catch { /* Disconnect handler owns recovery. */ }
+  }, KEEPALIVE_INTERVAL_MS);
   interruptedSend = false;
   publish("connected");
   connected();
@@ -378,6 +391,8 @@ function disconnect(code: number, cause: CloseCause = "socket", wasClean = false
   clearTimeout(probe);
   clearTimeout(stable);
   clearTimeout(retry);
+  clearInterval(keepalive);
+  keepalive = undefined;
   socket = undefined;
   peer = undefined;
   for (const channel of channels.values()) channel.interrupted = true;
@@ -393,17 +408,19 @@ function disconnect(code: number, cause: CloseCause = "socket", wasClean = false
     calls.clear();
   }
   retireTerminals(emit);
-  refused = [1008, 1009, 4401, 4403].includes(code);
-  if ([1008, 4401, 4403].includes(code)) {
-    void wipePhoneCache().finally(() => {
-      if (typeof window.location.reload === "function") window.location.reload();
-    });
+  const authRefused = [4401, 4403].includes(code);
+  refused = authRefused || [1008, 1009].includes(code);
+  authRequired = authRefused;
+  if (authRefused || code === 1008) {
+    void wipePhoneCache();
   }
-  if (refused || attempts >= RETRY_DELAYS.length) {
+  if (refused) {
     publish("disconnected");
     return;
   }
-  retry = setTimeout(connect, RETRY_DELAYS[attempts++]);
+  const delay = RETRY_DELAYS[Math.min(attempts, RETRY_DELAYS.length - 1)];
+  attempts += 1;
+  retry = setTimeout(connect, delay);
   publish("reconnecting");
 }
 
@@ -463,7 +480,9 @@ function connect() {
 export function retryMobileConnection(): void {
   if (!ready || socket) return;
   clearTimeout(retry);
+  retry = undefined;
   refused = false;
+  authRequired = false;
   attempts = 0;
   publish("connecting");
   connect();

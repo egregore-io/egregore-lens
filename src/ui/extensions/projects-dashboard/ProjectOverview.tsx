@@ -82,6 +82,7 @@ type DashboardSessionCapability = ExtensionSurfaceRenderProps["contract"]["capab
 export type ProjectOverviewProps = {
   projectId: string;
   projectName?: string;
+  onStatistics?(): void;
   detail: ProjectDetail | null;
   detailWitness?: ProjectDetailWitness;
   sessions: ProjectDetail["sessions"] | null;
@@ -417,7 +418,7 @@ export function ProjectOverview(props: ProjectOverviewProps) {
         control={control}
       />
     ),
-    metrics: (control) => <MetricsWidget control={control} />,
+    metrics: (control) => <MetricsWidget control={control} onStatistics={props.onStatistics} />,
   };
   const slot = (name: ProjectOverviewSlot) => {
     const shown = projectOverviewSlotWidgets(name).filter((widget) => isShown(widget.id));
@@ -665,11 +666,12 @@ function NeedsYouWidget({ decisions, projectId, detail, detailWitness, control }
 }
 
 /** The runtime currently supplies none of the three project metrics. */
-function MetricsWidget({ control }: { control: ReactNode }) {
+function MetricsWidget({ control, onStatistics }: { control: ReactNode; onStatistics?(): void }) {
   return (
     <OverviewWidgetFrame
       widgetId="metrics"
       title="Metrics"
+      adornment={onStatistics && <Button variant="quiet" size="sm" onClick={onStatistics}>Statistics ↗</Button>}
       count={{ text: "—", name: "Metrics unavailable" }}
       emptyMessage="Tokens (24h), Tool calls and Context budget are not reported."
       controls={control}

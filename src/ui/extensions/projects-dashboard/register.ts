@@ -11,6 +11,11 @@ import { ProjectsHomeItemSurface } from "./ProjectsHomeItem";
 import { ProjectsDashboardSurface } from "./ProjectsDashboardSurface";
 import { registerOverviewDecisionOverlay } from "./OverviewActionables";
 
+import { registerPageComments } from "../project-wiki/pageComments";
+import { registerPageHistoryDoor } from "../project-wiki/pageSlots";
+import { PageHistoryDoor } from "../project-wiki/PageHistory";
+import { registerPageComponents } from "../project-wiki/components/builtinComponents";
+
 export const PROJECTS_EXTENSION_META: ExtensionMeta = {
   id: "lens.projects",
   name: "Projects",
@@ -22,6 +27,9 @@ export const PROJECTS_EXTENSION_META: ExtensionMeta = {
 
 export function registerProjectsExtension(host: ExtensionHost): void {
   registerOverviewDecisionOverlay();
+  registerPageComments();
+  registerPageHistoryDoor(PageHistoryDoor);
+  registerPageComponents();
   registerProjectDashboardWidgets(host);
   host.surfaces.register({
     id: "projects-dashboard",

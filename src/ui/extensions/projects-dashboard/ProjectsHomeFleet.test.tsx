@@ -95,3 +95,13 @@ it("renders the projects fleet compacting badge with trigger and waiting count t
   expect(badge.textContent).toContain("Compacting");
   expect(badge.getAttribute("title")).toBe("Compacting context · auto · 2 waiting");
 });
+
+it("skips the designation read for empty links and the badge-only reader", () => {
+  links = [];
+  members = [];
+  const { rerender } = renderHook(({ cards }) => useProjectsHomeFleet("p1", cards), { initialProps: { cards: true } });
+  expect(readManager).not.toHaveBeenCalled();
+  links = [row];
+  rerender({ cards: false });
+  expect(readManager).not.toHaveBeenCalled();
+});

@@ -1,9 +1,10 @@
 // C-127: a project card's peek. Its purpose and up to four of its active
-// tickets, each with Open (the ticket as a right-rail tab), above the
+// tickets, each with Open (the ticket as an overlay), above the
 // project's Needs you list. Done, dropped and subtask rows never show here.
 import { ArrowUpRight } from "lucide-react";
 import {
   actionItemKind,
+  openReferenceOverlay,
   countedActionItems,
   isActionItemOpen,
   useLayoutPortOptional,
@@ -35,6 +36,7 @@ function useOpenTicket(): OpenTicket | null {
   const layout = useLayoutPortOptional();
   if (!layout) return null;
   return (taskRef) => {
+    if (openReferenceOverlay({ kind: "ticket", alias: taskRef })) return;
     void import("@/plugin/taskDiscussionSideOpen").then(({ openTaskDiscussionSide }) => {
       try {
         openTaskDiscussionSide(layout, "lens.action-board", "action-board-task", { taskRef });

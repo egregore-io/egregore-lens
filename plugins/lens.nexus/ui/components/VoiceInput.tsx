@@ -103,6 +103,7 @@ export function VoiceInput({ capture, backend, recent }: Props) {
         setStatus("Recording");
       };
       let text: string;
+      let interrupted = false;
       if (phoneSpeech) {
         let first = true;
         const preview = (value: string) => {
@@ -111,7 +112,7 @@ export function VoiceInput({ capture, backend, recent }: Props) {
           first = false;
           edit.preview?.(Array.from(value).slice(-36).join(""));
         };
-        text = (await recognizePhone(controller.signal, recording, preview)).trim();
+        text = (await recognizePhone(controller.signal, recording, preview, () => { interrupted = true; })).trim();
         if (controller.signal.aborted) return;
       } else {
         const binding = await voiceReady(backend, "speech-to-text", controller.signal,
@@ -134,7 +135,7 @@ export function VoiceInput({ capture, backend, recent }: Props) {
       const right = collapsed && /^\w/.test(after) && !/\S$/.test(before) && /\w$/.test(text);
       const inserted = edit.replace((left ? " " : "") + text + (right ? " " : ""), {...context, cue:"sorry"});
       trace(inserted ? "inserted" : "changed");
-      setStatus(inserted ? "" : "Draft changed");
+      setStatus(!inserted ? "Draft changed" : interrupted ? "Interrupted · Kept confirmed words" : "");
     } catch (error) {
       if (!controller.signal.aborted) trace("error");
       if (!controller.signal.aborted) setStatus(!edit.current() ? "Draft changed"

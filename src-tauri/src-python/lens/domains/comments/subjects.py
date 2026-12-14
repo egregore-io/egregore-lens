@@ -233,8 +233,12 @@ def _parse_file_range_subject(raw: dict[str, Any]) -> Subject:
     return Subject("file_range", 1, key, value, project_id)
 
 
+#: ``component``: a page component tag (``<TicketClose id="T-1" />``) in a
+#: Nerve Center page, over its source lines; it re-anchors by its tag text
+#: like any other block.
 FILE_BLOCKS = frozenset({
     "paragraph", "heading", "list", "list_item", "table", "code", "image", "blockquote", "html", "rule", "math", "block",
+    "component",
 })
 _ABSOLUTE_PATH_MAX = 4096
 _ANCHOR_MAX = 6000

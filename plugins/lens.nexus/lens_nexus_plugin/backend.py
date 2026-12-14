@@ -316,6 +316,9 @@ from lens_nexus_plugin.bridge_models import (
     NexusConfigureModelArgs,
     NexusConfigureOptionArgs,
     NexusConfigureModelResult,
+    NexusForkSessionArgs,
+    NexusRewindSessionArgs,
+    NexusSessionHistoryResult,
     NexusSessionArtifactsArgs,
     NexusSessionTranscriptArgs,
     NexusInterruptArgs,
@@ -2771,7 +2774,8 @@ class NexusBackend:
         )
 
     async def _launch_via_cli_parity_ingress(
-        self, spawn_request: dict[str, object | None]
+        self, spawn_request: dict[str, object | None], *,
+        captured_scope: tuple[str, NexusAuth] | None = None,
     ) -> dict:
         # The selected Gateway is the sole network command boundary. Writing
         # command_intents through nexus.toml's db_url made the visible Lens
@@ -2797,6 +2801,7 @@ class NexusBackend:
         payload = await self._post_json(
             "/api/v1/agents",
             gateway_request,
+            **({"captured_scope": captured_scope} if captured_scope is not None else {}),
             timeout_s=_LAUNCH_TIMEOUT_S,
         )
         if not isinstance(payload, dict):
@@ -3946,7 +3951,19 @@ class NexusBackend:
             raise PluginCommandError(str(error), kind="user") from error
         if launch_config is not None:
             spawn_request["launchConfig"] = launch_config
-        payload = await self._launch_via_cli_parity_ingress(spawn_request)
+        # A reviewed project launch stays on the same source through the
+        # metadata write, even when the selected Gateway changes mid-flight.
+        captured = None
+        if body.expected_gateway_url:
+            _, url, auth = await self._captured_source(
+                body.expected_gateway_url,
+                expected_source_generation=body.expected_source_generation,
+                mismatch="The Gateway changed. Review the launch again.",
+            )
+            captured = (url, auth)
+        payload = await self._launch_via_cli_parity_ingress(
+            spawn_request, **({"captured_scope": captured} if captured else {})
+        )
         session_id = payload.get("sessionId")
         if not session_id:
             raise PluginCommandError(
@@ -3981,7 +3998,9 @@ class NexusBackend:
             # Best-effort: a failed tag must not orphan a successful launch —
             # but it fails LOUD in the log, never silently.
             try:
-                await self._patch_lens_agent_affordances(name, lens_tags)
+                await self._patch_lens_agent_affordances(
+                    name, lens_tags, **({"captured": captured} if captured else {})
+                )
             except Exception:  # noqa: BLE001
                 logger.exception(
                     "lens metadata tag failed for %s (launch OK)", name
@@ -4916,6 +4935,65 @@ class NexusBackend:
         if generation != self._session_source_generation:
             return NexusConfigureModelResult(status="unknown", method=result.method)
         return NexusConfigureModelResult.model_validate(result.model_dump(by_alias=True, exclude_unset=True))
+
+    async def fork_session(
+        self, body: NexusForkSessionArgs, app_handle: "AppHandle"
+    ) -> NexusSessionHistoryResult:
+        """Non-destructively fork an exact Nexus session via ACP `session/fork` (T-529)."""
+        client = (
+            await self._source_client(body.expected_gateway_url)
+            if body.expected_gateway_url
+            else await self._client()
+        )
+        bound = client.sessions.bind(
+            agent_id=body.agent_id,
+            session_id=body.session_id,
+            name=body.name,
+            **({"node": body.node} if body.node else {}),
+        )
+        try:
+            result = await bound.fork_session(
+                message_id=body.message_id,
+                message_ordinal=body.message_ordinal,
+                native_message_id=body.native_message_id,
+                native_turn_id=body.native_turn_id,
+                cwd=body.cwd,
+                label=body.label,
+                mode=body.mode,
+            )
+        except Exception as error:
+            raise PluginCommandError(str(error), kind="upstream") from error
+        return NexusSessionHistoryResult.model_validate(result)
+
+    async def rewind_session(
+        self, body: NexusRewindSessionArgs, app_handle: "AppHandle"
+    ) -> NexusSessionHistoryResult:
+        """Rewind an exact Nexus session via `_nexus/session/rewind` (always forks, T-529)."""
+        client = (
+            await self._source_client(body.expected_gateway_url)
+            if body.expected_gateway_url
+            else await self._client()
+        )
+        bound = client.sessions.bind(
+            agent_id=body.agent_id,
+            session_id=body.session_id,
+            name=body.name,
+            **({"node": body.node} if body.node else {}),
+        )
+        try:
+            result = await bound.rewind_session(
+                message_id=body.message_id,
+                message_ordinal=body.message_ordinal,
+                native_message_id=body.native_message_id,
+                native_turn_id=body.native_turn_id,
+                target_prompt_text=body.target_prompt_text,
+                steps_from_newest=body.steps_from_newest,
+                context_only=body.context_only,
+                reason=body.reason,
+            )
+        except Exception as error:
+            raise PluginCommandError(str(error), kind="upstream") from error
+        return NexusSessionHistoryResult.model_validate(result)
 
     def _next_live_write_token(self) -> tuple[str, int]:
         writer_id = getattr(self, "_live_writer_id", None)
@@ -9449,6 +9527,8 @@ def register(host: BackendHost) -> None:
     host.command(backend.models)
     host.command(backend.configure_model)
     host.command(backend.configure_option)
+    host.command(backend.fork_session)
+    host.command(backend.rewind_session)
     host.command(backend.switch_mode)
     host.command(backend.prompt)
     host.command(backend.submission_recovery)

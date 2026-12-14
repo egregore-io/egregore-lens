@@ -4,6 +4,7 @@ import { KANBAN_STATUSES, statusLabel, type ActionItem, type ActionStatus } from
 import { builtInColumns, columnsFor, columnsState, firstColumnOfKind, itemScope, knownItemKind, type ActionColumn, type ActionColumnKind } from "./actionBoardColumns";
 import { statusStage } from "./ActionBoardShared";
 import type { useActionCardDrag } from "./useActionCardDrag";
+import { orderTodos } from "./todoOrder";
 
 const STRIP_REM = 2;
 const CARD_MIN_REM = 11;
@@ -64,6 +65,7 @@ export function isTerminalColumn(column: Column): boolean {
  * ticket by its column's kind.
  */
 export function statusColumns(rows: readonly ActionItem[], scope: string | null = null): Column[] {
+  rows = orderTodos(rows);
   if (scope === null) {
     const placed: Column[] = KANBAN_STATUSES.map(status => ({ status, items: rows.filter(row => globalColumnOf(row) === status) }));
     // Never shown as a built-in: a ticket whose board's columns are unknown is unplaced until they are read.

@@ -1,24 +1,55 @@
 import { useCallback, useSyncExternalStore } from "react";
 import {
-  actionItemKind, createExtensionStorage, flushExtensionStorage, updateProject,
+  actionItemKind, countedActionItems, createExtensionStorage, flushExtensionStorage, updateProject,
   type PersistedActionItem, type ProjectMeta,
 } from "@/ui/extensions/host";
 
 const DAY = 86_400_000;
-const storage = createExtensionStorage("projects-dashboard");
-type CardTicket = Pick<PersistedActionItem, "egregoreProjectId" | "status" | "blocked">;
+const storage = createExtensionStorage("projects-dashboard", { phoneScoped: true });
+type CardTicket = Pick<PersistedActionItem, "id" | "parent_id" | "idea" | "egregoreProjectId" | "status" | "blocked">;
+
+const pinsKey = "home:pinned-projects:v1";
+const subscribePins = (refresh: () => void) => storage.subscribe(pinsKey, refresh);
+const readPins = () => {
+  const value = storage.readJson<unknown>(pinsKey, []);
+  return JSON.stringify(Array.isArray(value) ? value.filter(id => typeof id === "string") : []);
+};
+
+export function useHomePins() {
+  const snapshot = useSyncExternalStore(subscribePins, readPins, readPins);
+  const pins = new Set<string>(JSON.parse(snapshot));
+  function togglePin(id: string) {
+    const next = new Set<string>(JSON.parse(readPins()));
+    if (next.has(id)) next.delete(id);
+    else next.add(id);
+    storage.writeJson(pinsKey, [...next]);
+    flushExtensionStorage();
+  }
+  return { pins, togglePin };
+}
 
 export function projectsHomeTicketCounts(projectId: string, tickets: readonly CardTicket[]) {
+  return ticketCounts(countedActionItems(tickets.filter(t => t.egregoreProjectId === projectId)));
+}
+
+function ticketCounts(tickets: readonly CardTicket[]) {
   let review = 0;
   let blocked = 0;
+  let progress = 0;
+  let ready = 0;
+  let todo = 0;
+  let backlog = 0;
   for (const ticket of tickets) {
-    if (ticket.egregoreProjectId !== projectId) continue;
     const kind = actionItemKind(ticket);
     if (kind === "done" || kind === "dropped") continue;
-    if (kind === "review") review++;
-    if (kind === "waiting" || ticket.blocked) blocked++;
+    if (ticket.status === "todo") todo++;
+    if (ticket.status === "backlog") backlog++;
+    if (ticket.status === "ready" || ticket.status === "ready_for_earl") ready++;
+    else if (kind === "review" && ticket.status !== "ready_for_pm") review++;
+    else if (kind === "active") progress++;
+    if ((kind === "waiting" && ticket.status !== "paused") || ticket.blocked) blocked++;
   }
-  return { blocked, review };
+  return { blocked, review, progress, ready, todo, backlog };
 }
 
 function archiveReminderKey(projectId: string) {
@@ -79,4 +110,44 @@ export function projectsHomeArchivePrompt(
 
 export async function restoreProjectsHomeProject(project: ProjectMeta): Promise<void> {
   await updateProject(project.id, { status: "active", expected_status_revision: project.status_revision ?? 0 });
+}
+
+// Count the same top-level, metric-enabled rows for both the work columns
+// and the rolling trend. A later edit is never a completion.
+export function projectCardMetrics(projectId: string, tickets: readonly PersistedActionItem[], now: number) {
+  const eligible = countedActionItems(tickets.filter(t => t.egregoreProjectId === projectId));
+  const days = Array<number>(14).fill(0);
+  for (const item of eligible) {
+    if (actionItemKind(item) !== "done" || !item.completedAt) continue;
+    const i = 13 - Math.floor((now - item.completedAt) / DAY);
+    if (i >= 0 && i < days.length) days[i]++;
+  }
+  return { ...ticketCounts(eligible), previous: days.slice(0, 7), completions: days.slice(7) };
+}
+
+// Retain only numeric aggregates across visits. The rolling window moves
+// when a completion crosses its next day boundary, even without a Board edit.
+const aggregates = new Map<string, {
+  version: string; from: number; until: number; result: ReturnType<typeof projectCardMetrics>;
+}>();
+
+export function portfolioMetrics(id: string, tickets: readonly PersistedActionItem[], now: number, columns: string) {
+  const version = JSON.stringify([columns, tickets.map(t =>
+    [t.id, t.egregoreProjectId, t.status, t.blocked, t.idea, t.parent_id, t.completedAt])]);
+  const hit = aggregates.get(id);
+  if (hit?.version === version && now >= hit.from && now < hit.until) return hit.result;
+  const result = projectCardMetrics(id, tickets, now);
+  let until = Infinity;
+  for (const { completedAt: at } of tickets) {
+    if (!at || now >= at + 14 * DAY) continue;
+    until = Math.min(until, at > now ? at : at + (Math.floor((now - at) / DAY) + 1) * DAY);
+  }
+  aggregates.delete(id);
+  aggregates.set(id, { version, from: now, until, result });
+  if (aggregates.size > 128) aggregates.delete(aggregates.keys().next().value!);
+  return result;
+}
+
+export function weeklyCompletions(projectId: string, tickets: readonly PersistedActionItem[], now: number) {
+  return projectCardMetrics(projectId, tickets, now).completions;
 }

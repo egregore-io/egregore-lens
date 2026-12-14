@@ -3,7 +3,7 @@ import { cleanup, fireEvent, render, screen, within } from "@testing-library/rea
 import { afterEach, expect, it, vi } from "vitest";
 import type { PersistedActionItem } from "@/ui/extensions/host";
 import type { OverviewFleet } from "./OverviewRightColumn";
-import { OverviewActiveWork, OverviewActivityFold, OverviewTiles, overviewTicketTiles } from "./OverviewGlance";
+import { OverviewActiveWork, OverviewActivityFold, OverviewOutcomes, OverviewTiles, overviewTicketTiles } from "./OverviewGlance";
 
 const mocks = vi.hoisted(() => ({
   storage: new Map<string, unknown>(),
@@ -135,6 +135,31 @@ it("lists tickets in flight as cards with stage pips, newest first, and opens th
   expect(onOpenTicket).toHaveBeenCalledWith("3");
 });
 
+it("identifies the assigned profile, not its owner category, and shows time in phase", () => {
+  const work = ticket("1", "in_progress", { owner: "agent", assignee: { type: "profile", id: "Alpha" }, statusChangedAt: mocks.now - 240000 });
+  const newer = Array.from({length: 10}, (_, index) => ticket(String(index + 2), "in_review"));
+  render(<OverviewActiveWork projectId="p1" tickets={[...newer, work]} ticketsUnavailable={false}
+    trackNames={new Map()} now={mocks.now} onOpenTicket={vi.fn()} />);
+  expect(screen.getAllByRole("button")[0]?.textContent).toContain("Alpha");
+  expect(screen.getByText("Alpha")).toBeTruthy();
+  expect(screen.getByText(/4m in phase/)).toBeTruthy();
+});
+
+it("projects only current project holds and recent decisions without presenting round as failure count", () => {
+  const open = vi.fn();
+  const activeReview = { round: 3, roundRef: "r3", reviewerId: "Alpha", verdict: "HOLD" };
+  render(<OverviewOutcomes projectId="p1" tickets={[ticket("1", "in_review", { activeReview }),
+    ticket("3", "in_review", { activeReview: { ...activeReview, round: 2, holdCount: 2 } }),
+    ticket("2", "in_review", { activeReview, egregoreProjectId: "p2" })]}
+    decided={{state: "current", total: 1, decisions: [{id: "d", ref: "D-1", title: "Ship?", answer: "Yes", note: "", revision: 1, decidedAt: 1}]}}
+    onOpenTicket={open} />);
+  expect(screen.getByText("Yes")).toBeTruthy();
+  expect(screen.queryByText("T-2")).toBeNull();
+  expect(within(screen.getByRole("region", {name: "Current holds"})).getAllByRole("button")[0].textContent).toContain("2 HOLDs");
+  fireEvent.click(screen.getByRole("button", {name: /T-1.*HOLD.*round 3/}));
+  expect(open).toHaveBeenCalledWith("1");
+});
+
 it("folds Activity to one line (today's count, the latest age) and remembers the fold per project", async () => {
   mocks.storage.clear();
   const first = render(<OverviewActivityFold projectId="p1" />);
@@ -150,4 +175,89 @@ it("folds Activity to one line (today's count, the latest age) and remembers the
   cleanup();
   render(<OverviewActivityFold projectId="p2" />);
   expect(screen.getByRole("button", { name: /^Activity/ }).getAttribute("aria-expanded")).toBe("false");
+});
+
+it("shows only this project's recorded completion dates in the seven-day portfolio trend", async () => {
+  const { weeklyCompletions } = await import("./ProjectsHomeCardsModel");
+  const now = 12 * 86400000;
+  expect(weeklyCompletions("p1", [
+    ticket("1", "done", { completedAt: now - 1 }),
+    ticket("2", "done", { completedAt: now - 1, idea: true }),
+    ticket("3", "done", { completedAt: now - 1, parent_id: "1" }),
+    ticket("4", "done", { completedAt: now - 1, egregoreProjectId: "other" }),
+    ticket("5", "done", { completedAt: now - 7 * 86400000 }),
+    ticket("6", "done", { completedAt: now + 1 }),
+    ticket("7", "done", { completedAt: now - 6 * 86400000 }),
+  ], now)).toEqual([1,0,0,0,0,0,1]);
+});
+
+it("shows activity placeholders without creating agent identities", async () => {
+  const { HorizonPerson } = await import("./ProjectHorizon");
+  const view = render(<HorizonPerson name="Unknown" />);
+  expect(screen.getByText("Unknown").tagName).toBe("SMALL");
+  expect(view.container.querySelector(".person, svg")).toBeNull();
+  view.rerender(<HorizonPerson name=" UNKNOWN " />);
+  expect(view.container.querySelector(".person, svg")).toBeNull();
+  view.rerender(<HorizonPerson name="unassigned" />);
+  expect(screen.getByText("Unassigned").tagName).toBe("SMALL");
+  view.rerender(<HorizonPerson name="Alpha" />);
+  expect(screen.getByText("Alpha").closest(".person")?.querySelector("svg")).toBeTruthy();
+});
+
+it("offers the latest project review first, without counting ideas or other projects", async () => {
+  const { ProjectHorizon } = await import("./ProjectHorizon");
+  const open = vi.fn();
+  render(<ProjectHorizon projectId="p1" name="Orchard" tickets={[
+    ticket("3", "in_review", { idea: true }), ticket("1", "in_review"),
+    ticket("4", "in_review", { egregoreProjectId: "other" }), ticket("2", "in_review")
+  ]} unavailable={false} onOpen={open} />);
+  expect(screen.getByText("2 tickets in review")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Review T-2" }));
+  expect(open).toHaveBeenCalledWith("2");
+});
+
+it("uses the review queue and keeps the blocked action scoped to the project", async () => {
+  const { ProjectHorizon } = await import("./ProjectHorizon");
+  const open = vi.fn();
+  const queue = vi.fn();
+  render(<ProjectHorizon projectId="p1" name="Atlas" unavailable={false} onOpen={open} onQueue={queue} tickets={[
+    ticket("3", "blocked", { egregoreProjectId: "p2" }), ticket("1", "in_review"), ticket("2", "blocked"),
+  ]} />);
+  fireEvent.click(screen.getByRole("button", { name: "View queue" }));
+  expect(queue).toHaveBeenCalledOnce();
+  fireEvent.click(screen.getByRole("button", { name: /Ticket 2/ }));
+  expect(open).toHaveBeenCalledWith("2");
+  expect(screen.queryByText("Ticket 3")).toBeNull();
+});
+
+it("renders the ten alternate control layouts with distinct reading orders and a real ticket action", async () => {
+  const { ControlLayouts } = await import("./ControlLayouts");
+  const { controlLayouts } = await import("./projectAppearance");
+  const orders = new Set<string>();
+  const open = vi.fn();
+  const current = [ticket("2", "in_progress")];
+  for (const layout of controlLayouts) {
+    if (layout === "horizon") continue;
+    const view = render(<ControlLayouts projectId="p1" layout={layout} name="Atlas" unavailable={false}
+      actions={current} current={current} closed={[]} agents={null} activity={null} open={open} files={vi.fn()} />);
+    const cards = [...view.container.querySelectorAll("[data-card]")].map(node => node.getAttribute("data-card"));
+    expect(cards).toHaveLength(7);
+    orders.add(cards.join(" "));
+    fireEvent.click(screen.getByRole("button", { name: /Ticket 2/ }));
+    expect(open).toHaveBeenCalledWith("2");
+    open.mockClear();
+    view.unmount();
+  }
+  expect(orders.size).toBe(10);
+});
+
+it("reuses a project aggregate until its rows, columns or rolling window change", async () => {
+  const { portfolioMetrics } = await import("./ProjectsHomeCardsModel");
+  const row = ticket("1", "done", { completedAt: 1000 });
+  const first = portfolioMetrics("p1", [row], 1001, "a");
+  expect(portfolioMetrics("p1", [{ ...row }], 2000, "a")).toBe(first);
+  const later = portfolioMetrics("p1", [row], 1000 + 86400000, "a");
+  expect(later.completions[5]).toBe(1);
+  expect(portfolioMetrics("p1", [row], 1000 + 86400000, "b")).not.toBe(later);
+  expect(portfolioMetrics("p1", [], 1000 + 86400000, "b").completions[5]).toBe(0);
 });

@@ -17,6 +17,7 @@ import {
 } from "./actionBoardColumns";
 
 import { boardTags } from "./actionBoardListModel";
+import { canPlan } from "./manualMove";
 
 export function TicketTags({ item }: { item: ActionItem }) {
   const tags = boardTags(item);
@@ -191,6 +192,7 @@ export function ActionStatusChip({ status, scope = "", target = "", cardTitle, d
         {columnsFor(offered).columns.map((next) => (
           <DropdownMenuItem
             key={next.id}
+            disabled={!canPlan(status, next.id, offered)}
             onSelect={() => onChange(next.id, opened ?? captureBoardIntent(scope, target))}
           >
             {next.name}

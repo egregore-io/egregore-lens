@@ -6,7 +6,8 @@ import type { ActionItemDocument, PersistedActionItem, ProjectMeta, ProjectResou
 import {
   deriveMockupState,
   normalizeMockupPath,
-  readMockupApproval,
+  approvalForTicket,
+  ticketMockupLinks,
   sameMockupFamily,
   type MockupApprovalRecord,
   type MockupReviewState,
@@ -62,6 +63,7 @@ function isHtmlPath(filePath: string): boolean {
 }
 
 function ticketMockupPaths(ticket: PersistedActionItem): string[] {
+  if (ticket.boardLinks !== undefined) return ticketMockupLinks(ticket).map(link => link.toRef.trim()).filter(isHtmlPath);
   const paths: string[] = [];
   const approved = ticket.metadata?.mockup_approved_path;
   const linked = ticket.metadata?.mockup_path;
@@ -197,10 +199,10 @@ export function buildProjectMockupCatalog(params: {
       ),
     );
     const ticket =
-      matchingTickets.find((candidate) => readMockupApproval(candidate.metadata) !== null) ??
+      matchingTickets.find((candidate) => approvalForTicket(candidate, primary.rawPath) !== null) ??
       matchingTickets[0] ??
       null;
-    const approval = ticket ? readMockupApproval(ticket.metadata) : null;
+    const approval = ticket ? approvalForTicket(ticket, primary.rawPath) : null;
     const versionLabel = isSiblingGroup
       ? primary.parsed!.tag
       : approval && normalizeMockupPath(approval.path) === primary.normPath

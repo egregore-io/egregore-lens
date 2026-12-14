@@ -38,8 +38,19 @@ public final class PasskeyTest {
         assert expired.redeem(callback.replace(state, next.substring(next.lastIndexOf('=') + 1)), 600_123L) == null;
         String cookie = "nexus_device_session=nx_dev_" + code + "; HttpOnly; SameSite=Lax; Path=/; Secure";
         assert Passkey.acceptCookie(cookie);
-        for (String invalid : new String[] { "; Domain=node.egregorelabs.io", "; Path=/api", "\r\n", ", extra=1" })
+        String persistentCookie = "nexus_device_session=nx_dev_" + code + "; HttpOnly; SameSite=Lax; Path=/; Max-Age=2592000; Secure";
+        assert Passkey.acceptCookie(persistentCookie);
+        for (String invalid : new String[] {
+            "; Domain=node.egregorelabs.io",
+            "; Path=/api",
+            "; Max-Age=0",
+            "; Max-Age=-1",
+            "; Max-Age=abc",
+            "\r\n",
+            ", extra=1",
+        })
             assert !Passkey.acceptCookie(cookie + invalid);
+        assert !Passkey.acceptCookie(persistentCookie + "; Max-Age=60");
         assert !Passkey.acceptCookie(cookie.replace("; Secure", ""));
         assert !Passkey.acceptCookie(cookie.replace("HttpOnly", "none"));
         System.out.println("Passkey PKCE, callback, retry and cookie checks passed");

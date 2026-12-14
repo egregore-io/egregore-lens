@@ -150,7 +150,7 @@ function report(reason: string) {
  *   (fixed reason, no provider value, no toast). A backend refusal is a
  *   `failed` or `stale` snapshot, shown and never reported.
  */
-export function useProjectOpenDecisions(scope: ProjectDecisionsScope | null, allPages = false): ProjectOpenDecisions {
+export function useProjectOpenDecisions(scope: ProjectDecisionsScope | null, allPages = false, includeDecided = true): ProjectOpenDecisions {
   const registryRevision = useSyncExternalStore(
     subscribeRegisteredExtensions,
     registeredExtensionsRevision,
@@ -294,7 +294,7 @@ export function useProjectOpenDecisions(scope: ProjectDecisionsScope | null, all
 
   const readDecided = useCallback(
     (forKey: object | null) => {
-      if (!forKey || !writer || activeKey.current !== forKey) return;
+      if (!includeDecided || !forKey || !writer || activeKey.current !== forKey) return;
       let run = decidedRuns.current.get(forKey);
       if (!run) {
         run = { reading: false, again: false };
@@ -331,7 +331,7 @@ export function useProjectOpenDecisions(scope: ProjectDecisionsScope | null, all
         }
       })();
     },
-    [projectId, writer],
+    [includeDecided, projectId, writer],
   );
 
   useEffect(() => {
@@ -355,7 +355,7 @@ export function useProjectOpenDecisions(scope: ProjectDecisionsScope | null, all
   }, [key, openReadAt, readDecided]);
 
   const decided: DecidedView =
-    key === null ? DECIDED_UNAVAILABLE : decidedState && decidedState.key === key ? decidedState.view : DECIDED_LOADING;
+    !includeDecided || key === null ? DECIDED_UNAVAILABLE : decidedState && decidedState.key === key ? decidedState.view : DECIDED_LOADING;
 
   // Cards held on screen while their own step finishes, kept with their scope.
   const [held, setHeld] = useState<{ key: object | null; cards: readonly AdmittedDecision[] }>({ key: null, cards: [] });

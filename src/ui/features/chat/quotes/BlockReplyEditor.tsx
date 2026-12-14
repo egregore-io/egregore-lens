@@ -47,7 +47,7 @@ export function BlockReplyEditor({ item, anchor, onChange, onClose }: {
     onClick={event => event.stopPropagation()}>
     <span className="lens-chat-item-reply-quote" aria-hidden="true">
       <CornerUpLeft size={14} />
-      <span className="lens-chat-quote-chip-text">{item.label.replace(/^[-*+]\s+/, "")}</span>
+      <span className="lens-chat-quote-chip-text">{item.label}</span>
     </span>
     <ItemReplyField onDone={onClose} aria-label={"Your reply to " + item.label} placeholder="Reply…" rows={Math.min(3, item.answer.split("\n").length)}
       value={item.answer} onAnswer={value => onChange(item.id, value)}

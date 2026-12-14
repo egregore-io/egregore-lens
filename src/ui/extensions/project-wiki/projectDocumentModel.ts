@@ -69,6 +69,10 @@ export function checklistProgress(
 /** The header keys Lens shows with their own mark; the rest are shown as written. */
 export const KNOWN_HEADER_KEYS = [
   "status", "importance", "category", "owner", "repo", "date", "depends_on", "related",
+  // Page keys the page shell shows its own way (iteration 6): the plugins as "uses"
+  // chips, the section in the breadcrumb, the author only as the owner fallback, the
+  // stages as the stage tracker, the bottom line as its block.
+  "plugins", "template", "author", "section", "stages", "stage", "comments", "bottom_line",
 ] as const;
 
 export type HeaderExtra = { key: string; value: string };
@@ -80,4 +84,146 @@ export function extraHeaderEntries(header: Record<string, string | string[]> | u
   return Object.entries(header)
     .filter(([key, value]) => !known.has(key) && (Array.isArray(value) ? value.length > 0 : value !== ""))
     .map(([key, value]) => ({ key, value: Array.isArray(value) ? value.join(", ") : value }));
+}
+
+// ---------------------------------------------------------------- Nerve Center pages (iteration 6, lane A3)
+
+/**
+ * The page's source as written in its file: `content` when it is the whole file with
+ * `body` at its end (the backend's shape), else `body` (older readers and fixtures),
+ * so source lines match the file whenever the file is known.
+ */
+export function pageSourceOf(doc: { content?: string; body: string }): string {
+  const content = doc.content ?? "";
+  return content && content.endsWith(doc.body) ? content : doc.body;
+}
+
+type AnchorNode = { type: "markdown" | "component"; range: { startLine: number; endLine: number }; tag?: string };
+
+/** The page's top-level blocks as comment anchors (pageSlots.ts PageBlockAnchor). */
+export function pageBlockAnchors(nodes: readonly AnchorNode[], source: string) {
+  const lines = source.replace(/\r\n?/g, "\n").split("\n");
+  return nodes.map((node) => {
+    const tag = node.type === "component" ? node.tag : undefined;
+    const { startLine, endLine } = node.range;
+    return {
+      id: `${tag ?? "markdown"}:${startLine}-${endLine}`,
+      kind: node.type,
+      ...(tag ? { tag } : {}),
+      range: { startLine, endLine },
+      anchorText: (lines[startLine - 1] ?? "").trim(),
+    };
+  });
+}
+
+const FRONTMATTER_FENCE = /^---\s*$/;
+
+/**
+ * Add a plugin to the page's `plugins:` line (C-050), keeping everything else as
+ * written. Adds the line, or the whole header, when missing. Unchanged when present.
+ */
+export function addPluginToSource(source: string, pluginId: string): string {
+  const id = pluginId.trim();
+  if (!id) return source;
+  const lineBreak = source.includes("\r\n") ? "\r\n" : "\n";
+  const lines = source.split(/\r?\n/);
+  const hasHeader = FRONTMATTER_FENCE.test(lines[0] ?? "");
+  const close = hasHeader ? lines.findIndex((line, index) => index > 0 && FRONTMATTER_FENCE.test(line)) : -1;
+  if (close < 0) {
+    return ["---", `plugins: [${id}]`, "---", "", ...(source ? [source] : [])].join(lineBreak);
+  }
+  const keyIndex = lines.findIndex((line, index) => index > 0 && index < close && /^plugins\s*:/i.test(line.trim()));
+  if (keyIndex < 0) {
+    lines.splice(close, 0, `plugins: [${id}]`);
+    return lines.join(lineBreak);
+  }
+  const line = lines[keyIndex];
+  const value = line.slice(line.indexOf(":") + 1).trim();
+  if (!value) {
+    // A `- item` list under the key.
+    let last = keyIndex;
+    const items: string[] = [];
+    while (last + 1 < close && /^\s*-\s+/.test(lines[last + 1])) {
+      last += 1;
+      items.push(lines[last].replace(/^\s*-\s+/, "").trim().replace(/^["']|["']$/g, ""));
+    }
+    if (items.includes(id)) return source;
+    const indent = last > keyIndex ? /^\s*/.exec(lines[last])![0] : "  ";
+    lines.splice(last + 1, 0, `${indent}- ${id}`);
+    return lines.join(lineBreak);
+  }
+  const listed = value.startsWith("[") && value.endsWith("]") ? value.slice(1, -1) : value;
+  const items = listed
+    .split(/[,\s]+/)
+    .map((item) => item.trim().replace(/^["']|["']$/g, ""))
+    .filter(Boolean);
+  if (items.includes(id)) return source;
+  const key = line.slice(0, line.indexOf(":"));
+  lines[keyIndex] = `${key}: [${[...items, id].join(", ")}]`;
+  return lines.join(lineBreak);
+}
+
+/**
+ * Insert a component's source at the cursor (C-049): on the cursor's line when it is
+ * blank, else on a new line after it. Returns the new source and the inserted line.
+ */
+export function insertBlockAtLine(source: string, line: number, snippet: string): { source: string; line: number } {
+  const lineBreak = source.includes("\r\n") ? "\r\n" : "\n";
+  const lines = source.split(/\r?\n/);
+  const index = Math.min(Math.max(1, Math.floor(line) || 1), lines.length) - 1;
+  if (!lines[index]?.trim()) {
+    lines[index] = snippet;
+    return { source: lines.join(lineBreak), line: index + 1 };
+  }
+  lines.splice(index + 1, 0, snippet);
+  return { source: lines.join(lineBreak), line: index + 2 };
+}
+
+/** "updated just now" / "12m ago" / "3h ago" / "2d ago" / "Dec 2". */
+export function formatUpdated(updatedAt: number, now = Date.now()): string {
+  if (!updatedAt) return "not dated";
+  const minutes = Math.floor((now - updatedAt) / 60000);
+  if (minutes < 1) return "just now";
+  if (minutes < 60) return `${minutes}m ago`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return `${hours}h ago`;
+  const days = Math.floor(hours / 24);
+  if (days < 7) return `${days}d ago`;
+  return new Date(updatedAt).toLocaleDateString(undefined, { month: "short", day: "numeric" });
+}
+
+type HeaderLike = Readonly<Record<string, string | readonly string[]>>;
+
+function headerText(value: string | readonly string[] | undefined): string {
+  if (value === undefined) return "";
+  return Array.isArray(value) ? value.join(", ") : String(value);
+}
+
+/** False when the page turns comments off: `comments: off|false|no|none`. */
+export function pageCommentsEnabled(raw: HeaderLike): boolean {
+  return !/^(off|false|no|none)$/i.test(headerText(raw.comments).trim());
+}
+
+/** Frontmatter `owner`, else `author`: the owner chip's fallback (never an "author" field). */
+export function pageFallbackOwner(frontmatter: { owner?: string; author?: string }): string | undefined {
+  return frontmatter.owner || frontmatter.author || undefined;
+}
+
+export type StageTrack = { stages: string[]; current: number };
+
+/**
+ * The brief's stage tracker (C-055) from props, else frontmatter: `stages: [Draft,
+ * Review, Build, Ship]` and `stage: Build` (a name or a 1-based number). Null when no
+ * stages are written.
+ */
+export function stageTrack(raw: HeaderLike, props: Readonly<Record<string, string>> = {}): StageTrack | null {
+  const listed = props.stages ?? headerText(raw.stages);
+  const stages = (Array.isArray(raw.stages) && props.stages === undefined ? [...raw.stages] : listed.split(","))
+    .map((stage) => stage.trim())
+    .filter(Boolean);
+  if (!stages.length) return null;
+  const at = (props.current ?? headerText(raw.stage)).trim();
+  let current = stages.findIndex((stage) => stage.toLowerCase() === at.toLowerCase());
+  if (current < 0 && /^\d+$/.test(at)) current = Math.min(stages.length, Math.max(1, Number(at))) - 1;
+  return { stages, current: current < 0 ? 0 : current };
 }

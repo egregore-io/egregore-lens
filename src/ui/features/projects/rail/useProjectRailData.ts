@@ -10,7 +10,26 @@ import {
   traceProjectsRail,
 } from "../projectRailUtils";
 
-export function useProjectRailData(ready: boolean) {
+// Collapse bursts of invalidations into one trailing read. Each caller keeps
+// its own epoch, so a refresh still retires an inventory witness synchronously.
+function serializedRead<T>(read: () => Promise<T>) {
+  let active: Promise<T> | undefined;
+  let trailing: Promise<T> | undefined;
+  function start(): Promise<T> {
+    const request = read().finally(() => { if (active === request) active = undefined; });
+    active = request;
+    return request;
+  }
+  return () => {
+    if (trailing) return trailing;
+    if (!active) return start();
+    const next = () => { trailing = undefined; return start(); };
+    trailing = active.then(next, next);
+    return trailing;
+  };
+}
+
+export function useProjectRailData(_ready: boolean) {
   const [sessions, setSessions] = useState<SessionMeta[]>([]);
   const [projects, setProjects] = useState<ProjectMeta[]>([]);
   const [sessionsLoading, setSessionsLoading] = useState(false);
@@ -18,6 +37,10 @@ export function useProjectRailData(ready: boolean) {
   const [sessionsError, setSessionsError] = useState<string | null>(null);
   const [projectsError, setProjectsError] = useState<string | null>(null);
   const archivePort = useSessionArchivePort();
+  const reads = useMemo(() => ({
+    projects: serializedRead(() => archivePort.listProjects()),
+    sessions: serializedRead(() => archivePort.listSessions()),
+  }), [archivePort]);
   const archivePortRef = useRef(archivePort);
   archivePortRef.current = archivePort;
   const sessionsEpochRef = useRef(0);
@@ -121,7 +144,7 @@ export function useProjectRailData(ready: boolean) {
     setSessionsError(null);
 
     try {
-      const nextSessions = await archivePort.listSessions();
+      const nextSessions = await reads.sessions();
       if (sessionsEpochRef.current !== epoch) return;
       sessionsTimeoutAttemptsRef.current = 0;
       traceProjectsRail("sessions:refresh:done", {
@@ -157,7 +180,7 @@ export function useProjectRailData(ready: boolean) {
       setSessionsError(String(error));
       setSessionsLoading(false);
     }
-  }, [archivePort, clearSessionsRetryTimer, mergeRefreshedSessions]);
+  }, [reads, clearSessionsRetryTimer, mergeRefreshedSessions]);
 
   const refreshProjects = useCallback(async () => {
     clearProjectsRetryTimer();
@@ -172,7 +195,7 @@ export function useProjectRailData(ready: boolean) {
     setProjectsError(null);
 
     try {
-      const nextProjects = await archivePort.listProjects();
+      const nextProjects = await reads.projects();
       if (projectsEpochRef.current !== epoch) return;
       projectsTimeoutAttemptsRef.current = 0;
       setProjects(nextProjects);
@@ -205,16 +228,18 @@ export function useProjectRailData(ready: boolean) {
       setProjectsError(String(error));
       setProjectsLoading(false);
     }
-  }, [archivePort, clearProjectsRetryTimer]);
+  }, [archivePort, reads, clearProjectsRetryTimer]);
 
   const refresh = useCallback(async () => {
     await Promise.all([refreshSessions(), refreshProjects()]);
   }, [refreshProjects, refreshSessions]);
 
   useEffect(() => {
-    void refreshSessions();
+    // The rail also works without chat. A chat ready toggle alone is not an
+    // inventory change, and the independent timeout retry already owns startup.
     void refreshProjects();
-  }, [ready, refreshProjects, refreshSessions]);
+    void refreshSessions();
+  }, [refreshProjects, refreshSessions]);
 
   useEffect(() => {
     window.addEventListener("lens:sessions-refresh", refreshSessions);

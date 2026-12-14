@@ -1,3 +1,4 @@
+import { BannerControl } from "../notifications/PhoneBanner";
 // Decision cards for system_control requests (task-control handoff item B).
 //
 // Active-session requests render inside the composer AuxiliaryChatBar; this
@@ -129,9 +130,11 @@ export function ControlRequestsHost() {
   return (
     <div className="lens-chat-shell-control-overlay u-stack u-gap-2">
       {background.map((entry) => (
-        <div key={entry.key} className="lens-chat-shell-control-overlay-item">
-          <ControlRequestCard entry={entry} />
-        </div>
+        <BannerControl key={entry.key} requestKey={entry.key} title={controlRequestTitle(entry)}>
+          <div className="lens-chat-shell-control-overlay-item">
+            <ControlRequestCard entry={entry} />
+          </div>
+        </BannerControl>
       ))}
     </div>
   );

@@ -152,6 +152,9 @@ export function domainActionItemsRuntime(): LensActionItemsRuntime {
   return {
     list: domain.listActionItems,
     create: domain.createActionItem,
+    createWithLinks: domain.createBoardItemWithLinks,
+    movePlanning: domain.moveBoardPlanning,
+    reorderTodo: domain.reorderBoardTodo,
     update: domain.updateActionItem,
     delete: domain.deleteActionItem,
     listAssociations: domain.listActionItemAssociations,
@@ -661,7 +664,7 @@ export function createFakeActionItemsBackend() {
         if (state.holdProjects) await new Promise<void>((resolve) => state.heldProjects.push(resolve));
         return { projects: listed };
       }
-      case "projects.action_items_list": {
+      case "board.items_list": {
         state.listCalls += 1;
         if (state.failList) throw state.failList;
         const items = [...table.values()]
@@ -670,7 +673,7 @@ export function createFakeActionItemsBackend() {
         if (state.hold) await new Promise<void>((resolve) => state.held.push(resolve));
         return { items };
       }
-      case "projects.action_item_create": {
+      case "board.item_create": {
         const item = clone(args.item as PersistedActionItem);
         const trackId = typeof item.trackId === "string" && item.trackId.trim() ? item.trackId.trim() : null;
         if (trackId) requireTrackOfProject(command, trackId, item.egregoreProjectId ?? "");
@@ -683,12 +686,23 @@ export function createFakeActionItemsBackend() {
         });
         return clone(item);
       }
-      case "projects.action_item_update": {
+      case "board.item_move_planning": {
+        const id = String(args.itemId);
+        const old = table.get(id);
+        const status = args.targetStatus;
+        if (!old || !["backlog", "todo"].includes(old.status) || (status !== "backlog" && status !== "todo"))
+          return { ok: false, message: "Invalid planning move" };
+        const item = { ...old, status, updatedAt: state.clock += 1000 };
+        table.set(id, item);
+        emitFrame("action_items_changed", { id, updated: true });
+        return { ok: true, item: clone(item) };
+      }
+      case "board.item_update": {
         const id = String(args.id);
         const previous = table.get(id);
         if (!previous) throw new Error(`action item not found: ${id}`);
         // The store's expected-project precondition (before any write or event).
-        if (typeof args.expected_project_id === "string" && (previous.egregoreProjectId ?? "") !== args.expected_project_id) {
+        if (typeof args.expectedProjectId === "string" && (previous.egregoreProjectId ?? "") !== args.expectedProjectId) {
           throw new Error(`action_item_project_mismatch: action item ${id} is not in the expected project; nothing was written`);
         }
         const patch = { ...(args.patch as Record<string, unknown>) };
@@ -794,14 +808,14 @@ export function createFakeActionItemsBackend() {
         emitFrame("action_items_changed", { id: itemId, updated: true, updateAdded: true, updateId: created.id });
         return clone(created);
       }
-      case "projects.action_item_delete": {
+      case "board.item_delete": {
         const id = String(args.id);
         if (state.holdDeletes) await new Promise<void>((resolve) => state.heldDeletes.push(resolve));
         if (state.failDelete) throw state.failDelete;
         // As the backend: a task with comment threads is deleted only with
         // delete_threads, and then its threads go in the same write.
         const threadCount = comments.taskThreadCount(id);
-        if (threadCount > 0 && args.delete_threads !== true) {
+        if (threadCount > 0 && args.deleteThreads !== true) {
           const noun = threadCount === 1 ? "comment thread" : "comment threads";
           throw new Error(
             `${command}: action item ${id} has ${threadCount} ${noun}; pass delete_threads to delete them with it`,
@@ -824,7 +838,7 @@ export function createFakeActionItemsBackend() {
             threadCount: threadsDeleted,
           });
         }
-        return true;
+        return { ok: true, deleted: true, id };
       }
       case "projects.action_tracks_list": {
         state.trackListCalls += 1;

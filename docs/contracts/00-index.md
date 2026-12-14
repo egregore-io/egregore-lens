@@ -1,23 +1,37 @@
 # Lens Contracts — the registry
 
-[T-1271 Files](surface-frame.md) keeps file editors beside the tree with one tab row.
+
+[T-1321 Jump to latest](pact-viewport-stream.md) floats above the composer without changing transcript geometry.
+[T-1271/T-1327 Files](surface-frame.md) keeps one tab row and a per-pane, initially closed desktop tree.
 [Mock-ups](mockups-pane.md) keep the [right tab strip](surface-frame.md) above their toolbar. [Phone Back](mobile-workbench.md) returns to the tree.
 
 [Late assistant deltas across turn end](./pact-viewport-stream.md#producer-identity-savedlive-merge-december-2) follow C28.
 
 [Files Notes](./comment-threads-ui.md#hosts) shares the review rail header and placement preference.
 
-Ticket v8: [ticket projections](./action-board-cache-events.md), [inline comments and typed references](./comment-threads-ui.md), [review delivery](./mockups-pane.md).
+Projects home and the stable Control Center, Nerve Center, Jobs and Threads shell follow [C35](./project-runtime-link-port.md). Per-project tab layouts live in [project metadata](./project-workspace-links.md).
+The [Project Threads reader](./comment-threads-ui.md) expands the selected conversation and keeps delivery controls in the shared composer.
+
+The expanded manager integration receives [recent discussions](./project-runtime-link-port.md) for the current project.
+[Project statistics](./project-runtime-link-port.md#project-statistics) uses a bounded [Board snapshot](./action-board-store.md#project-statistics-snapshot).
+Report navigation follows C35; optional search and on-demand reports follow C37.
+Ticket follow-up drafts use [C40's writable entry action](./comment-threads-ui.md).
+V4 [mock-up approvals](./mockups-pane.md) use fenced, versioned Board links.
+Board planning, scoped filters, sorting, Start/Pause and server-authorized Close follow [C37](./action-board-store.md).
+V4 uses [Board item projections and typed links](./action-board-store.md#board-item-projection), [project settings](./project-runtime-link-port.md#board-settings) and [Decisions](./action-board-decisions.md).
+Phone ticket previews, missing-PM notices and the optional latest build chip follow [Board events](./action-board-cache-events.md).
+
+Ticket v8: [ticket projections, Activity and optional Builds](./action-board-cache-events.md), [inline comments and typed references](./comment-threads-ui.md), [review delivery](./mockups-pane.md).
 Dictated [comment DMs](./comment-threads-ui.md) carry voice context separately from the thread payload.
 
 [T-981](./chat-pane-binding.md#authored-mentions-t-981): channel and DM replies, [channel peeks](./agent-peek-chat.md), [compact and document comments](./comment-threads-ui.md#sending-to-an-agent).
-[Mobile workbench](./mobile-workbench.md) and [chat binding](./chat-pane-binding.md) define phone dictation.
+[Mobile workbench](./mobile-workbench.md) and [chat binding](./chat-pane-binding.md) define continuous phone dictation, including [comment drafts](./comment-threads-ui.md).
 [Mobile workbench](./mobile-workbench.md) defines arrow-only reply hints, inline reply fields, block answer numbering and grouped Send.
 [Mobile workbench](./mobile-workbench.md) and [surface frame](./surface-frame.md) define the bound Agent sheet.
 
 [Mobile workbench](./mobile-workbench.md) defines renderer asset retention and one-shot upgrade recovery.
 
-[Mobile workbench](./mobile-workbench.md) defines peer-local read admission and disconnect cancellation.
+[Mobile workbench](./mobile-workbench.md) defines peer-local read admission, including ticket Activity and unattributed work, and disconnect cancellation.
 
 [C47 mobile review](./mockups-pane.md) uses scoped Lens assets and an opaque frame in the right drawer; hold an element to draft a note.
 Notes float or dock beside desktop mock-ups and open in a bottom sheet on phones; all locate the live element on selection.
@@ -55,6 +69,8 @@ selection and attachments cannot start it. It is independent of agent shells.
 
 [Reading during streaming](./chat-pane-binding.md#reading-during-streaming)
 keeps the reader's scroll intent on desktop and mobile.
+
+T-1126 [Mermaid diagrams](./chat-pane-binding.md#mermaid-diagrams-t-1126) share one renderer in Files and chat.
 
 T-1022's [whole-message actions](./chat-pane-binding.md#whole-message-actions-t-1022)
 keep Reply for channels and Quote for regular chats. Both remain bound to
@@ -160,7 +176,7 @@ Reference implementation of the pattern: the **header contract**
 
 Frame shortcuts follow keyboard focus across panes and menus. Ctrl+W in a tab strip uses the focused tab or, from a strip control, its selected tab. Holding Ctrl+W closes at most one tab or pane per press. Session targets its open Brief inspector. Closing a background tab preserves the selected tab and its displayed body. Chords keep their originating pane when the palette opens and require Ctrl/Cmd on both strokes. Dialogs keep frame shortcuts from acting on background panes, and a focused terminal receives its control bytes. Hovering a frame details card preserves the focused input (C46). Pop out and return move keyboard focus with the surface.
 
-Project Overview at a glance (T-348) shares project-scoped Action Board and Fleet
+Control Center (T-1138) shares project-scoped Action Board and Fleet
 evidence across its header and panels, including bounded Fleet current-work text
 and the Action Board’s read-only track contribution. Its Activity feed groups stored events before
 paging. Ticket-thread PASS, HOLD and READY reports appear in Key. The working
@@ -256,7 +272,7 @@ than inferring durable offline state.
 | L3 | Footer/status seating | [footer-seating.md](./footer-seating.md) | beatrice | beatrice | 🟩 DONE | 🟩 ENFORCED — buildFooterStatusContract + FooterStatusBar; ChatPanel raw slots removed (I1/I8); no port reads in footer render (I2); pixel-identical live gate |
 | L5 | Session lifecycle (reserve/rewind/fork) | [session-lifecycle.md](./session-lifecycle.md) | warden | beatrice | 🟩 DONE | 🟩 ENFORCED — I4/I5 target resolver live; lifecycle door gates I1-I3/I6-I9 enforced in session admin + FE guard preservation tests |
 | L6 | Rail composition/order | [rail-composition.md](./rail-composition.md) | cara | beatrice | 🟩 DONE | 🟩 ENFORCED — `buildRailComposition` + ProjectsRail standard/takeover band-order gates; Projects Center Fleet controls retire on project refresh (`useProjectLinkedFleet.test.tsx`, `ProjectRailAgentsChannels.test.tsx`) |
-| L7 | Overlay/toast host authority | [overlay-host.md](./overlay-host.md) | oscar | oscar | 🟠 IN BUILD | 🟠 gate in build (oscar, active WIP) — single-mount authority, hard reject |
+| L7 | Overlay/toast host authority and phone top banner (T-1322) | [overlay-host.md](./overlay-host.md) | oscar | oscar | 🟠 IN BUILD | 🟠 gate in build (oscar, active WIP) — single-mount authority, hard reject |
 | L8 | Native↔plugin door symmetry | [door-symmetry.md](./door-symmetry.md) | oscar | oscar (after L7) | 🟦 QUEUED | 🟦 gate queued behind L7 — ctx.nav declared-id gate + check:ui-architecture promotion. T-910 r2.2: `ctx.nav.openSurface` `asTab` ↔ native `openAsTabInMain` (I6); `ctx.backend.invoke` admission lanes `read`/`cleanup`, Stop always admitted (I7; r2.3: an owed cleanup is never dropped before it is sent, retried on failure, one per key); check:ui-architecture covers `plugins/` for the layout store. |
 
 | — | Tiling/claims (L4) | code-as-spec — `src/ui/workbench/protocol/tiling.ts` + `conformanceGate.ts` | — | — | 🟩 DONE | flipped on audit evidence |
@@ -264,6 +280,9 @@ than inferring durable offline state.
 Supporting gates: CI-ization of the conformance suite — ✅ DONE (liv; `test:ci` runs the full compound, see PROD-READINESS.md) · prime-law ratchet burn-down — ✅ EMPTY (percy, 5 gated batches 2026-07-05: 17 ui-arch + 6 runtime-boundary entries and ledger baseline 8 → all zero; new violations hard-fail) · RB3 detector-gap widening — ✅ DONE (percy: `@/runtime/transports/*` imports now hard-fail outside the runtime layer, `nativeListen` in the raw-helper set, all 3 blind-spot occupants rerouted through runtime facades) · style-audit→CI (rides C5).
 
 ## Update log
+
+- 2026-12-14 — T-1138 covers [first visit and creation](./project-workspace-links.md#first-visit-and-creation-t-1138), [center themes](./project-workspace-links.md#center-themes-t-1138), [agent launch and channel actions](./project-runtime-link-port.md), [Float placement](./surface-frame.md) and [C40 agent filtering](./comment-threads-ui.md#project-agent-filter-t-1138).
+- 2026-12-14 — T-1138 adds [C45 project pages and history](./nerve-center.md#t-1138-page-commands-and-templates), [C39 page anchors and ownership](./comment-threads.md#t-1140-page-ownership-and-anchors) and [C37 writing checks](./action-board-store.md#t-1104-writing-checks).
 
 - 2026-12-11 — T-606/C13 channel posts mount a source-scoped row before the Gateway responds. An exact owner-correlated history echo, even before the HTTP receipt, settles status in place without replacing the row or changing canonical history. Only a proved refusal allows a same-key inline retry.
 
@@ -332,6 +351,7 @@ Supporting gates: CI-ization of the conformance suite — ✅ DONE (liv; `test:c
   Chips show the node and open the exact peer chat without changing comment delivery.
   A dotted or qualified token cannot inherit a local mention-only audience pick
   just because its prefix matches; explicit picks remain unchanged.
+- 2026-12-14 — T-1300: [Project ticket activation](./project-runtime-link-port.md) uses the shared ticket popup outside Action Board, preserving the originating thread.
 - 2026-11-30 — T-481 / T-510 / T-613: [Agent & channel peek cards](./agent-peek-chat.md) updates `@agent`/`#channel` chips so click always navigates directly while hover opens the full interactive peek, renders `<HarnessIcon />` instead of a text harness word in the peek header, reuses `queueProjection` / exact submission identity so agent replies and active or native-queued pending sends are never dropped; T-510 renders the `340px` structured task pop-out card on ticket click outside Action Board (with `ticketBrief` dated-heading parsing, latest non-status update summary, and cold-load focus onto `"Go to Action Board"` without stealing focus); T-613 keeps the collapsed `46px` left-rail spine visible with unclipped `<`/`>` navigation controls and disables/refuses left-rail toggles during locked Settings/Coding Mode takeovers ([titlebar-chip.md](./titlebar-chip.md)).
 
 - 2026-11-30 — T-594 updates [L7 I2](./overlay-host.md#3-invariants-testable-statements--each-becomes-a-conformance-test):

@@ -114,7 +114,7 @@ export function ChatItemReplyTray({
             <div className="lens-chat-item-reply-quote" title={item.quote.text}>
               <QuoteAvatar kind={item.quote.authorKind} name={item.quote.author} />
               <span className="lens-chat-quote-chip-author">{item.quote.author}</span>
-              <span className="lens-chat-quote-chip-text">{label.replace(/^[-*+]\s+/, "")}</span>
+              <span className="lens-chat-quote-chip-text">{label}</span>
               <button
                 aria-label={`Remove reply to ${label}`}
                 className="lens-chat-quote-chip-remove"

@@ -578,6 +578,8 @@ async def action_items_list_impl(app_handle: "AppHandle") -> ActionItemsListResu
 async def action_item_create_impl(
     body: ActionItemCreateArgs,
     app_handle: "AppHandle",
+    *,
+    board_links: list[dict[str, Any]] | None = None,
 ) -> ActionItem:
     """Create an item. An existing id is refused: nothing is written or sent
     (a change to an existing item goes through update and its checks).
@@ -586,6 +588,9 @@ async def action_item_create_impl(
     the item's scope (refused otherwise, before any normalisation); none means
     the scope's fallback column.
     """
+    from lens.project_document_rules import require_message
+    if body.item.kind == "ticket" and not body.item.idea:
+        require_message("ticket", body.item.title)
     track_id = _requested_track_id(body.item.trackId)
     parent_id = _requested_parent_id(body.item.parent_id)
     requested_status = body.item.status
@@ -625,8 +630,42 @@ async def action_item_create_impl(
         if track_id is not None:
             payload["trackId"] = track_id
         board_lane.stage(conn, "item", item["id"], payload)
-        from lens.domains.board.store import sync_legacy_action_item
-        sync_legacy_action_item(conn, item, ref_number)
+        from lens.domains.board import store as board_store
+        board_store.sync_legacy_action_item(conn, item, ref_number)
+        if parent_id is not None or board_links:
+            now_s = time.time()
+            if parent_id is not None:
+                board_store._insert_link_conn(
+                    conn,
+                    from_id=str(parent_id),
+                    kind="parent_of",
+                    to_type="item",
+                    to_ref=item["id"],
+                    metadata={"origin": "manual"},
+                    now=now_s,
+                )
+            for raw_link in board_links or []:
+                if not isinstance(raw_link, dict):
+                    raise ValueError("Each link entry must be an object")
+                l_kind = str(raw_link.get("kind") or "").strip()
+                l_to_type = str(raw_link.get("toType") or raw_link.get("targetType") or raw_link.get("to_type") or "item").strip()
+                l_to_ref = str(raw_link.get("toRef") or raw_link.get("targetId") or raw_link.get("to_ref") or "").strip()
+                l_to_ver = raw_link.get("toVersion") or raw_link.get("to_version")
+                l_meta = dict(raw_link.get("metadata") or {}) if isinstance(raw_link.get("metadata"), dict) else {}
+                if "origin" not in l_meta:
+                    l_meta["origin"] = str(raw_link.get("origin") or "manual")
+                if not l_kind or not l_to_ref:
+                    raise ValueError("Each link requires non-empty kind and toRef/targetId")
+                board_store._insert_link_conn(
+                    conn,
+                    from_id=item["id"],
+                    kind=l_kind,
+                    to_type=l_to_type,
+                    to_ref=l_to_ref,
+                    to_version=str(l_to_ver) if l_to_ver else None,
+                    metadata=l_meta,
+                    now=now_s,
+                )
     return served
 
 
@@ -714,6 +753,10 @@ async def action_item_update_impl(
         if body.expected_updated_at is not None and previous["updatedAt"] != body.expected_updated_at:
             raise RuntimeError("This ticket changed. Review its latest version and try again.")
         patch = dict(body.patch or {})
+        if ("title" in patch and patch["title"] != previous["title"]
+                and patch.get("kind", previous.get("kind")) == "ticket" and not patch.get("idea", previous.get("idea"))):
+            from lens.project_document_rules import require_message
+            require_message("ticket", str(patch["title"] or ""))
         if body.expected_parent_project_id is not None and patch.get("parent_id"):
             parent_check_id = str(patch["parent_id"]).strip()
             parent_row = conn.execute(

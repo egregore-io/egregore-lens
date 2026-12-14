@@ -324,17 +324,24 @@ async def create_project_impl(
     project_id = uuid.uuid4().hex
     now = time.time()
     with _connect_ui_cache_db() as conn:
+        # SQLite's unique NOCASE index only folds ASCII. Serialize the
+        # Unicode check with insertion, including legacy and archived names.
+        conn.execute("BEGIN IMMEDIATE")
+        if any(_normalize_project_name(row[0]).casefold() == name.casefold()
+               for row in conn.execute("SELECT name FROM projects")):
+            raise RuntimeError(f'Project "{name}" already exists.')
         conn.execute(
             """
             INSERT INTO projects (
                 id, name, created_at, updated_at,
                 description, status,
-                purpose, instructions,
+                purpose, instructions, color, icon,
                 trust_policy_json, metadata_json
             )
-            VALUES (?, ?, ?, ?, '', 'active', '', '', '{}', '{}')
+            VALUES (?, ?, ?, ?, '', 'active', ?, '', ?, ?, '{}', ?)
             """,
-            (project_id, name, now, now),
+            (project_id, name, now, now, body.purpose.strip(), body.color, body.icon,
+             _json_object_text({"cover": body.cover} if body.cover else {})),
         )
     _ensure_project_internal_workspace(project_id, name)
     project = _read_project(project_id)
@@ -403,12 +410,22 @@ async def update_project_impl(
         where += " AND status_revision = ?"
         values.append(body.expected_status_revision)
     with _connect_ui_cache_db() as conn:
+        if body.expected_metadata is not None:
+            # Compare the logical snapshot, then tie the UPDATE to the exact stored
+            # value. Existing databases can have different JSON key ordering.
+            current = conn.execute("SELECT metadata_json FROM projects WHERE id = ?", (project_id,)).fetchone()
+            if current is None or _json_object_text(_json_object(current[0])) != _json_object_text(body.expected_metadata):
+                raise RuntimeError("The project settings changed. Reopen them before saving.")
+            where += " AND metadata_json IS ?"
+            values.append(current[0])
         # The predicate, transition and returned revision all belong to this write.
         row = conn.execute(
             f"UPDATE projects SET {', '.join(fields)} WHERE {where} RETURNING {_PROJECT_FIELDS}",
             values,
         ).fetchone()
         if row is None:
+            if body.expected_metadata is not None:
+                raise RuntimeError("The project settings changed. Reopen them before saving.")
             if body.expected_status_revision is not None:
                 raise RuntimeError("The project status changed. Review its current status and try again.")
             raise RuntimeError(f"project not found: {project_id}")

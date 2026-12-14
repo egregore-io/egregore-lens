@@ -1,8 +1,8 @@
 import {
-  useId, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode,
+  useId, useLayoutEffect, useRef, useState, type ReactNode,
 } from "react";
 import {
-  ArrowUpRight, Ban, ChevronDown, ChevronRight, CircleAlert, Eye, RotateCcw, UserRound, UserRoundPlus, X,
+  ArrowUpRight, Ban, ChevronDown, ChevronRight, CircleAlert, CircleCheck, CirclePlay, Eye, Milestone, Pin, RotateCcw, UserRound, Inbox, Info, X,
 } from "lucide-react";
 import {
   projectIconForValue, surfaceUserActionError, type ProjectMeta,
@@ -10,6 +10,8 @@ import {
 import { CardSurface, EmptyState, PanelSurface, Row, SectionHeader } from "@/ui/design/patterns";
 import { Button, IconButton, ProjectMark, Skeleton } from "@/ui/design/primitives";
 import { ProjectCount } from "./ProjectIndicators";
+import { formatRelativeTime } from "@/ui/design/utils/relativeTime";
+import { ProjectLandscape, coverIndex, projectTone } from "@/ui/design/ProjectLandscape";
 import "./ProjectsHomeCards.css";
 
 export type ProjectsHomeCardRow = {
@@ -18,7 +20,25 @@ export type ProjectsHomeCardRow = {
   needs: number | null;
   blocked: number | null;
   review: number | null;
+  progress?: number | null;
+  todo?: number;
+  backlog?: number;
+  ready?: number | null;
+  decisions?: number | null;
   manager: ReactNode;
+  terms?: string;
+  cover?: unknown;
+  sources?: number;
+  repos?: number;
+  team?: number;
+  managerName?: string;
+  purpose?: string | null;
+  previous?: number[];
+  completions?: number[];
+  pinned?: boolean;
+  togglePin?(): void;
+  lastActivity?: number;
+  online?: number | null;
 };
 
 export function ProjectsHomeProjectMark({ project, working, size }: { size?: "default" | "lg"; project: Pick<ProjectMeta, "id" | "name" | "icon" | "color">; working?: number | null }) {
@@ -41,23 +61,66 @@ type CardsProps = {
   filter?: { query: string; clear(): void };
 };
 
+function Completions({ row }: { row: ProjectsHomeCardRow }) {
+  const { completions, previous = [] } = row;
+  if (!completions) return <span title="Completion data unavailable">–</span>;
+  const sum = (days: number[]) => days.reduce((n, count) => n + count, 0);
+  const total = sum(completions), before = sum(previous), change = total - before;
+  if (!total && !before) return <span className="ph-no-done" title="No completions in the last 14 days">—</span>;
+  const days = [...previous, ...completions];
+  const peak = Math.max(...days, 1);
+  return <span className="pc-trend" title={`${total} completed in the last 7 days · ${before} in the previous 7 days`}>
+    <span className="pc-bars" aria-hidden="true">
+      {days.map((value, i) => <i key={i} style={{
+        height: `${Math.max(6, 100 * value / peak)}%`, opacity: !value ? .11 : i < previous.length ? .38 : .98,
+      }} />)}
+    </span>
+    <strong>{total}<span> done</span></strong>
+    <small data-up={change > 0}>{change > 0 ? "↗ " + change : change < 0 ? "↘ " + Math.abs(change) : "–"}</small>
+  </span>;
+}
+
 function ProjectCard({ row, open, panelId, toggle, onGo, buttonRef }: {
   row: ProjectsHomeCardRow; open: boolean; panelId: string;
   toggle(): void; onGo(): void; buttonRef(button: HTMLButtonElement | null): void;
 }) {
-  const { project, working, needs, blocked, review, manager } = row;
-  return <CardSurface role="article" className="ph-project-card" hoverable selected={open}>
-    <Button className="ph-card-toggle" variant="ghost" ref={buttonRef}
-      aria-label={project.name} aria-expanded={open} aria-controls={open ? panelId : undefined}
-      onClick={toggle}>
-      <ProjectsHomeProjectMark project={project} working={working} size="lg" />
-      <span className="ph-card-name" title={project.name}>{project.name}</span>
-      <CardCounts working={working} needs={needs} blocked={blocked} review={review} />
-    </Button>
+  const { project, manager } = row;
+  const cover = coverIndex(project.id, row.cover);
+  const repos = row.repos ?? 0, folders = (row.sources ?? 0) - repos;
+  const linked = [repos && `${repos} repo${repos === 1 ? "" : "s"}`, folders && `${folders} folder${folders === 1 ? "" : "s"}`]
+    .filter(Boolean).join(" · ");
+  const purpose = row.purpose || project.description;
+  return <CardSurface role="article" className="ph-project-card" hoverable selected={open}
+    style={{ "--ph-tone": projectTone(cover) } as React.CSSProperties}>
+    <button className="ph-card-toggle" type="button" aria-label={project.name}
+      data-project-open={project.id} title={purpose || project.name} onClick={onGo}>
+      <span aria-hidden="true" className="ph-cover"><ProjectLandscape index={cover} /></span>
+      <span className="ph-card-name">{project.icon && <ProjectsHomeProjectMark project={project} />}{project.name}</span>
+      {row.sources != null && <span className="ph-card-meta">
+        <span>{linked || "No sources linked"}</span>
+        {purpose && <span className="ph-glimpse">{purpose}</span>}
+      </span>}
+    </button>
+    <div className="ph-team">
+      {manager != null ? <span className="ph-manager"><span className="ph-sr-only">PM ·</span>{manager}{row.managerName}</span> :
+        <button type="button" className="ph-card-assign" onClick={onGo}
+          aria-label={`Open ${project.name} to assign a project manager`} title="Open project to assign a project manager">Unassigned</button>}
+      {row.team != null && <small title={row.online == null ? undefined : `${row.online} online`}>
+        {row.team} {row.team === 1 ? "agent" : "agents"}
+      </small>}
+    </div>
+    <button className="pc-preview" type="button" ref={buttonRef} aria-label={`Preview ${project.name}`}
+      aria-expanded={open} aria-controls={open ? panelId : undefined} onClick={toggle}>
+      <CardCounts {...row} workOnly />
+    </button>
+    <div className="ph-completed"><Completions row={row} /></div>
+    <span className="ph-activity">{row.lastActivity ? formatRelativeTime(row.lastActivity) : "–"}</span>
     <div className="ph-card-actions">
-      {manager ?? <IconButton size="icon-xs" variant="outline" className="ph-card-assign" onClick={onGo}
-        aria-label={`Open ${project.name} to assign a project manager`} title="Open project to assign a project manager">
-        <UserRoundPlus aria-hidden="true" />
+      {!!row.needs && <button type="button" className="ph-due" onClick={toggle} aria-label={`Review ${project.name} requests`}>
+        <Inbox size={15} aria-hidden="true" />{row.needs}</button>}
+      {row.togglePin && <IconButton className="ph-card-icon" size="icon-sm" variant="ghost"
+        aria-label={`Pin ${project.name}`} aria-pressed={row.pinned} onClick={row.togglePin}>
+        <Pin aria-hidden="true" fill={row.pinned ? "currentColor" : "none"} />
       </IconButton>}
       <IconButton className="ph-card-icon" size="icon-sm" variant="ghost" aria-label={`Go to ${project.name}`} title="Go to project"
         onClick={onGo}><ArrowUpRight /></IconButton>
@@ -70,29 +133,39 @@ function ProjectCard({ row, open, panelId, toggle, onGo, buttonRef }: {
  * named on hover; when none is, one quiet "–" stands for "none" (its hover
  * says whether the counts are all zero or not known yet).
  */
-export function CardCounts({ working, needs, blocked, review }: Pick<ProjectsHomeCardRow, "working" | "needs" | "blocked" | "review">) {
+export function CardCounts({ workOnly, todo, backlog, working, needs, blocked, review, progress = 0, ready = 0, decisions = 0 }:
+  Pick<ProjectsHomeCardRow, "working" | "needs" | "blocked" | "review" | "progress" | "ready" | "decisions" | "todo" | "backlog"> & { workOnly?: boolean }) {
   const counts = [
     { key: "working", value: working, label: working === 1 ? "agent working" : "agents working", Icon: UserRound, tone: "working" as const },
+    { key: "progress", value: progress, label: "in progress", Icon: CirclePlay },
+    { key: "review", value: review, label: "in review", Icon: Eye, tone: "review" as const },
+    { key: "ready", value: ready, label: workOnly ? "ready" : "ready for Earl", Icon: CircleCheck },
+    { key: "decisions", value: decisions, label: decisions === 1 ? "open decision" : "open decisions", Icon: Milestone },
     { key: "needs", value: needs, label: "need action", Icon: CircleAlert, tone: "needs" as const },
     { key: "blocked", value: blocked, label: "blocked", Icon: Ban, tone: "blocked" as const },
-    { key: "review", value: review, label: "in review", Icon: Eye, tone: "review" as const },
   ];
-  const shown = counts.filter((count) => (count.value ?? 0) > 0);
-  const unknown = counts.some((count) => count.value === null);
+  const visible = workOnly ? counts.filter(c => ["progress", "review", "blocked", "ready"].includes(c.key)) : counts;
+  const shown = visible.filter((count) => (count.value ?? 0) > 0);
+  const unknown = visible.some((count) => count.value === null);
   const none = unknown ? "Not all counts are known yet" : "Nothing working, waiting, blocked or in review";
   return (
     <span className="ph-card-numbers">
       {shown.length ? shown.map(({ key, value, label, Icon, tone }) => (
-        <ProjectCount key={key} className="ph-card-metric" value={value} label={label} Icon={Icon} tone={tone} />
-      )) : (
+        <span key={key} className="ph-card-stat" data-work={key}>
+          <ProjectCount className="ph-card-metric" value={value} label={label} Icon={Icon} tone={tone} />
+          <span aria-hidden="true">{label}</span>
+        </span>
+      )) : workOnly && !unknown ? (
+        <span className="ph-card-none">{todo ? `${todo} to do` : backlog ? `${backlog} backlog item${backlog === 1 ? "" : "s"}` : "No open tickets"}</span>
+      ) : (
         <span className="ph-card-none" title={none} aria-label={none}>–</span>
       )}
     </span>
   );
 }
 
-function Details({ id, row, open, pointer, onGo, close, renderNeeds, renderPreview }: {
-  id: string; row: ProjectsHomeCardRow; open: boolean; pointer: string;
+function Details({ id, row, open, onGo, close, renderNeeds, renderPreview }: {
+  id: string; row: ProjectsHomeCardRow; open: boolean;
   onGo(): void; close(): void; renderNeeds: CardsProps["renderNeeds"]; renderPreview?: CardsProps["renderPreview"];
 }) {
   // Leave the closing panel in its row until the 200ms exit finishes.
@@ -105,8 +178,7 @@ function Details({ id, row, open, pointer, onGo, close, renderNeeds, renderPrevi
   }, [open, leaving]);
   if (!open && !leaving) return null;
   return <div className="ph-card-panel-wrap" data-open={open} aria-hidden={!open || undefined}
-    ref={node => { if (node) node.inert = !open; }}
-    style={{ "--ph-pointer": pointer } as CSSProperties}>
+    ref={node => { if (node) node.inert = !open; }}>
     <div className="ph-card-clip">
       <PanelSurface role="region" id={id} className="ph-card-panel" aria-label={`${row.project.name} details`}>
         <SectionHeader className="ph-card-panel-heading">
@@ -167,22 +239,8 @@ function LoadingCards() {
 }
 
 export function ProjectsHomeCards({ rows, archived, loading = false, expandedId, onExpand, onGo, onRestore, renderNeeds, renderPreview, filter }: CardsProps) {
-  const root = useRef<HTMLDivElement>(null);
   const triggers = useRef(new Map<string, HTMLButtonElement>());
-  const [width, setWidth] = useState(0);
   const baseId = useId();
-  useLayoutEffect(() => {
-    const node = root.current;
-    if (!node) return;
-    const measure = () => setWidth(node.clientWidth);
-    measure();
-    if (typeof ResizeObserver === "undefined") return;
-    const observer = new ResizeObserver(measure);
-    observer.observe(node);
-    return () => observer.disconnect();
-  }, []);
-  // Two 360px flat tiles plus the gap keep all four metrics alongside their controls.
-  const columns = width >= 730 ? 2 : 1;
   const close = () => {
     if (expandedId) triggers.current.get(expandedId)?.focus();
     onExpand(null);
@@ -190,25 +248,20 @@ export function ProjectsHomeCards({ rows, archived, loading = false, expandedId,
   // Cards and detail panels share one keyed sibling list. A row is only
   // placement: reflow must never give a project's focused form a new parent.
   const cells: ReactNode[] = [];
-  for (let i = 0; i < rows.length; i += columns) {
-    const group = rows.slice(i, i + columns);
-    for (const row of group) {
-      cells.push(<ProjectCard key={`card-${row.project.id}`} row={row}
+  for (const row of rows) {
+    cells.push(<ProjectCard key={`card-${row.project.id}`} row={row}
         open={expandedId === row.project.id} panelId={`${baseId}-${row.project.id}`}
         buttonRef={button => { if (button) triggers.current.set(row.project.id, button); else triggers.current.delete(row.project.id); }}
         toggle={() => onExpand(expandedId === row.project.id ? null : row.project.id)} onGo={() => onGo(row.project.id)} />);
-    }
-    group.forEach((row, index) => {
-      cells.push(<Details key={`panel-${row.project.id}`} id={`${baseId}-${row.project.id}`}
-        row={row} open={expandedId === row.project.id} pointer={`${100 * (index + .5) / columns}%`}
+    cells.push(<Details key={`panel-${row.project.id}`} id={`${baseId}-${row.project.id}`}
+        row={row} open={expandedId === row.project.id}
         close={close} onGo={() => onGo(row.project.id)} renderNeeds={renderNeeds} renderPreview={renderPreview} />);
-    });
   }
-  return <section className="ph-cards-section" aria-label="Projects" ref={root}>
-    <SectionHeader className="ph-cards-heading">
+  return <section className="ph-cards-section" aria-label="Projects">
+    <SectionHeader className="ph-cards-heading ph-sr-only">
       <h2>Projects</h2>
       {!loading || rows.length ? <span className="ph-cards-count">{rows.length}</span> : null}
-      <span className="ph-cards-hint">Click a project to peek active tickets</span>
+      <span className="ph-cards-hint">Open a project or use its counts to preview active tickets</span>
     </SectionHeader>
     {loading && rows.length === 0 && !filter?.query ? (
       <LoadingCards />
@@ -219,11 +272,16 @@ export function ProjectsHomeCards({ rows, archived, loading = false, expandedId,
       </EmptyState>
     ) : (
       <>
-        <div className="ph-cards-grid" style={{ "--ph-columns": columns } as CSSProperties}
+        {!!rows.length && <div className="ph-column-labels">
+          <span>Project</span><span>Manager &amp; team</span><span>Work</span>
+          <span title="Completions over 7 days compared with the previous 7 days">Done · 7 days <Info size={14} /></span>
+          <span>Latest</span>
+        </div>}
+        <div className="ph-cards-grid"
           onKeyDown={event => { if (expandedId && event.key === "Escape" && !event.defaultPrevented) { event.preventDefault(); close(); } }}>
           {cells}
         </div>
-        <ArchivedProjects projects={archived} restore={onRestore} />
+        {!!archived.length && <ArchivedProjects projects={archived} restore={onRestore} />}
       </>
     )}
   </section>;

@@ -42,6 +42,7 @@ public final class MainActivity extends BridgeActivity {
     private Relay node;
     private Passkey pending;
     private boolean webPasskey;
+    private boolean inPlaceUnlock;
     private final SpeechInput speech = new SpeechInput(this);
 
     @Override protected void onCreate(Bundle saved) {
@@ -115,6 +116,13 @@ public final class MainActivity extends BridgeActivity {
             WebViewCompat.addWebMessageListener(view, "lensNode", Collections.singleton(node.origin),
                 (sender, message, origin, mainFrame, reply) -> {
                     if (mainFrame && "switch".equals(message.getData())) switchNode();
+                });
+            WebViewCompat.addWebMessageListener(view, "lensAuth", Collections.singleton(node.origin),
+                (sender, message, origin, mainFrame, reply) -> {
+                    if (mainFrame && "unlock".equals(message.getData())) {
+                        inPlaceUnlock = true;
+                        beginPasskey();
+                    }
                 });
             WebViewCompat.addWebMessageListener(view, "lensHaptic", Collections.singleton(node.origin),
                 (sender, message, origin, mainFrame, reply) -> {
@@ -280,8 +288,20 @@ public final class MainActivity extends BridgeActivity {
                 CookieManager.getInstance().setCookie(origin, cookie, accepted -> {
                     if (pending != attempt || isDestroyed() || isFinishing()) return;
                     pending = null;
-                    if (Boolean.TRUE.equals(accepted)) openNode();
-                    else login("Sign-in could not be saved. Try again.");
+                    boolean resumeInPlace = inPlaceUnlock;
+                    inPlaceUnlock = false;
+                    if (Boolean.TRUE.equals(accepted)) {
+                        CookieManager.getInstance().flush();
+                        String currentUrl = view.getUrl();
+                        if (resumeInPlace && currentUrl != null && currentUrl.startsWith(node.entry)) {
+                            entry.hide();
+                            view.evaluateJavascript("window.dispatchEvent(new Event('lens:auth-unlocked'))", null);
+                        } else {
+                            openNode();
+                        }
+                    } else {
+                        login("Sign-in could not be saved. Try again.");
+                    }
                 });
             });
         });

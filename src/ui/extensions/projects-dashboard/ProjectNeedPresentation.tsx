@@ -29,7 +29,9 @@ export function ProjectNeedHeading({
   id,
   leading,
   variant,
+  action,
 }: {
+  action?: ReactNode;
   count: number;
   partial: boolean;
   id?: string;
@@ -50,7 +52,7 @@ export function ProjectNeedHeading({
           {partial && "+"}
         </Chip>
       }
-    />
+    >{action}</SectionHeaderCount>
   );
 }
 

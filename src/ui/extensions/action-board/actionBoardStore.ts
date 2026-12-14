@@ -37,7 +37,8 @@ import {
   useOpenExtensionSurface,
   type PersistedActionItem,
 } from "@/ui/extensions/host";
-import { normalizeActionItem, type ActionItem } from "./actionBoardModel";
+import { normalizeActionItem, type ActionItem, type CreateLink } from "./actionBoardModel";
+import { closeIfGoverned } from "./readyClose";
 
 const actionBoardStorage = createExtensionStorage("action-board", { phoneScoped: true });
 let cacheGeneration = 0;
@@ -615,7 +616,22 @@ export async function updateActionBoardItem(
   const order = sendWrite(owner, id);
   const generation = beginPersist();
   try {
-    const updated = options ? await owner.update(id, patch, options) : await owner.update(id, patch);
+    const closed = patch.status && options?.expectedProjectId !== undefined && options.expectedUpdatedAt !== undefined
+      ? await closeIfGoverned(owner, id, patch.status, {
+          expectedProjectId: options.expectedProjectId, expectedUpdatedAt: options.expectedUpdatedAt,
+          updateNote: options.updateNote,
+        }, () => isBoardVisitCurrent(sentOn)) : null;
+    if (!closed && !isBoardVisitCurrent(sentOn)) throw new OwnerRetiredError(null);
+    if (!closed && patch.status === "done") throw new Error("Use Close on the current ticket.");
+    let updated = closed;
+    if (!updated && (patch.status === "backlog" || patch.status === "todo") && Object.keys(patch).length === 1) {
+      const item = readActionBoardItems().find(row => row.id === id);
+      if (!item || !owner.movePlanning) throw new Error("Planning is unavailable. Refresh the Board.");
+      updated = await owner.movePlanning(id, patch.status === "todo" ? "todo" : "backlog", {
+        expectedProjectId: item.egregoreProjectId || "", expectedUpdatedAt: item.updatedAt,
+      });
+    }
+    updated ??= options ? await owner.update(id, patch, options) : await owner.update(id, patch);
     // The backend write succeeded; applying it is the owner's and the newest write's alone.
     if (generation === cacheGeneration && isBoardVisitCurrent(sentOn)) applyReply(owner, id, order, updated);
     return updated;
@@ -661,16 +677,18 @@ export async function createActionBoardItem(
   item: PersistedActionItem,
   owner: BoardOwner | null = currentBoardOwner(),
   visit?: BoardVisit,
+  links: readonly CreateLink[] = [],
 ): Promise<PersistedActionItem> {
   // A create bound to a visit is sent only from that visit (never queued for the next).
   if (visit && !isBoardVisitCurrent(visit)) throw new OwnerRetiredError(null);
+  if (links.length && !owner?.createWithLinks) throw new Error("Creating with links requires a newer Board.");
   if (!owner) return createActionItem(item);
   // Applied only on the visit it was SENT on (given, or current at the send).
   const sentOn = visit ?? (owner === currentBoardOwner() ? currentBoardVisit() : null);
   const order = sendWrite(owner, item.id);
   const generation = beginPersist();
   try {
-    const created = await owner.create(item);
+    const created = links.length ? await owner.createWithLinks!(item, links) : await owner.create(item);
     if (generation !== cacheGeneration || currentBoardOwner() !== owner || (sentOn && !isBoardVisitCurrent(sentOn))) {
       throw new OwnerRetiredError(created);
     }
@@ -679,6 +697,18 @@ export async function createActionBoardItem(
   } finally {
     endPersist();
   }
+}
+
+export async function addManualBoardLink(item: ActionItem, link: CreateLink): Promise<void> {
+  const visit = currentBoardVisit();
+  const current = readActionBoardItems().find(row => row.id === item.id);
+  if (!visit?.door.addBoardLink || !current || current.updatedAt !== item.updatedAt ||
+      current.egregoreProjectId !== item.egregoreProjectId || readActionBoardReadStatus().state !== "current") {
+    throw new Error("Refresh this ticket before linking.");
+  }
+  await visit.door.addBoardLink({ ...link, fromId: item.id });
+  if (!isBoardVisitCurrent(visit)) throw new Error("Link saved in the previous Board.");
+  window.dispatchEvent(new Event(LENS_ACTION_ITEMS_REFRESH_EVENT));
 }
 
 /**
@@ -712,7 +742,8 @@ export async function groupActionBoardItemsIntoStory(
 }
 
 export function saveActionBoardItem(item: ActionItem, visit?: BoardVisit): Promise<PersistedActionItem> {
-  return updateActionBoardItem(item.id, toPersistedActionItem(item), visit);
+  const { status: _status, completedAt: _completedAt, statusChangedAt: _changed, ...patch } = toPersistedActionItem(item);
+  return updateActionBoardItem(item.id, patch, visit);
 }
 
 /**
@@ -832,6 +863,7 @@ async function persistItemDelta(previous: ActionItem[], next: ActionItem[], gene
 
 function toPersistedActionItem(item: ActionItem): PersistedActionItem {
   const normalized = normalizeActionItem(item) as ActionItem;
+  delete normalized.boardLinks;
   return {
     ...normalized,
     metadata: Object.fromEntries(

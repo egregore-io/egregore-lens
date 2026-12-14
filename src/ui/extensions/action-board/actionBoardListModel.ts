@@ -24,10 +24,28 @@ import {
   type ActionPriority,
 } from "./actionBoardModel";
 import { descriptionPreviewText } from "./taskDescriptionText";
+import type { BoardLink } from "@/runtime/types/projects";
 
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
 const DAY = 24 * HOUR;
+
+export const LIST_SORTS = {
+  triage: "Priority",
+  updated: "Recently updated",
+  created: "Newest first",
+  title: "Title A–Z",
+};
+export type ListSort = keyof typeof LIST_SORTS;
+const titleOrder = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
+export function listComparator(sort: ListSort): (a: ActionItem, b: ActionItem) => number {
+  switch (sort) {
+    case "updated": return (a, b) => b.updatedAt - a.updatedAt || byTriageOrder(a, b);
+    case "created": return (a, b) => b.createdAt - a.createdAt || byTriageOrder(a, b);
+    case "title": return (a, b) => titleOrder.compare(actionDisplayTitle(a), actionDisplayTitle(b)) || byTriageOrder(a, b);
+    default: return byTriageOrder;
+  }
+}
 
 // Who "you" is: the one rule, shared with the Overview's Actionables.
 export { PERSON_ASSIGNEES, isPersonAssignee } from "@/ui/extensions/host";
@@ -146,7 +164,7 @@ export type ListContext = {
 
 export type ListGroup = {
   id: string;
-  kind: "status" | "assignee" | "priority" | "story" | "loose";
+  kind: "status" | "assignee" | "priority" | "story" | "loose" | "type";
   label: string;
   status?: string;
   assignee?: string;
@@ -242,7 +260,8 @@ export type SummaryCounts = {
  * counts stories and standalone tickets (as every total); the signal pills
  * judge each ticket, subtasks too.
  */
-export function summaryCounts(all: readonly ActionItem[], ctx: ListContext): SummaryCounts {
+export function summaryCounts(items: readonly ActionItem[], ctx: ListContext, filter: ListFilter = EMPTY_LIST_FILTER): SummaryCounts {
+  const all = decisionScope(items, filter);
   const signals = listSignals(ctx);
   const ids = new Set(all.map((item) => item.id));
   const top = all.filter((item) => !item.idea && !(item.parent_id && ids.has(item.parent_id)));
@@ -265,6 +284,7 @@ export function boardTags(item: Pick<ActionItem, "labels">): string[] {
 }
 
 export type ListFilter = {
+  facets?: Partial<Record<Facet, ReadonlySet<string>>>;
   tags: ReadonlySet<string>;
   types: ReadonlySet<string>;
   assignees: ReadonlySet<string>;
@@ -276,15 +296,86 @@ export const EMPTY_LIST_FILTER: ListFilter = { tags: new Set(), types: new Set()
 
 export const NO_TYPE = "";
 
+export const hasHold = (item: ActionItem) => item.activeReview?.verdict?.toUpperCase() === "HOLD";
+/** Cards share the list's batched projection, not a request per ticket.
+ * Do not borrow incoming or superseded evidence from linked tickets. */
+export function activeBoardLinks(item: ActionItem): BoardLink[] {
+  return (item.boardLinks ?? []).filter(link =>
+    link.fromId === item.id && link.state === "active" && link.toRef.trim()
+  ).sort((a, b) => b.updatedAt - a.updatedAt || b.createdAt - a.createdAt);
+}
+
+export function boardDocumentKind(link: BoardLink): string {
+  if (!["doc", "file", "mockup", "document", "url"].includes(link.toType)) return "";
+  if (link.kind === "approved_mockup" || link.toType === "mockup") return "mockup";
+  return String(link.metadata.docType ?? link.metadata.docKind ?? link.metadata.doc_kind ?? link.kind);
+}
+
+export function mockupProgress(item: ActionItem): "approved" | "mockupready" | "" {
+  const latest = activeBoardLinks(item).find(link =>
+    ["documented_by", "documents", "mockup", "approved_mockup"].includes(link.kind) && boardDocumentKind(link) === "mockup");
+  if (latest) {
+    if (!latest.toVersion?.trim()) return "mockupready";
+    return latest.metadata.approved === true || (latest.kind === "approved_mockup" && latest.metadata.approved == null)
+      ? "approved" : "mockupready";
+  }
+  if (item.boardLinks !== undefined) return "";
+  const { mockup_approved_path: path, mockup_approved_version: version } = item.metadata;
+  return typeof path === "string" && path.trim() && typeof version === "string" && version.trim() ? "approved" : "";
+}
+
+export function needsMockup(item: ActionItem) {
+  if (!/^(ui|both)$/i.test(String(item.metadata.ui_part))) return false;
+  if (item.idea || !["todo", "backlog"].includes(item.status)) return false;
+  return mockupProgress(item) !== "approved";
+}
+
+export const possiblyStuck = (item: ActionItem) =>
+  (item.activeReview?.round ?? 0) >= 3 || Number(item.metadata.ignored_nudges) >= 2;
+const facetValues = {
+  Status: (item: ActionItem) => statusLabel(item.status, item),
+  Reviewer: (item: ActionItem) => item.activeReview?.reviewerId || "",
+  "UI part": (item: ActionItem) => String(item.metadata.ui_part || ""),
+  Project: (item: ActionItem) => item.project,
+  Mine: (item: ActionItem) => isPersonAssignee(item.assignee.id) ? "Yes" : "No",
+  "Has HOLD": (item: ActionItem) => hasHold(item) ? "Yes" : "No",
+  "Possibly stuck": (item: ActionItem) => possiblyStuck(item) ? "Yes" : "No",
+};
+type Facet = keyof typeof facetValues;
+export const facets = Object.keys(facetValues) as Facet[];
+
+export function typeGroups(items: readonly ActionItem[]): ListGroup[] {
+  const groups = new Map<string, ListGroup>();
+  for (const item of items) {
+    const label = taskType(item) ?? "No type";
+    const group: ListGroup = groups.get(label) ?? { id: "type:" + label, kind: "type", label, rows: [], foldedByDefault: false };
+    group.rows.push(item);
+    groups.set(label, group);
+  }
+  return [...groups.values()].map(group => ({ ...group, rows: group.rows.sort(byTriageOrder) }));
+}
+
 export function listFilterActive(filter: ListFilter): boolean {
+  if (facets.some(key => filter.facets?.[key]?.size)) return true;
   return filter.tags.size > 0 || filter.types.size > 0 || filter.assignees.size > 0 || filter.priorities.size > 0 || filter.summary !== null;
+}
+
+// Only the explicit Type filter admits decision tickets. C43 decision records
+// have their own projection and never become mutable ticket rows here.
+export function decisionScope(items: readonly ActionItem[], filter: ListFilter): ActionItem[] {
+  return items.filter(item => {
+    const type = taskType(item);
+    return !type || type.toLowerCase() !== "decision" || filter.types.has(type);
+  });
 }
 
 /** The tickets a filter keeps (subtasks are judged on their own; their story is shown with them). */
 export function filterListItems(all: readonly ActionItem[], filter: ListFilter, ctx: ListContext): ActionItem[] {
-  if (!listFilterActive(filter)) return [...all];
+  if (!listFilterActive(filter)) return decisionScope(all, filter);
+  const active = facets.filter(key => filter.facets?.[key]?.size);
   const signals = listSignals(ctx);
-  return all.filter((item) => {
+  return decisionScope(all, filter).filter((item) => {
+    if (active.some(key => !filter.facets?.[key]?.has(facetValues[key](item)))) return false;
     if (filter.tags.size && !boardTags(item).some((tag) => filter.tags.has(tag))) return false;
     if (filter.types.size && !filter.types.has(taskType(item) ?? NO_TYPE)) return false;
     if (filter.assignees.size && !filter.assignees.has(item.assignee.id)) return false;
@@ -313,6 +404,8 @@ export function filterOptions(all: readonly ActionItem[]) {
   }
   const priorities = (Object.keys(PRIORITY_LABEL) as ActionPriority[]).filter((priority) => all.some((item) => item.priority === priority));
   return {
+    facets: facets.map(label => ({ label, values: [...new Set(all.map(facetValues[label]))].sort() }))
+      .filter(({ values }) => values.some(Boolean)),
     tags: [...tags].sort((a, b) => a.localeCompare(b)),
     types: [...types].sort((a, b) => Number(a === NO_TYPE) - Number(b === NO_TYPE) || a.localeCompare(b)),
     assignees: [...assignees].sort((a, b) =>
@@ -328,11 +421,11 @@ export function subtaskProgress(children: readonly ActionItem[]): { done: number
   return { done: counted.filter((item) => itemKind(item) === "done").length, total: counted.length };
 }
 
-// --- Stories (iteration 2, ruling 2: epic, story and ticket are one record) ---
+// --- Stories (O2: a story is any ticket with subtasks) ---
 
-/** A record that holds subtasks: of kind story or epic, or any ticket with subtasks on the board. */
+/** A record that holds subtasks, independent of the old kind stored on it. */
 export function holdsSubtasks(item: ActionItem, stories: ReadonlyMap<string, readonly ActionItem[]>): boolean {
-  return item.kind === "story" || item.kind === "epic" || (stories.get(item.id)?.length ?? 0) > 0;
+  return (stories.get(item.id)?.length ?? 0) > 0;
 }
 
 /** Story progress (C-105): subtasks in review or done, out of those not dropped; null without any. */
@@ -352,7 +445,7 @@ export function storyReviewProgress(subtasks: readonly ActionItem[]): { done: nu
 export function storyGroups(kept: readonly ActionItem[], whole: readonly ActionItem[], filtering: boolean): ListGroup[] {
   const ids = new Set(whole.map((item) => item.id));
   const keptIds = new Set(kept.map((item) => item.id));
-  const children = subtasksByStory(whole);
+  const children = subtasksByStory(whole.filter(item => !item.idea));
   const isSubtask = (item: ActionItem) => Boolean(item.parent_id && ids.has(item.parent_id));
   const stories = whole.filter((item) => !item.idea && !isSubtask(item) && holdsSubtasks(item, children));
   const storyIds = new Set(stories.map((story) => story.id));

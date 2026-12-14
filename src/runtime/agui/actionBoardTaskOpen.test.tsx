@@ -126,7 +126,7 @@ describe("the open task card", () => {
     for (const body of [discussionVerification, markdownFollowup]) await domain.appendComment(thread.id, { kind: "note", body });
     const region = await openInPanel(TITLE);
     const openRail = vi.spyOn(ticketNavigation, "openTicketAnywhere").mockReturnValue("rail");
-    await expectDiscussionMarkdown(within(region).getByRole("region", { name: "Task comments" }), alias => {
+    await expectDiscussionMarkdown(within(region).getByRole("region", { name: /^(Task|Ticket) comments$/ }), alias => {
       expect(openRail).toHaveBeenCalledWith(alias, "rail", expect.any(HTMLElement));
     });
   });
@@ -254,7 +254,7 @@ describe("changing the owner in place", () => {
     const invoke = window.lensElectron!.invoke;
     const sent: Array<() => void> = [];
     window.lensElectron!.invoke = ((command: string, args: Record<string, unknown>) => {
-      if (command !== "projects.action_item_update") return invoke(command, args);
+      if (command !== "board.item_update") return invoke(command, args);
       return new Promise((resolve) => sent.push(() => resolve(invoke(command, args))));
     }) as typeof invoke;
     fireEvent.keyDown(screen.getByRole("button", { name: "Change owner: nimbus" }), { key: "Enter" });
@@ -280,7 +280,7 @@ describe("Move to Ideas from the ticket's own status menu", () => {
     const invoke = window.lensElectron!.invoke;
     window.lensElectron!.invoke = ((command: string, args: Record<string, unknown>) => {
       const patch = args.patch as Record<string, unknown> | undefined;
-      if (command === "projects.action_item_update" && args.id === "leaf" && patch?.idea === true) {
+      if (command === "board.item_update" && args.id === "leaf" && patch?.idea === true) {
         return invoke(command, { ...args, patch: { ...patch, parent_id: null } });
       }
       return invoke(command, args);
@@ -387,7 +387,7 @@ describe("Move to Ideas from the ticket's own status menu", () => {
     expect(move.getAttribute("title")).toBe("Takes it off the board and out of every count");
     fireEvent.click(move);
     await flush();
-    const update = backend.state.calls.filter((call) => call.command === "projects.action_item_update").at(-1);
+    const update = backend.state.calls.filter((call) => call.command === "board.item_update").at(-1);
     expect(update?.args).toMatchObject({ id: "bare", patch: { idea: true } });
     expect(backend.table.get("bare")!.idea).toBe(true);
     // Off the board, but the open ticket stays open (no draft in it can be lost) and says so.
@@ -412,7 +412,7 @@ describe("Move to Ideas from the ticket's own status menu", () => {
     fireEvent.click(screen.getByRole("menuitem", { name: "Move to Ideas" }));
     await flush();
     const moves = backend.state.calls.filter((call) =>
-      call.command === "projects.action_item_update" &&
+      call.command === "board.item_update" &&
       (call.args.patch as { idea?: boolean } | undefined)?.idea === true,
     );
     expect(moves).toEqual([]);
@@ -425,7 +425,7 @@ describe("Move to Ideas from the ticket's own status menu", () => {
     const invoke = window.lensElectron!.invoke;
     const sent: Array<() => void> = [];
     window.lensElectron!.invoke = ((command: string, args: Record<string, unknown>) => {
-      if (command !== "projects.action_item_update") return invoke(command, args);
+      if (command !== "board.item_update") return invoke(command, args);
       return new Promise((resolve) => sent.push(() => resolve(invoke(command, args))));
     }) as typeof invoke;
     return {
@@ -439,7 +439,7 @@ describe("Move to Ideas from the ticket's own status menu", () => {
   }
 
   const ideaWrites = () => backend.state.calls.filter((call) =>
-    call.command === "projects.action_item_update" &&
+    call.command === "board.item_update" &&
     (call.args.patch as { idea?: boolean } | undefined)?.idea === true,
   );
 
@@ -450,7 +450,7 @@ describe("Move to Ideas from the ticket's own status menu", () => {
     fireEvent.keyDown(screen.getByRole("button", { name: "Change status: Todo" }), { key: "Enter" });
     fireEvent.click(await screen.findByRole("menuitem", { name: "Move to Ideas" }));
     await flush();
-    expect(ideaWrites().at(-1)?.args).toMatchObject({ id: "bare", expected_project_id: "p1" });
+    expect(ideaWrites().at(-1)?.args).toMatchObject({ id: "bare", expectedProjectId: "p1" });
   });
 
   it("holds the status control busy while the move is in flight", async () => {
@@ -616,7 +616,7 @@ describe("the same card on every surface", () => {
 describe("the card as designed", () => {
   it("draws an empty discussion as one reply row: field, recipient and send on one line, no heading", async () => {
     const region = await openInPanel("Only a title");
-    const comments = within(region).getByRole("region", { name: "Task comments" });
+    const comments = within(region).getByRole("region", { name: /^(Task|Ticket) comments$/ });
     // No visible heading: only the spoken one (where focus returns on recovery).
     expect(comments.querySelector(".lens-comments-card-head")).toBeNull();
     expect(within(comments).getByRole("heading", { name: "Discuss" }).className).toContain("lens-comments-sr-only");

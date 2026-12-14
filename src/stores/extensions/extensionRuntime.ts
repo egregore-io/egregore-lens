@@ -119,6 +119,65 @@ export const promoteProjectDoc: ProjectsRuntime["promoteDoc"] = (...args) =>
   getLensRuntime().projects.promoteDoc(...args);
 export const indexProjectDocs: ProjectsRuntime["indexDocs"] = (...args) =>
   getLensRuntime().projects.indexDocs(...args);
+// Iteration 6 Nerve Center pages.
+export const searchProjectDocs: ProjectsRuntime["searchDocs"] = (...args) =>
+  getLensRuntime().projects.searchDocs(...args);
+export const readProjectSections: ProjectsRuntime["readSections"] = (...args) =>
+  getLensRuntime().projects.readSections(...args);
+export const addProjectSection: ProjectsRuntime["addSection"] = (...args) =>
+  getLensRuntime().projects.addSection(...args);
+export const updateProjectSection: ProjectsRuntime["updateSection"] = (...args) =>
+  getLensRuntime().projects.updateSection(...args);
+export const listProjectPageTemplates: ProjectsRuntime["listPageTemplates"] = (...args) =>
+  getLensRuntime().projects.listPageTemplates(...args);
+export const createProjectPage: ProjectsRuntime["createPage"] = (...args) =>
+  getLensRuntime().projects.createPage(...args);
+export const listProjectPageReads: ProjectsRuntime["listPageReads"] = (...args) =>
+  getLensRuntime().projects.listPageReads(...args);
+export const markProjectPageRead: ProjectsRuntime["markPageRead"] = (...args) =>
+  getLensRuntime().projects.markPageRead(...args);
+/** Resolve only the requested project's records and their events on the same runtime.
+ * Missing/partial history must not be replaced with a current ruling. */
+export function usePageRulingsReader() {
+  const items = useLensRuntimeOptional()?.actionItems;
+  return useMemo(() => !items ? null : async (projectId: string, refs: Set<string>, asOf: number) => {
+    const result = new Map<string, string>();
+    let cursor: string | undefined;
+    for (let i = 0; i < 20 && result.size < refs.size; i++) {
+      const page = await items.listDecisions({project_id: projectId, limit: 100, cursor});
+      for (const decision of page.decisions) {
+        if (decision.project_id !== projectId || !refs.has(decision.ref) || decision.created_at > asOf) continue;
+        const history = await items.listDecisionEvents(decision.id, {limit:100});
+        if (history.decision_id !== decision.id || history.has_more || history.total !== history.events.length ||
+            history.events.some((event, n) => event.number !== n+1 || event.decision_id !== decision.id)) continue;
+        const event = history.events.filter(row => row.created_at <= asOf).at(-1);
+        if (!event && decision.origin !== "import") result.set(decision.ref, "Open");
+        else if (event) {
+          const answer = event.action === "reopen" ? "Open" : event.action === "withdraw" ? "Withdrawn"
+            : event.option_label || event.text;
+          if (answer) result.set(decision.ref, answer);
+        }
+      }
+      if (!page.has_more || !page.next_cursor) break;
+      cursor = page.next_cursor;
+    }
+    return result;
+  }, [items]);
+}
+export const readProjectPageHistory: ProjectsRuntime["pageHistory"] = (...args) =>
+  getLensRuntime().projects.pageHistory(...args);
+export const readProjectPageDiff: ProjectsRuntime["pageDiff"] = (...args) =>
+  getLensRuntime().projects.pageDiff(...args);
+export const readProjectStatistics: ProjectsRuntime["statistics"] = (...args) =>
+  getLensRuntime().projects.statistics(...args);
+export const readProjectPageInventory: ProjectsRuntime["pageInventory"] = (...args) =>
+  getLensRuntime().projects.pageInventory(...args);
+export const enrollProjectPages: ProjectsRuntime["enrollPages"] = (...args) =>
+  getLensRuntime().projects.enrollPages(...args);
+export const reviewProjectPageTemplate: ProjectsRuntime["reviewTemplate"] = (...args) =>
+  getLensRuntime().projects.reviewTemplate(...args);
+export const readProjectDecisionBacklinks: ProjectsRuntime["decisionBacklinks"] = (...args) =>
+  getLensRuntime().projects.decisionBacklinks(...args);
 export const readProjectDashboardLayout: ProjectsRuntime["readDashboardLayout"] = (...args) =>
   getLensRuntime().projects.readDashboardLayout(...args);
 export const writeProjectDashboardLayout: ProjectsRuntime["writeDashboardLayout"] = (...args) =>

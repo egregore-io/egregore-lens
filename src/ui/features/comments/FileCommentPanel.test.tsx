@@ -14,6 +14,7 @@ import {
 } from "@/runtime/agui/__tests__/fakeActionItemsBackend";
 import { createRuntimeCommentsPort } from "@/ports/comments/runtimeCommentsPort";
 import { FileCommentPanel } from "./FileCommentPanel";
+import { registerCommentVoice } from "./commentVoice";
 import type { FileCommentFocus } from "./fileComments";
 import { CODE_LINE_REFUSALS } from "./codeLineComments";
 
@@ -58,6 +59,36 @@ afterEach(async () => {
 });
 
 describe("file comment panel", () => {
+  it("dictates into a phone selection without saving, and refuses stale results after IME input", async () => {
+    document.documentElement.setAttribute("data-lens-mobile", "");
+    vi.stubGlobal("matchMedia", () => ({ matches: true }));
+    let insert: ((text: string) => boolean) | undefined;
+    const dispose = registerCommentVoice(({ capture }) =>
+      <button type="button" onClick={() => { insert = capture()?.replace; }}>Dictate</button>);
+    try {
+      const port = createRuntimeCommentsPort(domainCommentsRuntime());
+      render(<FileCommentPanel focus={focusOn(BLOCKS[2])} marks={[]} port={port} onClose={() => {}} onFocus={() => {}} />);
+      const field = await screen.findByPlaceholderText("Write a comment") as HTMLTextAreaElement;
+      fireEvent.input(field, { target: { value: "check old totals" } });
+      field.setSelectionRange(6, 9);
+      fireEvent.click(await screen.findByText("Dictate"));
+      act(() => { expect(insert?.("new")).toBe(true); });
+      expect(field.value).toBe("check new totals");
+      fireEvent.click(screen.getByText("Dictate"));
+      fireEvent.compositionStart(field);
+      fireEvent.input(field, { target: { value: "typed" }, isComposing: true });
+      fireEvent.compositionEnd(field);
+      expect(field.value).toBe("typed");
+      fireEvent.input(field, { target: { value: "check new totals" } });
+      expect(insert?.("stale")).toBe(false);
+      expect((await port.listThreads({kind:"file",path:PATH})).threads).toHaveLength(0);
+    } finally {
+      cleanup();
+      dispose();
+      vi.unstubAllGlobals();
+      document.documentElement.removeAttribute("data-lens-mobile");
+    }
+  });
   it("filters file notes and navigates by exact alias", async () => {
     const thread = await fileThread(3, 3, "Check the paragraph");
     const port = createRuntimeCommentsPort(domainCommentsRuntime());

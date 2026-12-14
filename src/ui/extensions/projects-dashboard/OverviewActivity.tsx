@@ -9,7 +9,7 @@ import {
   Row, SectionHeaderCount, StatusBadge, StyledRow, activityTone,
 } from "@/ui/design/patterns";
 import { formatRelativeTime } from "@/ui/design/utils/relativeTime";
-import { useOpenTaskTabOptional, type ProjectActivityEntry } from "@/ui/extensions/host";
+import { openReferenceOverlay, useOpenTaskTabOptional, type ProjectActivityEntry } from "@/ui/extensions/host";
 import { formatExactActivityTime } from "./ProjectActivityPanel";
 import { useProjectActivity, type ProjectActivityFetcher, type UseProjectActivityResult } from "./useProjectActivity";
 import "./OverviewActivity.css";
@@ -116,7 +116,10 @@ function ActivityList({ projectId, mode, fetcher, open }: {
 
 function ProjectActivity({ projectId, onOpenDecision, onOpenThread, onOpenTask, fetcher }: Props) {
   const [mode, setMode] = useState<Mode>("key");
-  const hostOpenTask = useOpenTaskTabOptional();
+  const tab = useOpenTaskTabOptional();
+  const hostOpenTask = (alias: string) => {
+    if (!openReferenceOverlay({ kind: "ticket", alias })) tab?.(alias);
+  };
   function open(entry: ProjectActivityEntry) {
     if (entry.target_kind === "decision") onOpenDecision?.(entry.target_ref ?? entry.target_id);
     else if (entry.target_kind === "thread") onOpenThread?.(entry.target_id);

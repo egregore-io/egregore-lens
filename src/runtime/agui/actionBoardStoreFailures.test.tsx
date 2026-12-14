@@ -222,7 +222,7 @@ describe("store writer: out-of-order results for one item", () => {
     const original = window.lensElectron!.invoke;
     const held: Array<(value: unknown) => void> = [];
     window.lensElectron!.invoke = ((command: string, args: Record<string, unknown>) =>
-      command === "projects.action_item_update"
+      command === "board.item_update"
         ? new Promise<unknown>((resolve) => held.push(resolve))
         : original(command, args)) as typeof original;
     const older = updateActionBoardItem("t2", { title: "Older" });

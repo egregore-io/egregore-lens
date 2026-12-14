@@ -374,6 +374,23 @@ def test_refuses_unknown_project_resource_and_a_folder(events, tmp_path: Path):
         _read(project_id, repo_id)
 
 
+def test_missing_repo_skips_sibling_resolution_and_git(events, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    import lens.domains.projects.repo_branches as reader
+
+    project_id = _project()
+    repo = _repo(tmp_path)
+    repo_id = _link(project_id, repo)
+    shutil.rmtree(repo)
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("a missing target must not enumerate siblings or run git")
+
+    monkeypatch.setattr(reader, "linked_workspaces", unexpected)
+    monkeypatch.setattr(reader._Git, "run", unexpected)
+    with _refusal(f"path does not exist: {repo}"):
+        _read(project_id, repo_id)
+
+
 def test_refuses_a_path_that_stopped_being_a_repo(events, tmp_path: Path):
     repo = _repo(tmp_path)
     project_id = _project()

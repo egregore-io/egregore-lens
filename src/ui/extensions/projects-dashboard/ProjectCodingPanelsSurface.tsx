@@ -29,6 +29,8 @@ import {
   registeredExtensionsRevision,
   subscribeRegisteredExtensions,
   updateActionItem,
+  actionColumnsFor,
+  captureBoardIntent,
   NO_DONE_COLUMN,
   doneColumnOf,
   useActionColumnScopes,
@@ -552,6 +554,7 @@ export function ProjectCodingPanelsSurface({
     async (item: PersistedActionItem) => {
       if (taskBusy) return;
       const scope = item.egregoreProjectId || "";
+      const intent = captureBoardIntent(scope, item.id);
       const doneTo = doneColumnOf(scope);
       if (!doneTo) {
         setTaskError(NO_DONE_COLUMN);
@@ -572,7 +575,14 @@ export function ProjectCodingPanelsSurface({
           throw new Error(`${NO_DONE_COLUMN} (The board's done column changed while this was being completed.)`);
         }
         try {
-          await updateActionItem(item.id, {
+          if (actionColumnsFor(scope).columns.some(c => c.kind === "review" && ["ready", "ready_for_earl", "ready_for_pm"].includes(c.id))) {
+            const review = listRegisteredProjectIntegrations().find(({ extension, integration }) =>
+              extension.id === "lens.action-board" && integration.id === "action-board")?.integration.ticketReview;
+            if (!review) throw new Error("Open the ticket in Action Board to close it.");
+            await review.save(item.id, { status: doneTo }, {
+              expectedProjectId: scope, expectedUpdatedAt: item.updatedAt,
+            }, intent.visit);
+          } else await updateActionItem(item.id, {
             status: doneTo,
             completedAt: Date.now(),
             updatedAt: Date.now(),

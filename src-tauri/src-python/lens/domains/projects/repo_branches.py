@@ -470,19 +470,28 @@ def repo_branches_payload(project_id: str, resource_id: str) -> ProjectRepoBranc
     if _read_project(project_id) is None:
         raise RepoBranchesError(f"project not found: {project_id}")
     with _connect_ui_cache_db() as conn:
+        # A missing target must not resolve every sibling path (some may
+        # live on offline mounts) or load assignments before refusing it.
+        row = conn.execute(
+            "SELECT kind, path, role, metadata_json FROM project_resources "
+            "WHERE project_id = ? AND id = ? AND path IS NOT NULL",
+            (project_id, resource_id),
+        ).fetchone()
+        if row is None or not _is_workspace_row(str(row[0]), str(row[2] or ""), row[3]):
+            raise RepoBranchesError(f"project resource not found: {resource_id}")
+        if row[0] != "repo":
+            raise RepoBranchesError(f"resource is not a repo: {resource_id}")
+        path = str(row[1])
+        if not os.path.isdir(path):
+            raise RepoBranchesError(f"path does not exist: {path}")
+        if not os.path.lexists(os.path.join(path, ".git")):
+            raise RepoBranchesError(f"not a git repository: {path}")
         linked = linked_workspaces(conn, project_id)
+        target = next((item for item in linked if item.id == resource_id), None)
+        if target is None or target.path != path or target.kind != "repo":
+            raise RepoBranchesError(f"project resource not found: {resource_id}")
         link_ids = current_link_ids(conn, project_id)
-    target = next((item for item in linked if item.id == resource_id), None)
-    if target is None:
-        raise RepoBranchesError(f"project resource not found: {resource_id}")
-    if target.kind != "repo":
-        raise RepoBranchesError(f"resource is not a repo: {resource_id}")
-    path = target.path
-    if not os.path.isdir(path):
-        raise RepoBranchesError(f"path does not exist: {path}")
-    if not os.path.lexists(os.path.join(path, ".git")):
-        raise RepoBranchesError(f"not a git repository: {path}")
-    real = os.path.realpath(path)
+    real = target.real
     git = _Git()
 
     try:

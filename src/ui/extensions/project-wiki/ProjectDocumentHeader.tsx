@@ -18,6 +18,9 @@ import {
 } from "lucide-react";
 import { Disclosure } from "@/ui/design/primitives";
 import "./project-wiki.css";
+import "./nerve-home.css";
+import "./page.css";
+import "./components.css";
 import type { ProjectDoc, ProjectDocSummary } from "@/ui/extensions/host";
 import {
   checklistProgress,
@@ -78,6 +81,7 @@ export function ProjectDocumentHeader({
   lookup,
   onOpenDocument,
   renderReference,
+  linksOnly = false,
 }: {
   doc: ProjectDoc;
   lookup: Lookup;
@@ -85,6 +89,11 @@ export function ProjectDocumentHeader({
   onOpenDocument: (target: string) => void;
   /** How a `related` entry is shown (references become links). */
   renderReference?: (value: string) => ReactNode;
+  /**
+   * The Nerve Center page shell: its byline says what the header chips said
+   * (status, importance, owner, date, other keys), so only the links row is drawn.
+   */
+  linksOnly?: boolean;
 }) {
   const progress = checklistProgress(doc);
   const extras = extraHeaderEntries(doc.header);
@@ -92,6 +101,7 @@ export function ProjectDocumentHeader({
   const related = doc.related ?? [];
   return (
     <>
+      {linksOnly ? null : (
       <div className="lens-project-wiki-chips" aria-label="Header">
         <Chip icon={CircleDot} label={`status: ${doc.status}`} tone={`status-${doc.status.toLowerCase()}`}>
           {doc.status}
@@ -107,6 +117,7 @@ export function ProjectDocumentHeader({
         {doc.repo ? <Chip icon={FolderGit2} label={`repo: ${doc.repo}`}>{doc.repo}</Chip> : null}
         {doc.date ? <Chip icon={CalendarDays} label={`date: ${doc.date}`}>{doc.date}</Chip> : null}
       </div>
+      )}
       {dependsOn.length || related.length ? (
         <div className="lens-project-wiki-chips" aria-label="Links">
           {dependsOn.map((name) => {
@@ -139,7 +150,7 @@ export function ProjectDocumentHeader({
           ))}
         </div>
       ) : null}
-      {extras.length ? (
+      {extras.length && !linksOnly ? (
         <div className="lens-project-wiki-chips" aria-label="Other header keys">
           {extras.map(({ key, value }) => (
             <span key={key} className="lens-project-doc-extra">

@@ -52,6 +52,10 @@ import {
 } from "./composerCommands";
 import type { PendingMessage } from "@/ports/chat/ChatPort";
 import {
+  ApiErrorAutoContinueController,
+  isAutoContinueClientMessageId,
+} from "./apiErrorAutoContinue";
+import {
   NexusSessionStreamStore,
   SESSION_STREAM_ROW_LIMIT,
   hasContinuationProvenance,
@@ -367,6 +371,7 @@ export type NexusReplyInfo = {
 };
 
 type OpenSideChatOptions = {
+  floating?: boolean;
   placement?: "tab" | "split";
   authority?: NexusSessionLaneAuthority;
   moveToRegion?: boolean;
@@ -615,6 +620,7 @@ export class NexusUi {
   readonly agentLifecycle: AgentLifecycleTracker;
   readonly sessionStream: NexusSessionStreamStore;
   readonly sessionOutgoing = new SessionOutgoingRows();
+  readonly apiErrorAutoContinue: ApiErrorAutoContinueController<NexusSessionLaneAuthority>;
   readonly sessionModels = new NexusSessionModelState();
   private identityListeners = new Set<() => void>();
   private archiveListeners = new Set<() => void>();
@@ -1098,6 +1104,20 @@ export class NexusUi {
       invoke: (command, args) => this.ctx.backend.invoke(command, args),
       store: this.store,
     });
+    this.apiErrorAutoContinue = new ApiErrorAutoContinueController<NexusSessionLaneAuthority>({
+      isEnabledForLane: (_laneKey, target) => this.isAutoContinueEnabled(target),
+      isLaneTurnActive: (laneKey) => this.sessionStream.getSnapshot(laneKey).turnActive,
+      isGatewayConnected: () => Boolean(this.store.getSnapshot().status?.connected),
+      dispatchContinue: async ({ target, authority, prompt, clientMessageId }) => {
+        await this.send("session", target, prompt, {
+          sessionAuthority: authority,
+          clientMessageId,
+        });
+      },
+      onNoticeChange: (laneKey) => {
+        this.sessionStream.touchLane(laneKey);
+      },
+    });
     this.inbox = new LaneInboxReads({
       invoke: (command, args) => this.ctx.backend.invoke(command, args),
       store: this.store,
@@ -1546,6 +1566,7 @@ export class NexusUi {
     this.asks?.dispose();
     this.agentLifecycle.disposeAll();
     this.unread.dispose();
+    this.apiErrorAutoContinue.dispose();
     this.sessionStream.dispose();
     this.pendingTranscriptPushSeq.clear();
     this.submissionRecovery.dispose();
@@ -1648,6 +1669,15 @@ export class NexusUi {
       { target: string; authority?: NexusSessionLaneAuthority }
     >();
     const transcriptPushLanes = new Map<string, number>();
+    const endedTurns = new Map<
+      string,
+      {
+        target: string;
+        authority?: NexusSessionLaneAuthority;
+        turnFailed: boolean;
+        turnError: string | null;
+      }
+    >();
     const activeGateway = this.store.getSnapshot().status?.gatewayUrl?.trim() ?? "";
     for (const mutation of routed) {
       const laneKey = mutation.laneKey?.trim() || mutation.session;
@@ -1718,13 +1748,40 @@ export class NexusUi {
           transcriptPushLanes.set(laneKey, 0);
         }
       }
-      if (
-        mutation.op === "turn_active" &&
-        mutation.turnActive === false &&
-        mutation.turnEndObserved !== false &&
-        !transcriptPushLanes.has(laneKey)
-      ) {
-        transcriptPushLanes.set(laneKey, 0);
+      if (mutation.op === "turn_active") {
+        if (mutation.turnActive === true) {
+          this.apiErrorAutoContinue.onTurnStarted(laneKey);
+          endedTurns.delete(laneKey);
+        } else if (
+          mutation.turnActive === false &&
+          mutation.turnEndObserved !== false
+        ) {
+          if (!transcriptPushLanes.has(laneKey)) {
+            transcriptPushLanes.set(laneKey, 0);
+          }
+          const obs = this.sessionObserverRefs.get(laneKey);
+          const resolvedTarget = obs?.target || mutation.session;
+          if (resolvedTarget) {
+            const prevEnded = endedTurns.get(laneKey);
+            endedTurns.set(laneKey, {
+              target: resolvedTarget,
+              authority:
+                obs?.authority ??
+                (mutation.agentId && mutation.runtimeSessionId
+                  ? {
+                      agentId: mutation.agentId,
+                      sessionId: mutation.runtimeSessionId,
+                      ...(mutation.node ? { node: mutation.node } : {}),
+                    }
+                  : undefined),
+              turnFailed: Boolean(prevEnded?.turnFailed || mutation.turnFailed),
+              turnError:
+                typeof mutation.turnError === "string" && mutation.turnError.trim()
+                  ? mutation.turnError
+                  : prevEnded?.turnError ?? null,
+            });
+          }
+        }
       }
       if (mutation.op === "input_error" && typeof mutation.error === "string") {
         this.ctx.fail(
@@ -1738,6 +1795,17 @@ export class NexusUi {
     }
     for (const [laneKey, latestSeq] of transcriptPushLanes.entries()) {
       this.handleTranscriptUpdatedPush(laneKey, latestSeq);
+    }
+    for (const [laneKey, ended] of endedTurns.entries()) {
+      const snap = this.sessionStream.getSnapshot(laneKey);
+      this.apiErrorAutoContinue.onTurnEnded({
+        laneKey,
+        target: ended.target,
+        authority: ended.authority,
+        rows: [...snap.rows.values()],
+        turnFailed: ended.turnFailed,
+        turnError: ended.turnError,
+      });
     }
   }
 
@@ -5343,9 +5411,20 @@ export class NexusUi {
             updateSavedAnchor(existing, chunkOcc);
             continue;
           }
+          const nativeMessageId =
+            (typeof data.uuid === "string" && data.uuid.trim()) ||
+            rawItemId ||
+            null;
+          const nativeTurnId =
+            (typeof data.turnId === "string" && data.turnId.trim()) ||
+            (typeof data.turn_id === "string" && data.turn_id.trim()) ||
+            (typeof event.turnId === "string" && event.turnId.trim()) ||
+            null;
           const row: HistoryRow = {
             ...base,
             ...agentFields,
+            ...(nativeMessageId ? { nativeMessageId } : {}),
+            ...(nativeTurnId ? { nativeTurnId } : {}),
             body: data.text,
             tool: null,
             ...(kind === "thinking" ? { channel: "reasoning" as const } : {}),
@@ -5413,9 +5492,20 @@ export class NexusUi {
         // A reloaded hook can carry only the producer message ID. Keep it
         // for display correlation, without treating it as a delivery receipt.
         const messageId = clientMessageId ? null : stableProducerId(data.messageId ?? data.message_id);
+        const nativeUserMessageId =
+          (typeof data.uuid === "string" && data.uuid.trim()) ||
+          stableProducerId(data.messageId ?? data.message_id ?? data.itemId ?? data.item_id) ||
+          null;
+        const nativeUserTurnId =
+          (typeof data.turnId === "string" && data.turnId.trim()) ||
+          (typeof data.turn_id === "string" && data.turn_id.trim()) ||
+          (typeof event.turnId === "string" && event.turnId.trim()) ||
+          null;
         const row: HistoryRow = {
           ...base,
           messageId,
+          ...(nativeUserMessageId ? { nativeMessageId: nativeUserMessageId } : {}),
+          ...(nativeUserTurnId ? { nativeTurnId: nativeUserTurnId } : {}),
           ...(clientMessageId ? { clientMessageId } : {}),
           author: me,
           authorKind: "human",
@@ -5583,54 +5673,62 @@ export class NexusUi {
         });
       }
       const interruptedByPact = new Map<string, string>();
-      return this.withAcceptedSentPrompts(
+      return this.withAutoContinueNotice(
         key,
-        me,
-        authority,
-        state,
-        annotateInterruptedUserRows(
-          foldBareCompactBubbles(
-            this.historyFollowRows(
-              target,
-              me,
-              authority,
-              events,
-              breaks,
-              undefined,
-              liveAnchors,
-              undefined,
-              interruptedByPact,
+        authority?.sessionId ?? null,
+        this.withAcceptedSentPrompts(
+          key,
+          me,
+          authority,
+          state,
+          annotateInterruptedUserRows(
+            foldBareCompactBubbles(
+              this.historyFollowRows(
+                target,
+                me,
+                authority,
+                events,
+                breaks,
+                undefined,
+                liveAnchors,
+                undefined,
+                interruptedByPact,
+              ),
             ),
+            state.queueCommands,
+            (commandId) => this.sessionStream.isQueueCommandDismissed(key, commandId),
+            interruptedByPact,
+            state.interruptedPrompts,
+            state.resolvedInterruptedPrompts,
+            state.resolvedInterruptedReplacements,
           ),
-          state.queueCommands,
-          (commandId) => this.sessionStream.isQueueCommandDismissed(key, commandId),
-          interruptedByPact,
-          state.interruptedPrompts,
-          state.resolvedInterruptedPrompts,
-          state.resolvedInterruptedReplacements,
         ),
       );
     }
     const saved = events.filter(event => event.evidence);
     const live = events.filter(event => !event.evidence);
     if (!saved.some(event => savedHookDocument(event))) {
-      return this.withAcceptedSentPrompts(
+      return this.withAutoContinueNotice(
         key,
-        me,
-        authority,
-        state,
-        annotateInterruptedUserRows(
-          foldBareCompactBubbles(
-            dedupeCompactionHistoryRows(
-              events.map(event => this.conversationRow(target, me, authority, state, event, breaks.has(rowIdentity(event)))),
+        authority?.sessionId ?? null,
+        this.withAcceptedSentPrompts(
+          key,
+          me,
+          authority,
+          state,
+          annotateInterruptedUserRows(
+            foldBareCompactBubbles(
+              dedupeCompactionHistoryRows(
+                events.map(event => this.conversationRow(target, me, authority, state, event, breaks.has(rowIdentity(event)))),
+              ),
             ),
+            state.queueCommands,
+            (commandId) => this.sessionStream.isQueueCommandDismissed(key, commandId),
+            undefined,
+            state.interruptedPrompts,
+            state.resolvedInterruptedPrompts,
+            state.resolvedInterruptedReplacements,
           ),
-          state.queueCommands,
-          (commandId) => this.sessionStream.isQueueCommandDismissed(key, commandId),
-          undefined,
-          state.interruptedPrompts,
-          state.resolvedInterruptedPrompts,
-          state.resolvedInterruptedReplacements,
         ),
       );
     }
@@ -6050,19 +6148,23 @@ export class NexusUi {
       scanSaved = end.saved + 1;
       scanLive = end.live + 1;
     }
-    return this.withAcceptedSentPrompts(
+    return this.withAutoContinueNotice(
       key,
-      me,
-      authority,
-      state,
-      annotateInterruptedUserRows(
-        foldBareCompactBubbles(dedupeCompactionHistoryRows(result)),
-        state.queueCommands,
-        (commandId) => this.sessionStream.isQueueCommandDismissed(key, commandId),
-        interruptedByPact,
-        state.interruptedPrompts,
-        state.resolvedInterruptedPrompts,
-        state.resolvedInterruptedReplacements,
+      authority?.sessionId ?? null,
+      this.withAcceptedSentPrompts(
+        key,
+        me,
+        authority,
+        state,
+        annotateInterruptedUserRows(
+          foldBareCompactBubbles(dedupeCompactionHistoryRows(result)),
+          state.queueCommands,
+          (commandId) => this.sessionStream.isQueueCommandDismissed(key, commandId),
+          interruptedByPact,
+          state.interruptedPrompts,
+          state.resolvedInterruptedPrompts,
+          state.resolvedInterruptedReplacements,
+        ),
       ),
     );
   }
@@ -6157,6 +6259,82 @@ export class NexusUi {
     if (!extra.length) return rows;
     extra.sort((a, b) => a.when - b.when);
     return [...rows, ...extra];
+  }
+
+  private static readonly AUTO_CONTINUE_STORAGE_KEY = "lens.nexus.autoContinueOverrides.v1";
+
+  private readAutoContinueOverrides(): Record<string, boolean> {
+    if (typeof window === "undefined" || !window.localStorage) return {};
+    try {
+      const raw = window.localStorage.getItem(NexusUi.AUTO_CONTINUE_STORAGE_KEY);
+      if (!raw) return {};
+      const parsed = JSON.parse(raw);
+      return parsed && typeof parsed === "object" && !Array.isArray(parsed)
+        ? (parsed as Record<string, boolean>)
+        : {};
+    } catch {
+      return {};
+    }
+  }
+
+  /** Per-agent auto-continue setting (ON by default, T-895). */
+  isAutoContinueEnabled(agentKey: string): boolean {
+    const normalized = agentKey.trim().toLowerCase();
+    if (!normalized) return true;
+    const overrides = this.readAutoContinueOverrides();
+    return overrides[normalized] ?? true;
+  }
+
+  setAutoContinueEnabled(agentKey: string, enabled: boolean, laneKey?: string): void {
+    const normalized = agentKey.trim().toLowerCase();
+    if (!normalized) return;
+    const overrides = this.readAutoContinueOverrides();
+    if (enabled) {
+      delete overrides[normalized];
+    } else {
+      overrides[normalized] = false;
+      if (laneKey) {
+        this.apiErrorAutoContinue.cancelLane(laneKey);
+      }
+    }
+    if (typeof window !== "undefined" && window.localStorage) {
+      try {
+        window.localStorage.setItem(
+          NexusUi.AUTO_CONTINUE_STORAGE_KEY,
+          JSON.stringify(overrides),
+        );
+      } catch {
+        // Ignore storage quota / private mode errors.
+      }
+    }
+    if (typeof window !== "undefined") {
+      window.dispatchEvent(
+        new CustomEvent("lens:nexus-auto-continue-changed", {
+          detail: { agentKey: normalized, enabled },
+        }),
+      );
+    }
+  }
+
+  private withAutoContinueNotice(
+    key: string,
+    sessionId: string | null,
+    rows: HistoryRow[],
+  ): HistoryRow[] {
+    const notice = this.apiErrorAutoContinue.getNotice(key);
+    if (!notice) return rows;
+    return [
+      ...rows,
+      {
+        key: notice.id,
+        author: "auto-continue",
+        authorKind: "system",
+        sessionId,
+        body: notice.text,
+        when: notice.when,
+        mine: true,
+      },
+    ];
   }
 
   /** T-1275: link an in-flight replacement prompt to original Stop-interrupted prompt IDs. */
@@ -6280,6 +6458,8 @@ export class NexusUi {
           }),
       ...(event.occurrenceId ? { occurrenceId: event.occurrenceId } : {}),
       messageId: event.evidence ? null : event.messageId ?? event.id ?? null,
+      ...(!event.evidence && event.messageId ? { nativeMessageId: event.messageId } : {}),
+      ...(event.turnId ? { nativeTurnId: event.turnId } : {}),
       ...(opInput?.clientMessageId
         ? { clientMessageId: opInput.clientMessageId }
         : {}),
@@ -7848,6 +8028,10 @@ export class NexusUi {
   ): Promise<void> {
     const clientClickedAtMs = options?.clientClickedAtMs ?? Date.now();
     const lane = this.captureSessionMutation(target, authority);
+    const stopLaneKey = this.sessionLaneKey(target, authority);
+    if (stopLaneKey) {
+      this.apiErrorAutoContinue.markOperatorStop(stopLaneKey);
+    }
     this.registerPendingStopDiagnostic({
       target,
       authority,
@@ -8098,6 +8282,7 @@ export class NexusUi {
       regionAffinity: "right",
       ...(options.placement ? { placement: options.placement } : {}),
       ...(options.moveToRegion ? { moveToRegion: true } : {}),
+      ...(options.floating ? { floating: true } : {}),
     });
   }
 
@@ -8141,6 +8326,7 @@ export class NexusUi {
   openAgentSessionInRail(
     target: string | undefined,
     authority?: NexusSessionLaneAuthority,
+    placement: "rail" | "float" = "rail",
   ): void {
     if (!target) return;
     if (typeof document !== "undefined" && document.documentElement.hasAttribute("data-lens-phone")) {
@@ -8159,6 +8345,7 @@ export class NexusUi {
     this.openSideChat(openMode, openTarget, undefined, undefined, {
       authority: exact,
       moveToRegion: true,
+      ...(placement === "float" ? { floating: true } : {}),
     });
   }
 
@@ -11524,6 +11711,9 @@ export class NexusUi {
         this.beginSessionOutgoing(
           target, body, clientMessageId, options.sessionAuthority, "prompt", !modelPrompt,
         );
+      }
+      if (!isAutoContinueClientMessageId(clientMessageId)) {
+        this.apiErrorAutoContinue.markOperatorSend(originalLaneKey);
       }
       if (
         ![

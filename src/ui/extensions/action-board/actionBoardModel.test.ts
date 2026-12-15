@@ -12,6 +12,15 @@ import {
   type ActionItem,
 } from "./actionBoardModel";
 
+it("treats only the untyped Board owner placeholder as an empty assignee", () => {
+  const owner = (assignee: unknown) => normalizeActionItem({ id: "t", owner: "unassigned", assignee })?.assignee;
+  const placeholder = { id: "unassigned", name: "unassigned" };
+  expect(owner(placeholder)).toEqual({ type: "user", id: "" });
+  expect(owner({ ...placeholder, type: "profile" })).toEqual({ type: "profile", id: "unassigned" });
+  expect(owner("unassigned")).toEqual({ type: "user", id: "unassigned" });
+  expect(owner({ id: "Timber", name: "Timber" })).toEqual({ type: "user", id: "Timber" });
+});
+
 it("matches projected work references and update text but not removed documents", () => {
   const item = normalizeActionItem({ id: "t", title: "Work",
     latestUpdate: { id: "u", kind: "note", body: "Staging verified", author: "bravo", createdAt: 23, auto: false },

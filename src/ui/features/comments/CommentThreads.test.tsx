@@ -620,9 +620,13 @@ describe("CommentThreads: provenance, recipients and receipts", () => {
           ]} error={null} />
         </ReferenceScope>,
       );
-      fireEvent.click(screen.getByTitle("a_old"));
-      expect(open).not.toHaveBeenCalled();
-      fireEvent.click(screen.getByTitle("a_new"));
+      const group = screen.getByRole("group", { name: "Selected recipients" });
+      const chips = Array.from(group.querySelectorAll<HTMLElement>(".lens-chip"));
+      expect(chips).toHaveLength(2);
+      expect(chips.map((chip) => chip.getAttribute("title"))).toEqual(["prism", "prism"]);
+      for (const chip of chips) {
+        fireEvent.click(chip);
+      }
       expect(open).not.toHaveBeenCalled();
     } finally {
       dispose();
@@ -748,8 +752,12 @@ describe("CommentThreads: provenance, recipients and receipts", () => {
     });
     render(<CommentThreads subject={subjectA} />);
     const card = await waitFor(() => threadCard("TH-1"));
-    const chip = await within(card).findByTitle(targetId);
+    const recipients = await within(card).findByRole("group", { name: "Selected recipients" });
+    const chip = recipients.querySelector<HTMLElement>(".lens-chip")!;
+    expect(chip).toBeTruthy();
     expect(chip.textContent).toBe("Agent");
+    expect(chip.getAttribute("title")).toBe("Agent");
+    expect(within(card).queryByTitle(targetId)).toBeNull();
     expect(identiconFill(chip)).toBe(identiconMark(targetId).color);
     expect(card.textContent).not.toContain(targetId);
     expect(card.textContent).not.toContain("nexus-agent");

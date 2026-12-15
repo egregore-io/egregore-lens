@@ -67,10 +67,16 @@ async function harness(initialGateway = A, models?: unknown) {
     }
     return {};
   });
+  const listeners = new Map<string, (payload: unknown) => void>();
   const ctx = {
     backend: { invoke },
     nav: { openSurface: vi.fn() },
-    events: { on: () => () => {} },
+    events: {
+      on: (stream: string, listener: (payload: unknown) => void) => {
+        listeners.set(stream, listener);
+        return () => { listeners.delete(stream); };
+      },
+    },
     storage: { get: (_key: string, fallback: unknown) => fallback, set: async () => {} },
     fail: vi.fn(),
     chatPlane: createChatPlaneContract(),
@@ -84,7 +90,10 @@ async function harness(initialGateway = A, models?: unknown) {
       await ui.store.refresh();
     });
   };
-  return { ui, invoke, backend, held, switchTo };
+  const emit = (stream: string, payload: unknown) => {
+    listeners.get(stream)?.(payload);
+  };
+  return { ui, invoke, backend, held, switchTo, emit };
 }
 
 function calls(invoke: ReturnType<typeof vi.fn>, verb: string) {
@@ -101,8 +110,9 @@ async function mount(ui: NexusUi, params: Record<string, unknown>) {
 }
 
 describe("linked session pane on its captured Gateway", () => {
-  it("review: last real pane release pauses and remount resumes the pending switch", async () => {
-    const {ui, invoke} = await harness(A, { ...modelCatalog, binding: { ...modelCatalog.binding, ...IDS } });
+  it("review: last real pane release preserves pending switch across remount and settles on pushed session_model with zero polling", async () => {
+    const initialCatalog = { ...modelCatalog, binding: { ...modelCatalog.binding, ...IDS } };
+    const { ui, invoke, emit } = await harness(A, initialCatalog);
     const Pane = makeConversation(ui);
     const seat = () => render(<Pane active params={LINKED} updateParams={() => {}} />);
     vi.useFakeTimers();
@@ -112,18 +122,45 @@ describe("linked session pane on its captured Gateway", () => {
       const pick = ui.sessionModelSnapshot("one", LINKED).acpCatalog!.choices[1]!;
       await act(async () => { await ui.configureSessionModel("one", pick, undefined, LINKED); });
       const id = ui.sessionModelSnapshot("one", LINKED).nativeSwitch!.id;
-      const count = () => calls(invoke,"models").length;
+      const count = () => calls(invoke, "models").length;
       const start = count();
+      // Model-switch confirmation is push-driven (T-1159 / T-1161); advancing timers must not poll models.
       await act(async () => { await vi.advanceTimersByTimeAsync(7000); });
-      expect(count()-start).toBe(7);
-      first.unmount(); await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
-      expect(count()-start).toBe(7);
-      seat(); await act(async () => {});
+      expect(count() - start).toBe(0);
+      first.unmount();
+      await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
+      expect(count() - start).toBe(0);
+      seat();
+      await act(async () => {});
       const resumed = count();
-      expect.soft(ui.sessionModelSnapshot("one", LINKED).nativeSwitch?.id).toBe(id);
+      expect(ui.sessionModelSnapshot("one", LINKED).nativeSwitch?.id).toBe(id);
       await act(async () => { await vi.advanceTimersByTimeAsync(30000); });
-      expect(count()-resumed).toBe(13);
-      expect(calls(invoke,"configure_model")).toHaveLength(1);
+      expect(count() - resumed).toBe(0);
+      // Authoritative session_model push updates the catalog without any models polling.
+      emit("session-stream", {
+        session: "one",
+        gateway: A,
+        ...IDS,
+        runtimeSessionId: IDS.sessionId,
+        op: "session_model",
+        runtimeId: initialCatalog.binding.runtimeId,
+        catalog: {
+          ...initialCatalog,
+          revision: initialCatalog.revision + 1,
+          configOptions: initialCatalog.configOptions.map((opt) =>
+            opt.id === "provider-model" ? { ...opt, currentValue: pick.id } : opt,
+          ),
+          selectors: initialCatalog.selectors.map((sel) =>
+            sel.id === "provider-model" ? { ...sel, currentValue: pick.id } : sel,
+          ),
+          configured: [{ configId: "provider-model", value: pick.id }],
+          reportedActive: { kind: "configured", modelId: pick.id, source: "acp.config", observedAt: 102 },
+        },
+      });
+      await act(async () => { await vi.advanceTimersByTimeAsync(32); });
+      expect(ui.sessionModelSnapshot("one", LINKED).acpCatalog?.reported?.modelId).toBe(pick.id);
+      expect(count() - resumed).toBe(0);
+      expect(calls(invoke, "configure_model")).toHaveLength(1);
     } finally { cleanup(); vi.useRealTimers(); }
   });
   it("invalidates a retained closed-pane model switch when its Gateway changes", async () => {
@@ -142,8 +179,9 @@ describe("linked session pane on its captured Gateway", () => {
     expect(calls(invoke,"configure_model")).toHaveLength(1);
   });
 
-  it("review: one switch has one confirmation budget across two panes on the same session", async () => {
-    const { ui, invoke } = await harness(A, { ...modelCatalog, binding: { ...modelCatalog.binding, ...IDS } });
+  it("review: two mounted panes on the same session issue zero confirmation polls and settle together on pushed session_model", async () => {
+    const initialCatalog = { ...modelCatalog, binding: { ...modelCatalog.binding, ...IDS } };
+    const { ui, invoke, emit } = await harness(A, initialCatalog);
     await ui.refreshSessionModelCatalog("one", LINKED);
     const choice = ui.sessionModelSnapshot("one", LINKED).acpCatalog!.choices[1]!;
     await ui.configureSessionModel("one", choice, undefined, LINKED);
@@ -156,7 +194,30 @@ describe("linked session pane on its captured Gateway", () => {
       const baseline = calls(invoke, "models").length;
       for (let i = 0; i < 22; i++) await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
       expect(calls(invoke, "configure_model")).toHaveLength(1);
-      expect(calls(invoke, "models").length - baseline).toBe(20);
+      expect(calls(invoke, "models").length - baseline).toBe(0);
+      emit("session-stream", {
+        session: "one",
+        gateway: A,
+        ...IDS,
+        runtimeSessionId: IDS.sessionId,
+        op: "session_model",
+        runtimeId: initialCatalog.binding.runtimeId,
+        catalog: {
+          ...initialCatalog,
+          revision: initialCatalog.revision + 1,
+          configOptions: initialCatalog.configOptions.map((opt) =>
+            opt.id === "provider-model" ? { ...opt, currentValue: choice.id } : opt,
+          ),
+          selectors: initialCatalog.selectors.map((sel) =>
+            sel.id === "provider-model" ? { ...sel, currentValue: choice.id } : sel,
+          ),
+          configured: [{ configId: "provider-model", value: choice.id }],
+          reportedActive: { kind: "configured", modelId: choice.id, source: "acp.config", observedAt: 102 },
+        },
+      });
+      await act(async () => { await vi.advanceTimersByTimeAsync(32); });
+      expect(ui.sessionModelSnapshot("one", LINKED).acpCatalog?.reported?.modelId).toBe(choice.id);
+      expect(calls(invoke, "models").length - baseline).toBe(0);
     } finally { cleanup(); vi.useRealTimers(); }
   });
   it.each([false, true])("keeps a displayed model offer bound across a runtime replacement (%s)", async replace => {
@@ -209,16 +270,40 @@ describe("linked session pane on its captured Gateway", () => {
     expect(calls(invoke, "models")).toEqual([{ name: "one", ...IDS, gateway: A, expectedGatewayUrl: A }]);
   });
 
-  it("continues bounded confirmation reads when focus belongs to the adjacent brief", async () => {
-    const { ui, invoke } = await harness(A, { ...modelCatalog, binding: { ...modelCatalog.binding, ...IDS } });
+  it("keeps pending model confirmation alive when focus belongs to the adjacent brief and settles on pushed session_model", async () => {
+    const initialCatalog = { ...modelCatalog, binding: { ...modelCatalog.binding, ...IDS } };
+    const { ui, invoke, emit } = await harness(A, initialCatalog);
     await ui.refreshSessionModelCatalog("one", LINKED);
     const choice = ui.sessionModelSnapshot("one", LINKED).acpCatalog!.choices[1]!;
     await ui.configureSessionModel("one", choice, undefined, LINKED);
     const Conversation = makeConversation(ui);
     render(<Conversation active={false} params={LINKED} updateParams={() => {}} />);
-    await waitFor(() => expect(calls(invoke, "models").length).toBeGreaterThanOrEqual(3), { timeout: 2500 });
+    await waitFor(() => expect(calls(invoke, "models").length).toBeGreaterThanOrEqual(1));
     expect(calls(invoke, "configure_model")).toHaveLength(1);
     expect(ui.sessionModelSnapshot("one", LINKED).nativeSwitch?.status).toBe("pending");
+    const readsBeforePush = calls(invoke, "models").length;
+    emit("session-stream", {
+      session: "one",
+      gateway: A,
+      ...IDS,
+      runtimeSessionId: IDS.sessionId,
+      op: "session_model",
+      runtimeId: initialCatalog.binding.runtimeId,
+      catalog: {
+        ...initialCatalog,
+        revision: initialCatalog.revision + 1,
+        configOptions: initialCatalog.configOptions.map((opt) =>
+          opt.id === "provider-model" ? { ...opt, currentValue: choice.id } : opt,
+        ),
+        selectors: initialCatalog.selectors.map((sel) =>
+          sel.id === "provider-model" ? { ...sel, currentValue: choice.id } : sel,
+        ),
+        configured: [{ configId: "provider-model", value: choice.id }],
+        reportedActive: { kind: "configured", modelId: choice.id, source: "acp.config", observedAt: 102 },
+      },
+    });
+    await waitFor(() => expect(ui.sessionModelSnapshot("one", LINKED).acpCatalog?.reported?.modelId).toBe(choice.id));
+    expect(calls(invoke, "models")).toHaveLength(readsBeforePush);
   });
 
   it("carries the captured Gateway on history, queue and live reads, sends, steer and stop", async () => {

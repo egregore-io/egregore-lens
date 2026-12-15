@@ -743,3 +743,11 @@
   z-index: 11;
   background: var(--lens-bg-primary);
 }
+
+/* Drop machine READY / TOKENS footer telemetry on phone-width panes. */
+@container (max-width: 26rem) {
+  .lens-chat-shell-status-bar,
+  .lens-chat-shell-status-dock {
+    display: none;
+  }
+}

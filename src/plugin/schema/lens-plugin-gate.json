@@ -89,6 +89,10 @@
       "violation": "header must be \"descriptor\"",
       "fix": "Use \"header\": \"descriptor\" when the surface binds a header descriptor factory, or remove \"header\""
     },
+    "surfaceRailBehaviorInvalid": {
+      "violation": "invalid railBehavior",
+      "fix": "Use available, follow or dedicated"
+    },
     "surfaceRegionClaimInvalid": {
       "fix": "Use \"regionClaim\": \"shared\" or \"exclusive\""
     },
@@ -248,7 +252,7 @@
     },
     "projectIntegrationIdInvalid": {
       "violation": "project integration id is invalid",
-      "fix": "Use \"action-board\" or \"nexus\""
+      "fix": "Use \"action-board\", \"nexus\", or \"video\""
     },
     "projectIntegrationContractInvalid": {
       "violation": "project integration contract is invalid",
@@ -293,6 +297,18 @@
     "projectIntegrationFleetLabelInvalid": {
       "violation": "fleet.label must be a non-blank string of at most 64 characters without control characters",
       "fix": "Use a short human label such as \"Linked agent\""
+    },
+    "projectPageComponentsInvalid": {
+      "violation": "pageComponents requires a non-empty list and a fleet declaration on this integration",
+      "fix": "Declare fleet on the same integration or omit pageComponents"
+    },
+    "projectPageComponentInvalid": {
+      "violation": "invalid page component declaration",
+      "fix": "Use a unique lowercase id such as agent-activity, version 1 and source fleet"
+    },
+    "projectPageComponentDuplicate": {
+      "violation": "duplicate page component id",
+      "fix": "Give each page component a unique id within the plugin"
     },
     "projectIntegrationProjectTabObject": {
       "violation": "projectTab must be an object",

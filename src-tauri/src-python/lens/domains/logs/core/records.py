@@ -34,3 +34,7 @@ class ParsedLogLine:
     timestamp_sort: str | None
     sent_at: str | None
     seen_at: str
+    event: str | None = None
+    trace_id: str | None = None
+    outcome: str | None = None
+    duration_ms: int | None = None

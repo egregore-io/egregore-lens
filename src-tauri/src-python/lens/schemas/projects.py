@@ -3,9 +3,9 @@ action items, git changes, and the dashboard layout surface."""
 
 from __future__ import annotations
 
-from typing import Any, ClassVar, Literal
+from typing import Annotated, Any, ClassVar, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, StrictStr
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, StrictStr, model_validator
 
 from lens.schemas.comments import CommentEntry, CommentThread, CommentRecipientIdentity
 from lens.schemas.common import SessionMeta
@@ -215,6 +215,7 @@ class ProjectDocSummary(BaseModel):
     # ``none``); None when the page's owner was not resolved.
     page_owner: str | None = None
     page_owner_source: str | None = None
+    redirected_from: str | None = None
 
 
 class ProjectDoc(BaseModel):
@@ -248,6 +249,7 @@ class ProjectDoc(BaseModel):
     decision_refs: list[str] = []
     page_owner: str | None = None
     page_owner_source: str | None = None
+    redirected_from: str | None = None
 
 
 class ProjectDocsListArgs(BaseModel):
@@ -270,7 +272,7 @@ class ProjectDocReadArgs(BaseModel):
 class ProjectDocWriteArgs(BaseModel):
     project_id: str
     kind: str
-    slug: str
+    slug: str = ""
     content: str
     author: str | None = None
     session_id: str | None = None
@@ -280,6 +282,16 @@ class ProjectDocWriteArgs(BaseModel):
     # these bytes, or (``page_missing``) if it is gone.
     expected_sha256: str | None = None
     create_only: StrictBool = False
+
+
+class ProjectDocRenameArgs(BaseModel):
+    project_id: str
+    kind: str
+    slug: str
+    new_slug: str = ""
+    new_title: str | None = None
+    author: str | None = None
+    expected_sha256: str | None = None
 
 
 class ProjectDocPromoteArgs(BaseModel):
@@ -347,6 +359,15 @@ class ProjectDocsSearchArgs(BaseModel):
     project_id: str
     query: str
     limit: int = 20
+    mode: Literal["pages", "passages"] = "pages"
+    ranking: Literal["bm25", "hybrid"] = "bm25"
+
+    @model_validator(mode="before")
+    @classmethod
+    def _fixed_passage_scope(cls, values: Any) -> Any:
+        if isinstance(values, dict) and values.get("mode") == "passages" and values.keys() - cls.model_fields.keys():
+            raise ValueError("Passage search accepts only project_id, query, limit, mode and ranking.")
+        return values
 
 
 class ProjectDocsSearchHit(BaseModel):
@@ -366,12 +387,38 @@ class ProjectDocsSearchHit(BaseModel):
     updated_at: int
 
 
+class PassageRange(BaseModel):
+    start_line: int
+    end_line: int
+    start_byte: int
+    end_byte: int
+
+
+class ProjectDocsPassageHit(ProjectDocsSearchHit):
+    sha256: str
+    line: int
+    source_id: Literal["project-home"] = "project-home"
+    access_scope_id: Literal["local-operator"] = "local-operator"
+    audience: Literal["internal"] = "internal"
+    document_id: str
+    revision_id: str
+    block_id: str
+    block_kind: str
+    heading_path: list[str]
+    range: PassageRange
+    parent_range: PassageRange
+
+
 class ProjectDocsSearchResult(BaseModel):
     project_id: str
     query: str
-    results: list[ProjectDocsSearchHit] = []
+    results: list[ProjectDocsPassageHit | ProjectDocsSearchHit] = []
     # True when a cap (results, files or bytes) stopped the scan early.
     truncated: bool = False
+
+
+class ProjectPassageSearchResult(ProjectDocsSearchResult):
+    ranking: Literal["bm25", "hybrid", "bm25_fallback"]
 
 
 class ProjectPageInventoryArgs(BaseModel):
@@ -544,6 +591,120 @@ class ProjectPageTemplateReviewArgs(ProjectPageInventoryArgs):
     template: StrictStr
     sha256: StrictStr
     confirmed: StrictBool
+
+
+_CoverageAudience = Literal["user", "developer", "internal"]
+_CoverageState = Literal["covered", "outstanding", "exempt", "unassessed"]
+_CoverageKind = Literal["docs", "plans", "reports"]
+_CoverageSlug = Annotated[StrictStr, Field(pattern=r"^[a-z0-9]+(-[a-z0-9]+)*$", max_length=120)]
+_CoverageLabel = Annotated[StrictStr, Field(pattern=r"^\S([^\r\n\x00]*\S)?$", max_length=120)]
+_CoverageHash = Annotated[StrictStr, Field(pattern=r"^[0-9a-f]{64}$")]
+_CoverageCommit = Annotated[StrictStr, Field(pattern=r"^[0-9a-f]{40}([0-9a-f]{24})?$")]
+
+
+class ProjectPageCoverageArgs(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    project_id: StrictStr = Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9_-]{0,96}$")
+    release: _CoverageLabel | None = None
+    feature: _CoverageLabel | None = None
+    audience: _CoverageAudience | None = None
+    state: _CoverageState | None = None
+    ticket_id: StrictStr | None = Field(default=None, min_length=1, max_length=256)
+    kind: _CoverageKind | None = None
+    slug: _CoverageSlug | None = None
+    sha256: _CoverageHash | None = None
+    commit: _CoverageCommit | None = None
+    offset: StrictInt = Field(default=0, ge=0, le=2_147_483_647)
+    limit: StrictInt = Field(default=50, ge=1, le=50)
+
+    @model_validator(mode="after")
+    def _page_selector(self):
+        if (self.kind is None) != (self.slug is None) or ((self.commit or self.sha256) and not self.kind):
+            raise ValueError("Choose a page by kind and slug before selecting a revision.")
+        return self
+
+
+class ProjectCoverageEvidence(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    kind: _CoverageLabel
+    ref: StrictStr = Field(min_length=1, max_length=256)
+    version: StrictStr | None = Field(default=None, max_length=128)
+    sha256: _CoverageHash | None = None
+
+
+class ProjectCoverageBlock(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    block_id: _CoverageLabel
+    start_line: StrictInt = Field(ge=1)
+    end_line: StrictInt = Field(ge=1)
+    sha256: _CoverageHash
+    evidence: list[ProjectCoverageEvidence] = Field(min_length=1, max_length=16)
+
+
+class ProjectCoverageGuide(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    kind: _CoverageKind
+    slug: _CoverageSlug
+    audience: _CoverageAudience
+    sha256: _CoverageHash | None = None
+    commit: _CoverageCommit | None = None
+    state: Literal["verified", "missing_evidence", "pending_generation", "failed_verification", "pending_review"]
+    changed: StrictBool
+    blocks: list[ProjectCoverageBlock] = Field(default_factory=list, max_length=100)
+    generation_ref: _CoverageLabel | None = None
+    verification_ref: _CoverageLabel | None = None
+    agent: _CoverageLabel | None = None
+
+
+class ProjectCoverageRow(BaseModel):
+    ticket_id: StrictStr = Field(min_length=1, max_length=256)
+    ticket_ref: _CoverageLabel
+    title: StrictStr = Field(min_length=1, max_length=1024)
+    feature: _CoverageLabel
+    release: _CoverageLabel
+    repository_id: _CoverageLabel
+    commit: _CoverageCommit
+    state: _CoverageState
+    reason: StrictStr | None = Field(default=None, max_length=500)
+    guides: list[ProjectCoverageGuide] = Field(max_length=32)
+    evidence: list[ProjectCoverageEvidence] = Field(max_length=128)
+
+
+class ProjectCoverageCounts(BaseModel):
+    merged: int = 0
+    covered: int = 0
+    outstanding: int = 0
+    exempt: int = 0
+    unassessed: int = 0
+
+
+class ProjectPageCoverageResult(BaseModel):
+    lens_transport: ClassVar[LensTransport] = "whole_or_refused"
+    project_id: str
+    release: str | None = None
+    releases: list[str] = []
+    features: list[str] = []
+    audiences: list[_CoverageAudience] = []
+    counts: ProjectCoverageCounts = ProjectCoverageCounts()
+    rows: list[ProjectCoverageRow] = []
+    has_more: bool = False
+
+
+class ProjectPageReviewArgs(ProjectPageInventoryArgs):
+    project_id: StrictStr = Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9_-]{0,96}$")
+    kind: Literal["plans", "docs", "reports"]
+    slug: StrictStr = Field(pattern=r"^[a-z0-9]+(-[a-z0-9]+)*$", max_length=120)
+    sha256: StrictStr = Field(pattern=r"^[0-9a-f]{64}$")
+
+
+class ProjectPageApproveArgs(ProjectPageReviewArgs):
+    confirmed: StrictBool
+
+
+class ProjectPageReviewResult(ProjectPageReviewArgs):
+    approved: bool
+    approved_at: int | None
+    approved_by: str | None
 
 
 class ProjectPageTemplate(BaseModel):
@@ -980,6 +1141,32 @@ class ActionItemLinkRemoveArgs(BaseModel):
 
 class ActionItemsListResult(BaseModel):
     items: list[ActionItem] = []
+    headSeq: int = 0
+
+
+class ActionBoardChangesSinceArgs(BaseModel):
+    after_seq: int = 0
+
+
+class ActionBoardTombstone(BaseModel):
+    key: str
+    lastSeq: int
+    deletedAt: int
+
+
+class ActionBoardChangesSinceResult(BaseModel):
+    headSeq: int = 0
+    fullReload: bool = False
+    items: list[dict[str, Any]] = []
+    deletedItemIds: list[str] = []
+    tracks: list[Any] = []
+    deletedTrackIds: list[str] = []
+    columnScopes: list[Any] = []
+    decisions: list[Any] = []
+    deletedDecisionIds: list[str] = []
+    updatedItemIds: list[str] = []
+    associatedItemIds: list[str] = []
+    tombstones: list[ActionBoardTombstone] = []
 
 
 class ActionItemCreateArgs(BaseModel):
@@ -1465,6 +1652,81 @@ class LinkProjectFolderResult(BaseModel):
 # --- Repo branches and workspace owners (C44) ------------------------------
 
 
+class ProjectResolveCommitsArgs(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    project_id: StrictStr
+    prefixes: list[Annotated[StrictStr, Field(pattern=r"^[a-fA-F0-9]{7,40}$")]] = Field(max_length=64)
+    repo: Annotated[StrictStr, Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")] | None = None
+
+
+class ProjectReadCommitArgs(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    project_id: StrictStr
+    resource_id: StrictStr
+    oid: StrictStr = Field(pattern=r"^([a-f0-9]{40}|[a-f0-9]{64})$")
+
+
+class ProjectCommit(BaseModel):
+    prefix: str
+    oid: str
+    subject: str
+    date: str
+    repo: str
+    resource_id: str
+
+
+class ProjectCommitsResult(BaseModel):
+    project_id: str
+    commits: list[ProjectCommit]
+
+
+class ProjectSymbolQuery(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: Annotated[StrictStr, Field(pattern=r"^[A-Za-z_][A-Za-z0-9_$.:-]{0,127}$")]
+    repo: Annotated[StrictStr, Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")] | None = None
+    path: Annotated[StrictStr, Field(pattern=r"^[A-Za-z0-9._/-]{1,260}$")] | None = None
+
+
+class ProjectResolveSymbolsArgs(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    project_id: StrictStr
+    queries: list[ProjectSymbolQuery] = Field(max_length=32)
+
+
+class ProjectSymbolMatch(BaseModel):
+    query: str
+    name: str
+    kind: str
+    repo: str
+    resource_id: str
+    path: str
+    relative_path: str
+    line: int
+    signature: str
+
+
+class ProjectSymbolsResult(BaseModel):
+    project_id: str
+    symbols: list[ProjectSymbolMatch]
+
+
+class ProjectChangedFile(BaseModel):
+    path: str
+    additions: int | None
+    deletions: int | None
+
+
+class ProjectCommitPreview(ProjectCommit):
+    project_id: str
+    files: list[ProjectChangedFile]
+    diff: str
+    truncated: bool
+
+
 class ProjectRepoBranchesArgs(BaseModel):
     """Read a linked repo's local branches and worktrees (C44). Read-only."""
 
@@ -1909,3 +2171,49 @@ class DecisionOutcome(BaseModel):
     provider_id: str | None = None
     message_id: str | None = None
     detail: str = ""
+
+
+class ProjectKnowledgeArgs(ProjectPageInventoryArgs):
+    project_id: StrictStr = Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9_-]{0,96}$")
+    release: _CoverageLabel | None = None
+    feature: _CoverageLabel | None = None
+
+
+class ProjectKnowledgeReviewArgs(ProjectKnowledgeArgs):
+    release: _CoverageLabel
+    feature: _CoverageLabel
+    expected_revision: _CoverageHash
+    candidate_id: _CoverageHash
+    action: Literal["accept", "reject", "merge", "retire"]
+    merge_into: _CoverageHash | None = None
+    confirmed: StrictBool
+
+
+class KnowledgeLink(BaseModel):
+    id: _CoverageHash
+    source: str
+    relation: str
+    target: str
+    kind: Literal["feature", "component", "api", "decision", "ticket", "test", "release", "document"]
+    reason: str
+    origin: Literal["coverage", "reviewed", "inferred"]
+    state: Literal["verified", "pending", "accepted", "rejected", "merged", "retired"]
+    ticket_ref: str
+    commit: _CoverageCommit
+    via: list[str] = []
+    merged_into: str | None = None
+
+
+class ProjectKnowledgeResult(BaseModel):
+    lens_transport: ClassVar[LensTransport] = "whole_or_refused"
+    project_id: str
+    release: str | None
+    releases: list[str]
+    features: list[str]
+    feature: str | None
+    aliases: list[str]
+    revision: _CoverageHash
+    editable: bool
+    links: list[KnowledgeLink]
+    candidates: list[KnowledgeLink]
+    truncated: bool

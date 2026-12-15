@@ -4,8 +4,8 @@ import type { ViewRef } from "@/ui/extensions/host";
 
 export type UsageData = ReturnType<typeof useUsage>;
 export type ProxySection = "accounts" | "usage" | "routing";
-export const CLI_MANAGER_EXTENSION_ID = "lens.cli-manager";
-export const CLI_MANAGER_SURFACE_ID = "cli-manager";
+export const CLI_MANAGER_EXTENSION_ID = "lens.nexus";
+export const CLI_MANAGER_SURFACE_ID = "nexus";
 export const profiles: Record<UsageProvider, { name: string; mark: string; source: string }> = {
   claude: { name: "Claude", mark: "C", source: "Claude subscription" },
   codex: { name: "Codex", mark: "cx", source: "Codex subscription" },
@@ -27,7 +27,7 @@ export function proxyView(section: ProxySection): ViewRef {
     kind: "extension-surface",
     extensionId: CLI_MANAGER_EXTENSION_ID,
     extensionSurfaceId: CLI_MANAGER_SURFACE_ID,
-    params: { section },
+    params: { view: "manager", section },
   };
 }
 export const cliManagerView = proxyView;

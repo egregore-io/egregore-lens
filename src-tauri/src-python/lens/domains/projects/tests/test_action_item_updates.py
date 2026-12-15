@@ -222,7 +222,8 @@ def test_atomic_auto_entries_on_status_and_assignee_change_and_noop_silence(env:
     assert listed.updates[0].kind == "status_change"
     assert listed.updates[0].auto is True
     assert listed.updates[0].source == "auto"
-    assert "todo" in listed.updates[0].body and "in_progress" in listed.updates[0].body
+    assert "Todo" in listed.updates[0].body and "In Progress" in listed.updates[0].body
+    assert "→" in listed.updates[0].body
     assert updated.updateCount == 1
     assert updated.latestUpdate is not None
     assert updated.latestUpdate.kind == "status_change"

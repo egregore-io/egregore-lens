@@ -22,6 +22,9 @@ their saved anchor text so edits elsewhere in the file never hide a thread.
 The old position is first mapped through the change (when the previous text
 is known), so a repeated block resolves to the copy that the edit moved.
 Pure functions over lists of lines; nothing here reads a file.
+
+Project pages require a unique block or passage. Neither proximity nor an
+approximate replacement is sufficient evidence for moving a page review.
 """
 from __future__ import annotations
 
@@ -185,7 +188,9 @@ def _neighbor_lines(lines: list[str], start: int, end: int) -> tuple[str | None,
     return before, after
 
 
-def _find_quote_spans(quote: str, lines: list[str], *, keep_number: bool = False) -> list[tuple[int, int]]:
+def _find_quote_spans(
+    quote: str, lines: list[str], *, keep_number: bool = False, limit: int | None = None,
+) -> list[tuple[int, int]]:
     """All 1-based ``(start, end)`` line spans holding ``quote`` in ``lines``."""
     def spans_for(needles: list[str], texts: list[str]) -> list[tuple[int, int]]:
         haystack = "".join(texts)
@@ -195,6 +200,8 @@ def _find_quote_spans(quote: str, lines: list[str], *, keep_number: bool = False
             at = haystack.find(needle)
             while at >= 0:
                 spans.append((line_of[at], line_of[at + len(needle) - 1]))
+                if limit is not None and len(spans) >= limit:
+                    break
                 at = haystack.find(needle, at + 1)
             if spans:
                 return spans
@@ -226,7 +233,7 @@ def relocate(
     *, quote: str | None = None, block: str | None = None,
     capture_hash: str | None = None, current_hash: str | None = None,
     current_state: str = "placed", placed_start_line: int | None = None,
-    drift_line: int | None = None,
+    drift_line: int | None = None, page: bool = False,
 ) -> Placement:
     """Locate ``anchor`` (last at ``start_line``-``end_line`` of ``old_lines``) in ``new_lines``.
 
@@ -308,6 +315,56 @@ def relocate(
         if matches_item(index) or quote_in_span(index, span_len):
             return at(index, "placed")
         return at(index, "edited")
+
+    if page and not is_list_item:
+        # List items already have occurrence-aware rules for renumbering below.
+        original = (placed_start_line if placed_start_line is not None else start_line) - 1
+        if capture_hash and capture_hash == current_hash and matches_item(original):
+            return at(original, "placed")
+        hits = (i for i in indices if matches_item(i))
+        match = next(hits, None)
+        if next(hits, None) is not None:
+            return drifted_at()
+
+        def unique_quote(lines: list[str]) -> tuple[int, int] | None:
+            spans = _find_quote_spans(quote or "", lines, keep_number=keep_quote_number, limit=2)
+            if len(spans) != 1:
+                return None
+            first, last_line = spans[0]
+            # Never assemble the selected words across unrelated paragraphs.
+            return spans[0] if all(line.strip() for line in lines[first - 1:last_line]) else None
+
+        if current_state == "drifted":
+            if match is None or old_lines is None:
+                return drifted_at()
+            # Fall through to the same-heading, in-place restoration rule.
+        else:
+            if old_lines is not None:
+                # An apparently unique survivor may be the other copy after
+                # deletion. Check the last proved range as well as the new text.
+                previous = [_normal(line) for line in old_lines]
+                old_hits = (i for i in range(len(previous) - height + 1)
+                            if previous[i:i + height] == normal_target)
+                prior = next(old_hits, None)
+                if next(old_hits, None) is not None:
+                    return drifted_at()
+                if prior != start_line - 1:
+                    prior_quote = unique_quote(old_lines) if has_quote else None
+                    if not prior_quote or not (start_line <= prior_quote[0] <= prior_quote[1] <= end_line):
+                        return drifted_at()
+            if match is not None:
+                if has_quote and not unique_quote(new_lines[match:match + height]):
+                    return drifted_at()
+                return Placement(match + 1, match + height, "placed")
+            if has_quote:
+                if old_lines is not None:
+                    prior_quote = unique_quote(old_lines)
+                    if not prior_quote or not (start_line <= prior_quote[0] <= prior_quote[1] <= end_line):
+                        return drifted_at()
+                found = unique_quote(new_lines)
+                if found:
+                    return Placement(*found, "placed")
+            return drifted_at()
 
     if old_lines is not None:
         normalize_ordinal = is_list_item and not quoted_number

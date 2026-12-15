@@ -20,10 +20,11 @@ describe("project dashboard tabs", () => {
   // surface restores only projectId), so a project switch and a remount
   // always start at Overview, whatever tab was open.
   it("lists the project tabs; Metrics is a section of Overview, not a tab", () => {
-    expect(PROJECT_DASHBOARD_TABS).toEqual(["overview", "action-board", "decisions", "needs-you", "nerve-center", "coding-files", "roles", "threads"]);
+    expect(PROJECT_DASHBOARD_TABS).toEqual(["overview", "action-board", "jobs", "decisions", "needs-you", "nerve-center", "coding-files", "roles", "threads"]);
     expect(Object.isFrozen(PROJECT_DASHBOARD_TABS)).toBe(true);
     expect(PROJECT_DASHBOARD_TABS.map(projectDashboardTabLabel)).toEqual([
       "Overview",
+      "Action Board",
       "Jobs",
       "Decisions",
       "Needs you",
@@ -40,7 +41,7 @@ describe("project dashboard tabs", () => {
       integration: { id: "nexus", title: "Agents and channels", projectTab: { label: "Nexus" } },
     }] as unknown as OwnedProjectIntegration[];
     expect(projectDashboardStrip(projectIntegrationTabs(owned)).map((item) => item.label)).toEqual([
-      "Overview", "Jobs", "Decisions", "Needs you", "Nerve Center", "Coding/Files", "Settings", "Threads", "Nexus",
+      "Overview", "Action Board", "Jobs", "Decisions", "Needs you", "Nerve Center", "Coding/Files", "Settings", "Threads", "Nexus",
     ]);
   });
 

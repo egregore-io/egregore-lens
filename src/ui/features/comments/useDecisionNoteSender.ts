@@ -59,7 +59,7 @@ export type DecisionNoteSendResult =
 export type DecisionNoteSender = {
   /** The decision's threads are read, so a note knows whether it opens a thread or appends. */
   ready: boolean;
-  /** The owner (the decision's project manager), when it is a live agent now; else null. */
+  /** The owner (the decision's asking agent, or the manager on legacy decisions), when it is a live agent now; else null. */
   recipientLabel: string | null;
   /** Why notes are saved only or cannot be written now (store, delivery), else null. */
   note: string | null;

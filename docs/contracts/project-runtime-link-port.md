@@ -1084,7 +1084,10 @@ folders, the Threads filter callback and up to three recent task discussions
 with project-scoped open callbacks. A null discussion list means unavailable.
 The context also accepts an optional one-shot request to
 open Link existing or the launch form. A thread can supply editable text
-for the first instruction. Opening the form never starts a session.
+for the first instruction. With `dialogOnly`, the integration mounts only
+the launch dialog above the originating tab and consumes its request on
+close. Changing project or tab retires the request. Schedules belong to
+Jobs alone. Opening the form never starts a session.
 
 Launch requires explicit review. The original project, folder, Gateway
 and source generation must still match at submission. The Nexus launch
@@ -1203,12 +1206,21 @@ reopen writer can use the receipt from the same project visit, runtime and
 board contribution. A new visit or writer retires the receipt.
 
 The projects-dashboard extension keeps a single header and tab strip mounted.
-Control Center, Nerve Center, Jobs and Threads share a scrolling content frame.
+Control Center, Nerve Center, Action Board, Jobs and Threads share a scrolling content frame.
 Projects routes project, tab, page, ticket and thread destinations through the
 registered pane subview adapter for deep links and Back and Forward. Project Wiki
-owns pages. Jobs embeds the registered Action Board project view and retains its
-ticket authority. Linked agents open through the manager integration in Control
+owns pages. Action Board embeds its registered project view and retains its
+ticket authority. Jobs renders the registered Nexus integration in expanded mode
+without an agent launch request. It shows project schedules with an All jobs
+link to the global catalog. Linked agents open through the manager integration in Control
 Center. Settings edits each tab’s appearance in the current project only.
+
+The compact Activity card resolves local comment placeholders and Threads
+contributors through the host’s project-scoped `useOperatorIdentity` hook.
+A confirmed local comment without a verified operator displays “You”. An
+unattributed closure has no identity chip. The compact caption uses only the
+project’s linked ticket reference and title. Comment bodies remain in the
+discussion and the full activity feed.
 
 Each project opens its saved Control Center theme, defaulting to Horizon.
 The global `overview:layout:v1` value is ignored. Users may explicitly
@@ -1660,3 +1672,14 @@ The usage panel accepts only Nexus Proxy measurements attributable to this
 project and interval. Agent and account counters have no such breakdown.
 Show unavailable requests, tokens and cost with an explanation until the
 proxy reports those measurements. Never infer spend from a quota or balance.
+
+### Page components from Fleet
+
+An official integration with a declared Fleet can also declare read-only
+`pageComponents` on that same integration. The host obtains the handle,
+version and source from the validated manifest. A binding cannot grant
+access. Version 1 projects only the provider's existing Fleet rows for the
+captured project and declared link kinds. No additional interop operation,
+project selection, history or write method is exposed. Missing, incompatible
+or disabled providers leave the rest of the document readable. The renderer
+and syntax are defined by [C45](./nerve-center.md#installed-page-handles).

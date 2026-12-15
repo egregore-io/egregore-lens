@@ -36,7 +36,7 @@ const { openExternalWebUrl, openExternalPath } = require("./openExternal.cjs");
 const { exportSlidesPdf } = require("./exportSlidesPdf.cjs");
 const { createReviewSnapshotHandler } = require("./reviewSnapshot.cjs");
 const { installMockupHost } = require("./mockupHost.cjs");
-const { resolveMockupRoot, hardenMockupWebviewPreferences } = require("./mockupHostCore.cjs");
+const { resolveMockupRoot, readMockupVersion, hardenMockupWebviewPreferences } = require("./mockupHostCore.cjs");
 const { createMockupPicking } = require("./mockupPicker.cjs");
 
 const rootDir = path.resolve(__dirname, "..");
@@ -243,6 +243,7 @@ class PythonBridge {
 
 const bridge = new PythonBridge();
 let mobileServer = null;
+let signalQuitRequested = false;
 const artifactServers = createArtifactServerRegistry({
   allowedOrigins: allowedArtifactOrigins(),
 });
@@ -450,7 +451,12 @@ ipcMain.handle("lens:mockup-open", async (event, input) => {
   const resolved = await resolveMockupRoot(input?.filePath, projectRoots);
   if (!resolved) throw new Error("This file can't be shown as a mock-up.");
   const sender = event.sender;
-  const { token, url } = mockups.host.open({ root: resolved.root, file: resolved.file, html: input?.html, owner: sender.id });
+  const html = input?.review === undefined ? input?.html : await readMockupVersion(
+    resolved.file, input.review, (command, args) => bridge.invoke(command, args), resolveLensDataHome(),
+  );
+  if (sender.isDestroyed()) throw new Error("This Lens window closed.");
+  assertWorkbenchMainFrame(event, "open a mock-up");
+  const { token, url } = mockups.host.open({ root: resolved.root, file: resolved.file, html, owner: sender.id });
   if (!mockupOwners.has(sender.id)) {
     mockupOwners.add(sender.id);
     sender.once("destroyed", () => {
@@ -677,12 +683,13 @@ app.whenReady().then(() => {
       dist: path.join(rootDir, "dist"),
       tempRoot: lensTempRoot(),
       sessionsRoot: lensSessionsRoot(),
+      dataHome: resolveLensDataHome(),
       maxImageBytes: maxImageDataUrlBytes,
       invoke: (command, args, readSignal) => bridge.invoke(command, args, readSignal),
       timeoutMs: bridge.pending.timeoutMs,
     });
   }).then(server => {
-    if (bridge.shuttingDown) server?.close();
+    if (bridge.shuttingDown || signalQuitRequested) server?.close();
     else mobileServer = server;
   }).catch(error => console.error("Lens mobile unavailable:", error.message));
   void createWindow().catch((error) => console.error("Could not open Lens window", error));
@@ -703,6 +710,20 @@ app.on("before-quit", () => {
   mobileServer = null;
 });
 installGracefulBridgeQuit({ app, bridge });
+
+// Systemd unit restarts send SIGTERM; route through graceful quit so mobileServer
+// closes and unlinks lens.sock cleanly before exit.
+if (typeof process.once === "function") {
+  const quitOnSignal = () => {
+    if (signalQuitRequested) return;
+    signalQuitRequested = true;
+    mobileServer?.close();
+    mobileServer = null;
+    app.quit();
+  };
+  process.once("SIGTERM", quitOnSignal);
+  process.once("SIGINT", quitOnSignal);
+}
 
 app.on("will-quit", () => {
   void artifactServers.stopAll();

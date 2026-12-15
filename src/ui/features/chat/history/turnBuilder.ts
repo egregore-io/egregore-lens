@@ -96,7 +96,12 @@ export function buildCodexTurns({
   const flush = () => {
     if (turnItems.length === 0) return;
     const first = turnItems[0]!;
-    const last = turnItems[turnItems.length - 1]!;
+    // Keep a turn's React key stable when the ephemeral tail "thinking"
+    // indicator attaches or detaches so the user bubble isn't remounted.
+    const last =
+      turnItems.length > 1 && turnItems[turnItems.length - 1]!.kind === "thinking"
+        ? turnItems[turnItems.length - 2]!
+        : turnItems[turnItems.length - 1]!;
     turns.push({
       key: `codex-turn-${first.key}-${last.key}`,
       kind: "turn",

@@ -12,6 +12,7 @@ import pytest
 PROBE = Path(__file__).resolve().parents[3] / "scripts/nexus-runtime-snapshot-probe.py"
 
 
+@pytest.mark.loopback
 @pytest.mark.parametrize("mode", ["matching", "changed", "counter_changed", "unavailable"])
 def test_probe_requires_exact_report_and_rehydrates(tmp_path, mode):
     async def scenario():

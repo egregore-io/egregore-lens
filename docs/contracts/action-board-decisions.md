@@ -422,3 +422,13 @@ name its answer id explicitly), so later metadata changes, reopens and answers
 cannot retarget the original outcome. Retry refuses a replaced link. Answers
 predating capture are not retroactively assigned a recipient. The Widget
 Actionables parent retains a failed outcome and Retry after its popup closes.
+
+## Document decision recipients (T-1428)
+
+When creating questions from a plan, resolve the file owner once for the batch.
+Prefer the assigned project agent, then the page owner when there is no assigned
+owner or explicit clear. Otherwise use the agent issuing the request. Resolve a
+unique project agent link and save its target ID as the asker. An unlinked
+requester retains attribution and has no automatic delivery. Never change a
+previously linked decision when recompiling a document. Discussion and answers
+use the recorded asking identity. Existing answer recipients stay frozen.

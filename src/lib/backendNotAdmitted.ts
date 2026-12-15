@@ -13,7 +13,7 @@ export class BackendNotAdmittedError extends Error {
   readonly label: string;
 
   constructor(label: string, message?: string) {
-    super(message ?? `${label} was not admitted`);
+    super(message ?? "The request could not be accepted right now.");
     this.name = "BackendNotAdmittedError";
     this.label = label;
   }

@@ -108,6 +108,15 @@ def _view_export(path, created=None):
 
 def open_review(body):
     path = files.canonical(body.path)
+    # Fast read-only path for unchanged periodic polls: avoid taking two
+    # BEGIN IMMEDIATE write locks every 4.5 s when disk_stamp and sidecar are current.
+    with threads._comment_read() as conn:
+        if files.is_observed_unchanged(conn, path):
+            can_skip_write, sidecar_error = files.sidecar_readonly_status(conn, path)
+            if can_skip_write:
+                state = _view(conn, path)
+                state.sidecar_error = sidecar_error
+                return state
     with threads._comment_write() as conn:
         _head(conn, path)
     return _view_export(path)
@@ -117,6 +126,11 @@ def content(body):
     path = files.canonical(body.path)
     with threads._comment_read() as conn:
         _, _, blob, _ = files.version(conn, path, body.version)
+    if body.source_only:
+        # C47: Electron reads the pinned file itself. No HTML crosses this bridge.
+        if Path(path).suffix.lower() not in (".html", ".htm"):
+            raise ValueError("Only HTML review snapshots are available for mock-ups.")
+        return wire.ReviewContent(data_url="", source_hash=blob)
     data, _ = files.read_bytes(str(files.blob_path(appspace.LENS_DATA_HOME, path, blob)))
     if hashlib.sha256(data).hexdigest() != blob:
         raise ValueError("Stored rendition failed its integrity check")
@@ -185,6 +199,24 @@ def note(body, handle):
     return _view_export(path, tid)
 
 
+def _publish_review_change(path: str, change: str, *, thread_id: str | None = None) -> None:
+    from lens.bus.core_events import publish_core
+
+    key = (thread_id or path)[:256]
+    publish_core(
+        "lens.core/comments",
+        "review.changed",
+        {
+            "threadId": key,
+            "subjectKind": "file_mark",
+            "subjectKey": path[:1024],
+            "path": path[:1024],
+            "change": change,
+        },
+        by="lens.comments",
+    )
+
+
 def edit(body):
     path = files.canonical(body.path)
     _, label = _author(body.author)
@@ -214,6 +246,7 @@ def edit(body):
         if len(json.dumps(edits, ensure_ascii=False).encode()) > 512 * 1024:
             raise ValueError("Review text edits exceed 512 KiB")
         files.revision(conn, path, blob, label, edits)
+    _publish_review_change(path, "edited")
     return _view_export(path)
 
 
@@ -236,6 +269,7 @@ def change_mark(body, remove):
                 files.reset_request(conn, body.thread_id, body.version)
         if not changed:
             raise ValueError("Unknown review mark on this file")
+    _publish_review_change(path, "mark_removed" if remove else "mark_kept", thread_id=body.thread_id)
     return _view_export(path)
 
 
@@ -312,6 +346,7 @@ def record_save(body):
             expected_sha256=body.expected_sha256,
             accepted_suggestion_ids=body.accepted_suggestion_ids,
         )
+    _publish_review_change(path, "saved")
     view = _view_export(path)
     if conflict_ids:
         view = view.model_copy(update={"conflict_suggestion_ids": conflict_ids})
@@ -350,6 +385,7 @@ def suggestion_create(body):
             anchor_key=anchor_key,
             payload=body.payload,
         )
+    _publish_review_change(path, "suggestion_created", thread_id=thread_id)
     return _view_export(path)
 
 
@@ -359,6 +395,7 @@ def suggestion_set_status(body):
     with threads._comment_write() as conn:
         _head(conn, path)
         files.set_suggestion_status(conn, path, suggestion_id, body.status)
+    _publish_review_change(path, f"suggestion_{body.status}")
     return _view_export(path)
 
 

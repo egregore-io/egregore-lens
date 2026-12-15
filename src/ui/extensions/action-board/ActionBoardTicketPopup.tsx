@@ -9,6 +9,7 @@ import { useCallback, useEffect, useMemo, useRef } from "react";
 import { useLensRuntimeOptional } from "@/runtime";
 import {
   AgentLaneOpened,
+  getOverlay,
   goToSource,
   isTopModalLayer,
   registerOverlay,
@@ -66,6 +67,9 @@ export function ActionBoardTicketModal({ overlayId }: OverlayRenderProps<"ticket
 
 /** Register the Action Board ticket pop-up with the single centralized OverlayHost (idempotent). */
 export function registerTicketPopupOverlay(): void {
+  // Fast Refresh re-evaluates this module with a new function identity.
+  // Keep the mounted React family registered across development updates.
+  if (import.meta.hot && getOverlay("ticket-popup")?.name === ActionBoardTicketModal.name) return;
   registerOverlay(
     "ticket-popup",
     ActionBoardTicketModal,

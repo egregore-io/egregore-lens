@@ -15,6 +15,7 @@ import os
 import sqlite3
 import stat
 import tempfile
+import threading
 import time
 import uuid
 from pathlib import Path
@@ -46,7 +47,37 @@ SUGGESTION_KINDS = frozenset(
 SUGGESTION_STATUSES = frozenset({"pending", "accepted", "rejected"})
 
 
+_REVIEW_SCHEMA_LOCK = threading.Lock()
+_REVIEW_SCHEMA_INITIALIZED: dict[tuple[str, int, int], int] = {}
+
+
+def _review_db_key(conn: sqlite3.Connection) -> tuple[str, int, int] | None:
+    try:
+        row = conn.execute("PRAGMA database_list").fetchone()
+    except sqlite3.Error:
+        return None
+    if not row or len(row) < 3 or not row[2]:
+        return None
+    db_path = Path(str(row[2]))
+    try:
+        st = os.stat(db_path)
+    except OSError:
+        return None
+    return (str(db_path.resolve()), int(st.st_dev), int(st.st_ino))
+
+
 def ensure(conn: sqlite3.Connection) -> None:
+    db_key = _review_db_key(conn)
+    if db_key is not None:
+        with _REVIEW_SCHEMA_LOCK:
+            expected_sv = _REVIEW_SCHEMA_INITIALIZED.get(db_key)
+        if expected_sv is not None:
+            try:
+                sv_row = conn.execute("PRAGMA schema_version").fetchone()
+                if sv_row is not None and int(sv_row[0]) == expected_sv:
+                    return
+            except sqlite3.Error:
+                pass
     conn.execute("""CREATE TABLE IF NOT EXISTS review_documents (
         path TEXT PRIMARY KEY, disk_hash TEXT NOT NULL, disk_stamp TEXT NOT NULL, sidecar_hash TEXT)""")
     conn.execute("""CREATE TABLE IF NOT EXISTS review_versions (
@@ -101,6 +132,14 @@ def ensure(conn: sqlite3.Connection) -> None:
         updated_at REAL NOT NULL)""")
     conn.execute("""CREATE INDEX IF NOT EXISTS idx_review_suggestions_path_status_created
         ON review_suggestions (path, status, created_at)""")
+    if db_key is not None:
+        try:
+            sv_row = conn.execute("PRAGMA schema_version").fetchone()
+            if sv_row is not None:
+                with _REVIEW_SCHEMA_LOCK:
+                    _REVIEW_SCHEMA_INITIALIZED[db_key] = int(sv_row[0])
+        except sqlite3.Error:
+            pass
 
 
 def reset_request(conn, thread_id, keep_version):
@@ -249,6 +288,107 @@ def revision(
         ),
     )
     return last + 1
+
+
+def is_observed_unchanged(conn: sqlite3.Connection, path: str) -> bool:
+    """Return True when ``path`` is already recorded with its current on-disk stamp."""
+    try:
+        row = conn.execute(
+            "SELECT disk_hash, disk_stamp FROM review_documents WHERE path=?",
+            (path,),
+        ).fetchone()
+    except sqlite3.Error:
+        return False
+    if not row:
+        return False
+    try:
+        info = os.stat(path)
+    except FileNotFoundError:
+        return True
+    return row[1] == _stamp(info)
+
+
+def sidecar_readonly_status(conn: sqlite3.Connection, path: str) -> tuple[bool, str | None]:
+    """Check whether ``export_sidecar`` can be satisfied without any DB or file write.
+
+    Returns ``(can_skip_write, sidecar_error)``. When ``can_skip_write`` is True,
+    neither the sidecar file nor ``review_documents.sidecar_hash`` needs updating.
+    """
+    try:
+        rows = conn.execute(
+            """SELECT m.number,t.id,t.ref_number,t.subject_json,t.state,m.kept_version,
+            m.addressed_version,m.addressed_entry,m.hidden FROM review_marks m JOIN comment_threads t ON t.id=m.thread_id
+            WHERE m.path=? ORDER BY m.number""",
+            (path,),
+        ).fetchall()
+        vs = versions(conn, path)
+        sugs = suggestions(conn, path)
+        prev_row = conn.execute(
+            "SELECT sidecar_hash FROM review_documents WHERE path=?", (path,)
+        ).fetchone()
+    except sqlite3.Error:
+        return False, None
+    if prev_row is None:
+        return False, None
+    previous = prev_row[0]
+    if not previous and not rows and not sugs and all(v["author"] == "File" and not v["edits"] for v in vs):
+        return True, None
+    marks = []
+    try:
+        for number, tid, ref, subject, state, kept, addressed, addressed_entry, hidden in rows:
+            if hidden:
+                continue
+            entries = [
+                dict(id=i, number=n, kind=k, author_id=a, author=b, body=body, created_at=int(at * 1000))
+                for i, n, k, a, b, body, at in conn.execute(
+                    """SELECT id,number,kind,author_id,author_label,body,created_at
+                           FROM comment_entries WHERE thread_id=? ORDER BY number""",
+                    (tid,),
+                )
+            ]
+            if addressed_entry and any(
+                e["number"] > addressed_entry and e["kind"] in ("ask", "note") for e in entries
+            ):
+                addressed = None
+            marks.append(
+                dict(
+                    number=number,
+                    thread_id=tid,
+                    ref=f"TH-{ref}",
+                    subject=json.loads(subject),
+                    state=state,
+                    kept_version=kept,
+                    addressed_version=addressed,
+                    entries=entries,
+                )
+            )
+    except sqlite3.Error:
+        return False, None
+    payload = {"schema": "lens.file-review.v1", "file": Path(path).name, "versions": vs, "marks": marks}
+    if sugs:
+        payload["suggestions"] = sugs
+    data = (json.dumps(payload, ensure_ascii=False, indent=2) + "\n").encode()
+    desired = hashlib.sha256(data).hexdigest()
+    dest = Path(path + ".review.json")
+    try:
+        try:
+            info = dest.lstat()
+            if not stat.S_ISREG(info.st_mode):
+                return True, "Sidecar path belongs to another file"
+            with dest.open("rb") as stream:
+                digest = hashlib.sha256()
+                for chunk in iter(lambda: stream.read(65536), b""):
+                    digest.update(chunk)
+                existing = digest.hexdigest()
+        except FileNotFoundError:
+            existing = None
+        if existing == desired and previous == desired:
+            return True, None
+        if existing != desired and existing != previous:
+            return True, "Sidecar changed outside Lens"
+    except OSError as exc:
+        return True, f"Sidecar pending: {exc.strerror or str(exc)}"
+    return False, None
 
 
 def observe(conn, home: Path, path: str) -> None:

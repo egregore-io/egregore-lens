@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { createExtensionStorage } from "@/ui/extensions/host";
+import { humanPriorityLabel, humanTaskTypeLabel, humanUiPartLabel } from "@/lib/humanLabels";
 import { EMPTY_LIST_FILTER, facets, type ListFilter, type SummaryFilter } from "./actionBoardListModel";
 import { isLegacyHierarchyKind, PRIORITY_LABEL, type ActionPriority } from "./actionBoardModel";
 import { useTicketOwnerDisplay } from "./ticketOwnerNames";
@@ -40,17 +41,30 @@ export function useSavedFilters(scope:string|null, view:string) {
 export function FilterChips({filter,change}:{filter:ListFilter;change:(value:ListFilter)=>void}) {
   const owner = useTicketOwnerDisplay();
   const display = (value:string) => value ? owner(undefined,value).name : "None";
+  const formatGroupValue = (group: (typeof groups)[number], value: string) => {
+    if (!value) return "None";
+    if (group === "assignees") return display(value);
+    if (group === "priorities") return humanPriorityLabel(value);
+    if (group === "types") return humanTaskTypeLabel(value, value);
+    return value;
+  };
+  const formatFacetValue = (key: string, value: string) => {
+    if (!value) return "None";
+    if (key === "Reviewer") return display(value);
+    if (key === "UI part") return humanUiPartLabel(value) || value;
+    return value;
+  };
   const chip = (id:string,label:string,clear:()=>void) =>
     <button type="button" key={id} aria-label={"Remove " + label} onClick={clear}>{label} ×</button>;
   return <div className="board-filter-chips" aria-label="Applied filters">
     {filter.summary && chip("summary", summaries[filter.summary],()=>change({...filter,summary:null}))}
     {groups.flatMap(group => [...filter[group]].map(value =>
-      chip(group+":"+value,labels[group]+": "+(group === "assignees" ? display(value) : value || "None"),()=>{
+      chip(group+":"+value,labels[group]+": "+formatGroupValue(group, value),()=>{
         const next = new Set<string>(filter[group]); next.delete(value);
         change({...filter,[group]:next});
       })))}
     {facets.flatMap(key => [...(filter.facets?.[key] ?? [])].map(value =>
-      chip(key+":"+value,key+": "+(key === "Reviewer" ? display(value) : value || "None"),()=>{
+      chip(key+":"+value,key+": "+formatFacetValue(key, value),()=>{
         const next = new Set(filter.facets?.[key]); next.delete(value);
         change({...filter,facets:{...filter.facets,[key]:next}});
       })))}

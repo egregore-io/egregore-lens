@@ -6,6 +6,8 @@
 // links are passed into this rail contribution, channels stay in the truthful
 // global group. Each Agent row opens the agent's SESSION (the operator's direct
 // line; there are no DMs).
+import type { RailRenderProps } from "@lens/plugin";
+import { resolveJobRole, useJobRoles } from "@/stores/workbench/appChrome/jobRolesSettings";
 import { usePhoneLayout, usePhonePeekGesture } from "@/ui/design/utils/phonePeek";
 import { requestAgentSheet } from "../agentSheetIntent";
 import {
@@ -195,8 +197,17 @@ function laneActivityEvidence(
   };
 }
 
+const WORKSPACE_LIMIT = 4;
+
 export function makeRailSection(ui: NexusUi) {
-  return function NexusRailSection() {
+  return function NexusRailSection({ params }: RailRenderProps = {}) {
+    // The full Nexus panel and each Workspace section share the exact same
+    // rows, authority checks, peeks and open actions. Only the shell changes.
+    const showAgents = params?.workspaceSection !== "channels";
+    const showChannels = params?.workspaceSection !== "agents";
+    const compact = !showAgents || !showChannels;
+    const [expanded, setExpanded] = useState(false);
+    const limit = compact && !expanded ? WORKSPACE_LIMIT : undefined;
     const [filter, setFilter] = useState<AgentRailFilter>(() => ({
       ...DEFAULT_AGENT_RAIL_FILTER,
       ...ui.ctx.storage.get<Partial<AgentRailFilter>>(FILTER_KEY, {}),
@@ -204,7 +215,7 @@ export function makeRailSection(ui: NexusUi) {
     // T-1154/T-1159: Unless filtering by online presence, subscribe only to
     // structural fleet changes here; each AgentRow subscribes to its own agent
     // so a status update redraws only the single row that changed.
-    const snapshot = useNexusFleetSnapshot(ui.store, filter.presence !== "online");
+    const snapshot = useNexusFleetSnapshot(ui.store, !showAgents || filter.presence !== "online");
     const offline = Boolean(snapshot.gatewayOffline);
     const previewGateway = ui.store.phoneRosterPreviewGateway;
     const compactionSubscribe = ui.sessionStream?.subscribeCompactionState;
@@ -214,13 +225,13 @@ export function makeRailSection(ui: NexusUi) {
     useSyncExternalStore(
       useCallback(
         (onStoreChange: () => void) =>
-          compactionSubscribe
+          !showAgents ? NOOP_SUBSCRIBE() : compactionSubscribe
             ? compactionSubscribe(onStoreChange)
             : fallbackSubscribe(() => {
                 streamVersionRef.current += 1;
                 onStoreChange();
               }),
-        [compactionSubscribe, fallbackSubscribe],
+        [showAgents, compactionSubscribe, fallbackSubscribe],
       ),
       () =>
         getCompactionRevision
@@ -243,12 +254,12 @@ export function makeRailSection(ui: NexusUi) {
       [ui],
     );
     useSyncExternalStore(
-      subscribeObservedLanes,
+      showAgents ? subscribeObservedLanes : NOOP_SUBSCRIBE,
       getObservedLanesRevision,
       () => 0,
     );
     const lifecycleOps = useSyncExternalStore(
-      ui.subscribeAgentLifecycle ?? NOOP_LIFECYCLE_SUB,
+      (showAgents && ui.subscribeAgentLifecycle) || NOOP_LIFECYCLE_SUB,
       ui.getAgentLifecycleSnapshot ?? (() => EMPTY_LIFECYCLE_OPS),
       () => EMPTY_LIFECYCLE_OPS,
     );
@@ -330,7 +341,7 @@ export function makeRailSection(ui: NexusUi) {
     // While the roster is unproved, open groups are this view's own.
     const [unprovedOpenNodes, setUnprovedOpenNodes] = useState<readonly string[]>([]);
     useEffect(() => {
-      if (!snapshot.status) void ui.store.refresh();
+      if (!snapshot.status && !ui.store.getSnapshot().loading) void ui.store.refresh();
     }, []);
 
     useEffect(() => {
@@ -344,10 +355,9 @@ export function makeRailSection(ui: NexusUi) {
       setDeleting(null);
     }, [offline]);
 
-    useEffect(
-      () => ui.onArchiveChange(() => setArchiveRevision((value) => value + 1)),
-      [ui],
-    );
+    useEffect(() => {
+      if (showChannels) return ui.onArchiveChange(() => setArchiveRevision((value) => value + 1));
+    }, [showChannels, ui]);
 
     useEffect(() => {
       const closeMenus = (event: MouseEvent) => {
@@ -420,7 +430,7 @@ export function makeRailSection(ui: NexusUi) {
     };
 
     const members = visibleMembers(snapshot.members);
-    const filteredMembers = filterAndSortMembers(snapshot.members, filter);
+    const filteredMembers = showAgents ? filterAndSortMembers(snapshot.members, filter) : [];
     // Node and agent hides belong to the Gateway whose PROVED roster this is;
     // unproved (retained or stale) rows get only the global hide-all.
     const remoteView: RemoteRailView = rosterGateway
@@ -459,15 +469,16 @@ export function makeRailSection(ui: NexusUi) {
       [members, offline, peekGateway],
     );
     const waitingRequests = useSyncExternalStore(
-      subscribeLaneAttention,
+      compact ? NOOP_SUBSCRIBE : subscribeLaneAttention,
       getWaitingRequestsSnapshot,
       () => 0,
     );
-    const archivedThreadNames = ui.archivedThreadNames();
-    const visibleThreads = snapshot.threads.filter(
-      (thread) => !archivedThreadNames.has(thread.name),
-    );
-    const groups = groupUnlinkedThreads(visibleThreads);
+    const archivedThreadNames = showChannels ? ui.archivedThreadNames() : null;
+    const visibleThreads = archivedThreadNames
+      ? snapshot.threads.filter((thread) => !archivedThreadNames.has(thread.name))
+      : [];
+    const groups = groupUnlinkedThreads(visibleThreads.slice(0, limit));
+    const trackedMembers = showAgents ? members : [];
 
     // Wire durable rail unread marks (B-027 / B-039) into the global rail.
     const unreadTracker = ui.unread ?? null;
@@ -479,20 +490,20 @@ export function makeRailSection(ui: NexusUi) {
     const unreadKey = useMemo(() => {
       if (!peekGateway || offline) return "";
       const threadNames = visibleThreads.map((t) => t.name).sort().join(",");
-      const agentIds = members
+      const agentIds = trackedMembers
         .filter((m) => m.agentId && m.sessionId)
         .map((m) => `${m.agentId}:${m.sessionId}`)
         .sort()
         .join(",");
       return `${peekGateway}|${threadNames}|${agentIds}`;
-    }, [peekGateway, offline, visibleThreads, members]);
+    }, [peekGateway, offline, visibleThreads, trackedMembers]);
     useEffect(() => {
       if (!unreadTracker || !peekGateway || offline || !unreadKey) return;
       const conversations: RailConversation[] = [
         ...visibleThreads.map(
           (thread): RailConversation => ({ kind: "thread", name: thread.name }),
         ),
-        ...members
+        ...trackedMembers
           .filter((member): member is NexusMember & { agentId: string } =>
             Boolean(member.agentId && member.sessionId),
           )
@@ -925,6 +936,7 @@ export function makeRailSection(ui: NexusUi) {
       return (
         <AgentRow
           key={`${member.node ? `remote:${member.node}:` : ""}${member.agentId ?? "agent"}:${member.sessionId}`}
+          compact={compact}
           store={ui.store}
           member={member}
           runtime={runtime}
@@ -996,9 +1008,25 @@ export function makeRailSection(ui: NexusUi) {
       );
     };
 
+    const count = showAgents ? railGroups.local.length : visibleThreads.length;
+    const overflow = compact && count > WORKSPACE_LIMIT && (
+      <button
+        type="button"
+        className="nx-workspace-more"
+        aria-expanded={expanded}
+        onClick={() => setExpanded((value) => !value)}
+      >
+        {expanded ? "Show fewer" : `Show all ${count} ${showAgents ? "agents" : "channels"}`}
+      </button>
+    );
+
     return (
-      <div className="nx-rail-block" data-testid="nexus-rail">
-        <SectionHead
+      <div
+        className="nx-rail-block"
+        data-testid="nexus-rail"
+        data-workspace-section={compact ? (showAgents ? "agents" : "channels") : undefined}
+      >
+        {!compact && <SectionHead
           label="Agents"
           waitingRequests={waitingRequests}
           action={
@@ -1079,10 +1107,11 @@ export function makeRailSection(ui: NexusUi) {
               </span>
             </>
           }
-        />
-        <div className="nx-rail-section-body">
+        />}
+        {showAgents && <div className="nx-rail-section-body">
           <div className="nx-rail-scroll">
-            {railGroups.local.map((member) => renderMember(member))}
+            {railGroups.local.slice(0, limit).map((member) => renderMember(member))}
+            {overflow}
             {railGroups.groups.map((group) => {
               const groupId = `nx-rail-remote-${encodeURIComponent(group.node)}`;
               return (
@@ -1130,13 +1159,13 @@ export function makeRailSection(ui: NexusUi) {
                 </div>
               );
             })}
-            {filteredMembers.length === 0 ? (
-              <div className="nx-rail-empty">No agents match this filter.</div>
+            {filteredMembers.length === 0 || (compact && !count && !railGroups.groups.length) ? (
+              <div className="nx-rail-empty">{compact ? "No visible agents." : "No agents match this filter."}</div>
             ) : null}
           </div>
-        </div>
+        </div>}
 
-        <SectionHead
+        {!compact && <SectionHead
           label="Channels"
           count={visibleThreads.length}
           action={
@@ -1154,21 +1183,21 @@ export function makeRailSection(ui: NexusUi) {
               +
             </button>
           }
-        />
-        <NewChannelModal
+        />}
+        {!compact && <NewChannelModal
           ui={ui}
           open={!offline && modalOpen}
           onClose={() => setModalOpen(false)}
           members={members}
-        />
-        <div className="nx-rail-section-body">
+        />}
+        {showChannels && <div className="nx-rail-section-body">
           <div className="nx-rail-scroll">
             {[...groups.entries()].map(([project, threads]) => (
               <div key={project}>
-                <div className="nx-rail-glabel nx-rail-sublabel">
+                {!compact && <div className="nx-rail-glabel nx-rail-sublabel">
                   {project}
                   <span className="nx-count">{threads.length}</span>
-                </div>
+                </div>}
                 {threads.map((thread) => {
                   const threadUnread =
                     !offline && unreadTracker && peekGateway
@@ -1201,11 +1230,12 @@ export function makeRailSection(ui: NexusUi) {
                 })}
               </div>
             ))}
+            {overflow}
             {groups.size === 0 ? (
               <div className="nx-rail-empty">No channels yet.</div>
             ) : null}
           </div>
-        </div>
+        </div>}
         {!offline && launchOpen ? (
           <NewAgentModal
             ui={ui}
@@ -1566,7 +1596,13 @@ function EditChannelModal({
 }
 
 type SheetSource = { gatewayUrl: string; epoch: number };
+function WorkspaceRole({ jobRole }: { jobRole: string }) {
+  const role = resolveJobRole(useJobRoles(), jobRole);
+  return role ? <span className="nx-workspace-role" title={role.label}>{role.label}</span> : null;
+}
+
 type AgentRowProps = {
+  compact: boolean;
   member: NexusMember;
   runtime?: NexusRuntime | null;
   avatarSeed?: string;
@@ -1667,6 +1703,7 @@ function sameSubagents(
 
 function areAgentRowPropsEqual(prev: AgentRowProps, next: AgentRowProps): boolean {
   return (
+    prev.compact === next.compact &&
     prev.store === next.store &&
     prev.member === next.member &&
     prev.runtime === next.runtime &&
@@ -1711,6 +1748,7 @@ function areAgentRowPropsEqual(prev: AgentRowProps, next: AgentRowProps): boolea
 }
 
 const AgentRow = memo(function AgentRow({
+  compact,
   store = null,
   member: initialMember,
   runtime: initialRuntime = null,
@@ -1960,7 +1998,7 @@ const AgentRow = memo(function AgentRow({
                 <span className="nx-agent-waiting-dot" aria-hidden="true" />
               ) : !readOnly && remoteAgent ? (
                 <Presence on={isLivePresence(member.presence)} presence={member.presence} />
-              ) : !readOnly ? (
+              ) : !readOnly && !compact ? (
                 <span
                   className="nx-av-mark"
                   data-presence={presenceTone}
@@ -1995,6 +2033,9 @@ const AgentRow = memo(function AgentRow({
                     member.name
                   )}
                 </span>
+                {compact && !readOnly && !remoteAgent && !waitingOnYou && (
+                  <span className="nx-av-mark" data-presence={presenceTone} title={member.presence} aria-hidden />
+                )}
                 {!readOnly && waitingCount > 0 ? (
                   <span
                     className="nx-compact-wait nx-rail-compact-wait"
@@ -2031,7 +2072,7 @@ const AgentRow = memo(function AgentRow({
                 >
                   Stopped
                 </span>
-              ) : (
+              ) : compact ? null : (
                 <span
                   className={
                     !readOnly && !inactiveVeto && member.currentWork?.trim()
@@ -2051,6 +2092,9 @@ const AgentRow = memo(function AgentRow({
                 </span>
               )}
             </span>
+            {compact && !readOnly && member.jobRole && !unreadMark && !waitingOnYou && (
+              <WorkspaceRole jobRole={member.jobRole} />
+            )}
             {!readOnly && unreadMark ? (
               unreadMark.kind === "count" ? (
                 <span

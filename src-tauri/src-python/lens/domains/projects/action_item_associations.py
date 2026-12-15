@@ -303,8 +303,82 @@ def _link_sort_key(link: ActionItemLink) -> tuple[int, int, str]:
     return (bucket, link.created_at, link.id)
 
 
+def _board_links_table_exists(conn: Any) -> bool:
+    return (
+        conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'board_links'"
+        ).fetchone()
+        is not None
+    )
+
+
+def _mirror_document_link_add(
+    conn: Any,
+    *,
+    doc_id: str,
+    item_id: str,
+    kind: str,
+    target: str,
+    label: str,
+    created_by: str,
+    now: float,
+) -> None:
+    """Mirror an ``action_item_documents`` insert into ``board_links`` (``documented_by``)."""
+    if not _board_links_table_exists(conn):
+        return
+    to_type = "url" if kind == "url" else "document"
+    meta: dict[str, Any] = {"label": label, "docKind": kind, "origin": "manual"}
+    if created_by:
+        meta["createdBy"] = created_by
+    meta_json = json.dumps(meta, ensure_ascii=False)
+    existing = conn.execute(
+        """
+        SELECT id FROM board_links
+        WHERE from_id = ? AND kind = 'documented_by' AND to_type = ? AND to_ref = ? AND state = 'active'
+        LIMIT 1
+        """,
+        (item_id, to_type, target),
+    ).fetchone()
+    if existing is not None:
+        return
+    conn.execute(
+        """
+        INSERT OR IGNORE INTO board_links
+        (id, from_id, to_type, to_ref, to_version, kind, state, metadata_json,
+         revision, created_at, updated_at)
+        VALUES (?, ?, ?, ?, NULL, 'documented_by', 'active', ?, 1, ?, ?)
+        """,
+        (doc_id, item_id, to_type, target, meta_json, now, now),
+    )
+
+
+def _mirror_document_link_remove(conn: Any, *, doc_id: str, item_id: str, now: float) -> None:
+    """Prune the mirrored ``board_links`` row when an ``action_item_documents`` row is removed."""
+    if not _board_links_table_exists(conn):
+        return
+    conn.execute(
+        """
+        UPDATE board_links
+        SET state = 'pruned', revision = revision + 1, updated_at = ?
+        WHERE id = ? AND from_id = ? AND kind = 'documented_by' AND state = 'active'
+        """,
+        (now, doc_id, item_id),
+    )
+
+
 def delete_item_associations(conn: Any, item_id: str) -> None:
     """Remove all document and ticket links referencing ``item_id`` inside the caller's tx."""
+    if _board_links_table_exists(conn):
+        now = time.time()
+        conn.execute(
+            """
+            UPDATE board_links
+            SET state = 'pruned', revision = revision + 1, updated_at = ?
+            WHERE from_id = ? AND kind = 'documented_by' AND state = 'active'
+              AND id IN (SELECT id FROM action_item_documents WHERE item_id = ?)
+            """,
+            (now, item_id, item_id),
+        )
     conn.execute("DELETE FROM action_item_documents WHERE item_id = ?", (item_id,))
     conn.execute(
         "DELETE FROM action_item_links WHERE source_item_id = ? OR target_item_id = ?",
@@ -401,13 +475,7 @@ def attach_item_association_summaries(
 # ---------------------------------------------------------------------------
 
 
-async def action_item_associations_list_impl(
-    body: ActionItemAssociationsListArgs,
-    app_handle: "AppHandle",
-) -> ActionItemAssociationsResult:
-    item_id = str(body.item_id or "").strip()
-    if not item_id:
-        raise RuntimeError("item_id cannot be empty")
+def _action_item_associations_list_sync(item_id: str) -> ActionItemAssociationsResult:
     with _read_connection() as conn, _snapshot(conn):
         _require_item_exists(conn, item_id)
         columns = ColumnsCache(conn)
@@ -453,6 +521,18 @@ async def action_item_associations_list_impl(
     )
 
 
+async def action_item_associations_list_impl(
+    body: ActionItemAssociationsListArgs,
+    app_handle: "AppHandle",
+) -> ActionItemAssociationsResult:
+    from lens.stores.blocking import run_blocking
+
+    item_id = str(body.item_id or "").strip()
+    if not item_id:
+        raise RuntimeError("item_id cannot be empty")
+    return await run_blocking(_action_item_associations_list_sync, item_id)
+
+
 async def action_item_document_add_impl(
     body: ActionItemDocumentAddArgs,
     app_handle: "AppHandle",
@@ -489,6 +569,16 @@ async def action_item_document_add_impl(
             """,
             (doc_id, item_id, kind, target, label, now, created_by),
         )
+        _mirror_document_link_add(
+            conn,
+            doc_id=doc_id,
+            item_id=item_id,
+            kind=kind,
+            target=target,
+            label=label,
+            created_by=created_by,
+            now=now,
+        )
         doc = _document_model((doc_id, item_id, kind, target, label, now, created_by))
         board_lane.stage(conn, "document", doc_id,
                          {"kind": "association", "change": "document_added", "itemId": item_id, "documentId": doc_id})
@@ -502,6 +592,7 @@ async def action_item_document_remove_impl(
     doc_id = str(body.id or "").strip()
     if not doc_id:
         raise RuntimeError("document id cannot be empty")
+    now = time.time()
     with _write_transaction() as conn:
         row = conn.execute(
             "SELECT item_id FROM action_item_documents WHERE id = ?",
@@ -511,6 +602,7 @@ async def action_item_document_remove_impl(
             raise RuntimeError(f"linked document not found: {doc_id}")
         item_id = str(row[0])
         conn.execute("DELETE FROM action_item_documents WHERE id = ?", (doc_id,))
+        _mirror_document_link_remove(conn, doc_id=doc_id, item_id=item_id, now=now)
         board_lane.stage(conn, "document", doc_id,
                          {"kind": "association", "change": "document_removed", "itemId": item_id, "documentId": doc_id},
                          deleted=True)

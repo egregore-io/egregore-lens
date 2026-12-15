@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
-import { LENS_PROJECTS_REFRESH_EVENT } from "@/lib/protocol";
+import { LENS_COMMENT_THREADS_REFRESH_EVENT, LENS_PROJECTS_REFRESH_EVENT } from "@/lib/protocol";
 import { resetNerveIndexForTests, useProjectNerveIndex } from "./nerveIndex";
 
 const list = vi.hoisted(() => vi.fn());
@@ -62,4 +62,17 @@ it("loads only reports for Control Center and reuses them when the full Nerve Ce
   const tab = renderHook(() => useProjectNerveIndex("a"));
   await waitFor(() => expect(tab.result.current.total).toBe(0));
   expect(list).toHaveBeenCalledTimes(3);
+});
+
+it("refreshes only the folder containing a reassigned page", async () => {
+  list.mockImplementation((id, kind) => ({ ...empty(id, kind), docs: [{ path: "/" + kind + "/a.md" }] }));
+  const view = renderHook(() => useProjectNerveIndex("a"));
+  await waitFor(() => expect(view.result.current.total).toBe(3));
+  list.mockClear();
+  act(() => {
+    window.dispatchEvent(new CustomEvent(LENS_COMMENT_THREADS_REFRESH_EVENT, {
+      detail: { change: "file_owner_changed", subjectKey: "/plans/a.md" },
+    }));
+  });
+  await waitFor(() => expect(list.mock.calls).toEqual([["a", "plans"]]));
 });

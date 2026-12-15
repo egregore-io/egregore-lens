@@ -30,8 +30,12 @@ export function ProjectPageComponentPalette({
   const registry = usePageComponentRegistry();
   const [adding, setAdding] = useState(false);
 
-  const all = registry.list();
-  const allowed = all.filter((definition) => pageComponentAllowed(definition, plugins));
+  const [query, setQuery] = useState("");
+  const all = registry.list().filter(item => item.tag !== "Local");
+  const typed = query.trim().replace(/^:::/, "").toLowerCase();
+  const handles = all.filter(item => item.tag.startsWith("lens.plugins."));
+  const allowed = all.filter((definition) => pageComponentAllowed(definition, plugins) &&
+    (!typed || definition.tag.toLowerCase().includes(typed) || definition.label.toLowerCase().includes(typed)));
   const groups = new Map<string, PageComponentDefinition[]>();
   for (const definition of allowed) {
     const list = groups.get(definition.group) ?? [];
@@ -47,13 +51,24 @@ export function ProjectPageComponentPalette({
   };
   const sortedGroups = [...groups.keys()].sort((left, right) => order(left) - order(right) || left.localeCompare(right));
   const providers = new Set(all.map((definition) => definition.provider));
-  const addable = [...new Set([...PAGE_KNOWN_PLUGINS, ...providers])].filter(
+  const addable = [...new Set([...PAGE_KNOWN_PLUGINS.filter(id => !providers.has("lens." + id)), ...providers])].filter(
     (id) => id !== PAGE_CORE_PROVIDER && !plugins.includes(id),
   );
 
   return (
     <aside className="lens-page-palette" aria-label="Insert component">
       <span className="lens-page-palette-title">Insert component</span>
+      {handles.length > 0 && (
+        <input type="search" className="lens-input" placeholder="Find a component" aria-label="Find a component"
+          value={query} disabled={disabled} onChange={event => setQuery(event.currentTarget.value)}
+          onKeyDown={event => {
+            if (event.key === "Enter" && typed && allowed.length === 1) {
+              event.preventDefault();
+              onInsert(allowed[0]);
+              setQuery("");
+            }
+          }} />
+      )}
       {sortedGroups.length ? (
         sortedGroups.map((group) => (
           <div key={group} className="lens-page-palette-group" role="group" aria-label={group}>
@@ -67,13 +82,13 @@ export function ProjectPageComponentPalette({
                 title={`Insert ${definition.label} at the cursor`}
                 onClick={() => onInsert(definition)}
               >
-                &lt;{definition.tag}&gt;
+                {definition.tag.startsWith("lens.plugins.") ? `:::${definition.tag}` : `<${definition.tag}>`}
               </button>
             ))}
           </div>
         ))
       ) : (
-        <p className="lens-page-palette-empty">No components are loaded for this page yet.</p>
+        <p className="lens-page-palette-empty">{typed ? "No matching components on this page." : "No components are loaded for this page yet."}</p>
       )}
       <div className="lens-page-palette-group" role="group" aria-label="More">
         <span className="lens-page-palette-group-label">More</span>

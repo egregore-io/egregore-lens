@@ -1,8 +1,22 @@
 // Quotes as Lens draws them: the chips waiting in the chat bar, and the
 // quote cards at the top of a sent message.
-import { createContext, useContext } from "react";
+import { createContext, Fragment, useContext, type ReactNode } from "react";
 import { CornerUpLeft, X } from "lucide-react";
 import { toast } from "@/stores/toasts";
+import { MarkdownPathLink } from "@/ui/features/chat/rendering/MarkdownPathLink";
+import {
+  parseProjectPageLink,
+  projectPageRefHref,
+} from "@/ui/features/projects/projectPageLink";
+import {
+  commitRefHref,
+  parseCommitLink,
+} from "@/ui/features/projects/commitUri";
+import {
+  parseSymbolLink,
+  symbolRefHref,
+} from "@/ui/features/projects/symbolUri";
+import { ReferenceText } from "@/ui/features/references/ReferenceLink";
 import {
   quoteExcerpt,
   quotePlaceLabel,
@@ -263,13 +277,67 @@ export function ChatMessageQuotes({ quotes }: { quotes: readonly ParsedChatQuote
               )}
             </figcaption>
             {/* Paragraph gaps fold to line breaks: a card shows the words, the
-                original (one click away) keeps the layout. */}
+                original (one click away) keeps the layout. Links and references
+                stay clickable inside the quote card on desktop and phone. */}
             <blockquote className="lens-chat-quote-text">
-              {quote.text.replace(/\n\s*\n+/g, "\n")}
+              <QuoteBody text={quote.text.replace(/\n\s*\n+/g, "\n")} />
             </blockquote>
           </figure>
         );
       })}
     </div>
   );
+}
+
+const QUOTE_MARKDOWN_LINK_RE =
+  /\[((?:\\.|[^\]\n\\])+)\]\((<[^>\n]+>|(?:\\.|[^()\n\\]|\((?:\\.|[^()\n\\])*\))+)\)/g;
+
+function QuoteBody({ text }: { text: string }) {
+  if (!text) return null;
+  if (!text.includes("[") || !text.includes("](")) {
+    return <ReferenceText text={text} />;
+  }
+  const parts: ReactNode[] = [];
+  let at = 0;
+  QUOTE_MARKDOWN_LINK_RE.lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = QUOTE_MARKDOWN_LINK_RE.exec(text)) !== null) {
+    const start = match.index;
+    const rawLabel = match[1]!;
+    const rawDest = match[2]!;
+    const dest = rawDest.startsWith("<") && rawDest.endsWith(">") ? rawDest.slice(1, -1) : rawDest;
+    const projectPage = parseProjectPageLink(dest);
+    const commit = projectPage ? null : parseCommitLink(dest);
+    const symbol = projectPage || commit ? null : parseSymbolLink(dest);
+    const href = projectPage
+      ? projectPageRefHref(projectPage)
+      : commit
+        ? commitRefHref(commit)
+        : symbol
+          ? symbolRefHref(symbol)
+          : dest;
+    const isSupported =
+      Boolean(projectPage) ||
+      Boolean(commit) ||
+      Boolean(symbol) ||
+      /^https?:\/\//i.test(dest) ||
+      /^file:\/\//i.test(dest) ||
+      dest.startsWith("/");
+    if (!isSupported) continue;
+    if (start > at) {
+      parts.push(<ReferenceText key={`t:${at}`} text={text.slice(at, start)} />);
+    }
+    const label = rawLabel.replace(/\\([\\[\]()_*~])/g, "$1");
+    parts.push(
+      <Fragment key={`l:${start}`}>
+        <MarkdownPathLink href={href}>{label}</MarkdownPathLink>
+      </Fragment>,
+    );
+    at = start + match[0].length;
+  }
+  if (at === 0) return <ReferenceText text={text} />;
+  if (at < text.length) {
+    parts.push(<ReferenceText key={`t:${at}`} text={text.slice(at)} />);
+  }
+  return <>{parts}</>;
 }

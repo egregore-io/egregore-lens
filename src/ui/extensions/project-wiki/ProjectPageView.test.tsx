@@ -145,6 +145,7 @@ function FakeEditor({ contents, onChange, onCursorChange }: PageSourceEditorProp
 
 function renderPage({
   doc = briefDoc(),
+  commentState = NO_COMMENTS,
   registry = makeRegistry(),
   writer,
   onOpenNerveHome,
@@ -152,6 +153,7 @@ function renderPage({
   drafts,
 }: {
   doc?: ProjectDoc;
+  commentState?: WikiCommentState;
   registry?: PageComponentRegistry;
   writer?: ProjectPageWriter;
   onOpenNerveHome?: () => void;
@@ -160,6 +162,7 @@ function renderPage({
   drafts?: PageDraftStore;
 } = {}) {
   const saved = vi.fn();
+  const createComment = vi.fn();
   // Each render keeps its own drafts unless a test shares a store: never the app's.
   const store = drafts ?? createPageDraftStore();
   function Harness() {
@@ -168,11 +171,11 @@ function renderPage({
       <PageDraftsProvider store={store}>
       <PageComponentRegistryProvider registry={registry}>
         <ProjectDocumentView
-          commentState={NO_COMMENTS}
+          commentState={commentState}
           doc={shown}
           error=""
           lookup={new Map()}
-          onCreateComment={vi.fn()}
+          onCreateComment={createComment}
           onFollowWikiLink={vi.fn()}
           onOpenTicket={vi.fn()}
           onReplyComment={vi.fn()}
@@ -192,7 +195,7 @@ function renderPage({
       </PageDraftsProvider>
     );
   }
-  return { ...render(<Harness />), saved };
+  return { ...render(<Harness />), saved, createComment };
 }
 
 const sharedDrafts = createPageDraftStore();
@@ -209,6 +212,102 @@ describe("Nerve Center page", () => {
   afterEach(() => {
     cleanup();
     while (cleanups.length) cleanups.pop()!();
+  });
+
+  it.each(["open", "legacy", "resolved", "drifted"])("keeps section 7 isolated with review state %s", (state) => {
+    const text = ["# Pilot", ...Array.from({ length: 5 }, (_, i) => "## Part " + (i + 1)),
+      "## Risks and mitigations", "Risk assessment. ".repeat(300), "Check the timeline",
+      "## Open questions for Owner", "Decisions for review"].join("\n");
+    const doc = briefDoc({ title: "Pilot", kind: "plans", section: "plans", status: "draft", content: text, body: text });
+    const quote = state === "drifted" ? "Removed text" : "Check the timeline";
+    const comment = {
+      id: "note", quote, quote_offset: state === "legacy" ? null : text.indexOf(quote), anchor: "selection", body: "Check this",
+      author: { type: "user", id: "reviewer" }, created_at: 1, updated_at: 1, round: 1,
+      resolved: state === "resolved", drifted: state === "drifted", replies: [],
+    };
+    renderPage({ doc, commentState: { ...NO_COMMENTS, result: {
+      project_id: "project", kind: doc.kind, path: doc.path, slug: doc.slug,
+      round: 1, comments: [comment], open_count: comment.resolved ? 0 : 1,
+    } } });
+    const toc = within(screen.getByRole("navigation", { name: "Table of Contents" }));
+    fireEvent.click(toc.getByTitle("Open questions for Owner"));
+    expect(screen.getByText(/Decisions for review/)).toBeTruthy();
+    expect(screen.queryByText(/Risk assessment/)).toBeNull();
+    if (state === "open" || state === "legacy") {
+      fireEvent.click(screen.getByRole("button", { name: /^Review/ }));
+      fireEvent.click(screen.getByRole("button", { name: "Pin" }));
+      expect(screen.getByText(/Risk assessment/)).toBeTruthy();
+      expect(screen.queryByText(/Decisions for review/)).toBeNull();
+      fireEvent.click(toc.getByTitle("Open questions for Owner"));
+      expect(screen.queryByText(/Risk assessment/)).toBeNull();
+    }
+  });
+
+  it("keeps the selected section when changing reading mode in either direction", () => {
+    const text = ["# Pilot", "## Start", "Pilot goals. ".repeat(350), "## Risks", "Risk register",
+      "## Decisions", "Decisions for review"].join("\n\n");
+    renderPage({ doc: briefDoc({ title: "Pilot", kind: "plans", section: "plans", content: text, body: text }) });
+    const modes = within(screen.getByRole("group", { name: "Reading mode" }));
+    const toc = within(screen.getByRole("navigation", { name: "Table of Contents" }));
+    expect(modes.getByRole("button", { name: "Sectioned", pressed: true })).toBeTruthy();
+    fireEvent.click(toc.getByTitle("Decisions"));
+    expect(screen.queryByText(/Risk register/)).toBeNull();
+    fireEvent.click(modes.getByText("Continuous"));
+    expect(toc.getByTitle("Decisions").getAttribute("aria-current")).toBe("location");
+    expect(screen.getByText(/Risk register/)).toBeTruthy();
+    expect(screen.getByText(/Pilot goals/)).toBeTruthy();
+    expect(screen.queryByRole("navigation", { name: "Chapter navigation" })).toBeNull();
+    fireEvent.click(toc.getByTitle("Risks"));
+    fireEvent.click(modes.getByText("Sectioned"));
+    expect(toc.getByTitle("Risks").getAttribute("aria-current")).toBe("location");
+    expect(screen.getByText(/Risk register/)).toBeTruthy();
+    expect(screen.queryByText(/Decisions for review/)).toBeNull();
+    expect(screen.queryByText(/Pilot goals/)).toBeNull();
+  });
+
+  it("keeps short pages continuous by default and allows distinct sections", () => {
+    const text = "# Pilot\n\n## One\n\nFirst section\n\n## Two\n\nSecond section";
+    renderPage({ doc: briefDoc({ title: "Pilot", content: text, body: text }) });
+    expect(screen.getByRole("button", { name: "Continuous", pressed: true })).toBeTruthy();
+    expect(screen.getByText(/Second section/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Sectioned" }));
+    expect(screen.queryByText(/Second section/)).toBeNull();
+  });
+
+  it("omits the reading mode when there is only one chapter", () => {
+    const text = "# Pilot\n\n## One\n\nFirst section\n\n### Detail\n\nBody";
+    renderPage({ doc: briefDoc({ title: "Pilot", content: text, body: text }) });
+    expect(screen.queryByRole("group", { name: "Reading mode" })).toBeNull();
+  });
+
+  it("gives standalone subsections a parent link outside the authored comment text", () => {
+    const text = ["# Close brief", "## Overview", "A paragraph. ".repeat(400),
+      "## Collections", "### Home", "One.", "### Plans", "Two."].join("\n");
+    const { container } = renderPage({doc: briefDoc({ content: text, body: text })});
+    const toc = within(screen.getByRole("navigation", { name: "Table of Contents" }));
+    fireEvent.click(toc.getByRole("button", { name: "Collections" }));
+    const index = within(screen.getByRole("navigation", { name: "Collections chapters" }));
+    fireEvent.click(index.getByRole("button", { name: "Home" }));
+    fireEvent.click(index.getByRole("button", { name: "Read section Home" }));
+    const path = container.querySelector<HTMLElement>(".nr-section-path")!;
+    expect(path.textContent).toContain("2.1");
+    expect(container.querySelector(".lens-page-reader-body")?.textContent).not.toContain("Collections");
+    fireEvent.click(within(path).getByRole("button", { name: "Collections" }));
+    expect(screen.getByRole("navigation", { name: "Collections chapters" })).toBeTruthy();
+    expect(container.querySelector(".nr-section-path")).toBeNull();
+  });
+
+  it("anchors an explicit review note to the chapter where the draft began", () => {
+    const text = "# Pilot\n\n## First chapter\n\nIntro\n\n## Second chapter\n\nBody";
+    const { createComment } = renderPage({ doc: briefDoc({ title: "Pilot", kind: "plans", status: "draft",
+      section: "plans", content: text, body: text }) });
+    fireEvent.click(screen.getByRole("button", { name: "Review" }));
+    fireEvent.change(screen.getByPlaceholderText("Add a note to this section…"), { target: { value: "Review that" } });
+    expect(createComment).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Add note" }));
+    expect(createComment).toHaveBeenCalledWith(expect.objectContaining({
+      quote: "First chapter", quoteOffset: text.indexOf("First chapter"),
+    }), "Review that");
   });
 
   it("C-044/C-045: draws Markdown through the renderer and components from the registry, with their source lines", () => {
@@ -295,11 +394,13 @@ describe("Nerve Center page", () => {
 
   it("C-047: the components outline names the plugin that draws each component", () => {
     const { container } = renderPage();
-    const toggle = screen.getByRole("button", { name: /Components/ });
+    fireEvent.click(screen.getByRole("button", { name: "Page options" }));
+    const toggle = screen.getByRole("button", { name: /Inspect components/ });
     expect(toggle.getAttribute("aria-pressed")).toBe("false");
     expect(screen.queryByText("<TicketClose> · Action Board")).toBeNull();
     fireEvent.click(toggle);
-    expect(toggle.getAttribute("aria-pressed")).toBe("true");
+    fireEvent.click(screen.getByRole("button", { name: "Page options" }));
+    expect(screen.getByRole("button", {name: /Inspect components/}).getAttribute("aria-pressed")).toBe("true");
     expect(container.querySelector('.lens-page-body')?.getAttribute("data-outline")).toBe("true");
     expect(screen.getByText("<TicketClose> · Action Board")).toBeTruthy();
     expect(screen.getByText("<MessagePM> · Action Board")).toBeTruthy();
@@ -340,7 +441,8 @@ describe("Nerve Center page", () => {
     expect(container.querySelector('[data-component="Quiet"]')).toBeNull();
     expect(actions.some((action) => action.block.tag === "Quiet")).toBe(false);
     expect(margins[margins.length - 1].blocks.some((block) => block.tag === "Quiet")).toBe(false);
-    fireEvent.click(screen.getByRole("button", { name: /Components/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Page options" }));
+    fireEvent.click(screen.getByRole("button", { name: /Inspect components/ }));
     const quiet = container.querySelector('[data-component="Quiet"]');
     expect(quiet?.getAttribute("data-state")).toBe("empty");
     expect(quiet?.textContent).toBe("<Quiet> · Action Board");
@@ -657,6 +759,7 @@ describe("Nerve Center page", () => {
     expect(home).toHaveBeenCalledTimes(1);
     rerender(view(briefDoc()));
     const actions = screen.getByRole("heading", { level: 1, name: "Close brief" }).closest("header")!;
+    fireEvent.click(within(actions).getByRole("button", { name: "Page options" }));
     fireEvent.click(within(actions).getByRole("button", { name: "Open in its own tab" }));
     expect(ownTab).toHaveBeenCalledTimes(1);
     expect(screen.queryByRole("button", { name: "Nerve Center" })).toBeNull();
@@ -942,8 +1045,52 @@ describe("Nerve Center page", () => {
     expect(await screen.findByRole("button", { name: "Load the newer version" })).toBeTruthy();
     // The hash the backend sent with the read is the one sent back.
     expect(writer.mock.calls[0][0].expectedSha256).toBe("read-hash");
-    fireEvent.click(screen.getByRole("button", { name: "Save and return to Read" }));
+    expect(screen.getByRole("button", { name: "Save and return to Read" }).hasAttribute("disabled")).toBe(true);
+    readProjectDocMock.mockResolvedValueOnce(briefDoc({ sha256: "c".repeat(64) }, "another version"));
+    fireEvent.click(screen.getByRole("button", { name: "Compare" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Replace saved page with my draft" }));
     expect((await screen.findByRole("alert")).textContent).toContain("This page is no longer there");
+  });
+
+  it("requires another comparison after a second editor saves during review and records the true predecessor", async () => {
+    const base = briefDoc({ sha256: "a".repeat(64) });
+    const drafts = createPageDraftStore();
+    const key = pageDraftKey(base.project_id, base.path);
+    let disk = briefDoc({ sha256: "b".repeat(64) }, "Other editor's first change");
+    const writer = vi.fn<ProjectPageWriter>(async input => {
+      if (input.expectedSha256 !== disk.sha256) throw new PageChangedError();
+      disk = briefDoc({ sha256: "d".repeat(64) }, input.content);
+      return disk;
+    });
+    readProjectDocMock.mockImplementation(async () => disk);
+    const { saved } = renderPage({ writer, doc: base, drafts });
+    fireEvent.click(screen.getByRole("button", { name: "Edit" }));
+    const editor = screen.getByLabelText("Page source") as HTMLTextAreaElement;
+    fireEvent.change(editor, { target: { value: "My original draft" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save and return to Read" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Compare" }));
+    const replace = { name: "Replace saved page with my draft" };
+    const first = await screen.findByRole("button", replace);
+    expect(screen.getByRole("region", { name: "On disk" }).textContent).toContain("Other editor's first change");
+    expect(screen.getByRole("region", { name: "Your draft" }).textContent).toContain("My original draft");
+    disk = briefDoc({ sha256: "c".repeat(64) }, "Other editor's second change");
+    fireEvent.click(first);
+    await screen.findByRole("button", { name: "Compare" });
+    expect(writer.mock.calls[1][0].expectedSha256).toBe("b".repeat(64));
+    expect(screen.queryByRole("button", replace)).toBeNull();
+    expect(editor.value).toBe("My original draft");
+    expect(saved).not.toHaveBeenCalled();
+    expect(disk.content).toBe("Other editor's second change");
+    fireEvent.click(screen.getByRole("button", { name: "Compare" }));
+    await screen.findByRole("button", replace);
+    fireEvent.change(editor, { target: { value: "My merged draft" } });
+    expect(screen.queryByRole("button", replace)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Compare" }));
+    fireEvent.click(await screen.findByRole("button", replace));
+    await waitFor(() => expect(saved).toHaveBeenCalledTimes(1));
+    expect(disk.content).toBe("My merged draft");
+    expect(drafts.receipts(key)).toEqual([{ replaced: "c".repeat(64), doc: disk }]);
+    expect(drafts.get(key)).toBeUndefined();
   });
 
   it("C-048: with no writer the page is read-only (no Edit)", () => {
@@ -990,22 +1137,28 @@ describe("Nerve Center page", () => {
   });
 });
 
-describe("checkThenWritePage (until the backend guard lands)", () => {
+describe("checkThenWritePage (guarded compatibility writer)", () => {
   beforeEach(() => vi.clearAllMocks());
 
   it("refuses when the file changed since it was opened, and writes when it did not", async () => {
-    readProjectDocMock.mockResolvedValue({ content: "newer" });
+    const identity = { project_id: "p", kind: "docs", slug: "s" };
+    readProjectDocMock.mockResolvedValue({ ...identity, content: "newer", sha256: await sha256Hex("newer") });
     await expect(
       checkThenWritePage({ projectId: "p", kind: "docs", slug: "s", content: "mine", expectedSha256: await sha256Hex("older") }),
     ).rejects.toBeInstanceOf(PageChangedError);
     expect(writeProjectDocMock).not.toHaveBeenCalled();
 
-    readProjectDocMock.mockResolvedValue({ content: "older" });
+    readProjectDocMock.mockResolvedValue({ ...identity, content: "older" });
+    await expect(checkThenWritePage({
+      projectId: "p", kind: "docs", slug: "s", content: "mine", expectedSha256: await sha256Hex("older"),
+    })).rejects.toBeInstanceOf(PageChangedError);
+    expect(writeProjectDocMock).not.toHaveBeenCalled();
+    readProjectDocMock.mockResolvedValue({ ...identity, content: "older", sha256: await sha256Hex("older") });
     writeProjectDocMock.mockResolvedValue({ content: "mine" });
     await act(async () => {
       await checkThenWritePage({ projectId: "p", kind: "docs", slug: "s", content: "mine", expectedSha256: await sha256Hex("older") });
     });
-    expect(writeProjectDocMock).toHaveBeenCalledWith("p", "docs", "s", "mine");
+    expect(writeProjectDocMock).toHaveBeenCalledWith("p", "docs", "s", "mine", { expected_sha256: await sha256Hex("older") });
   });
 });
 
@@ -1148,23 +1301,24 @@ describe("C-043: Mark read on a page", () => {
       listProjectPageReads: async () => ({ project_id: "project-1", reads }),
       markProjectPageRead,
     });
-    const toggle = await screen.findByRole("button", { name: "Mark read" });
+    const toggle = await screen.findByRole("button", { name: "Mark as read" });
     expect(toggle.getAttribute("aria-pressed")).toBe("false");
-    expect(toggle.textContent).toBe("Mark read");
+    expect(toggle.textContent).toBe("Mark as read");
     fireEvent.click(toggle);
-    await waitFor(() => expect(screen.getByRole("button", { name: "Mark read" }).getAttribute("aria-pressed")).toBe("true"));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Mark as read" }).getAttribute("aria-pressed")).toBe("true"));
     expect(markProjectPageRead).toHaveBeenLastCalledWith("project-1", PATH, true);
     // The section's chip reads the receipts again too.
     await waitFor(() => expect(screen.getByTestId("section-chip").textContent).toBe("read"));
-    expect(screen.getByRole("button", { name: "Mark read" }).textContent).toBe("Read");
+    expect(screen.getByRole("button", { name: "Mark as read" }).textContent).toBe("Read");
     // A quiet "✓ Read" mark, not the pressed look of the Read / Edit switch.
-    const mark = screen.getByRole("button", { name: "Mark read" });
+    const mark = screen.getByRole("button", { name: "Mark as read" });
     expect(mark.className).toBe("lens-page-read-mark");
     expect(mark.querySelector("svg")).not.toBeNull();
-    // Still one "Read" beside Edit: the read toggle is named Mark read in both states.
-    expect(screen.getAllByRole("button", { name: "Read" })).toHaveLength(1);
-    fireEvent.click(screen.getByRole("button", { name: "Mark read" }));
-    await waitFor(() => expect(screen.getByRole("button", { name: "Mark read" }).getAttribute("aria-pressed")).toBe("false"));
+    // While reading, Edit is the only mode switch.
+    expect(screen.queryByRole("button", { name: "Read" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Edit" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Mark as read" }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Mark as read" }).getAttribute("aria-pressed")).toBe("false"));
     expect(markProjectPageRead).toHaveBeenLastCalledWith("project-1", PATH, false);
   });
 
@@ -1181,14 +1335,14 @@ describe("C-043: Mark read on a page", () => {
       changed = true;
       return briefDoc({ sha256: "new", updated_at: Date.now() }, input.content);
     });
-    const toggle = await screen.findByRole("button", { name: "Mark read" });
+    const toggle = await screen.findByRole("button", { name: "Mark as read" });
     await waitFor(() => expect(toggle.getAttribute("aria-pressed")).toBe("true"));
     fireEvent.click(screen.getByRole("button", { name: "Edit" }));
     fireEvent.change(screen.getByLabelText("Page source"), { target: { value: `${BRIEF}\nNew revision.` } });
     fireEvent.click(screen.getByRole("button", { name: "Save and return to Read" }));
     await waitFor(() => expect(screen.queryByLabelText("Page source")).toBeNull());
-    await waitFor(() => expect(screen.getByRole("button", { name: "Mark read" }).getAttribute("aria-pressed")).toBe("false"));
-    expect(screen.getByRole("button", { name: "Mark read" }).getAttribute("data-read-state")).toBe("changed");
+    await waitFor(() => expect(screen.getByRole("button", { name: "Mark as read" }).getAttribute("aria-pressed")).toBe("false"));
+    expect(screen.getByRole("button", { name: "Mark as read" }).getAttribute("data-read-state")).toBe("changed");
     expect(markProjectPageRead).not.toHaveBeenCalled();
   });
 
@@ -1200,14 +1354,14 @@ describe("C-043: Mark read on a page", () => {
       }),
       markProjectPageRead: vi.fn(async () => ({ read: null })),
     });
-    const toggle = await screen.findByRole("button", { name: "Mark read" });
+    const toggle = await screen.findByRole("button", { name: "Mark as read" });
     expect(toggle.getAttribute("aria-pressed")).toBe("false");
     expect(toggle.getAttribute("data-read-state")).toBe("changed");
     cleanup();
     renderWithReads({ listProjectPageReads: async () => ({ project_id: "project-1", reads: [] }) });
     await screen.findByRole("heading", { level: 1, name: "Close brief" });
     await act(async () => {});
-    expect(screen.queryByRole("button", { name: "Mark read" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Mark as read" })).toBeNull();
   });
 });
 
@@ -1221,4 +1375,28 @@ describe("guardedWritePage (the pane's default Save)", () => {
     expect(writeProjectDocMock).toHaveBeenCalledWith("p", "docs", "s", "mine", { expected_sha256: "abc123" });
     expect(readProjectDocMock).not.toHaveBeenCalled();
   });
+});
+
+it("opens a long plan at its first chapter and navigates to a specific nested heading", () => {
+  const text = ["# Close brief", "## Approach", "Same agent. ".repeat(400), "## Migration", "### Phase 4", "Transfer without a rename"].join("\n");
+  renderPage({doc: briefDoc({ content: text, body: text })});
+  expect(screen.queryByText(/Transfer without/)).toBeNull();
+  const toc = screen.getByRole("navigation", { name: "Table of Contents" });
+  fireEvent.click(within(toc).getAllByText("Phase 4")[0]);
+  expect(screen.getByText(/Transfer without/)).toBeTruthy();
+  const nav = screen.getByRole("navigation", { name: "Chapter navigation" });
+  fireEvent.click(within(nav).getByText("Approach"));
+  expect(screen.queryByText(/Transfer without/)).toBeNull();
+});
+
+
+it("leaves the full page to the reader until a plan review is requested", () => {
+  const doc = { ...briefDoc(), kind: "plans", status: "draft", content: "# Pilot", body: "# Pilot", section: "plans" };
+  renderPage({ doc, onOpenNerveHome: vi.fn() });
+  const review = screen.getByRole("button", { name: "Review" });
+  expect(screen.queryByText(/Plan review · Round/)).toBeNull();
+  fireEvent.click(review);
+  expect(screen.getByText(/Plan review · Round/)).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Close review" }));
+  expect(screen.queryByText(/Plan review · Round/)).toBeNull();
 });

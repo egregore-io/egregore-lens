@@ -3512,7 +3512,10 @@ def test_compact_terminal_persisted_across_reader_eviction_before_first_status_a
             r.expected_node = node
         return r
 
-    active_reader = [_make_reader("node-a")]
+    # Local ObserveReader sessions use node=None (non-empty peer nodes route via
+    # remote HTTP POST /api/conversation/compact, covered in test_t1084_remote_slices23.py).
+    # Cross-scope polls with node="node-b" still assert expected_node verification.
+    active_reader = [_make_reader()]
     backend = _command_backend(monkeypatch, active_reader[0])
 
     async def _dynamic_session_reader(*args, **kwargs):
@@ -3529,7 +3532,6 @@ def test_compact_terminal_persisted_across_reader_eviction_before_first_status_a
                 agentId="a_osprey",
                 sessionId="s_osprey",
                 expectedGatewayUrl="http://localhost:19999",
-                node="node-a",
                 clientCommandId="cid-evict-done",
             ),
             object(),
@@ -3549,7 +3551,7 @@ def test_compact_terminal_persisted_across_reader_eviction_before_first_status_a
         evicted_reader = active_reader[0]
         evicted_reader.live = False
         evicted_reader.release_buffers()
-        active_reader[0] = _make_reader("node-a")
+        active_reader[0] = _make_reader()
         del evicted_reader
         gc.collect()
 
@@ -3572,7 +3574,7 @@ def test_compact_terminal_persisted_across_reader_eviction_before_first_status_a
                     name="osprey",
                     agentId="a_osprey",
                     sessionId="s_osprey",
-                    expectedGatewayUrl="http://localhost:19999",
+                    expectedGatewayUrl="http://localhost:29999",
                     clientCommandId="cid-evict-done",
                 ),
                 object(),
@@ -3585,7 +3587,6 @@ def test_compact_terminal_persisted_across_reader_eviction_before_first_status_a
                 agentId="a_osprey",
                 sessionId="s_osprey",
                 expectedGatewayUrl="http://localhost:19999",
-                node="node-a",
                 clientCommandId="cid-evict-done",
             ),
             object(),
@@ -3601,7 +3602,6 @@ def test_compact_terminal_persisted_across_reader_eviction_before_first_status_a
                 agentId="a_osprey",
                 sessionId="s_osprey",
                 expectedGatewayUrl="http://localhost:19999",
-                node="node-a",
                 clientCommandId="cid-evict-refused",
             ),
             object(),
@@ -3621,7 +3621,7 @@ def test_compact_terminal_persisted_across_reader_eviction_before_first_status_a
         evicted2 = active_reader[0]
         evicted2.live = False
         evicted2.release_buffers()
-        active_reader[0] = _make_reader("node-a")
+        active_reader[0] = _make_reader()
         del evicted2
         gc.collect()
 
@@ -3631,7 +3631,6 @@ def test_compact_terminal_persisted_across_reader_eviction_before_first_status_a
                 agentId="a_osprey",
                 sessionId="s_osprey",
                 expectedGatewayUrl="http://localhost:19999",
-                node="node-a",
                 clientCommandId="cid-evict-refused",
             ),
             object(),
@@ -3647,7 +3646,6 @@ def test_compact_terminal_persisted_across_reader_eviction_before_first_status_a
                 agentId="a_osprey",
                 sessionId="s_osprey",
                 expectedGatewayUrl="http://localhost:19999",
-                node="node-a",
                 clientCommandId="cid-pending-node",
             ),
             object(),
@@ -3678,7 +3676,6 @@ def test_compact_terminal_persisted_across_reader_eviction_before_first_status_a
                 agentId="a_osprey",
                 sessionId="s_osprey",
                 expectedGatewayUrl="http://localhost:19999",
-                node="node-a",
                 clientCommandId="cid-pending-node",
             ),
             object(),
@@ -3689,7 +3686,7 @@ def test_compact_terminal_persisted_across_reader_eviction_before_first_status_a
         # 3b. In-flight terminal publication keeps reader non-evictable until backend persists result.
         import threading
 
-        active_reader[0] = _make_reader("node-a")
+        active_reader[0] = _make_reader()
         entered_publish = threading.Event()
         release_publish = threading.Event()
         orig_record_terminal = backend._record_compact_terminal_result
@@ -3707,7 +3704,6 @@ def test_compact_terminal_persisted_across_reader_eviction_before_first_status_a
                 agentId="a_osprey",
                 sessionId="s_osprey",
                 expectedGatewayUrl="http://localhost:19999",
-                node="node-a",
                 clientCommandId="cid-inflight-publish",
             ),
             object(),
@@ -3742,7 +3738,7 @@ def test_compact_terminal_persisted_across_reader_eviction_before_first_status_a
         assert pub_reader.is_evictable() is True
         pub_reader.live = False
         pub_reader.release_buffers()
-        active_reader[0] = _make_reader("node-a")
+        active_reader[0] = _make_reader()
         del pub_reader
         gc.collect()
         pub_res = await backend.compact_status(
@@ -3751,7 +3747,6 @@ def test_compact_terminal_persisted_across_reader_eviction_before_first_status_a
                 agentId="a_osprey",
                 sessionId="s_osprey",
                 expectedGatewayUrl="http://localhost:19999",
-                node="node-a",
                 clientCommandId="cid-inflight-publish",
             ),
             object(),
@@ -3765,7 +3760,7 @@ def test_compact_terminal_persisted_across_reader_eviction_before_first_status_a
         #     compact_status polling BEFORE the callback returns MUST still recover the
         #     exact terminal result instead of degrading to "uncertain", and cleanup runs
         #     once the callback finishes.
-        rot_reader = _make_reader("node-a")
+        rot_reader = _make_reader()
         active_reader[0] = rot_reader
         backend._observers._readers[("http://localhost:19999", "a_osprey", "s_osprey")] = rot_reader
         backend._control_scope = ("http://localhost:19999", "local")
@@ -3784,7 +3779,6 @@ def test_compact_terminal_persisted_across_reader_eviction_before_first_status_a
                 agentId="a_osprey",
                 sessionId="s_osprey",
                 expectedGatewayUrl="http://localhost:19999",
-                node="node-a",
                 clientCommandId="cid-cred-rotate-publish",
             ),
             object(),
@@ -3814,7 +3808,7 @@ def test_compact_terminal_persisted_across_reader_eviction_before_first_status_a
         assert backend._session_source_generation == gen_before_rotate
         assert getattr(rot_reader, "_buffers_released", False) is True
         # Fresh replacement reader is active for the rotated token.
-        active_reader[0] = _make_reader("node-a")
+        active_reader[0] = _make_reader()
 
         # Poll BEFORE callback returns: must still recover exact "done" (NOT "uncertain").
         rot_res = await backend.compact_status(
@@ -3823,7 +3817,6 @@ def test_compact_terminal_persisted_across_reader_eviction_before_first_status_a
                 agentId="a_osprey",
                 sessionId="s_osprey",
                 expectedGatewayUrl="http://localhost:19999",
-                node="node-a",
                 clientCommandId="cid-cred-rotate-publish",
             ),
             object(),
@@ -3870,7 +3863,7 @@ def test_compact_terminal_persisted_across_reader_eviction_before_first_status_a
                 "refused",
             ),
         ):
-            race_reader = _make_reader("node-a")
+            race_reader = _make_reader()
             active_reader[0] = race_reader
             race_entered = threading.Event()
             race_release = threading.Event()
@@ -3887,7 +3880,6 @@ def test_compact_terminal_persisted_across_reader_eviction_before_first_status_a
                     agentId="a_osprey",
                     sessionId="s_osprey",
                     expectedGatewayUrl="http://localhost:19999",
-                    node="node-a",
                     clientCommandId=race_cid,
                 ),
                 object(),
@@ -3905,7 +3897,7 @@ def test_compact_terminal_persisted_across_reader_eviction_before_first_status_a
             # and `reader.command_result(race_cid)` is None.
             backend._pop_compact_pending(race_cid)
             race_reader.release_buffers()
-            active_reader[0] = _make_reader("node-a")
+            active_reader[0] = _make_reader()
 
             # Trigger the exact race window: AFTER the initial `_saved_disposition_result()`
             # saw non-terminal state, release the callback right before `disp_reader.command_result`
@@ -3926,7 +3918,6 @@ def test_compact_terminal_persisted_across_reader_eviction_before_first_status_a
                     agentId="a_osprey",
                     sessionId="s_osprey",
                     expectedGatewayUrl="http://localhost:19999",
-                    node="node-a",
                     clientCommandId=race_cid,
                 ),
                 object(),
@@ -3959,7 +3950,6 @@ def test_compact_terminal_persisted_across_reader_eviction_before_first_status_a
                 agentId="a_osprey",
                 sessionId="s_osprey",
                 expectedGatewayUrl="http://localhost:19999",
-                node="node-a",
                 clientCommandId="cid-pre-queue-timeout",
             ),
             object(),
@@ -3972,7 +3962,6 @@ def test_compact_terminal_persisted_across_reader_eviction_before_first_status_a
                 agentId="a_osprey",
                 sessionId="s_osprey",
                 expectedGatewayUrl="http://localhost:19999",
-                node="node-a",
                 clientCommandId="cid-pre-queue-timeout",
             ),
             object(),

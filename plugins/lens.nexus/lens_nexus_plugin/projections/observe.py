@@ -1216,10 +1216,16 @@ class ObserveReader:
             logger.exception("nexus stream mutation emit failed for %s", self.name)
 
     def update_headers(self, headers: dict[str, str]) -> None:
-        """Update WS/HTTP auth headers in place on routine token rotation."""
+        """Update WS/HTTP auth headers in place on routine token rotation and push
+        in-band `auth.refresh` over an open WS so Gateway's CommandQueueHub rotates
+        before the previous bearer expires (T-1342)."""
         updated = dict(headers)
         self._headers = updated
         self._recording_headers = dict(updated)
+        new_bearer = _extract_bearer_token(updated)
+        if new_bearer and new_bearer != getattr(self, "_last_connect_bearer", None):
+            self._pending_auth_refresh_bearer = new_bearer
+            self._wake_input_sender()
 
     def stop(self) -> None:
         active = getattr(self, "_source_active", None)
@@ -2387,6 +2393,7 @@ class ObserveReader:
                     "observe websocket for %s reattaching without cursor: %s",
                     self.name, err,
                 )
+                self._emit_mutation({"op": "cursor_reset"})
                 continue
             except aiohttp.WSServerHandshakeError as err:
                 self.live = False
@@ -2472,6 +2479,8 @@ class ObserveReader:
         try:
             connect_headers = dict(self._headers)
             self._last_connect_bearer = _extract_bearer_token(connect_headers)
+            self._pending_auth_refresh_bearer = None
+            self._inflight_auth_refresh_bearer = None
             async with aiohttp.ClientSession(headers=connect_headers) as session:
                 async with session.ws_connect(
                     url,
@@ -2952,6 +2961,15 @@ class ObserveReader:
             input_queue.set_asyncio_wake(loop, wake)
         try:
             while not self._stop.is_set():
+                refresh_bearer = getattr(self, "_pending_auth_refresh_bearer", None)
+                if isinstance(refresh_bearer, str) and refresh_bearer:
+                    self._pending_auth_refresh_bearer = None
+                    if refresh_bearer != getattr(self, "_last_connect_bearer", None):
+                        self._inflight_auth_refresh_bearer = refresh_bearer
+                        await ws.send_str(
+                            json.dumps({"t": "auth.refresh", "bearer": refresh_bearer})
+                        )
+                        continue
                 if require_binding and not self._has_verified_captured_binding():
                     ready = getattr(self, "_ws_binding_ready", None)
                     if isinstance(ready, asyncio.Event) and not ready.is_set():
@@ -3591,6 +3609,15 @@ class ObserveReader:
         if (
             isinstance(event, dict)
             and event.get("type") == "CUSTOM"
+            and event.get("name") == "nexus.delivery_status"
+        ):
+            value = event.get("value")
+            if isinstance(value, dict):
+                self._emit_mutation({"op": "delivery_status", "delivery": value})
+            return
+        if (
+            isinstance(event, dict)
+            and event.get("type") == "CUSTOM"
             and event.get("name") in ("nexus.compaction", "nexus.activity")
         ):
             value = event.get("value")
@@ -3852,6 +3879,15 @@ class ObserveReader:
                         "frame": dict(event),
                     }
                 )
+                return
+            if frame_t == "auth.refresh.ack":
+                inflight = getattr(self, "_inflight_auth_refresh_bearer", None)
+                if isinstance(inflight, str) and inflight:
+                    self._last_connect_bearer = inflight
+                self._inflight_auth_refresh_bearer = None
+                return
+            if frame_t == "auth.refresh.err":
+                self._inflight_auth_refresh_bearer = None
                 return
             if frame_t in (
                 "input.ack", "input.err", "steer.ack", "steer.err",

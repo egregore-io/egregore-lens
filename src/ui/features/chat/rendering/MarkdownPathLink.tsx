@@ -8,7 +8,7 @@ import {
   type MouseEvent,
   type ReactNode,
 } from "react";
-import { Check, Copy, ExternalLink, Globe, PanelRight } from "lucide-react";
+import { Check, Copy, ExternalLink, Globe, PanelRight, ChartColumn, FileText, ListChecks } from "lucide-react";
 import {
   Button,
   HoverCard,
@@ -21,10 +21,30 @@ import { toast } from "@/stores/toasts";
 import { requestBrowserUrlOpen } from "@/stores/workbench/browser";
 import { isPhoneWorkbench, setPhoneFilesDrawer } from "@/stores/workbench/layout/phoneFilesDrawer";
 import { useLayoutPortOptional } from "@/stores/workbench/layout/layoutStore";
+import { useNavigationOptional } from "@/stores/workbench/navigation/NavigationProvider";
 import { surfaceIdsInTree } from "@/ui/workbench/protocol";
 import { requestPaneActivation } from "@/ui/workbench/routing";
 import { BROWSER_SURFACE_ID } from "@/ui/features/browser/browserSurface";
-import { FileChip } from "@/ui/features/references/chips/kindChips";
+import {
+  formatProjectPageLink,
+  humanizeProjectPageSlug,
+  openProjectPageInNerveCenter,
+  parseProjectPageHref,
+  projectPageKindLabel,
+  type ProjectPageLinkTarget,
+} from "@/ui/features/projects/projectPageLink";
+import {
+  formatCommitLink,
+  parseCommitHref,
+} from "@/ui/features/projects/commitUri";
+import {
+  formatSymbolLink,
+  parseSymbolHref,
+} from "@/ui/features/projects/symbolUri";
+import { useProjectPageTitle } from "@/ui/features/projects/projectPageTitle";
+import { CommitReferenceChip, FileChip, ReferenceMenu, SymbolReferenceChip } from "@/ui/features/references/chips/kindChips";
+import { ReferenceChip } from "@/ui/features/references/chips/ReferenceChip";
+import { dismissAllReferencePeeks } from "@/ui/features/references/chips/ReferencePeek";
 import {
   exactLocalFileCandidates,
   parseLocalFileLink,
@@ -65,6 +85,90 @@ type MarkdownAnchorProps = ComponentPropsWithoutRef<"a"> & {
   webLinkTarget?: MarkdownWebLinkTarget;
 };
 
+const RAW_RELATIVE_PROJECT_PAGE_RE = /^(?:\.?\/)?(?:plans|docs|reports)\/[^\s]+$/i;
+
+function ProjectPageLinkChip({
+  projectPage,
+  written,
+  href,
+  className,
+  trailingPunct,
+  onClick,
+  onAuxClick,
+  onMouseDown,
+}: {
+  projectPage: ProjectPageLinkTarget;
+  written: string;
+  href?: string;
+  className?: string;
+  trailingPunct?: string;
+  onClick?: MarkdownAnchorProps["onClick"];
+  onAuxClick?: MarkdownAnchorProps["onAuxClick"];
+  onMouseDown?: MarkdownAnchorProps["onMouseDown"];
+}) {
+  const navigation = useNavigationOptional();
+  const canonical = formatProjectPageLink(projectPage);
+  const isRawRef = /^lens:\/\//i.test(written) || RAW_RELATIVE_PROJECT_PAGE_RE.test(written);
+  const authored = isRawRef ? undefined : written;
+  const resolvedTitle = useProjectPageTitle(authored ? null : projectPage);
+  const displayLabel = authored ?? resolvedTitle ?? humanizeProjectPageSlug(projectPage.slug);
+  const Icon =
+    projectPage.kind === "reports"
+      ? ChartColumn
+      : projectPage.kind === "plans"
+        ? ListChecks
+        : FileText;
+  const docKind =
+    projectPage.kind === "reports"
+      ? "report"
+      : projectPage.kind === "plans"
+        ? "plan"
+        : "brief";
+  const activateProjectPage = (event: MouseEvent<HTMLElement>) => {
+    onClick?.(event as MouseEvent<HTMLAnchorElement>);
+    if (event.defaultPrevented) return;
+    event.preventDefault();
+    event.stopPropagation();
+    dismissAllReferencePeeks();
+    openProjectPageInNerveCenter(projectPage, navigation);
+  };
+  return (
+    <>
+      <ReferenceMenu
+        source={{ kind: "project-page", target: projectPage }}
+        link={canonical}
+        id={canonical}
+        idLabel="Copy link"
+      >
+        <ReferenceChip
+          as="a"
+          kind="file"
+          written={written}
+          label={displayLabel}
+          data-document-kind={docKind}
+          data-lens-project-page-link={canonical}
+          mark={<Icon className="lens-refchip-icon" aria-hidden="true" strokeWidth={1.75} />}
+          description={`${projectPageKindLabel(projectPage.kind)} · Nerve Center`}
+          className={["lens-markdown-link lens-markdown-link-local lens-markdown-link-project-page", className]
+            .filter(Boolean)
+            .join(" ")}
+          href={href ?? canonical}
+          onClick={activateProjectPage}
+          onAuxClick={(event: MouseEvent<HTMLElement>) => {
+            onAuxClick?.(event as MouseEvent<HTMLAnchorElement>);
+            if (event.button === 1) activateProjectPage(event);
+          }}
+          onMouseDown={(event: MouseEvent<HTMLElement>) => {
+            onMouseDown?.(event as MouseEvent<HTMLAnchorElement>);
+            if (event.button === 1) event.preventDefault();
+          }}
+        />
+      </ReferenceMenu>
+      {trailingPunct}
+    </>
+  );
+}
+
 export function MarkdownPathLink({
   children,
   className,
@@ -86,6 +190,53 @@ export function MarkdownPathLink({
   const [copiedLink, setCopiedLink] = useState(false);
   const trailingPunct = sanitizeTrailingPathPunctuation(rawTrailingPunct);
   const safeRawTrailing = sanitizeTrailingPathPunctuation(rawTrailing);
+  const projectPage = parseProjectPageHref(href);
+  if (projectPage) {
+    const canonical = formatProjectPageLink(projectPage);
+    const written = textFromChildren(children).trim() || canonical;
+    return (
+      <ProjectPageLinkChip
+        projectPage={projectPage}
+        written={written}
+        href={href}
+        className={className}
+        trailingPunct={trailingPunct}
+        onClick={onClick}
+        onAuxClick={onAuxClick}
+        onMouseDown={onMouseDown}
+      />
+    );
+  }
+  const commit = parseCommitHref(href);
+  if (commit) {
+    const canonical = formatCommitLink(commit);
+    const written = textFromChildren(children).trim() || canonical;
+    return (
+      <CommitReferenceChip
+        commit={commit}
+        written={written}
+        href={href}
+        className={className}
+      />
+    );
+  }
+  const symbol = parseSymbolHref(href);
+  if (symbol) {
+    const canonical = formatSymbolLink(symbol);
+    const written = textFromChildren(children).trim() || canonical;
+    return (
+      <SymbolReferenceChip
+        symbol={symbol}
+        written={written}
+        href={href}
+        className={className}
+        trailingPunct={trailingPunct}
+        onClick={onClick as ((event: MouseEvent<HTMLElement>) => void) | undefined}
+        onAuxClick={onAuxClick as ((event: MouseEvent<HTMLElement>) => void) | undefined}
+        onMouseDown={onMouseDown as ((event: MouseEvent<HTMLElement>) => void) | undefined}
+      />
+    );
+  }
   const target = parseLocalFileLink({
     documentPath: linkOptions.documentPath,
     href,

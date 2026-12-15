@@ -208,18 +208,27 @@ def workspace_tree_payload(
     root = resolve_workspace_path(path, cwd, default_cwd or os.getcwd())
     depth_limit = max(
         0,
-        min(int(max_depth or _WORKSPACE_TREE_DEFAULT_MAX_DEPTH), _WORKSPACE_TREE_MAX_DEPTH),
+        min(
+            int(_WORKSPACE_TREE_DEFAULT_MAX_DEPTH if max_depth is None else max_depth),
+            _WORKSPACE_TREE_MAX_DEPTH,
+        ),
     )
     item_limit = max(
         1,
-        min(int(max_items or _WORKSPACE_TREE_DEFAULT_MAX_ITEMS), _WORKSPACE_TREE_MAX_ITEMS),
+        min(
+            int(_WORKSPACE_TREE_DEFAULT_MAX_ITEMS if max_items is None else max_items),
+            _WORKSPACE_TREE_MAX_ITEMS,
+        ),
     )
+    # Single-path existence probes (max_depth=0, max_items=1, e.g. .mockup-owner lookup)
+    # do not display VCS badges and should not spawn a synchronous `git status` subprocess.
+    skip_vcs = depth_limit == 0 and item_limit == 1
     git_root = root if root.is_dir() else root.parent
     node = _tree_node(
         root,
         max_depth=depth_limit,
         max_items=item_limit,
-        vcs=git_status_map(git_root),
+        vcs={} if skip_vcs else git_status_map(git_root),
     )
     return WorkspaceTreeResult(
         path=str(root),

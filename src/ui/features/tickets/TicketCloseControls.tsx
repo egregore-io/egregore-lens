@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
 import { Ban, CheckCircle2, RotateCcw, X } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { isOpaqueAgentId } from "@/lib/humanLabels";
 import { DialogFrame } from "@/ui/design/patterns";
 import { Button, Input } from "@/ui/design/primitives";
 import { isImeComposing } from "@/ui/design/utils/composerKeys";
@@ -19,16 +20,23 @@ function ownerHintText(owner: TicketOwnerResolution): string {
   switch (owner.status) {
     case "ready":
       return `Notifies ${owner.target.label}`;
-    case "loading":
-      return `Checking link for ${owner.owner}…`;
+    case "loading": {
+      const who = owner.displayName ?? (isOpaqueAgentId(owner.owner) ? "the assigned agent" : owner.owner);
+      return `Checking link for ${who}…`;
+    }
     case "person":
       return "Assigned to you";
     case "none":
       return "No owner assigned";
-    case "ambiguous":
-      return `Multiple links match ${owner.owner} — closes without notifying`;
-    case "unavailable":
-      return `${owner.owner} is not linked — closes without notifying`;
+    case "ambiguous": {
+      const who = owner.displayName ?? (isOpaqueAgentId(owner.owner) ? "the assigned agent" : owner.owner);
+      return `Multiple links match ${who} — closes without notifying`;
+    }
+    case "unavailable": {
+      const who = owner.displayName ?? (isOpaqueAgentId(owner.owner) ? "The assigned agent" : owner.owner);
+      const subject = who === "the assigned agent" ? "The assigned agent" : who;
+      return `${subject} is not linked — closes without notifying`;
+    }
   }
 }
 

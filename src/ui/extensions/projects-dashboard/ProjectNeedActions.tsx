@@ -7,6 +7,7 @@ import {
   InlineSubjectDiscussion,
   openReferenceOverlay,
   openTicketAnywhere,
+  ReferenceText,
   TaskDiscussionSummaries,
   ticketBrief,
   useOpenTaskTabOptional,
@@ -119,18 +120,24 @@ function DecisionActions({ row, body }: { row: ProjectsHomeNeed; body: Extract<P
   const sender = useDecisionCardSender(body.decision);
   const answer = (given: Parameters<typeof recordDecision>[1], label: string) => {
     const who = sender?.outcomeRecipientLabel;
+    const unreachable = sender?.outcomeUnreachableReason ?? null;
     const expected = {recipientKey: sender?.outcomeRecipientKey ?? null, purpose: "outcome" as const, revision: body.decision.revision + 1};
     const tell = async (): Promise<import("./projectDecisions").DecisionNotice> => {
       if (!sender) return {tone:"done",text:body.decision.ref + " recorded."};
       const result = await sender.send("", expected);
-      return result.ok ? {tone:"done",text:body.decision.ref + " recorded and accepted by the bus for " + who + "."}
+      return result.ok ? {tone:"done",text:body.decision.ref + " recorded and sent to " + who + "."}
         : {tone:"done",text:body.decision.ref + " recorded.",notification:{detail:result.message,retry:tell}};
     };
-    void recordNeed(row, label, () => recordDecision(body, given, ...(who ? [async () => { body.source.setNotice?.(await tell()); }] as const : [])));
+    const afterRecorded = who
+      ? [async () => { body.source.setNotice?.(await tell()); }] as const
+      : unreachable
+        ? [async () => { body.source.setNotice?.({ tone: "done", text: `${body.decision.ref} recorded. Not sent: ${unreachable}` }); }] as const
+        : [] as const;
+    void recordNeed(row, label, () => recordDecision(body, given, ...afterRecorded));
   };
   return (
       <>
-        {body.decision.context && <p>{body.decision.context}</p>}
+        {body.decision.context && <p><ReferenceText text={body.decision.context} projectId={body.decision.projectId} /></p>}
         <div className="project-need-options">
           {body.decision.options.map((option) => (
             <Button
@@ -332,7 +339,7 @@ export function ProjectNeedActions({ row }: { row: ProjectsHomeNeed }) {
     );
   }
   return <div className="project-need-detail">{content}
-    {body.kind === "decision" && <InlineSubjectDiscussion alias={body.decision.ref} subject={{
+    {body.kind === "decision" && <InlineSubjectDiscussion decisionAsker={body.decision.asker} alias={body.decision.ref} subject={{
       kind: "decision", decisionId: body.decision.id, alias: body.decision.ref, projectId: body.decision.projectId,
     }} />}
     {(body.kind === "ticket" || body.kind === "install") && (

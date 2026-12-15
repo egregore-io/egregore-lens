@@ -1,3 +1,6 @@
+import { pageChapters } from "../pageFormat/chapters";
+import { parsePage } from "../pageFormat/parse";
+import { pageBlockAnchors } from "../projectDocumentModel";
 import { describe, expect, it } from "vitest";
 import type { CommentFileOwnershipView, CommentThreadView } from "@/ports/comments/CommentsPort";
 import type { ParsedPage } from "../pageFormat/types";
@@ -137,4 +140,25 @@ describe("page owner (C-056)", () => {
     expect(ownerIsPageAuthor(none)).toBe(false);
     expect(ownerIsPageAuthor(null)).toBe(false);
   });
+});
+
+it("keeps the fourth stage destination and maps a relocated comment to that nested heading after an earlier edit", () => {
+  const source = ["## Approach", "Same agent. ".repeat(400), "## Migration", "### Phase 4",
+    "Transfer without a rename.", "## Release"].join("\n");
+  function project(text: string) {
+    const reading = pageChapters([...parsePage(text).page.nodes]);
+    const entry = reading.entries.find(e => e.slug === "phase-4")!;
+    const blocks = pageBlockAnchors(reading.nodes, text);
+    expect(reading.paged).toBe(true);
+    expect(reading.entries.find(e => e.slug === "migration")?.start).toBe(entry.start);
+    const block = blocks.slice(entry.start, entry.end).find(b => b.range.startLine === entry.line)!;
+    return { entry, blocks, block, target: pageSelectionPlacement(text.split("\n"), block, "without a rename") };
+  }
+  const a = project(source);
+  const b = project(source.replace("## Migration", "A new paragraph.\n\n## Migration"));
+  expect(a.entry.id).toBe(b.entry.id);
+  expect(a.target.startLine).toBe(5);
+  expect(b.target.startLine).toBe(7);
+  const comment = thread("TH-1", 7, 7, { placedStartLine: 5, placedEndLine: 5, anchor: a.target.anchor });
+  expect(threadsByBlock([comment], b.blocks).get(b.block.id)).toEqual([comment]);
 });

@@ -172,7 +172,6 @@ export function FileViewer({
   syncedPaths,
   readingPaths,
   localhostEntries = [],
-  onSyncFile,
   onRemoveFromContext,
   sidePaneOpen = treeOpen,
   versionHistoryOpen = false,
@@ -212,6 +211,7 @@ export function FileViewer({
   leaveGuardRef,
   fileComments,
   requestedThreadFocus = null,
+  requestedLineFocus = null,
   ownerControl,
   standaloneAgent,
   ownershipBar,
@@ -254,7 +254,6 @@ export function FileViewer({
   syncedPaths?: Set<string>;
   readingPaths?: Set<string>;
   localhostEntries?: LocalhostTrackerEntry[];
-  onSyncFile?: (path: string) => Promise<void>;
   onRemoveFromContext?: (path: string) => Promise<void>;
   sidePaneOpen?: boolean;
   versionHistoryOpen?: boolean;
@@ -302,6 +301,8 @@ export function FileViewer({
   fileComments?: FileReaderComments | null;
   /** Optional comment thread alias (`TH-<n>`) requested by an external file open. */
   requestedThreadFocus?: RequestedFileThreadFocus | null;
+  /** Optional 1-based line jump requested by an external symbol/file open (T-1480). */
+  requestedLineFocus?: { path: string; line: number; nonce: number } | null;
   /** Optional one-click File Owner chip in the file header (T-660). */
   ownerControl?: ReactNode;
   standaloneAgent?: StandaloneFileAgent | null;
@@ -1432,6 +1433,13 @@ export function FileViewer({
             contents={fileEditing.editing ? fileEditing.draft : displayedFile.contents}
             editable={fileEditing.editing}
             focusFrom={editModeButton}
+            focusLine={
+              !versionPreview &&
+              requestedLineFocus &&
+              requestedLineFocus.path === displayedFile.path
+                ? { line: requestedLineFocus.line, nonce: requestedLineFocus.nonce }
+                : null
+            }
             savePending={fileEditing.savePending}
             onCursorChange={setCursorPosition}
             onFindReady={onFindReady}
@@ -1637,7 +1645,6 @@ export function FileViewer({
         onNewTab={handleNewTab}
         syncedPaths={syncedPaths}
         readingPaths={readingPaths}
-        onSyncFile={onSyncFile}
         onRemoveFromContext={onRemoveFromContext}
         hasFileVersions={hasFileVersions}
         onPrefetchFileVersions={onPrefetchFileVersions}
@@ -2243,7 +2250,6 @@ function OpenFileTabs({
   creatingFileDisabled,
   syncedPaths,
   readingPaths,
-  onSyncFile,
   onRemoveFromContext,
   hasFileVersions,
   onPrefetchFileVersions,
@@ -2266,7 +2272,6 @@ function OpenFileTabs({
   creatingFileDisabled: boolean;
   syncedPaths?: Set<string>;
   readingPaths?: Set<string>;
-  onSyncFile?: (path: string) => Promise<void>;
   onRemoveFromContext?: (path: string) => Promise<void>;
   hasFileVersions?: (path: string) => boolean;
   onPrefetchFileVersions?: (path: string) => void;
@@ -2287,7 +2292,7 @@ function OpenFileTabs({
     return () => observer.disconnect();
   }, [activePath, paths.length]);
   const hasContextMenu = Boolean(
-    (syncedPaths && onSyncFile && onRemoveFromContext) || onOpenFileVersions,
+    (syncedPaths && onRemoveFromContext) || onOpenFileVersions,
   );
   const items: TabStripItem[] = paths.map((path) => {
     const inContext = Boolean(syncedPaths?.has(path));
@@ -2339,8 +2344,11 @@ function OpenFileTabs({
       return item;
     }
     const synced = Boolean(syncedPaths?.has(path));
-    const canSync = Boolean(syncedPaths && onSyncFile && onRemoveFromContext);
+    const canRemoveFromContext = Boolean(synced && onRemoveFromContext);
     const canOpenVersions = Boolean(hasFileVersions?.(path));
+    if (!canRemoveFromContext && !canOpenVersions) {
+      return item;
+    }
     return {
       ...item,
       wrap: (node) => (
@@ -2352,19 +2360,15 @@ function OpenFileTabs({
         >
           <ContextMenuTrigger asChild>{node}</ContextMenuTrigger>
           <ContextMenuContent>
-            {canSync && synced ? (
+            {canRemoveFromContext ? (
               <ContextMenuItem
                 variant="destructive"
                 onSelect={() => void onRemoveFromContext?.(path)}
               >
                 Remove from context
               </ContextMenuItem>
-            ) : canSync ? (
-              <ContextMenuItem onSelect={() => void onSyncFile?.(path)}>
-                Sync to context
-              </ContextMenuItem>
             ) : null}
-            {canSync && canOpenVersions ? <ContextMenuSeparator /> : null}
+            {canRemoveFromContext && canOpenVersions ? <ContextMenuSeparator /> : null}
             {canOpenVersions ? (
               <ContextMenuItem onSelect={() => onOpenFileVersions?.(path)}>
                 File versions…

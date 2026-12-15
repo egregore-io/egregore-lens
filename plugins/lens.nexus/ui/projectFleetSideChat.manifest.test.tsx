@@ -515,8 +515,12 @@ describe("Fleet pick with the real Nexus provider and the real host adapter", ()
       ]} />
     </ProjectReferenceScope>, [scriptAuthorLink]);
     await waitFor(() => expect(laneButtons()).toHaveLength(1));
-    const marks = screen.getAllByTitle(scriptAuthorLink.target_id);
-    for (const mark of [screen.getByTitle("old"), ...marks.slice(1)]) {
+    const group = screen.getByRole("group", { name: "Selected recipients" });
+    expect(within(group).queryByTitle(scriptAuthorLink.target_id)).toBeNull();
+    expect(within(group).queryByTitle("old")).toBeNull();
+    const marks = Array.from(group.querySelectorAll<HTMLElement>(".lens-comments-recipient-peek [title='triage']"));
+    expect(marks).toHaveLength(4);
+    for (const mark of marks.slice(1)) {
       fireEvent.click(mark);
       expect(rightSideChats(current)).toEqual([]);
     }

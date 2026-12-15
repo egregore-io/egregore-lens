@@ -15,6 +15,12 @@ import uuid
 
 from .nexus_loops_runner import bus_context
 from .nexus_loops_systemd import SystemdAdapter, change_source, status
+from .nexus_sdk_jobs import (
+    can_manage_job,
+    normalize_allowed_actors,
+    require_manage_job,
+    resolve_owner,
+)
 
 FIELDS = ("name", "kind", "target", "delivery", "schedule", "command", "project")
 ID = re.compile(r"[0-9a-f]{32}\Z")
@@ -75,20 +81,53 @@ def _validate(draft):
     # Never let a directive continue onto an adjacent generated unit line.
     if out["schedule"] and ("\\" in out["schedule"] or "%" in out["schedule"]):
         raise ValueError("Invalid calendar schedule.")
+    owner_kind, owner_id = resolve_owner(
+        draft.get("owner_kind") if isinstance(draft.get("owner_kind"), str) else None,
+        draft.get("owner_id") if isinstance(draft.get("owner_id"), str) else None,
+        out["target"],
+    )
+    out["owner_kind"] = owner_kind
+    out["owner_id"] = owner_id
+    out["allowed_actors"] = normalize_allowed_actors(draft.get("allowed_actors"))
+    for opt_key, max_len in (("working_dir", 512), ("adopted_from", 160)):
+        raw = draft.get(opt_key)
+        if raw is not None and not isinstance(raw, str):
+            raise ValueError(f"Invalid {opt_key}.")
+        val = raw.strip() or None if isinstance(raw, str) else None
+        if val and (len(val) > max_len or any(ord(c) < 32 for c in val) or CREDENTIAL.search(val)):
+            raise ValueError(f"Invalid {opt_key}.")
+        out[opt_key] = val
     return out
 
 
-def belongs_to_project(row, project, targets):
+def merge_preserved_fields(data, draft, old):
+    """Preserve adopted/owner/working_dir/access metadata across edits when omitted from draft."""
+    if not old:
+        return data
+    merged = dict(data)
+    if old.get("adopted_from"):
+        merged["adopted_from"] = old["adopted_from"]
+    if draft.get("working_dir") is None and old.get("working_dir"):
+        merged["working_dir"] = old["working_dir"]
+    if (
+        draft.get("owner_kind") is None
+        and draft.get("owner_id") is None
+        and merged.get("target") == old.get("target")
+        and old.get("owner_kind")
+        and old.get("owner_id")
+    ):
+        merged["owner_kind"] = old["owner_kind"]
+        merged["owner_id"] = old["owner_id"]
+    if ("allowed_actors" not in draft or draft.get("allowed_actors") is None) and old.get("allowed_actors"):
+        merged["allowed_actors"] = list(old["allowed_actors"])
+    return merged
+
+
+def belongs_to_project(row, project, targets=()):
+    """Machine-wide jobs (project=None) belong only to All jobs, never to a single project."""
     if not project:
         return True
-    if row.get("project"):
-        return row["project"] == project
-    target = row.get("target")
-    if not target:
-        return False
-    return target in targets or (
-        ":" not in target and any(f"{kind}:{target}" in targets for kind in ("thread", "agent"))
-    )
+    return row.get("project") == project
 
 
 class LoopService:
@@ -147,27 +186,48 @@ class LoopService:
         activation = base + ".timer" if record["schedule"] else service
         return service, activation
 
-    def _managed(self, record):
+    def _managed(self, record, *, actor=None):
         service, activation = self._units(record)
         return {**{key: record[key] for key in FIELDS},
+                "owner_kind": record["owner_kind"],
+                "owner_id": record["owner_id"],
+                "allowed_actors": list(record.get("allowed_actors") or ()),
+                "working_dir": record.get("working_dir"),
+                "adopted_from": record.get("adopted_from"),
+                "can_manage": can_manage_job(record, actor),
                 "id": record["id"], "made_by": record["made_by"], "origin": "managed",
                 "scheduler": "systemd", "unit": activation, "changed_at": record["changed_at"], "_service": service}
 
-    def snapshot(self, project=None, targets=()):
-        bound = set(targets or ())
+    def snapshot(self, project=None, targets=(), *, actor=None):
         rows = []
         with self._view():
             for path in sorted(self.state_dir.glob("*.json")):
                 if ID.fullmatch(path.stem):
-                    rows.append(self._managed(self._read(path.stem)))
+                    rows.append(self._managed(self._read(path.stem), actor=actor))
         rows.extend(self.adapter.discover())
         if project:
-            rows = [row for row in rows if belongs_to_project(row, project, bound)]
+            rows = [row for row in rows if belongs_to_project(row, project, targets)]
         units = [unit for row in rows for unit in (row["unit"], row["_service"]) if unit]
         states = self.adapter.states(units)
+        # Recover failures for reloaded oneshot services whose transient systemd Result was reset.
+        reloaded_services = [
+            row["_service"]
+            for row in rows
+            if row["origin"] != "cron"
+            and row.get("_service")
+            and not states.get(row["_service"], {}).get("ExecMainStartTimestamp")
+            and states.get(row["_service"], {}).get("ActiveState") != "failed"
+            and states.get(row["_service"], {}).get("Result") in (None, "", "success")
+        ]
+        journal_fallback = (
+            self.adapter.latest_journal_states(reloaded_services)
+            if reloaded_services and hasattr(self.adapter, "latest_journal_states")
+            else {}
+        )
         result = dict(loops=[], candidates=[])
         for row in rows:
-            row.update(status(row, states))
+            svc = row["_service"]
+            row.update(status(row, states, journal_fallback.get(svc) if svc else None))
             del row["_service"]
             result["loops" if row["origin"] == "managed" else "candidates"].append(row)
         return result
@@ -248,15 +308,18 @@ class LoopService:
             service, _ = self._units(record)
             self.adapter.control("stop", "--", service)
 
-    def save(self, draft, loop_id=None):
+    def save(self, draft, loop_id=None, *, actor=None):
         data = _validate(draft)
         if data["schedule"]:
             self.adapter.checked(["systemd-analyze", "calendar", "--", data["schedule"]], "validate the calendar schedule")
         with self._mutation():
             old = self._read(loop_id) if loop_id is not None else None
+            if old is not None:
+                require_manage_job(old, actor)
+                data = merge_preserved_fields(data, draft, old)
             loop_id = loop_id or uuid.uuid4().hex
             record = dict(**data, id=loop_id, bus=bus_context(old), scheduler="systemd", source=self._source(loop_id), changed_at=now(),
-                          made_by=old["made_by"] if old else getpass.getuser())
+                          made_by=old["made_by"] if old else "You")
             manifest = self._manifest(loop_id)
             self.adapter.unit_dir.mkdir(parents=True, exist_ok=True)
             before = self._owned_files(old or record, require=bool(old))
@@ -302,9 +365,10 @@ class LoopService:
         if registered:
             change_source(record, "rm", self.adapter.runner)
 
-    def set_enabled(self, loop_id, enabled):
+    def set_enabled(self, loop_id, enabled, *, actor=None):
         with self._mutation():
             record = self._read(loop_id)
+            require_manage_job(record, actor)
             self._owned_files(record, require=True)
             previous = self._enabled(record)
             try:
@@ -316,9 +380,10 @@ class LoopService:
                 raise
             return {"id": loop_id}
 
-    def run_now(self, loop_id):
+    def run_now(self, loop_id, *, actor=None):
         with self._mutation():
             record = self._read(loop_id)
+            require_manage_job(record, actor)
             self._owned_files(record, require=True)
             service, _ = self._units(record)
             if record["kind"] == "watcher" and not self._enabled(record):
@@ -327,9 +392,10 @@ class LoopService:
             self.adapter.control(action, "--no-block", "--", service)
             return {"id": loop_id}
 
-    def delete(self, loop_id):
+    def delete(self, loop_id, *, actor=None):
         with self._mutation():
             record = self._read(loop_id)
+            require_manage_job(record, actor)
             before = self._owned_files(record, require=True)
             manifest = self._manifest(loop_id)
             before[manifest] = manifest.read_bytes()

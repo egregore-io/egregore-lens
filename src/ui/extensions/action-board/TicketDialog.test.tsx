@@ -94,9 +94,8 @@ it("phone Board restores its subview but neither records search keystrokes nor t
   expect(phonePage.mock.lastCall![1]).toBeNull();
 });
 
-// T-910 (main-v3; replaces "click opens the rail tab"): a ticket's tab opens in the top (chat)
-// pane of the work area, not the right rail; the dialog and Dock back work on that tab.
-it("click opens the ticket's tab in the top pane; double-click opens the dialog with the strip, close controls and Dock back to that tab", async () => {
+// T-314 asks for the right rail on Board selections, leaving the Board in the centre.
+it("click opens the ticket's tab in the right rail; double-click opens the dialog with the strip, close controls and Dock back to that tab", async () => {
   const backend = createFakeActionItemsBackend();
   backend.install();
   for (const item of [story, ticket]) backend.table.set(item.id, item as never);
@@ -113,28 +112,30 @@ it("click opens the ticket's tab in the top pane; double-click opens the dialog 
     </LayoutStoreProvider></WorkbenchEngineProvider></LensRuntimeProvider>);
     const card = screen.getByRole("button", { name: "Ticket on board" });
 
-    // Click: the ticket's tab in the top pane, no dialog.
+    // Click: the ticket's tab in the right rail, no dialog.
+    const boardTab = layout.state.regions.main.activeSurfaceId;
     fireEvent.click(card, { detail: 1 });
     await waitFor(() => {
-      const pane = layout.state.regions.main;
+      const pane = layout.state.regions.right;
       expect(layout.state.surfaces[pane.activeSurfaceId ?? ""]?.params?.taskRef).toBe(ticket.ref);
     });
-    const railTab = layout.state.regions.main.activeSurfaceId;
+    expect(layout.state.regions.main.activeSurfaceId).toBe(boardTab);
+    const railTab = layout.state.regions.right.activeSurfaceId;
     expect(screen.queryByRole("dialog")).toBeNull();
 
     // Double-click: the dialog, over the same tab.
     fireEvent.click(card, { detail: 2 });
     fireEvent.doubleClick(card);
     const dialog = await screen.findByRole("dialog", { name: ticket.ref });
-    expect(layout.state.regions.main.activeSurfaceId).toBe(railTab);
+    expect(layout.state.regions.right.activeSurfaceId).toBe(railTab);
 
     // The story strip: Subtask of the story, and where it stands.
     const strip = await within(dialog).findByRole("navigation", { name: "Parent tasks" });
     expect(strip.textContent).toContain("Subtask of");
     expect(strip.querySelector(".lens-task-path-position")?.textContent).toBe("1 of 1");
 
-    // The due date sits with the status (C-121).
-    expect(within(dialog).getByText("Due 2026-12-09")).toBeTruthy();
+    // Ticket v8 pairs the Due label and its value in the details list.
+    expect(within(dialog).getByText("Due").nextElementSibling?.textContent).toBe("2026-12-09");
 
     // Close: Done or Abandon, with an optional note (triage's gate 2).
     fireEvent.click(within(dialog).getByRole("button", { name: "Close ticket" }));
@@ -151,7 +152,7 @@ it("click opens the ticket's tab in the top pane; double-click opens the dialog 
     // Dock in right rail: back to the tab it came from.
     act(() => { fireEvent.click(within(dialog).getByRole("button", { name: "Dock in right rail" })); });
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-    expect(layout.state.regions.main.activeSurfaceId).toBe(railTab);
+    expect(layout.state.regions.right.activeSurfaceId).toBe(railTab);
   } finally {
     cleanup();
     await extension.dispose();

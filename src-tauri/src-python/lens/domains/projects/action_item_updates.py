@@ -157,6 +157,17 @@ def insert_update(
 
     cleaned_body = _clean_single_line(body, field="body", max_chars=MAX_BODY_CHARS)
     cleaned_author = _clean_single_line(author, field="author", max_chars=MAX_AUTHOR_CHARS)
+    from lens.domains.projects._agent_identity import is_durable_agent_id, resolve_agent_display_name
+
+    if is_durable_agent_id(cleaned_author):
+        item_proj_row = conn.execute(
+            "SELECT COALESCE(project_id, '') FROM action_items WHERE id = ?",
+            (item_id,),
+        ).fetchone()
+        item_proj_id = str(item_proj_row[0] or "") if item_proj_row else ""
+        cleaned_author = resolve_agent_display_name(
+            conn, cleaned_author, project_id=item_proj_id or None
+        )
     cleaned_bus_id: str | None = None
     if bus_message_id is not None:
         cleaned_bus_id = _clean_single_line(
@@ -227,12 +238,64 @@ def insert_update(
     )
 
 
+_STATUS_LABELS: dict[str, str] = {
+    "backlog": "Backlog",
+    "todo": "Todo",
+    "in_progress": "In Progress",
+    "in_review": "In Review",
+    "blocked": "Blocked",
+    "done": "Done",
+    "cancelled": "Cancelled",
+    "dropped": "Dropped",
+}
+
+_REDUNDANT_STATUS_NOTE_RE = re.compile(r"^Status:?\s+\S+\s*(?:->|→)\s*\S+$", re.IGNORECASE)
+_REDUNDANT_ASSIGN_NOTE_RE = re.compile(
+    r"^(?:Assigned\s+\S+\s*(?:->|→)\s*\S+|Assigned to .+|Unassigned)$",
+    re.IGNORECASE,
+)
+
+# Historical CLI `lens projects ticket status|assign` wrote a duplicate manual note alongside
+# the automatic status_change/assignee_change row. Exclude those exact duplicates from summaries.
+_LEGACY_CLI_DUP_FILTER = (
+    "NOT (kind = 'note' AND auto = 0 AND source = 'cli' "
+    "AND (body GLOB 'Status * -> *' OR body GLOB 'Assigned * -> *'))"
+)
+
+
+def human_status_label(status: str | None, explicit_label: str | None = None) -> str:
+    if explicit_label and explicit_label.strip():
+        return explicit_label.strip()
+    raw = str(status or "").strip()
+    if not raw or raw.lower() == "none":
+        return ""
+    mapped = _STATUS_LABELS.get(raw.lower())
+    if mapped:
+        return mapped
+    return " ".join(part.capitalize() for part in re.split(r"[_-]+", raw) if part) or raw
+
+
+def is_redundant_auto_note(note: str | None, auto_updates: list[ActionItemUpdate]) -> bool:
+    """True when `note` duplicates a status_change or assignee_change already recorded in this write."""
+    text = str(note or "").strip()
+    if not text or not auto_updates:
+        return False
+    kinds = {u.kind for u in auto_updates}
+    if "status_change" in kinds and _REDUNDANT_STATUS_NOTE_RE.match(text):
+        return True
+    if "assignee_change" in kinds and _REDUNDANT_ASSIGN_NOTE_RE.match(text):
+        return True
+    return False
+
+
 def record_auto_updates(
     conn: sqlite3.Connection,
     *,
     item_id: str,
     old_status: str,
     new_status: str,
+    old_status_label: str | None = None,
+    new_status_label: str | None = None,
     old_assignee_id: str,
     new_assignee_id: str,
     now_s: float,
@@ -241,11 +304,14 @@ def record_auto_updates(
     """Write automatic status_change / assignee_change rows inside the item update transaction."""
     created: list[ActionItemUpdate] = []
     if old_status != new_status:
+        before_label = human_status_label(old_status, old_status_label)
+        after_label = human_status_label(new_status, new_status_label) or new_status
+        body = f"{before_label} → {after_label}" if before_label else f"Moved to {after_label}"
         row = insert_update(
             conn,
             item_id=item_id,
             kind="status_change",
-            body=f"Status: {old_status or 'none'} -> {new_status}",
+            body=body,
             author=author,
             source="auto",
             auto=True,
@@ -279,16 +345,17 @@ def batch_update_summaries(
         return {}
     if item_ids is None:
         count_rows = conn.execute(
-            "SELECT item_id, COUNT(*) FROM action_item_updates GROUP BY item_id"
+            f"SELECT item_id, COUNT(*) FROM action_item_updates WHERE {_LEGACY_CLI_DUP_FILTER} GROUP BY item_id"
         ).fetchall()
         latest_rows = conn.execute(
-            """
+            f"""
             SELECT item_id, id, kind, body, author, auto, created_at
             FROM (
                 SELECT
                     item_id, id, kind, body, author, auto, created_at,
                     ROW_NUMBER() OVER (PARTITION BY item_id ORDER BY created_at DESC, rowid DESC) AS rn
                 FROM action_item_updates
+                WHERE {_LEGACY_CLI_DUP_FILTER}
             )
             WHERE rn = 1
             """
@@ -296,7 +363,7 @@ def batch_update_summaries(
     else:
         placeholders = ",".join("?" for _ in item_ids)
         count_rows = conn.execute(
-            f"SELECT item_id, COUNT(*) FROM action_item_updates WHERE item_id IN ({placeholders}) GROUP BY item_id",
+            f"SELECT item_id, COUNT(*) FROM action_item_updates WHERE item_id IN ({placeholders}) AND {_LEGACY_CLI_DUP_FILTER} GROUP BY item_id",
             item_ids,
         ).fetchall()
         latest_rows = conn.execute(
@@ -307,21 +374,25 @@ def batch_update_summaries(
                     item_id, id, kind, body, author, auto, created_at,
                     ROW_NUMBER() OVER (PARTITION BY item_id ORDER BY created_at DESC, rowid DESC) AS rn
                 FROM action_item_updates
-                WHERE item_id IN ({placeholders})
+                WHERE item_id IN ({placeholders}) AND {_LEGACY_CLI_DUP_FILTER}
             )
             WHERE rn = 1
             """,
             item_ids,
         ).fetchall()
 
+    from lens.domains.projects._agent_identity import resolve_agent_display_names_batch
+
     counts = {str(row[0]): int(row[1]) for row in count_rows}
+    resolved_authors = resolve_agent_display_names_batch(conn, (str(row[4]) for row in latest_rows))
     latest_by_id: dict[str, ActionItemLatestUpdate] = {}
     for row in latest_rows:
+        raw_author = str(row[4])
         latest_by_id[str(row[0])] = ActionItemLatestUpdate(
             id=str(row[1]),
             kind=str(row[2]),
             body=str(row[3]),
-            author=str(row[4]),
+            author=resolved_authors.get(raw_author, raw_author),
             auto=bool(row[5]),
             createdAt=int(round(float(row[6]) * 1000)),
         )
@@ -346,16 +417,31 @@ def list_updates_for_item(
 ) -> list[ActionItemUpdate]:
     effective_limit = MAX_LIST_UPDATES if limit is None else max(1, min(int(limit), MAX_LIST_UPDATES))
     rows = conn.execute(
-        """
+        f"""
         SELECT id, item_id, kind, body, findings_json, author, source, auto, created_at, bus_message_id
         FROM action_item_updates
-        WHERE item_id = ?
+        WHERE item_id = ? AND {_LEGACY_CLI_DUP_FILTER}
         ORDER BY created_at DESC, rowid DESC
         LIMIT ?
         """,
         (item_id, effective_limit),
     ).fetchall()
-    return [_row_to_update(row) for row in rows]
+    from lens.domains.projects._agent_identity import resolve_agent_display_names_batch
+
+    item_proj_row = conn.execute(
+        "SELECT COALESCE(project_id, '') FROM action_items WHERE id = ?",
+        (item_id,),
+    ).fetchone()
+    item_proj_id = str(item_proj_row[0] or "") if item_proj_row else ""
+    resolved_authors = resolve_agent_display_names_batch(
+        conn, (str(row[5]) for row in rows), project_id=item_proj_id or None
+    )
+    updates: list[ActionItemUpdate] = []
+    for row in rows:
+        upd = _row_to_update(row)
+        display = resolved_authors.get(upd.author)
+        updates.append(upd.model_copy(update={"author": display}) if display else upd)
+    return updates
 
 
 async def action_item_updates_list_impl(
@@ -377,26 +463,41 @@ async def action_item_update_add_impl(
     body: ActionItemUpdateAddArgs,
     app_handle: "AppHandle",
 ) -> ActionItemUpdate:
+    from lens.domains.projects._agent_identity import (
+        fetch_live_nexus_agents,
+        is_durable_agent_id,
+        resolve_agent_display_name,
+    )
+
     item_id = str(body.item_id or "").strip()
     if not item_id:
         raise RuntimeError("item_id cannot be empty")
     author = (body.author or "").strip() or "user"
     source = (body.source or "ui").strip()
+    live_snapshot = await fetch_live_nexus_agents(app_handle) if is_durable_agent_id(author) else None
     conn = _connect_ui_cache_db()
     try:
         conn.execute("BEGIN IMMEDIATE")
         try:
+            row = conn.execute(
+                "SELECT COALESCE(project_id, '') FROM action_items WHERE id = ?",
+                (item_id,),
+            ).fetchone()
+            item_project_id = str(row[0] or "") if row is not None else ""
             if body.expected_project_id is not None:
                 from lens.domains.projects.action_items import ActionItemProjectMismatchError
 
-                row = conn.execute(
-                    "SELECT COALESCE(project_id, '') FROM action_items WHERE id = ?",
-                    (item_id,),
-                ).fetchone()
                 if row is None:
                     raise RuntimeError(f"action item not found: {item_id}")
-                if str(row[0] or "") != body.expected_project_id:
+                if item_project_id != body.expected_project_id:
                     raise ActionItemProjectMismatchError(item_id)
+            if is_durable_agent_id(author):
+                author = resolve_agent_display_name(
+                    conn,
+                    author,
+                    project_id=item_project_id or None,
+                    snapshot=live_snapshot,
+                )
             created = insert_update(
                 conn,
                 item_id=item_id,

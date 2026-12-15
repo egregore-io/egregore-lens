@@ -174,19 +174,19 @@ describe("Action Board in a project tab", () => {
     expect(createActionBoardProjectIntegration().ProjectView).toBe(ActionBoardProjectView);
   });
 
-  it("keeps the locked project's view and search when Jobs changes layout", async () => {
-    const jobs = (layout: string) => (
+  it("keeps the locked project's view and search when Action Board changes layout", async () => {
+    const boardLayout = (layout: string) => (
       <Bridge>
-        <div data-jobs-layout={layout}><Tab /></div>
+        <div data-board-layout={layout}><Tab /></div>
       </Bridge>
     );
-    const { rerender } = render(jobs("comfortable"));
+    const { rerender } = render(boardLayout("comfortable"));
     await waitFor(() => expect(rowTitles(screen.getByTestId("project-tab"))).toEqual(["Wire it", "Ship it"]));
-    expect(tab().getByRole("heading", { name: "Jobs" })).toBeTruthy();
+    expect(tab().getByRole("heading", { name: "Action Board" })).toBeTruthy();
     fireEvent.click(tab().getByRole("button", { name: "Board" }));
     fireEvent.change(tab().getByRole("textbox", { name: "Search tickets" }), { target: { value: "ship" } });
     for (const layout of ["compact", "cards"]) {
-      rerender(jobs(layout));
+      rerender(boardLayout(layout));
       expect(tab().getByRole("button", { name: "Board" }).getAttribute("aria-pressed")).toBe("true");
       expect(tab().getByRole("toolbar", { name: "Project One board" })).toBeTruthy();
       expect(tab().getByDisplayValue("ship")).toBeTruthy();

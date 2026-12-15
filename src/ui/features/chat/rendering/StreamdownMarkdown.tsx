@@ -37,7 +37,11 @@ import {
 
 const HighlightedCode = lazy(() => import("./ChatCodeBlock").then(m => ({ default: m.ChatCodeBlock })));
 function ChatCodeBlock(props: Omit<ComponentProps<typeof HighlightedCode>, "ref">) {
-  return <Suspense fallback={<code>{props.children}</code>}><HighlightedCode {...props} /></Suspense>;
+  const isBlock = Boolean(props["data-block"] || /\blanguage-/.test(props.className ?? ""));
+  const fallback = isBlock
+    ? <pre className="lens-chat-code-block"><code className={props.className}>{props.children}</code></pre>
+    : <code className={props.className}>{props.children}</code>;
+  return <Suspense fallback={fallback}><HighlightedCode {...props} /></Suspense>;
 }
 
 type AnchorProps = ComponentProps<typeof MarkdownPathLink> & {

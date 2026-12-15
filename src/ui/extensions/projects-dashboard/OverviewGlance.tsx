@@ -17,7 +17,9 @@ import {
   actionColumnsFor,
   countedActionItems,
   createExtensionStorage,
+  humanActionOwnerLabel,
   knownActionItemKind,
+  useTicketOwnerDisplay,
   type PersistedActionItem,
 } from "@/ui/extensions/host";
 import type { OverviewFleet } from "./OverviewRightColumn";
@@ -222,6 +224,7 @@ export function OverviewActiveWork({
   }
   assigned.sort((a, b) => a.assignee.id.localeCompare(b.assignee.id) || b.updatedAt - a.updatedAt);
   other.sort((a, b) => b.updatedAt - a.updatedAt);
+  const ownerDisplay = useTicketOwnerDisplay();
   const preview = [...assigned, ...other.slice(0, Math.max(0, 8 - assigned.length))];
   return (
     <section className="lens-glance-work" aria-label="Active work & tracks">
@@ -239,7 +242,9 @@ export function OverviewActiveWork({
           {preview.map((ticket) => {
             const column = actionColumnOf(ticket);
             const at = column ? columns.findIndex((each) => each.id === column.id) : -1;
-            const who = ticket.assignee?.id || (ticket.owner !== "agent" ? ticket.owner : "");
+            const resolved = ticket.assignee?.id ? ownerDisplay(ticket.egregoreProjectId, ticket.assignee.id) : null;
+            const who = resolved?.name || (ticket.owner && ticket.owner !== "agent" && ticket.owner !== "unassigned" ? humanActionOwnerLabel(ticket.owner) : "");
+            const whoTitle = resolved?.title || who;
             const since = ticket.statusChangedAt;
             const track = ticket.trackId ? trackNames.get(ticket.trackId) : undefined;
             return (
@@ -248,9 +253,9 @@ export function OverviewActiveWork({
                   <span className="lens-glance-card-top">
                     {ticket.ref ? <span className="lens-glance-ref">{ticket.ref}</span> : null}
                     <span className="lens-glance-card-title">{ticket.title}</span>
-                    {who && <span className="lens-glance-card-title" title={who}>{who}</span>}
+                    {who && <span className="lens-glance-card-title" title={whoTitle}>{who}</span>}
                     {who ? (
-                      <span className="lens-glance-card-who" title={who}>
+                      <span className="lens-glance-card-who" title={whoTitle}>
                         <Identicon tone="neutral" seed={who} />
                       </span>
                     ) : null}

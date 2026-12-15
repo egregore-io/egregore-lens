@@ -19,7 +19,6 @@ export class UsageStore {
   private revision = 0;
   private users = 0;
   private readonly redemptions = new Map<number, Promise<ResetOutcome>>();
-  private timer?: ReturnType<typeof setInterval>;
 
   constructor(private readonly api: UsageTransport | null) {}
   snapshot = () => this.view;
@@ -42,11 +41,10 @@ export class UsageStore {
         })
         .catch(() => {})
         .finally(() => { if (this.users) void this.refresh(); });
-      this.timer = setInterval(() => { void this.refresh(); }, 60_000);
     } else if (!this.api && this.view.loading) {
       this.publish({ error: "Usage monitoring is unavailable.", loading: false });
     }
-    return () => { if (--this.users === 0) clearInterval(this.timer); };
+    return () => { --this.users; };
   };
 
   refresh = (): Promise<void> => {

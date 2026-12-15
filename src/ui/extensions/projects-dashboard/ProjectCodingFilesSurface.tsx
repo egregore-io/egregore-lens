@@ -5,7 +5,9 @@ import {
   createExtensionStorage,
   FileTreePane,
   getProject,
+  humanTrustLevelLabel,
   readWorkspaceTree,
+  shortPathLabel,
   type ExtensionSurfaceRenderProps,
   type ProjectDetail,
   type ProjectResource,
@@ -215,10 +217,10 @@ export function ProjectCodingFilesSurface({
           <div className="lens-project-coding-resource">
             <strong>{selectedResource.label}</strong>
             <span className="lens-project-coding-truncate" title={selectedResourcePath}>
-              {selectedResourcePath || "No local path"}
+              {selectedResourcePath ? shortPathLabel(selectedResourcePath, selectedResourcePath) : "No local path"}
             </span>
             <span data-readonly={editorReadOnly ? "true" : "false"}>
-              {editorReadOnly ? "read-only" : selectedResource.trust_level || "trusted"}
+              {humanTrustLevelLabel(selectedResource.trust_level, editorReadOnly)}
             </span>
           </div>
         ) : null}

@@ -161,7 +161,7 @@ def test_existing_timers_watchers_and_cron_are_discovered_without_writes(tmp_pat
         assert found[f"{name}.service"]["schedule"] is None
     assert found["nexus-nightly-build.timer"]["attention"]
     assert not found["pm-notice.timer"]["attention"]
-    assert found["triage-stale-check-reminder.timer"]["target"] == "triage"
+    assert found["triage-stale-check-reminder.timer"]["target"] == "agent:triage"
 
     cron, = [entry for entry in snapshot["candidates"] if entry["origin"] == "cron"]
     assert cron["schedule"] == "*/10 * * * *"
@@ -322,13 +322,13 @@ def test_failed_activation_leaves_no_duplicate_timer_or_registration_on_retry(ma
     assert len(runner.sources) == 1
 
 
-def test_project_scan_only_includes_discovered_jobs_with_matching_targets(tmp_path, machine):
+def test_project_scan_keeps_machine_wide_discovered_jobs_in_all_jobs(tmp_path, machine):
     _, adapter, _ = machine
     service = LoopService(state_dir=tmp_path / "state", adapter=adapter)
-    selected = service.snapshot(project="project-test", targets=["triage"])["candidates"]
-    assert "triage-stale-check-reminder.timer" in {row["unit"] for row in selected}
-    assert selected and all(row["target"] == "triage" for row in selected)
-    assert not service.snapshot(project="different", targets=[])["candidates"]
+    all_candidates = service.snapshot()["candidates"]
+    assert "triage-stale-check-reminder.timer" in {row["unit"] for row in all_candidates}
+    assert service.snapshot(project="project-test", targets=["triage"])["candidates"] == []
+    assert service.snapshot(project="different", targets=[])["candidates"] == []
 
 
 def test_discovery_respects_user_manager_paths_masks_and_drop_ins(tmp_path):
@@ -349,4 +349,4 @@ def test_discovery_respects_user_manager_paths_masks_and_drop_ins(tmp_path):
         return subprocess.CompletedProcess(argv, 0, "")
 
     found = SystemdAdapter(runner=read_only).discover()
-    assert [(row["unit"], row["target"]) for row in found] == [("overridden.service", "new")]
+    assert [(row["unit"], row["target"]) for row in found] == [("overridden.service", "agent:new")]

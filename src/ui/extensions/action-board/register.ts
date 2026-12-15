@@ -1,5 +1,6 @@
 import { ClipboardList } from "lucide-react";
 import type { ExtensionHost, ExtensionMeta } from "@/ports";
+import { registerWorkspaceTicketsView } from "@/ui/extensions/host";
 import {
   ActionBoardDetailSurface,
   ActionBoardHeaderControls,
@@ -12,6 +13,7 @@ import { ActionBoardNewSurface } from "./ActionBoardCreation";
 import { ActionBoardRail } from "./ActionBoardRail";
 import { createActionBoardProjectIntegration } from "./ActionBoardProjectIntegration";
 import { registerTicketPopupOverlay } from "./ActionBoardTicketPopup";
+import { WorkspaceTickets } from "./WorkspaceTickets";
 
 export const ACTION_BOARD_EXTENSION_META: ExtensionMeta = {
   id: "lens.action-board",
@@ -28,6 +30,7 @@ export const ACTION_BOARD_EXTENSION_META: ExtensionMeta = {
 
 export function registerActionBoardExtension(host: ExtensionHost): void {
   registerTicketPopupOverlay();
+  registerWorkspaceTicketsView(WorkspaceTickets);
   registerActionBoardDashboardWidget(host);
   host.projectIntegrations.register(createActionBoardProjectIntegration());
   host.rail.register({
@@ -38,6 +41,7 @@ export function registerActionBoardExtension(host: ExtensionHost): void {
   });
   host.surfaces.register({
     id: "action-board",
+    railBehavior: "available",
     label: "Action Board",
     description:
       "List, Kanban, Calendar, and Projects views over persisted action items.",

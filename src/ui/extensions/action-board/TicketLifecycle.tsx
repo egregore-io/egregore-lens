@@ -6,6 +6,7 @@ import { boardIntentCurrent, captureBoardIntent, dispatchBoardGesture, type Boar
 import { needsMockup } from "./actionBoardListModel";
 import type { ActionItem } from "./actionBoardModel";
 import { readActionBoardItems, readActionBoardReadStatus, refreshActionBoardItems, subscribeActionBoardItems } from "./actionBoardStore";
+import { useTicketOwnerDisplay } from "./ticketOwnerNames";
 import { projectTodos } from "./todoOrder";
 
 function TodoControls({ item, busy, move }: {
@@ -34,6 +35,7 @@ type Switch = { conflict: BoardStartConflict; intent: BoardIntent };
 
 export function TicketLifecycle({ item }: { item: ActionItem }) {
   const api = useLensRuntimeOptional()?.actionItems;
+  const ownerDisplay = useTicketOwnerDisplay();
   const [confirmation, confirm] = useState<Switch>();
   const [error, setError] = useState<string>();
   const [busy, setBusy] = useState(false);
@@ -48,6 +50,7 @@ export function TicketLifecycle({ item }: { item: ActionItem }) {
 
   const itemId = item.id;
   const agentId = item.assignee.id;
+  const agentName = ownerDisplay(item.egregoreProjectId, agentId).name || agentId;
   const scope = item.egregoreProjectId || "";
   const blocked = pause ? null : startBlocker(item);
   const intent = captureBoardIntent(scope, itemId);
@@ -125,7 +128,7 @@ export function TicketLifecycle({ item }: { item: ActionItem }) {
 
   return <div className="ticket-lifecycle" aria-busy={busy}>
     {pending ? <>
-      <span id={hint}>@{agentId} is already in progress on {pending.conflict.ref} ({pending.conflict.title}).
+      <span id={hint}>{agentName} is already in progress on {pending.conflict.ref} ({pending.conflict.title}).
         Pause {pending.conflict.ref} and start this item?</span>
       <Button type="button" size="sm" aria-describedby={hint}
         onClick={() => void run(pending.intent, pending.conflict.itemId)}>Pause and start</Button>

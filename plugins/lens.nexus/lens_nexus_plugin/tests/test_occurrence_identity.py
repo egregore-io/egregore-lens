@@ -95,8 +95,20 @@ def test_regenerated_user_fallback_counter_is_not_occurrence_authority():
             event.update(role="user", nexusMessageOrigin={"kind": "generated",
                 "sessionId": "session-exact", "sourceEventId": 41, "channel": "user"})
         feed(_bound_reader(recorder), events)
-    assert original.batches == replay.batches
-    assert original.batches[0][1][0].get("occurrenceId")
+    # Producer messageId/mid are preserved verbatim (4ea46631b), while occurrence
+    # authority (id, occurrenceId), cursor, and all remaining fields stay identical.
+    orig_session, orig_rows, orig_cursor = original.batches[0]
+    rep_session, rep_rows, rep_cursor = replay.batches[0]
+    assert len(original.batches) == len(replay.batches) == 1
+    assert (orig_session, orig_cursor) == (rep_session, rep_cursor)
+    assert len(orig_rows) == len(rep_rows) == 1
+    assert orig_rows[0].get("occurrenceId")
+    assert orig_rows[0]["id"] == rep_rows[0]["id"] == orig_rows[0]["occurrenceId"] == rep_rows[0]["occurrenceId"]
+    assert {k: v for k, v in orig_rows[0].items() if k not in ("messageId", "mid")} == {
+        k: v for k, v in rep_rows[0].items() if k not in ("messageId", "mid")
+    }
+    assert orig_rows[0]["messageId"] == orig_rows[0]["mid"] == "s:stream:41:user:2"
+    assert rep_rows[0]["messageId"] == rep_rows[0]["mid"] == "s:stream:41:user:8"
 
 
 @pytest.mark.parametrize("event_override", [{"epoch": "wrong-epoch"},

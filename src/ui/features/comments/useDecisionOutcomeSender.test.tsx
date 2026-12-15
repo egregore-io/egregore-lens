@@ -34,3 +34,48 @@ it("keeps the click's original asker when metadata changes before the recorded c
   expect((await clicked.notify(2,{recipientKey:clicked.recipientKey})).ok).toBe(true);
   expect(delivery.send).toHaveBeenCalledWith(alpha,{text:message.body,key:message.delivery_key});
 });
+
+it("delivers outcome to an unlinked live headed agent in rosterTargets and reports unreachable askers", async () => {
+  const reviewerDirect = {
+    linkId: '["direct-agent:lens.nexus","http://127.0.0.1:4100","[\\"agt_rover\\",null]"]',
+    label: "rover",
+    state: "online" as const,
+    unlinked: true,
+    direct: { providerId: "lens.nexus", gatewayUrl: "http://127.0.0.1:4100", agentId: "agt_rover", node: null },
+    recipient: { projectId: "", kind: "direct-agent:lens.nexus", source: "http://127.0.0.1:4100", targetId: '["agt_rover",null]' },
+  };
+  const message = {
+    id: "out-direct",
+    status: "pending",
+    recipient: { project_id: "", kind: "direct-agent:lens.nexus", source: "http://127.0.0.1:4100", target_id: '["agt_rover",null]' },
+    body: "Decided D-81: Yes",
+    delivery_key: "out-direct-key",
+  };
+  const api = state.runtime.actionItems;
+  api.prepareDecisionOutcome.mockResolvedValue(message);
+  api.recordDecisionOutcome.mockResolvedValue({ ...message, status: "accepted_by_bus" });
+  const delivery = {
+    targets: [],
+    rosterTargets: [reviewerDirect],
+    projectManagerLinkId: null,
+    ownerLinkId: reviewerDirect.linkId,
+    unavailableReason: null,
+    send: vi.fn().mockResolvedValue({ status: "accepted", providerId: "lens.nexus", messageId: "m_direct" }),
+  };
+
+  // Legacy name-only asker "rover" resolves to live unlinked headed roster target.
+  const liveView = renderHook(() =>
+    useDecisionOutcomeSender({ id: "d81", projectId: "p1", asker: { kind: "agent", id: "rover" } }, delivery),
+  );
+  expect(liveView.result.current.recipientLabel).toBe("rover");
+  expect(liveView.result.current.unreachableReason).toBeNull();
+  expect((await liveView.result.current.notify(2)).ok).toBe(true);
+  expect(delivery.send).toHaveBeenCalledWith(reviewerDirect, { text: message.body, key: message.delivery_key });
+
+  // Missing asker surfaces explicit unreachableReason instead of silent drop.
+  const missingView = renderHook(() =>
+    useDecisionOutcomeSender({ id: "d82", projectId: "p1", asker: { kind: "agent", id: "ghost" } }, delivery),
+  );
+  expect(missingView.result.current.recipientLabel).toBeNull();
+  expect(missingView.result.current.unreachableReason).toContain("The owner ghost isn't a live agent");
+});

@@ -61,6 +61,64 @@ function makeUi(overrides: Partial<NexusUi> = {}) {
   return { ui, openAgentSession, refresh };
 }
 
+describe("Nexus workspace contributions", () => {
+  it("keeps agent and channel views independent with the same exact open targets", () => {
+    const subscribeAgentLifecycle = vi.fn(() => () => {});
+    const onArchiveChange = vi.fn(() => () => {});
+    const { ui, openAgentSession } = makeUi({ subscribeAgentLifecycle, onArchiveChange });
+    const gatewayUrl = "http://nexus.test";
+    vi.spyOn(ui.store, "getSnapshot").mockReturnValue({
+      ...snapshot,
+      status: { ...snapshot.status!, gatewayUrl },
+      members: [{ ...snapshot.members[0], jobRole: "Design" }],
+    });
+    const Rail = makeRailSection(ui);
+    render(<>
+      <section aria-label="Workspace agents"><Rail params={{ workspaceSection: "agents" }} /></section>
+      <section aria-label="Workspace channels"><Rail params={{ workspaceSection: "channels" }} /></section>
+    </>);
+    const agents = within(screen.getByLabelText("Workspace agents"));
+    const channels = within(screen.getByLabelText("Workspace channels"));
+    expect(agents.queryByText("egregore-lens")).toBeNull();
+    expect(channels.queryByText("dexter")).toBeNull();
+    expect(agents.getByText("Design")).toBeTruthy();
+    expect(agents.getByLabelText("More agent actions")).toBeTruthy();
+    expect(channels.getByLabelText("More channel actions")).toBeTruthy();
+    expect(screen.queryByText("global")).toBeNull();
+    expect(screen.queryByLabelText("New agent")).toBeNull();
+    expect(screen.queryByLabelText("New channel")).toBeNull();
+    expect(subscribeAgentLifecycle).toHaveBeenCalledTimes(1);
+    expect(onArchiveChange).toHaveBeenCalledTimes(1);
+    fireEvent.click(agents.getByRole("button", { name: /dexter/ }));
+    expect(openAgentSession).toHaveBeenCalledWith("dexter", {
+      agentId: "agent-dexter", sessionId: "s_dexter0001", gatewayUrl,
+    });
+    fireEvent.click(channels.getByRole("button", { name: /egregore-lens/ }));
+    expect(ui.openConversation).toHaveBeenCalledWith("thread", "egregore-lens");
+  });
+
+  it("bounds the local roster and allows expansion without changing the full Nexus rail", () => {
+    const { ui } = makeUi();
+    vi.spyOn(ui.store, "getSnapshot").mockReturnValue({
+      ...snapshot,
+      members: Array.from({ length: 6 }, (_, i) => ({
+        ...snapshot.members[0], name: "agent" + i, agentId: "id" + i, sessionId: "session" + i,
+      })),
+    });
+    const Rail = makeRailSection(ui);
+    const { rerender } = render(<Rail params={{ workspaceSection: "agents" }} />);
+    expect(screen.getAllByText(/^agent[0-9]/)).toHaveLength(4);
+    fireEvent.click(screen.getByRole("button", { name: "Show all 6 agents" }));
+    expect(screen.getAllByText(/^agent[0-9]/)).toHaveLength(6);
+    fireEvent.click(screen.getByRole("button", { name: "Show fewer" }));
+    expect(screen.getAllByText(/^agent[0-9]/)).toHaveLength(4);
+    rerender(<Rail />);
+    expect(screen.getAllByText(/^agent[0-9]/)).toHaveLength(6);
+    expect(screen.getByLabelText("New agent")).toBeTruthy();
+    expect(screen.getByText("egregore-lens")).toBeTruthy();
+  });
+});
+
 describe("NexusRailSection launch affordance", () => {
   it("opens an existing agent through its exact stable-agent and session lane", () => {
     const { ui, openAgentSession } = makeUi();

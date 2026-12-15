@@ -31,6 +31,14 @@ it.each(nerveLayouts)("keeps the real section targets in %s", layout => {
   expect(onOpenSection).toHaveBeenCalledWith("specs");
 });
 
+it("Reader groups contributors with section links and keeps page counts in accessible names", () => {
+  show("reader");
+  const section = screen.getByRole("button", { name: "Open Specs, 1 page" });
+  expect(section.textContent).toBe("Specs");
+  expect(section.querySelector("strong svg")).toBeTruthy();
+  expect(section.parentElement?.contains(screen.getByLabelText("Who writes here"))).toBe(true);
+});
+
 it("Spotlight shows a ticket, expandable contributors and a real page link", () => {
   const { onOpenDocument } = show("spotlight");
   expect(screen.getByText(/^T-1138 · .*2024$/)).toBeTruthy();
@@ -45,4 +53,15 @@ it("Decision Desk features a decision even when a spec was edited later", () => 
   const { onOpenDocument } = show("desk");
   fireEvent.click(screen.getByRole("button", { name: "Read Rollout order" }));
   expect(onOpenDocument).toHaveBeenCalledWith(expect.objectContaining({ slug: "order" }));
+});
+
+it("pairs the Horizon landscape with its library and keeps recent pages above contributors", () => {
+  const { onOpenDocument } = show("horizon");
+  const stacks = screen.getByRole("region", { name: "Page collections" }).querySelectorAll(".lens-nerve-stack");
+  expect(stacks[0].querySelector(".lens-nerve-feature > svg.sky")).toBeTruthy();
+  expect(stacks[0].lastElementChild?.classList.contains("lens-nerve-tiles")).toBe(true);
+  expect(stacks[1].firstElementChild?.classList.contains("lens-nerve-recent")).toBe(true);
+  expect(stacks[1].lastElementChild?.classList.contains("lens-nerve-contributors")).toBe(true);
+  fireEvent.click(screen.getByRole("button", { name: "View details" }));
+  expect(onOpenDocument).toHaveBeenCalledWith({ kind: "docs", slug: "scope", title: "Release scope" });
 });

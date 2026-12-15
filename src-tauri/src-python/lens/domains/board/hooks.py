@@ -13,6 +13,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import re
 import time
 from typing import Any, Callable
 
@@ -40,6 +41,105 @@ def _member_roles(policy: dict[str, Any] | None, agent_id: str) -> list[str]:
     if isinstance(entry, dict) and isinstance(entry.get("roles"), list):
         return [str(r).strip().lower() for r in entry["roles"] if str(r).strip()]
     return []
+
+
+_SHA40_RE = re.compile(r"^[0-9a-fA-F]{40}$")
+_RULE_TOPIC_LABELS: dict[str, str] = {
+    "assigned": "Assigned",
+    "reassigned": "Reassigned",
+    "enters_review": "Ready for review",
+    "hold": "Review held",
+    "pass": "Review passed",
+    "done": "Done",
+    "raised_urgent": "Urgent",
+    "mention": "Mentioned",
+}
+
+
+def _short_sha(value: Any) -> str:
+    text = str(value or "").strip()
+    return text[:8] if _SHA40_RE.match(text) else text
+
+
+def _human_rule_label(rule: str) -> str:
+    key = str(rule or "").strip().lower()
+    if key in _RULE_TOPIC_LABELS:
+        return _RULE_TOPIC_LABELS[key]
+    return key.replace("_", " ").replace(".", " ").capitalize() or "Update"
+
+
+def _resolve_item_label_conn(conn: Any, item_id: str) -> str:
+    if not item_id:
+        return ""
+    alias_row = conn.execute(
+        "SELECT alias FROM board_aliases WHERE item_id = ? AND is_primary = 1 LIMIT 1",
+        (item_id,),
+    ).fetchone()
+    ref = str(alias_row[0]) if alias_row and alias_row[0] else ""
+    title_row = conn.execute(
+        "SELECT title FROM board_items WHERE id = ? LIMIT 1",
+        (item_id,),
+    ).fetchone()
+    title = str(title_row[0]).strip() if title_row and title_row[0] else ""
+    if ref and title and title != ref:
+        return f"{ref} ({title})"
+    return ref or title or item_id
+
+
+def _resolve_project_name_conn(conn: Any, project_id: str) -> str:
+    if not project_id:
+        return ""
+    try:
+        row = conn.execute("SELECT name FROM projects WHERE id = ? LIMIT 1", (project_id,)).fetchone()
+        if row and row[0]:
+            return str(row[0]).strip()
+    except Exception:
+        pass
+    return project_id
+
+
+def _resolve_agent_label_conn(conn: Any, project_id: str, agent_id: str) -> str:
+    clean = str(agent_id or "").strip()
+    if not clean:
+        return ""
+    try:
+        from lens.domains.projects._agent_identity import resolve_agent_display_name
+
+        resolved = resolve_agent_display_name(conn, clean, project_id=project_id or None)
+        if resolved and resolved != clean:
+            return resolved
+        if project_id:
+            row = conn.execute(
+                """
+                SELECT metadata_json FROM project_runtime_links
+                WHERE project_id = ? AND target_id = ?
+                ORDER BY updated_at DESC LIMIT 1
+                """,
+                (project_id, clean),
+            ).fetchone()
+            if row and row[0]:
+                meta = json.loads(row[0])
+                if isinstance(meta, dict):
+                    label = str(meta.get("label") or meta.get("name") or "").strip()
+                    if label:
+                        return label
+        row = conn.execute(
+            """
+            SELECT metadata_json FROM project_runtime_links
+            WHERE target_id = ?
+            ORDER BY updated_at DESC LIMIT 1
+            """,
+            (clean,),
+        ).fetchone()
+        if row and row[0]:
+            meta = json.loads(row[0])
+            if isinstance(meta, dict):
+                label = str(meta.get("label") or meta.get("name") or "").strip()
+                if label:
+                    return label
+    except Exception:
+        pass
+    return clean
 
 
 def _format_item_ref(payload: dict[str, Any]) -> str:
@@ -123,8 +223,14 @@ def _enqueue_signal(
 
     target = recipient_id.strip()
     # Hard v2 rule: NEVER notify the actor of their own change!
-    if actor and target == actor.strip():
-        return
+    if actor:
+        clean_actor = actor.strip()
+        if target == clean_actor:
+            return
+        resolved_target = _resolve_agent_label_conn(conn, "", target)
+        resolved_actor = _resolve_agent_label_conn(conn, "", clean_actor)
+        if resolved_target and resolved_actor and resolved_target.casefold() == resolved_actor.casefold():
+            return
 
     if immediate:
         state = "pending"
@@ -386,6 +492,7 @@ def process_event(event: dict[str, Any], *, now_ms: int | None = None) -> None:
                     body=f"Reassigned to {after_owner}: {item_label}",
                     policy=policy,
                     now_ms=ts_ms,
+                    extra={"topic": f"Reassigned: {item_label}"},
                 )
 
         # Reset blocked/waiting reminder clock when status or owner genuinely changes.
@@ -404,10 +511,11 @@ def process_event(event: dict[str, Any], *, now_ms: int | None = None) -> None:
                 active_rev = board_store.project_active_review_conn(conn, item_id)
                 reviewer_id = active_rev.get("reviewerId") if active_rev else None
             builder_id = str(payload.get("builderId") or after_owner or before_owner or "")
-            pin = payload.get("pin") or ""
+            builder_label = _resolve_agent_label_conn(conn, project_id, builder_id) if builder_id else ""
+            pin = _short_sha(payload.get("pin") or "")
             review_body = f"Ready for review: {item_label}"
-            if builder_id:
-                review_body += f" (builder: {builder_id})"
+            if builder_label:
+                review_body += f" (builder: {builder_label})"
             if pin:
                 review_body += f" [pin: {pin}]"
             _enqueue_signal(
@@ -422,6 +530,7 @@ def process_event(event: dict[str, Any], *, now_ms: int | None = None) -> None:
                 policy=policy,
                 now_ms=ts_ms,
                 missing_label="reviewer",
+                extra={"topic": f"Ready for review: {item_label}"},
             )
 
         # 3. Review verdicts: HOLD (Urgent to builder with repro) vs PASS (PM only + auto-assign)
@@ -434,6 +543,9 @@ def process_event(event: dict[str, Any], *, now_ms: int | None = None) -> None:
                 hold_body = f"HOLD on {item_label}: {payload.get('body') or 'Review held.'}"
                 if repro:
                     hold_body += f" Repro: {repro}"
+                hold_extra: dict[str, Any] = {"topic": f"Review held: {item_label}"}
+                if repro:
+                    hold_extra["repro"] = repro
                 _enqueue_signal(
                     conn,
                     event_id=ev_id,
@@ -446,11 +558,12 @@ def process_event(event: dict[str, Any], *, now_ms: int | None = None) -> None:
                     policy=policy,
                     now_ms=ts_ms,
                     missing_label="builder",
-                    extra={"repro": repro} if repro else None,
+                    extra=hold_extra,
                 )
             elif verdict == "PASS":
-                receipt = str(payload.get("receipt") or "").strip()
-                pass_body = f"PASS on {item_label} by {actor or 'reviewer'}"
+                receipt = _short_sha(payload.get("receipt") or "")
+                actor_label = _resolve_agent_label_conn(conn, project_id, actor) if actor else ""
+                pass_body = f"PASS on {item_label} by {actor_label or 'reviewer'}"
                 if receipt:
                     pass_body += f" (receipt: {receipt})"
                 # PM ONLY — never notify the builder of PASS!
@@ -466,6 +579,7 @@ def process_event(event: dict[str, Any], *, now_ms: int | None = None) -> None:
                     policy=policy,
                     now_ms=ts_ms,
                     missing_label="pm",
+                    extra={"topic": f"Review passed: {item_label}"},
                 )
                 follow_up_event = _maybe_auto_assign_on_pass(
                     conn,
@@ -479,6 +593,7 @@ def process_event(event: dict[str, Any], *, now_ms: int | None = None) -> None:
 
         # 4. Done -> PM ONLY (never notifies builder; never auto-assigns work!)
         if ev_type == "item.status_changed" and after_status == "done" and before_status != "done":
+            actor_label = _resolve_agent_label_conn(conn, project_id, actor) if actor else ""
             _enqueue_signal(
                 conn,
                 event_id=ev_id,
@@ -487,10 +602,11 @@ def process_event(event: dict[str, Any], *, now_ms: int | None = None) -> None:
                 recipient_id=pm_id,
                 rule="done",
                 priority="normal",
-                body=f"Done: {item_label} (by {actor or 'user'})",
+                body=f"Done: {item_label} (by {actor_label or 'user'})",
                 policy=policy,
                 now_ms=ts_ms,
                 missing_label="pm",
+                extra={"topic": f"Done: {item_label}"},
             )
 
         # 5. Raised to urgent -> Assignee (Urgent, distinct from Assigned)
@@ -510,6 +626,7 @@ def process_event(event: dict[str, Any], *, now_ms: int | None = None) -> None:
                     body=f"Raised to URGENT: {item_label}",
                     policy=policy,
                     now_ms=ts_ms,
+                    extra={"topic": f"Urgent: {item_label}"},
                 )
 
         # 6. Explicit @mentions -> mentioned agent (Normal; independent of PASS exclusion)
@@ -530,6 +647,7 @@ def process_event(event: dict[str, Any], *, now_ms: int | None = None) -> None:
                 body=f"Mentioned on {item_label}: {mention_text}",
                 policy=policy,
                 now_ms=ts_ms,
+                extra={"topic": f"Mentioned on {item_label}"},
             )
 
         conn.commit()
@@ -614,7 +732,16 @@ def flush_due_intents(
             if not topic and isinstance(p.get("topic"), str) and p["topic"].strip():
                 topic = p["topic"].strip()
         if not topic:
-            topic = f"{rules[0]} ({item_id})"
+            # Resolve human T-### + title fallback for legacy intents without an explicit topic.
+            item_lbl = ""
+            lookup_conn = _connect_ui_cache_db()
+            try:
+                ensure_board_v2_schema(lookup_conn)
+                item_lbl = _resolve_item_label_conn(lookup_conn, item_id)
+            finally:
+                lookup_conn.close()
+            rule_lbl = _human_rule_label(rules[0])
+            topic = f"{rule_lbl}: {item_lbl}" if item_lbl else rule_lbl
         rendered_body = "\n".join(parts)
         if strongest_priority == "urgent" and not rendered_body.startswith("[URGENT]"):
             rendered_body = f"[URGENT] {rendered_body}"
@@ -917,15 +1044,26 @@ def evaluate_reminders(
             """
         ).fetchall()
 
+        primary_aliases = {
+            str(r[0]): str(r[1])
+            for r in conn.execute(
+                "SELECT item_id, alias FROM board_aliases ORDER BY is_primary ASC, alias DESC"
+            ).fetchall()
+        }
+        policies_cache: dict[str | None, dict[str, Any]] = {}
+        active_reviews = board_store.batch_project_active_reviews_conn(conn)
+
         busy_agents: set[str] = set()
         for item_id, title, status, owner, project_id, status_changed_at in items:
             iid = str(item_id)
             st = str(status)
             own = str(owner or "").strip()
-            alias = board_store._primary_alias(conn, iid) or iid
+            alias = primary_aliases.get(iid) or iid
             label = f"{alias} ({title})"
-            policy = role_policies.read_policy_conn(conn, project_id)
-            active_rev = board_store.project_active_review_conn(conn, iid)
+            if project_id not in policies_cache:
+                policies_cache[project_id] = role_policies.read_policy_conn(conn, project_id)
+            policy = policies_cache[project_id]
+            active_rev = active_reviews.get(iid)
 
             # Situation 3: Outstanding HOLD -> Builder (resume with linked repro)
             if active_rev and active_rev.get("verdict") == "HOLD" and own:
@@ -952,7 +1090,7 @@ def evaluate_reminders(
                     busy_agents.add(own)
                 roles = _member_roles(policy, rev_id)
                 thresh_ms = role_policies.effective_idle_threshold_sec(roles, policy) * 1000
-                pin = active_rev.get("pin") or ""
+                pin = _short_sha(active_rev.get("pin") or "")
                 msg = f"Reminder (in review): {label} — review pinned work" + (f" ({pin})" if pin else "")
                 if _check_and_remind(
                     conn, item_id=iid, agent_id=rev_id, recipient_id=rev_id,
@@ -1021,7 +1159,9 @@ def evaluate_reminders(
                 if not participates:
                     continue
                 thresh_ms = role_policies.effective_idle_threshold_sec(roles, policy) * 1000
-                msg = f"Idle availability ({pid}): {agent_id} is verified idle with no current item or review"
+                project_name = _resolve_project_name_conn(conn, str(pid))
+                agent_label = _resolve_agent_label_conn(conn, str(pid), str(agent_id))
+                msg = f"Idle availability ({project_name}): {agent_label} is verified idle with no current item or review"
                 if _check_and_remind(
                     conn,
                     item_id=f"idle:{pid}:{agent_id}",

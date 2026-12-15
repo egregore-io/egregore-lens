@@ -1,9 +1,16 @@
 """The journal records inspection identities, never an execution queue."""
 
+import sqlite3
+
 import pytest
 
 from lens_nexus.config import NexusAuth
-from lens_nexus_plugin.submission_recovery import SubmissionJournal, submission_scope
+from lens_nexus_plugin.submission_recovery import (
+    SubmissionJournal,
+    dismissal_viewer,
+    submission_scope,
+    submission_viewer,
+)
 
 
 def test_scope_is_restart_stable_and_covers_complete_tagged_auth_tuple():
@@ -96,3 +103,40 @@ def test_dismissal_query_only_returns_requested_matching_selectors(tmp_path):
     selected = [{"commandId": "cmd-one"}, {"commandId": "unrelated", "clientMessageId": "other"}]
     assert journal.dismissed("scope", "a", "s", selected) == [{"commandId": "cmd-one", "evidence": "other"}]
     assert journal.dismissed("scope", "a", "s", []) == []
+
+
+def test_submission_viewer_is_domain_separated_and_restart_stable():
+    auth = NexusAuth(bearer="secret")
+    viewer = submission_viewer("http://localhost:19999/", ["local-operator", "Owner", "lens"])
+    assert viewer == submission_viewer("http://localhost:19999", ["local-operator", "Owner", "lens"])
+    assert viewer != submission_viewer("http://localhost:19999", ["local-operator", "Ray", "lens"])
+    assert viewer != submission_viewer("http://localhost:20000", ["local-operator", "Owner", "lens"])
+    assert viewer != dismissal_viewer("http://localhost:19999", ["local-operator", "Owner", "lens"])
+    assert viewer != submission_scope("http://localhost:19999", auth)
+
+
+def test_stale_scopes_are_evicted_oldest_first_without_blocking_active_scope(tmp_path):
+    journal = SubmissionJournal(tmp_path, capacity=3)
+    journal.capture("stale-1", "http://localhost:19999", "a", "s", "name", "c1", "prompt", "one", now=10)
+    journal.inspecting("stale-1", "a", "s", {"createdAt": 10, "clientMessageId": "c1"})
+    journal.capture("stale-2", "http://localhost:19999", "a", "s", "name", "c2", "prompt", "two", now=20)
+    journal.capture("stale-3", "http://localhost:19999", "a", "s", "name", "c3", "prompt", "three", now=30)
+
+    assert journal.capture("active", "http://localhost:19999", "a", "s", "name", "a1", "prompt", "fresh-1", now=40) is True
+    assert journal.pending("stale-1", "a", "s") == []
+    assert len(journal.pending("stale-2", "a", "s")) == 1
+    assert len(journal.pending("stale-3", "a", "s")) == 1
+    assert len(journal.pending("active", "a", "s")) == 1
+
+    with sqlite3.connect(tmp_path / "submission-inspection.sqlite3") as db:
+        assert db.execute("SELECT count(*) FROM inspections").fetchone()[0] == 3
+        assert db.execute("SELECT count(*) FROM inspection_cursors WHERE scope='stale-1'").fetchone()[0] == 0
+
+    assert journal.capture("active", "http://localhost:19999", "a", "s", "name", "a2", "prompt", "fresh-2", now=50) is True
+    assert journal.capture("active", "http://localhost:19999", "a", "s", "name", "a3", "prompt", "fresh-3", now=60) is True
+    assert journal.pending("stale-2", "a", "s") == []
+    assert journal.pending("stale-3", "a", "s") == []
+    assert [row["clientMessageId"] for row in journal.pending("active", "a", "s")] == ["a1", "a2", "a3"]
+
+    with pytest.raises(ValueError, match="capacity"):
+        journal.capture("active", "http://localhost:19999", "a", "s", "name", "a4", "prompt", "overflow", now=70)

@@ -226,7 +226,7 @@ class BoardScheduler:
             facts = self._runtime_facts_provider()
         else:
             try:
-                facts = asyncio.run(board_delivery.collect_nexus_runtime_facts_async(None))
+                facts = board_delivery.run_async(board_delivery.collect_nexus_runtime_facts_async(None))
             except Exception as exc:  # noqa: BLE001
                 logger.debug("board scheduler runtime_facts failed closed: %s", exc)
                 facts = {}
@@ -253,8 +253,10 @@ class BoardScheduler:
             overflow_dir=overflow_dir,
         )
         from lens.domains.board import attribution as board_attribution
+        from lens.domains.board import pact_git_reader
 
         spool_res = board_attribution.drain_attribution_spool()
+        pact_git_res = pact_git_reader.scan_pact_git_incremental(now_ms=ts_ms)
         audit_sec = _env_int_opt("LENS_BOARD_AUDIT_INTERVAL_SEC", minimum=1) or 900
         nc_env = os.environ.get("LENS_NERVE_CENTER_ROOT")
         nc_root = Path(nc_env.strip()) if nc_env and nc_env.strip() else None
@@ -272,6 +274,7 @@ class BoardScheduler:
             "reminders": reminders,
             "digests": digests,
             "spool": spool_res,
+            "pactGit": pact_git_res,
             "audit": audit_res,
         }
 
@@ -302,6 +305,13 @@ def default_board_scheduler() -> BoardScheduler:
 
 
 def start_board_scheduler() -> bool:
+    from lens.domains.board import delivery as board_delivery
+
+    if board_delivery.get_host_async_loop() is None:
+        try:
+            board_delivery.set_host_async_loop(asyncio.get_running_loop())
+        except RuntimeError:
+            pass
     return default_board_scheduler().start()
 
 

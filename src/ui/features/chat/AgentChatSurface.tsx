@@ -1,5 +1,6 @@
 import { useMemo } from "react";
 import { Bot } from "lucide-react";
+import { humanAgentStatusLabel, humanizeEnumToken, isOpaqueAgentId } from "@/lib/humanLabels";
 import { useChatPaneContract } from "@/stores/session/chatPanes/useChatPaneContract";
 import { useSessionAgentLanes } from "@/stores/session/agentLanes";
 import type {
@@ -54,9 +55,11 @@ export function AgentChatSurface({
   const agentId = stringParam(pane.params?.agentId);
   const lanes = useSessionAgentLanes(sessionId ?? "");
   const lane = agentId ? lanes[agentId] ?? null : null;
-  const title = lane?.role
-    ? `${agentId ?? "Agent"} (${lane.role})`
-    : agentId ?? "Agent";
+  const displayAgent = agentId && !isOpaqueAgentId(agentId) ? agentId : "Agent";
+  const displayRole = lane?.role ? humanizeEnumToken(lane.role) : "";
+  const title = displayRole
+    ? `${displayAgent} (${displayRole})`
+    : displayAgent;
   const boundPane = useMemo<WorkbenchPane>(
     () => ({
       ...pane,
@@ -83,7 +86,7 @@ export function AgentChatSurface({
           <div className="u-min-w-0 u-flex-1">
             <div className="u-truncate">{title}</div>
             <div className="u-truncate">
-              {lane?.status ?? contract.core.lifecycle.status}
+              {humanAgentStatusLabel(lane?.status ?? contract.core.lifecycle.status)}
             </div>
           </div>
         </div>

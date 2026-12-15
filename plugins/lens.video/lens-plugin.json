@@ -1,0 +1,106 @@
+{
+  "id": "lens.video",
+  "name": "Video",
+  "description": "Edit clips by time range, review agent proposals and export an approved cut.",
+  "version": "0.1.0",
+  "kernel": ">=1 <2",
+  "logo": "assets/logo.svg",
+  "contributes": {
+    "surfaces": [
+      {
+        "id": "video",
+        "label": "Video",
+        "slot": "main",
+        "chrome": "main",
+        "headerInset": "offset"
+      },
+      {
+        "id": "video-settings",
+        "label": "Video settings",
+        "slot": "main",
+        "chrome": "main",
+        "headerInset": "offset",
+        "listed": false
+      }
+    ],
+    "panePicker": [
+      {
+        "id": "video",
+        "title": "Video",
+        "surfaceId": "video",
+        "defaultRegion": "main",
+        "defaultPlacement": "tab"
+      }
+    ],
+    "settings": [
+      {
+        "id": "settings",
+        "title": "Video settings",
+        "category": "plugin",
+        "surfaceId": "video-settings",
+        "dataBoundary": "plugin"
+      }
+    ],
+    "projectIntegrations": [
+      {
+        "id": "video",
+        "contract": "lens.project-video",
+        "version": 1,
+        "title": "Video",
+        "goToLabel": "Open",
+        "projectTab": {
+          "label": "Video"
+        }
+      }
+    ]
+  },
+  "capabilities": [
+    "storage",
+    "plugins:invoke"
+  ],
+  "activation": [
+    "onSurface:video",
+    "onSurface:video-settings"
+  ],
+  "interop": {
+    "dependencies": [
+      {
+        "pluginId": "lens.nexus",
+        "contractId": "lens.nexus.chat",
+        "majorVersion": 1,
+        "operations": [
+          "open"
+        ],
+        "required": false,
+        "feature": "Watch or choose an agent conversation",
+        "reason": "Watch an editing agent work or discuss a selected range beside the editor"
+      },
+      {
+        "pluginId": "lens.nexus",
+        "contractId": "lens.nexus.range",
+        "majorVersion": 1,
+        "operations": [
+          "editors",
+          "prepare",
+          "dispatch",
+          "proposal"
+        ],
+        "required": false,
+        "feature": "Send a range instruction to an editing agent",
+        "reason": "List online local agents, confirm the selected session, send this brief and watch live progress"
+      }
+    ]
+  },
+  "backend": {
+    "kind": "python",
+    "module": "lens_video.backend"
+  },
+  "dataSpaces": [
+    {
+      "slug": "projects"
+    },
+    {
+      "slug": "runtime"
+    }
+  ]
+}

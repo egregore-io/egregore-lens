@@ -1,0 +1,291 @@
+{
+  "version": 1,
+  "sources": {
+    "writing": {
+      "file": "docs/contracts/action-board-store.md",
+      "lines": [
+        1011,
+        1020
+      ],
+      "sha256": "35fbfab569f6bd1edf840e30afa1df615460ab578a54d6cd8be76647491d2927"
+    },
+    "statistics": {
+      "file": "docs/contracts/action-board-store.md",
+      "lines": [
+        1024,
+        1027
+      ],
+      "sha256": "5b4758b6535b037dea3d48ef55ca7146f6e23054a179c1d738f7d29b15321772"
+    },
+    "first-visit": {
+      "file": "docs/contracts/project-workspace-links.md",
+      "lines": [
+        378,
+        386
+      ],
+      "sha256": "5c1c253a3a1ba7e5992986681335eb0fda2eaafaf13997baa216aa15b594eb60"
+    },
+    "create-project": {
+      "file": "docs/contracts/project-workspace-links.md",
+      "lines": [
+        388,
+        393
+      ],
+      "sha256": "ce539f4ca0cccaa91fbfb51b702b6320a83d2df1a6ea97e7073671a45b8be2e5"
+    },
+    "theme-settings": {
+      "file": "docs/contracts/project-workspace-links.md",
+      "lines": [
+        397,
+        401
+      ],
+      "sha256": "aa70dcee0b0c9ae4e7696b73c6f8b061ddcde60a81b9ca4f11bc5c0a4db4e763"
+    },
+    "legacy-themes": {
+      "file": "docs/contracts/project-workspace-links.md",
+      "lines": [
+        402,
+        405
+      ],
+      "sha256": "0124f0444f51901478accbdeb1862560bb8b1d29ebd502f65a3bc0a04455fbfb"
+    },
+    "jobs": {
+      "file": "docs/contracts/00-index.md",
+      "lines": [
+        2533,
+        2535
+      ],
+      "sha256": "b6e863e2c1f186c9b88d29ecbebd6a042fd4d61cf7e141dcba8893ece7f7e31c"
+    },
+    "job-navigation": {
+      "file": "plugins/lens.nexus/ui/components/Dashboard.test.tsx",
+      "lines": [
+        121,
+        122
+      ],
+      "sha256": "e7f138d4bbf4ec4c6fa0cf82c50cb120881c5a5cc2115f2e163cf190c0b0e49c"
+    },
+    "sections": {
+      "file": "docs/contracts/nerve-center.md",
+      "lines": [
+        1003,
+        1008
+      ],
+      "sha256": "34d21dac7d89c7dde073afb75eb9d40683a50fcadf094a82bfb2f4c388f5ef06"
+    },
+    "history": {
+      "file": "docs/contracts/nerve-center.md",
+      "lines": [
+        1015,
+        1021
+      ],
+      "sha256": "bb109fc5b410295f31d6ace6bc19eb4031f33c8264f5893b6ed483e71e1fdf2c"
+    },
+    "approval": {
+      "file": "docs/contracts/nerve-center.md",
+      "lines": [
+        1362,
+        1366
+      ],
+      "sha256": "5940225e18c1633c8391daf31c8b68a56c92a6c4b9fa3756b9073cd47a727425"
+    },
+    "revision": {
+      "file": "docs/contracts/nerve-center.md",
+      "lines": [
+        1376,
+        1383
+      ],
+      "sha256": "3875fdd5a36dc5ef581b1c815ffa961d5d2706c590127a2bb17f7eaf4e449853"
+    },
+    "runtime": {
+      "file": "docs/architecture.md",
+      "lines": [
+        103,
+        103
+      ],
+      "sha256": "1d553f65304c6a72eebe12ef10458ad5072ac3c763aae19d4961f397e70e81b8"
+    },
+    "provider": {
+      "file": "docs/architecture.md",
+      "lines": [
+        98,
+        98
+      ],
+      "sha256": "d39a1d818e6e7e30ba84a21dd56cfe3411c437f9a94088719c2043067cc64ac0"
+    },
+    "checkout": {
+      "file": "docs/development.md",
+      "lines": [
+        12,
+        12
+      ],
+      "sha256": "46db03934d2dd7bb899e48a2c6df39528473ace8d5708bfad5388674aa23402e"
+    },
+    "bootstrap": {
+      "file": "docs/development.md",
+      "lines": [
+        196,
+        199
+      ],
+      "sha256": "e0fe581b690b422416c0b8a3d3bb03eb5be50d9f10ea28158991a0e69a01ca3a"
+    },
+    "edits": {
+      "file": "docs/nerve-center/README.md",
+      "lines": [
+        145,
+        145
+      ],
+      "sha256": "e7101b857ae0a440f713b92fc1661901c38fce5a25b7e7f2adf2b56dd02af30d"
+    },
+    "checking": {
+      "file": "docs/nerve-center/README.md",
+      "lines": [
+        65,
+        71
+      ],
+      "sha256": "9ffc14d0e61d5aa8dcba49a4e05e371ea5c939c7350258ce50e2989bcfd6676d"
+    },
+    "table": {
+      "file": "docs/nerve-center/README.md",
+      "lines": [
+        98,
+        100
+      ],
+      "sha256": "01bb0e22a44402d8c5a9ef04d5d5717eec1cf03f7c7a206adb28b2bc2ec04a0a"
+    },
+    "questions": {
+      "file": "docs/nerve-center/README.md",
+      "lines": [
+        109,
+        109
+      ],
+      "sha256": "b470db03bc636378ae3eec130bf470586dc571c3841b8b59ce1932cbbbe7ee94"
+    },
+    "agents": {
+      "file": "docs/nerve-center/README.md",
+      "lines": [
+        124,
+        124
+      ],
+      "sha256": "bfac45f429980b3f49d6d410fb6aba13d7f24d5147b560f193a7fca810c15052"
+    },
+    "threads": {
+      "file": "docs/contracts/comment-threads.md",
+      "lines": [
+        33,
+        41
+      ],
+      "sha256": "c45e4c091884a9e69d52aedca4f711e324c013b80655f49f0ae7dd34cab92dde"
+    },
+    "mockups": {
+      "file": "docs/contracts/mockups-pane.md",
+      "lines": [
+        174,
+        184
+      ],
+      "sha256": "b76ea7d574f114744b5bc6dfb8cf743755630bd8782c6079292c88da44fb2351"
+    }
+  },
+  "queries": [
+    {
+      "category": "exact-ticket",
+      "query": "T-1104",
+      "answer": "writing"
+    },
+    {
+      "category": "exact-ticket",
+      "query": "T-355",
+      "answer": "jobs"
+    },
+    {
+      "category": "exact-ticket",
+      "query": "T-1138 first visit",
+      "answer": "first-visit"
+    },
+    {
+      "category": "rename",
+      "query": "Loops Jobs",
+      "answer": "jobs"
+    },
+    {
+      "category": "rename",
+      "query": "What legacy view opens when I choose All jobs?",
+      "answer": "job-navigation"
+    },
+    {
+      "category": "rename",
+      "query": "Where did the board preference stored under jobs go?",
+      "answer": "legacy-themes"
+    },
+    {
+      "category": "paraphrase",
+      "query": "Could an agent sign off on my page?",
+      "answer": "approval"
+    },
+    {
+      "category": "paraphrase",
+      "query": "Will editing an approved page invalidate the approval?",
+      "answer": "revision"
+    },
+    {
+      "category": "paraphrase",
+      "query": "Someone else saved a change before me. How can I avoid overwriting it?",
+      "answer": "edits"
+    },
+    {
+      "category": "paraphrase",
+      "query": "When must a lengthy ticket update include a link?",
+      "answer": "writing"
+    },
+    {
+      "category": "paraphrase",
+      "query": "How do I detect file changes made by a Python script?",
+      "answer": "checking"
+    },
+    {
+      "category": "paraphrase",
+      "query": "Does rearranging decision rows lose the ruling?",
+      "answer": "questions"
+    },
+    {
+      "category": "paraphrase",
+      "query": "Does agent activity show yesterday’s status?",
+      "answer": "agents"
+    },
+    {
+      "category": "cross-repo",
+      "query": "egregore-codex",
+      "answer": "provider"
+    },
+    {
+      "category": "cross-repo",
+      "query": "Which sibling repository supplies editable Python dependencies?",
+      "answer": "checkout"
+    },
+    {
+      "category": "cross-repo",
+      "query": "Who provides the session runner and token counting?",
+      "answer": "runtime"
+    },
+    {
+      "category": "older-release",
+      "query": "Which setting did the four-tab preview use for Action Board?",
+      "answer": "legacy-themes"
+    },
+    {
+      "category": "older-release",
+      "query": "Which identity row was missing from the v1 comment schema?",
+      "answer": "threads"
+    },
+    {
+      "category": "older-release",
+      "query": "Can I operate a decision in an old version of a page?",
+      "answer": "history"
+    },
+    {
+      "category": "public-example",
+      "query": "Which example should we use?",
+      "answer": "table"
+    }
+  ]
+}

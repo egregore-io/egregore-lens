@@ -114,7 +114,7 @@ export function createNexusRoleDriver(ui: RoleDriverUi): RoleAgentDriver {
       return (Array.isArray(list?.loops) ? list.loops : []).map((loop) => ({
         name: loop.name,
         kind: loop.kind === "watcher" ? "notice" : "routine",
-        when: loop.kind === "watcher" ? loop.command : loopSchedule(loop.schedule),
+        when: loop.kind === "watcher" ? "Continuous watcher" : loopSchedule(loop.schedule),
         summary: "",
         target: loop.target,
       }));

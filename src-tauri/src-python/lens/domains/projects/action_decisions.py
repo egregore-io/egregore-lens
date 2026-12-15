@@ -378,6 +378,8 @@ def _transition(
     decision_id: str,
     expected: int,
     decide: Callable[[ActionDecision], _Change],
+    *,
+    live_snapshot: Any = None,
 ) -> ActionDecisionWriteResult:
     """Check and write in one ``BEGIN IMMEDIATE`` transaction with its board event.
 
@@ -428,7 +430,7 @@ def _transition(
             updated = _decision_from_row(_read_row(conn, decision_id))
             if decided:
                 from lens.domains.projects.action_decision_outcomes import append_system_outcome, freeze_outcome
-                freeze_outcome(conn, updated)
+                freeze_outcome(conn, updated, live_snapshot=live_snapshot)
                 words = f"({change.option_key}) {change.option_label}" if change.option_key else change.text or ""
                 append_system_outcome(conn, decision_id, updated.ref, words + (f". Note: {change.note}" if change.note else ""))
             # Decided or withdrawn closes the decision's open discussions in this write.
@@ -516,12 +518,26 @@ def _require_linked_ticket(conn: Any, ticket_id: str | None, project_id: str | N
 async def action_decision_metadata_update_impl(
     body: ActionDecisionMetadataUpdateArgs, app_handle: "AppHandle",
 ) -> ActionDecisionWriteResult:
+    from lens.domains.projects._agent_identity import (
+        fetch_live_nexus_agents,
+        is_durable_agent_id,
+        resolve_stored_agent_id,
+    )
+
     decision_id = _decision_id(body.id)
     expected = _expected_revision(body.expected_revision)
     fields = body.model_fields_set & {"asker", "linked_ticket_id"}
     if not fields:
         raise RuntimeError("provide asking identity or linked ticket metadata")
     asking = _asking_json(body.asker)
+    live_snapshot = None
+    if (
+        "asker" in fields
+        and body.asker is not None
+        and body.asker.kind == "agent"
+        and not is_durable_agent_id(body.asker.id)
+    ):
+        live_snapshot = await fetch_live_nexus_agents(app_handle)
     with _write_transaction() as conn:
         row = _read_row(conn, decision_id)
         if row is None:
@@ -531,6 +547,11 @@ async def action_decision_metadata_update_impl(
             return ActionDecisionWriteResult(status="conflict", decision=current)
         if "linked_ticket_id" in fields:
             _require_linked_ticket(conn, body.linked_ticket_id, current.project_id)
+        if "asker" in fields and body.asker is not None and body.asker.kind == "agent":
+            resolved_id = resolve_stored_agent_id(
+                conn, body.asker.id, project_id=current.project_id, snapshot=live_snapshot
+            )
+            asking = _asking_json(ActionDecisionAsker(kind="agent", id=resolved_id))
         patches = {"asker_json": asking} if "asker" in fields else {}
         if "linked_ticket_id" in fields:
             patches["linked_ticket_id"] = body.linked_ticket_id
@@ -547,6 +568,14 @@ async def action_decision_create_impl(
     app_handle: "AppHandle",
 ) -> ActionDecision:
     """Insert one open decision asked by the local user. Never an upsert."""
+    from lens.domains.projects._agent_identity import (
+        fetch_live_nexus_agents,
+        is_durable_agent_id,
+        resolve_stored_agent_id,
+    )
+
+    from lens.project_document_rules import check_decision_links
+
     title = single_line_text(body.title, "decision title", max_len=TITLE_MAX, required=True)
     context = multiline_text(body.context, "decision context", max_len=CONTEXT_MAX)
     area = single_line_text(body.area, "decision area", max_len=AREA_MAX, required=False)
@@ -555,11 +584,18 @@ async def action_decision_create_impl(
     if recommended_key is not None and all(option.key != recommended_key for option in options):
         raise RuntimeError("recommended_key must be one of the option keys")
     recommendation = multiline_text(body.recommendation, "decision recommendation", max_len=RECOMMENDATION_MAX)
+    for field_text in (context, recommendation):
+        link_error = check_decision_links(field_text)
+        if link_error:
+            raise RuntimeError(link_error)
     project_id = None if body.project_id is None else _validate_project_id(body.project_id)
     track_id = None if body.track_id is None else entity_id(body.track_id, "track id")
     if track_id is not None and project_id is None:
         raise RuntimeError("a decision needs a project to have a track")
     asking = _asking_json(body.asker)
+    live_snapshot = None
+    if body.asker is not None and body.asker.kind == "agent" and not is_durable_agent_id(body.asker.id):
+        live_snapshot = await fetch_live_nexus_agents(app_handle)
     options_json = json.dumps(
         [option.model_dump() for option in options], ensure_ascii=False, separators=(",", ":"), sort_keys=True
     )
@@ -570,6 +606,11 @@ async def action_decision_create_impl(
             if track_id is not None:
                 _require_track_of(conn, track_id, project_id)
         _require_linked_ticket(conn, body.linked_ticket_id, project_id)
+        if body.asker is not None and body.asker.kind == "agent":
+            resolved_id = resolve_stored_agent_id(
+                conn, body.asker.id, project_id=project_id, snapshot=live_snapshot
+            )
+            asking = _asking_json(ActionDecisionAsker(kind="agent", id=resolved_id))
         decision_id = _new_id()
         conn.execute(
             f"INSERT INTO action_decisions ({', '.join(_DECISION_COLUMNS)})"
@@ -625,7 +666,10 @@ async def action_decision_answer_impl(
             option_key=key, option_label=label, text=text,
         )
 
-    return _transition(app_handle, decision_id, expected, decide)
+    from lens.domains.projects._agent_identity import fetch_live_nexus_agents
+
+    live_snapshot = await fetch_live_nexus_agents(app_handle)
+    return _transition(app_handle, decision_id, expected, decide, live_snapshot=live_snapshot)
 
 
 async def action_decision_reopen_impl(

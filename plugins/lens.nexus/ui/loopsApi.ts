@@ -4,6 +4,7 @@ import { createChangeSignal } from "./changeSignal";
 
 export type LoopScheduler = "systemd" | "in-process";
 export type LoopKind = "reminder" | "script" | "watcher";
+export type LoopOwnerKind = "person" | "agent" | "system";
 
 export type LoopDraft = {
   name: string;
@@ -13,6 +14,11 @@ export type LoopDraft = {
   schedule: string | null;
   command: string;
   project: string | null;
+  owner_kind?: LoopOwnerKind | null;
+  owner_id?: string | null;
+  allowed_actors?: string[];
+  working_dir?: string | null;
+  adopted_from?: string | null;
 };
 
 export type LoopRow = LoopDraft & {
@@ -27,9 +33,10 @@ export type LoopRow = LoopDraft & {
   result: string | null;
   attention: string | null;
   changed_at: string | null;
+  can_manage?: boolean;
 };
 
-export type LoopCandidate = Pick<LoopRow, "id" | "name" | "kind" | "target" | "schedule" | "unit" | "enabled" | "last_run" | "next_run" | "result" | "attention"> & {
+export type LoopCandidate = Pick<LoopRow, "id" | "name" | "kind" | "target" | "schedule" | "unit" | "enabled" | "last_run" | "next_run" | "result" | "attention" | "owner_kind" | "owner_id"> & {
   origin: "systemd" | "cron";
 };
 
@@ -65,8 +72,8 @@ export function resetLoopsCacheForTest(): void {
   loopsScopeCache.clear();
 }
 
-export function useLoopsList(backend: LoopsBackend, projectId?: string, targets: readonly string[] = [], gatewayUrl?: string) {
-  const scope = JSON.stringify([projectId ?? null, projectId ? [...new Set(targets)].sort() : [], projectId ? gatewayUrl ?? null : null]);
+export function useLoopsList(backend: LoopsBackend, projectId?: string, targets: readonly string[] = [], gatewayUrl?: string, includeGlobal = true) {
+  const scope = JSON.stringify([projectId ?? null, projectId ? [...new Set(targets)].sort() : [], projectId ? gatewayUrl ?? null : null, includeGlobal]);
   const [state, setState] = useState<ListState | null>(() => {
     const cached = loopsScopeCache.get(scope);
     return cached ? { scope, data: cached.data, globalData: cached.globalData, error: "" } : null;
@@ -98,7 +105,7 @@ export function useLoopsList(backend: LoopsBackend, projectId?: string, targets:
     // failing secondary scan never blocks available project rows. Coalesce
     // while a same-scope scan is already pending so hung scans never pile up,
     // and clear stale global rows whenever a refresh scan fails or is invalid.
-    if (project) {
+    if (project && includeGlobal) {
       const pending = inFlightGlobal.current;
       if (!pending || pending.scope !== scope || pending.epoch !== epoch) {
         const scan: GlobalScan = { scope, epoch };
@@ -153,7 +160,7 @@ export function useLoopsList(backend: LoopsBackend, projectId?: string, targets:
         }
       }
     }
-  }, [backend, scope]);
+  }, [backend, scope, includeGlobal]);
 
   // T-1159: Event-driven refresh (no 30 s background polling timer). Loads once
   // on mount/scope change, then refreshes on pushed `loops_changed` events or
@@ -197,10 +204,238 @@ export function loopTime(stamp: string | null) {
   });
 }
 
-export function loopSchedule(schedule: string | null) {
-  if (schedule === null) return "Always on";
-  const names: Record<string, string> = { hourly: "Every hour", daily: "Every day", weekly: "Every week", monthly: "Every month" };
-  return names[schedule] ?? schedule;
+const WEEKDAY_NAMES: Record<string, string> = {
+  mon: "Mondays", tue: "Tuesdays", wed: "Wednesdays", thu: "Thursdays",
+  fri: "Fridays", sat: "Saturdays", sun: "Sundays",
+  "0": "Sundays", "7": "Sundays", "1": "Mondays", "2": "Tuesdays",
+  "3": "Wednesdays", "4": "Thursdays", "5": "Fridays", "6": "Saturdays",
+};
+
+function formatDurationUnit(amount: number, unit: string): string {
+  const norm = unit.toLowerCase();
+  if (norm === "s" || norm === "sec" || norm === "secs" || norm === "second" || norm === "seconds") {
+    return amount === 1 ? "Every second" : `Every ${amount} seconds`;
+  }
+  if (norm === "m" || norm === "min" || norm === "mins" || norm === "minute" || norm === "minutes") {
+    return amount === 1 ? "Every minute" : `Every ${amount} minutes`;
+  }
+  if (norm === "h" || norm === "hr" || norm === "hrs" || norm === "hour" || norm === "hours") {
+    return amount === 1 ? "Every hour" : `Every ${amount} hours`;
+  }
+  if (norm === "d" || norm === "day" || norm === "days") {
+    return amount === 1 ? "Every day" : `Every ${amount} days`;
+  }
+  return `Every ${amount} ${unit}`;
+}
+
+export function loopSchedule(schedule: string | null | undefined): string {
+  if (schedule === null || schedule === undefined) return "Always on";
+  const value = schedule.trim();
+  if (!value) return "";
+  const names: Record<string, string> = {
+    hourly: "Every hour", daily: "Every day", weekly: "Every week", monthly: "Every month",
+    "@hourly": "Every hour", "@daily": "Every day", "@midnight": "Every day",
+    "@weekly": "Every week", "@monthly": "Every month", "@reboot": "On startup",
+  };
+  if (names[value.toLowerCase()]) return names[value.toLowerCase()]!;
+
+  // Raw systemd ini directives (e.g. OnCalendar=..., OnUnitActiveSec=5min, OnBootSec=2min)
+  const onCal = /^OnCalendar\s*=\s*(.+)$/i.exec(value);
+  if (onCal) return loopSchedule(onCal[1]);
+  const onSec = /^On(?:Unit)?ActiveSec\s*=\s*(\d+)\s*([a-z]+)$/i.exec(value);
+  if (onSec) return formatDurationUnit(Number(onSec[1]), onSec[2]!);
+  const onBoot = /^OnBootSec\s*=\s*(\d+)\s*([a-z]+)$/i.exec(value);
+  if (onBoot) return `After startup (${onBoot[1]}${onBoot[2]})`;
+
+  // Systemd OnCalendar expressions
+  const everyMinStep = /^(?:\*-\*-\*\s+)?\*:0\/(\d+):00$/.exec(value);
+  if (everyMinStep) {
+    const step = Number(everyMinStep[1]);
+    return step === 1 ? "Every minute" : `Every ${step} minutes`;
+  }
+  const seconds = /^\*-\*-\* \*:\*:([0-5]\d)$/.exec(value);
+  if (seconds) return seconds[1] === "00" ? "Every minute" : Number(seconds[1]) + "s past each minute";
+  if (value === "*-*-* 00,06,12,18:00:00") return "Every 6 hours";
+  if (value === "*-*-* 00,12:00:00") return "Every 12 hours";
+  const daily = /^\*-\*-\* ((?:[01]\d|2[0-3])(?:,(?:[01]\d|2[0-3]))*):([0-5]\d):00$/.exec(value);
+  if (daily) return "Daily at " + daily[1]!.split(",").map(hour => hour + ":" + daily[2]).join(", ");
+  const hourly = /^\*-\*-\* \*:([0-5]\d):00$/.exec(value);
+  if (hourly) return hourly[1] === "00" ? "Every hour" : `Every hour at :${hourly[1]}`;
+  if (value === "*-*-* *:00,15,30,45:00") return "Every 15 minutes";
+  if (value === "*-*-* *:00,30:00") return "Every 30 minutes";
+  const weekly = /^(Mon|Tue|Wed|Thu|Fri|Sat|Sun)(?:\s+\*-\*-\*)?\s+([01]?\d|2[0-3]):([0-5]\d)(?::00)?$/i.exec(value);
+  if (weekly) {
+    const day = WEEKDAY_NAMES[weekly[1]!.toLowerCase()] ?? weekly[1];
+    return `${day} at ${weekly[2]!.padStart(2, "0")}:${weekly[3]}`;
+  }
+  const bareTime = /^([01]?\d|2[0-3]):([0-5]\d)$/.exec(value);
+  if (bareTime) return `Daily at ${bareTime[1]!.padStart(2, "0")}:${bareTime[2]}`;
+
+  // Standard 5-field cron expressions (m h dom mon dow)
+  const cron = value.split(/\s+/);
+  if (cron.length === 5) {
+    const [min, hr, dom, mon, dow] = cron as [string, string, string, string, string];
+    if (dom === "*" && mon === "*") {
+      if (dow === "*") {
+        if (min === "*" && hr === "*") return "Every minute";
+        const minStep = /^\*\/(\d+)$/.exec(min);
+        if (minStep && hr === "*") {
+          const n = Number(minStep[1]);
+          return n === 1 ? "Every minute" : `Every ${n} minutes`;
+        }
+        const hrStep = /^\*\/(\d+)$/.exec(hr);
+        if (min === "0" && hrStep) {
+          const n = Number(hrStep[1]);
+          return n === 1 ? "Every hour" : `Every ${n} hours`;
+        }
+        if (/^\d+$/.test(min) && hr === "*") {
+          const m = Number(min);
+          return m === 0 ? "Every hour" : `${m} min past each hour`;
+        }
+        if (/^\d+$/.test(min) && /^\d+$/.test(hr)) {
+          return `Daily at ${hr.padStart(2, "0")}:${min.padStart(2, "0")}`;
+        }
+      } else if (/^\d+$/.test(min) && /^\d+$/.test(hr)) {
+        const day = WEEKDAY_NAMES[dow.toLowerCase()];
+        if (day) return `${day} at ${hr.padStart(2, "0")}:${min.padStart(2, "0")}`;
+      }
+    }
+  }
+  return value;
+}
+
+export function humanKind(kind: LoopKind): string {
+  return kind === "reminder" ? "Reminder" : kind === "script" ? "Script" : "Watcher";
+}
+
+export function humanResult(result: string | null | undefined): string {
+  if (!result) return "No result";
+  const key = result.trim().toLowerCase();
+  const map: Record<string, string> = {
+    success: "Succeeded",
+    succeeded: "Succeeded",
+    failed: "Failed",
+    "exit-code": "Failed",
+    signal: "Failed",
+    "core-dump": "Failed",
+    protocol: "Failed",
+    watchdog: "Failed",
+    timeout: "Timed out",
+    "oom-kill": "Ran out of memory",
+    "start-limit-hit": "Paused after repeated failures",
+    resources: "Failed",
+    listening: "Listening",
+    running: "Running",
+    starting: "Starting",
+    stopping: "Stopping",
+    stopped: "Stopped",
+    interrupted: "Interrupted",
+  };
+  if (map[key]) return map[key]!;
+  const cleaned = key.replace(/[-_]+/g, " ");
+  return cleaned.charAt(0).toUpperCase() + cleaned.slice(1);
+}
+
+export function humanEntryMessage(message: string | null | undefined): string {
+  if (!message) return "";
+  const trimmed = message.trim();
+  const map: Record<string, string> = {
+    "Run success.": "Completed successfully",
+    "Run failed.": "Run failed",
+    "Run stopped.": "Stopped",
+    "Run started.": "Started",
+    "Could not start run.": "Could not start",
+    "Worker stopped during run.": "Interrupted when the background scheduler stopped",
+  };
+  return map[trimmed] ?? trimmed;
+}
+
+export function humanScheduler(origin: string, scheduler?: LoopScheduler): string {
+  if (origin === "managed" && scheduler === "in-process") return "Runs while Nexus is running";
+  if (origin === "cron") return "Scheduled task";
+  return "Background service";
+}
+
+export function humanTarget(
+  target: string | null | undefined,
+  labels?: ReadonlyMap<string, string>,
+): { label: string; kind: "agent" | "thread" | "none"; seed: string; raw: string } {
+  if (!target || !target.trim()) {
+    return { label: "No agent", kind: "none", seed: "", raw: "" };
+  }
+  const raw = target.trim();
+  const mapped = labels?.get(raw);
+  if (raw.startsWith("thread:")) {
+    const rest = raw.slice(7);
+    const label = mapped ?? (rest ? `#${rest}` : "Thread");
+    return { label, kind: "thread", seed: rest || label, raw };
+  }
+  if (raw.startsWith("agent:")) {
+    const rest = raw.slice(6);
+    if (mapped) return { label: mapped, kind: "agent", seed: mapped, raw };
+    if (/^(?:a_s_|agt_)[a-z0-9]+$/i.test(rest)) {
+      return { label: "Agent", kind: "agent", seed: rest, raw };
+    }
+    return { label: rest || "Agent", kind: "agent", seed: rest || "agent", raw };
+  }
+  if (mapped) return { label: mapped, kind: "agent", seed: mapped, raw };
+  if (/^(?:a_s_|agt_)[a-z0-9]+$/i.test(raw)) {
+    return { label: "Agent", kind: "agent", seed: raw, raw };
+  }
+  return { label: raw, kind: "agent", seed: raw, raw };
+}
+
+export function canonicalTargetKey(
+  target: string | null | undefined,
+  labels?: ReadonlyMap<string, string>,
+): string {
+  const resolved = humanTarget(target, labels);
+  if (resolved.kind === "none") return "";
+  if (resolved.kind === "thread") return `thread:${resolved.seed.toLowerCase()}`;
+  return `agent:${resolved.label.toLowerCase()}`;
+}
+
+export function humanOwner(
+  job: Pick<LoopRow | LoopCandidate, "owner_kind" | "owner_id" | "target">,
+  labels?: ReadonlyMap<string, string>,
+): string {
+  if (job.owner_kind === "system") return "System";
+  if (job.owner_kind === "person") return "You";
+  if (job.owner_kind === "agent" && job.owner_id) {
+    return humanTarget(`agent:${job.owner_id}`, labels).label;
+  }
+  const resolved = humanTarget(job.target, labels);
+  if (resolved.kind === "none") return "System";
+  if (resolved.kind === "thread") return "You";
+  return resolved.label;
+}
+
+export function humanMadeBy(madeBy: string | null | undefined): string {
+  const value = (madeBy ?? "").trim();
+  if (!value || value.toLowerCase() === "unknown") return "You";
+  return value;
+}
+
+export function humanJobName(job: Pick<LoopRow | LoopCandidate, "name" | "origin" | "kind" | "target">): string {
+  if (job.origin === "cron") {
+    const stem = job.name.replace(/\.(?:sh|py|js|mjs)$/i, "");
+    if (/^[a-z0-9]+(?:[-_][a-z0-9]+)+$/i.test(stem)) {
+      const words = stem.split(/[-_]+/);
+      if (words.length > 1 && (words[0]?.toLowerCase() === "nexus" || words[0]?.toLowerCase() === "lens")) words.shift();
+      const joined = words.join(" ");
+      return joined.charAt(0).toUpperCase() + joined.slice(1);
+    }
+    return stem || job.name;
+  }
+  if (job.origin !== "systemd" || !/^[a-z0-9]+(?:-[a-z0-9]+)+$/.test(job.name)) return job.name;
+  const words = job.name.split("-");
+  const target = job.target?.replace(/^agent:/, "").toLowerCase();
+  if (words.length > 1 && words[words.length - 1] === target) words.pop();
+  if (words.length > 2 && (words[0] === target || words[0] === "nexus" || words[0] === "lens")) words.shift();
+  if (words.length > 1 && words[words.length - 1] === job.kind) words.pop();
+  if (words[0] === "pm") words[0] = "PM";
+  const joined = words.join(" ");
+  return joined.charAt(0).toUpperCase() + joined.slice(1);
 }
 
 

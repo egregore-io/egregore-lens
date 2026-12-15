@@ -33,6 +33,7 @@ export function registerProjectsExtension(host: ExtensionHost): void {
   registerProjectDashboardWidgets(host);
   host.surfaces.register({
     id: "projects-dashboard",
+    railBehavior: "available",
     label: PROJECTS_CENTER_TITLE,
     description:
       "The Projects list and each project's Control Center over Lens project metadata and runtime links.",
@@ -67,6 +68,7 @@ export function registerProjectsExtension(host: ExtensionHost): void {
   });
   host.surfaces.register({
     id: "project-document",
+    railBehavior: "follow",
     label: "Document",
     description:
       "One Control Center document (a plan, doc or report) in its own tab.",
@@ -89,6 +91,7 @@ export function registerProjectsExtension(host: ExtensionHost): void {
   });
   host.surfaces.register({
     id: "project-coding",
+    railBehavior: "dedicated",
     label: "Project Coding",
     description:
       "Per-session coding workspace: file tree, editable tabs, and status bar.",

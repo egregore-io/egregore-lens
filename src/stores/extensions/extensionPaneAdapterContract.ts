@@ -47,6 +47,8 @@ export const EXTENSION_PANE_ADAPTER_FIELD_POLICY = {
   listed: { destination: "launcher-only", required: false },
   preferredChrome: { destination: "open-input-only", required: true },
   preferredSlot: { destination: "open-input-only", required: true },
+  // The rail reads the active surface's registered intent, including after restore.
+  railBehavior: { destination: "not-pane-relevant", required: false },
   regionClaim: { destination: "open-input-only", required: false },
   companionOf: { destination: "open-input-only", required: false },
   cardinality: { destination: "pane-contribution", required: false },

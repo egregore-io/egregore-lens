@@ -6,6 +6,7 @@ import type {
   ScaffoldProfileMeta,
 } from "@/ports";
 import { useSubscribe } from "@/lib/useSubscribe";
+import { humanErrorMessage } from "@/lib/humanErrors";
 import { useSessionChromePort } from "@/stores/session/sessionChrome";
 import { useProfileManagerPort } from "@/stores/ai/profileManager";
 import {
@@ -119,7 +120,7 @@ export function useAgentProfilePageModel({
         setSelectedConfigId("");
       }
     } catch (e) {
-      setError(String(e));
+      setError(humanErrorMessage(e, "Could not load agent profile."));
     } finally {
       setLoading(false);
     }
@@ -188,7 +189,7 @@ export function useAgentProfilePageModel({
         setDraftDirty(false);
       })
       .catch((e) => {
-        if (!cancelled) setError(String(e));
+        if (!cancelled) setError(humanErrorMessage(e, "Could not load profile."));
       })
       .finally(() => {
         if (!cancelled) {
@@ -336,7 +337,7 @@ export function useAgentProfilePageModel({
           profileId,
           error: String(e),
         });
-        setError(String(e));
+        setError(humanErrorMessage(e, "Could not update scaffold profile."));
       } finally {
         setLoadingConfig(false);
       }
@@ -487,7 +488,7 @@ export function useAgentProfilePageModel({
     } catch (e) {
       console.error("[profiles] failed to save profile", e);
       profileUiTrace("ui.agent_profile.save.error", { error: String(e) });
-      setError(String(e));
+      setError(humanErrorMessage(e, "Could not save profile."));
     } finally {
       setSaving(false);
     }
@@ -563,7 +564,7 @@ export function useAgentProfilePageModel({
           profileId,
           error: String(e),
         });
-        setError(String(e));
+        setError(humanErrorMessage(e, "Could not load profile configuration."));
       } finally {
         setLoadingConfig(false);
       }
@@ -601,7 +602,7 @@ export function useAgentProfilePageModel({
       profileUiTrace("ui.agent_profile.return_current.error", {
         error: String(e),
       });
-      setError(String(e));
+      setError(humanErrorMessage(e, "Could not load active profile."));
     } finally {
       setLoadingConfig(false);
     }
@@ -643,7 +644,7 @@ export function useAgentProfilePageModel({
         editingPresetId,
         error: String(e),
       });
-      setError(String(e));
+      setError(humanErrorMessage(e, "Could not delete profile."));
     } finally {
       setSaving(false);
     }

@@ -45,7 +45,7 @@ function renderResolvedContribution(
   if (!contribution) {
     return (
       <div className="lens-surface-missing" data-surface-kind={surface.kind}>
-        No surface registered for kind “{surface.kind}”.
+        This view isn&apos;t available right now.
       </div>
     );
   }

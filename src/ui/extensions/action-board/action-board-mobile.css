@@ -275,3 +275,25 @@ html[data-lens-phone] {
   }
   & .lens-board-mobile-post:disabled { opacity: .45; }
 }
+
+/* The Workspace drawer already supplies the active tab title. */
+[data-phone-more-drawer] .lens-ws-body .lens-board-rail-wrap {
+  padding: 0;
+  & .lens-board-rail-heading { display: none; }
+  & .lens-board-rail-item {
+    min-height: 44px;
+    font-size: 14px;
+    gap: 12px;
+    border-radius: 10px;
+    color: var(--lens-text-secondary);
+  }
+  & .lens-board-rail-item[data-active="true"] {
+    background: var(--lens-surface-selected);
+    color: var(--lens-text-primary);
+  }
+  & .lens-board-rail-section-label {
+    font: 500 13px var(--lens-font-ui);
+    letter-spacing: normal;
+    text-transform: none;
+  }
+}

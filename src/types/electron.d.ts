@@ -15,6 +15,12 @@ export type LensInvokeEnvelope<T = unknown> =
       code: "NOT_ADMITTED";
       label?: string;
       message: string;
+    }
+  | {
+      // Untyped failure carried cleanly across IPC without Electron's remote-method wrapper.
+      __lensInvokeResult: false;
+      code?: undefined;
+      message: string;
     };
 
 export type TerminalRunLanguage = "bash" | "zsh" | "sh" | "shell";
@@ -61,7 +67,7 @@ declare global {
         targets: {page: number; x: number; y: number; width: number; height: number; key: string; quote?: string; color?: string; background?: string; fontFamily?:string; fontSize?:number; fontWeight?:string}[];
       }>;
       /** T-332: Lens serves the mock-up itself; the url is internal to the pane and never shown. */
-      mockupOpen?(input: {filePath: string; html?: string}): Promise<{
+      mockupOpen?(input: {filePath: string; html?: string; review?: {version: number; sourceHash: string}}): Promise<{
         token: string; url: string; partition: string; scripts: boolean;
       }>;
       mockupClose?(token: string): Promise<void>;

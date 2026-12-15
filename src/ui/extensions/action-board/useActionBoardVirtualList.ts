@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
+import { observeVirtualElementOffset } from "@/lib/observeVirtualElementOffset";
 
 /**
  * Virtualize Action Board lists once visible rows exceed this threshold and a
@@ -74,6 +75,7 @@ export function useActionBoardVirtualList<T extends ActionBoardVirtualEntry>(
   const virtualizer = useVirtualizer({
     count: virtualize ? entries.length : 0,
     getScrollElement: () => scrollEl,
+    observeElementOffset: observeVirtualElementOffset,
     estimateSize: (index) => entries[index]?.estimatePx ?? 40,
     overscan,
     scrollMargin,

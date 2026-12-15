@@ -30,7 +30,13 @@ def test_stream_uses_read_handle_instead_of_native_ext_for_current_surface(
                 "position": {"total_rows": 1},
             }
 
-    monkeypatch.setattr(pp, "_open_pact_read_handle", lambda _path: Handle())
+    open_calls: list[tuple[Path | str, str | None]] = []
+
+    def fake_open(path: Path | str, branch_id: str | None = None):
+        open_calls.append((path, branch_id))
+        return Handle()
+
+    monkeypatch.setattr(pp, "_open_pact_read_handle", fake_open)
 
     stream = pp.pact_stream_from_artifacts(
         session_id,
@@ -46,10 +52,10 @@ def test_stream_uses_read_handle_instead_of_native_ext_for_current_surface(
     assert stream["session_id"] == session_id
     assert stream["source"] == "held_tree"
     assert stream["rows"][0]["row_id"] == "row-1"
+    assert open_calls == [(tmp_path / session_id / "pact" / "session.pact", None)]
     assert stream_calls == [
         {
             "mode": "current_surface",
-            "branch_id": None,
             "anchor_row_id": "row-0",
             "anchor_seq": 0,
             "direction": "after",
@@ -64,14 +70,19 @@ def test_stream_scopes_read_handle_to_agent_branch(tmp_path, monkeypatch):
     stream_calls: list[dict] = []
     project_calls: list[dict] = []
 
+    open_calls: list[tuple[Path | str, str | None]] = []
+
     class Handle:
+        def __init__(self, branch_id: str | None):
+            self._branch_id = branch_id
+
         def stream(self, **kwargs):
             stream_calls.append(kwargs)
             return {
                 "schema": "pact.stream.v1",
                 "mode": "current_surface",
                 "source": "held_tree",
-                "branch_id": kwargs.get("branch_id"),
+                "branch_id": self._branch_id,
                 "rows": [{"row_id": "row-1", "seq": 0}],
                 "head": {"pact_path": str(tmp_path / session_id / "pact" / "session.pact")},
                 "position": {"total_rows": 1},
@@ -81,11 +92,15 @@ def test_stream_scopes_read_handle_to_agent_branch(tmp_path, monkeypatch):
             project_calls.append(kwargs)
             return {
                 "schema": "pact.projection.v1",
-                "branch_id": kwargs.get("branch_id"),
+                "branch_id": self._branch_id,
                 "branch": {"tree": {"componentType": "root", "children": []}},
             }
 
-    monkeypatch.setattr(pp, "_open_pact_read_handle", lambda _path: Handle())
+    def fake_open(path: Path | str, branch_id: str | None = None):
+        open_calls.append((path, branch_id))
+        return Handle(branch_id)
+
+    monkeypatch.setattr(pp, "_open_pact_read_handle", fake_open)
 
     stream = pp.pact_stream_from_artifacts(
         session_id,
@@ -96,11 +111,11 @@ def test_stream_scopes_read_handle_to_agent_branch(tmp_path, monkeypatch):
         limit=80,
     )
 
+    assert open_calls == [(tmp_path / session_id / "pact" / "session.pact", "sub-1234")]
     assert stream["branch_id"] == "sub-1234"
     assert stream_calls == [
         {
             "mode": "current_surface",
-            "branch_id": "sub-1234",
             "anchor_row_id": None,
             "anchor_seq": None,
             "direction": "before",
@@ -136,7 +151,7 @@ def test_activity_surface_stream_returns_lens_ui_rows_not_engine_rows(
 
     monkeypatch.setattr(pp, "lens_ui_projection_from_artifacts", fake_projection)
 
-    def fail_open(_path):
+    def fail_open(_path, _branch_id=None):
         raise AssertionError("activity_surface must not hit the raw engine stream")
 
     monkeypatch.setattr(pp, "_open_pact_read_handle", fail_open)

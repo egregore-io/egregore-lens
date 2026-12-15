@@ -17,6 +17,25 @@ import {
   scanBareLocalFilePaths,
   splitTrailingPathPunctuation,
 } from "@/ui/features/chat/rendering/localFileLink";
+import {
+  formatProjectPageLink,
+  parseProjectPageLink,
+  projectPageRefHref,
+} from "@/ui/features/projects/projectPageUri";
+import {
+  commitRefHref,
+  formatCommitLink,
+  parseCommitLink,
+  parseCommitShorthand,
+  parseCommitUri,
+} from "@/ui/features/projects/commitUri";
+import {
+  formatSymbolLink,
+  parseSymbolLink,
+  parseSymbolShorthand,
+  parseSymbolUri,
+  symbolRefHref,
+} from "@/ui/features/projects/symbolUri";
 import type { CommentMentionControl } from "@/ui/features/comments/CommentMentions";
 
 /** One reference: its kind, the text as written, and the value its kind resolves. */
@@ -364,19 +383,22 @@ export function isHomePath(ref: Reference): boolean {
   return ref.kind === "path" && ref.text.startsWith("~/");
 }
 
+const FILE_URL_IN_TEXT =
+  /(?<![\w:/.])file:\/\/(?:localhost)?\/[^\s`<>"'\u201c\u2018\u201d\u2019\u00bb]+(?:[>"'\u201d\u2019\u00bb]+[),.;:!?\]}]*)?/gi;
+
 const pathKind: ReferenceKind = {
   id: "path",
   ownsWord: true,
   exact(token) {
     const text = token.trim();
     if (text.startsWith("~/")) return homePathReference(text);
-    if (!text.startsWith("/") || /\s/.test(text)) return null;
+    if ((!/^file:\/\/(?:localhost)?\//i.test(text) && !text.startsWith("/")) || /\s/.test(text)) return null;
     const target = parseLocalFileLink({ href: text, text });
     if (!target || !isLinkableLocalPath(target.path)) return null;
     return { kind: "path", text, value: target.path, path: target.path, ...(target.line ? { line: target.line } : {}) };
   },
   // Absolute paths in prose are linked by the Markdown renderer's path
-  // linker; `~/` paths are found here (the home is resolved when drawn).
+  // linker; `~/` paths and bare local `file://` URLs are found here.
   scan(text, limit) {
     const spans: ReferenceSpan[] = [];
     for (const match of text.matchAll(HOME_PATH_IN_TEXT)) {
@@ -387,10 +409,184 @@ const pathKind: ReferenceKind = {
       const start = match.index ?? 0;
       spans.push({ start, end: start + written.length, ref });
     }
+    if (spans.length < limit && /file:\/\//i.test(text)) {
+      for (const match of text.matchAll(FILE_URL_IN_TEXT)) {
+        if (spans.length >= limit) break;
+        const [written] = splitTrailingPathPunctuation(match[0]);
+        const target = parseLocalFileLink({ href: written, text: written });
+        if (!target || !isLinkableLocalPath(target.path)) continue;
+        const start = match.index ?? 0;
+        spans.push({
+          start,
+          end: start + written.length,
+          ref: {
+            kind: "path",
+            text: written,
+            value: target.path,
+            path: target.path,
+            ...(target.line ? { line: target.line } : {}),
+          },
+        });
+      }
+    }
+    spans.sort((a, b) => a.start - b.start || b.end - a.end);
+    return spans.slice(0, limit);
+  },
+  // An absolute path's link target is the path itself (never raw `file://`,
+  // which rehype-harden drops), opened in Files or Nerve Center.
+  href: (ref) => {
+    if (isHomePath(ref)) return `${REFERENCE_SCHEME}path:${encodeURIComponent(ref.text)}`;
+    if (/^file:\/\//i.test(ref.text)) {
+      return `${ref.value}${ref.line ? `:${ref.line}` : ""}`;
+    }
+    return ref.text;
+  },
+};
+
+const PROJECT_PAGE_IN_TEXT =
+  /(?<![\w:/.])lens:\/\/project\/[^\s`<>"'\u201c\u2018\u201d\u2019\u00bb]+/gi;
+
+const projectPageKind: ReferenceKind = {
+  id: "project-page",
+  ownsWord: true,
+  exact(token) {
+    const text = token.trim();
+    const [normalized] = splitTrailingPathPunctuation(text);
+    const parsed = parseProjectPageLink(normalized);
+    if (!parsed) return null;
+    return { kind: "project-page", text: normalized, value: formatProjectPageLink(parsed) };
+  },
+  scan(text, limit) {
+    if (!/lens:\/\/project\//i.test(text)) return [];
+    const spans: ReferenceSpan[] = [];
+    for (const match of text.matchAll(PROJECT_PAGE_IN_TEXT)) {
+      if (spans.length >= limit) break;
+      const [written] = splitTrailingPathPunctuation(match[0]);
+      const parsed = parseProjectPageLink(written);
+      if (!parsed) continue;
+      const start = match.index ?? 0;
+      spans.push({
+        start,
+        end: start + written.length,
+        ref: { kind: "project-page", text: written, value: formatProjectPageLink(parsed) },
+      });
+    }
     return spans;
   },
-  // An absolute path's link target is the path itself, opened in a Files tab.
-  href: (ref) => (isHomePath(ref) ? `${REFERENCE_SCHEME}path:${encodeURIComponent(ref.text)}` : ref.text),
+  href: (ref) => {
+    const parsed = parseProjectPageLink(ref.value);
+    return parsed ? projectPageRefHref(parsed) : `${REFERENCE_SCHEME}project-page:${encodeURIComponent(ref.value)}`;
+  },
+};
+
+const COMMIT_URI_IN_TEXT =
+  /(?<![\w:/.])lens:\/\/project\/[^\s`<>"'\u201c\u2018\u201d\u2019\u00bb]+\/commit\/[^\s`<>"'\u201c\u2018\u201d\u2019\u00bb]+/gi;
+const COMMIT_SHORTHAND_IN_TEXT =
+  /(?<![A-Za-z0-9_./:-])commit:(?:[A-Za-z0-9][A-Za-z0-9._-]{0,127}@)?[a-f0-9]{7,40}(?![A-Za-z0-9_/-])/gi;
+
+const commitKind: ReferenceKind = {
+  id: "commit",
+  ownsWord: true,
+  exact(token) {
+    const text = token.trim();
+    const [normalized] = splitTrailingPathPunctuation(text);
+    const parsed = parseCommitLink(normalized);
+    if (!parsed) return null;
+    return { kind: "commit", text: normalized, value: formatCommitLink(parsed) };
+  },
+  scan(text, limit) {
+    const hasUri = /lens:\/\/project\//i.test(text) && /\/commit\//i.test(text);
+    const hasShort = /commit:/i.test(text);
+    if (!hasUri && !hasShort) return [];
+    const spans: ReferenceSpan[] = [];
+    if (hasUri) {
+      for (const match of text.matchAll(COMMIT_URI_IN_TEXT)) {
+        const [written] = splitTrailingPathPunctuation(match[0]);
+        const parsed = parseCommitUri(written);
+        if (!parsed) continue;
+        const start = match.index ?? 0;
+        spans.push({
+          start,
+          end: start + written.length,
+          ref: { kind: "commit", text: written, value: formatCommitLink(parsed) },
+        });
+      }
+    }
+    if (hasShort) {
+      for (const match of text.matchAll(COMMIT_SHORTHAND_IN_TEXT)) {
+        const written = match[0];
+        const parsed = parseCommitShorthand(written);
+        if (!parsed) continue;
+        const start = match.index ?? 0;
+        spans.push({
+          start,
+          end: start + written.length,
+          ref: { kind: "commit", text: written, value: formatCommitLink(parsed) },
+        });
+      }
+    }
+    spans.sort((a, b) => a.start - b.start || b.end - a.end);
+    return spans.slice(0, limit);
+  },
+  href: (ref) => {
+    const parsed = parseCommitLink(ref.value);
+    return parsed ? commitRefHref(parsed) : `${REFERENCE_SCHEME}commit:${encodeURIComponent(ref.value)}`;
+  },
+};
+
+const SYMBOL_URI_IN_TEXT =
+  /(?<![\w:/.])lens:\/\/project\/[^\s`<>"'\u201c\u2018\u201d\u2019\u00bb]+\/symbol\/[^\s`<>"'\u201c\u2018\u201d\u2019\u00bb]+/gi;
+const SYMBOL_SHORTHAND_IN_TEXT =
+  /(?<![A-Za-z0-9_./:-])symbol:(?:[A-Za-z0-9._/-]+#[A-Za-z_][A-Za-z0-9_$.:-]{0,127}|(?:[A-Za-z0-9][A-Za-z0-9._-]{0,127}@)?[A-Za-z_][A-Za-z0-9_$.:-]{0,127})(?![A-Za-z0-9_/-])/g;
+
+const symbolKind: ReferenceKind = {
+  id: "symbol",
+  ownsWord: true,
+  exact(token) {
+    const text = token.trim();
+    const [normalized] = splitTrailingPathPunctuation(text);
+    const parsed = parseSymbolLink(normalized);
+    if (!parsed) return null;
+    return { kind: "symbol", text: normalized, value: formatSymbolLink(parsed) };
+  },
+  scan(text, limit) {
+    const hasUri = /lens:\/\/project\//i.test(text) && /\/symbol\//i.test(text);
+    const hasShort = text.includes("symbol:");
+    if (!hasUri && !hasShort) return [];
+    const spans: ReferenceSpan[] = [];
+    if (hasUri) {
+      for (const match of text.matchAll(SYMBOL_URI_IN_TEXT)) {
+        const [written] = splitTrailingPathPunctuation(match[0]);
+        const parsed = parseSymbolUri(written);
+        if (!parsed) continue;
+        const start = match.index ?? 0;
+        spans.push({
+          start,
+          end: start + written.length,
+          ref: { kind: "symbol", text: written, value: formatSymbolLink(parsed) },
+        });
+      }
+    }
+    if (hasShort) {
+      for (const match of text.matchAll(SYMBOL_SHORTHAND_IN_TEXT)) {
+        const [written] = splitTrailingPathPunctuation(match[0]);
+        const parsed = parseSymbolShorthand(written);
+        if (!parsed) continue;
+        const start = match.index ?? 0;
+        spans.push({
+          start,
+          end: start + written.length,
+          ref: { kind: "symbol", text: written, value: formatSymbolLink(parsed) },
+        });
+      }
+    }
+    spans.sort((a, b) => a.start - b.start || b.end - a.end);
+    return spans.slice(0, limit);
+  },
+  href: (ref) => {
+    const parsed = parseSymbolLink(ref.value);
+    return parsed ? symbolRefHref(parsed) : `${REFERENCE_SCHEME}symbol:${encodeURIComponent(ref.value)}`;
+  },
 };
 
 // A local address without its scheme (`nexus.localhost`, `lens.localhost:1463/x`,
@@ -429,6 +625,9 @@ const kinds = new Map<string, ReferenceKind>([
   [questionKind.id, questionKind],
   [decisionKind.id, decisionKind],
   [discussionKind.id, discussionKind],
+  [projectPageKind.id, projectPageKind],
+  [commitKind.id, commitKind],
+  [symbolKind.id, symbolKind],
   [pathKind.id, pathKind],
   [addressKind.id, addressKind],
 ]);

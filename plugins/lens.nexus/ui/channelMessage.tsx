@@ -57,11 +57,21 @@ export function ChannelMessageTurn({
   const rowActions = useContext(ChatRowActionsContext);
   const outgoingStatus = role === "user" ? metadata?.outgoingStatus : undefined;
   const outgoingRowId = typeof metadata?.outgoingRowId === "string" ? metadata.outgoingRowId : null;
-  const outgoingLabel = outgoingStatus === "sent" ? "Sent"
-    : outgoingStatus === "delivered" ? "Delivered"
-      : outgoingStatus === "unconfirmed" ? "Unconfirmed"
-        : outgoingStatus === "failed" ? "Not delivered" : null;
+  const outgoingTier = typeof metadata?.outgoingTier === "string" ? metadata.outgoingTier : undefined;
+  // D-90 (a): show each active stage briefly (Sent -> Model -> checkmark when recorded).
+  const outgoingLabel = outgoingStatus === "sending" ? "Sending…"
+    : outgoingStatus === "sent" ? (outgoingTier === "proxy" ? "Model" : "Sent")
+      : outgoingStatus === "delivered" ? "Delivered"
+        : outgoingStatus === "unconfirmed" ? "Unconfirmed"
+          : outgoingStatus === "failed" ? "Failed" : null;
+  const outgoingIsCheckmark = outgoingStatus === "in_context";
   const outgoingReason = typeof metadata?.outgoingReason === "string" ? metadata.outgoingReason : undefined;
+  const outgoingTooltip = outgoingReason
+    ?? (outgoingIsCheckmark
+      ? `In context${outgoingTier ? ` · confirmed by ${outgoingTier}` : ""}`
+      : outgoingTier
+        ? `Confirmed by ${outgoingTier}`
+        : undefined);
   const author = chatItemAuthorFromMetadata(metadata);
   // v23 A-171: at rest channel rows show avatar, name, and time only; kind,
   // harness, and session id live in the agent hover card.
@@ -141,11 +151,23 @@ export function ChannelMessageTurn({
           </div>
         ) : null}
         <NexusAttachmentCards attachments={attachmentRefs} />
-        {outgoingLabel ? (
-          <div className="lens-chat-user-delivery-status" data-delivery-status={outgoingStatus} role="status" title={outgoingReason}>
-            <span className="lens-chat-user-delivery-label">
-              {outgoingLabel}{outgoingReason ? ` · ${outgoingReason}` : ""}
-            </span>
+        {outgoingLabel || outgoingIsCheckmark ? (
+          <div
+            className="lens-chat-user-delivery-status"
+            data-delivery-status={outgoingStatus}
+            data-delivery-tier={outgoingTier}
+            role="status"
+            title={outgoingTooltip}
+          >
+            {outgoingIsCheckmark ? (
+              <span className="lens-chat-user-delivery-check" aria-label="In context">
+                ✓
+              </span>
+            ) : (
+              <span className="lens-chat-user-delivery-label">
+                {outgoingLabel}{outgoingReason ? ` · ${outgoingReason}` : ""}
+              </span>
+            )}
             {!readOnly && outgoingStatus === "failed" && metadata?.outgoingRetryable === true && outgoingRowId && rowActions.retryOutgoing ? (
               <button type="button" className="lens-chat-user-resend-btn" onClick={() => void rowActions.retryOutgoing?.(outgoingRowId)}>
                 Retry

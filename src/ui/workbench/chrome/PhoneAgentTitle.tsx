@@ -5,6 +5,28 @@ import { PhoneSheet } from "@/ui/design/primitives/PhoneSheet";
 import { PhoneTitleSlot } from "../frame/phoneTitleSlot";
 import type { SurfaceHeaderIdentity, SurfaceHeaderItem } from "../frame/surfaceHeader";
 
+const PHONE_STATUS_RENAMES: Record<string, string> = {
+  held: "Paused",
+  "status unknown": "Status unavailable",
+  working: "Working",
+  idle: "Idle",
+  "waiting on you": "Waiting on you",
+  offline: "Offline",
+  unreachable: "Unreachable",
+};
+
+export function formatPhoneAgentSubtitle(subtitle: string): string {
+  return subtitle
+    .split("·")
+    .map((part) => {
+      const trimmed = part.trim();
+      if (!trimmed) return "";
+      return PHONE_STATUS_RENAMES[trimmed.toLowerCase()] ?? trimmed;
+    })
+    .filter(Boolean)
+    .join(" · ");
+}
+
 export function PhoneAgentTitle({ agent, surfaceId, title, identity, items, brief, files, tabs, forward }: {
   agent: NonNullable<SurfaceHeaderIdentity["phoneAgent"]>;
   surfaceId: string; title: string; identity: SurfaceHeaderIdentity;
@@ -27,7 +49,7 @@ export function PhoneAgentTitle({ agent, surfaceId, title, identity, items, brie
       {identity.mark}<strong>{title}</strong>
     </button>
     <button aria-label="Forward" disabled={!forward} onClick={forward}><ArrowRight /></button>
-    {open && <PhoneSheet label={title} subtitle={agent.subtitle} mark={identity.mark} onClose={controls.close}>
+    {open && <PhoneSheet label={title} subtitle={formatPhoneAgentSubtitle(agent.subtitle)} mark={identity.mark} onClose={controls.close}>
       <div className="lens-agent-settings">
         {agent.settings}
         <div ref={setSeat} />

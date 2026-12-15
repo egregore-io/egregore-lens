@@ -31,7 +31,7 @@ export function chatRowSourceAgent(role: string, metadata: Record<string, unknow
  * (T-910 railfix, Owner 2026-12-10). The open addresses that exact Editor surface. */
 export function openChatFileInRail(
   path: string,
-  options?: { commentThreadRef?: string; sourceAgent?: string | null },
+  options?: { commentThreadRef?: string; sourceAgent?: string | null; line?: number },
 ): boolean {
   return routeFileOpen(path, () => {
     const targetSurfaceId = requestPaneActivation(FILES_SURFACE_ID, { reveal: true, filesMode: "edit" });
@@ -43,6 +43,7 @@ export function openChatFileInRail(
     requestExplorerFileOpen(path, {
       targetSurfaceId,
       ...(options?.commentThreadRef ? { commentThreadRef: options.commentThreadRef } : {}),
+      ...(typeof options?.line === "number" && options.line >= 1 ? { line: options.line } : {}),
     });
     return true;
   }, options?.sourceAgent);

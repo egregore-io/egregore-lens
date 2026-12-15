@@ -471,7 +471,8 @@ def test_invoke_error_carries_a_code_only_from_the_exception_type(monkeypatch) -
         "type": "response",
         "id": 7,
         "ok": False,
-        "error": "sessions.send_message: a turn is already in flight for this session",
+        "error": "a turn is already in flight for this session",
+        "command": "sessions.send_message",
         "code": "not_admitted",
     }
 

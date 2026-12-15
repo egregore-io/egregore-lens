@@ -107,26 +107,63 @@ def test_manifest_declares_the_board_lane():
     manifest = json.loads(MANIFEST.read_text())
     lane = {entry["name"]: entry for entry in manifest["lanes"]}["items"]
     assert lane["kind"] == "event"
-    assert set(lane["types"]) == {"board.changed", "thread.changed"}
+    assert set(lane["types"]) == {
+        "board.changed",
+        "thread.changed",
+        "item.created",
+        "item.updated",
+        "item.assigned",
+        "item.reassigned",
+        "item.status_changed",
+        "item.priority_changed",
+        "item.commented",
+        "item.deleted",
+        "link.added",
+        "link.removed",
+        "review.started",
+        "review.verdict",
+        "decision.answered",
+        "decision.reopened",
+        "decision.withdrawn",
+        "close_policy.updated",
+        "ticket.switch_requested",
+        "inbox.changed",
+    }
 
 
 def test_create_queues_one_event_in_the_same_transaction_and_sets_last_seq(board):
     item = _create("First")
     events = board["events"]
-    assert [(e.type, e.key) for e in events] == [("board.changed", f"item:{item.id}")]
+    assert [(e.type, e.key) for e in events] == [
+        ("board.changed", f"item:{item.id}"),
+        ("item.created", f"item:{item.id}"),
+    ]
     assert events[0].payload == {"id": item.id, "created": True}
+    assert events[1].payload["itemId"] == item.id
     assert _last_seq(board["db"], "action_items", item.id) == events[0].seq
     assert [n for n, _ in board["notices"] if n == "action_items_changed"] == []   # the old notice is gone
 
 
 def test_update_and_delete_move_last_seq_and_leave_a_tombstone(board):
     item = _create("Second")
+    after_create = len(board["events"])
     _update(item.id, {"title": "Second, renamed"})
-    updated = board["events"][-1]
-    assert (updated.type, updated.key, updated.payload["updated"]) == ("board.changed", f"item:{item.id}", True)
+    update_events = board["events"][after_create:]
+    assert [(e.type, e.key) for e in update_events] == [
+        ("board.changed", f"item:{item.id}"),
+        ("item.updated", f"item:{item.id}"),
+    ]
+    updated = update_events[0]
+    assert updated.payload["updated"] is True
     assert _last_seq(board["db"], "action_items", item.id) == updated.seq
+    after_update = len(board["events"])
     _delete(item.id)
-    deleted = board["events"][-1]
+    delete_events = board["events"][after_update:]
+    assert [(e.type, e.key) for e in delete_events] == [
+        ("board.changed", f"item:{item.id}"),
+        ("item.deleted", f"item:{item.id}"),
+    ]
+    deleted = delete_events[0]
     assert deleted.payload == {"id": item.id, "deleted": True}
     tombstones = board["bus"].tombstones_since(LANE, updated.seq)
     assert [t["key"] for t in tombstones["items"]] == [f"item:{item.id}"]
@@ -135,10 +172,12 @@ def test_update_and_delete_move_last_seq_and_leave_a_tombstone(board):
 def test_a_rolled_back_write_queues_nothing(board):
     item = _create("Third")
     before = len(board["events"])
+    seq_before = _last_seq(board["db"], "action_items", item.id)
+    assert seq_before == board["events"][0].seq
     with pytest.raises(Exception):
         _update(item.id, {"status": "no-such-status"})
     assert len(board["events"]) == before
-    assert _last_seq(board["db"], "action_items", item.id) == board["events"][-1].seq
+    assert _last_seq(board["db"], "action_items", item.id) == seq_before
 
 
 def test_changes_since_returns_changed_records_and_tombstones(board):

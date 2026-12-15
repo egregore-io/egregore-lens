@@ -8,6 +8,35 @@ import httpx
 
 from ..config import NexusAuth, normalize_gateway_url
 from ..errors import NexusAuthError, NexusUpstreamError, parse_gateway_error
+from .observability import emit_transport_event, inject_transport_trace_header
+
+
+def _inject_trace_header(headers: dict[str, str]) -> dict[str, str]:
+    return inject_transport_trace_header(headers)
+
+
+def _emit_http_error(
+    *,
+    method: str,
+    path: str,
+    message: str,
+    status_code: int | None = None,
+    code: str | None = None,
+) -> None:
+    emit_transport_event(
+        event="lens.nexus.http_error",
+        level="warn" if status_code and status_code < 500 else "error",
+        component="lens.nexus",
+        summary=f"{method} {path} failed: {message}",
+        outcome="fail",
+        error={
+            "kind": "nexus_http_error",
+            "code": code,
+            "message": message,
+            "http_status": status_code,
+        },
+        data={"method": method, "path": path},
+    )
 
 
 class HttpTransport:
@@ -86,6 +115,7 @@ class HttpTransport:
         request_headers = self.auth.headers_for(self.gateway, anonymous=anonymous)
         if headers:
             request_headers = {**request_headers, **headers}
+        request_headers = _inject_trace_header(request_headers)
         try:
             async with httpx.AsyncClient(
                 base_url=self.gateway,
@@ -100,15 +130,37 @@ class HttpTransport:
                     json=json,
                 )
         except httpx.HTTPError as error:
+            _emit_http_error(
+                method=normalized_method,
+                path=path,
+                message=f"{type(error).__name__}: {error}",
+            )
             raise NexusUpstreamError(
-                f"nexus gateway unreachable at {self.gateway}: {error}",
+                "Nexus Gateway is unreachable. Check that it is running and try again.",
                 path=path,
             ) from error
         if response.status_code >= 400:
             detail = parse_gateway_error(response.text)
+            status_fallback = {
+                400: "The request was not valid.",
+                401: "Sign in to Nexus Gateway to continue.",
+                403: "Permission denied by Nexus Gateway.",
+                404: "Requested resource was not found on Nexus Gateway.",
+                409: "Request conflicted with current state.",
+            }.get(
+                response.status_code,
+                f"Nexus Gateway request failed (HTTP {response.status_code}).",
+            )
+            human_detail = detail.message or status_fallback
+            _emit_http_error(
+                method=normalized_method,
+                path=path,
+                message=human_detail,
+                status_code=response.status_code,
+                code=detail.code,
+            )
             raise NexusUpstreamError(
-                f"nexus gateway {response.status_code} on {path}: "
-                f"{response.text[:200]}",
+                human_detail,
                 status_code=response.status_code,
                 path=path,
                 error_code=detail.code,

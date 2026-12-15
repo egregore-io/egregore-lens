@@ -434,6 +434,8 @@ export interface ProjectDocSummary {
 export interface ProjectDoc extends ProjectDocSummary {
   content: string;
   body: string;
+  /** Set when read via a redirect from a previously renamed slug. */
+  redirected_from?: string | null;
 }
 
 export interface ProjectDocsListResult {
@@ -807,6 +809,28 @@ export interface ActionItemDocumentImageResult {
 
 export interface ActionItemsListResult {
   items: PersistedActionItem[];
+  headSeq?: number;
+}
+
+export interface ActionBoardTombstone {
+  key: string;
+  lastSeq: number;
+  deletedAt: number;
+}
+
+export interface ActionBoardChangesSinceResult {
+  headSeq: number;
+  fullReload: boolean;
+  items: PersistedActionItem[];
+  deletedItemIds: string[];
+  tracks: ActionTrack[];
+  deletedTrackIds: string[];
+  columnScopes: ActionColumnsResult[];
+  decisions: ActionDecision[];
+  deletedDecisionIds: string[];
+  updatedItemIds: string[];
+  associatedItemIds: string[];
+  tombstones: ActionBoardTombstone[];
 }
 
 export type ActionTrackState = "active" | "archived";
@@ -1327,6 +1351,9 @@ export interface CommentThread {
 }
 
 export interface CommentThreadPage {
+  /** Project surface preview pages omit full entries and delivery metadata. */
+  latest?: CommentEntryPreview | null;
+  is_project_page?: boolean;
   thread: CommentThread;
   entries: CommentEntry[];
   entries_before: number | null;
@@ -1654,6 +1681,30 @@ export async function writeProjectDoc(
   );
 }
 
+export async function renameProjectDoc(
+  project_id: string,
+  kind: string,
+  slug: string,
+  new_slug: string,
+  options: {
+    new_title?: string | null;
+    author?: string | null;
+    expected_sha256?: string | null;
+  } = {},
+): Promise<ProjectDoc> {
+  return withProjectPageRefusals(() =>
+    invokeBackend<ProjectDoc>("projects.project_doc_rename", {
+      project_id,
+      kind,
+      slug,
+      new_slug,
+      new_title: options.new_title ?? null,
+      author: options.author ?? null,
+      expected_sha256: options.expected_sha256 ?? null,
+    }),
+  );
+}
+
 export async function promoteProjectDoc(
   project_id: string,
   slug: string,
@@ -1818,6 +1869,12 @@ export async function resolveProjectPlanComment(
 
 export async function listActionItems(): Promise<ActionItemsListResult> {
   return invokeBackend<ActionItemsListResult>("board.items_list", { projection: "lens" });
+}
+
+export async function actionBoardChangesSince(afterSeq: number): Promise<ActionBoardChangesSinceResult> {
+  return invokeBackend<ActionBoardChangesSinceResult>("projects.action_board_changes_since", {
+    after_seq: afterSeq,
+  });
 }
 
 export async function createActionItem(
@@ -2029,6 +2086,24 @@ export function listBoardActivity(input: { itemId: string; cursor?: string; limi
 
 export function removeBoardLink(input: { itemId: string; linkId: string; suppressAuto?: boolean }) {
   return invokeBackend<{ removed: boolean; tombstone?: unknown }>("board.link_remove", input);
+}
+
+export function reattributeBoardLink(input: {
+  toItemRef: string;
+  linkId?: string;
+  commitSha?: string;
+  toRef?: string;
+  fromItemRef?: string;
+}) {
+  return invokeBackend<BoardResult<{
+    moved: boolean;
+    oldLinkId?: string;
+    linkId: string;
+    fromItemId: string;
+    toItemId: string;
+    toType: string;
+    toRef: string;
+  }>>("board.link_reattribute", input);
 }
 
 type BoardResult<T = unknown> = ({ ok: true } & T) |
@@ -2596,7 +2671,7 @@ function definedArgs(values: Record<string, unknown>): Record<string, unknown> {
 /** Threads by subject and/or project, newest first (at least one filter). */
 export async function listCommentThreads(
   filter: { subject?: CommentSubjectFilter; project_id?: string },
-  options: { entry_limit?: number; thread_limit?: number; threads_before?: number } = {},
+  options: { entry_limit?: number; thread_limit?: number; threads_before?: number; surface_previews?: boolean } = {},
 ): Promise<CommentThreadsListResult> {
   const result = (await invokeBackend<CommentThreadsListResult>("comments.threads_list", {
     ...definedArgs(filter),
@@ -4060,6 +4135,10 @@ export interface RuntimeLogLine {
   timestamp_sort?: string | null;
   sent_at?: string | null;
   seen_at: string;
+  event?: string | null;
+  trace_id?: string | null;
+  outcome?: string | null;
+  duration_ms?: number | null;
 }
 
 export interface RuntimeLogChunk {
@@ -4164,6 +4243,10 @@ export interface RuntimeLogColumnFilters {
   sources?: string[];
   levels?: string[];
   components?: string[];
+  agents?: string[];
+  events?: string[];
+  trace_id?: string | null;
+  outcomes?: string[];
   time_from?: string | null;
   time_to?: string | null;
 }
@@ -4234,6 +4317,9 @@ export interface RuntimeLogFacetResult {
   sources: string[];
   levels: string[];
   components: string[];
+  agents?: string[];
+  events?: string[];
+  outcomes?: string[];
   min_time?: string | null;
   max_time?: string | null;
 }

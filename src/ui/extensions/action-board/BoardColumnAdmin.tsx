@@ -8,6 +8,7 @@
 // is shown, never swallowed.
 import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
 import { MoreHorizontal, Plus } from "lucide-react";
+import { humanErrorMessage } from "@/lib/humanErrors";
 import {
   Button,
   DropdownMenu,
@@ -110,7 +111,7 @@ export function useColumnAdminState(scope: string, onError: (message: string | n
         given,
         dispatchBoardGesture(given, write, { shownScope: scope }),
         onError,
-        (error) => (error instanceof Error ? error.message : String(error)),
+        (error) => humanErrorMessage(error, "Could not update column."),
       );
     },
   };

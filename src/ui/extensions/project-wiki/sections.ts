@@ -23,3 +23,14 @@ export function isNerveSectionId(value: unknown): value is NerveSectionId {
 export function nerveSectionLabel(id: string): string {
   return LABELS.get(id) ?? id;
 }
+
+/** The seeded sections, as A2 seeds them: (id, template, icon). */
+export const SECTION_DEFAULTS: ReadonlyArray<readonly [string, string, string]> = [
+  ["plans", "plan", "compass"],
+  ["specs", "design", "layers"],
+  ["briefs", "brief", "bookOpen"],
+  ["reports", "report-24h", "activity"],
+  ["documents", "note", "bookOpen"],
+  ["decisions", "decision", "check"],
+  ["rcas", "rca", "activity"],
+];

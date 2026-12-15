@@ -48,6 +48,10 @@ class LogLineRecord(BaseModel):
     timestamp_sort: str | None = None
     sent_at: str | None = None
     seen_at: str
+    event: str | None = None
+    trace_id: str | None = None
+    outcome: str | None = None
+    duration_ms: int | None = None
 
 
 class LogChunkRecord(BaseModel):
@@ -143,10 +147,38 @@ class LogAppendRendererEventsResult(BaseModel):
     path: str
 
 
+class LogNexusEventDto(BaseModel):
+    event: str
+    summary: str
+    level: str = "info"
+    component: str = "lens"
+    outcome: str | None = None
+    trace_id: str | None = None
+    agent: str | None = None
+    session_id: str | None = None
+    client_message_id: str | None = None
+    duration_ms: int | None = None
+    error: dict[str, Any] | None = None
+    data: dict[str, Any] | None = None
+
+
+class LogAppendNexusEventsArgs(BaseModel):
+    entries: list[LogNexusEventDto] = Field(default_factory=list, max_length=200)
+
+
+class LogAppendNexusEventsResult(BaseModel):
+    appended: int
+    path: str
+
+
 class LogColumnFilters(BaseModel):
     sources: list[str] = []
     levels: list[str] = []
     components: list[str] = []
+    agents: list[str] = []
+    events: list[str] = []
+    trace_id: str | None = None
+    outcomes: list[str] = []
     time_from: str | None = None
     time_to: str | None = None
 
@@ -161,6 +193,9 @@ class LogFacetResult(BaseModel):
     sources: list[str] = []
     levels: list[str] = []
     components: list[str] = []
+    agents: list[str] = []
+    events: list[str] = []
+    outcomes: list[str] = []
     min_time: str | None = None
     max_time: str | None = None
 

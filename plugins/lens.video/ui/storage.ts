@@ -1,0 +1,159 @@
+import type { PluginBackendInvoke } from "@lens/plugin";
+
+type Snapshot<T> = { revision: number; state: T | null };
+
+export type SpeechModelOption = { id: string; label: string; cached: boolean };
+export type SpeechModelCatalog = { default: string; models: SpeechModelOption[] };
+
+export type FfmpegStatus = {
+  available: boolean;
+  source: "system" | "managed" | "missing";
+  ffmpeg?: string;
+  ffprobe?: string;
+  downloading?: boolean;
+  progress?: number;
+  message?: string;
+  error?: string;
+};
+
+export type BackendRenderRequest = {
+  jobId: string;
+  mediaId?: string;
+  width: number;
+  height: number;
+  fps: number;
+  start: number;
+  end: number;
+  clips: Array<{ start: number; end: number }>;
+  speed?: number;
+  crop?: string;
+  filter?: string;
+  contrast?: number;
+  saturation?: number;
+  brightness?: number;
+  volume?: number;
+  fadeIn?: number;
+  fadeOut?: number;
+  captionsMode?: "Burn in" | "Sidecar" | "None";
+  subtitlesVtt?: string;
+  stems?: Partial<Record<"Voice" | "Music" | "Effects", { id: string; muted: boolean; level: number }>>;
+  duck?: boolean;
+  reduceNoise?: boolean;
+};
+
+export type BackendRenderStatus = {
+  jobId: string;
+  status: "provisioning" | "queued" | "running" | "complete" | "cancelled" | "failed";
+  progress: number;
+  stage?: string;
+  output?: string;
+  mime?: string;
+  error?: string;
+  retryable?: boolean;
+};
+
+export interface VideoStorage {
+  transcribe?: (pcm: string, model?: string) => Promise<Array<{ start: number; end: number; text: string }>>;
+  speechModels?: () => Promise<SpeechModelCatalog>;
+  ffmpegStatus?: () => Promise<FfmpegStatus>;
+  ffmpegEnsure?: () => Promise<FfmpegStatus>;
+  renderStart?: (req: BackendRenderRequest) => Promise<BackendRenderStatus>;
+  renderStatus?: (jobId: string) => Promise<BackendRenderStatus>;
+  renderCancel?: (jobId: string) => Promise<BackendRenderStatus>;
+  load<T>(): Promise<Snapshot<T>>;
+  save(state: unknown, expectedRevision: number): Promise<number>;
+  putMedia(blob: Blob, signal?: AbortSignal): Promise<string>;
+  getMedia(id: string, signal?: AbortSignal): Promise<Blob>;
+}
+
+const CHUNK = 96 * 1024;
+const LIMIT = 128 * 1024 * 1024;
+
+function decode(data: string) {
+  const raw = atob(data);
+  const bytes = new Uint8Array(raw.length);
+  for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
+  return bytes;
+}
+
+function encode(data: ArrayBuffer) {
+  const bytes = new Uint8Array(data);
+  let binary = "";
+  for (let i = 0; i < bytes.length; i += 8192) binary += String.fromCharCode(...bytes.subarray(i, i + 8192));
+  return btoa(binary);
+}
+
+export function createVideoStorage(host: PluginBackendInvoke, scope = ""): VideoStorage {
+  const backend = {
+    invoke: <T,>(name: string, args: Record<string, unknown>, options?: { read: boolean }) =>
+      host.invoke<T>(name, { ...args, scope }, options),
+  };
+  return {
+    async transcribe(pcm, model) {
+      const args: Record<string, unknown> = { pcm };
+      if (model) args.model = model;
+      return (await backend.invoke<{ cues: Array<{ start: number; end: number; text: string }> }>("caption_clip", args)).cues;
+    },
+    speechModels() {
+      return backend.invoke<SpeechModelCatalog>("speech_models", {}, { read: true });
+    },
+    ffmpegStatus() {
+      return backend.invoke<FfmpegStatus>("ffmpeg_status", {}, { read: true });
+    },
+    ffmpegEnsure() {
+      return backend.invoke<FfmpegStatus>("ffmpeg_ensure", {});
+    },
+    renderStart(req) {
+      return backend.invoke<BackendRenderStatus>("render_start", req as unknown as Record<string, unknown>);
+    },
+    renderStatus(jobId) {
+      return backend.invoke<BackendRenderStatus>("render_status", { jobId }, { read: true });
+    },
+    renderCancel(jobId) {
+      return backend.invoke<BackendRenderStatus>("render_cancel", { jobId });
+    },
+    load<T>() {
+      return backend.invoke<Snapshot<T>>("library_load", {}, { read: true });
+    },
+    async save(state, expectedRevision) {
+      const result = await backend.invoke<{ revision: number; conflict: boolean }>("library_save", { state, expectedRevision });
+      if (result.conflict) throw new Error("Another edit updated Video storage. Reload the pane before continuing.");
+      return result.revision;
+    },
+    async putMedia(blob, signal) {
+      if (!blob.size || blob.size > LIMIT) throw new Error("Choose media under 128 MiB.");
+      const mime = (blob.type || "video/webm").split(";")[0];
+      const { id } = await backend.invoke<{ id: string }>("media_begin", { size: blob.size, mime });
+      try {
+        for (let offset = 0; offset < blob.size; offset += CHUNK) {
+          signal?.throwIfAborted();
+          const data = encode(await blob.slice(offset, offset + CHUNK).arrayBuffer());
+          await backend.invoke("media_append", { id, offset, data });
+        }
+        signal?.throwIfAborted();
+        await backend.invoke("media_commit", { id });
+        return id;
+      } catch (error) {
+        await backend.invoke("media_abort", { id }).catch(() => {});
+        throw error;
+      }
+    },
+    async getMedia(id, signal) {
+      const parts: Uint8Array[] = [];
+      let offset = 0;
+      let size = Infinity;
+      let mime = "video/webm";
+      while (offset < size) {
+        signal?.throwIfAborted();
+        const page = await backend.invoke<{ size: number; mime: string; data: string }>("media_read", { id, offset }, { read: true });
+        size = page.size;
+        mime = page.mime;
+        const chunk = decode(page.data);
+        if (!chunk.length) throw new Error("Incomplete media");
+        parts.push(chunk);
+        offset += chunk.length;
+      }
+      return new Blob(parts, { type: mime });
+    },
+  };
+}

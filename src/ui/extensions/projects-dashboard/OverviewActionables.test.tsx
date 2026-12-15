@@ -126,6 +126,6 @@ it("keeps the Widget decision outcome warning and Retry after the popup closes",
   expect(mark.getAttribute("title")).toBe("Gateway offline");
   expect(screen.queryByRole("dialog")).toBeNull();
   fireEvent.click(screen.getByRole("button",{name:"Retry decision notification"}));
-  expect(await screen.findByText(/accepted by the bus for trisha/)).toBeTruthy();
+  expect(await screen.findByText(/sent to trisha/)).toBeTruthy();
   expect(send).toHaveBeenCalledTimes(2);
 });

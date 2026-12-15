@@ -48,6 +48,7 @@ if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
 from lens.appspace import resolve_lens_data_home
+from lens.domains.projects import board_lane
 from lens.stores import comment_lifecycle as lifecycle
 from lens.stores import file_reviews
 from lens.stores.comment_replies import SCRIPT_PROVIDER_ID, append_agent_reply
@@ -474,9 +475,16 @@ def verb_list(conn: sqlite3.Connection, args: argparse.Namespace, home: Path) ->
 def verb_open(conn: sqlite3.Connection, args: argparse.Namespace, home: Path) -> int:
     _require_current_schema(conn)
     kind, key, project_id = lookup_subject(conn, args.id)
-    _thread_id, number = lifecycle.insert_thread(
+    thread_id, number = lifecycle.insert_thread(
         conn, subject_kind=kind, subject_version=1, subject_key=key, subject_json=subject_json(kind, key),
         project_id=project_id, title=args.title, now=time.time(),
+    )
+    board_lane.stage_out_of_process(
+        conn,
+        "thread",
+        thread_id,
+        {"change": "created", "subjectKind": kind, "subjectKey": key, "threadId": thread_id},
+        event_type=board_lane.THREAD_CHANGED,
     )
     print(f"{args.id}/TH-{number}")
     return 0
@@ -658,17 +666,22 @@ def main(argv: list[str] | None = None) -> int:
             return _send_reply_via_lens(home, args)
         path = home / "cache" / "ui-cache.sqlite3"
         uri = path.absolute().as_uri() + ("?mode=rw" if writes else "?mode=ro")
-        with closing(sqlite3.connect(uri, uri=True, timeout=10)) as conn, conn:
-            # Match projects.action_items._write_transaction; lock before resolving refs/number.
-            conn.execute("BEGIN IMMEDIATE" if writes else "BEGIN")
-            result = handler(conn, args, home)
-            if getattr(args, "export_path", None):
-                conn.commit()
-                conn.execute("BEGIN IMMEDIATE")
-                pending = file_reviews.export_sidecar(conn,args.export_path)
-                if pending:
-                    print(pending,file=sys.stderr)
-            return result
+        with closing(sqlite3.connect(uri, uri=True, timeout=10)) as conn:
+            if writes:
+                board_lane.ensure_out_of_process_schema(conn)
+            with conn:
+                # Match projects.action_items._write_transaction; lock before resolving refs/number.
+                conn.execute("BEGIN IMMEDIATE" if writes else "BEGIN")
+                result = handler(conn, args, home)
+                if getattr(args, "export_path", None):
+                    conn.commit()
+                    conn.execute("BEGIN IMMEDIATE")
+                    pending = file_reviews.export_sidecar(conn,args.export_path)
+                    if pending:
+                        print(pending,file=sys.stderr)
+        if writes and result == 0:
+            board_lane.nudge_out_of_process(home)
+        return result
     except lifecycle.SubjectClosed as exc:
         print(exc, file=sys.stderr)
         return 1

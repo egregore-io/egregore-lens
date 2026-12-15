@@ -1,4 +1,4 @@
-const { randomBytes } = require("node:crypto");
+const { createHash, randomBytes } = require("node:crypto");
 const fsp = require("node:fs/promises");
 const path = require("node:path");
 const { contentTypes, scriptTypes, htmlPolicy, inside } = require("./reviewHtmlPolicy.cjs");
@@ -57,6 +57,45 @@ async function resolveMockupRoot(filePath, projectRoots = []) {
   }
   const own = path.dirname(actual);
   return inside(own, actual) ? { root: own, file: actual, source: "file" } : null;
+}
+
+// Only the review store chooses the snapshot. A renderer supplies a version and
+// expected digest, never a path to a private blob. Assets keep the original root.
+async function readMockupVersion(file, review, invoke, dataHome) {
+  if (!Number.isSafeInteger(review?.version) || review.version < 1 ||
+      typeof review.sourceHash !== "string" || !/^[a-f0-9]{64}$/.test(review.sourceHash) || !isHtmlPath(file)) {
+    throw Error("Invalid mock-up version.");
+  }
+  const result = await invoke("comments.review_content", {
+    path: file, version: review.version, source_only: true,
+  });
+  if (result?.source_hash !== review.sourceHash) throw Error("This mock-up version changed. Reopen it.");
+  const home = await fsp.realpath(dataHome);
+  const blob = path.join(home, "review-files", "blobs", review.sourceHash + path.extname(file).toLowerCase());
+  if (await fsp.realpath(blob) !== blob) throw Error("Invalid mock-up snapshot.");
+  const handle = await fsp.open(blob, fsp.constants.O_RDONLY | fsp.constants.O_NOFOLLOW | fsp.constants.O_NONBLOCK);
+  try {
+    const stat = await handle.stat();
+    if (!stat.isFile() || stat.size > MAX_FILE_BYTES) throw Error("Mock-up snapshots must be at most 16 MiB.");
+    const bytes = Buffer.alloc(stat.size);
+    let offset = 0;
+    while (offset < bytes.length) {
+      const { bytesRead } = await handle.read(bytes, offset, bytes.length - offset, offset);
+      if (!bytesRead) break;
+      offset += bytesRead;
+    }
+    if (offset !== stat.size || (await handle.stat()).size !== stat.size ||
+        createHash("sha256").update(bytes).digest("hex") !== review.sourceHash) {
+      throw Error("Stored mock-up failed its integrity check.");
+    }
+    try {
+      return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+    } catch {
+      throw Error("This mock-up is not valid UTF-8. Save it as UTF-8 and reopen it.");
+    }
+  } finally {
+    await handle.close();
+  }
 }
 
 function entryPathFor(root, file) {
@@ -171,6 +210,7 @@ module.exports = {
   MOCKUP_SCRIPTS,
   createMockupHost,
   resolveMockupRoot,
+  readMockupVersion,
   isMockupFolder,
   isAllowedMockupRequest,
   hardenMockupWebviewPreferences,

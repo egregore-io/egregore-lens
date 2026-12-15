@@ -68,8 +68,6 @@ def cdp_store(store, monkeypatch):
     # Keep the real schema, command registration, validation, transaction and
     # persistence paths; replace only the absent native window's event sink.
     monkeypatch.setattr("lens.log_bridge.install_frontend_log_handler", lambda *args: None)
-    for module in ("action_item_updates", "action_item_associations"):
-        monkeypatch.setattr(f"lens.domains.projects.{module}.emit_change", lambda *args: None)
     ProjectsService()
     CommentsService()
     owner = project("CLI fixture project")
@@ -201,7 +199,7 @@ def test_console_entry_round_trip_uses_canonical_store(console_entry, cdp_store)
     assert (item.status, item.title, item.assignee.id) == ("in_progress", "Quartz transport completion", "Beacon")
     assert item.description == "Revised quartz scope.\nSecond paragraph."
     updates = run(dispatch("projects.action_item_updates_list", {"item_id": item.id}, _FakeHandle())).updates
-    assert len(updates) >= 7
+    assert len(updates) == 5
     assert all(update.author == "Timber" for update in updates)
     assert {update.kind for update in updates} >= {"started", "note", "status_change", "assignee_change"}
 

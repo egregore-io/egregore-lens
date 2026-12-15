@@ -12,11 +12,14 @@ export interface ExplorerFileOpenRequest {
   targetSurfaceId?: string;
   /** Optional file comment thread alias (`TH-<n>`) to focus once the file is shown. */
   commentThreadRef?: string;
+  /** Optional 1-based line number to jump to once the file is shown (T-1480). */
+  line?: number;
 }
 
 export interface ExplorerFileOpenRequestOptions {
   targetSurfaceId?: string;
   commentThreadRef?: string;
+  line?: number;
 }
 
 let pending: ExplorerFileOpenRequest | null = null;
@@ -33,6 +36,7 @@ export function requestExplorerFileOpen(
     path,
     ...(options?.targetSurfaceId ? { targetSurfaceId: options.targetSurfaceId } : {}),
     ...(options?.commentThreadRef ? { commentThreadRef: options.commentThreadRef } : {}),
+    ...(typeof options?.line === "number" && options.line >= 1 ? { line: Math.floor(options.line) } : {}),
   };
   for (const listener of listeners) listener();
 }

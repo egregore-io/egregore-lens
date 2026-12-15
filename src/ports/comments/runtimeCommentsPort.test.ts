@@ -667,8 +667,9 @@ describe("comments port: mapping stored rows (continued)", () => {
     delete window.lensElectron;
     await expect(port.listThreads(taskSubject)).rejects.toMatchObject({
       code: "unavailable",
-      message: "Lens backend bridge is not available for comments.threads_list.",
+      message: "The app backend is unavailable right now.",
     });
+    expect(toPortError(new Error("Lens backend bridge is not available for comments.threads_list.")).code).toBe("unavailable");
     expect(toPortError(new Error("comments.threads_list: bridge exited")).code).toBe("unavailable");
   });
 
@@ -857,4 +858,47 @@ it("projects recorded agent mentions for filtering without exposing delivery add
   });
   const page = await port.listEntries(thread.id);
   expect(page.entries[0].agentMentions).toEqual([{ projectId: "p1", label: "Timber" }]);
+});
+
+describe("project surface threads", () => {
+  it("pages the project read, keeps each thread once and excludes foreign, unscoped and board rows", async () => {
+    const runtime = domainCommentsRuntime();
+    const thread = await port.openThread(fileSubject);
+    await port.appendComment(thread.id, "A note");
+    const page = await runtime.listThreads({ project_id: "p1" }, { entry_limit: 1 });
+    const row = page.threads[0];
+    const path = "/project/plans/test.md";
+    const file = { ...row.thread, subject_kind: "file", subject_key: path, id: "page",
+      subject: { kind: "file", v: 1, path, startLine: 3, endLine: 4, block: "paragraph", anchor: "example" } };
+    const mark = { ...file, id: "mark", subject_kind: "file_mark",
+      subject: { kind: "file_mark", v: 1, path, number: 2, page: 1, version: 5 } };
+    const cursors: (number | undefined)[] = [];
+    const adapter = createRuntimeCommentsPort({ ...runtime, listThreads: async (filter, options) => {
+      expect(filter).toEqual({ project_id: "p1" });
+      expect(options).toMatchObject({ surface_previews: true, thread_limit: 50, entry_limit: 1 });
+      cursors.push(options?.threads_before);
+      return options?.threads_before ? { ...page, threads: [
+        { ...row, thread: file, is_project_page: true, entries: [],
+          latest: { ...row.entries[0], preview: "The latest" } },
+        { ...row, thread: mark, entries: [] },
+      ] } : { ...page, threads_before: 3, threads: [
+        row, { ...row, thread: { ...row.thread, project_id: null } },
+        { ...row, thread: { ...row.thread, project_id: "other" } },
+        { ...row, thread: { ...row.thread, subject_kind: "task" } },
+      ] };
+    } });
+    expect(await adapter.listProjectSurfaceThreads("p1")).toMatchObject([
+      { source: "file_range", threadId: thread.id, location: "Lines 3–5", latest: { preview: "A note" } },
+      { source: "page", threadId: "page", path, subject: { kind: "file", path, projectId: "p1" }, latest: { preview: "The latest" } },
+      { source: "file_mark", threadId: "mark", subject: null, location: "Mark 2 · Page 1 · Version 5" },
+    ]);
+    expect(cursors).toEqual([undefined, 3]);
+  });
+
+  it("rejects a non-advancing cursor", async () => {
+    const adapter = createRuntimeCommentsPort({ ...domainCommentsRuntime(), listThreads: async () => ({
+      threads: [], threads_before: 4, last_sent: null,
+    }) });
+    await expect(adapter.listProjectSurfaceThreads("p1")).rejects.toThrow(/cursor/i);
+  });
 });

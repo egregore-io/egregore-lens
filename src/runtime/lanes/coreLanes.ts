@@ -17,12 +17,18 @@ import {
   LENS_COMMENT_THREADS_REFRESH_EVENT,
   LENS_PROJECTS_REFRESH_EVENT,
 } from "@/lib/protocol";
+import {
+  ingestControlRequest,
+  ingestControlResolved,
+} from "@/stores/controlRequests/controlRequests";
 import type { LensChannel } from "../implementations/tauriDomains";
 import { subscribeLane } from "./laneChannel";
 
 export const SETTINGS_LANE = "lens.core/settings";
 export const SESSIONS_LANE = "lens.core/sessions";
+export const PROJECTS_LANE = "lens.core/projects";
 export const COMMENTS_LANE = "lens.core/comments";
+export const CONTROLS_LANE = "lens.core/controls";
 
 /** The window event each `subscribe(channel)` listens to. Sessions, projects
  * and the board reuse their existing refresh events. */
@@ -47,12 +53,22 @@ const EVENT_BY_TYPE: Record<string, Record<string, string>> = {
     "scaffold_configs.changed": CHANNEL_WINDOW_EVENTS.scaffold_configs_changed,
     "instructions.changed": CHANNEL_WINDOW_EVENTS.instructions_changed,
     "agent_settings.changed": CHANNEL_WINDOW_EVENTS.agent_settings_changed,
+    "setting.changed": "lens:settings-changed",
   },
   [SESSIONS_LANE]: {
     "display_shape.updated": CHANNEL_WINDOW_EVENTS.display_shape_updated,
+    "session.changed": CHANNEL_WINDOW_EVENTS.sessions_changed,
+    "session.file_restored": CHANNEL_WINDOW_EVENTS.sessions_changed,
+  },
+  [PROJECTS_LANE]: {
+    "project.changed": LENS_PROJECTS_REFRESH_EVENT,
+    "doc.changed": LENS_PROJECTS_REFRESH_EVENT,
+    "plan_comment.changed": LENS_PROJECTS_REFRESH_EVENT,
   },
   [COMMENTS_LANE]: {
     "comment.added": LENS_COMMENT_THREADS_REFRESH_EVENT,
+    "thread.changed": LENS_COMMENT_THREADS_REFRESH_EVENT,
+    "review.changed": LENS_COMMENT_THREADS_REFRESH_EVENT,
   },
 };
 
@@ -102,12 +118,52 @@ function subscribeOne(lane: string): () => void {
   };
 }
 
+function subscribeControlsLane(): () => void {
+  let stopped = false;
+  let subscription: { close(): void } | undefined;
+  void subscribeLane(
+    CONTROLS_LANE,
+    (event) => {
+      const payload =
+        event.payload && typeof event.payload === "object"
+          ? (event.payload as Record<string, unknown>)
+          : null;
+      if (!payload) return;
+      if (event.type === "control.request") {
+        ingestControlRequest(payload);
+      } else if (event.type === "control.resolved") {
+        ingestControlResolved(payload);
+      }
+    },
+    {
+      pluginId: "lens.core",
+      onGap: () => {
+        /* controls are transient decision cards; active sessions emit fresh requests */
+      },
+    },
+  )
+    .then((opened) => {
+      if (stopped) opened.close();
+      else subscription = opened;
+    })
+    .catch(() => {
+      /* a host without the bus (tests, previews) */
+    });
+  return () => {
+    stopped = true;
+    subscription?.close();
+    subscription = undefined;
+  };
+}
+
 /** Subscribe as Lens core (kernel views may read any lane). Returns a stop. */
 export function subscribeCoreNoticeLanes(): () => void {
   const stops = [
     subscribeOne(SETTINGS_LANE),
     subscribeOne(SESSIONS_LANE),
+    subscribeOne(PROJECTS_LANE),
     subscribeOne(COMMENTS_LANE),
+    subscribeControlsLane(),
   ];
   return () => {
     for (const stop of stops) stop();

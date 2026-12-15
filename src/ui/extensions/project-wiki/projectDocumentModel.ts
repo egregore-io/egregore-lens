@@ -45,6 +45,15 @@ export function bodyWithoutTitle(body: string, title: string): string {
   return lines.slice(first + 1).join("\n");
 }
 
+/** The body without its leading `# Heading` line regardless of text (used when front matter `title:` is authoritative). */
+export function stripLeadingH1(body: string): string {
+  const lines = body.split(/\r?\n/);
+  const first = lines.findIndex((line) => line.trim() !== "");
+  if (first < 0) return body;
+  if (!/^#\s+(.+?)\s*#*\s*$/.test(lines[first])) return body;
+  return lines.slice(first + 1).join("\n");
+}
+
 export type ChecklistProgress = { done: number; total: number };
 
 /** Ticked of total task boxes: from the indexer, else counted here. */
@@ -72,7 +81,7 @@ export const KNOWN_HEADER_KEYS = [
   // Page keys the page shell shows its own way (iteration 6): the plugins as "uses"
   // chips, the section in the breadcrumb, the author only as the owner fallback, the
   // stages as the stage tracker, the bottom line as its block.
-  "plugins", "template", "author", "section", "stages", "stage", "comments", "bottom_line",
+  "title", "redirects", "plugins", "template", "author", "section", "stages", "stage", "comments", "bottom_line",
 ] as const;
 
 export type HeaderExtra = { key: string; value: string };
@@ -117,6 +126,112 @@ export function pageBlockAnchors(nodes: readonly AnchorNode[], source: string) {
 }
 
 const FRONTMATTER_FENCE = /^---\s*$/;
+
+function unquoteYamlScalar(raw: string): string {
+  const trimmed = raw.trim();
+  if (trimmed.length >= 2 && trimmed.startsWith('"') && trimmed.endsWith('"')) {
+    try {
+      const parsed: unknown = JSON.parse(trimmed);
+      if (typeof parsed === "string") return parsed.trim();
+    } catch {
+      return trimmed.slice(1, -1).trim();
+    }
+  }
+  if (trimmed.length >= 2 && trimmed.startsWith("'") && trimmed.endsWith("'")) {
+    return trimmed.slice(1, -1).trim();
+  }
+  return trimmed;
+}
+
+function formatYamlTitleScalar(title: string, preferQuotes: boolean): string {
+  const clean = title.trim();
+  if (preferQuotes || /[:#"\[\]{},&*?|>!%@`']/.test(clean) || clean !== title) {
+    return JSON.stringify(clean);
+  }
+  return clean;
+}
+
+function findTitleLines(source: string): {
+  lines: string[];
+  lineBreak: string;
+  fmIndex: number;
+  fmTitle: string;
+  fmQuoted: boolean;
+  h1Index: number;
+  h1Title: string;
+} {
+  const lineBreak = source.includes("\r\n") ? "\r\n" : "\n";
+  const lines = source.split(/\r?\n/);
+  let fmIndex = -1;
+  let fmTitle = "";
+  let fmQuoted = false;
+  let bodyStart = 0;
+  if (FRONTMATTER_FENCE.test(lines[0] ?? "")) {
+    const close = lines.findIndex((line, index) => index > 0 && FRONTMATTER_FENCE.test(line));
+    if (close > 0) {
+      bodyStart = close + 1;
+      for (let i = 1; i < close; i += 1) {
+        const match = /^title\s*:(.*)$/i.exec(lines[i].trim());
+        if (match) {
+          const rawVal = match[1].trim();
+          const parsed = unquoteYamlScalar(rawVal);
+          if (parsed) {
+            fmIndex = i;
+            fmTitle = parsed;
+            fmQuoted = rawVal.startsWith('"') || rawVal.startsWith("'");
+          }
+          break;
+        }
+      }
+    }
+  }
+  let h1Index = -1;
+  let h1Title = "";
+  let inFence = false;
+  for (let i = bodyStart; i < lines.length; i += 1) {
+    const line = lines[i];
+    if (FENCE.test(line)) {
+      inFence = !inFence;
+      continue;
+    }
+    if (inFence) continue;
+    const match = /^#\s+(.+?)\s*#*\s*$/.exec(line);
+    if (match) {
+      h1Index = i;
+      h1Title = match[1].trim();
+      break;
+    }
+  }
+  return { lines, lineBreak, fmIndex, fmTitle, fmQuoted, h1Index, h1Title };
+}
+
+/**
+ * Keep front matter `title:` and the leading `# ` heading in sync as a single
+ * source of truth on save. When both exist and differ: if the user only edited
+ * the `# ` heading (leaving front matter `title:` unchanged relative to
+ * `baseSource`), update front matter `title:`; otherwise front matter `title:`
+ * wins and updates the `# ` heading.
+ */
+export function syncTitleHeading(draft: string, baseSource?: string): string {
+  const current = findTitleLines(draft);
+  if (current.fmIndex < 0 || current.h1Index < 0) return draft;
+  if (current.fmTitle === current.h1Title) return draft;
+
+  if (baseSource !== undefined) {
+    const base = findTitleLines(baseSource);
+    const fmUnchanged = base.fmIndex >= 0 && base.fmTitle === current.fmTitle;
+    const h1Changed = base.h1Index >= 0 && base.h1Title !== current.h1Title;
+    if (fmUnchanged && h1Changed) {
+      const colon = current.lines[current.fmIndex].indexOf(":");
+      const key = current.lines[current.fmIndex].slice(0, colon);
+      current.lines[current.fmIndex] = `${key}: ${formatYamlTitleScalar(current.h1Title, current.fmQuoted)}`;
+      return current.lines.join(current.lineBreak);
+    }
+  }
+
+  current.lines[current.h1Index] = `# ${current.fmTitle}`;
+  return current.lines.join(current.lineBreak);
+}
 
 /**
  * Add a plugin to the page's `plugins:` line (C-050), keeping everything else as
@@ -189,7 +304,7 @@ export function formatUpdated(updatedAt: number, now = Date.now()): string {
   if (hours < 24) return `${hours}h ago`;
   const days = Math.floor(hours / 24);
   if (days < 7) return `${days}d ago`;
-  return new Date(updatedAt).toLocaleDateString(undefined, { month: "short", day: "numeric" });
+  return new Date(updatedAt).toLocaleDateString("en-GB", { month: "short", day: "numeric", year: "numeric" });
 }
 
 type HeaderLike = Readonly<Record<string, string | readonly string[]>>;

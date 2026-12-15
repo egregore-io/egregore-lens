@@ -91,9 +91,11 @@ export type NexusConversationRow = {
    * with Resend. */
   deliveryStatus?: "not_delivered";
   deliveryReason?: string | null;
-  outgoingStatus?: "sent" | "delivered" | "unconfirmed" | "failed";
+  outgoingStatus?: "sending" | "sent" | "in_context" | "delivered" | "unconfirmed" | "failed";
   outgoingReason?: string;
   outgoingRetryable?: boolean;
+  outgoingTier?: "proxy" | "hook" | "pact" | "acp";
+  outgoingRetryAfterMs?: number;
   /** T-1021: operator prompt proved interrupted by Stop via owned, current, accepted errorReason="interrupted". */
   interrupted?: boolean;
   author: string;
@@ -305,6 +307,8 @@ export function toChatMessage(
         outgoingRowId: row.key,
         ...(row.outgoingReason ? { outgoingReason: row.outgoingReason } : {}),
         ...(row.outgoingRetryable === true ? { outgoingRetryable: true } : {}),
+        ...(row.outgoingTier ? { outgoingTier: row.outgoingTier } : {}),
+        ...(typeof row.outgoingRetryAfterMs === "number" ? { outgoingRetryAfterMs: row.outgoingRetryAfterMs } : {}),
       }
     : {};
   return {
@@ -1019,11 +1023,21 @@ export function createNexusSessionModelProfile(options: {
   const selectedNative = [nativeChoiceLabel, chosenEffortLabel].filter(Boolean).join(" · ");
   const selectedTitle = selectedNative ? `Selected ${selectedNative}. `
     : desiredLabel ? `Selected ${desiredLabel} for the next turn. ` : "";
+  const julyUnsupportedReason =
+    julyCatalogCurrent && julyCatalog?.availability === "unsupported"
+      ? julyCatalog.reason?.message?.trim()
+        ? `Model switching is not supported for this session: ${julyCatalog.reason.message.trim()}`
+        : "Model switching is not supported for this session."
+      : julyCatalogCurrent && julyCatalog?.availability === "unavailable"
+        ? julyCatalog.reason?.message?.trim()
+          ? `Model switching is currently unavailable: ${julyCatalog.reason.message.trim()}`
+          : "Model switching is currently unavailable."
+        : undefined;
   let actionTitle: string;
   if (catalogWarning) actionTitle = catalogWarning;
   else if (pendingChoice) actionTitle = "";
   else if (!catalog && !julyCatalog) actionTitle = "Awaiting the session model catalog.";
-  else if (readOnly) actionTitle = unhealthyReason ?? catalog?.readOnlyReason ?? "Model selection is read-only in Lens.";
+  else if (readOnly) actionTitle = unhealthyReason ?? catalog?.readOnlyReason ?? julyUnsupportedReason ?? "Model selection is read-only in Lens.";
   else actionTitle = currentLabel || desired ? "Click to switch model." : "Click to pick one.";
   const refresh = async () => {
     await options.refreshCatalog();
@@ -1043,7 +1057,7 @@ export function createNexusSessionModelProfile(options: {
       ...(catalogWarning && { catalogWarning }),
       ...(readOnly && {
         readOnlyReason: nativeBusy ? "Model selection is read-only in Lens."
-          : unhealthyReason ?? catalog?.readOnlyReason ?? "Model selection is read-only in Lens.",
+          : unhealthyReason ?? catalog?.readOnlyReason ?? julyUnsupportedReason ?? "Model selection is read-only in Lens.",
       }),
     },
     ...(catalog && catalogCurrent && !catalogError ? {

@@ -13,6 +13,7 @@ import re
 import shutil
 import time
 import uuid
+from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -70,7 +71,7 @@ def _read_session_meta(session_dir: Path) -> dict[str, Any] | None:
 def _read_session_ui(session_id: str) -> dict[str, Any] | None:
     session_id = _validate_cache_session_id(session_id)
     try:
-        with _connect_ui_cache_db() as conn:
+        with closing(_connect_ui_cache_db()) as conn, conn:
             row = conn.execute(
                 """
                 SELECT title, title_source, project_id, archived_at, created_at, updated_at
@@ -97,7 +98,7 @@ def _read_session_ui(session_id: str) -> dict[str, Any] | None:
 
 def _read_session_ui_map() -> dict[str, dict[str, Any]]:
     try:
-        with _connect_ui_cache_db() as conn:
+        with closing(_connect_ui_cache_db()) as conn, conn:
             rows = conn.execute(
                 """
                 SELECT session_id, title, title_source, project_id, archived_at, created_at, updated_at
@@ -125,7 +126,7 @@ def _write_session_ui_title(session_id: str, title: str, source: str) -> None:
     now = time.time()
     cleaned = str(title).strip() or "New session"
     try:
-        with _connect_ui_cache_db() as conn:
+        with closing(_connect_ui_cache_db()) as conn, conn:
             conn.execute(
                 """
                 INSERT INTO session_ui (
@@ -151,7 +152,7 @@ def _write_session_ui_title(session_id: str, title: str, source: str) -> None:
 def _delete_session_ui(session_id: str) -> bool:
     session_id = _validate_cache_session_id(session_id)
     try:
-        with _connect_ui_cache_db() as conn:
+        with closing(_connect_ui_cache_db()) as conn, conn:
             conn.execute("DELETE FROM session_ui WHERE session_id = ?", (session_id,))
         return True
     except Exception:
@@ -367,7 +368,7 @@ def _set_session_project(
     now = time.time()
     title = str(fallback_title or "New session").strip() or "New session"
     try:
-        with _connect_ui_cache_db() as conn:
+        with closing(_connect_ui_cache_db()) as conn, conn:
             if project_id is not None:
                 exists = conn.execute(
                     "SELECT 1 FROM projects WHERE id = ?",
@@ -412,7 +413,7 @@ def _set_session_archived(
     title = str(fallback_title or "New session").strip() or "New session"
     archived_at = now if archived else None
     try:
-        with _connect_ui_cache_db() as conn:
+        with closing(_connect_ui_cache_db()) as conn, conn:
             conn.execute(
                 """
                 INSERT INTO session_ui (

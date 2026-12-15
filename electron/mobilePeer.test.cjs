@@ -3,7 +3,7 @@ const { test } = require("node:test");
 const assert = require("node:assert/strict");
 const { EventEmitter } = require("node:events");
 const { setImmediate: tick } = require("node:timers/promises");
-const { createMobilePeer } = require("./mobilePeer.cjs");
+const { createMobilePeer, sanitizeMobileErrorMessage } = require("./mobilePeer.cjs");
 
 function setup(invoke, budget = { count: 0, bytes: 0 }) {
   const ws = new EventEmitter();
@@ -169,3 +169,86 @@ for (const domain of ["bus", "lanes"]) {
     assert.deepEqual(peer.sent, []);
   });
 }
+
+test("decision and project/nerve-center reads throttle in-flight instead of exhausting global budget", async () => {
+  const budget = { count: 0, bytes: 0 };
+  let release;
+  const hold = new Promise(resolve => { release = resolve; });
+  const active = [];
+  const peer = setup(async (command, _args, signal) => {
+    active.push({ command, hasSignal: Boolean(signal) });
+    await hold;
+    return "ok";
+  }, budget);
+  const commands = [
+    "projects.action_decisions_list",
+    "projects.project_doc_read",
+    "projects.get_project",
+    "projects.project_activity_list",
+    "comments.decision_summaries",
+    "projects.project_docs_list",
+  ];
+  for (let i = 0; i < 48; i++) {
+    peer.send({ type: "invoke", id: `r-${i}`, command: commands[i % commands.length], args: { project_id: `p-${i}` } });
+  }
+  await tick();
+  // Safe reads must throttle to 4 concurrent Python calls, never tripping "Mobile bridge is busy."
+  assert.equal(active.length, 4);
+  assert.equal(budget.count, 4);
+  assert.ok(active.every(entry => entry.hasSignal));
+  assert.equal(peer.sent.length, 0);
+  // Decision reads also reserve a ticket slot while the peer's 48 ordinary slots are full.
+  peer.send({ type: "invoke", id: "dec-slot", command: "projects.action_decisions_list", args: { project_id: "p-main" } });
+  await tick();
+  assert.equal(peer.sent.length, 0);
+  release();
+  for (let i = 0; i < 20 && peer.sent.length < 49; i++) await tick();
+  assert.equal(peer.sent.length, 49);
+  assert.ok(peer.sent.every(frame => frame.envelope.__lensInvokeResult === true && frame.envelope.value === "ok"));
+  assert.equal(budget.count, 0);
+  peer.close();
+});
+
+test("sanitizes wire-prefixed, Python, HTTP, and busy errors before replying to mobile clients", async () => {
+  assert.equal(
+    sanitizeMobileErrorMessage("Error invoking remote method 'lens:invoke': Error: projects.action_item_update: ValueError: Title is required"),
+    "Title is required",
+  );
+  assert.equal(
+    sanitizeMobileErrorMessage("nexus.dm_agent: RuntimeError: Agent is offline"),
+    "Agent is offline",
+  );
+  assert.equal(
+    sanitizeMobileErrorMessage('HTTP 502 http://127.0.0.1:4100/api/v1/dm: {"detail":{"message":"Relay unreachable"}}'),
+    "Relay unreachable",
+  );
+  assert.equal(
+    sanitizeMobileErrorMessage("Mobile bridge is busy."),
+    "Your computer is busy right now. Please try again in a moment.",
+  );
+  assert.equal(
+    sanitizeMobileErrorMessage("projects.get_project timed out after 30000ms"),
+    "That request timed out. Please try again.",
+  );
+
+  const peer = setup(async (command) => {
+    if (command === "projects.action_item_update") {
+      throw new Error("Error invoking remote method 'lens:invoke': Error: projects.action_item_update: ValueError: Ticket not found");
+    }
+    const err = new Error("nexus.dm_agent was not admitted");
+    err.code = "NOT_ADMITTED";
+    throw err;
+  });
+
+  peer.send({ type: "invoke", id: "e1", command: "projects.action_item_update", args: {} });
+  peer.send({ type: "invoke", id: "e2", command: "nexus.dm_agent", args: {} });
+  await tick();
+
+  assert.equal(peer.sent.length, 2);
+  assert.deepEqual(peer.sent[0].envelope, { __lensInvokeResult: false, message: "Ticket not found" });
+  assert.equal(peer.sent[1].envelope.__lensInvokeResult, false);
+  assert.equal(peer.sent[1].envelope.code, "NOT_ADMITTED");
+  assert.equal(peer.sent[1].envelope.message, "Your computer couldn't accept that right now. Please try again.");
+  assert.doesNotMatch(peer.sent[1].envelope.message, /nexus\.dm_agent/);
+  peer.close();
+});

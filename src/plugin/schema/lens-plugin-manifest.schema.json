@@ -228,6 +228,7 @@
     "headerInset": { "type": "string", "enum": ["offset", "under"] },
     "surfacePresentation": { "type": "string", "enum": ["chat", "view", "inspector"] },
     "surfaceHeader": { "type": "string", "enum": ["descriptor"] },
+    "railBehavior": { "type": "string", "enum": ["available", "follow", "dedicated"] },
     "regionClaim": { "type": "string", "enum": ["shared", "exclusive"] },
     "activationEvent": {
       "type": "string",
@@ -380,6 +381,7 @@
           "default": []
         },
         "listed": { "type": "boolean" },
+        "railBehavior": { "$ref": "#/$defs/railBehavior" },
         "regionClaim": { "$ref": "#/$defs/regionClaim" },
         "companionOf": { "type": "string" },
         "cardinality": { "type": "integer", "const": 1 },
@@ -420,11 +422,12 @@
       "type": "object",
       "additionalProperties": false,
       "required": ["id", "contract", "version", "title", "goToLabel"],
+      "dependentRequired": { "pageComponents": ["fleet"] },
       "properties": {
-        "id": { "type": "string", "enum": ["action-board", "nexus"] },
+        "id": { "type": "string", "enum": ["action-board", "nexus", "video"] },
         "contract": {
           "type": "string",
-          "enum": ["lens.project-action-board", "lens.project-nexus"]
+          "enum": ["lens.project-action-board", "lens.project-nexus", "lens.project-video"]
         },
         "version": { "type": "integer", "minimum": 1 },
         "title": { "type": "string", "minLength": 1 },
@@ -432,7 +435,23 @@
         "runtimeLinks": { "$ref": "#/$defs/projectIntegrationRuntimeLinks" },
         "projectManagerKind": { "$ref": "#/$defs/runtimeLinkKind" },
         "fleet": { "$ref": "#/$defs/projectIntegrationFleet" },
+        "pageComponents": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": { "$ref": "#/$defs/projectPageComponent" }
+        },
         "projectTab": { "$ref": "#/$defs/projectIntegrationProjectTab" }
+      }
+    },
+    "projectPageComponent": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "version", "source"],
+      "properties": {
+        "id": { "type": "string", "pattern": "^[a-z][a-z0-9-]{0,63}$" },
+        "version": { "type": "integer", "const": 1 },
+        "source": { "type": "string", "const": "fleet" }
       }
     },
     "projectIntegrationProjectTab": {

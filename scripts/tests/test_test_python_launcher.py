@@ -978,8 +978,20 @@ def test_sandbox_is_deleted_on_interrupt(tmp_path, caller, sig):
         f"def test_waits():\n    Path({str(started)!r}).write_text(os.environ['LENS_PYTEST_SANDBOX'])\n"
         "    time.sleep(60)\n",
     )
+    # Non-interactive runners may inherit SIGHUP as SIG_IGN; POSIX forbids a
+    # non-interactive shell from trapping an ignored signal, so restore the
+    # tested signal to SIG_DFL before exec'ing bash.
     proc = subprocess.Popen(
-        ["/bin/bash", str(LAUNCHER), str(probe), "-q"],
+        [
+            sys.executable,
+            "-c",
+            "import os, signal, sys; "
+            f"signal.signal(signal.Signals({int(sig)}), signal.SIG_DFL); "
+            "os.execv('/bin/bash', ['/bin/bash', *sys.argv[1:]])",
+            str(LAUNCHER),
+            str(probe),
+            "-q",
+        ],
         cwd=tmp_path, env=_caller_env(home, tmp), stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True,
     )

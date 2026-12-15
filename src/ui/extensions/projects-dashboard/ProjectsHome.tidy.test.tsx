@@ -158,6 +158,8 @@ describe("Project peek (C-127)", () => {
       renderNeeds={() => <span>needs</span>} />);
     const panel = screen.getByRole("region", { name: "Lens details" });
     expect(within(panel).getByText("What Lens is doing now.")).toBeTruthy();
+    expect(within(panel).getByText("Active tickets")).toBeTruthy();
+    expect(within(panel).queryByText("Lens")).toBeNull();
     const list = within(panel).getByRole("region", { name: "Active tickets in Lens" });
     fireEvent.click(within(list).getByRole("button", { name: "Open T-526" }));
     expect(onOpenTicket).toHaveBeenCalledWith("T-526");
@@ -206,10 +208,21 @@ describe("agent health in Needs you", () => {
       expect(screen.queryByText("Agent health")).toBeNull();
       const rows = screen.getByTestId("needs-you-health");
       expect(rows.closest(".ph-needs")).toBeTruthy();
-      expect([...rows.querySelectorAll(".lens-waiting-title")].map((row) => row.textContent)).toEqual([
-        "nimbus needs setup in its terminal", "quartz is not taking input",
+      expect(screen.queryByRole("heading", { name: /Agents waiting/ })).toBeNull();
+      expect([...rows.querySelectorAll(".ph-manager")].map((chip) => chip.textContent)).toEqual(["nimbus", "quartz"]);
+      expect(rows.querySelectorAll(".ph-manager svg")).toHaveLength(2);
+      expect([...rows.querySelectorAll(".ph-health-status")].map((row) => row.textContent)).toEqual([
+        "Needs setup or sign-in", "Not accepting input",
       ]);
-      fireEvent.click(within(rows).getByRole("button", { name: /Open/ }));
+      const disclosure = screen.getByRole("button", { name: /Needs you/ });
+      fireEvent.click(disclosure);
+      expect(disclosure.getAttribute("aria-expanded")).toBe("false");
+      expect(screen.queryByRole("button", { name: "Open nimbus’s lane" })).toBeNull();
+      fireEvent.click(disclosure);
+      expect(disclosure.getAttribute("aria-expanded")).toBe("true");
+      const reopened = screen.getByTestId("needs-you-health");
+      expect(within(reopened).getAllByRole("button")).toHaveLength(1);
+      fireEvent.click(within(reopened).getByRole("button", { name: "Open nimbus’s lane" }));
       expect(open).toHaveBeenCalledTimes(1);
     } finally {
       off();

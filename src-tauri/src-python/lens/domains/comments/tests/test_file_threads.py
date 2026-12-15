@@ -144,6 +144,45 @@ def test_a_file_thread_belongs_to_the_project_whose_folder_holds_the_file(doc):
     assert listed.id == thread.id and listed.file_anchor == anchor
 
 
+def test_page_review_tracks_the_passage_then_reports_ambiguity_with_the_original_source(store, doc):
+    owner = project("Release")
+    path = store["home"] / "projects" / owner.id / "plans" / "pilot.md"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    text = "# Release\n\nWe **ship today**.\n"
+    write(path, text, 1_000_000_000)
+    thread = open_file_thread(file_subject(path, 3, 3, "We **ship today**.", "paragraph",
+                                           quote="ship today"))
+    write(path, "# Release\n\n## Scope\n\nPlease ship today.\n", 2_000_000_000)
+    observe(path)
+    anchor = anchor_of(path, thread.id)
+    assert (anchor.state, anchor.start_line, anchor.end_line) == ("placed", 5, 5)
+    write(path, "# Release\n\nPlease ship today.\n\nWe can ship today.\n", 3_000_000_000)
+    observe(path)
+    (stale,) = list_file_threads(path)
+    assert stale.subject == thread.subject
+    assert stale.file_anchor.state == "drifted"
+    assert stale.file_anchor.change_ref
+    write(path, text, 4_000_000_000)
+    observe(path)
+    restored = anchor_of(path, thread.id)
+    assert (restored.state, restored.start_line, restored.change_ref) == ("placed", 3, None)
+
+
+def test_page_open_refuses_stale_ambiguous_selection_without_a_baseline(store, doc):
+    owner = project("Design")
+    path = store["home"] / "projects" / owner.id / "docs" / "launch.md"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    write(path, "# Release\n\nMove me\n\nMove me", 1_000_000_000)
+    opened = open_file_thread(file_subject(path, 7, 7, "Move me", "paragraph"))
+    assert opened.file_anchor.state == "drifted"
+    # Even a project-linked Markdown file outside the page home keeps C39.
+    link_folder(owner.id, doc.parent.parent)
+    opened = open_file_thread(file_subject(doc, 3, 3, PARAGRAPH, "paragraph"))
+    write(doc, DOC.replace("why we ship", "why we ship now"), 2_000_000_000)
+    observe(doc)
+    assert anchor_of(doc, opened.id).state == "edited"
+
+
 def test_file_project_uses_the_deepest_physical_root_without_counting_symlink_escapes(store):
     root = store["tmp"] / "workspace"
     nested = root / "packages"
@@ -1088,3 +1127,17 @@ def test_unambiguous_twin_inserted_in_another_section_keeps_original_placed(doc)
     observe(doc)
     anchor = anchor_of(doc, thread.id)
     assert (anchor.start_line, anchor.state) == (4, "placed")
+
+
+def test_plan_chapter_comments_follow_phase_four_after_an_earlier_edit(doc):
+    text = "\n".join(["## Approach", "Same agent. " * 400, "## Migration",
+                      "### Phase 4", "Transfer without a rename.", "## Release"])
+    write(doc, text, 6_000_000_000)
+    section = open_file_thread(file_subject(doc, 4, 5, "### Phase 4\nTransfer without a rename.", "block"))
+    selection = open_file_thread(file_subject(doc, 5, 5, "Transfer without a rename.", "block", quote="without a rename"))
+    assert not observe(doc).changed
+    write(doc, text.replace("## Migration", "A new paragraph.\n\n## Migration"), 7_000_000_000)
+    assert observe(doc).changed
+    for target, start in [(section, 6), (selection, 7)]:
+        location = anchor_of(doc, target.id)
+        assert (location.start_line, location.end_line, location.state) == (start, 7, "placed")

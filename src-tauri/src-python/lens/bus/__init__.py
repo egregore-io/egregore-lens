@@ -6,17 +6,45 @@ One process-wide :class:`LaneBus` per data home. Plugins reach it only through
 
 from __future__ import annotations
 
+import importlib
 import threading
 from pathlib import Path
+from typing import TYPE_CHECKING, Any
 
-from lens.bus.bus import LaneBus, nudge
-from lens.bus.envelope import Envelope, actor, new_corr_id
-from lens.bus.registry import BusRefused, LaneRegistry
+if TYPE_CHECKING:
+    from lens.bus.bus import LaneBus
+    from lens.bus.envelope import Envelope, actor, new_corr_id
+    from lens.bus.nudge import nudge
+    from lens.bus.registry import BusRefused, LaneRegistry
+
+_LAZY_EXPORTS: dict[str, tuple[str, str]] = {
+    "BusRefused": ("lens.bus.registry", "BusRefused"),
+    "Envelope": ("lens.bus.envelope", "Envelope"),
+    "LaneBus": ("lens.bus.bus", "LaneBus"),
+    "LaneRegistry": ("lens.bus.registry", "LaneRegistry"),
+    "actor": ("lens.bus.envelope", "actor"),
+    "new_corr_id": ("lens.bus.envelope", "new_corr_id"),
+    "nudge": ("lens.bus.nudge", "nudge"),
+}
 
 __all__ = ["BusRefused", "Envelope", "LaneBus", "LaneRegistry", "actor", "default_bus", "new_corr_id", "nudge", "reset_default_bus"]
 
 _DEFAULT: LaneBus | None = None
 _DEFAULT_LOCK = threading.Lock()
+
+
+def __getattr__(name: str) -> Any:
+    target = _LAZY_EXPORTS.get(name)
+    if target is None:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    module_name, attr_name = target
+    value = getattr(importlib.import_module(module_name), attr_name)
+    globals()[name] = value
+    return value
+
+
+def __dir__() -> list[str]:
+    return sorted(set(globals()) | set(__all__))
 
 
 def _data_root() -> Path:
@@ -26,6 +54,8 @@ def _data_root() -> Path:
 
 
 def default_bus() -> LaneBus:
+    from lens.bus.bus import LaneBus
+
     global _DEFAULT
     with _DEFAULT_LOCK:
         root = _data_root()

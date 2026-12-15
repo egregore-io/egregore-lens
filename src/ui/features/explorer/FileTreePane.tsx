@@ -42,7 +42,6 @@ export function FileTreePane({
   onOpenDefault,
   syncedPaths,
   readingPaths,
-  onSyncFile,
   onRemoveFromContext,
   hasFileVersions,
   onPrefetchFileVersions,
@@ -64,7 +63,6 @@ export function FileTreePane({
   onOpenDefault?: (path: string) => Promise<void> | void;
   syncedPaths?: Set<string>;
   readingPaths?: Set<string>;
-  onSyncFile?: (path: string) => Promise<void>;
   onRemoveFromContext?: (path: string) => Promise<void>;
   hasFileVersions?: (path: string) => boolean;
   onPrefetchFileVersions?: (path: string) => void;
@@ -216,7 +214,6 @@ export function FileTreePane({
                   onOpenDefault={onOpenDefault}
                   syncedPaths={syncedPaths}
                   readingPaths={readingPaths}
-                  onSyncFile={onSyncFile}
                   onRemoveFromContext={onRemoveFromContext}
                   hasFileVersions={hasFileVersions}
                   onPrefetchFileVersions={onPrefetchFileVersions}
@@ -250,7 +247,6 @@ function FileTreeRow({
   onOpenDefault,
   syncedPaths,
   readingPaths,
-  onSyncFile,
   onRemoveFromContext,
   hasFileVersions,
   onPrefetchFileVersions,
@@ -268,7 +264,6 @@ function FileTreeRow({
   onOpenDefault?: (path: string) => Promise<void> | void;
   syncedPaths?: Set<string>;
   readingPaths?: Set<string>;
-  onSyncFile?: (path: string) => Promise<void>;
   onRemoveFromContext?: (path: string) => Promise<void>;
   hasFileVersions?: (path: string) => boolean;
   onPrefetchFileVersions?: (path: string) => void;
@@ -332,7 +327,7 @@ function FileTreeRow({
 
   const path = node.path;
   const synced = Boolean(syncedPaths?.has(path));
-  const canSync = Boolean(syncedPaths && onSyncFile && onRemoveFromContext);
+  const canRemoveFromContext = Boolean(synced && onRemoveFromContext);
   const canOpenVersions = Boolean(hasFileVersions?.(path));
   const copyPath = () => {
     void navigator.clipboard?.writeText(path).catch(() => undefined);
@@ -362,17 +357,13 @@ function FileTreeRow({
             Open in default application
           </ContextMenuItem>
         ) : null}
-        {canSync || canOpenVersions ? <ContextMenuSeparator /> : null}
-        {canSync && synced ? (
+        {canRemoveFromContext || canOpenVersions ? <ContextMenuSeparator /> : null}
+        {canRemoveFromContext ? (
           <ContextMenuItem
             variant="destructive"
             onSelect={() => void onRemoveFromContext?.(path)}
           >
             Remove from context
-          </ContextMenuItem>
-        ) : canSync ? (
-          <ContextMenuItem onSelect={() => void onSyncFile?.(path)}>
-            Sync to context
           </ContextMenuItem>
         ) : null}
         {canOpenVersions ? (

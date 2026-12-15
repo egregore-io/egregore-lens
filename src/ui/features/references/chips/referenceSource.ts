@@ -9,6 +9,12 @@ import { surfaceIdsInTree } from "@/ui/workbench/protocol";
 import { FILES_SURFACE_ID } from "@/ui/features/files/filesSurface";
 import { projectsDashboardViewRef } from "@/ui/extensions/projects-dashboard/projectsDashboardNavigation";
 import {
+  openProjectPageFromFilePath,
+  openProjectPageInNerveCenter,
+  parseProjectDataFilePath,
+  type ProjectPageLinkTarget,
+} from "@/ui/features/projects/projectPageLink";
+import {
   scopedReferenceStyle,
   openScopedReference,
   type Reference,
@@ -25,6 +31,7 @@ export type SourceTarget =
   | { kind: "discussion"; written: string; expected?: DiscussionReference }
   | { kind: "ticket"; alias: string }
   | { kind: "decision"; alias: string }
+  | { kind: "project-page"; target: ProjectPageLinkTarget }
   | { kind: "scoped"; reference: Reference; entry: ScopedReferenceEntry; scope: ReferenceScope | null }
   | { kind: "file"; path: string; line?: number; fromChat?: boolean; sourceAgent?: string | null };
 
@@ -77,15 +84,23 @@ function findExistingFilesSurfaceId(state: LayoutPort["state"]): string | undefi
   return undefined;
 }
 
-/** Files, revealed through canonical pane activation, at that file. */
-export function openFileInApp(path: string, layout?: Pick<LayoutPort, "state"> | null): void {
+/** Files, revealed through canonical pane activation, at that file (and optional line). */
+export function openFileInApp(
+  path: string,
+  layout?: Pick<LayoutPort, "state"> | null,
+  line?: number,
+): void {
   routeFileOpen(path, () => {
     const activatedSurfaceId = requestPaneActivation(FILES_SURFACE_ID, { reveal: true, filesMode: "edit" });
     const targetSurfaceId =
       activatedSurfaceId ??
       (layout ? findExistingFilesSurfaceId(layout.state) : undefined);
-    if (targetSurfaceId) {
-      requestExplorerFileOpen(path, { targetSurfaceId });
+    const options = {
+      ...(targetSurfaceId ? { targetSurfaceId } : {}),
+      ...(typeof line === "number" && line >= 1 ? { line } : {}),
+    };
+    if (Object.keys(options).length > 0) {
+      requestExplorerFileOpen(path, options);
     } else {
       requestExplorerFileOpen(path);
     }
@@ -95,6 +110,7 @@ export function openFileInApp(path: string, layout?: Pick<LayoutPort, "state"> |
 
 export function sourceLabel(target: SourceTarget): string {
   if (target.kind === "discussion") return "Open discussion";
+  if (target.kind === "project-page") return "Open in Nerve Center";
   if (target.kind === "file") return "Open file";
   if (target.kind !== "scoped") return "Go to board";
   const style = scopedReferenceStyle(target.reference.kind);
@@ -120,9 +136,17 @@ export async function goToSource(target: SourceTarget, context: SourceContext): 
       ? openDiscussionReference(target.written, context.layout, target.expected, context.runtime)
       : false;
   }
+  if (target.kind === "project-page") {
+    return openProjectPageInNerveCenter(target.target, context.navigation);
+  }
   if (target.kind === "file") {
-    if (target.fromChat) return openChatFileInRail(target.path, { sourceAgent: target.sourceAgent });
-    openFileInApp(target.path, context.layout);
+    if (context.navigation && parseProjectDataFilePath(target.path)) {
+      if (await openProjectPageFromFilePath(target.path, { navigation: context.navigation })) {
+        return true;
+      }
+    }
+    if (target.fromChat) return openChatFileInRail(target.path, { sourceAgent: target.sourceAgent, line: target.line });
+    openFileInApp(target.path, context.layout, target.line);
     return true;
   }
   if (target.kind === "scoped") return openScopedReference(target.reference, target.entry, target.scope);

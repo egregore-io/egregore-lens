@@ -519,6 +519,7 @@ export function AssistantMarkdown({
   BlockComponent,
   components,
   content,
+  documentPath,
   htmlAsText,
   operatorCodeRun,
   relativeLinksAsText,
@@ -531,6 +532,7 @@ export function AssistantMarkdown({
   BlockComponent?: StreamdownMarkdownProps["BlockComponent"];
   components?: AssistantMarkdownComponents;
   content: string;
+  documentPath?: StreamdownMarkdownProps["documentPath"];
   /** Raw HTML in the source is shown as its text (task descriptions). */
   htmlAsText?: boolean;
   operatorCodeRun?: StreamdownMarkdownProps["operatorCodeRun"];
@@ -549,6 +551,7 @@ export function AssistantMarkdown({
         {...(htmlAsText ? { htmlAsText } : {})}
         components={components}
         content={content}
+        documentPath={documentPath}
         operatorCodeRun={operatorCodeRun}
         referencePathsInCode={referencePathsInCode}
         {...(mode === undefined ? {} : { mode })}

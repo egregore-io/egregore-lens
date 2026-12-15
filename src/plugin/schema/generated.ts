@@ -358,6 +358,11 @@ export const SURFACE_PRESENTATIONS = [
 export const SURFACE_HEADERS = [
   "descriptor"
 ] as const;
+export const RAIL_BEHAVIORS = [
+  "available",
+  "follow",
+  "dedicated"
+] as const;
 export const REGION_CLAIMS = [
   "shared",
   "exclusive"
@@ -408,6 +413,7 @@ const SURFACE_FIELDS = [
   "presentation",
   "restorableParams",
   "listed",
+  "railBehavior",
   "regionClaim",
   "companionOf",
   "cardinality",
@@ -432,6 +438,7 @@ const PROJECT_INTEGRATION_FIELDS = [
   "runtimeLinks",
   "projectManagerKind",
   "fleet",
+  "pageComponents",
   "projectTab"
 ] as const;
 const PROJECT_INTEGRATION_RUNTIME_LINKS_FIELDS = [
@@ -442,6 +449,12 @@ const PROJECT_INTEGRATION_FLEET_FIELDS = [
   "label"
 ] as const;
 const PROJECT_INTEGRATION_FLEET_LABEL_MAX_LENGTH = 64;
+const PAGE_COMPONENT_FIELDS = [
+  "id",
+  "version",
+  "source"
+] as const;
+const PAGE_COMPONENT_ID_PATTERN = new RegExp("^[a-z][a-z0-9-]{0,63}$");
 const PROJECT_INTEGRATION_PROJECT_TAB_FIELDS = [
   "label"
 ] as const;
@@ -640,6 +653,10 @@ const GATE_FIXES = {
     "violation": "header must be \"descriptor\"",
     "fix": "Use \"header\": \"descriptor\" when the surface binds a header descriptor factory, or remove \"header\""
   },
+  "surfaceRailBehaviorInvalid": {
+    "violation": "invalid railBehavior",
+    "fix": "Use available, follow or dedicated"
+  },
   "surfaceRegionClaimInvalid": {
     "fix": "Use \"regionClaim\": \"shared\" or \"exclusive\""
   },
@@ -799,7 +816,7 @@ const GATE_FIXES = {
   },
   "projectIntegrationIdInvalid": {
     "violation": "project integration id is invalid",
-    "fix": "Use \"action-board\" or \"nexus\""
+    "fix": "Use \"action-board\", \"nexus\", or \"video\""
   },
   "projectIntegrationContractInvalid": {
     "violation": "project integration contract is invalid",
@@ -844,6 +861,18 @@ const GATE_FIXES = {
   "projectIntegrationFleetLabelInvalid": {
     "violation": "fleet.label must be a non-blank string of at most 64 characters without control characters",
     "fix": "Use a short human label such as \"Linked agent\""
+  },
+  "projectPageComponentsInvalid": {
+    "violation": "pageComponents requires a non-empty list and a fleet declaration on this integration",
+    "fix": "Declare fleet on the same integration or omit pageComponents"
+  },
+  "projectPageComponentInvalid": {
+    "violation": "invalid page component declaration",
+    "fix": "Use a unique lowercase id such as agent-activity, version 1 and source fleet"
+  },
+  "projectPageComponentDuplicate": {
+    "violation": "duplicate page component id",
+    "fix": "Give each page component a unique id within the plugin"
   },
   "projectIntegrationProjectTabObject": {
     "violation": "projectTab must be an object",
@@ -1036,6 +1065,7 @@ export type PluginChrome = (typeof PLUGIN_CHROMES)[number];
 export type SurfaceHeaderInset = (typeof SURFACE_HEADER_INSETS)[number];
 export type SurfacePresentation = (typeof SURFACE_PRESENTATIONS)[number];
 export type SurfaceHeaderDeclaration = (typeof SURFACE_HEADERS)[number];
+export type RailBehavior = (typeof RAIL_BEHAVIORS)[number];
 export type RegionClaim = (typeof REGION_CLAIMS)[number];
 export type ActivationEvent =
   | `onSurface:${string}`
@@ -1061,8 +1091,8 @@ export interface PluginProjectIntegrationRuntimeLinks {
 }
 
 export interface PluginProjectIntegrationContribution {
-  id: "action-board" | "nexus";
-  contract: "lens.project-action-board" | "lens.project-nexus";
+  id: "action-board" | "nexus" | "video";
+  contract: "lens.project-action-board" | "lens.project-nexus" | "lens.project-video";
   version: number;
   title: string;
   goToLabel: string;
@@ -1070,9 +1100,17 @@ export interface PluginProjectIntegrationContribution {
   runtimeLinks?: PluginProjectIntegrationRuntimeLinks;
   /** Runtime link kinds this integration projects into a project's Fleet. */
   fleet?: PluginProjectIntegrationFleet;
+  /** Declarative names for views of this integration's existing Fleet source. */
+  pageComponents?: readonly PluginProjectPageComponent[];
   projectManagerKind?: string;
   /** Absent: Overview widget only. Present: declares one project-page tab. */
   projectTab?: PluginProjectIntegrationProjectTab;
+}
+
+export interface PluginProjectPageComponent {
+  id: string;
+  version: 1;
+  source: "fleet";
 }
 
 export interface PluginProjectIntegrationProjectTab {
@@ -1167,6 +1205,7 @@ interface PluginSurfaceContributionBase {
   presentation?: SurfacePresentation;
   restorableParams?: readonly string[];
   listed?: boolean;
+  railBehavior?: RailBehavior;
   regionClaim?: RegionClaim;
   companionOf?: string;
   cardinality?: 1;
@@ -1582,6 +1621,12 @@ export function validateRawPluginManifest(
         );
       }
       if (
+        surface.railBehavior !== undefined &&
+        !RAIL_BEHAVIORS.includes(surface.railBehavior as RailBehavior)
+      ) {
+        return fail(folder, `${locus}.railBehavior`, "surfaceRailBehaviorInvalid");
+      }
+      if (
         surface.regionClaim !== undefined &&
         (typeof surface.regionClaim !== "string" ||
           !REGION_CLAIMS.includes(surface.regionClaim as RegionClaim))
@@ -1801,12 +1846,13 @@ export function validateRawPluginManifest(
     }
 
     const seenProjectIntegrationIds = new Set<string>();
+    const seenPageComponentIds = new Set<string>();
     for (const [index, integration] of ((raw.contributes.projectIntegrations ?? []) as unknown[]).entries()) {
       const locus = `lens-plugin.json#contributes.projectIntegrations[${index}]`;
       if (!isRecord(integration)) return fail(folder, locus, "projectIntegrationObject");
       const extra = firstExtraKey(integration, PROJECT_INTEGRATION_FIELDS);
       if (extra) return fail(folder, `${locus}.${extra}`, "extraField");
-      if (integration.id !== "action-board" && integration.id !== "nexus") {
+      if (integration.id !== "action-board" && integration.id !== "nexus" && integration.id !== "video") {
         return fail(folder, `${locus}.id`, "projectIntegrationIdInvalid");
       }
       if (seenProjectIntegrationIds.has(integration.id)) {
@@ -1815,7 +1861,9 @@ export function validateRawPluginManifest(
       seenProjectIntegrationIds.add(integration.id);
       const expectedContract = integration.id === "action-board"
         ? "lens.project-action-board"
-        : "lens.project-nexus";
+        : integration.id === "video"
+          ? "lens.project-video"
+          : "lens.project-nexus";
       if (integration.contract !== expectedContract) {
         return fail(folder, `${locus}.contract`, "projectIntegrationContractInvalid");
       }
@@ -1902,6 +1950,27 @@ export function validateRawPluginManifest(
           FLEET_LABEL_CONTROL.test(fleetLabel)
         ) {
           return fail(folder, `${fleetLocus}.label`, "projectIntegrationFleetLabelInvalid");
+        }
+      }
+      if (integration.pageComponents !== undefined) {
+        const components = integration.pageComponents;
+        const pageLocus = locus + ".pageComponents";
+        if (!integration.fleet || !Array.isArray(components) || !components.length) {
+          return fail(folder, pageLocus, "projectPageComponentsInvalid");
+        }
+        for (const [offset, component] of (components as unknown[]).entries()) {
+          const entryLocus = pageLocus + "[" + offset + "]";
+          if (!isRecord(component) || typeof component.id !== "string" ||
+              !PAGE_COMPONENT_ID_PATTERN.test(component.id) ||
+              component.version !== 1 || component.source !== "fleet") {
+            return fail(folder, entryLocus, "projectPageComponentInvalid");
+          }
+          const extra = firstExtraKey(component, PAGE_COMPONENT_FIELDS);
+          if (extra !== null) return fail(folder, entryLocus + "." + extra, "extraField");
+          if (seenPageComponentIds.has(component.id)) {
+            return fail(folder, entryLocus + ".id", "projectPageComponentDuplicate");
+          }
+          seenPageComponentIds.add(component.id);
         }
       }
       if (integration.projectTab !== undefined) {

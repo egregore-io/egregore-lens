@@ -4,6 +4,7 @@ const { once } = require("node:events");
 const { createHash, randomUUID } = require("node:crypto");
 const fs = require("node:fs");
 const http = require("node:http");
+const net = require("node:net");
 const os = require("node:os");
 const path = require("node:path");
 const { pipeline } = require("node:stream/promises");
@@ -206,6 +207,164 @@ function mobileDist(dist) {
   return fs.realpathSync(dist);
 }
 
+function bindUnixSocketOnce(server, socketPath) {
+  return new Promise((resolve, reject) => {
+    const onListening = () => {
+      server.removeListener("error", onError);
+      resolve();
+    };
+    const onError = (error) => {
+      server.removeListener("listening", onListening);
+      reject(error);
+    };
+    server.once("listening", onListening);
+    server.once("error", onError);
+    server.listen({ path: socketPath });
+  });
+}
+
+function probeUnixSocket(socketPath, timeoutMs = 1000) {
+  return new Promise((resolve) => {
+    let settled = false;
+    const probe = net.createConnection({ path: socketPath });
+    const finish = (status) => {
+      if (settled) return;
+      settled = true;
+      probe.removeAllListeners();
+      probe.destroy();
+      resolve(status);
+    };
+    probe.setTimeout(timeoutMs, () => finish("timeout"));
+    probe.once("connect", () => finish("active"));
+    probe.once("error", (error) => {
+      if (error && error.code === "ECONNREFUSED") finish("stale");
+      else if (error && error.code === "ENOENT") finish("gone");
+      else finish("error");
+    });
+  });
+}
+
+function isProcessAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    // EPERM means the process exists under another user; treat as alive (fail closed).
+    return Boolean(error && error.code === "EPERM");
+  }
+}
+
+function acquireSocketRecoveryLock(socketPath, uid) {
+  const lockPath = socketPath + ".lock";
+  const tryCreate = () => {
+    const fd = fs.openSync(lockPath, "wx", 0o600);
+    try {
+      fs.writeFileSync(fd, JSON.stringify({ pid: process.pid, at: Date.now() }) + "\n");
+      fs.fchmodSync(fd, 0o600);
+    } finally {
+      fs.closeSync(fd);
+    }
+    return () => {
+      try {
+        fs.unlinkSync(lockPath);
+      } catch {
+        // Best-effort cleanup; lock is already released or gone.
+      }
+    };
+  };
+  try {
+    return tryCreate();
+  } catch (error) {
+    if (!error || error.code !== "EEXIST") return null;
+    // Only clear a stale lockfile if it is a regular owner-only file whose holder PID is dead.
+    const stat = fs.lstatSync(lockPath, { throwIfNoEntry: false });
+    if (!stat || !stat.isFile() || stat.uid !== uid || stat.nlink !== 1) return null;
+    let holderPid = 0;
+    try {
+      const parsed = JSON.parse(fs.readFileSync(lockPath, "utf8"));
+      holderPid = Number(parsed?.pid);
+    } catch {
+      // Unparseable lockfile: only treat as stale if older than 10s.
+      if (Date.now() - stat.mtimeMs < 10_000) return null;
+    }
+    if (holderPid > 0 && isProcessAlive(holderPid)) return null;
+    try {
+      fs.unlinkSync(lockPath);
+    } catch {
+      return null;
+    }
+    try {
+      return tryCreate();
+    } catch {
+      return null;
+    }
+  }
+}
+
+function sameSocketIdentity(before, after) {
+  return (
+    after.isSocket() &&
+    after.uid === before.uid &&
+    after.dev === before.dev &&
+    after.ino === before.ino &&
+    after.ctimeNs === before.ctimeNs &&
+    after.mtimeNs === before.mtimeNs
+  );
+}
+
+async function listenUnixSocket(server, socketPath, options = {}) {
+  try {
+    await bindUnixSocketOnce(server, socketPath);
+    return;
+  } catch (error) {
+    if (!error || error.code !== "EADDRINUSE") throw error;
+    const uid = process.getuid();
+    const uidBig = BigInt(uid);
+    const releaseLock = acquireSocketRecoveryLock(socketPath, uid);
+    if (!releaseLock) throw error;
+    try {
+      const before = fs.lstatSync(socketPath, { bigint: true, throwIfNoEntry: false });
+      if (!before) {
+        await bindUnixSocketOnce(server, socketPath);
+        return;
+      }
+      // Fail closed on non-sockets (regular files, symlinks, dirs) or foreign-owned paths.
+      if (!before.isSocket() || before.uid !== uidBig) throw error;
+      const probeTimeoutMs =
+        typeof options.probeTimeoutMs === "number" && options.probeTimeoutMs > 0
+          ? options.probeTimeoutMs
+          : 1000;
+      const probeFn = typeof options._probeUnixSocket === "function" ? options._probeUnixSocket : probeUnixSocket;
+      const status = await probeFn(socketPath, probeTimeoutMs);
+      if (status === "gone") {
+        await bindUnixSocketOnce(server, socketPath);
+        return;
+      }
+      if (status !== "stale") {
+        // Active listener, timeout, or ambiguous error: never displace the existing endpoint.
+        throw error;
+      }
+      // Re-check socket identity (dev/ino/ctimeNs/mtimeNs) before unlinking to prevent TOCTOU races.
+      const after = fs.lstatSync(socketPath, { bigint: true, throwIfNoEntry: false });
+      if (!after) {
+        await bindUnixSocketOnce(server, socketPath);
+        return;
+      }
+      if (!sameSocketIdentity(before, after)) throw error;
+      try {
+        fs.unlinkSync(socketPath);
+      } catch (unlinkError) {
+        if (!unlinkError || unlinkError.code !== "ENOENT") throw error;
+      }
+      console.warn("Recovered stale mobile socket:", socketPath);
+      await bindUnixSocketOnce(server, socketPath);
+    } finally {
+      releaseLock();
+    }
+  }
+}
+
 async function startMobileServer(options) {
   const env = options.env ?? process.env;
   if (env.LENS_MOBILE_ENABLED !== "1") {
@@ -243,9 +402,9 @@ async function startMobileServer(options) {
     });
   });
 
-  // Never remove an existing path (including another running Lens's socket).
-  server.listen({ path: socketPath });
-  await once(server, "listening");
+  // Recover only a verified stale owned Unix socket (ECONNREFUSED + unchanged inode);
+  // never displace an active listener, symlink, regular file, or foreign-owned path.
+  await listenUnixSocket(server, socketPath, options);
   try {
     fs.chmodSync(socketPath, 0o600);
     syncAndroidAppLink(env, true);

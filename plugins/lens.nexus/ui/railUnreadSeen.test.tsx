@@ -127,10 +127,9 @@ it("records nothing while Lens is not attended, and records when the window come
   await act(async () => {
     window.dispatchEvent(new Event("focus"));
   });
-  await wait();
-  expect(seen(invoke)).toEqual([
+  await vi.waitFor(() => expect(seen(invoke)).toEqual([
     { expectedGatewayUrl: GATEWAY, kind: "thread", name: "Nexus", messageId: "m_2", when: 2_000 },
-  ]);
+  ]), { timeout: 3_000 });
 });
 
 it("records nothing when the operator is not proved", async () => {
@@ -145,10 +144,9 @@ it("records the saved-history head an agent's chat has shown", async () => {
   const target = exactAgentSideChatTarget({ gatewayUrl: GATEWAY, agentId: "a_alpha", sessionId: "s_1" }, "alpha", "project-7");
   const SideChat = makeConversation(ui);
   render(<SideChat params={target.params} chatBinding={target.chatBinding} active updateParams={() => {}} />);
-  await wait();
-  expect(seen(invoke)).toEqual([
+  await vi.waitFor(() => expect(seen(invoke)).toEqual([
     { expectedGatewayUrl: GATEWAY, kind: "agent", agentId: "a_alpha", sessionId: "s_1", rootId: "root_1", revision: 7 },
-  ]);
+  ]), { timeout: 3_000 });
 });
 
 it("records the saved-history head when the operator leaves a live agent chat", async () => {
@@ -158,10 +156,9 @@ it("records the saved-history head when the operator leaves a live agent chat", 
   const view = render(<SideChat params={target.params} chatBinding={target.chatBinding} active updateParams={() => {}} />);
   await vi.waitFor(() => expect(seen(invoke)).toHaveLength(1), { timeout: 3_000 });
   view.unmount();
-  await wait();
-  expect(seen(invoke)[1]).toEqual(
+  await vi.waitFor(() => expect(seen(invoke)[1]).toEqual(
     { expectedGatewayUrl: GATEWAY, kind: "agent", agentId: "a_alpha", sessionId: "s_1", atHead: true },
-  );
+  ), { timeout: 3_000 });
 });
 
 it("records nothing for an agent's chat that has shown no saved history", async () => {

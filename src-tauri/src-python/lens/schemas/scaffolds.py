@@ -6,7 +6,9 @@ from __future__ import annotations
 
 from typing import Any
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
+
+_SCHEMA_WIRE_CONFIG = ConfigDict(populate_by_name=True, serialize_by_alias=True)
 
 
 # --- Runtime scaffold state / invocation -----------------------------------
@@ -30,7 +32,8 @@ class ScaffoldStateRecord(BaseModel):
 
 
 class ScaffoldStateResult(BaseModel):
-    schema: str = "lens.scaffold_state.v1"
+    model_config = _SCHEMA_WIRE_CONFIG
+    schema_version: str = Field(default="lens.scaffold_state.v1", alias="schema")
     session_id: str
     appspace: str = "egregore"
     scaffold_key: str
@@ -39,7 +42,8 @@ class ScaffoldStateResult(BaseModel):
 
 
 class ScaffoldStatesResult(BaseModel):
-    schema: str = "lens.scaffold_states.v1"
+    model_config = _SCHEMA_WIRE_CONFIG
+    schema_version: str = Field(default="lens.scaffold_states.v1", alias="schema")
     session_id: str
     appspace: str = "egregore"
     scaffolds: list[ScaffoldStateRecord] = Field(default_factory=list)
@@ -56,8 +60,9 @@ class InvokeScaffoldArgs(BaseModel):
 
 
 class InvokeScaffoldResult(BaseModel):
+    model_config = _SCHEMA_WIRE_CONFIG
     ok: bool
-    schema: str = "lens.scaffold_control_result.v1"
+    schema_version: str = Field(default="lens.scaffold_control_result.v1", alias="schema")
     session_id: str | None = None
     scaffold_key: str | None = None
     result: Any = None

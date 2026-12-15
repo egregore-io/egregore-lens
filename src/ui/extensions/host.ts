@@ -221,6 +221,7 @@ export {
 } from "@/ui/features/references/chips/kindChips";
 // Open a ticket from anywhere the way the board does (registered by the Action Board).
 export { openTicketAnywhere, registerTicketOpener, type TicketOpenTarget } from "@/plugin/ticketOpenDoor";
+export { registerWorkspaceTicketsView } from "@/plugin/workspaceTicketsDoor";
 // Open a task (T-24) in a right-panel tab of its own.
 export { useOpenTaskTab, useOpenTaskTabOptional, useOpenTaskTabReplacing } from "@/plugin/taskDiscussionSideOpen";
 // Actionables: everything waiting on the person for a project, one source for
@@ -251,6 +252,7 @@ export { FileTreePane } from "@/ui/features/explorer/FileTreePane";
 // the same door, since a page comment is a file comment on the page's path.
 export {
   CommentThreads,
+  ReadOnlyCommentThreads,
   DecisionDiscussion,
   TaskDiscussionMark,
   TaskDiscussionSummaries,
@@ -276,7 +278,9 @@ export {
   selectionPlacement,
   sourceLines,
   threadInBlock,
+  useCommentVoice,
   useRuntimeCommentsPort,
+  type CommentMentionControl,
   type CommentRange,
   type CommentSubjectInput,
   type CommentThreadsProps,
@@ -290,11 +294,40 @@ export {
 // where a project's task comments can be sent, built by the extension host
 // from the project's linked agents and their provider (C35). Not a plugin grant.
 export { useProjectCommentDelivery } from "@/stores/extensions/commentDelivery";
-export { useDocumentNoteMentions } from "@/ui/features/comments/DocumentNote";
-export { useCommentVoice } from "@/ui/features/comments/commentVoice";
+export { useDocumentNoteMentions } from "@/stores/extensions/documentNoteMentions";
+export { useOperatorIdentity } from "@/stores/extensions/operatorIdentity";
 export { ReplyField as DocumentNoteField } from "@/ui/features/chat/quotes/ReplyField";
-export type { CommentMentionControl } from "@/ui/features/comments/CommentMentions";
 export { useProjectLinkedTargets } from "@/stores/extensions/projectLinkedTargets";
+export { humanErrorMessage } from "@/lib/humanErrors";
+export {
+  humanAccountStatusLabel,
+  humanActionOwnerLabel,
+  humanAgentStatusLabel,
+  humanAuditKindLabel,
+  humanAuditReasonLabel,
+  humanAuthRoleLabel,
+  humanDecisionAskerLabel,
+  humanLocalActorName,
+  humanPriorityLabel,
+  humanTaskTypeLabel,
+  humanTrustLevelLabel,
+  humanUiPartLabel,
+  humanVerdictLabel,
+  humanizeEnumToken,
+  isGenericLocalActor,
+  isOpaqueAgentId,
+  isOpaqueSessionId,
+  shortPathLabel,
+  type DecisionAskerInput,
+} from "@/lib/humanLabels";
+export {
+  formatActorDisplay,
+  linkedTicketOwners,
+  ticketOwnerDisplay,
+  type TicketOwnerChoice,
+  type TicketOwnerDisplay,
+} from "@/lib/ticketOwnerDisplay";
+export { useTicketOwnerDisplay } from "@/lib/ticketOwnerNamesCache";
 export {
   isTicketClosed,
   useTicketCloseAction,
@@ -384,6 +417,9 @@ export type {
   ProjectIntegrationRenderProps,
   RegisteredExtension,
 } from "@/ports";
+
+// Expose the scoped trigger only. Its report and data are loaded on demand.
+export { CoverageDoor as ProjectCoverageDoor } from "./project-wiki/CoverageDoor";
 
 export const CodeMirrorViewer = lazy(
   () => import("@/ui/features/editor/CodeMirrorViewer"),
@@ -542,7 +578,13 @@ export {
   createProjectPage,
   listProjectPageReads,
   listProjectPageTemplates,
+  readProjectKnowledge, reviewProjectKnowledge,
+  readProjectPageCoverage,
+  readProjectPageReview,
+  approveProjectPage,
   markProjectPageRead,
+  resolveProjectCommits,
+  readProjectCommit,
   readProjectPageHistory,
   readProjectPageDiff,
   readProjectStatistics,
@@ -564,6 +606,12 @@ export {
 } from "@/runtime/projectPages";
 export type {
   ProjectDecisionBacklink,
+  ProjectKnowledgeArgs, ProjectKnowledgeReviewArgs, KnowledgeLink, ProjectKnowledgeResult,
+  CoverageAudience, CoverageState, CoverageScope, CoverageRow, CoverageEvidence, GuideRecord, ProjectCoverageRequest, ProjectCoverage,
+  ProjectCommit,
+  ProjectCommitPreview,
+  ProjectPageRevision,
+  ProjectPageReview,
   ProjectPageKey,
   ProjectHistoryEntry,
   ProjectPageHistory,
@@ -572,6 +620,7 @@ export type {
   ProjectPageInventory,
   ProjectPageEnrollment,
   ProjectDecisionBacklinksResult,
+  ProjectPassage,
   ProjectDocsSearchHit,
   ProjectDocsSearchResult,
   ProjectPageCreateInput,

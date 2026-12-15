@@ -1,5 +1,6 @@
 // Plan-comment counts (shown in the Documents index) and the Action Board
 // item that asks for replies, shared by the index and the document tabs.
+import { humanErrorMessage } from "@/lib/humanErrors";
 import {
   actionColumnsFor,
   actionColumnsState,
@@ -111,8 +112,7 @@ export function formatDocDate(value: number) {
 }
 
 export function errorMessage(error: unknown, fallback: string) {
-  if (error instanceof Error && error.message) return error.message;
-  return fallback;
+  return humanErrorMessage(error, fallback);
 }
 
 /** What one plan-comment sync did. */

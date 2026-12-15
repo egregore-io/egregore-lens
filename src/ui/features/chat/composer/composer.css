@@ -137,6 +137,23 @@
     gap: calc(var(--lens-space-1) * 1.5);
   }
 
+  /* Narrow chat panes (including 390px viewports): wrap toolbar controls cleanly
+     so trailing buttons like Auto / Send are never clipped off the right edge. */
+  @container (max-width: 26rem) {
+    .lens-composer-chrome:not([data-phone-composer]) {
+      flex-wrap: wrap;
+      row-gap: var(--lens-space-1);
+    }
+
+    .lens-composer-chrome:not([data-phone-composer]) > .u-flex-1 {
+      display: none;
+    }
+
+    .lens-composer-chrome:not([data-phone-composer]) > .lens-composer-send-slot {
+      margin-inline-start: auto;
+    }
+  }
+
   .lens-composer-attachments {
     display: flex;
     flex-wrap: wrap;

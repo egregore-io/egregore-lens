@@ -12,6 +12,7 @@ import { IconButton } from "@/ui/design/primitives";
 import type { CommentDelivery, CommentDeliveryTarget } from "@/ports/comments/CommentDeliveryPort";
 import { useRuntimeCommentsPort } from "@/ports/comments/runtimeCommentsPort";
 import { useProjectCommentDelivery } from "@/stores/extensions/commentDelivery";
+import { useOperatorIdentity } from "@/stores/extensions/operatorIdentity";
 import { useSessionStore } from "@/stores/session/sessions";
 import { useSessionStore as useSessionSliceStore } from "@/stores/session/store/sessionStore";
 import { useLayoutPort } from "@/stores/workbench/layout";
@@ -442,6 +443,7 @@ export function useFileReaderComments({
     && !comments.marks.some((mark) => mark.thread.alias === current.threadAlias)
     ? current.threadAlias
     : null;
+  const operator = useOperatorIdentity();
   const panel = panelFocus ? (
     <FileCommentPanel
       focus={panelFocus}
@@ -454,6 +456,7 @@ export function useFileReaderComments({
       truncated={file?.truncated === true}
       sourceBlocked={sourceBlocked}
       readSaved={readSaved}
+      operatorName={operator?.name}
       onClose={close}
       onFocus={setFocus}
     />
@@ -479,7 +482,7 @@ export function useFileReaderComments({
       onOpenThread={(threadAlias) => setFocus({ kind: "thread", path: current.path, threadAlias })}
     />
   ) : path && overviewOpenPath === path ? (
-    <FileNotesRail key={path} marks={comments.marks} onClose={close} onSelect={threadAlias => {
+    <FileNotesRail key={path} marks={comments.marks} operatorName={operator?.name} onClose={close} onSelect={threadAlias => {
       setOverviewOpenPath(null);
       setFocus({ kind: "thread", path, threadAlias });
     }} />

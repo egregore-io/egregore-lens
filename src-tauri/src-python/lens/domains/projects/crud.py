@@ -11,6 +11,7 @@ import re
 import time
 import unicodedata
 import uuid
+from contextlib import closing
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -165,7 +166,7 @@ def _project_work_link_from_row(row: Any) -> ProjectWorkLink:
 
 def _read_projects_list() -> list[ProjectMeta]:
     try:
-        with _connect_ui_cache_db() as conn:
+        with closing(_connect_ui_cache_db()) as conn, conn:
             rows = conn.execute(
                 """
                 SELECT
@@ -212,7 +213,7 @@ def _read_projects_list() -> list[ProjectMeta]:
 def _read_project_resources(project_id: str) -> list[ProjectResource]:
     project_id = _validate_project_id(project_id)
     try:
-        with _connect_ui_cache_db() as conn:
+        with closing(_connect_ui_cache_db()) as conn, conn:
             rows = conn.execute(
                 """
                 SELECT id, project_id, kind, label, uri, path,
@@ -233,7 +234,7 @@ def _read_project_resources(project_id: str) -> list[ProjectResource]:
 def _read_project_resource_relations(project_id: str) -> list[ProjectResourceRelation]:
     project_id = _validate_project_id(project_id)
     try:
-        with _connect_ui_cache_db() as conn:
+        with closing(_connect_ui_cache_db()) as conn, conn:
             rows = conn.execute(
                 """
                 SELECT id, project_id, from_resource_id, to_resource_id,
@@ -253,7 +254,7 @@ def _read_project_resource_relations(project_id: str) -> list[ProjectResourceRel
 def _read_project_runtime_links(project_id: str) -> list[ProjectRuntimeLink]:
     project_id = _validate_project_id(project_id)
     try:
-        with _connect_ui_cache_db() as conn:
+        with closing(_connect_ui_cache_db()) as conn, conn:
             rows = conn.execute(
                 f"""
                 SELECT {_RUNTIME_LINK_COLUMNS}
@@ -272,7 +273,7 @@ def _read_project_runtime_links(project_id: str) -> list[ProjectRuntimeLink]:
 def _read_project_work_links(project_id: str) -> list[ProjectWorkLink]:
     project_id = _validate_project_id(project_id)
     try:
-        with _connect_ui_cache_db() as conn:
+        with closing(_connect_ui_cache_db()) as conn, conn:
             rows = conn.execute(
                 """
                 SELECT id, project_id, source, target_id, role,
@@ -323,7 +324,7 @@ async def create_project_impl(
         raise RuntimeError("project name cannot be empty")
     project_id = uuid.uuid4().hex
     now = time.time()
-    with _connect_ui_cache_db() as conn:
+    with closing(_connect_ui_cache_db()) as conn, conn:
         # SQLite's unique NOCASE index only folds ASCII. Serialize the
         # Unicode check with insertion, including legacy and archived names.
         conn.execute("BEGIN IMMEDIATE")
@@ -409,7 +410,7 @@ async def update_project_impl(
     if body.expected_status_revision is not None:
         where += " AND status_revision = ?"
         values.append(body.expected_status_revision)
-    with _connect_ui_cache_db() as conn:
+    with closing(_connect_ui_cache_db()) as conn, conn:
         if body.expected_metadata is not None:
             # Compare the logical snapshot, then tie the UPDATE to the exact stored
             # value. Existing databases can have different JSON key ordering.
@@ -449,7 +450,7 @@ async def add_project_resource_impl(
     now = time.time()
     resource_id = uuid.uuid4().hex
     path_text = str(body.path) if body.path else None
-    with _connect_ui_cache_db() as conn:
+    with closing(_connect_ui_cache_db()) as conn, conn:
         conn.execute(
             """
             INSERT INTO project_resources (
@@ -520,7 +521,7 @@ async def update_project_resource_impl(
         values.append(_json_object_text(body.metadata))
 
     values.append(resource_id)
-    with _connect_ui_cache_db() as conn:
+    with closing(_connect_ui_cache_db()) as conn, conn:
         row = conn.execute(
             "SELECT project_id FROM project_resources WHERE id = ?",
             (resource_id,),
@@ -545,7 +546,7 @@ async def remove_project_resource_impl(
     if not resource_id:
         raise RuntimeError("resource_id cannot be empty")
     now = time.time()
-    with _connect_ui_cache_db() as conn:
+    with closing(_connect_ui_cache_db()) as conn, conn:
         row = conn.execute(
             "SELECT project_id FROM project_resources WHERE id = ?",
             (resource_id,),
@@ -723,7 +724,7 @@ def _write_runtime_link(
         None if body.metadata is None else _runtime_link_metadata_json(body.metadata)
     )
     now = time.time()
-    with _connect_ui_cache_db() as conn:
+    with closing(_connect_ui_cache_db()) as conn, conn:
         conn.execute("BEGIN IMMEDIATE")
         if conn.execute("SELECT 1 FROM projects WHERE id = ?", (project_id,)).fetchone() is None:
             raise RuntimeError(f"project not found: {project_id}")
@@ -820,7 +821,7 @@ def _delete_runtime_link(
     link_id = _runtime_link_id(body.link_id)
     checked_promotion = validated_promotion(promotion)
     now = time.time()
-    with _connect_ui_cache_db() as conn:
+    with closing(_connect_ui_cache_db()) as conn, conn:
         conn.execute("BEGIN IMMEDIATE")
         if owner is None:
             if conn.execute("SELECT 1 FROM projects WHERE id = ?", (project_id,)).fetchone() is None:
@@ -968,7 +969,7 @@ async def relink_project_runtime_link_impl(
     now = time.time()
     updated_link: ProjectRuntimeLink | None = None
     manager_event: dict[str, Any] | None = None
-    with _connect_ui_cache_db() as conn:
+    with closing(_connect_ui_cache_db()) as conn, conn:
         conn.execute("BEGIN IMMEDIATE")
         row = conn.execute(
             f"SELECT {_RUNTIME_LINK_COLUMNS} FROM project_runtime_links WHERE id = ? AND project_id = ?",
@@ -1112,7 +1113,7 @@ async def set_session_project_impl(
     project_id = _validate_project_id(body.project_id) if body.project_id else None
     now = time.time()
     title = str(body.project_name or "New session").strip() or "New session"
-    with _connect_ui_cache_db() as conn:
+    with closing(_connect_ui_cache_db()) as conn, conn:
         if project_id is not None:
             exists = conn.execute(
                 "SELECT 1 FROM projects WHERE id = ?", (project_id,)

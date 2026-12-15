@@ -103,6 +103,15 @@ export type PageHistoryDoorProps = Readonly<{
   slug: string;
   pagePath: string;
   updatedAt: number;
+  triggerRef?: React.RefObject<HTMLButtonElement>;
+  /** Current saved source and its guard. Never pass an unsaved draft as current. */
+  current?: Readonly<{
+    source: string;
+    sha256?: string;
+    blocked?: string;
+    reviewable?: boolean;
+    restore?(content: string, expectedSha256: string): Promise<void>;
+  }>;
   /** The text the page would show ("updated 12m ago"); the door draws it. */
   label: ReactNode;
 }>;

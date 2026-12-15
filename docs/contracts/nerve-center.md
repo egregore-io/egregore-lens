@@ -1262,7 +1262,11 @@ headings. `required_sections` can add requirements and
 `BottomLine`, `StageTrack`, `WhatChanged`, `Flowchart`, `Timeline`, `Diff`
 and `CodeTrace`. Declare `plugins: [action-board]` for `Ticket` and
 `Decision`. Lens resolves their IDs within the project. Plain Markdown
-and fenced examples remain readable. No JavaScript expressions, module
+and fenced examples remain readable. With the matching provider in
+`plugins`, the parser accepts `NerveCenter.Steps`, `NerveCenter.Reference`
+and the illustration `Nexus.IdentityMap` (requires `example: true`).
+These three accept brace-wrapped JSON strings and arrays across lines.
+The preview is read-only. Example identities never establish ownership. No JavaScript expressions, module
 imports or arbitrary components run. A code trace identifies a linked
 root, a relative path and inclusive positive line numbers. When multiple
 roots share a basename, identify the root by its full path.
@@ -1289,6 +1293,33 @@ offline and check reference syntax. The Lens write command additionally
 checks project membership of referenced records. Installing either hook
 requires configuration in the owning repository or harness.
 
+### Checking changes without tool events
+
+Run `lens projects page check --watch-home PROJECT_HOME` to check a
+single explicitly selected project home until interrupted. A harness can
+start the command once while editing. This independent, read-only check
+uses the same parser and optional `--source` roots as the one-file check.
+It reads regular, single-link Markdown files matching the C45 naming
+rules in the immediate plans, docs, reports and templates folders. It
+skips generated plans/index.md, hidden names and nested paths. It needs
+no Git enrollment, writer identity or event from the editing tool.
+
+The first sweep includes existing files. Later sweeps detect new files
+and replacements, including untracked ones. A revision must have the
+same file identity, size, modification and change timestamps and SHA-256
+in two samples at least two seconds apart. Unchanged settled files need
+only a metadata check. Errors go to stderr with the relative path and
+line. Successful checks go to stdout. A replaced home requires a fresh
+selection. The command never edits a page, records history, updates a
+ticket or sends a message.
+
+With `--json-lines`, stdout contains one object per checked revision.
+It includes the relative `path`, `base_sha256`, `truncated` and up to
+20 issues. An issue has a rule, level, line, correction (up to 512
+characters), guide reference and optional syntax example. An empty
+issue list clears earlier findings for the same file. Output has no
+recipient. It cannot establish who wrote a revision.
+
 ### Reports
 
 Requesting a page with the 24-hour report template reads the project's
@@ -1296,3 +1327,100 @@ Board activity in a consistent snapshot. It distinguishes events in the
 specified window from open items and decisions at generation time,
 discloses row limits and reports unmeasured usage as unknown. Nothing
 schedules report generation.
+
+### Writer feedback and review questions
+
+A direct PostToolUse consumer of `projects page check --feedback-home` receives advisory output on its own stdout only. Require one successful patch receipt, a fresh complete matching postimage, the same approved project home and a previously unseen session, path and revision. Partial or ambiguous results cannot select a recipient. The independent watcher retains diagnostics for all supported writes.
+
+For saved plans, the [author guide](../nerve-center/README.md#link-review-questions) defines review tables. The checker reports unlinked rows. `projects page link-decisions` uses only existing C43 reads and insertions and a C45 hash-guarded save. A project, plan slug and normalized question identify a row across reordering. The frozen context names the plan. The CLI serializes corrections within the profile and refuses stale source, duplicate matches and mismatched aliases. A failed save can leave open decisions. Reconciliation reuses them and never answers, reopens or edits a ruling. Directory opens in reading mode. The Review button reveals plan discussion and selection comments remain available.
+
+### Installed page handles
+
+The opening line `:::lens.plugins.nexus.agent-activity` selects the versioned
+agent activity projection declared by the installed Nexus project integration.
+Use `plugins: [lens.nexus]` on the page. The closing line is `:::`.
+The block requires `version: 1` and accepts only scalar `limit` (1–20),
+`state` (all, online, working, idle or waiting) and `period: now`.
+[The Fleet contract](./project-runtime-link-port.md#page-components-from-fleet)
+governs reads. The host binds the project. A page cannot name a different
+source or request permissions. The source preview cannot initiate live reads.
+
+### Page-local components
+
+A top-level `PageComponent` declares a named version-1 composition with
+`source="page"` and 1–8 named text inputs. A `Local` instance pins
+the same version and supplies exactly those inputs. Its only children
+come from the matching definition. Admit at most eight static BottomLine
+and StageTrack children. Fill text props after parsing, never reparse
+an argument as markup. Disallow scripts, live plugin reads and write
+actions. Names and definitions are scoped to the parsed page. The same
+checked source can be submitted to the existing template approval process.
+The palette inserts shared content only from an approved template revision.
+
+### Operator review of a page revision
+
+`projects.project_page_review` reads the approval of one current page.
+`projects.project_page_approve` also requires `confirmed: true` and a host
+operator session (Electron or PyTauri). The transport supplies the host
+handle. No caller field, page author, agent claim or Git identity can
+supply a reviewer. Agent tools and CLI handles cannot approve a page.
+
+Both requests identify the exact project by `project_id`, a `kind` of
+`plans`, `docs` or `reports`, the canonical `slug`, and the lowercase
+64-character `sha256` of the complete bytes from the page read. Use C45's
+bounded file inspection with no link following or Git enrollment. Refuse
+generated indexes, linked reports and templates. Return the same four
+fields plus `approved`, `approved_at` (Unix milliseconds) and `approved_by`
+(the local reader ID). Both receipt fields are null until approved.
+
+Keep one receipt per project, relative page path and digest in the Lens
+product store alongside page read receipts. Serialize approval with page
+writes. Check the disk revision under that lock and again before committing
+a new receipt. A stale request fails with `page_changed` and cannot approve
+replacement bytes. External writers do not share that lock. Every later
+lookup checks current bytes, so a subsequent external change cannot inherit
+approval. Restoring identical bytes at the same path restores the matching
+receipt. A different path or project has its own review.
+
+Emit `projects_changed` with `id` and relative `page_review` only after a new
+receipt commits. Reads, retries and refusals produce no event. Review never
+edits Markdown, grants template or component permission, changes a Board
+ruling, resolves discussion or publishes a document.
+
+### Reading existing Markdown in the Nerve Center
+
+T-1138 uses the same document pane in the project and in a separate tab.
+The cover groups status, linked records, ownership and the revision date.
+The owner declared in a page can label the byline when the file has no
+assignment. An explicit clearing wins. The label never assigns a recipient
+or changes how file comments are routed.
+
+Reading is a projection of the saved source. A heading opens its chapter,
+and the outline can search headings independently of folded subsections.
+Long paragraphs may break at sentence boundaries without changing their
+words. A reference list preceding the first chapter can follow it in the
+reader. Keep the original source available and use its line ranges for
+comments. Tables retain the same cells and links in stacked and column
+views. Git citations use the [linked workspace contract](project-workspace-links.md).
+A citation is independent of the document's own revision history.
+
+The operator opens Review to see plan threads and approve the saved
+revision. Reading, inspecting components, opening a citation, editing or
+marking read never approves a revision or answers a decision.
+
+A numbered verification list may offer temporary personal checks. These
+never update project tasks. Plain lettered options under a bold question
+in a draft plan may prefill a quoted review comment. Posting requires a
+separate action. Only the decision component can act on a linked decision.
+
+### Reader HTML blocks
+
+The document reader projects complete top-level `html-lens` fences into
+individual sandboxed frames. Standard HTML code examples stay literal.
+The saved Markdown and comment ranges remain authoritative. Sanitized
+structure, inline CSS and SVG shapes are local to each frame. Page code,
+network resources, navigation and forms are unavailable. Only the reader
+binds search, tag selection, count and empty-state attributes as described
+in the [authoring guide](../nerve-center/README.md#add-a-responsive-html-block).
+These controls affect visibility within the block and have no persistent
+state or plugin access. Use a registered component for project operations.

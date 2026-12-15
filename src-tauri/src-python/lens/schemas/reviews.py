@@ -21,10 +21,12 @@ class ReviewOpenArgs(BaseModel):
 
 class ReviewContentArgs(ReviewOpenArgs):
     version: Page
+    source_only: bool = False
 
 
 class ReviewContent(BaseModel):
     data_url: str
+    source_hash: str | None = None
 
 
 class ReviewAnchor(BaseModel):

@@ -1,4 +1,8 @@
+import { History as HistoryIcon, ChevronDown } from "lucide-react";
+import { CoverageDoor } from "./CoverageDoor";
+import { PageApproval } from "./PageApproval";
 import { useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { LENS_PROJECTS_REFRESH_EVENT } from "@/lib/protocol";
 import { Button } from "@/ui/design/primitives";
 import { DialogFrame } from "@/ui/design/patterns/frames";
@@ -11,6 +15,7 @@ import {
 } from "@/ui/extensions/host";
 import { diffLines, historyByline, historyEntryLabel } from "./nerveHistoryModel";
 import { parsePage } from "./pageFormat/parse";
+import { HistoryComparison } from "./HistoryComparisonView";
 import type { PageNode } from "./pageFormat/types";
 import type { PageHistoryDoorProps } from "./pageSlots";
 import { DiffLines } from "./components/Evidence";
@@ -27,22 +32,31 @@ export function resetPageHistoryForTests() {
 
 export function PageHistoryDoor(props: PageHistoryDoorProps) {
   const [open, setOpen] = useState(false);
-  const trigger = useRef<HTMLButtonElement>(null);
+  const ownTrigger = useRef<HTMLButtonElement>(null);
+  const trigger = props.triggerRef ?? ownTrigger;
   return <>
     <button type="button" className="lens-page-updated lens-page-history-trigger" ref={trigger}
-      title="Page history" aria-haspopup="dialog" onClick={() => setOpen(true)}>{props.label}</button>
-    {open && <History key={JSON.stringify([props.projectId, props.kind, props.slug, props.pagePath, props.updatedAt])}
+      title="Page history" aria-haspopup="dialog" onClick={() => setOpen(true)}>
+      <HistoryIcon aria-hidden size={15} /><span>{props.label}</span><ChevronDown aria-hidden size={12} />
+    </button>
+    {open && <History key={JSON.stringify([props.projectId, props.kind, props.slug, props.pagePath, props.updatedAt, props.current?.sha256])}
+      current={props.current}
       project_id={props.projectId} kind={props.kind} slug={props.slug}
       path={props.pagePath} returnTo={trigger.current} close={() => setOpen(false)} />}
   </>;
 }
 
-function History({project_id, kind, slug, path, close, returnTo}: ProjectPageKey & {path: string; close(): void; returnTo: HTMLElement | null}) {
+type Current = PageHistoryDoorProps["current"];
+
+function History({project_id, kind, slug, path, close, returnTo, current}: ProjectPageKey & {
+  path: string; close(): void; returnTo: HTMLElement | null; current: Current;
+}) {
   const page = useMemo(() => ({project_id, kind, slug}), [project_id, kind, slug]);
   const key = JSON.stringify([project_id, kind, slug, path]);
   const [history, setHistory] = useState(() => recentHistory.get(key));
   const generation = useRef(0);
   const [selected, select] = useState<ProjectHistoryEntry>();
+  const userSelected = useRef(false);
   const [inventory, setInventory] = useState<ProjectPageInventory>();
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -98,6 +112,20 @@ function History({project_id, kind, slug, path, close, returnTo}: ProjectPageKey
     finally { setBusy(false); }
   }
 
+  async function restore(content: string, hash: string) {
+    if (busy || !current?.restore || current.blocked || current.sha256 !== hash) return;
+    setBusy(true);
+    setError("");
+    try {
+      await current.restore(content, hash);
+      close();
+    } catch (err) {
+      setError(errorMessage(err, "Could not restore this revision. Reopen history and try again."));
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function older() {
     if (!history?.next_before || busy) return;
     const request = generation.current;
@@ -112,9 +140,13 @@ function History({project_id, kind, slug, path, close, returnTo}: ProjectPageKey
     finally { setBusy(false); }
   }
 
-  return <DialogFrame placement="center" title="Page history" panelClassName="lens-nerve-dialog lens-page-history"
+  const dialog = <DialogFrame placement="center" title="Page history"
+    overlayClassName="lens-page-history-overlay" panelClassName="lens-nerve-dialog lens-page-history"
     closeLabel="Close history" onClose={close} returnFocusTo={returnTo} closeDisabled={busy} closeOnOverlayMouseDown={!busy}>
     <div className="lens-nerve-dialog-body">
+      {current?.reviewable && current.sha256 && (
+        <PageApproval {...page} sha256={current.sha256} blocked={busy || !!current.blocked} />
+      )}
       {error && <p role="alert">{error}</p>}
       {deferred.length > 0 && <p role="status">Git ignored {deferred.length} pages. Their history is unavailable.</p>}
       {!history && !error && <p role="status">Loading versions…</p>}
@@ -134,23 +166,41 @@ function History({project_id, kind, slug, path, close, returnTo}: ProjectPageKey
         <div>
           {!history.entries.length && <p>No recorded versions.</p>}
           {history.entries.map(entry => <button key={entry.commit} type="button"
-            aria-pressed={entry.commit === selected?.commit} onClick={() => select(entry)}>
+            aria-pressed={entry.commit === selected?.commit} disabled={busy} onClick={() => { userSelected.current = true; select(entry); }}>
             <strong>{new Date(entry.saved_at ?? entry.recorded_at).toLocaleString()}</strong>
             <span>{historyEntryLabel({writerLabel:entry.writer_label, recordedByLens:entry.recorded_by_lens, source:entry.source})}</span>
             <small>{entry.commit.slice(0,8)} · {entry.summary}</small>
           </button>)}
           {history.has_more && <Button size="sm" disabled={busy} onClick={older}>Older versions</Button>}
         </div>
-        {selected && <Version key={selected.commit} page={page} entry={selected} />}
+        {selected && <Version key={selected.commit} page={page} entry={selected}
+          current={current} busy={busy} restore={restore}
+          onCurrent={() => {
+            // Compare the previous page to the current page on first open.
+            // An explicit click on the newest commit still opens its patch.
+            if (!userSelected.current && selected === history.entries[0] && history.entries[1]) {
+              select(history.entries[1]);
+            }
+          }} />}
       </div>}
     </div>
   </DialogFrame>;
+
+  // The byline sits in an isolated, clipped cover. Keep the modal in the
+  // themed reader, but above both the cover and the scrolling chapter.
+  const reader = returnTo?.closest(".lens-project-wiki-doc");
+  return reader ? createPortal(dialog, reader) : dialog;
 }
 
-function Version({page,entry}: {page: ProjectPageKey; entry: ProjectHistoryEntry}) {
+function Version({page,entry,current,busy,restore,onCurrent}: {
+  page: ProjectPageKey; entry: ProjectHistoryEntry; current: Current; busy: boolean;
+  restore(content: string, hash: string): Promise<void>;
+  onCurrent(): void;
+}) {
   const [diff, setDiff] = useState<ProjectPageDiff>();
   const [error, setError] = useState("");
   const [snapshot, showSnapshot] = useState(false);
+  const [commitPatch, showCommitPatch] = useState(false);
   useEffect(() => {
     let live = true;
     void readProjectPageDiff({...page, commit:entry.commit}).then(result => {
@@ -161,17 +211,32 @@ function Version({page,entry}: {page: ProjectPageKey; entry: ProjectHistoryEntry
     }).catch(err => { if (live) setError(errorMessage(err, "Cannot read this version.")); });
     return () => { live = false; };
   }, [page, entry]);
+  useEffect(() => {
+    if (diff?.content != null && diff.content === current?.source) onCurrent();
+  }, [diff, current?.source, onCurrent]);
   if (error) return <p role="alert">{error}</p>;
   if (!diff) return <p role="status">Loading changes…</p>;
-  return <section>
-    <strong className="lens-nerve-changes"><b>+{diff.added}</b> −{diff.removed}</strong>
-    <Button variant="ghost" size="sm" disabled={diff.content == null} onClick={() => showSnapshot(old => !old)}>
-      {snapshot ? "Show changes" : "Read this version"}
-    </Button>
-    {diff.truncated && <p>Only part of this change is shown.</p>}
+  const canCompare = current != null && diff.content != null && diff.content !== current.source;
+  const comparing = canCompare && !commitPatch && !snapshot;
+  return <section className="lens-history-version">
+    <div className="lens-history-choices">
+      {diff.content != null && !diff.truncated && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(diff.commit) &&
+        <CoverageDoor scope={{ ...page, commit: diff.commit }} />}
+      {canCompare && !snapshot && <Button variant="ghost" size="sm" onClick={() => showCommitPatch(value => !value)}>
+        {commitPatch ? "Compare with current" : "Show commit changes"}
+      </Button>}
+      {!comparing && <strong className="lens-nerve-changes"><b>+{diff.added}</b> −{diff.removed}</strong>}
+      <Button variant="ghost" size="sm" disabled={diff.content == null} onClick={() => showSnapshot(old => !old)}>
+        {snapshot ? "Show changes" : "Read this version"}
+      </Button>
+    </div>
+    {diff.truncated && <p>Only part of the commit change is available.</p>}
     {diff.content == null && <p>Page text unavailable for this version.</p>}
     {diff.content != null && <Rulings projectId={page.project_id} source={diff.content} at={entry.saved_at ?? entry.recorded_at} />}
-    {snapshot ? <pre>{diff.content}</pre> : <DiffLines lines={diffLines(diff).map(line =>
+    {comparing && current && diff.content != null ? (
+      <HistoryComparison previous={diff.content} current={current} busy={busy} restore={restore}
+        verified={diff.truncated === false && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(diff.commit)} />
+    ) : snapshot ? <pre>{diff.content}</pre> : <DiffLines lines={diffLines(diff).map(line =>
       (line.kind === "added" ? "+" : line.kind === "removed" ? "-" : line.kind === "context" ? " " : "") + line.text)} />}
   </section>;
 }

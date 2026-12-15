@@ -54,6 +54,7 @@
   .pc-counters > button:disabled { cursor: default; }
   .pc-variant .pc-columns .pc-item > .person { max-width: 9em; }
   .pc-columns .log { display: block; }
+  .pc-columns .log .pc-log-time + .summary { grid-column: 2/-1; }
   .pc-columns .log > span { display: grid; grid-template-columns: 3em auto minmax(0,1fr); align-items: center; gap: .85em; }
   .pc-columns .pc-track { grid-template-columns: 1fr auto; }
   .pc-track > div { grid-column: 1/-1; height: .65em; border-radius: calc(var(--lens-radius-sm) - 1px); overflow: hidden; position: relative; background-color: var(--tile); }
@@ -85,6 +86,13 @@
     .pc-columns > div:last-child { grid-column: 1/-1; grid-template-columns: 1fr 1fr; }
   }
   @container project-glance (min-width:741px) and (max-width:960px) {
+    .pc-variant:is([data-layout=spotlight],[data-layout=library],[data-layout=sections],[data-layout=team]) .pc-columns > div {
+      grid-column: 1/-1; grid-template-columns: repeat(2,minmax(0,1fr));
+    }
+    .pc-variant:is([data-layout=spotlight],[data-layout=library],[data-layout=sections]) [data-card=folders] { grid-column: 1/-1; }
+    .pc-variant[data-layout=team] .pc-columns > div { display: contents; }
+    .pc-variant[data-layout=team] :is([data-card=queue],[data-card=tracks]) { order: -2; }
+    .pc-variant[data-layout=team] :is([data-card=activity],[data-card=work],[data-card=closed]) { order: -1; }
     .pc-variant[data-layout=mosaic] .pc-columns,
     .pc-variant[data-layout=mosaic] .pc-columns > div { grid-template-columns: 1fr; }
     .pc-variant[data-layout=gallery] [data-card=board] { grid-column: 1/-1; }

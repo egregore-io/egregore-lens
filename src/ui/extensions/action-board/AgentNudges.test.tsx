@@ -4,7 +4,10 @@ import { act, cleanup, fireEvent, render, screen } from "@testing-library/react"
 import { AgentNudges } from "./AgentNudges";
 
 const api = vi.hoisted(() => ({ getNudgePause: vi.fn(), setNudgePause: vi.fn() }));
-vi.mock("../../../runtime", () => ({ useLensRuntimeOptional: () => ({ actionItems: api }) }));
+vi.mock("../../../runtime", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../../runtime")>()),
+  useLensRuntimeOptional: () => ({ actionItems: api }),
+}));
 vi.mock("./actionBoardStore", () => ({
   currentBoardVisit: () => ({ door: api, generation: 1 }),
   isBoardVisitCurrent: () => true,

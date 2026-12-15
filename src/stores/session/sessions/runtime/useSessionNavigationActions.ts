@@ -1,5 +1,5 @@
 // @ts-nocheck
-import { useCallback } from "react";
+import { useCallback, useEffect, useRef } from "react";
 import type {
   RewindSessionOptions,
   RewindSnapshotMeta,
@@ -84,6 +84,37 @@ export function useSessionNavigationActions(deps: Deps) {
     updateToolCalls,
     backgroundHydrationTimerRef,
   } = deps;
+
+  const pendingRafIdsRef = useRef<Set<number>>(new Set());
+  const unmountedRef = useRef(false);
+
+  const scheduleAnimationFrame = useCallback((fn: () => void) => {
+    if (typeof window.requestAnimationFrame !== "function") {
+      if (!unmountedRef.current) fn();
+      return;
+    }
+    let handle = 0;
+    handle = window.requestAnimationFrame(() => {
+      pendingRafIdsRef.current.delete(handle);
+      if (unmountedRef.current) return;
+      fn();
+    });
+    pendingRafIdsRef.current.add(handle);
+  }, []);
+
+  useEffect(() => {
+    unmountedRef.current = false;
+    const pending = pendingRafIdsRef.current;
+    return () => {
+      unmountedRef.current = true;
+      for (const id of pending) {
+        if (typeof window.cancelAnimationFrame === "function") {
+          window.cancelAnimationFrame(id);
+        }
+      }
+      pending.clear();
+    };
+  }, []);
 
 const listRewindSnapshotsAction = useCallback(async () => {
   const activeSessionId = sessionIdRef.current;
@@ -251,11 +282,7 @@ const createBranchFromMessage = useCallback(
         }),
       );
     };
-    if (typeof window.requestAnimationFrame === "function") {
-      window.requestAnimationFrame(dispatchComposerFocus);
-    } else {
-      dispatchComposerFocus();
-    }
+    scheduleAnimationFrame(dispatchComposerFocus);
 
     const branchReservation = runtime.sessions.reserveBranch({
       branch_session_id: branchSessionId,
@@ -442,6 +469,7 @@ const createBranchFromMessage = useCallback(
     loadMountedSession,
     localSessionResetDeps,
     runtime,
+    scheduleAnimationFrame,
     setReconciledMessages,
   ],
 );
@@ -637,13 +665,13 @@ const editMessageAction = useCallback(
         }),
       );
     };
-    if (canReviseActiveSend || typeof window.requestAnimationFrame !== "function") {
+    if (canReviseActiveSend) {
       dispatchComposerDraft();
     } else {
-      window.requestAnimationFrame(dispatchComposerDraft);
+      scheduleAnimationFrame(dispatchComposerDraft);
     }
   },
-  [clearStreaming, createBranchFromMessage, runtime],
+  [clearStreaming, createBranchFromMessage, runtime, scheduleAnimationFrame],
 );
 
 const rewindToAction = useCallback(

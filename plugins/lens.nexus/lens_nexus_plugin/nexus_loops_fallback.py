@@ -19,14 +19,17 @@ import sys
 import time
 import uuid
 
-from .nexus_loops import ID, _validate, atomic_write, belongs_to_project, now
+from .nexus_loops import ID, _validate, atomic_write, belongs_to_project, merge_preserved_fields, now
 from .nexus_loops_runner import bus_context
 from .nexus_loops_systemd import change_source, run_quietly
+from .nexus_sdk_jobs import (
+    can_manage_job,
+    format_plain_schedule,
+    next_run_for_schedule,
+    require_manage_job,
+)
 
 
-_DAYS = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
-_DAILY = re.compile(r"(?:(Mon|Tue|Wed|Thu|Fri|Sat|Sun)\s+)?(?:\*-\*-\*\s+)?(\d{1,2}):(\d{2})(?::(\d{2}))?")
-_INTERVAL = re.compile(r"(?:\*-\*-\*\s+)?\*:(?:00?|\*)/(\d{1,2})(?::00)?")
 _STATE = """
 CREATE TABLE IF NOT EXISTS jobs (
     id TEXT PRIMARY KEY, enabled INTEGER NOT NULL, next_run REAL,
@@ -42,35 +45,7 @@ CREATE INDEX IF NOT EXISTS history_by_job ON history(job,id);
 
 
 def next_run(schedule: str | None, after: float) -> float | None:
-    if schedule is None:
-        return None
-    local = datetime.fromtimestamp(after)
-    day = local.replace(hour=0, minute=0, second=0, microsecond=0)
-    if schedule == "monthly":
-        return (day.replace(day=28) + timedelta(days=4)).replace(day=1).timestamp()
-    schedule = {"daily": "00:00", "weekly": "Mon 00:00", "minutely": "*:0/1:00"}.get(schedule, schedule)
-    interval = _INTERVAL.fullmatch(schedule)
-    if interval or schedule == "hourly":
-        every = int(interval[1]) if interval else 60
-        if 1 <= every <= 60:
-            # Walk real minute boundaries so repeated hours at DST end still run.
-            stamp = (int(after) // 60 + 1) * 60
-            while datetime.fromtimestamp(stamp).minute % every:
-                stamp += 60
-            return float(stamp)
-    match = _DAILY.fullmatch(schedule)
-    if match:
-        try:
-            at = day.replace(hour=int(match[2]), minute=int(match[3]), second=int(match[4] or 0))
-        except ValueError:
-            at = None
-        if at is not None:
-            if match[1]:
-                at += timedelta(days=(_DAYS.index(match[1]) - day.weekday()) % 7)
-            if at.timestamp() <= after:
-                at += timedelta(days=7 if match[1] else 1)
-            return at.timestamp()
-    raise ValueError("Use hourly, daily, weekly, monthly, a local time, or *:0/N:00 for minute intervals.")
+    return next_run_for_schedule(schedule, after)
 
 
 def _stamp(value):
@@ -132,24 +107,32 @@ class FallbackLoopService:
                 "scheduler": "in-process", "changed_at": record.get("changed_at"),
                 "made_by": record.get("made_by") or "Unknown"}
 
-    def save(self, draft, loop_id=None):
+    def save(self, draft, loop_id=None, *, actor=None, initial_enabled=True):
         data = _validate(draft)
-        following = next_run(data["schedule"], self.clock())
+        if data["schedule"] is not None:
+            data["schedule"] = format_plain_schedule(data["schedule"])
+        following = next_run(data["schedule"], self.clock()) if initial_enabled else None
         new = loop_id is None
         key = uuid.uuid4().hex if new else loop_id
         path = self._path(key)
         with self._transaction() as db:
             old = None if new else self._record(key)
+            if old is not None:
+                require_manage_job(old, actor)
+                data = merge_preserved_fields(data, draft, old)
+                existing_job = db.execute("SELECT enabled FROM jobs WHERE id=?", (key,)).fetchone()
+                is_enabled = bool(existing_job["enabled"]) if existing_job else True
+                following = next_run(data["schedule"], self.clock()) if is_enabled else None
             if new and path.exists():
                 raise ValueError("Loop ID already exists.")
             record = dict(**data, id=key, source=f"lens-loop-{key}", bus=bus_context(old), changed_at=now(),
-                          made_by=old["made_by"] if old else getpass.getuser(), scheduler="in-process")
+                          made_by=old["made_by"] if old else "You", scheduler="in-process")
             if new:
                 change_source(record, "register", self.runner)
             try:
-                db.execute("""INSERT INTO jobs(id,enabled,next_run) VALUES(?,1,?)
+                db.execute("""INSERT INTO jobs(id,enabled,next_run) VALUES(?,?,?)
                     ON CONFLICT(id) DO UPDATE SET next_run=excluded.next_run,
-                    requested=0, revision=revision+1""", (key, following))
+                    requested=0, revision=revision+1""", (key, int(bool(initial_enabled)), following))
                 atomic_write(path, json.dumps(record).encode())
                 db.commit()
             except BaseException:
@@ -161,7 +144,7 @@ class FallbackLoopService:
                 raise
         return {"id": key}
 
-    def snapshot(self, project=None, targets=()):
+    def snapshot(self, project=None, targets=(), *, actor=None):
         rows = []
         if not self.db.is_file():
             return {"loops": rows, "candidates": []}
@@ -178,11 +161,12 @@ class FallbackLoopService:
                     attention = "Last run failed"
                 elif following is not None and following < self.clock() - 60:
                     attention = "Scheduled run is overdue"
+                can_manage = can_manage_job(row, actor)
                 row.pop("source")
                 row.pop("bus")
                 rows.append(dict(**row, origin="managed", unit=None, enabled=enabled,
                                  next_run=_stamp(following), last_run=_stamp(job["last_run"]),
-                                 result=job["result"], attention=attention))
+                                 result=job["result"], attention=attention, can_manage=can_manage))
         return {"loops": rows, "candidates": []}
 
     def history(self, loop_id):
@@ -191,9 +175,10 @@ class FallbackLoopService:
             return [dict(at=_stamp(row["at"]), result=row["result"], message=row["message"])
                     for row in db.execute("SELECT * FROM history WHERE job=? ORDER BY id DESC LIMIT 20", (loop_id,))]
 
-    def set_enabled(self, loop_id, enabled):
+    def set_enabled(self, loop_id, enabled, *, actor=None):
         with self._transaction() as db:
             record = self._record(loop_id)
+            require_manage_job(record, actor)
             following = next_run(record["schedule"], self.clock()) if enabled else None
             db.execute("UPDATE jobs SET enabled=?,next_run=?,requested=0,revision=revision+1 WHERE id=?",
                        (bool(enabled), following, loop_id))
@@ -201,9 +186,10 @@ class FallbackLoopService:
             atomic_write(self._path(loop_id), json.dumps(record).encode())
         return {"id": loop_id}
 
-    def run_now(self, loop_id):
+    def run_now(self, loop_id, *, actor=None):
         with self._transaction() as db:
             record = self._record(loop_id)
+            require_manage_job(record, actor)
             job = db.execute("SELECT enabled FROM jobs WHERE id=?", (loop_id,)).fetchone()
             if record["kind"] == "watcher" and not job["enabled"]:
                 raise ValueError("Turn on the watcher to start listening.")
@@ -211,9 +197,10 @@ class FallbackLoopService:
             db.execute("UPDATE jobs SET requested=1,revision=revision+? WHERE id=?", (restart, loop_id))
         return {"id": loop_id}
 
-    def delete(self, loop_id):
+    def delete(self, loop_id, *, actor=None):
         with self._transaction() as db:
             record = self._record(loop_id)
+            require_manage_job(record, actor)
             change_source(record, "rm", self.runner)
             db.execute("DELETE FROM history WHERE job=?", (loop_id,))
             db.execute("DELETE FROM jobs WHERE id=?", (loop_id,))
@@ -253,7 +240,8 @@ class FallbackLoopService:
                 del running[key]
                 if job is not None:
                     result = "stopped" if changed else ("success" if proc.returncode == 0 else "failed")
-                    self._event(db, key, at, result, f"Run {result}.")
+                    msg = "Stopped" if changed else ("Completed successfully" if proc.returncode == 0 else "Run failed")
+                    self._event(db, key, at, result, msg)
             for key, job in jobs.items():
                 if key in running or not (job["enabled"] or job["requested"]):
                     continue
@@ -265,12 +253,12 @@ class FallbackLoopService:
                     following = next_run(record["schedule"], at) if record["schedule"] else at + 15
                     proc = self._launch(key)
                 except (ValueError, OSError):
-                    self._event(db, key, at, "failed", "Could not start run.")
+                    self._event(db, key, at, "failed", "Could not start")
                     db.execute("UPDATE jobs SET next_run=?,requested=0 WHERE id=?", (at + 60, key))
                     continue
                 running[key] = (proc, job["revision"])
                 result = "listening" if record["kind"] == "watcher" else "running"
-                self._event(db, key, at, result, "Run started.")
+                self._event(db, key, at, result, "Started")
                 db.execute("UPDATE jobs SET last_run=?,next_run=?,requested=0 WHERE id=?", (at, following, key))
 
     def serve(self, stop_event, *, poll_interval=1.0, on_ready=None):
@@ -293,7 +281,7 @@ class FallbackLoopService:
                     # An interrupted one-shot has an unknown outcome; preserve that
                     # fact and resume ordinary scheduling. Watchers can restart now.
                     for row in db.execute("SELECT id,result FROM jobs WHERE result IN ('running','listening')").fetchall():
-                        self._event(db, row["id"], self.clock(), "interrupted", "Worker stopped during run.")
+                        self._event(db, row["id"], self.clock(), "interrupted", "Interrupted when the background scheduler stopped")
                         if row["result"] == "listening":
                             db.execute("UPDATE jobs SET next_run=NULL WHERE id=?", (row["id"],))
                 if on_ready:
@@ -308,6 +296,6 @@ class FallbackLoopService:
                     for key in running:
                         row = db.execute("SELECT result FROM jobs WHERE id=?", (key,)).fetchone()
                         if row:
-                            self._event(db, key, self.clock(), "interrupted", "Worker stopped during run.")
+                            self._event(db, key, self.clock(), "interrupted", "Interrupted when the background scheduler stopped")
                             if row["result"] == "listening":
                                 db.execute("UPDATE jobs SET next_run=NULL WHERE id=?", (key,))

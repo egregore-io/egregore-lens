@@ -29,6 +29,7 @@ import {
   type BoardIntent,
 } from "@/stores/actionColumns";
 import { isPersonAssignee } from "@/stores/actionables/actionables";
+import { isOpaqueAgentId } from "@/lib/humanLabels";
 import { useProjectCommentDelivery } from "./commentDelivery";
 
 export type TicketCloseOutcome = "done" | "abandoned";
@@ -49,11 +50,11 @@ export type TicketCloseSubject = Pick<
 
 export type TicketOwnerResolution =
   | { status: "none" }
-  | { status: "person"; owner: string }
-  | { status: "loading"; owner: string }
-  | { status: "ready"; owner: string; target: CommentDeliveryTarget }
-  | { status: "ambiguous"; owner: string; reason: string }
-  | { status: "unavailable"; owner: string; reason: string };
+  | { status: "person"; owner: string; displayName?: string }
+  | { status: "loading"; owner: string; displayName?: string }
+  | { status: "ready"; owner: string; displayName?: string; target: CommentDeliveryTarget }
+  | { status: "ambiguous"; owner: string; displayName?: string; reason: string }
+  | { status: "unavailable"; owner: string; displayName?: string; reason: string };
 
 export type TicketNotificationNotice = {
   tone: "warning" | "info";
@@ -114,6 +115,14 @@ export function ticketLifecycleIdempotencyKey(
   return `lens-ticket-${action}:${safeId}${suffix}:${stamp}`.slice(0, 128);
 }
 
+function ownerLabelForDisplay(owner: string, delivery: CommentDelivery | null): string {
+  const exact = delivery?.targets.find((target) => target.recipient.targetId === owner);
+  if (exact?.label) return exact.label;
+  const roster = delivery?.rosterTargets?.find((target) => target.recipient.targetId === owner);
+  if (roster?.label) return roster.label;
+  return isOpaqueAgentId(owner) ? "the assigned agent" : owner;
+}
+
 /** Resolve the ticket's assigned owner agent strictly within this project's linked agents. */
 export function resolveTicketOwnerTarget(
   assigneeId: string | null | undefined,
@@ -122,23 +131,27 @@ export function resolveTicketOwnerTarget(
   const raw = typeof assigneeId === "string" ? assigneeId : "";
   const owner = raw.trim();
   if (!owner) return { status: "none" };
-  if (isPersonAssignee(owner)) return { status: "person", owner };
+  if (isPersonAssignee(owner)) return { status: "person", owner, displayName: "You" };
+  const displayName = ownerLabelForDisplay(owner, delivery);
+  const subject = displayName === "the assigned agent" ? "The assigned agent" : displayName;
   if (!delivery) {
     return {
       status: "unavailable",
       owner,
-      reason: `${owner} could not be notified (agent delivery is unavailable in this window).`,
+      displayName,
+      reason: `${subject} could not be notified (agent delivery is unavailable in this window).`,
     };
   }
-  if (delivery.loading) return { status: "loading", owner };
+  if (delivery.loading) return { status: "loading", owner, displayName };
 
   const exact = delivery.targets.filter((target) => target.recipient.targetId === raw);
-  if (exact.length === 1) return { status: "ready", owner, target: exact[0] };
+  if (exact.length === 1) return { status: "ready", owner, displayName: exact[0].label, target: exact[0] };
   if (exact.length > 1) {
     return {
       status: "ambiguous",
       owner,
-      reason: `Multiple project links match ${owner}; skipping notification.`,
+      displayName,
+      reason: `Multiple project links match ${displayName}; skipping notification.`,
     };
   }
 
@@ -146,9 +159,10 @@ export function resolveTicketOwnerTarget(
   return {
     status: "unavailable",
     owner,
+    displayName,
     reason: delivery.unavailableReason
-      ? `${owner} could not be notified: ${delivery.unavailableReason}`
-      : `${owner} is not linked to this project.`,
+      ? `${subject} could not be notified: ${delivery.unavailableReason}`
+      : `${subject} is not linked to this project.`,
   };
 }
 
@@ -278,7 +292,7 @@ export function useTicketCloseAction({
       if (outcome.status === "accepted") return null;
       return {
         tone: "warning",
-        message: `Ticket ${actionVerb}, but ${target.label} could not be notified: ${outcome.reason}`,
+        message: `Ticket ${actionVerb}, but ${target.label} could not be notified: ${cleanErrorText(outcome.reason, "delivery failed")}`,
         retry: { target, text, key },
       };
     },
@@ -360,9 +374,10 @@ export function useTicketCloseAction({
           const key = ticketLifecycleIdempotencyKey("close", saved.id, saved.updatedAt, outcome);
           resultNotice = await notifyTarget(resolvedOwner.target, text, key, actionVerb);
         } else if (resolvedOwner.status === "loading") {
+          const who = resolvedOwner.displayName ?? (isOpaqueAgentId(resolvedOwner.owner) ? "the assigned agent" : resolvedOwner.owner);
           resultNotice = {
             tone: "info",
-            message: `Ticket ${actionVerb}. Owner link for ${resolvedOwner.owner} was still loading; notification was skipped.`,
+            message: `Ticket ${actionVerb}. Owner link for ${who} was still loading; notification was skipped.`,
           };
         } else if (resolvedOwner.status === "ambiguous" || resolvedOwner.status === "unavailable") {
           resultNotice = {
@@ -438,9 +453,10 @@ export function useTicketCloseAction({
         const key = ticketLifecycleIdempotencyKey("reopen", saved.id, saved.updatedAt);
         resultNotice = await notifyTarget(resolvedOwner.target, text, key, "reopened");
       } else if (resolvedOwner.status === "loading") {
+        const who = resolvedOwner.displayName ?? (isOpaqueAgentId(resolvedOwner.owner) ? "the assigned agent" : resolvedOwner.owner);
         resultNotice = {
           tone: "info",
-          message: `Ticket reopened. Owner link for ${resolvedOwner.owner} was still loading; notification was skipped.`,
+          message: `Ticket reopened. Owner link for ${who} was still loading; notification was skipped.`,
         };
       } else if (resolvedOwner.status === "ambiguous" || resolvedOwner.status === "unavailable") {
         resultNotice = {

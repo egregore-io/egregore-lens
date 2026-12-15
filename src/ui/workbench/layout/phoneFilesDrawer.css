@@ -21,15 +21,16 @@ html[data-lens-phone] {
   }
   & .lens-tiled-root > .lens-tiled-rail[data-narrow-overlay]:has([data-phone-more-drawer]) {
     width: var(--more-width);
+    border: 0;
     background: transparent;
     box-shadow: none;
   }
   & .lens-rail-shell[data-phone-more-drawer] {
     position: relative;
     background: var(--lens-bg-primary);
-    padding-block-start: 44px;
+    padding-block-start: 48px;
     box-sizing: border-box;
-    border-inline-end: 1px solid var(--lens-border-strong);
+    border: 0;
     transform: translateX(var(--drawer-drag, 0));
     overscroll-behavior: contain;
   }
@@ -48,6 +49,9 @@ html[data-lens-phone] {
     }
     &[data-phone-more-drawer] > .lens-files-grip::before {
       justify-self: end;
+      height: 32px;
+      background: var(--lens-text-muted);
+      opacity: .55;
     }
     & :where(*) {
       scrollbar-color: transparent transparent;

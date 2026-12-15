@@ -4,6 +4,7 @@
 // mention chat peek (no transcript, no composer, no session observer).
 import { useCallback, useEffect, useRef, useState, type ReactElement } from "react";
 import { Check, ChevronDown } from "lucide-react";
+import { humanAgentStatusLabel, humanAuthRoleLabel } from "@/lib/humanLabels";
 import { usePhoneLayout } from "@/ui/design/utils/phonePeek";
 import {
   DropdownMenu,
@@ -139,7 +140,7 @@ function deriveState(input: {
   if (input.stopped || input.presence === "offline") return { tone: "offline", label: "Offline" };
   if (input.presence === "busy") return { tone: "busy", label: "Working" };
   if (isLivePresence(input.presence)) return { tone: "online", label: "Online" };
-  return { tone: "offline", label: input.presence || "Unknown" };
+  return { tone: "offline", label: humanAgentStatusLabel(input.presence, "Unknown") };
 }
 
 function formatSubagentsSummary(subagents: readonly NexusSubagent[]): string {
@@ -548,8 +549,8 @@ function AgentDetailsPeekBody({
         </div>
         <div className="nx-adp-meta-row">
           <dt className="nx-adp-label">Auth role</dt>
-          <dd className="nx-adp-value nx-adp-auth-readonly">
-            <code>{authRole}</code>
+          <dd className="nx-adp-value nx-adp-auth-readonly" title={authRole}>
+            <span>{humanAuthRoleLabel(authRole)}</span>
           </dd>
         </div>
         {project ? (

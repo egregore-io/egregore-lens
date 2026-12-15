@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { OUT_OF_PROCESS_SAFETY_POLL_MS } from "@/runtime/lanes/boardLane";
+import { LENS_COMMENT_THREADS_REFRESH_EVENT } from "@/lib/protocol";
 import { act, cleanup, render, renderHook, screen } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { createRuntimeCommentsPort } from "@/ports/comments/runtimeCommentsPort";
@@ -17,7 +17,7 @@ afterEach(() => {
   delete window.lensElectron;
 });
 
-it("refreshes the open thread and card after an external append, sharing one visible poll", async () => {
+it("refreshes the open thread and card via bus events and visibilitychange with zero background polling", async () => {
   vi.useFakeTimers();
   const backend = createFakeActionItemsBackend();
   backend.install();
@@ -35,44 +35,41 @@ it("refreshes the open thread and card after an external append, sharing one vis
   await act(async () => {});
   expect(screen.getByText("Please review")).toBeTruthy();
   const pollCount = () => backend.state.calls.filter((call) => call.command === "comments.latest_entry_id").length;
-  const reads = () => backend.state.calls.filter((call) => call.command === "comments.threads_list").length;
-  // T-1170 B3: the probe is the named slow safety poll for out-of-process writers.
-  const tick = () => act(async () => { await vi.advanceTimersByTimeAsync(OUT_OF_PROCESS_SAFETY_POLL_MS); });
 
   const reply = (body: string) => backend.comments.storeEntry(thread.id, {
     kind: "reply", author: { type: "agent", id: "Alpha", label: "Alpha" }, body, source: "local_script",
   });
-  // The script writes SQLite without delivering an AG-UI event. It can
-  // finish between the initial page read and our first poll.
+  // No interval polling runs in the background.
   reply("Ready for review");
-  await act(async () => { await vi.advanceTimersByTimeAsync(3000); });
-  expect(pollCount()).toBe(0);                         // the 3 s poll is retired
-  await tick();
+  await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+  expect(pollCount()).toBe(0);
+
+  // Bus event (from live reply.sock or nudged CLI write) refreshes immediately.
+  await act(async () => {
+    window.dispatchEvent(new CustomEvent(LENS_COMMENT_THREADS_REFRESH_EVENT, {
+      detail: { threadId: thread.id, subjectKind: "task", subjectKey: task.id, change: "appended" },
+    }));
+  });
   expect(screen.getByText("Ready for review")).toBeTruthy();
   expect(screen.getByRole("img", { name: /2 messages.*Last from Ada/ })).toBeTruthy();
-  expect(pollCount()).toBe(1);
-  const firstReads = reads();
-  await tick();
-  expect(pollCount()).toBe(2);
-  expect(reads()).toBe(firstReads);
 
   const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(true);
   reply("One more detail");
-  await tick();
-  expect(pollCount()).toBe(2);
+  await act(async () => { document.dispatchEvent(new Event("visibilitychange")); });
+  expect(pollCount()).toBe(0);
   hidden.mockReturnValue(false);
   await act(async () => { document.dispatchEvent(new Event("visibilitychange")); });
+  expect(pollCount()).toBe(1);
   expect(screen.getByText("One more detail")).toBeTruthy();
   expect(screen.getByRole("img", { name: /3 messages.*Last from Ada/ })).toBeTruthy();
 
   view.unmount();
   const pollsAtUnmount = pollCount();
-  await tick();
+  await act(async () => { document.dispatchEvent(new Event("visibilitychange")); });
   expect(pollCount()).toBe(pollsAtUnmount);
 });
 
-it("keeps one probe in flight and ignores a late response after the last subscriber leaves", async () => {
-  vi.useFakeTimers();
+it("keeps one visibility probe in flight and ignores a late response after the last subscriber leaves", async () => {
   let finish!: (id: string) => void;
   const runtime = domainCommentsRuntime();
   runtime.latestEntryId = vi.fn()
@@ -81,7 +78,9 @@ it("keeps one probe in flight and ignores a late response after the last subscri
   const port = createRuntimeCommentsPort(runtime);
   const oldListener = vi.fn();
   const stop = port.subscribe(oldListener);
-  await vi.advanceTimersByTimeAsync(3 * OUT_OF_PROCESS_SAFETY_POLL_MS);   // three ticks, one probe in flight
+  document.dispatchEvent(new Event("visibilitychange"));
+  document.dispatchEvent(new Event("visibilitychange"));
+  document.dispatchEvent(new Event("visibilitychange"));
   expect(runtime.latestEntryId).toHaveBeenCalledTimes(1);
   stop();
   const newListener = vi.fn();
@@ -90,13 +89,14 @@ it("keeps one probe in flight and ignores a late response after the last subscri
   await Promise.resolve();
   expect(oldListener).not.toHaveBeenCalled();
   expect(newListener).not.toHaveBeenCalled();
-  await vi.advanceTimersByTimeAsync(OUT_OF_PROCESS_SAFETY_POLL_MS);
+  document.dispatchEvent(new Event("visibilitychange"));
+  await Promise.resolve();
+  await Promise.resolve();
   expect(newListener).toHaveBeenCalledOnce();
   stopNew();
 });
 
 it("refreshes a thread already on screen beyond the store's 50-thread read limit", async () => {
-  vi.useFakeTimers();
   const backend = createFakeActionItemsBackend();
   backend.install();
   backend.table.set("a1", { id: "a1", ref: "T-1", egregoreProjectId: "p1" } as PersistedActionItem);
@@ -111,7 +111,11 @@ it("refreshes a thread already on screen beyond the store's 50-thread read limit
   backend.comments.storeEntry(oldest.id, {
     kind: "reply", source: "local_script", author: { type: "agent", id: "Alpha", label: "Alpha" }, body: "Reviewed",
   });
-  await act(async () => { await vi.advanceTimersByTimeAsync(OUT_OF_PROCESS_SAFETY_POLL_MS); });
+  await act(async () => {
+    window.dispatchEvent(new CustomEvent(LENS_COMMENT_THREADS_REFRESH_EVENT, {
+      detail: { threadId: oldest.id, subjectKind: "task", subjectKey: "a1", change: "appended" },
+    }));
+  });
   expect(result.current.state.threads.at(-1)?.entries.at(-1)?.body).toBe("Reviewed");
   expect(result.current.state.threads).toHaveLength(55);
 });

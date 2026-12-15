@@ -309,6 +309,30 @@ it("activates hook-request providers in the workbench with no plugin surface mou
   expect(unsubscribe).toHaveBeenCalledTimes(1);
 });
 
+it("registers rail intent per surface without activating the plugin or changing placement", () => {
+  const raw = {
+    ...NEXUS_LIKE,
+    contributes: {
+      ...NEXUS_LIKE.contributes,
+      surfaces: [
+        { ...NEXUS_LIKE.contributes.surfaces[0], railBehavior: "follow" },
+        NEXUS_LIKE.contributes.surfaces[1],
+      ],
+    },
+  };
+  const loader = vi.fn(async () => ({ default: GOOD_PLUGIN }));
+  const result = registerManifestPlugins({
+    manifests: loadManifests(() => [{ folder: raw.id, raw }]),
+    entries: { [raw.id]: loader },
+  });
+  expect(result.failed).toEqual([]);
+  const extension = listRegisteredExtensions().find((item) => item.id === raw.id)!;
+  expect(extension.surfaces[0]).toMatchObject({ railBehavior: "follow", preferredSlot: "main" });
+  expect(extension.surfaces[1]?.railBehavior).toBeUndefined();
+  expect(extension.surfaces[1]?.preferredSlot).toBe("right");
+  expect(loader).not.toHaveBeenCalled();
+});
+
 describe("manifest-owned branding", () => {
   it("shares the declared logo with picker and extension before activation", () => {
     const raw = {
@@ -850,6 +874,7 @@ describe("registerManifestPlugins", () => {
     expect(registered!.commands.map((command) => command.id)).toEqual([
       "lens.nexus:open-dashboard",
       "lens.nexus:open-links",
+      "lens.nexus:open-manager",
     ]);
     expect(loader).not.toHaveBeenCalled();
   });
@@ -4201,6 +4226,54 @@ describe("project integration fleet source", () => {
     contribution.activation!.retry();
     await waitFor(() => expect(declaration.capture()?.()).toBe(true));
     expect(isCurrent()).toBe(false);
+  });
+
+  it("exposes only frozen manifest page components before and after activation", async () => {
+    const raw = manifestWithFleet({ kinds: ["nexus-agent"], label: "Agent" });
+    const contributes = raw.contributes as { projectIntegrations: Record<string, unknown>[] };
+    const declaration = { id: "agent-activity", version: 1, source: "fleet" };
+    contributes.projectIntegrations[0].pageComponents = [declaration];
+    const provider = fleetPlugin(rows, { pageComponents: [{ id: "smuggled", render: vi.fn() }] });
+    const manifests = loadManifests(() => [{ folder: "lens.testnexus", raw }]);
+    expect(manifests[0].error).toBeNull();
+    registerManifestPlugins({ manifests, entries: entriesWith(provider.plugin) });
+    const contribution = nexusContribution();
+    expect(contribution.pageComponents).toEqual([declaration]);
+    expect(Object.isFrozen(contribution.pageComponents)).toBe(true);
+    expect(Object.isFrozen(contribution.pageComponents![0])).toBe(true);
+    expect(provider.refresh).not.toHaveBeenCalled();
+    await contribution.fleet!.refresh([FLEET_LINK]);
+    expect(nexusContribution().pageComponents).toEqual([declaration]);
+  });
+
+  it("omits undeclared page components even with a real Fleet binding", async () => {
+    const raw = manifestWithFleet({ kinds: ["nexus-agent"], label: "Agent" });
+    const provider = fleetPlugin(rows, {
+      pageComponents: [{ id: "agent-activity", version: 1, source: "fleet" }],
+    });
+    registerManifestPlugins({
+      manifests: loadManifests(() => [{ folder: "lens.testnexus", raw }]),
+      entries: entriesWith(provider.plugin),
+    });
+    await nexusContribution().fleet!.refresh([FLEET_LINK]);
+    expect(nexusContribution()).not.toHaveProperty("pageComponents");
+  });
+
+  it("rejects ambiguous or executable page declarations", () => {
+    const good = { id: "agent-activity", version: 1, source: "fleet" };
+    for (const bad of [
+      null, [], good, [null], [good, good], [{ ...good, id: "provider.foo" }],
+      [{ ...good, id: "a".repeat(65) }], [{ ...good, id: "activity\n" }],
+      [{ ...good, version: 2 }], [{ ...good, version: true }],
+      [{ ...good, source: "runtimeLinks" }], [{ ...good, render: vi.fn() }],
+    ]) {
+      const raw = manifestWithFleet({ kinds: ["nexus-agent"], label: "Agent" });
+      const contributes = raw.contributes as { projectIntegrations: Record<string, unknown>[] };
+      contributes.projectIntegrations[0].pageComponents = bad;
+      const result = promoteManifest("lens.testnexus", raw);
+      expect(result.manifest).toBeNull();
+      expect(result.error).toContain("projectIntegrations[0].pageComponents");
+    }
   });
 
   it("declares Fleet kinds and label from the manifest before the plugin activates", async () => {

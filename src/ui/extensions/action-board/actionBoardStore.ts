@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { OUT_OF_PROCESS_SAFETY_POLL_MS } from "@/runtime/lanes/boardLane";
 import { LENS_ACTION_ITEMS_REFRESH_EVENT } from "@/lib/protocol";
 import type {
   ProjectActionItemsReadStatus,
@@ -133,7 +132,7 @@ export function cachedItemScope(id: string): string | null {
  */
 export function subscribeActionBoardItems(refresh: () => void) {
   const onCacheChange = () => {
-    cachedReadFresh = false;
+    if (!selfWritingCache) cachedReadFresh = false;
     refresh();
   };
   const unsubscribeCache = actionBoardStorage.subscribe(ITEMS_CACHE_KEY, onCacheChange);
@@ -265,6 +264,36 @@ let cachedRead: { fingerprint: string | null; items: ActionItem[] } | null = nul
 // `readCachedItems()` from memory in O(1) instead of copying and FNV-hashing
 // the multi-MB `items:cache:v2` JSON string from localStorage on every read.
 let cachedReadFresh = false;
+let selfWritingCache = false;
+const itemSerializedCache = new WeakMap<ActionItem, string>();
+
+function serializedItem(item: ActionItem): string {
+  const cached = itemSerializedCache.get(item);
+  if (cached !== undefined) return cached;
+  const serialized = JSON.stringify(item);
+  itemSerializedCache.set(item, serialized);
+  return serialized;
+}
+
+function shareUnchangedItems(fresh: ActionItem[]): ActionItem[] {
+  const previous = new Map(
+    (cachedRead?.items ?? []).map((item) => [item.id, item] as const),
+  );
+  if (previous.size === 0) return fresh;
+  return fresh.map((item) => {
+    const known = previous.get(item.id);
+    if (!known) return item;
+    if (known === item) return known;
+    return serializedItem(known) === serializedItem(item) ? known : item;
+  });
+}
+
+function currentCacheFingerprint(): string | null {
+  if (itemSubscribers > 0 && cachedReadFresh && cachedRead) {
+    return cachedRead.fingerprint;
+  }
+  return cacheTextFingerprint(actionBoardStorage.readText(ITEMS_CACHE_KEY));
+}
 
 function readCachedItems(): ActionItem[] {
   if (itemSubscribers > 0 && cachedReadFresh && cachedRead) {
@@ -279,13 +308,7 @@ function readCachedItems(): ActionItem[] {
   const fresh = parseCachedArray(raw)
     .map(normalizeActionItem)
     .filter(Boolean) as ActionItem[];
-  const previous = new Map(
-    (cachedRead?.items ?? []).map((item) => [item.id, item] as const),
-  );
-  const items = fresh.map((item) => {
-    const known = previous.get(item.id);
-    return known && JSON.stringify(known) === JSON.stringify(item) ? known : item;
-  });
+  const items = shareUnchangedItems(fresh);
   cachedRead = { fingerprint, items };
   if (itemSubscribers > 0) cachedReadFresh = true;
   return items;
@@ -293,13 +316,36 @@ function readCachedItems(): ActionItem[] {
 
 /** Write the cache. Never throws: a storage failure is logged and reported. */
 function writeCachedItems(items: ActionItem[]): unknown {
-  cachedReadFresh = false;
+  const normalized = items
+    .map(normalizeActionItem)
+    .filter(Boolean) as ActionItem[];
+  const shared = shareUnchangedItems(normalized);
+  const raw = `[${shared.map(serializedItem).join(",")}]`;
+  const fingerprint = cacheTextFingerprint(raw);
+  if (currentCacheFingerprint() === fingerprint) {
+    cachedRead = { fingerprint, items: shared };
+    cachedReadFresh = itemSubscribers > 0;
+    return null;
+  }
+  const prevRead = cachedRead;
+  const prevFresh = cachedReadFresh;
+  cachedRead = { fingerprint, items: shared };
+  cachedReadFresh = itemSubscribers > 0;
+  selfWritingCache = true;
   try {
-    actionBoardStorage.writeJson(ITEMS_CACHE_KEY, items);
+    if (typeof actionBoardStorage.writeText === "function") {
+      actionBoardStorage.writeText(ITEMS_CACHE_KEY, raw);
+    } else {
+      actionBoardStorage.writeJson(ITEMS_CACHE_KEY, shared);
+    }
     return null;
   } catch (error) {
+    cachedRead = prevRead;
+    cachedReadFresh = prevFresh;
     console.warn("Action Board could not write its local cache.", error);
     return error ?? new Error("cache write failed");
+  } finally {
+    selfWritingCache = false;
   }
 }
 
@@ -371,7 +417,31 @@ function setReadFailure(next: string | null) {
   for (const listener of [...readStatusListeners]) listener();
 }
 
-export function refreshActionBoardItems(): Promise<ActionItem[]> {
+let boardHeadSeq = 0;
+let boardHeadOwner: ReturnType<typeof currentBoardOwner> = null;
+let boardHeadVisit = -1;
+let fullItemRefreshRequested = false;
+
+function patchItemsWithDelta(
+  current: readonly ActionItem[],
+  changed: readonly ActionItem[],
+  deletedIds: readonly string[],
+): ActionItem[] {
+  const deleted = new Set(deletedIds);
+  const byId = new Map<string, ActionItem>();
+  for (const item of current) {
+    if (!deleted.has(item.id)) byId.set(item.id, item);
+  }
+  for (const item of changed) {
+    byId.set(item.id, item);
+  }
+  return Array.from(byId.values()).sort(
+    (a, b) => (b.updatedAt - a.updatedAt) || (b.createdAt - a.createdAt),
+  );
+}
+
+export function refreshActionBoardItems(options?: { full?: boolean }): Promise<ActionItem[]> {
+  if (options?.full) fullItemRefreshRequested = true;
   refreshRequested = true;
   if (!refreshLoop) refreshLoop = runRefreshLoop();
   return refreshLoop.then(() => readCachedItems());
@@ -381,7 +451,9 @@ async function runRefreshLoop(): Promise<void> {
   try {
     while (refreshRequested) {
       refreshRequested = false;
-      await readBackendOnce();
+      const forceFull = fullItemRefreshRequested;
+      fullItemRefreshRequested = false;
+      await readBackendOnce(forceFull);
     }
   } finally {
     // Same synchronous step as the final loop check: a request made after it
@@ -390,22 +462,63 @@ async function runRefreshLoop(): Promise<void> {
   }
 }
 
-async function readBackendOnce(): Promise<void> {
+async function readBackendOnce(forceFull = false): Promise<void> {
   const generation = cacheGeneration;
   const owner = currentBoardOwner();
   const visit = currentActionItemsVisit();
   const startedAtRevision = localRevision;
-  const startedAtCache = cacheTextFingerprint(
-    actionBoardStorage.readText(ITEMS_CACHE_KEY),
-  );
-  const { items: next, failure } = await loadBackendItems();
+  const startedAtCache = currentCacheFingerprint();
+  const canDelta =
+    !forceFull &&
+    boardHeadSeq > 0 &&
+    boardHeadOwner === owner &&
+    boardHeadVisit === visit &&
+    itemReadWitness?.visit === visit &&
+    typeof owner?.changesSince === "function";
+
+  let next: ActionItem[] | null = null;
+  let failure: string | null = null;
+  let nextHeadSeq = boardHeadSeq;
+
+  if (canDelta && owner?.changesSince) {
+    try {
+      const delta = await owner.changesSince(boardHeadSeq);
+      if (generation !== cacheGeneration) return;
+      if (currentBoardOwner() !== owner || currentActionItemsVisit() !== visit) {
+        fullItemRefreshRequested = true;
+        refreshRequested = true;
+        return;
+      }
+      if (!delta.fullReload) {
+        const normalized = delta.items
+          .map(normalizeActionItem)
+          .filter(Boolean) as ActionItem[];
+        next = patchItemsWithDelta(readCachedItems(), normalized, delta.deletedItemIds ?? []);
+        nextHeadSeq = Math.max(boardHeadSeq, delta.headSeq ?? 0);
+      }
+    } catch {
+      // Fall back cleanly to a full authoritative list read.
+    }
+  }
+
+  if (next === null) {
+    const loaded = await loadBackendItems();
+    next = loaded.items;
+    failure = loaded.failure;
+    nextHeadSeq = loaded.headSeq ?? 0;
+  }
+
   if (generation !== cacheGeneration) return;
   // A list read by a runtime that was replaced meanwhile is not applied: read again from the current one.
   if (currentBoardOwner() !== owner || currentActionItemsVisit() !== visit) {
+    fullItemRefreshRequested = true;
     refreshRequested = true;
     return;
   }
-  if (failure !== null) itemReadWitness = null;
+  if (failure !== null) {
+    itemReadWitness = null;
+    boardHeadSeq = 0;
+  }
   setReadFailure(failure);
   if (failure !== null && actionBoardStorage.phoneScoped) return;
   if (pendingPersists > 0) {
@@ -414,8 +527,7 @@ async function readBackendOnce(): Promise<void> {
   }
   if (
     localRevision !== startedAtRevision ||
-    cacheTextFingerprint(actionBoardStorage.readText(ITEMS_CACHE_KEY)) !==
-      startedAtCache
+    currentCacheFingerprint() !== startedAtCache
   ) {
     refreshRequested = true;
     return;
@@ -423,9 +535,13 @@ async function readBackendOnce(): Promise<void> {
   const cacheFailure = writeCachedItems(next);
   if (cacheFailure) {
     itemReadWitness = null;
+    boardHeadSeq = 0;
     setReadFailure(`local cache write failed: ${failureText(cacheFailure)}`);
   } else if (failure === null && owner) {
     itemReadWitness = { visit, items: readCachedItems() };
+    boardHeadSeq = nextHeadSeq;
+    boardHeadOwner = owner;
+    boardHeadVisit = visit;
     noteAuthoritativeRead();
   }
 }
@@ -445,14 +561,33 @@ function endPersist() {
 }
 
 // The one window listener serves the items, the tracks and the dashboard's
-// decision owners. Every event asks each subscribed list, and every
-// subscribed owner, for one coalesced re-read; the payload is not read.
-function onBackendActionItemsChanged() {
-  if (itemSubscribers > 0) void refreshActionBoardItems();
-  if (trackSubscribers > 0) void refreshActionBoardTracks();
-  for (const owner of [...decisionOwners.keys()]) requestDecisionsRead(owner);
-  // Board columns (C37 "Columns") ride this one listener too.
-  refreshActionColumns();
+// decision owners. When the bus event names a specific board kind, only the
+// affected slices refresh; gap/resync or untyped events refresh all slices.
+function onBackendActionItemsChanged(event?: Event) {
+  const detail =
+    event instanceof CustomEvent && event.detail && typeof event.detail === "object"
+      ? (event.detail as Record<string, unknown>)
+      : null;
+  const isResync = detail?.resync === true;
+  const kind = typeof detail?.kind === "string" ? detail.kind : null;
+  // Every non-decision board event (item, association, update, document, link,
+  // track, column, etc.) may affect ticket cards; fail open for unknown kinds.
+  const refreshItems = isResync || !kind || kind !== "decision";
+  const refreshTracks = isResync || !kind || kind === "track";
+  const refreshDecisions = isResync || !kind || kind === "decision";
+  const refreshColumns = isResync || !kind || kind === "column";
+
+  if (refreshItems && itemSubscribers > 0) {
+    void refreshActionBoardItems(isResync ? { full: true } : undefined);
+  }
+  if (refreshTracks && trackSubscribers > 0) void refreshActionBoardTracks();
+  if (refreshDecisions) {
+    for (const owner of [...decisionOwners.keys()]) requestDecisionsRead(owner);
+  }
+  if (refreshColumns) {
+    // Board columns (C37 "Columns") ride this one listener too.
+    refreshActionColumns();
+  }
 }
 
 function retainBackendChangeListener() {
@@ -478,6 +613,7 @@ function releaseBackendChangeListener() {
 async function loadBackendItems(): Promise<{
   items: ActionItem[];
   failure: string | null;
+  headSeq?: number;
 }> {
   // Desktop's pre-SQLite migration must never run from a remote projection.
   const legacy = actionBoardStorage.phoneScoped ? [] : readStoredItems();
@@ -494,7 +630,7 @@ async function loadBackendItems(): Promise<{
       actionBoardStorage.writeText(ITEMS_MIGRATED_KEY, "true");
       actionBoardStorage.remove(ITEMS_KEY);
     }
-    return { items: loaded, failure: null };
+    return { items: loaded, failure: null, headSeq: result.headSeq };
   } catch (error) {
     console.warn("Action Board SQLite persistence unavailable; using local cache.", error);
     return {
@@ -931,6 +1067,9 @@ actionBoardStorage.onPhoneReset?.(() => {
   cachedReadFresh = false;
   cachedTracksRead = null;
   itemReadWitness = null;
+  boardHeadSeq = 0;
+  boardHeadOwner = null;
+  boardHeadVisit = -1;
   refreshAfterPersists = false;
   refreshTracksAfterWrites = false;
   refreshRequested = false;
@@ -1564,15 +1703,12 @@ export interface ActionItemAssociationsHandle {
   removeLink(id: string): Promise<boolean>;
 }
 
-const ASSOCIATIONS_POLL_MS = OUT_OF_PROCESS_SAFETY_POLL_MS; // T-1170 B3: was 3 s; in-app writes ride the board lane
-
 /**
  * Subscribe to a single ticket's associations (linked documents + related
  * tickets) via the current runtime's `actionItems` door. Re-reads automatically
- * on `action_items_changed`, window focus / visibility, a bounded background
- * poll (picking up out-of-process SQLite writes such as `lens_links.py`), and
- * after mutations. Only updates React state when the serialized payload
- * actually changes.
+ * on `action_items_changed` (covering both in-app and nudged CLI writes),
+ * window focus / visibility, and after mutations. Only updates React state
+ * when the serialized payload actually changes.
  */
 export function useActionItemAssociations(itemId: string | null): ActionItemAssociationsHandle {
   const actionItems = useLensRuntimeOptional()?.actionItems ?? null;
@@ -1649,18 +1785,12 @@ export function useActionItemAssociations(itemId: string | null): ActionItemAsso
     if (typeof document !== "undefined") {
       document.addEventListener("visibilitychange", onVisibility);
     }
-    const timer = window.setInterval(() => {
-      if (typeof document === "undefined" || !document.hidden) {
-        void refresh(true);
-      }
-    }, ASSOCIATIONS_POLL_MS);
     return () => {
       window.removeEventListener(LENS_ACTION_ITEMS_REFRESH_EVENT, onChanged);
       window.removeEventListener("focus", onFocus);
       if (typeof document !== "undefined") {
         document.removeEventListener("visibilitychange", onVisibility);
       }
-      window.clearInterval(timer);
     };
   }, [itemId, refresh]);
 
@@ -1753,8 +1883,6 @@ export function useActionItemAssociations(itemId: string | null): ActionItemAsso
 
 // --- Ticket updates (T-278) -------------------------------------------------
 
-const UPDATES_POLL_INTERVAL_MS = OUT_OF_PROCESS_SAFETY_POLL_MS; // T-1170 B3: was 3 s; in-app writes ride the board lane
-
 export interface ActionItemUpdatesState {
   updates: ActionItemUpdate[];
   loading: boolean;
@@ -1765,9 +1893,9 @@ export interface ActionItemUpdatesState {
 
 /**
  * Live updates for one ticket: loads on mount / item change, refreshes on
- * `action_items_changed`, window focus, document visibility, and a fenced 3s
- * poll that compares serialized payloads so unchanged polls trigger zero
- * React state updates or redraws.
+ * `action_items_changed` (covering both in-app and nudged CLI writes), window
+ * focus, and document visibility. Compares serialized payloads so unchanged
+ * refreshes trigger zero React state updates or redraws.
  */
 export function useActionItemUpdates(itemId: string | null): ActionItemUpdatesState {
   const runtime = useLensRuntimeOptional();
@@ -1848,15 +1976,9 @@ export function useActionItemUpdates(itemId: string | null): ActionItemUpdatesSt
     if (typeof document !== "undefined") {
       document.addEventListener("visibilitychange", onVisibility);
     }
-    const timer = setInterval(() => {
-      if (typeof document === "undefined" || document.visibilityState === "visible") {
-        void fetchUpdates({ silent: true });
-      }
-    }, UPDATES_POLL_INTERVAL_MS);
 
     return () => {
       generationRef.current += 1;
-      clearInterval(timer);
       if (typeof window !== "undefined") {
         window.removeEventListener(LENS_ACTION_ITEMS_REFRESH_EVENT, onRefresh);
         window.removeEventListener("focus", onRefresh);

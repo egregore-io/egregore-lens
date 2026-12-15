@@ -11,7 +11,7 @@ import {
   directAgentRecipient,
   type CommentRecipientInput,
 } from "@/ports/comments/CommentsPort";
-import { agentDisplayName } from "@/ports/comments/CommentDeliveryPort";
+import { agentDisplayName, matchOwnerTarget } from "@/ports/comments/CommentDeliveryPort";
 import type {
   CommentDelivery,
   CommentDeliveryOutcome,
@@ -41,15 +41,8 @@ function sameDirectRecipient(a: CommentRecipientInput, b: CommentRecipientInput)
   return a.projectId === b.projectId && a.kind === b.kind && a.source === b.source && a.targetId === b.targetId;
 }
 
-function matchExactTargetId(
-  candidates: readonly CommentDeliveryTarget[],
-  rawId: string | null | undefined,
-): CommentDeliveryTarget | null {
-  if (typeof rawId !== "string" || !rawId) return null;
-  const exact = candidates.filter(
-    (target) => target.recipient.targetId === rawId || target.direct?.agentId === rawId,
-  );
-  return exact.length === 1 ? exact[0]! : null;
+function isLiveOwnerCandidate(target: CommentDeliveryTarget): boolean {
+  return target.state === "online" || target.state === "offline";
 }
 
 
@@ -58,18 +51,23 @@ function matchExactTargetId(
 /**
  * Where a subject's comments can be sent: its project's linked agents and their
  * provider's send. `null` outside a runtime. The owner (Owner 12-10: every comment goes to
- * the owner plus whom it @mentions) is a task's assignee, matched only when it names
- * exactly one target's id (names never match); a subject with no assignee field (a
- * decision: `assigneeId` absent) is owned by the project manager.
+ * the owner plus whom it @mentions) is a task's assignee, matched by exact target id
+ * first or else a unique live agent name (ambiguous or unknown names never match).
+ * Decisions use their recorded asking agent. Only legacy subjects without an owner
+ * field default to the manager.
  */
 export function useProjectCommentDelivery({
   projectId,
-  assigneeId,
+  assigneeId: taskOwner,
+  decisionAsker,
 }: {
   projectId: string | null;
   /** The task's assignee (its Owner); `null`: unassigned, no owner. Absent: not a task. */
   assigneeId?: string | null;
+  /** Decision's recorded asking identity; a person or system is never implicitly addressed to a project agent. */
+  decisionAsker?: { kind: string; id: string } | null;
 }): CommentDelivery | null {
+  const assigneeId = decisionAsker ? (decisionAsker.kind === "agent" ? decisionAsker.id : null) : taskOwner;
   const { runtime, links, manager, loading, providers, owned, latest, targets, staleRelinks, epoch } = useProjectLinkedTargets(projectId);
 
   const relinkAttempts = useRef<Map<string, { inFlight: boolean; attempts: number; settled: boolean }>>(new Map());
@@ -197,6 +195,7 @@ export function useProjectCommentDelivery({
     );
     const linkedLocalNames = new Set(
       targets.flatMap((target) => {
+        if (!isLiveOwnerCandidate(target)) return [];
         const clean = target.label.replace(/^@/, "").trim().toLowerCase();
         return clean && !clean.includes("@")
           ? [JSON.stringify([target.recipient.source, clean])]
@@ -280,9 +279,7 @@ export function useProjectCommentDelivery({
 
   return useMemo<CommentDelivery | null>(() => {
     if (!runtime) return null;
-    const assignee =
-      matchExactTargetId(targets, assigneeId) ??
-      (!projectId ? matchExactTargetId(rosterTargets, assigneeId) : null);
+    const assignee = matchOwnerTarget(targets, rosterTargets, assigneeId);
     const managerTarget = manager && targets.find((target) =>
       target.linkId === manager.link_row_id &&
       target.recipient.kind === manager.kind &&
@@ -300,6 +297,7 @@ export function useProjectCommentDelivery({
       projectManagerLinkId: managerTarget?.linkId ?? null,
       ownerLinkId: assigneeId === undefined ? managerTarget?.linkId ?? null : assignee?.linkId ?? null,
       ownerId: assigneeId === undefined ? manager?.target_id ?? null : assigneeId ?? null,
+      ...(assignee ? { ownerLabel: assignee.label } : {}),
       unavailableReason: !projectId
         ? rosterTargets.length > 0
           ? null

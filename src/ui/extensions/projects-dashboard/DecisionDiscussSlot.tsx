@@ -8,15 +8,19 @@ import type { AdmittedDecision, UseDecisionNoteSender } from "./projectDecisions
  * can be sent to an agent exactly as from a task card. Shown only once the
  * decision has a thread: the card's own Discuss starts the conversation.
  */
-function DecisionDiscussSlot({ decision }: { decision: AdmittedDecision }) {
-  const delivery = useProjectCommentDelivery({ projectId: decision.projectId });
+export function DecisionDiscussSlot({ decision, embedded = false }: {
+  decision: Pick<AdmittedDecision, "id" | "ref" | "projectId" | "asker">;
+  embedded?: boolean;
+}) {
+  const delivery = useProjectCommentDelivery({ projectId: decision.projectId, decisionAsker: decision.asker });
   return (
     <DecisionDiscussion
       decisionId={decision.id}
       decisionRef={decision.ref}
       projectId={decision.projectId}
       delivery={delivery}
-      onlyWhenDiscussed
+      embedded={embedded}
+      onlyWhenDiscussed={!embedded}
     />
   );
 }
@@ -29,11 +33,11 @@ export function renderDecisionDiscuss(decision: AdmittedDecision): ReactNode {
 /**
  * Where a decision card's notes and recorded answers go. A Discuss note is saved on the
  * decision's own comment thread and sent, as every comment is (T-981, Owner 12-10), to the
- * owner (the project manager, by exact id) plus each agent it @mentions, resolved from the
+ * owner (the recorded asker, by exact id) plus each agent it @mentions, resolved from the
  * delivery held at Send. A recorded answer's outcome goes to the asking agent directly.
  */
 export const useDecisionCardSender: UseDecisionNoteSender = (decision) => {
-  const delivery = useProjectCommentDelivery({ projectId: decision.projectId });
+  const delivery = useProjectCommentDelivery({ projectId: decision.projectId, decisionAsker: decision.asker });
   const outcome = useDecisionOutcomeSender(decision, delivery);
   const sender = useDecisionNoteSender({
     decisionId: decision.id,
@@ -47,6 +51,7 @@ export const useDecisionCardSender: UseDecisionNoteSender = (decision) => {
       recipientLabel: ready ? recipientLabel : null,
       outcomeRecipientLabel: outcome.recipientLabel,
       outcomeRecipientKey: outcome.recipientKey,
+      outcomeUnreachableReason: outcome.unreachableReason,
       reason: note,
       audience,
       send: async (text: string, expected?: { recipientKey: string | null; purpose?: "outcome"; revision?: number }) => {

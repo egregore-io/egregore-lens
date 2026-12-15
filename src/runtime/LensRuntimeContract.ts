@@ -122,7 +122,15 @@ export interface LensProjectsRuntime {
   createPage: typeof ProjectDocs.createProjectPage;
   /** Read receipts for the one local person (C-043). */
   listPageReads: typeof ProjectDocs.listProjectPageReads;
+  readProjectKnowledge: typeof ProjectDocs.readProjectKnowledge;
+  reviewProjectKnowledge: typeof ProjectDocs.reviewProjectKnowledge;
+  readPageCoverage: typeof ProjectDocs.readProjectPageCoverage;
+  readPageReview: typeof ProjectDocs.readProjectPageReview;
+  approvePage: typeof ProjectDocs.approveProjectPage;
   markPageRead: typeof ProjectDocs.markProjectPageRead;
+  resolveCommits: typeof ProjectDocs.resolveProjectCommits;
+  readCommit: typeof ProjectDocs.readProjectCommit;
+  resolveSymbols: typeof ProjectDocs.resolveProjectSymbols;
   pageHistory: typeof ProjectDocs.readProjectPageHistory;
   pageDiff: typeof ProjectDocs.readProjectPageDiff;
   statistics: typeof ProjectDocs.readProjectStatistics;
@@ -179,6 +187,7 @@ export interface LensActionItemsRuntime {
     kind: "report" | "technical" | "post_mortem" | "review_failure" | "stale_test" | "24_hour";
   }): Promise<{ path: string; warnings: string[] }>;
   list: typeof Domain.listActionItems;
+  changesSince?: typeof Domain.actionBoardChangesSince;
   create: typeof Domain.createActionItem;
   createWithLinks?: typeof Domain.createBoardItemWithLinks;
   movePlanning?: typeof Domain.moveBoardPlanning;
@@ -204,6 +213,7 @@ export interface LensActionItemsRuntime {
   listBoardEvents?: typeof Domain.listBoardEvents;
   listBoardActivity?: typeof Domain.listBoardActivity;
   removeBoardLink?: typeof Domain.removeBoardLink;
+  reattributeBoardLink?: typeof Domain.reattributeBoardLink;
   startBoardItem?: typeof Domain.startBoardItem;
   pauseBoardItem?: typeof Domain.pauseBoardItem;
   closeBoardItem?: typeof Domain.closeBoardItem;

@@ -220,7 +220,7 @@ describe("Ideas", () => {
     fireEvent.click(tab().getByRole("button", { name: "List" }));
     expect(tab().getByRole("button", { name: "New action" })).toBeTruthy();
     expect(tab().getByRole("button", { name: "New ticket" })).toBeTruthy();
-    for (const view of ["Board", "Calendar"]) {
+    for (const view of ["Board", "Calendar view"]) {
       fireEvent.click(tab().getByRole("button", { name: view }));
       expect(tab().getByRole("button", { name: "New ticket" })).toBeTruthy();
     }

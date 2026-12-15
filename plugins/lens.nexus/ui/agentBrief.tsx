@@ -25,6 +25,7 @@ import {
   type SessionBriefArtifact,
   type SessionBriefContract,
 } from "@/ui/features/sessionBrief";
+import { humanAgentStatusLabel, humanizeEnumToken } from "@/lib/humanLabels";
 import { ReferenceScope, ReferenceText } from "@/ui/features/references/ReferenceLink";
 import { requestExplorerFileOpen } from "@/stores/workbench/explorer";
 import { FILES_SURFACE_ID } from "@/ui/features/files/filesSurface";
@@ -80,8 +81,7 @@ import type { LaneHookRequest } from "./hookRequests";
 
 export type AgentBriefLifecycleVerb = "kill_agent" | "evict_agent" | "delete_agent";
 type LifecycleVerb = AgentBriefLifecycleVerb;
-const LIFECYCLE_REFRESH_ATTEMPTS = 5;
-const LIFECYCLE_REFRESH_DELAY_MS = 200;
+const LIFECYCLE_SETTLE_TIMEOUT_MS = 1000;
 const EMPTY_HOOK_REQUESTS: readonly LaneHookRequest[] = [];
 const NOOP_SUBSCRIBE = () => () => {};
 
@@ -1006,7 +1006,7 @@ function buildAgentBriefContract({
         id: "profile",
         title: "Profile",
         rows: [
-          { label: "Role", value: member?.role ?? "unassigned" },
+          { label: "Role", value: member?.role ? humanizeEnumToken(member.role) : "Unassigned" },
           {
             label: "Identity",
             value: member ? memberIdentity(member) : name,
@@ -1113,8 +1113,8 @@ function buildAgentBriefContract({
           {
             label: "Lifecycle",
             value: isPinnedBrief
-              ? "session-pinned view — agent-wide Kill and Evict are unavailable here"
-              : "session is durable — kill stops the process, evict also drops the runtime seat",
+              ? "Session-pinned view — agent-wide Stop and Evict are unavailable here"
+              : "Session is persistent — Stop ends the process, Evict also releases the agent's slot",
             actions: ui.store.getSnapshot().gatewayOffline
               ? []
               : [
@@ -1158,28 +1158,74 @@ async function pollLifecycleProjection({
   readRuntimes: () => Promise<readonly NexusRuntime[]>;
   setRuntimes: (runtimes: readonly NexusRuntime[]) => void;
 }): Promise<void> {
-  for (let attempt = 0; attempt < LIFECYCLE_REFRESH_ATTEMPTS; attempt += 1) {
-    await ui.store.refresh();
+  const currentMember = () =>
+    ui.store
+      .getSnapshot()
+      .members.find((candidate) => candidate.name === name) ?? null;
+
+  const checkProjection = async (): Promise<boolean> => {
     const nextRuntimes = await readRuntimes();
     setRuntimes(nextRuntimes);
-    const nextMember =
-      ui.store
-        .getSnapshot()
-        .members.find((candidate) => candidate.name === name) ?? null;
-    if (
-      lifecycleProjectionChanged({
-        verb,
-        beforeMember,
-        nextMember,
-        beforeRuntimes,
-        nextRuntimes,
-      })
-    ) {
-      return;
-    }
-    if (attempt < LIFECYCLE_REFRESH_ATTEMPTS - 1) {
-      await delay(LIFECYCLE_REFRESH_DELAY_MS);
-    }
+    return lifecycleProjectionChanged({
+      verb,
+      beforeMember,
+      nextMember: currentMember(),
+      beforeRuntimes,
+      nextRuntimes,
+    });
+  };
+
+  await ui.store.refresh();
+  if (await checkProjection()) return;
+
+  // Wait for push-driven store updates from lens.nexus/agents instead of
+  // polling in a tight loop; do one bounded fallback refresh on timeout.
+  const arrivedByPush = await new Promise<boolean>((resolve) => {
+    let done = false;
+    let checking = false;
+    let pendingRecheck = false;
+    let timer: number | undefined;
+    let unsubscribe: (() => void) | undefined;
+    const finish = (matched: boolean) => {
+      if (done) return;
+      done = true;
+      if (timer !== undefined) window.clearTimeout(timer);
+      unsubscribe?.();
+      resolve(matched);
+    };
+    const runCheck = () => {
+      if (done) return;
+      if (checking) {
+        pendingRecheck = true;
+        return;
+      }
+      checking = true;
+      pendingRecheck = false;
+      void checkProjection()
+        .then((matched) => {
+          checking = false;
+          if (matched) {
+            finish(true);
+            return;
+          }
+          if (pendingRecheck && !done) {
+            runCheck();
+          }
+        })
+        .catch(() => {
+          checking = false;
+          if (pendingRecheck && !done) {
+            runCheck();
+          }
+        });
+    };
+    unsubscribe = ui.store.subscribe(runCheck);
+    timer = window.setTimeout(() => finish(false), LIFECYCLE_SETTLE_TIMEOUT_MS);
+  });
+
+  if (!arrivedByPush) {
+    await ui.store.refresh();
+    await checkProjection();
   }
 }
 
@@ -1226,10 +1272,6 @@ function runtimesChanged(
   });
 }
 
-function delay(ms: number): Promise<void> {
-  return new Promise((resolve) => window.setTimeout(resolve, ms));
-}
-
 function harnessLogoText(harness: string): string {
   switch (harness) {
     case "claude":
@@ -1248,7 +1290,10 @@ function harnessLogoText(harness: string): string {
 function formatPresenceLabel(presence: string): string {
   if (presence === "needs_setup") return "needs setup";
   if (presence === "not_responding") return "not responding";
-  return presence;
+  if (presence === "busy" || presence === "idle" || presence === "online" || presence === "offline") {
+    return presence;
+  }
+  return humanAgentStatusLabel(presence, presence).toLowerCase();
 }
 
 function agentBriefHeroStatus(
@@ -1272,7 +1317,7 @@ function agentBriefHeroStatus(
   if (presence === "needs_setup") return { state: "warning", label: "needs setup" };
   if (presence === "not_responding") return { state: "warning", label: "not responding" };
   if (presence === "offline") return { state: "offline", label: `offline · ${relTime(lastSeen)}` };
-  return { state: "unknown", label: presence };
+  return { state: "unknown", label: humanAgentStatusLabel(presence, "Status unavailable") };
 }
 
 function relTime(ms: number | null | undefined): string {

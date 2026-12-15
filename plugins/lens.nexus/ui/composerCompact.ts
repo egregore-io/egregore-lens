@@ -4,6 +4,7 @@
  * lane can compact, route the request, and derive the state the composer shows.
  */
 import type { NexusMember } from "./model";
+import { isCompactPushLive, onCompactSettled, type CompactSettledEvent } from "./nexusLanes";
 import type { NexusUi } from "./runtime";
 import { sameCompactionKey, type NexusCompactionKey, type NexusLaneCompactionState } from "./sessionStreamStore";
 
@@ -92,6 +93,58 @@ export type CompactLaneOptions = {
 };
 
 const COMPACT_POLL_INTERVAL_MS = 250;
+const COMPACT_PUSH_FALLBACK_TIMEOUT_MS = 60_000;
+
+function waitForCompactPushOrTimeout(
+  clientCommandId: string,
+  timeoutMs: number,
+  ui: NexusUi,
+  checkBinding: () => void,
+  signal?: AbortSignal,
+): Promise<CompactSettledEvent | null> {
+  if (signal?.aborted) {
+    return Promise.reject(new Error("Compact cancelled after the lane or runtime was disposed"));
+  }
+  return new Promise<CompactSettledEvent | null>((resolve, reject) => {
+    let finished = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let unsubPush: (() => void) | undefined;
+    let unsubStore: (() => void) | undefined;
+    const cleanup = () => {
+      if (timer !== undefined) clearTimeout(timer);
+      unsubPush?.();
+      unsubStore?.();
+      signal?.removeEventListener("abort", onAbort);
+    };
+    const finish = (value: CompactSettledEvent | null) => {
+      if (finished) return;
+      finished = true;
+      cleanup();
+      resolve(value);
+    };
+    const fail = (err: unknown) => {
+      if (finished) return;
+      finished = true;
+      cleanup();
+      reject(err);
+    };
+    const onAbort = () => {
+      fail(new Error("Compact cancelled after the lane or runtime was disposed"));
+    };
+    signal?.addEventListener("abort", onAbort, { once: true });
+    if (typeof ui.store?.subscribe === "function") {
+      unsubStore = ui.store.subscribe(() => {
+        try {
+          checkBinding();
+        } catch (err) {
+          fail(err);
+        }
+      });
+    }
+    unsubPush = onCompactSettled(clientCommandId, (settled) => finish(settled));
+    timer = setTimeout(() => finish(null), timeoutMs);
+  });
+}
 
 function allocateClientCommandId(): string {
   const uuid =
@@ -107,23 +160,6 @@ function isCompactCancelled(ui: NexusUi, options?: CompactLaneOptions): boolean 
       options?.signal?.aborted ||
       options?.isActive?.() === false,
   );
-}
-
-function waitCompactPollDelay(ms: number, signal?: AbortSignal): Promise<void> {
-  if (signal?.aborted) {
-    return Promise.reject(new Error("Compact cancelled after the lane or runtime was disposed"));
-  }
-  return new Promise<void>((resolve, reject) => {
-    const onAbort = () => {
-      clearTimeout(timer);
-      reject(new Error("Compact cancelled after the lane or runtime was disposed"));
-    };
-    const timer = setTimeout(() => {
-      signal?.removeEventListener("abort", onAbort);
-      resolve();
-    }, ms);
-    signal?.addEventListener("abort", onAbort, { once: true });
-  });
 }
 
 export async function compactLane(
@@ -198,14 +234,34 @@ export async function compactLane(
     fallbackClientCommandId: string,
   ): Promise<void> => {
     let reply = initialReply;
-    const pollIntervalMs = Math.max(1, options?.pollIntervalMs ?? COMPACT_POLL_INTERVAL_MS);
+    const explicitPollInterval = options?.pollIntervalMs;
+    const pollIntervalMs = Math.max(1, explicitPollInterval ?? COMPACT_POLL_INTERVAL_MS);
     while (reply && typeof reply === "object" && reply.status === "pending") {
       const currentId =
         typeof reply.clientCommandId === "string" && reply.clientCommandId
           ? reply.clientCommandId
           : fallbackClientCommandId;
-      await waitCompactPollDelay(pollIntervalMs, options?.signal);
+      const pushWaitMs =
+        isCompactPushLive() && explicitPollInterval === undefined
+          ? Math.max(1000, reply.timeoutMs ?? COMPACT_PUSH_FALLBACK_TIMEOUT_MS)
+          : pollIntervalMs;
+      const pushed = await waitForCompactPushOrTimeout(
+        currentId,
+        pushWaitMs,
+        ui,
+        () => requireCapturedBinding(true),
+        options?.signal,
+      );
       requireCapturedBinding(true);
+      if (pushed) {
+        reply = {
+          ok: pushed.ok,
+          status: pushed.status,
+          clientCommandId: pushed.clientCommandId,
+          ...(pushed.error ? { error: pushed.error } : {}),
+        };
+        break;
+      }
       try {
         reply = await ui.ctx.backend.invoke<CompactInvokeResult>(
           "compact_status",

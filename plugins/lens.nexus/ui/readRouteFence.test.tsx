@@ -526,7 +526,7 @@ describe("explicit authority never degrades to name reads", () => {
     { agentId: "", sessionId: "s_one", gatewayUrl: A },
   ];
 
-  it("a retained captured observer's poll after roster removal sends no name read and keeps exact history", async () => {
+  it("a retained captured observer after roster removal sends no name read and keeps exact history", async () => {
     vi.useFakeTimers();
     try {
       const { ui, invoke, setRoster } = await harness();
@@ -535,6 +535,7 @@ describe("explicit authority never degrades to name reads", () => {
         await setRoster([]);
         invoke.mockClear();
         await vi.advanceTimersByTimeAsync(2000);
+        await ui.refreshSessionDelta("one", { ...S1, gatewayUrl: A });
         // Live read: exact selectors or nothing, never the name.
         expect(calls(invoke, "observe_tail")).toEqual([]);
         // Recorded history for the exact session stays readable.

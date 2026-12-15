@@ -103,7 +103,7 @@ describe("AgentChatSurface", () => {
     );
 
     expect(screen.getByTestId("agent-chat-panel")).toBeTruthy();
-    expect(screen.getByText("sub-1234 (subagent)")).toBeTruthy();
+    expect(screen.getByText("sub-1234 (Subagent)")).toBeTruthy();
     expect(contractPaneSpy).toHaveBeenCalledWith(
       expect.objectContaining({
         sessionId: "session-1",

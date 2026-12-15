@@ -3,7 +3,8 @@ import type { Project, ProjectDetail } from "@/runtime/types/projects";
 import { currentActionItemsVisit, getProject, updateProject } from "@/ui/extensions/host";
 import { Button } from "@/ui/design/primitives";
 import type { ActiveProjectDashboardTab, ProjectIntegrationTabEntry } from "./projectDashboardTabs";
-import { Archive, Folder, Network, Palette, Shield, SlidersHorizontal, Users } from "lucide-react";
+import { PROJECT_ICONS, projectIconForValue } from "@/ui/design/projectIcons";
+import { Archive, Folder, SwatchBook, Palette, Shield, IdCard, Users } from "lucide-react";
 import "./projectWorkspace.css";
 import { COVERS, ProjectLandscape, coverIndex } from "@/ui/design/ProjectLandscape";
 import { ProjectManagerControl } from "./ProjectManagerControl";
@@ -38,10 +39,12 @@ export function ProjectSettings({ defaultCover, detail, entries, board, go, onSa
 }) {
   const project = detail.project;
   const [page, setPage] = useState("Profile");
+  const [mark, setMark] = useState(project.icon ?? "");
+  const ProjectIcon = projectIconForValue(mark);
   const [cover, setCover] = useState(String(project.metadata?.cover ?? ""));
   const [confirming, setConfirming] = useState(false);
   const sections = [
-    ["Profile", SlidersHorizontal], ["Sources", Folder], ["Agents & Channels", Users],
+    ["Profile", IdCard], ["Sources", Folder], ["Agents & Channels", Users],
     ["Access & Instructions", Shield], ["Archive", Archive],
   ] as const;
   const formId = useId();
@@ -131,16 +134,23 @@ export function ProjectSettings({ defaultCover, detail, entries, board, go, onSa
           <div hidden={page !== "Profile"}>
             <div className="pc-banner">
               <ProjectLandscape index={coverIndex(project.id, cover || defaultCover)} />
-              <strong><Network size={23} />{project.name}</strong>
+              <strong><ProjectIcon size={23} aria-hidden="true" />{project.name}</strong>
             </div>
             <input type="hidden" name="cover" value={cover} />
             <div role="group" aria-label="Cover" className="pc-covers">
               {COVERS.map((name, index) => <button key={name} type="button" aria-pressed={(cover || defaultCover) === name}
                 aria-label={name} title={name} onClick={() => setCover(name)}><ProjectLandscape index={index} /></button>)}
-              <details><summary aria-label="Appearance"><Network size={18} /></summary>
+              <details><summary aria-label="Appearance"><SwatchBook size={18} aria-hidden="true" /></summary>
                 <div>
                   <Button type="button" variant="quiet" onClick={() => setCover("")}>Automatic cover</Button>
-                  <label>Icon<input name="icon" defaultValue={project.icon ?? ""} /></label>
+                  <input type="hidden" name="icon" value={mark} />
+                  <div className="pc-icon-picker" role="group" aria-label="Project icon">
+                    {PROJECT_ICONS.map(({ value, label, Icon }) => (
+                      <button key={value} type="button" title={label} aria-label={label} aria-pressed={mark === value}
+                        onClick={() => setMark(value)}><Icon size={18} aria-hidden="true" /></button>
+                    ))}
+                  </div>
+                  {mark && <Button type="button" variant="quiet" onClick={() => setMark("")}>Reset icon</Button>}
                   <label>Colour<input name="color" defaultValue={project.color ?? ""} /></label>
                 </div>
               </details>

@@ -57,7 +57,7 @@ describe("the ticket's header items", () => {
     expect(decl.items!.some((item) => item.label === ticket.title)).toBe(false);
     const assignee = decl.items!.find((item) => item.id === "assignee")!;
     expect(assignee).toMatchObject({ label: "nimbus", display: "chip" });
-    expect(decl.items!.find((item) => item.id === "priority")).toMatchObject({ label: "urgent", tone: "danger" });
+    expect(decl.items!.find((item) => item.id === "priority")).toMatchObject({ label: "Urgent", tone: "danger" });
     const edit = decl.items!.find((item) => item.id === "edit")!;
     expect(edit.kind).toBe("tool");
     edit.onSelect!();

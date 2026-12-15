@@ -13,6 +13,19 @@ class PendingInvokeRegistry {
 
   register(id, command, resolve, reject) {
     if (this.entries.size >= this.maxPending) {
+      const counts = new Map();
+      for (const entry of this.entries.values()) {
+        const key = entry.command || "unknown";
+        counts.set(key, (counts.get(key) || 0) + 1);
+      }
+      const top = Array.from(counts.entries())
+        .sort((a, b) => b[1] - a[1])
+        .slice(0, 6)
+        .map(([k, v]) => `${k}=${v}`)
+        .join(", ");
+      process.stderr.write(
+        `[lens:bridge] pending invoke capacity ${this.maxPending} exceeded rejecting ${command || "unknown"}; active: ${top}\n`,
+      );
       reject(
         new Error(
           `Python bridge is busy (pending invoke capacity ${this.maxPending} exceeded)`,
@@ -25,6 +38,9 @@ class PendingInvokeRegistry {
       if (!pending) return;
       this.entries.delete(id);
       const label = command || "Python bridge invoke";
+      process.stderr.write(
+        `[lens:bridge] ${label} timed out after ${this.timeoutMs}ms (remaining pending=${this.entries.size})\n`,
+      );
       const timeoutError = new Error(
         `${label} timed out after ${this.timeoutMs}ms`,
       );
@@ -34,7 +50,7 @@ class PendingInvokeRegistry {
       pending.reject(timeoutError);
     }, this.timeoutMs);
     timer.unref?.();
-    this.entries.set(id, { resolve, reject, timer });
+    this.entries.set(id, { resolve, reject, timer, command: command || "unknown" });
     return true;
   }
 

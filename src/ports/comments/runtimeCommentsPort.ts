@@ -1,7 +1,6 @@
 // The one adapter between the comments port and the `comments` runtime
 // namespace (C39 wire shapes). Every wire field name lives in this file; the
 // shared UI sees only the port's types (CommentsPort.ts).
-import { OUT_OF_PROCESS_SAFETY_POLL_MS } from "@/runtime/lanes/boardLane";
 import { useMemo } from "react";
 import { agentDisplayName } from "./CommentDeliveryPort";
 import { LENS_COMMENT_THREADS_REFRESH_EVENT } from "@/lib/protocol";
@@ -55,6 +54,7 @@ import {
   type DecisionDiscussionSummary,
   type DeliveringCommentsPort,
   type ProjectTaskCommentThread,
+  type ProjectSurfaceThread,
   type TaskDiscussionSummary,
 } from "./CommentsPort";
 
@@ -179,6 +179,68 @@ async function readProjectDecisionSummaries(
   return { rows: result.summaries.map(decisionSummaryView), more: result.has_more === true };
 }
 
+function surfaceRow(page: CommentThreadPage, projectId: string): ProjectSurfaceThread | null {
+  const raw = page.thread;
+  if (raw.project_id !== projectId) return null;
+  const stored = raw.subject as Record<string, unknown>;
+  const path = stored.path;
+  if (stored.v !== 1 || stored.kind !== raw.subject_kind || typeof path !== "string" || !path) return null;
+  const thread = threadView(raw);
+  let subject: ProjectSurfaceThread["subject"] = null;
+  let source: ProjectSurfaceThread["source"];
+  let location: string;
+  const lines = (start: number, end: number) => start === end ? `Line ${start}` : `Lines ${start}–${end}`;
+  if (raw.subject_kind === "file" && thread.location && raw.subject_key === path) {
+    source = page.is_project_page ? "page" : "file";
+    const { startLine, endLine, state } = thread.location;
+    location = lines(startLine, endLine) + (state === "drifted" ? " · Detached" : "");
+    subject = { kind: "file", path, projectId };
+  } else if (raw.subject_kind === "file_range" && stored.projectId === projectId) {
+    const range = stored.range as Record<string, unknown> | undefined;
+    const startLine = lineNumber(range?.startLine);
+    const endLine = lineNumber(range?.endLine);
+    if (!startLine || !endLine || typeof stored.quote !== "string") return null;
+    source = "file_range";
+    location = lines(startLine, endLine) + (typeof stored.revision === "string" ? " · " + stored.revision : "");
+    const { v: _version, ...snapshot } = stored;
+    subject = snapshot as Extract<CommentSubjectInput, {kind: "file_range"}>;
+  } else if (raw.subject_kind === "file_mark" && raw.subject_key === path) {
+    source = "file_mark";
+    location = [`Mark ${stored.number}`, stored.page != null && `Page ${stored.page}`, stored.version != null && `Version ${stored.version}`]
+      .filter(Boolean).join(" · ");
+  } else return null;
+  // Compatibility with hosts predating the preview option, which return one entry.
+  const fallback = page.entries[0];
+  const latest = page.latest ? entryPreview(page.latest, page.latest.preview)
+    : fallback ? entryPreview(fallback, Array.from(fallback.body).slice(0, 160).join("")) : null;
+  return {
+    thread, projectId, threadId: thread.id, alias: thread.alias, createdAt: thread.createdAt,
+    count: thread.entryCount, state: thread.state, latest, source, subject, path, location,
+    title: thread.title?.trim() || path.split("/").pop() || thread.alias,
+  };
+}
+
+async function readProjectSurfaceThreads(runtime: CommentsRuntime, projectId: string): Promise<ProjectSurfaceThread[]> {
+  if (!projectId.trim()) return [];
+  const rows: ProjectSurfaceThread[] = [];
+  let before: number | undefined;
+  while (true) {
+    const page = await runtime.listThreads({ project_id: projectId }, {
+      surface_previews: true, entry_limit: 1, thread_limit: THREAD_LIMIT_MAX, threads_before: before,
+    });
+    for (const thread of page.threads) {
+      const row = surfaceRow(thread, projectId);
+      if (row) rows.push(row);
+    }
+    const next = page.threads_before;
+    if (next === null) return rows;
+    if (!Number.isSafeInteger(next) || next < 1 || (before !== undefined && next >= before)) {
+      throw new Error("Invalid project surface thread cursor.");
+    }
+    before = next;
+  }
+}
+
 async function readDecisionSummaries(
   runtime: CommentsRuntime,
   decisionIds: readonly string[],
@@ -202,7 +264,7 @@ function expectedProject(subject: CommentSubjectInput): { expect_project_id?: st
 
 export function createRuntimeCommentsPort(runtime: CommentsRuntime): DeliveringCommentsPort &
   Required<Pick<CommentsPort,
-    "listTaskSummaries" | "listTaskCommentThreads" | "listDecisionSummaries" | "listProjectDecisionSummaries"
+    "listTaskSummaries" | "listTaskCommentThreads" | "listDecisionSummaries" | "listProjectDecisionSummaries" | "listProjectSurfaceThreads"
     | "observeFile" | "listFileChanges"
   >> {
   return {
@@ -210,6 +272,7 @@ export function createRuntimeCommentsPort(runtime: CommentsRuntime): DeliveringC
     listTaskSummaries: (taskIds) => call(() => readTaskMarks(runtime, taskIds)),
     listTaskCommentThreads: (taskIds) => call(() => readTaskCommentThreads(runtime, taskIds)),
     listDecisionSummaries: (decisionIds) => call(() => readDecisionSummaries(runtime, decisionIds)),
+    listProjectSurfaceThreads: (projectId) => call(() => readProjectSurfaceThreads(runtime, projectId)),
     listProjectDecisionSummaries: (projectId) => call(() => readProjectDecisionSummaries(runtime, projectId)),
     listThreads: (subject, options = {}) =>
       call(async () => {
@@ -823,14 +886,12 @@ function watchEntries(runtime: CommentsRuntime, listener: ChangeListener): () =>
         notify({ threadId: null, subjectKind: null, subjectKey: null, change: "appended" });
       }
     };
-    // T-1170 B3: was 3 s. Ticket/decision discussions arrive on the board
-    // lane; this probe stays only for out-of-process SQL writers.
-    const timer = window.setInterval(poll, OUT_OF_PROCESS_SAFETY_POLL_MS);
+    // Out-of-process CLI writers stage events on the bus and nudge the app;
+    // keep only the visibilitychange check when returning to a hidden tab.
     document.addEventListener("visibilitychange", poll);
     watch = {
       listeners,
       stop: () => {
-        window.clearInterval(timer);
         document.removeEventListener("visibilitychange", poll);
         entryWatches.delete(runtime);
       },
@@ -952,7 +1013,7 @@ function classify(message: string): CommentsPortErrorCode {
   if (/\bis closed\b/i.test(message)) return "thread_closed";
   if (/\bnot found\b/i.test(message)) return "not_found";
   if (
-    /bridge is not available|does not implement|timed out|bridge exited/i.test(message)
+    /bridge is not available|backend is unavailable|does not implement|timed out|bridge exited/i.test(message)
   ) {
     return "unavailable";
   }

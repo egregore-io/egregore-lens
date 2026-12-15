@@ -30,7 +30,7 @@
     background: var(--pc-tile); color: var(--lens-text-primary);
   }
   .pc-settings .pc-banner { height: clamp(130px, 11cqi, 228px); position: relative; border-radius: calc(var(--lens-radius-xl) * 17 / 12); overflow: hidden; }
-  .pc-settings :is(.pc-banner,.pc-covers button) > svg { position: absolute; inset: 0; width: 100%; height: 100%; }
+  .pc-settings :is(.pc-banner,.pc-covers > button) > svg { position: absolute; inset: 0; width: 100%; height: 100%; }
   .pc-settings .pc-banner strong {
     position: absolute; bottom: .76em; left: .9em; display: flex; align-items: center; gap: .7em;
     max-width: 85%; font-size: 1.45em; line-height: 1.16;
@@ -44,6 +44,13 @@
   .pc-settings .pc-covers details { margin: 0 0 0 auto; padding: 0; border: 0; }
   .pc-settings .pc-covers summary { display: flex; align-items: center; background: var(--pc-tile); border-radius: var(--lens-radius-lg); padding: .55em .9em; }
   .pc-settings .pc-covers summary::before { display: none; }
+  .pc-icon-picker { display: grid; grid-template-columns: repeat(4,minmax(0,1fr)); gap: .28em; margin-block: .55em; }
+  .pc-icon-picker button {
+    display: grid; place-items: center; min-height: 36px; border-radius: var(--lens-radius-md);
+    color: var(--lens-text-secondary); background: var(--lens-bg-primary);
+  }
+  .pc-icon-picker button:is(:hover,:focus-visible) { background: var(--lens-bg-hover); color: var(--lens-text-normal); }
+  .pc-icon-picker button[aria-pressed=true] { color: var(--lens-accent); box-shadow: inset 0 0 0 1px currentColor; }
   .pc-covers details > div { position: absolute; right: 0; width: min(100%, 290px); background: var(--lens-bg-secondary); z-index: 2; padding: 1em; border-radius: var(--lens-radius-xl); }
   .pc-settings form label { display: block; font: inherit; color: inherit; margin: 1.25em 0; }
   .pc-settings form label :is(input:not([type=checkbox]),textarea), .pc-discussions .pc-thread-filters input {
@@ -67,20 +74,9 @@
 }
 @layer lens-features {
   .pc-discussions .lens-threads-head { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 1em; }
-  .pc-thread-grid { --pc-thread-split: 1; display: grid; grid-template-columns: 26% minmax(0,1fr) 22%; gap: 2.3%; }
+  .pc-thread-grid { --pc-thread-split: 0; display: grid; grid-template-columns: 26% minmax(0,1fr) 22%; gap: 2.3%; }
   .pc-thread-grid > * { min-width: 0; overflow-wrap: anywhere; }
-  .pc-thread-grid .pc-thread-filters { display: grid; grid-template-columns: minmax(0,1fr); gap: .7em; margin-bottom: .7em; }
-  .pc-thread-grid .lens-board-view-toggle-group { background: transparent; padding: 0; border: 0; }
-  .pc-thread-grid .lens-board-view-btn { font-size: inherit; min-height: 2.7em; padding: .55em .95em; }
-  .pc-thread-grid .lens-project-action-item { border: 0; border-radius: var(--lens-radius-xl); }
-  .pc-thread-grid .lens-project-action-item:is([data-open],:hover), .pc-thread-grid aside section { background: var(--pc-tile); }
-  .pc-thread-grid .lens-projects-comment-row {
-    display: grid; grid-template-columns: minmax(0,1fr) auto; padding: .9em; font: inherit; gap: .25em;
-  }
-  .pc-thread-grid .lens-board-ref-column { width: auto; justify-content: start; font-size: .88em; }
-  .pc-thread-grid .lens-project-action-row-toggle { grid-area: 2 / 1 / auto / -1; font: inherit; text-align: start; }
-  .pc-thread-grid .lens-projects-comment-title { font-size: 1.06em; font-weight: 580; }
-  .pc-thread-grid .lens-projects-comment-preview { font-size: .92em; }
+  .pc-thread-grid aside section { background: var(--pc-tile); }
   .pc-thread-detail > button:first-child { float: right; }
   .pc-thread-detail > small { color: var(--lens-project-blue); }
   .pc-thread-grid h3 { margin: 0 0 .6em; font-size: 1.18em; font-weight: 600; }
@@ -109,7 +105,7 @@
   }
   .pc-settings footer { border-top: none; }
   .pc-thread-filters input { min-width: 0; }
-  .pc-thread-grid .lens-board-view-toggle-group { justify-content: start; }
+
 }
 @layer lens-features {
   .pc-find-thread { display: flex; position: relative; align-items: center; }
@@ -121,13 +117,6 @@
 }
 
 @layer lens-features {
-  /* The board folds expanded rows. The thread list stays beside its reader. */
-  .pc-thread-grid .lens-project-action-item[data-open] > .lens-project-action-row > .lens-project-action-row-toggle > .lens-projects-comment-text {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr);
-  }
-  .pc-thread-grid .lens-projects-comment-ref { display: inline-flex; align-items: center; gap: .5em; white-space: nowrap; font: inherit; }
-  .pc-thread-grid [data-open] .lens-projects-comment-ref { color: var(--lens-project-blue); }
   .pc-thread-grid aside button {
     display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: .85em;
     align-items: center; width: 100%; text-align: start; cursor: pointer; font: inherit; font-weight: 570;

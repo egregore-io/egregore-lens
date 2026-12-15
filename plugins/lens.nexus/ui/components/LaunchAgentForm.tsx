@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { humanErrorMessage } from "@/lib/humanErrors";
 import {
   suggestAgentName,
   visibleMembers,
@@ -60,7 +61,7 @@ export function LaunchAgentForm({
       await ui.store.refresh();
       onLaunched(result);
     } catch (err) {
-      const message = err instanceof Error ? err.message : String(err);
+      const message = humanErrorMessage(err, "Could not launch agent.");
       setError(message);
       ui.ctx.fail("nexus.agent_launch", err);
     } finally {

@@ -8,21 +8,64 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import threading
 from typing import Any
 
 logger = logging.getLogger(__name__)
 
+_HOST_LOOP_LOCK = threading.Lock()
+_HOST_LOOP: asyncio.AbstractEventLoop | None = None
 
-def _run_coro(coro: Any) -> Any:
+
+def set_host_async_loop(loop: asyncio.AbstractEventLoop | None) -> None:
+    """Register the host process's long-lived asyncio event loop for worker-thread dispatches."""
+    global _HOST_LOOP
+    with _HOST_LOOP_LOCK:
+        _HOST_LOOP = loop
+
+
+def get_host_async_loop() -> asyncio.AbstractEventLoop | None:
+    """Return the registered live host event loop, or None if unavailable/closed."""
+    with _HOST_LOOP_LOCK:
+        loop = _HOST_LOOP
+    if loop is not None and (loop.is_closed() or not loop.is_running()):
+        return None
+    return loop
+
+
+def _run_coro(coro: Any, *, timeout: float = 15.0) -> Any:
+    """Run an async coroutine from synchronous code, reusing the host event loop when available.
+
+    Routing worker-thread calls onto the host's long-lived asyncio loop via
+    ``run_coroutine_threadsafe`` avoids spawning ephemeral ``asyncio.run()`` loops
+    every scheduler tick (which previously leaked ``httpx.AsyncClient`` sockets in
+    ``NexusBackend._http_pool`` and raced ``ScopedAuth._pending`` across loops).
+    """
     try:
-        asyncio.get_running_loop()
+        running = asyncio.get_running_loop()
     except RuntimeError:
+        running = None
+
+    if running is None:
+        host_loop = get_host_async_loop()
+        if host_loop is not None:
+            future = asyncio.run_coroutine_threadsafe(coro, host_loop)
+            try:
+                return future.result(timeout=timeout)
+            except BaseException:
+                future.cancel()
+                raise
         return asyncio.run(coro)
-    # Called inside an active event loop: run in a helper thread with its own loop.
+
+    # Called synchronously while already inside a running event loop: avoid deadlocking
+    # that loop by running in a helper thread with its own loop.
     import concurrent.futures
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
-        return pool.submit(asyncio.run, coro).result(timeout=15)
+        return pool.submit(asyncio.run, coro).result(timeout=timeout)
+
+
+run_async = _run_coro
 
 
 async def _resolve_agent_id_by_name(app_handle: Any, recipient: str) -> tuple[str | None, str | None]:

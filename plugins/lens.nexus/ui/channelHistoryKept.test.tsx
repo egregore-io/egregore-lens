@@ -195,7 +195,7 @@ describe("a channel kept by Lens", () => {
     const row = screen.getByText(text).closest<HTMLElement>(".lens-copilot__turn")!;
 
     await act(async () => posts[0].resolve({ status: "refused", reason: "Channel temporarily unavailable" }));
-    expect(within(row).getByRole("status").textContent).toContain("Not delivered");
+    expect(within(row).getByRole("status").textContent).toContain("Failed");
     await act(async () => fireEvent.click(within(row).getByRole("button", { name: "Retry" })));
     expect(posts).toHaveLength(2);
     expect(posts[1].args.clientMessageId).toBe(posts[0].args.clientMessageId);

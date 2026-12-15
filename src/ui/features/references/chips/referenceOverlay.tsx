@@ -24,6 +24,8 @@ import {
   type CloseOverlayOptions,
 } from "@/stores/workbench/overlays/overlayStore";
 import { useLensRuntimeOptional } from "@/runtime";
+import type { ProjectCommitPreview } from "@/runtime/types/projects";
+import { formatCommitLink, shortCommitLabel, type CommitLinkTarget } from "@/ui/features/projects/commitUri";
 import {
   bindModalEscapeDismissal,
   isTopModalLayer,
@@ -43,14 +45,15 @@ import {
   type ReferenceScope,
   type ScopedReferenceEntry,
 } from "../references";
-import { DecisionMark, MessageMark, TicketMark } from "./ReferenceChip";
+import { CommitMark, DecisionMark, MessageMark, TicketMark } from "./ReferenceChip";
 import { refreshReferenceData } from "./referenceData";
-import { aliasKey, useAliasData } from "./referenceLoaders";
+import { aliasKey, commitKey, useAliasData, useCommitData } from "./referenceLoaders";
 import { goToSource, sourceLabel, type SourceTarget } from "./referenceSource";
 
 export type OverlayTarget =
   | { kind: "ticket"; alias: string; threadRef?: string; board?: boolean; from?: Element | null }
   | { kind: "decision"; alias: string; from?: Element | null }
+  | { kind: "commit"; target: CommitLinkTarget; projectId?: string | null; from?: Element | null }
   | { kind: "message"; reference: Reference; entry: ScopedReferenceEntry; scope: ReferenceScope | null; from?: Element | null };
 
 type TicketErrorState = {
@@ -100,7 +103,7 @@ function subscribe(listener: () => void): () => void {
   return () => void listeners.delete(listener);
 }
 
-function ensureReferenceOverlayRegistered(): void {
+export function ensureReferenceOverlayRegistered(): void {
   if (getOverlay("reference-overlay") !== null) return;
   registerOverlay(
     "reference-overlay",
@@ -225,6 +228,17 @@ export function ReferenceOverlayModal({
       <DecisionOverlay
         key={overlayRef.seq}
         alias={target.alias}
+        overlayId={overlayId}
+        close={close}
+      />
+    );
+  }
+  if (target?.kind === "commit") {
+    return (
+      <CommitOverlay
+        key={overlayRef.seq}
+        target={target.target}
+        projectId={target.projectId ?? target.target.projectId ?? null}
         overlayId={overlayId}
         close={close}
       />
@@ -887,5 +901,163 @@ function MessageGoToConversationButton({
     >
       <ArrowUpRight aria-hidden="true" strokeWidth={1.75} />Go to conversation
     </button>
+  );
+}
+
+function CommitOverlay({
+  target,
+  projectId,
+  overlayId,
+  close,
+}: {
+  target: CommitLinkTarget;
+  projectId: string | null;
+  overlayId?: string;
+  close?: (options?: CloseOverlayOptions) => void;
+}) {
+  const runtime = useLensRuntimeOptional();
+  const effectiveProjectId = target.projectId ?? projectId ?? "";
+  const resolved = useCommitData(target, effectiveProjectId, { priority: "high" });
+  const commit = resolved?.status === "ready" ? resolved.data : null;
+  const [preview, setPreview] = useState<ProjectCommitPreview | null>(null);
+  const [diffError, setDiffError] = useState(false);
+  const [retryCount, setRetryCount] = useState(0);
+
+  useEffect(() => {
+    if (!commit || !effectiveProjectId || !runtime?.projects?.readCommit) {
+      setPreview(null);
+      setDiffError(false);
+      return;
+    }
+    let live = true;
+    setPreview(null);
+    setDiffError(false);
+    void runtime.projects
+      .readCommit(effectiveProjectId, commit.resource_id, commit.oid)
+      .then((result) => {
+        if (live) setPreview(result);
+      })
+      .catch(() => {
+        if (live) setDiffError(true);
+      });
+    return () => {
+      live = false;
+    };
+  }, [commit, effectiveProjectId, runtime, retryCount]);
+
+  const title = commit ? `Commit ${shortCommitLabel({ repo: commit.repo, sha: commit.oid })}` : `Commit ${shortCommitLabel(target)}`;
+  const copyValue = commit ? commit.oid : formatCommitLink({ ...target, ...(effectiveProjectId ? { projectId: effectiveProjectId } : {}) });
+  const additions = preview ? preview.files.reduce((sum, file) => sum + (file.additions ?? 0), 0) : 0;
+  const deletions = preview ? preview.files.reduce((sum, file) => sum + (file.deletions ?? 0), 0) : 0;
+
+  return (
+    <ReferenceOverlayShell
+      label={title}
+      mark={<CommitMark />}
+      title={title}
+      source={null}
+      copy={copyValue}
+      overlayId={overlayId}
+      close={close}
+    >
+      {!effectiveProjectId ? (
+        <p className="lens-refoverlay-note">
+          No project context for commit {shortCommitLabel(target)}. Use a project commit link to open it anywhere.
+        </p>
+      ) : resolved?.status === "loading" ? (
+        <div className="lens-peek-loading" aria-hidden="true" />
+      ) : resolved?.status === "missing" ? (
+        <p className="lens-refoverlay-note">
+          Commit {shortCommitLabel(target)} was not found in this project&apos;s linked repositories.
+        </p>
+      ) : !commit ? (
+        <div className="lens-refoverlay-commit">
+          <p className="lens-refoverlay-note">Could not resolve commit {shortCommitLabel(target)}.</p>
+          <Button
+            variant="quiet"
+            size="sm"
+            onClick={() => refreshReferenceData(commitKey(effectiveProjectId, target.sha, target.repo))}
+          >
+            Retry
+          </Button>
+        </div>
+      ) : (
+        <div className="lens-refoverlay-commit">
+          <div className="lens-refoverlay-commit-meta">
+            <span>{commit.repo}</span>
+            <span>{commit.date}</span>
+            <code className="lens-refoverlay-commit-oid">{commit.oid}</code>
+          </div>
+          <h3 className="lens-refoverlay-commit-subject">{commit.subject}</h3>
+          {diffError ? (
+            <>
+              <p className="lens-refoverlay-note" role="alert">
+                Could not load changes from the linked repository.
+              </p>
+              <Button variant="quiet" size="sm" onClick={() => setRetryCount((n) => n + 1)}>
+                Retry
+              </Button>
+            </>
+          ) : !preview ? (
+            <p className="lens-refoverlay-note" role="status">Reading changes…</p>
+          ) : (
+            <>
+              <div className="lens-refoverlay-commit-summary">
+                <span>
+                  {preview.files.length} {preview.files.length === 1 ? "file" : "files"}{" "}
+                  {preview.truncated ? "shown" : "changed"}
+                </span>
+                <span className="lens-refoverlay-commit-counts">
+                  <span data-sign="+">+{additions}</span>
+                  <span data-sign="-">−{deletions}</span>
+                </span>
+              </div>
+              {preview.files.length > 0 ? (
+                <div className="lens-refoverlay-commit-files">
+                  {preview.files.map((file) => (
+                    <div className="lens-refoverlay-commit-file" key={file.path}>
+                      <span className="lens-refoverlay-commit-file-path">{file.path}</span>
+                      {file.additions === null || file.deletions === null ? (
+                        <small>Binary</small>
+                      ) : (
+                        <span className="lens-refoverlay-commit-counts">
+                          <span data-sign="+">+{file.additions}</span>
+                          <span data-sign="-">−{file.deletions}</span>
+                        </span>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              ) : null}
+              {preview.diff ? (
+                <pre className="lens-refoverlay-commit-diff" aria-label="Commit diff">
+                  {preview.diff.split("\n").map((line, index) => (
+                    <span
+                      key={index}
+                      data-sign={
+                        line.startsWith("+") && !line.startsWith("+++")
+                          ? "+"
+                          : line.startsWith("-") && !line.startsWith("---")
+                            ? "-"
+                            : line.startsWith("@@")
+                              ? "@"
+                              : undefined
+                      }
+                    >
+                      {line}
+                      {"\n"}
+                    </span>
+                  ))}
+                </pre>
+              ) : null}
+              <p className="lens-refoverlay-commit-foot">
+                {preview.truncated ? "Showing a limited excerpt. " : ""}
+                Verified in the local Git repository. Read-only preview.
+              </p>
+            </>
+          )}
+        </div>
+      )}
+    </ReferenceOverlayShell>
   );
 }

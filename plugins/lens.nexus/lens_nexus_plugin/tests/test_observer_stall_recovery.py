@@ -22,6 +22,7 @@ SCOPES = [
     "agent:configure",
     "agent:lifecycle",
     "agent:launch",
+    "accounts:read",
     "thread:read",
     "thread:write",
     "search:read",

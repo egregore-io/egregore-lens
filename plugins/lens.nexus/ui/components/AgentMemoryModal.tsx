@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, useState, useSyncExternalStore } from "react";
 import { RefreshCw, X } from "lucide-react";
 import { Dialog } from "radix-ui";
+import { humanErrorMessage } from "@/lib/humanErrors";
 import type { NexusUi } from "../runtime";
 import { useNexusSnapshot } from "../hooks";
 import {
@@ -201,7 +202,7 @@ export function AgentMemoryModal({
       await ui.runAgentLifecycleAction?.(member, "restart");
     } catch (err) {
       setLifecycleError(
-        err instanceof Error ? err.message : "Could not restart agent.",
+        humanErrorMessage(err, "Could not restart agent."),
       );
     }
   };

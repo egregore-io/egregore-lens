@@ -19,6 +19,7 @@ vi.mock("../../projects-dashboard/useProjectOpenDecisions", () => ({
 }));
 vi.mock("../../projects-dashboard/DecisionDiscussSlot", () => ({
   renderDecisionDiscuss: () => null,
+  DecisionDiscussSlot: () => <button>Discussion</button>,
   useDecisionCardSender: () => null,
 }));
 vi.mock("@/ui/extensions/host", async (importOriginal) => ({
@@ -91,9 +92,22 @@ describe("Decision on a page", () => {
     expect(decision.id).toBe("id-D-112");
     expect(decision.revision).toBe(4);
     expect(given).toEqual({ kind: "option", key: "a", note: "" });
-    await waitFor(() => expect(setNotice).toHaveBeenCalledWith(expect.objectContaining({ text: "D-112 recorded. No agent to tell." })));
+    await waitFor(() => expect(setNotice).toHaveBeenCalledWith(expect.objectContaining({ text: "Saved without notification · No linked recipient" })));
     // A page is not the board: no Remove from here.
     expect(within(card).queryByRole("button", { name: /Remove/ })).toBeNull();
+  });
+
+  it("shows one discussion, a selected recommendation and a separate custom answer without submitting", () => {
+    const answer = vi.fn();
+    hook.value = decisions(current([admitted("D-112")]), decidedList([]), { answer });
+    renderBlock("D-112");
+    expect(screen.getAllByRole("button", { name: /^Discuss/ })).toHaveLength(1);
+    expect(screen.getByRole("button", { name: /Yes, close it/, pressed: true }).getAttribute("aria-pressed")).toBe("true");
+    fireEvent.click(screen.getByRole("button", { name: "Write an answer" }));
+    expect(screen.getByRole("textbox", { name: "Your answer to D-112" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: /Bring back/ }));
+    expect(screen.getByRole("button", { name: /Approve B/ })).toBeTruthy();
+    expect(answer).not.toHaveBeenCalled();
   });
 
   it("shows the ruled answer with Reopen once the record is decided", async () => {
@@ -103,6 +117,7 @@ describe("Decision on a page", () => {
     const card = screen.getByRole("article", { name: /D-112/ });
     expect(card.getAttribute("data-decided")).toBe("true");
     expect(within(card).getByText("(a) Yes, close it")).toBeTruthy();
+    expect(within(card).getByRole("button", { name: "Discussion" })).toBeTruthy();
     fireEvent.click(within(card).getByRole("button", { name: "Reopen D-112" }));
     await waitFor(() => expect(reopen).toHaveBeenCalledWith(expect.objectContaining({ id: "id-D-112", revision: 5 })));
   });

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import time
 from collections import deque
 from dataclasses import dataclass
@@ -19,6 +20,30 @@ from ..errors import NexusProtocolError
 from ..send_timing import SendTiming, current_send
 from ..models.hook_requests import HOOK_FRAMES
 from ..models.sessions import FrozenSessionModelSelection, PromptOutcome, QueueCommand, QueueReceipt, QueueSnapshot, TerminalCommandReceipt
+from .observability import emit_transport_event, inject_transport_trace_header
+
+logger = logging.getLogger(__name__)
+
+
+def _trace_headers(base: dict[str, str]) -> dict[str, str]:
+    return inject_transport_trace_header(base)
+
+
+def _emit_ws_event(
+    event: str,
+    summary: str,
+    *,
+    level: str = "warn",
+    error: Exception | None = None,
+) -> None:
+    emit_transport_event(
+        event=event,
+        level=level,
+        component="lens.nexus",
+        summary=summary,
+        outcome="fail" if error else "ok",
+        error={"kind": type(error).__name__, "message": str(error)} if error else None,
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -893,13 +918,24 @@ class SessionStream:
                 backoff = 1.0
             except asyncio.CancelledError:
                 raise
-            except (aiohttp.ClientError, OSError, RuntimeError):
+            except (aiohttp.ClientError, OSError, RuntimeError) as err:
+                logger.warning(
+                    "Nexus session websocket disconnected (%s); reconnecting in %.1fs",
+                    err,
+                    backoff,
+                )
+                _emit_ws_event(
+                    "lens.nexus.ws_disconnect",
+                    f"session websocket disconnected; reconnecting in {backoff:.1f}s",
+                    error=err,
+                )
                 self.requeue_pending()
                 await asyncio.sleep(backoff)
                 backoff = min(backoff * 2, 8.0)
 
     async def _run_once(self) -> None:
-        async with aiohttp.ClientSession(headers=self.headers) as session:
+        ws_headers = _trace_headers(self.headers)
+        async with aiohttp.ClientSession(headers=ws_headers) as session:
             async with session.ws_connect(
                 self.ws_url,
                 heartbeat=15,
@@ -953,7 +989,8 @@ class SessionStream:
             if message.type == aiohttp.WSMsgType.TEXT:
                 try:
                     frame = json.loads(message.data)
-                except json.JSONDecodeError:
+                except json.JSONDecodeError as err:
+                    logger.warning("Nexus session websocket received invalid JSON frame: %s", err)
                     continue
                 if isinstance(frame, dict):
                     self.feed_frame(frame)

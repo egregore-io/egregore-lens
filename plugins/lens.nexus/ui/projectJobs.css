@@ -1,0 +1,269 @@
+/* Only the project integration inherits tab-specific accents and finishes. */
+[data-jobs-layout] {
+  --job-icon: color-mix(in srgb, var(--lens-accent) 64%, var(--lens-text-primary));
+  &[data-pc-accent=Default] {
+    --job-icon: color-mix(in srgb, var(--lens-project-blue) 64%, var(--lens-text-primary));
+  }
+  --job-ink: color-mix(in srgb, var(--lens-accent) 58%, var(--lens-text-primary));
+  --job-tint: color-mix(in srgb, var(--lens-accent) 14%, transparent);
+  --job-muted: color-mix(in srgb, var(--lens-text-muted) 80%, var(--lens-text-primary));
+  --job-edge: var(--lens-border-default);
+  --job-pad: clamp(.875rem, 1.9cqi, 1.5rem);
+  --job-space: 1rem;
+
+  &[data-pc-finish=Outline] { --job-edge: var(--lens-border-subtle); }
+  &[data-jobs-layout=compact] { --job-space: .5rem; }
+  & .nxl-main { overflow: visible; }
+  & .nxl-body { max-width: none; padding: 0 0 2rem; }
+  & .nxl-shell { height: auto; }
+  & .nxl-shell button:focus-visible { outline-color: var(--job-ink); }
+  & .nxl-top {
+    position: relative;
+    isolation: isolate;
+    overflow: clip;
+    padding: clamp(1.25rem, 2.6cqi, 2rem);
+    background: linear-gradient(110deg, var(--job-tint), transparent 85%), var(--lens-bg-secondary);
+    border: 1px solid var(--job-edge);
+    border-radius: var(--lens-radius-xl);
+  }
+  & .nxl-dial {
+    position: absolute;
+    pointer-events: none;
+    z-index: -1;
+    color: var(--job-ink);
+    opacity: .5;
+    width: 19rem;
+    left: 58%;
+    top: 52%;
+    transform: translate(-50%, -50%) rotate(-12deg);
+    mask-image: linear-gradient(90deg, transparent, black 35%, black 65%, transparent);
+  }
+  & .nxl-top:has(.nxl-next-summary, .nxl-warn) .nxl-dial { opacity: .15; }
+  & .nxl-project-heading { flex: 1 1 17rem; min-width: 0; }
+  & .nxl-top h1 {
+    font: 650 clamp(1.5rem, 2.8cqi, 2.1rem)/1.18 var(--lens-font-display);
+    letter-spacing: -.038em;
+  }
+  & .nxl-summary {
+    margin-top: .65rem;
+    gap: .45rem 1rem;
+    font-size: .875rem;
+    color: var(--job-muted);
+    line-height: 1.4;
+  }
+  & .nxl-summary > span { gap: .32rem; }
+  & .nxl-summary b { font: inherit; font-weight: 550; }
+  & .nxl-next-summary {
+    flex-basis: 100%;
+    border: 0;
+    padding: 0;
+    overflow-wrap: anywhere;
+    flex-wrap: wrap;
+  }
+  & .nxl-next-summary .nxl-kind {
+    width: 1rem; height: 1rem;
+    color: var(--job-icon);
+    background: none;
+  }
+  & .nxl-next-summary .nxl-kind svg { width: 1rem; height: 1rem; }
+  & .nxl-top-acts { flex-wrap: wrap; }
+  & .nxl-top-acts .nxl-btn {
+    background: var(--lens-surface-raised);
+    color: var(--lens-text-normal);
+    border-radius: var(--lens-radius-lg);
+    padding: .5rem .85rem;
+    min-height: 2.25rem;
+    font: 550 .875rem/1.35 var(--lens-font-ui);
+  }
+  & .nxl-top-acts .nxl-primary {
+    background: var(--lens-accent);
+    color: var(--lens-text-on-accent);
+  }
+  &:is([data-pc-accent=Green],[data-pc-accent=Gold],[data-pc-accent=Coral]) .nxl-top-acts .nxl-primary {
+    background: color-mix(in srgb, var(--lens-accent) 63%, var(--lens-bg-primary));
+  }
+  & .nxl-top-acts .nxl-btn:hover { filter: brightness(1.15); }
+  & .nxl-filters {
+    margin: 1rem 0 0;
+    gap: .625rem;
+    font-size: .875rem;
+    padding-bottom: .875rem;
+  }
+  & .nxl-filters button {
+    color: var(--job-muted);
+    border: 0;
+    font-weight: 500;
+    padding: .44rem .625rem;
+    border-radius: var(--lens-radius-md);
+    min-height: 2.1rem;
+    max-width: 100%;
+    overflow-wrap: anywhere;
+  }
+  & .nxl-filters button:hover { color: var(--lens-text-normal); }
+  & .nxl-filters button:is([aria-pressed=true],[data-filtered=true]) {
+    color: var(--job-ink);
+    background: var(--job-tint);
+  }
+  & .nxl-filters .nxl-agent-filter { border: 1px solid var(--job-edge); }
+  & .nxl-kinds { order: -1; gap: .2rem; margin-inline-end: auto; }
+  & .nxl-kinds small { display: none; }
+  & .nxl-kinds button > span:last-child { font-size: .75rem; opacity: .85; }
+  & .nxl-filters .nxl-attention-filter[aria-pressed=true] { color: var(--lens-warning); }
+  & .nxl-group {
+    border: 1px solid var(--job-edge);
+    background: var(--lens-bg-secondary);
+    border-radius: var(--lens-radius-xl);
+    margin: 0 0 1rem;
+  }
+  & .nxl-group-toggle {
+    padding: 1rem var(--job-pad);
+    flex-wrap: nowrap;
+    border: 0;
+    font: 600 1.0625rem/1.3 var(--lens-font-display);
+    letter-spacing: -.02em;
+    border-radius: var(--lens-radius-xl);
+  }
+  & .nxl-group-toggle:hover { color: var(--job-ink); }
+  & .nxl-group-toggle small {
+    color: var(--job-muted);
+    background: var(--lens-bg-active);
+    border-radius: 1rem;
+    padding: .15rem .48rem;
+    font: 500 .75rem/1.35 var(--lens-font-ui);
+  }
+  & .nxl-chevron { order: 1; margin-inline-start: auto; }
+  & .nxl-group-meta { flex-shrink: 0; color: var(--job-muted); font: 400 .8125rem/1.4 var(--lens-font-ui); letter-spacing: 0; }
+  & .nxl-row-clean {
+    padding: 0 var(--job-pad);
+    border: 0;
+    border-top: 1px solid var(--lens-border-default);
+    min-width: 0;
+    gap: .75rem;
+    container: job / inline-size;
+  }
+  & .nxl-row-clean:last-child { border-radius: 0 0 var(--lens-radius-xl) var(--lens-radius-xl); }
+  & .nxl-row-clean:is(:hover,:focus-within) { background: var(--lens-bg-active); }
+  & .nxl-row-clean[data-selected=true] { background: var(--job-tint); }
+  & .nxl-row-main {
+    display: grid;
+    grid-template-columns: auto minmax(0,1fr) 35%;
+    align-items: center;
+    gap: .5rem .85rem;
+    min-height: 3.25rem;
+    padding: var(--job-space) 0;
+    border: 0;
+    color: var(--job-muted);
+    background: none;
+    cursor: pointer;
+    overflow-wrap: anywhere;
+    font: 400 .8125rem/1.45 var(--lens-font-ui);
+  }
+  & .nxl-row-main > .nxl-kind, & .nxl-inspector-title > .nxl-kind {
+    width: 2.5rem;
+    height: 2.5rem;
+    color: var(--job-icon);
+    background: color-mix(in srgb, var(--job-icon) 11%, transparent);
+    border-radius: calc(var(--lens-radius-xl) + 1px);
+  }
+  & .nxl-job-info, & .nxl-job-time { display: grid; min-width: 0; gap: .3rem; }
+  & .nxl-job-info b { font: 550 .965rem/1.35 var(--lens-font-ui); color: var(--lens-text-normal); letter-spacing: -.012em; }
+  & .nxl-job-meta, & .nxl-job-time > span:first-child {
+    display: flex; align-items: center; gap: .35rem .75rem;
+  }
+  & .nxl-job-meta { flex-wrap: wrap; }
+  & .nxl-job-time { font-variant-numeric: tabular-nums; }
+  & .nxl-job-time > span:first-child { gap: .4rem; color: var(--lens-text-readable); }
+  & .nxl-job-time svg { color: var(--job-muted); flex: none; }
+  & .nxl-job-meta [data-enabled]::before {
+    content: ""; display: inline-block; width: .36rem; height: .36rem;
+    margin-inline-end: .38rem; vertical-align: .13em; border-radius: 50%; background: currentColor;
+  }
+  & .nxl-job-meta [data-enabled=true]::before { background: var(--lens-good); }
+  & .nxl-row-controls .nxl-btn { color: var(--job-ink); font-size: .8125rem; min-height: 2.25rem; }
+  & .nxl-toggle[data-enabled=true] { background: var(--lens-accent); border-color: transparent; }
+  & .nxl-toggle[data-enabled=true] > span { background: var(--lens-text-on-accent); }
+  & .nxl-inspector-title h2 { font: 600 1.15rem/1.3 var(--lens-font-display); letter-spacing: -.02em; }
+  & .nxl-inspector :is(dt,h3) { font: 500 .8125rem/1.4 var(--lens-font-ui); text-transform: none; letter-spacing: normal; color: var(--job-muted); }
+  & .nxl-inspector {
+    border: 1px solid var(--job-edge);
+    border-radius: var(--lens-radius-xl);
+    background: var(--lens-bg-secondary);
+    align-self: flex-start;
+    position: sticky;
+    top: 0;
+    max-height: 85dvh;
+    overflow-wrap: anywhere;
+  }
+  & .nxl-split { gap: 1rem; }
+  & .nxl-empty {
+    display: grid;
+    gap: .5rem;
+    justify-items: center;
+    text-align: center;
+    padding: clamp(2rem, 8cqi, 5rem) 1rem;
+    background: var(--lens-bg-secondary);
+    border-radius: var(--lens-radius-xl);
+    font-size: .925rem;
+    color: var(--job-muted);
+  }
+  & .nxl-empty strong { font: 600 1.125rem/1.3 var(--lens-font-display); color: var(--lens-text-primary); }
+  & .nxl-empty button { color: var(--job-ink); }
+  & .nxl-body > p[role=status] { margin-top: 1.25rem; color: var(--job-muted); }
+}
+/* The agent picker is portaled outside the project panel. */
+.nxl-target.nxl-project-target {
+  min-width: 0;
+  max-width: 100%;
+  padding: .2em .55em;
+  font-size: .8rem;
+  font-weight: 500;
+  line-height: 1.35;
+  border-radius: calc(var(--lens-radius-xl) / 2);
+  color: color-mix(in srgb, var(--target-tone) 46%, var(--lens-text-primary));
+  background: color-mix(in srgb, var(--target-tone) 18%, transparent);
+}
+.nxl-project-target .nx-identicon { width: 1.04em; height: 1.04em; }
+.nxl-project-target > span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.nxl-agent-menu { max-height: min(22rem, var(--radix-dropdown-menu-content-available-height)); overflow: auto; font-size: .875rem; }
+.nxl-agent-menu [role=menuitem] { overflow-wrap: anywhere; }
+.nxl-agent-menu [role=menuitem] > svg { margin-inline-start: auto; }
+[data-jobs-layout=cards] {
+  & .nxl-group { background: transparent; border: 0; }
+  & .nxl-group-toggle { padding-inline: 0; }
+  & .nxl-group ul { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,23rem),1fr)); gap: .85rem; }
+  & .nxl-group .nxl-row-clean { border: 1px solid var(--job-edge); border-radius: var(--lens-radius-xl); background: var(--lens-bg-secondary); }
+  & .nxl-group .nxl-row-clean:is(:hover, :focus-within, [data-selected=true]) { border-color: var(--job-ink); }
+}
+@container loop-list (max-width: 52rem) {
+  [data-jobs-layout] .nxl-dial { left: 92%; opacity: .22; }
+  [data-jobs-layout] .nxl-kinds { flex-basis: 100%; }
+}
+@container loop-list (max-width: 34rem) {
+  [data-jobs-layout] {
+    & .nxl-top { padding: 1rem; gap: 1rem; }
+    & .nxl-dial { width: 14rem; left: 89%; top: 32%; }
+    & .nxl-top-acts { margin-left: 0; }
+    & .nxl-summary { gap: .5rem .85rem; font-size: .8125rem; }
+    & .nxl-filters { gap: .5rem; font-size: .8125rem; }
+    & .nxl-filters button { min-height: 2.375rem; padding-inline: .45rem; }
+    & .nxl-kinds { justify-content: space-between; gap: 0; }
+    & .nxl-group-toggle { font-size: .975rem; gap: .5rem; }
+    & .nxl-group-meta { font-size: .75rem; }
+  }
+}
+@container loop-list (max-width: 23rem) {
+  [data-jobs-layout] .nxl-kinds button span { display: none; }
+}
+@container job (max-width: 39rem) {
+  [data-jobs-layout] {
+    & .nxl-row-main { grid-template-columns: auto minmax(0,1fr); align-items: start; gap: .5rem .625rem; }
+    & .nxl-row-main > .nxl-kind { width: 2rem; height: 2rem; border-radius: var(--lens-radius-lg); }
+    & .nxl-row-main > .nxl-kind svg { width: 1.125rem; height: 1.125rem; }
+    & .nxl-job-time { grid-column: 2; display: flex; flex-wrap: wrap; gap: .25rem .75rem; }
+    & .nxl-job-info b { font-size: .9rem; }
+    & .nxl-row-controls { align-self: start; margin-top: calc(var(--job-space) - .25rem); gap: .15rem; }
+    & .nxl-row-controls .nxl-btn { width: 2.375rem; padding: 0; }
+    & .nxl-row-controls .nxl-btn span { display: none; }
+    & .nxl-row-controls .nxl-btn svg { width: 1.1rem; height: 1.1rem; }
+  }
+}

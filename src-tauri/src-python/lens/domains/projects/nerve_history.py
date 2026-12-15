@@ -850,24 +850,29 @@ def classify(home: Path | str, rel_path: str) -> Classification:
     exists to ask, and classify never creates one. Raises InspectionFailed
     when something could not be inspected (anything but a confirmed fact).
     """
+    return classify_revision(home, rel_path)[0]
+
+
+def classify_revision(home: Path | str, rel_path: str) -> tuple[Classification, str | None]:
+    """Return the SHA-256 from the same bounded descriptor read that admits a page."""
     reason = _string_reason(rel_path)
     if reason:
-        return Classification(False, reason)
+        return Classification(False, reason), None
     home_dir, linked, _problem = _open_home(Path(home))
     if linked:
-        return Classification(False, "link")
+        return Classification(False, "link"), None
     if home_dir is None:
-        return Classification(False, "not_regular")
+        return Classification(False, "not_regular"), None
     try:
         folder, name = rel_path.split("/")
         folder_fd, folder_reason = _open_tracked_folder(home_dir.fd, folder)
         if folder_fd is None:
-            return Classification(False, folder_reason)
+            return Classification(False, folder_reason), None
         try:
-            reason, _size, _sha, _mode = _qualify_file(folder_fd, name)
+            reason, _size, sha, _mode = _qualify_file(folder_fd, name)
         finally:
             os.close(folder_fd)
-        return Classification(reason is None, reason)
+        return Classification(reason is None, reason), sha if reason is None else None
     finally:
         os.close(home_dir.fd)
 

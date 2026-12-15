@@ -187,7 +187,7 @@ describe("Nexus public chat interface", () => {
   it("binds one navigation-only operation and acknowledges only a request", async () => {
     const { ctx, invoke } = fakeCtx();
     await plugin.activate(ctx);
-    expect(ctx.plugins.bind).toHaveBeenCalledExactlyOnceWith("lens.nexus.chat", 1, "open", expect.any(Function));
+    expect(ctx.plugins.bind).toHaveBeenCalledWith("lens.nexus.chat", 1, "open", expect.any(Function));
     const handler = vi.mocked(ctx.plugins.bind).mock.calls[0][3];
     invoke.mockClear();
     await expect(handler({ suggestedName: "alpha" }, { callerPluginId: "test.consumer", signal: new AbortController().signal, deadlineMs: 1000 })).resolves.toEqual({ status: "requested" });
@@ -198,7 +198,7 @@ describe("Nexus public chat interface", () => {
   it("does not navigate an aborted request or forward supplied identity fields", async () => {
     const { ctx } = fakeCtx();
     await plugin.activate(ctx);
-    expect(ctx.plugins.bind).toHaveBeenCalledTimes(1);
+    expect(ctx.plugins.bind).toHaveBeenCalledTimes(5);
     const handler = vi.mocked(ctx.plugins.bind).mock.calls[0][3];
     await expect(handler({}, { callerPluginId: "test.consumer", signal: AbortSignal.abort(), deadlineMs: 1000 })).rejects.toThrow();
     expect(ctx.nav.openSurface).not.toHaveBeenCalled();
@@ -388,8 +388,8 @@ describe("activate", () => {
         "nexus-thread-brief",
       ].sort(),
     );
-    expect([...bound.rail.keys()]).toEqual(["nexus-section"]);
-    expect([...bound.commands.keys()]).toEqual(["open-dashboard", "open-links"]);
+    expect([...bound.rail.keys()]).toEqual(["nexus-section", "nexus-usage-strip"]);
+    expect([...bound.commands.keys()]).toEqual(["open-dashboard", "open-links", "open-manager"]);
   });
 
   it("binds the conversation header controls through the header-right seat", () => {
@@ -1186,10 +1186,13 @@ describe("conversation", () => {
     });
     fireEvent.click(screen.getByRole("button", { name: "Send" }));
     await waitFor(() =>
-      expect(invoke).toHaveBeenCalledWith("post", {
-        thread: "core-leads",
-        message: "onward",
-      }),
+      expect(invoke).toHaveBeenCalledWith(
+        "post",
+        expect.objectContaining({
+          thread: "core-leads",
+          message: "onward",
+        }),
+      ),
     );
     expect(
       invoke.mock.calls.filter(([verb]) => verb === "thread_history"),
@@ -1656,7 +1659,7 @@ describe("conversation", () => {
     expect((clientMessageId as string).length).toBeGreaterThan(0);
   });
 
-  it("keeps session Stop beside Send while a draft waits, and Send still queues it", async () => {
+  it("switches the single session Stop/Send button with a draft, sends fresh interrupt IDs when empty, and queues on Send", async () => {
     const { ctx, bound, emitEvent, invoke } = fakeCtx({
       responses: {
         ...CONNECTED,
@@ -1703,13 +1706,9 @@ describe("conversation", () => {
         sourceEventId: "ws-turn-active",
       }),
     );
-    await composerStop();
-    fireEvent.change(input, { target: { value: "pasted next input" } });
-
-    const send = screen.getByRole("button", { name: "Send" });
     const stop = await composerStop();
     expect(stop.classList.contains("lens-composer-send")).toBe(true);
-    expect(send).not.toBe(stop);
+    expect(screen.queryByRole("button", { name: "Send" })).toBeNull();
 
     fireEvent.click(stop);
     await waitFor(() =>
@@ -1728,7 +1727,6 @@ describe("conversation", () => {
         clientClickedAtMs: expect.any(Number),
       },
     ]);
-    expect(input.value).toBe("pasted next input");
     expect(invoke.mock.calls.filter(([verb]) => verb === "prompt")).toHaveLength(0);
 
     // A second Stop is a fresh request with its own clientMessageId.
@@ -1746,13 +1744,12 @@ describe("conversation", () => {
       .map(([, args]) => (args as { clientMessageId: string }).clientMessageId);
     expect(new Set(stopIds).size).toBe(2);
 
-    await waitFor(() =>
-      expect(
-        (screen.getByRole("button", { name: "Send" }) as HTMLButtonElement)
-          .disabled,
-      ).toBe(false),
-    );
-    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    // Typing a draft switches the single slot from Stop to Send (no second button, T-1277).
+    fireEvent.change(input, { target: { value: "pasted next input" } });
+    expect(screen.queryByRole("button", { name: "Stop" })).toBeNull();
+    const send = screen.getByRole("button", { name: "Send" }) as HTMLButtonElement;
+    await waitFor(() => expect(send.disabled).toBe(false));
+    fireEvent.click(send);
     await waitFor(() =>
       expect(
         invoke.mock.calls.filter(([verb]) => verb === "prompt"),
@@ -1775,6 +1772,8 @@ describe("conversation", () => {
       ),
     ).toHaveLength(2);
     expect(input.value).toBe("");
+    // Once cleared while still working, Stop returns in the single slot.
+    await composerStop();
   });
 
   it("thread surface paints no wired Stop (LP11 scope guard)", async () => {
@@ -3816,7 +3815,7 @@ describe("conversation", () => {
 
     const bubble = document.querySelector(".lens-chat-user-text");
     expect(bubble?.textContent).toBe("carry on");
-    expect(screen.getByText("Sent")).not.toBeNull();
+    expect(screen.getByText("Sending…")).not.toBeNull();
     const expectSameBubble = () => {
       const displayed = document.querySelectorAll(".lens-chat-user-text");
       expect(displayed).toHaveLength(1);
@@ -3889,7 +3888,12 @@ describe("conversation", () => {
     expectSameBubble();
 
     transition("started", 3);
-    await screen.findByLabelText("Queue state: Dispatching");
+    // Because the message was already echoed into the transcript above,
+    // immediateSendAndDispatchClear intentionally drops the redundant
+    // "Dispatching" queue chip once execution starts.
+    await waitFor(() =>
+      expect(screen.queryByLabelText("Queue state: Dispatching")).toBeNull(),
+    );
     expectSameBubble();
 
     emitEvent(
@@ -3964,7 +3968,7 @@ describe("conversation", () => {
         },
       },
     }));
-    await screen.findByText("Delivered");
+    await screen.findByLabelText("In context");
     expectSameBubble();
     expect(screen.getByText("streaming independently").closest(".lens-chat-turn-assistant")).toBe(independentTurn);
   });

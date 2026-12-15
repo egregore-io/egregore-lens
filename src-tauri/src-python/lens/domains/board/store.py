@@ -313,22 +313,79 @@ def _find_active_in_progress_for_agent_conn(
     return _row_to_item(conn, row) if row is not None else None
 
 
-def resolve_active_ticket_at_conn(conn: Any, agent_id: str, timestamp_ms: int) -> str | None:
+def _agent_identity_aliases_conn(
+    conn: Any,
+    agent_id: str,
+    agent_name: str | None = None,
+) -> list[str]:
+    """Return candidate owner identifiers (durable ID + known name/label) for an agent."""
+    candidates: list[str] = []
+    for raw in (agent_id, agent_name or ""):
+        clean = str(raw or "").strip()
+        if clean and clean not in candidates:
+            candidates.append(clean)
+    if not candidates:
+        return []
+    # Also resolve label <-> target_id via project_runtime_links when present (T-1438 alignment).
+    try:
+        has_links = (
+            conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'project_runtime_links'"
+            ).fetchone()
+            is not None
+        )
+    except Exception:
+        has_links = False
+    if has_links:
+        try:
+            rows = conn.execute(
+                "SELECT target_id, metadata_json FROM project_runtime_links"
+            ).fetchall()
+            lowered = {c.lower() for c in candidates}
+            for target_id, meta_raw in rows:
+                tid = str(target_id or "").strip()
+                label = ""
+                if meta_raw:
+                    try:
+                        meta = json.loads(meta_raw)
+                        if isinstance(meta, dict):
+                            label = str(meta.get("label") or meta.get("name") or "").strip()
+                    except ValueError:
+                        label = ""
+                if tid and tid.lower() in lowered and label and label not in candidates:
+                    candidates.append(label)
+                elif label and label.lower() in lowered and tid and tid not in candidates:
+                    candidates.append(tid)
+        except Exception:
+            pass
+    return candidates
+
+
+def resolve_active_ticket_at_conn(
+    conn: Any,
+    agent_id: str,
+    timestamp_ms: int,
+    *,
+    agent_name: str | None = None,
+) -> str | None:
     """Resolve an agent's ONE active in_progress ticket at ``timestamp_ms`` (§10.3 Priority 5, O12).
 
-    Never guesses by ``updated_at`` when more than one ``in_progress`` item exists;
-    ambiguous multi-active state returns ``None`` so the event routes to unattributed.
+    Matches either durable ``agent_id`` or known ``agent_name`` alias, and NEVER guesses
+    by ``updated_at`` when more than one ``in_progress`` item exists; ambiguous
+    multi-active state returns ``None`` so the event routes to unattributed.
     """
-    clean_agent = (agent_id or "").strip()
-    if not clean_agent:
+    candidates = _agent_identity_aliases_conn(conn, agent_id, agent_name=agent_name)
+    if not candidates:
         return None
+    placeholders = ",".join("?" for _ in candidates)
     windows = conn.execute(
-        """
+        f"""
         SELECT DISTINCT item_id FROM board_active_windows
-        WHERE agent_id = ? AND started_at_ms <= ? AND (ended_at_ms IS NULL OR ended_at_ms >= ?)
+        WHERE LOWER(agent_id) IN ({placeholders})
+          AND started_at_ms <= ? AND (ended_at_ms IS NULL OR ended_at_ms >= ?)
         LIMIT 2
         """,
-        (clean_agent, int(timestamp_ms), int(timestamp_ms)),
+        (*[c.lower() for c in candidates], int(timestamp_ms), int(timestamp_ms)),
     ).fetchall()
     if len(windows) == 1:
         return str(windows[0][0])
@@ -337,12 +394,12 @@ def resolve_active_ticket_at_conn(conn: Any, agent_id: str, timestamp_ms: int) -
     # Fallback for legacy items already in_progress before window tracking existed:
     # strictly require ONE in_progress item (never pick by updated_at).
     legacy = conn.execute(
-        """
-        SELECT id FROM board_items
-        WHERE owner = ? AND status = 'in_progress'
+        f"""
+        SELECT DISTINCT id FROM board_items
+        WHERE LOWER(owner) IN ({placeholders}) AND status = 'in_progress'
         LIMIT 2
         """,
-        (clean_agent,),
+        tuple(c.lower() for c in candidates),
     ).fetchall()
     return str(legacy[0][0]) if len(legacy) == 1 else None
 
@@ -407,6 +464,17 @@ def _stage_board_event(
     from lens.bus import default_bus
     from lens.bus.envelope import actor as bus_actor
     from lens.bus.registry import BusRefused
+    from lens.domains.projects._agent_identity import is_durable_agent_id, resolve_agent_display_name
+
+    effective_actor = actor
+    effective_payload = payload
+    if is_durable_agent_id(actor):
+        proj_id = str(payload.get("projectId") or "").strip() or None
+        resolved_actor = resolve_agent_display_name(conn, actor, project_id=proj_id)
+        if resolved_actor != actor:
+            effective_actor = resolved_actor
+            if payload.get("actor") == actor:
+                effective_payload = {**payload, "actor": resolved_actor}
 
     now = time.time()
     at_iso = _now_iso()
@@ -414,7 +482,7 @@ def _stage_board_event(
     ev_id = _new_id("ev")
     seq = 0
     hlc = ""
-    origin_dict: dict[str, Any] = {"actor": {"kind": "user", "id": actor}}
+    origin_dict: dict[str, Any] = {"actor": {"kind": "user", "id": effective_actor}}
 
     if bus.registry.lane(board_lane.LANE) is not None:
         path = board_lane._db_path(conn)
@@ -425,9 +493,9 @@ def _stage_board_event(
                 board_lane.PUBLISHER,
                 board_lane.LANE,
                 event_type,
-                payload,
+                effective_payload,
                 key=f"item:{item_id}",
-                actor=bus_actor("user", actor or "system"),
+                actor=bus_actor("user", effective_actor or "system"),
                 cause=cause,
                 corr=corr,
                 conn=conn,
@@ -461,7 +529,7 @@ def _stage_board_event(
             cause,
             corr,
             item_id,
-            json.dumps(payload, ensure_ascii=False),
+            json.dumps(effective_payload, ensure_ascii=False),
             bus_message_id,
             now,
         ),
@@ -480,7 +548,7 @@ def _stage_board_event(
         "cause": cause,
         "corr": corr,
         "key": item_id,
-        "payload": payload,
+        "payload": effective_payload,
     }
 
 
@@ -597,6 +665,10 @@ def project_active_review_conn(conn: Any, item_id: str) -> dict[str, Any] | None
     rounds = list_review_rounds_conn(conn, item_id)
     if not rounds:
         return None
+    return _project_active_review_from_rounds(rounds)
+
+
+def _project_active_review_from_rounds(rounds: list[dict[str, Any]]) -> dict[str, Any]:
     hold_count = 0
     hold_reasons: list[str] = []
     for rnd in rounds:
@@ -614,8 +686,91 @@ def project_active_review_conn(conn: Any, item_id: str) -> dict[str, Any] | None
     return chosen
 
 
+def batch_project_active_reviews_conn(conn: Any) -> dict[str, dict[str, Any]]:
+    """Project active review summaries for every item in one SQL pass (parity with
+    ``project_active_review_conn`` without N+1 queries per ticket)."""
+    try:
+        rows = conn.execute(
+            """
+            SELECT from_id, kind, id, to_type, to_ref, to_version, state, metadata_json, created_at, updated_at
+            FROM board_links
+            WHERE kind IN ('review_round', 'reviewed_by', 'verdict')
+            ORDER BY created_at ASC, rowid ASC
+            """
+        ).fetchall()
+    except Exception:
+        return {}
+    round_rows_by_item: dict[str, list[tuple[Any, ...]]] = {}
+    reviewers: dict[tuple[str, str], str] = {}
+    verdicts: dict[tuple[str, str], tuple[str, dict[str, Any]]] = {}
+
+    for from_id, kind, lnk_id, to_type, to_ref, pin, state, meta_raw, created_at, updated_at in rows:
+        iid = str(from_id)
+        if kind == "review_round":
+            round_rows_by_item.setdefault(iid, []).append(
+                (lnk_id, to_ref, pin, state, meta_raw, created_at, updated_at)
+            )
+        elif kind == "reviewed_by" and to_type == "agent":
+            meta = json.loads(meta_raw) if meta_raw else {}
+            rref = meta.get("roundRef")
+            if rref is not None:
+                reviewers[(iid, str(rref))] = str(to_ref)
+        elif kind == "verdict" and to_type == "verdict":
+            meta = json.loads(meta_raw) if meta_raw else {}
+            rref = meta.get("roundRef")
+            if rref is not None:
+                verdicts[(iid, str(rref))] = (str(to_ref), meta)
+
+    projected: dict[str, dict[str, Any]] = {}
+    for iid, item_rounds in round_rows_by_item.items():
+        rounds: list[dict[str, Any]] = []
+        for lnk_id, round_ref, pin, state, meta_raw, created_at, updated_at in item_rounds:
+            rref = str(round_ref)
+            meta = json.loads(meta_raw) if meta_raw else {}
+            reviewer_id = reviewers.get((iid, rref)) or (str(meta.get("reviewerId") or "") or None)
+            v_entry = verdicts.get((iid, rref))
+            verdict = None
+            verdict_meta: dict[str, Any] = {}
+            if v_entry is not None:
+                verdict_meta = v_entry[1]
+                verdict = str(verdict_meta.get("verdict") or v_entry[0])
+            raw_reason = verdict_meta.get("holdReason") or verdict_meta.get("reasonTag") or verdict_meta.get("reason")
+            raw_tags = verdict_meta.get("holdReasons") or verdict_meta.get("tags")
+            reason_tags: list[str] = []
+            if isinstance(raw_tags, list):
+                for tag in raw_tags:
+                    s = str(tag or "").strip()
+                    if s and len(s) <= 48 and s not in reason_tags:
+                        reason_tags.append(s)
+            if isinstance(raw_reason, str) and raw_reason.strip():
+                s = raw_reason.strip()[:48]
+                if s not in reason_tags:
+                    reason_tags.append(s)
+            rounds.append(
+                {
+                    "linkId": str(lnk_id),
+                    "roundRef": rref,
+                    "round": int(meta.get("round") or (len(rounds) + 1)),
+                    "pin": str(pin) if pin else (str(meta.get("pin") or "") or None),
+                    "reviewerId": reviewer_id,
+                    "verdict": verdict,
+                    "holdReasons": reason_tags,
+                    "body": str(verdict_meta.get("body") or ""),
+                    "receipt": verdict_meta.get("receipt"),
+                    "repro": verdict_meta.get("repro"),
+                    "state": str(state),
+                    "createdAt": coerce_epoch_seconds_required(created_at, 0.0),
+                    "updatedAt": coerce_epoch_seconds_required(updated_at, 0.0),
+                }
+            )
+        if rounds:
+            projected[iid] = _project_active_review_from_rounds(rounds)
+    return projected
+
+
 _DOC_LINK_KINDS = frozenset(
     {
+        "documented_by",
         "documents",
         "rca",
         "brief",
@@ -1159,6 +1314,14 @@ def update_item(
                 now_ms=now_ms,
             )
 
+        from lens.domains.comments import lifecycle as comment_lifecycle
+
+        closed_discussions = comment_lifecycle.Closed()
+        was_terminal = (
+            comment_lifecycle.is_terminal(conn, "task", item_id)
+            if comment_lifecycle.usable(conn)
+            else False
+        )
         status_changed_at = now if new_status != before["status"] else before["statusChangedAt"]
         completed_at = before["completedAt"]
         if new_status == "done" and before["status"] != "done":
@@ -1202,6 +1365,8 @@ def update_item(
                 now=now,
                 completed_at=completed_at,
             )
+        if new_status != before["status"] or new_project != before["projectId"]:
+            comment_lifecycle.close_for_subject(conn, "task", item_id, was_terminal, closed_discussions)
 
         # Pick the primary declarative event type while carrying full before/after diff.
         if new_owner != before["owner"]:
@@ -1252,6 +1417,10 @@ def update_item(
     finally:
         conn.close()
     board_lane.committed()
+    if closed_discussions.revoked:
+        from lens.domains.comments import capabilities as comment_capabilities
+
+        comment_capabilities.tidy_credentials(closed_discussions.revoked)
     after["event"] = event
     if parked_item is not None:
         after["parkedItem"] = parked_item
@@ -2099,6 +2268,14 @@ def close_item(
                     allowed_closers=allowed,
                 )
 
+        from lens.domains.comments import lifecycle as comment_lifecycle
+
+        closed_discussions = comment_lifecycle.Closed()
+        was_terminal = (
+            comment_lifecycle.is_terminal(conn, "task", item_id)
+            if comment_lifecycle.usable(conn)
+            else False
+        )
         now = max(time.time(), float(before["updatedAt"]) + 0.001)
         now_ms = int(now * 1000)
         completed_val = now if target_kind == "done" else None
@@ -2125,6 +2302,7 @@ def close_item(
             now=now,
             completed_at=completed_val,
         )
+        comment_lifecycle.close_for_subject(conn, "task", item_id, was_terminal, closed_discussions)
         after = _row_to_item(conn, _select_item_row(conn, item_id))
         canonical_item: dict[str, Any] | None = None
         tbl = conn.execute(
@@ -2206,6 +2384,10 @@ def close_item(
     finally:
         conn.close()
     board_lane.committed()
+    if closed_discussions.revoked:
+        from lens.domains.comments import capabilities as comment_capabilities
+
+        comment_capabilities.tidy_credentials(closed_discussions.revoked)
     after["event"] = event
     if canonical_item is not None:
         after["canonicalItem"] = canonical_item

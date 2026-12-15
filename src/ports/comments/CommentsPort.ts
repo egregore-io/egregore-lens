@@ -375,6 +375,19 @@ export type ProjectTaskCommentThread = TaskDiscussionSummary & {
   createdAt: number;
 };
 
+/** A project-owned file thread. A Nerve page is one file discussion, counted once. */
+export type ProjectSurfaceThread = Pick<ProjectTaskCommentThread, "threadId" | "createdAt" | "count" | "latest" | "state"> & {
+  projectId: string;
+  alias: string;
+  source: "file" | "page" | "file_range" | "file_mark";
+  title: string;
+  path: string;
+  location: string;
+  thread: CommentThreadView;
+  /** Visual marks belong to the review host and have no writable generic subject. */
+  subject: Extract<CommentSubjectInput, {kind: "file" | "file_range"}> | null;
+};
+
 export type CommentThreadView = {
   id: string;
   /** Display alias `TH-<n>`. */
@@ -541,6 +554,7 @@ export interface CommentsPort {
   listProjectDecisionSummaries?(projectId: string): Promise<{ rows: DecisionDiscussionSummary[]; more: boolean }>;
   /** The key the backend files a subject's threads under (for matching changes). */
   subjectKey(subject: CommentSubjectInput): string;
+  listProjectSurfaceThreads?(projectId: string): Promise<ProjectSurfaceThread[]>;
   listThreads(
     subject: CommentSubjectInput,
     options?: { entryLimit?: number; threadLimit?: number; olderThan?: number },

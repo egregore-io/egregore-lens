@@ -199,7 +199,7 @@ describe("CommentThreads: choosing who a comment goes to", () => {
     expect(host.send.mock.calls[1][0]).toEqual(next);
   });
 
-  it("shows the selected agent's name from its own project link, with its id only on hover", async () => {
+  it("shows the selected agent's name from its own project link without exposing its raw id", async () => {
     const thread = await openCommentThread({ kind: "task", v: 1, taskId: "a1" });
     await addCommentRecipient(thread.id, {
       project_id: "p1", kind: WORKER.recipient.kind, source: WORKER.recipient.source, target_id: WORKER.recipient.targetId,
@@ -208,7 +208,12 @@ describe("CommentThreads: choosing who a comment goes to", () => {
       ...WORKER, linkId: "elsewhere", label: "Other agent", recipient: { ...WORKER.recipient, source: "other" },
     };
     const { container } = render(<CommentThreads subject={subject} delivery={delivery({ targets: [elsewhere, WORKER] })} />);
-    expect((await screen.findByTitle(WORKER.recipient.targetId)).textContent).toBe(WORKER.label);
+    const recipients = await screen.findByRole("group", { name: "Selected recipients" });
+    const chip = recipients.querySelector<HTMLElement>(".lens-chip")!;
+    expect(chip).toBeTruthy();
+    expect(chip.textContent).toBe(WORKER.label);
+    expect(chip.getAttribute("title")).toBe(WORKER.label);
+    expect(screen.queryByTitle(WORKER.recipient.targetId)).toBeNull();
     expect(container.textContent).not.toContain(WORKER.recipient.targetId);
     expect(container.textContent).not.toContain(WORKER.recipient.kind);
   });
@@ -864,7 +869,7 @@ describe("CommentThreads: sending to an agent", () => {
     await port.appendComment(thread.id, "Blocked until T-31 lands.");
     render(<CommentThreads subject={subject} port={port} />);
     const record = await screen.findByRole("listitem", { name: "Comment TH-1#1" });
-    expect(within(record).getByRole("button", { name: "T-31" })).toBeTruthy();
+    expect(await within(record).findByRole("button", { name: "T-31" })).toBeTruthy();
     expect(record.textContent).toContain("Blocked until T-31 lands.");
   });
 

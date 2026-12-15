@@ -15,6 +15,7 @@ import {
   useSyncExternalStore,
 } from "react";
 import { Clock, RotateCcw, Send, TriangleAlert } from "lucide-react";
+import { humanErrorMessage } from "@/lib/humanErrors";
 import { ChatPanel } from "@/ui/features/chat/ChatPanel";
 import { ChatMentionsContext } from "@/ui/features/chat/composer/ChatMentions";
 import { afterChatAccepted, chatMentionControl } from "../chatMentions";
@@ -2738,18 +2739,68 @@ function makeLiveConversation(ui: NexusUi) {
       };
     }, [ui]);
 
+    const hasBeenActiveRef = useRef(active);
+    const wasActiveRef = useRef(active);
+    useEffect(() => {
+      const wasActive = wasActiveRef.current;
+      wasActiveRef.current = active;
+      if (active) {
+        if (
+          !wasActive &&
+          hasBeenActiveRef.current &&
+          mode === "session" &&
+          sessionAuthority &&
+          sessionStoreReady &&
+          !sessionUnretained &&
+          !linkedSourceBlocked
+        ) {
+          ui.refreshSessionOnReveal?.(target, sessionAuthority);
+        }
+        hasBeenActiveRef.current = true;
+      }
+    }, [active, linkedSourceBlocked, mode, sessionAuthority, sessionStoreReady, sessionUnretained, target, ui]);
+
+    useEffect(() => {
+      if (
+        !active ||
+        mode !== "session" ||
+        !sessionAuthority ||
+        !sessionStoreReady ||
+        sessionUnretained ||
+        linkedSourceBlocked ||
+        typeof document === "undefined"
+      ) {
+        return;
+      }
+      const onVisibilityChange = () => {
+        if (document.visibilityState === "visible") {
+          ui.refreshSessionOnReveal?.(target, sessionAuthority);
+        }
+      };
+      document.addEventListener("visibilitychange", onVisibilityChange);
+      return () => {
+        document.removeEventListener("visibilitychange", onVisibilityChange);
+      };
+    }, [active, linkedSourceBlocked, mode, sessionAuthority, sessionStoreReady, sessionUnretained, target, ui]);
+
     const rawWithheldQueueMessageIds = useMemo(() => {
       const ids = new Set<string>();
       if (mode !== "session") return ids;
+      const trayIds = new Set<string>();
+      for (const item of queueProjection?.messages ?? []) {
+        if (item.commandId) trayIds.add(item.commandId);
+        if (item.clientMessageId) trayIds.add(item.clientMessageId);
+      }
+      const canProjectOutgoing = !linkedSourceBlocked && !sessionUnretained && !viewAs;
       for (const command of streamSnapshot.queueCommands.values()) {
         if (command.state === "started" || command.state === "completed") {
           continue;
         }
+        const dismissed = ui.sessionStream.isQueueCommandDismissed(
+          sessionLaneKey,
+          command.localProjectionId ?? command.commandId,
+        );
         if (command.state === "cancelled") {
-          const dismissed = ui.sessionStream.isQueueCommandDismissed(
-            sessionLaneKey,
-            command.localProjectionId ?? command.commandId,
-          );
           const interrupted =
             command.errorReason === "interrupted" ||
             (command.errorReason === undefined &&
@@ -2761,12 +2812,43 @@ function makeLiveConversation(ui: NexusUi) {
           if (!dismissed || interrupted) {
             continue;
           }
+          ids.add(command.commandId);
+          if (command.clientMessageId) ids.add(command.clientMessageId);
+          continue;
+        }
+        // Only withhold a canonical row when the user explicitly dismissed the
+        // unsent command, or when either sessionOutgoing actually projects a
+        // replacement bubble or the queue tray currently displays it.
+        const projectedByOutgoing =
+          canProjectOutgoing &&
+          Boolean(
+            ui.sessionOutgoing?.hasProjected(
+              sessionLaneKey,
+              command.clientMessageId ?? command.commandId,
+            ),
+          );
+        const shownInTray =
+          trayIds.has(command.commandId) ||
+          Boolean(command.clientMessageId && trayIds.has(command.clientMessageId));
+        if (!dismissed && !projectedByOutgoing && !shownInTray) {
+          continue;
         }
         ids.add(command.commandId);
         if (command.clientMessageId) ids.add(command.clientMessageId);
       }
       return ids;
-    }, [mode, sessionLaneKey, streamSnapshot.queueCommands, ui.sessionStream]);
+    }, [
+      linkedSourceBlocked,
+      mode,
+      outgoingRevision,
+      queueProjection?.messages,
+      sessionLaneKey,
+      sessionUnretained,
+      streamSnapshot.queueCommands,
+      ui.sessionOutgoing,
+      ui.sessionStream,
+      viewAs,
+    ]);
     const withheldQueueMessageIds = useStableValue(
       rawWithheldQueueMessageIds,
       sameStringSet,
@@ -3225,7 +3307,22 @@ function makeLiveConversation(ui: NexusUi) {
           rows: filterActiveCompactionTranscriptRows(
             mode === "session" && !linkedSourceBlocked && !sessionUnretained && !viewAs
               ? ui.sessionOutgoing?.project(
-                sessionLaneKey, provedRows, operator, streamSnapshot.resolvedInterruptedReplacements,
+                sessionLaneKey,
+                provedRows,
+                operator,
+                streamSnapshot.resolvedInterruptedReplacements,
+                queueProjection?.messages.length
+                  ? new Set(
+                      queueProjection.messages
+                        .filter((message) =>
+                          message.deliveryEvidence === "native_queued" ||
+                          message.deliveryEvidence === "nexus_overflow" ||
+                          message.deliveryEvidence === "reconciling",
+                        )
+                        .map((message) => message.clientMessageId?.trim())
+                        .filter((id): id is string => Boolean(id)),
+                    )
+                  : undefined,
               ) ?? provedRows
               : provedRows,
           ),
@@ -4457,8 +4554,7 @@ function makeLiveConversation(ui: NexusUi) {
                             setForceRestartState(null);
                           })
                           .catch((error: unknown) => {
-                            const msg =
-                              error instanceof Error ? error.message : String(error);
+                            const msg = humanErrorMessage(error, "Could not restart agent.");
                             setForceRestartState((prev) =>
                               prev ? { ...prev, busy: false, error: msg } : null,
                             );
@@ -4933,8 +5029,20 @@ function KeptSessionPreview({ ui, target, authority, operator }: {
     [key, ui.sessionStream],
   );
   const state = useSyncExternalStore(subscribeKeptLane, readKeptLane);
+  const outgoingRev = useSyncExternalStore(
+    ui.sessionOutgoing?.subscribe ?? NO_DELETED_SUB,
+    ui.sessionOutgoing?.getRevision ?? NO_DELETED_VERSION,
+  );
+  void outgoingRev;
   const identity = ui.resolveConversationIdentity("session", target, authority);
-  if (!identity || !state.rows.size) {
+  const canonicalRows = ui.sessionConversationRows(target, operator, authority);
+  const projectedRows = ui.sessionOutgoing?.project(
+    key,
+    canonicalRows,
+    operator,
+    state.resolvedInterruptedReplacements,
+  ) ?? canonicalRows;
+  if (!identity || (!state.rows.size && !projectedRows.length)) {
     return (
       <div
         className="nx-main"
@@ -4947,7 +5055,7 @@ function KeptSessionPreview({ ui, target, authority, operator }: {
   }
   const contract = buildNexusChatContract({
     chatPlane: ui.ctx.chatPlane!, mode: "session", target, identity, operatorName: operator,
-    rows: filterActiveCompactionTranscriptRows(ui.sessionConversationRows(target, operator, authority)), inFlight: false,
+    rows: filterActiveCompactionTranscriptRows(projectedRows), inFlight: false,
     onSubmit: async () => { throw new Error("The live session is still connecting"); },
   });
   return <div className="nx-main" data-testid="nexus-conversation">
@@ -5146,10 +5254,7 @@ function remoteDmUnreachableError(targetName: string, node: string | null): stri
 }
 
 function errorMessage(error: unknown): string {
-  if (error instanceof Error) return error.message;
-  if (typeof error === "string") return error;
-  if (error == null) return "";
-  return String(error);
+  return humanErrorMessage(error, "");
 }
 
 function useStableValue<T>(value: T, equal: (a: T, b: T) => boolean): T {
@@ -5254,6 +5359,8 @@ function sameConversationRow(
     a.outgoingStatus !== b.outgoingStatus ||
     a.outgoingReason !== b.outgoingReason ||
     a.outgoingRetryable !== b.outgoingRetryable ||
+    a.outgoingTier !== b.outgoingTier ||
+    a.outgoingRetryAfterMs !== b.outgoingRetryAfterMs ||
     a.author !== b.author ||
     a.authorKind !== b.authorKind ||
     a.sessionId !== b.sessionId ||

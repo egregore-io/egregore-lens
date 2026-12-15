@@ -1,0 +1,233 @@
+import { exportOptions } from "./exportOptions";
+import { sidecar } from "./subtitles";
+import { atFrame, committed } from "./composition";
+import { useEffect, useRef, useState } from "react";
+import type { Workspace } from "./VideoEditor";
+import type { BackendRenderRequest, VideoStorage } from "./storage";
+import { renderCut } from "./render";
+import { useMedia } from "./media";
+import sample from "../assets/context.webm?inline";
+
+export type Job = {
+  jobId?: string;
+  engine?: "ffmpeg" | "browser";
+  status: "provisioning" | "running" | "queued" | "cancelled" | "failed" | "complete";
+  revision: number;
+  progress: number;
+  stage?: string;
+  subtitles?: string;
+  mime?: string;
+  error?: string;
+  output?: string;
+};
+
+function buildBackendRequest(w: Workspace, jobId: string): { req: BackendRenderRequest; vtt?: string } {
+  const opts = exportOptions(w.project, w.range, w.cut);
+  const edits = committed(w.cut);
+  const mid = Math.floor((opts.start + opts.end) / 2);
+  const fx = atFrame(edits, mid, w.cut.sequence);
+  const vtt = sidecar(w.cut, opts);
+  const captionsMode = w.project.captions ?? "Burn in";
+  const stems: BackendRenderRequest["stems"] = {};
+  for (const track of ["Voice", "Music", "Effects"] as const) {
+    const lane = w.project.stems?.[track];
+    if (lane) stems[track] = { id: lane.id, muted: lane.muted, level: lane.level };
+  }
+  const activeLayer = edits.find((n) => n.effects?.groups.includes("Picture") || n.effects?.groups.includes("Sound"));
+  const e = activeLayer?.effects;
+  const req: BackendRenderRequest = {
+    jobId,
+    ...(w.project.media ? { mediaId: w.project.media.id } : {}),
+    width: opts.width,
+    height: opts.height,
+    fps: opts.fps,
+    start: opts.start,
+    end: opts.end,
+    clips: w.cut.sequence.clips.map((c) => ({ start: c.start, end: c.end })),
+    speed: fx.speed,
+    crop: e?.crop ?? "16:9",
+    filter: e?.filter ?? "Original",
+    contrast: e?.contrast ?? 100,
+    saturation: e?.saturation ?? 100,
+    brightness: e?.brightness ?? 100,
+    volume: Math.round(fx.volume * 100),
+    fadeIn: e?.fadeIn ?? 0,
+    fadeOut: e?.fadeOut ?? 0,
+    captionsMode,
+    ...(captionsMode === "Burn in" && vtt ? { subtitlesVtt: vtt } : {}),
+    ...(Object.keys(stems).length ? { stems } : {}),
+    duck: Boolean(fx.mix.duck),
+    reduceNoise: Boolean(fx.mix.reduceNoise),
+  };
+  return { req, vtt: captionsMode === "Sidecar" ? vtt : undefined };
+}
+
+export function useRender(
+  store: VideoStorage | undefined,
+  update: (job: Job) => void,
+  activeJob?: Job,
+) {
+  const running = useRef<AbortController>();
+  const activeJobId = useRef<string | undefined>();
+  useEffect(() => () => running.current?.abort(), []);
+
+  // Recover in-flight backend ffmpeg render job status after reload/restart.
+  useEffect(() => {
+    if (!store?.renderStatus || !activeJob?.jobId) return;
+    if (!["provisioning", "queued", "running"].includes(activeJob.status)) return;
+    if (running.current) return;
+    const ctl = new AbortController();
+    let timer: number;
+    const poll = async () => {
+      try {
+        const res = await store.renderStatus!(activeJob.jobId!);
+        if (ctl.signal.aborted) return;
+        update({
+          ...activeJob,
+          status: res.status,
+          progress: res.progress,
+          stage: res.stage,
+          output: res.output ?? activeJob.output,
+          mime: res.mime ?? activeJob.mime,
+          error: res.error,
+        });
+        if (["provisioning", "queued", "running"].includes(res.status)) {
+          timer = window.setTimeout(() => void poll(), 500);
+        }
+      } catch { /* ignore transient poll errors */ }
+    };
+    timer = window.setTimeout(() => void poll(), 300);
+    return () => { ctl.abort(); clearTimeout(timer); };
+  }, [store, activeJob?.jobId, activeJob?.status]);
+
+  async function start(w: Workspace) {
+    if (!store || !w.project.approved || running.current) return;
+    const ctl = running.current = new AbortController();
+    const { signal } = ctl;
+    const jobId = crypto.randomUUID().replace(/-/g, "").slice(0, 24);
+    activeJobId.current = jobId;
+    const useBackend = Boolean(store.renderStart && store.renderStatus);
+    const baseJob: Job = {
+      jobId,
+      engine: useBackend ? "ffmpeg" : "browser",
+      status: "queued",
+      revision: w.revision,
+      progress: 0,
+      stage: "Starting export…",
+    };
+    update(baseJob);
+
+    // Preferred path (D-76): local plugin-backend ffmpeg MP4 render with managed auto-provisioning.
+    if (useBackend && store.renderStart && store.renderStatus) {
+      try {
+        const { req, vtt } = buildBackendRequest(w, jobId);
+        let state = await store.renderStart(req);
+        update({ ...baseJob, status: state.status, progress: state.progress, stage: state.stage, error: state.error });
+        while (!signal.aborted && ["provisioning", "queued", "running"].includes(state.status)) {
+          await new Promise((r) => setTimeout(r, 400));
+          signal.throwIfAborted();
+          state = await store.renderStatus(jobId);
+          if (signal.aborted) break;
+          update({
+            ...baseJob,
+            status: state.status,
+            progress: state.progress,
+            stage: state.stage,
+            output: state.output,
+            mime: state.mime ?? "video/mp4",
+            error: state.error,
+            subtitles: state.status === "complete" ? vtt : undefined,
+          });
+        }
+      } catch (e) {
+        if (signal.aborted) {
+          if (store.renderCancel && activeJobId.current) {
+            void store.renderCancel(activeJobId.current).catch(() => {});
+          }
+          update({ ...baseJob, status: "cancelled", stage: "Cancelled" });
+        } else {
+          update({ ...baseJob, status: "failed", error: e instanceof Error ? e.message : "Export failed." });
+        }
+      } finally {
+        running.current = undefined;
+        activeJobId.current = undefined;
+      }
+      return;
+    }
+
+    // Fallback path for browser-only harnesses without Python backend.
+    let url = "";
+    try {
+      if (w.project.media) url = URL.createObjectURL(await store.getMedia(w.project.media.id, signal));
+      signal.throwIfAborted();
+      let prev = -1;
+      const options = exportOptions(w.project, w.range, w.cut);
+      const blob = await renderCut(
+        url || sample,
+        w.cut,
+        signal,
+        (n) => {
+          const progress = Math.floor(n * 100);
+          if (prev !== progress && !signal.aborted) {
+            prev = progress;
+            update({ ...baseJob, status: "running", progress });
+          }
+        },
+        !w.project.media,
+        options,
+        { store, stems: w.project.stems },
+      );
+      signal.throwIfAborted();
+      const output = await store.putMedia(blob, signal);
+      signal.throwIfAborted();
+      const subtitles = w.project.captions === "Sidecar" ? sidecar(w.cut, options) : undefined;
+      update({ ...baseJob, status: "complete", output, mime: "video/webm", progress: 100, subtitles });
+    } catch (e) {
+      update(signal.aborted ? { ...baseJob, status: "cancelled" } : { ...baseJob, status: "failed", error: e instanceof Error ? e.message : "Render failed." });
+    } finally {
+      if (url) URL.revokeObjectURL(url);
+      running.current = undefined;
+      activeJobId.current = undefined;
+    }
+  }
+
+  return {
+    start,
+    cancel: () => {
+      if (store?.renderCancel && activeJobId.current) {
+        void store.renderCancel(activeJobId.current).catch(() => {});
+      }
+      running.current?.abort();
+    },
+  };
+}
+
+export function Output({ job, store }: { job: Job; store?: VideoStorage }) {
+  const src = useMedia(store, job.output);
+  const ext = job.mime === "video/mp4" ? "mp4" : "webm";
+  const inFlight = job.status === "running" || job.status === "provisioning" || job.status === "queued";
+  return <div aria-live="polite">
+    <p>
+      v{job.revision} · {job.stage || job.status}
+      {inFlight && job.progress > 0 && ` (${job.progress}%)`}
+      {(job.error || src?.error) && ` — ${job.error || src?.error}`}
+    </p>
+    {src?.url && <>
+      <video playsInline controls src={src.url} width="100%" aria-label="Rendered output" />
+      <a style={{ display: "block" }} href={src.url} download={`cut-v${job.revision}.${ext}`}>Download video (.{ext})</a>
+      {job.subtitles && (
+        <a href={"data:text/vtt;charset=utf-8," + encodeURIComponent(job.subtitles)} download={`cut-v${job.revision}.vtt`}>
+          Download captions (.vtt)
+        </a>
+      )}
+    </>}
+  </div>;
+}
+
+export function Previous(props: { job: Job; store?: VideoStorage }) {
+  const [show, setShow] = useState(false);
+  return <details onToggle={(e) => setShow(e.currentTarget.open)}>
+    <summary>Output · v{props.job.revision}{props.job.mime === "video/mp4" ? " (.mp4)" : ""}</summary>
+    {show && <Output {...props} />}
+  </details>;
+}

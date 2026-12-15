@@ -300,7 +300,7 @@ function TicketForm({ initial, close }: {
               <label>Out of scope<input name="out_of_scope" placeholder="What can wait?" /></label>
             </details>
             <details key={scope}><summary>Assignment and planning</summary>
-              <Picks name="Priority" mark={value => <PriorityGlyph priority={value.toLowerCase() as DraftAction["priority"]} quiet />}
+              <Picks name="Priority" mark={value => <PriorityGlyph priority={value.toLowerCase() as DraftAction["priority"]} />}
                 values={["Urgent", "High", "Medium", "Low"]} selected={[PRIORITY_LABEL[priority]]}
                 onPick={value => setPriority(value.toLowerCase() as DraftAction["priority"])} />
               <label>Status<select value={plannedStatus || ""} onChange={e => setStatus(e.target.value)}>
@@ -339,10 +339,10 @@ function TicketForm({ initial, close }: {
 
 export type QuickCreate = (title: string, intent: BoardIntent) => Promise<unknown>;
 
-export function QuickAddButton({ name, open, onToggle }: { name: string; open: boolean; onToggle(): void }) {
+export function QuickAddButton({ name, label, open, onToggle }: { name: string; label?: string; open: boolean; onToggle(): void }) {
   return <button type="button" className="lens-board-quick-add-btn" aria-label={`Add a ticket to ${name}`}
     aria-expanded={open} title={`Add a ticket to ${name}`} onClick={event => { event.stopPropagation(); onToggle(); }}>
-    <Plus aria-hidden="true" size={14} />
+    <Plus aria-hidden="true" size={14} />{label}
   </button>;
 }
 

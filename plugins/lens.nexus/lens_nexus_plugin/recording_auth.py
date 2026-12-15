@@ -10,6 +10,7 @@ from collections import deque
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field, replace
 import json
+import threading
 import time
 
 import httpx
@@ -114,18 +115,21 @@ class ScopedAuth:
         self._now_ms = now_ms or (lambda: int(time.time() * 1000))
         self._monotonic = monotonic or time.monotonic
         self._mint_attempts = _MINT_ATTEMPTS if mint_attempts is None else mint_attempts
+        self._lock = threading.Lock()
         self._cache: dict[RecordingAuthScope, RecordingCredential] = {}
-        self._pending: dict[RecordingAuthScope, asyncio.Task[RecordingCredential]] = {}
+        self._pending: dict[tuple[int, RecordingAuthScope], asyncio.Task[RecordingCredential]] = {}
         self._epoch = object()
 
     def invalidate(self) -> None:
-        self._epoch = object()
-        self._cache.clear()
-        self._pending.clear()
+        with self._lock:
+            self._epoch = object()
+            self._cache.clear()
+            self._pending.clear()
 
     def invalidate_family(self, scope: RecordingAuthScope, credential: RecordingCredential) -> None:
-        if self._cache.get(scope) is credential:
-            del self._cache[scope]
+        with self._lock:
+            if self._cache.get(scope) is credential:
+                del self._cache[scope]
 
     async def _current(self, epoch: object, is_current: Callable[[], Awaitable[bool]]) -> None:
         if epoch is not self._epoch:
@@ -147,20 +151,26 @@ class ScopedAuth:
         _validate_scope(scope)
         epoch = self._epoch
         await self._current(epoch, is_current)
-        cached = self._cache.get(scope)
+        with self._lock:
+            cached = self._cache.get(scope)
         if not force_refresh and cached and cached.expires_at - self._now_ms() > 30_000:
             return cached
-        pending = self._pending.get(scope)
-        if pending is None:
-            pending = asyncio.create_task(self._acquire(scope, epoch, is_current))
-            self._pending[scope] = pending
+        running_loop = asyncio.get_running_loop()
+        pending_key = (id(running_loop), scope)
+        with self._lock:
+            pending = self._pending.get(pending_key)
+            if pending is None or pending.done() or pending.get_loop() is not running_loop:
+                pending = asyncio.create_task(self._acquire(scope, epoch, is_current))
+                self._pending[pending_key] = pending
         try:
             result = await pending
             await self._current(epoch, is_current)
             return result
         finally:
-            if pending.done() and self._pending.get(scope) is pending:
-                del self._pending[scope]
+            if pending.done():
+                with self._lock:
+                    if self._pending.get(pending_key) is pending:
+                        del self._pending[pending_key]
 
     def _reserve_mint(self) -> None:
         now = self._monotonic()
@@ -229,7 +239,8 @@ class ScopedAuth:
     async def _acquire(self, scope, epoch, is_current):
         from lens_nexus_plugin import daemon_ipc
 
-        previous = self._cache.pop(scope, None)
+        with self._lock:
+            previous = self._cache.pop(scope, None)
         local_identity = previous.local_identity if previous else None
         if previous and previous.refresh_expires_at > self._now_ms():
             # Consume before awaiting dispatch: cancellation or ambiguous failure
@@ -262,7 +273,8 @@ class ScopedAuth:
             result = self._credential(value, None)
         await self._current(epoch, is_current)
         result = replace(result, local_identity=local_identity)
-        self._cache[scope] = result
+        with self._lock:
+            self._cache[scope] = result
         return result
 
     async def _acquire_via_daemon_ipc(self, scope, epoch, is_current, payload, daemon_ipc):

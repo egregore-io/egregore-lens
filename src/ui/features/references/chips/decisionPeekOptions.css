@@ -41,3 +41,16 @@
 .lens-peek-option:disabled[aria-pressed="false"] { opacity: .6; }
 .lens-peek-recorded-answer { display: flex; align-items: center; gap: 6px; }
 .lens-peek-write-error { color: var(--lens-danger); font-size: 12px; }
+.lens-peek-outcome-status { color: var(--lens-text-muted); font-size: 12px; margin: 2px 0 0; }
+.lens-peek-outcome-error { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 2px; }
+.lens-peek-retry {
+  padding: 2px 8px;
+  border: 1px solid var(--lens-border-default);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--lens-text-primary);
+  font-size: 11px;
+  cursor: pointer;
+}
+.lens-peek-retry:hover:enabled { border-color: var(--lens-border-strong); background: var(--lens-bg-hover); }
+.lens-peek-retry:disabled { opacity: .6; cursor: default; }

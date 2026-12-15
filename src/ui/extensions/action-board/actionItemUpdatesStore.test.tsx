@@ -1,5 +1,4 @@
 // @vitest-environment jsdom
-import { OUT_OF_PROCESS_SAFETY_POLL_MS } from "@/runtime/lanes/boardLane";
 import { act, render } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { LENS_ACTION_ITEMS_REFRESH_EVENT } from "@/lib/protocol";
@@ -84,13 +83,23 @@ describe("useActionItemUpdates", () => {
     expect(latestState!.updates[0].body).toBe("Started work");
     const rendersAfterInitial = renders;
 
-    // Safety poll (T-1170 B3: was 3 s) with identical data -> listUpdates called, ZERO extra React renders
+    // Background safety polling is retired: advancing timers triggers zero unsolicited reads.
+    const callsAfterInitial = listUpdates.mock.calls.length;
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(OUT_OF_PROCESS_SAFETY_POLL_MS);
+      await vi.advanceTimersByTimeAsync(60_000);
       await Promise.resolve();
       await Promise.resolve();
     });
-    expect(listUpdates.mock.calls.length).toBeGreaterThanOrEqual(2);
+    expect(listUpdates.mock.calls.length).toBe(callsAfterInitial);
+    expect(renders).toBe(rendersAfterInitial);
+
+    // Focus refresh with identical data -> listUpdates called, ZERO extra React renders
+    await act(async () => {
+      window.dispatchEvent(new Event("focus"));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(listUpdates.mock.calls.length).toBeGreaterThanOrEqual(callsAfterInitial + 1);
     expect(renders).toBe(rendersAfterInitial);
 
     // Refresh event when backend now has a new update -> updates & re-renders

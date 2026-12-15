@@ -15,7 +15,7 @@ import {
   type NerveTemplate,
 } from "./nerveHomeApi";
 import { errorMessage } from "./planCommentStore";
-import { nerveSectionIcon } from "./ProjectSectionPage";
+import { nerveSectionIcon } from "./nerveSectionIcons";
 
 /** The template whose starter fields (ticket, bottom line) the dialog asks for. */
 const BRIEF_TEMPLATE_ID = "brief";
@@ -124,7 +124,7 @@ export function ProjectPageCreateDialog({
       <div className="lens-nerve-dialog-body">
         <div className="lens-nerve-template-grid" role="radiogroup" aria-label="Template">
           {templates.map((template) => {
-            const Icon = nerveSectionIcon(template.section ?? "");
+            const Icon = nerveSectionIcon(template.section ?? "", sections.find(s => s.id === template.section)?.icon);
             const on = template.id === templateId;
             return (
               <button

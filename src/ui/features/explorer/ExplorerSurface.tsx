@@ -1,3 +1,4 @@
+import { CompanionContent } from "@/ui/workbench/RailCompanion";
 import { routeFileOpen } from "@/ui/workbench/routing/routeFileOpen";
 import { useFilesScroll } from "./useFilesScroll";
 import {
@@ -134,6 +135,8 @@ export function ExplorerSurface({
   const leaveGuardRef = useRef<FileViewerLeaveGuard | null>(null);
   const [requestedThreadFocus, setRequestedThreadFocus] =
     useState<RequestedFileThreadFocus | null>(null);
+  const [requestedLineFocus, setRequestedLineFocus] =
+    useState<{ path: string; line: number; nonce: number } | null>(null);
   const explorer = useExplorerSurfaceState({
     associations:
       contract?.capabilities.scaffold.available === true
@@ -154,6 +157,13 @@ export function ExplorerSurface({
             nonce: options.nonce ?? Date.now(),
           });
         }
+        if (options?.line) {
+          setRequestedLineFocus({
+            path,
+            line: options.line,
+            nonce: options.nonce ?? Date.now(),
+          });
+        }
         run();
       };
       if (leaveGuardRef.current && !options?.alreadyOpen) {
@@ -166,7 +176,7 @@ export function ExplorerSurface({
     preferredScaffoldKey: FILES_SCAFFOLD_KEY,
     surfaceId,
   });
-  const { syncFileToContext, removeFileFromContext, openPaths, readingPaths } = explorer;
+  const { removeFileFromContext, openPaths, readingPaths } = explorer;
   if (phone && canChangeFace && !editorBusy && openPaths.length === 0 && !explorer.newFileTabActive &&
       !explorer.fileLoading && !explorer.activePath) {
     browsing = true;
@@ -440,7 +450,6 @@ export function ExplorerSurface({
       onOpenDefault={openDefaultPath}
       syncedPaths={syncedPaths}
       readingPaths={readingPaths}
-      onSyncFile={syncFileToContext}
       onRemoveFromContext={removeFileFromContext}
       hasFileVersions={versions.hasVersions}
       onPrefetchFileVersions={(path) => void versions.loadVersions(path)}
@@ -510,6 +519,13 @@ export function ExplorerSurface({
 
   return (
     <section className="explorer-surface" data-files-mode={browsing ? "browse" : "edit"}>
+      <CompanionContent kind="files">
+        <div className="explorer-surface"><div className="explorer-browser-scroll">
+          <ProjectFilesTree onOpenFile={openProjectFile} activePath={explorer.activePath}
+            directOpenOnTap={phone} navigation={treeNavigation} />
+          {explorer.tree ? workspaceTree : null}
+        </div></div>
+      </CompanionContent>
       <div
         ref={bodyRef}
         className="explorer-body"
@@ -561,7 +577,6 @@ export function ExplorerSurface({
           syncedPaths={syncedPaths}
           readingPaths={readingPaths}
           localhostEntries={localhostEntries}
-          onSyncFile={syncFileToContext}
           onRemoveFromContext={removeFileFromContext}
           canEditFile={explorer.canEditFile}
           fileEditWriter={explorer.fileEditWriter}
@@ -584,6 +599,7 @@ export function ExplorerSurface({
           leaveGuardRef={leaveGuardRef}
           fileComments={comments.margin}
           requestedThreadFocus={requestedThreadFocus}
+          requestedLineFocus={requestedLineFocus}
           ownerControl={comments.ownerControl}
           standaloneAgent={comments.standaloneAgent}
           ownershipBar={comments.ownershipBar}

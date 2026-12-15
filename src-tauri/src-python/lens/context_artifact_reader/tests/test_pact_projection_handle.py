@@ -32,7 +32,7 @@ def test_trace_component_and_content_reads_use_read_handle(monkeypatch):
             calls.append(("content_payload", content_id))
             return {"text": "payload text"}
 
-    monkeypatch.setattr(pp, "_open_pact_read_handle", lambda _path: Handle())
+    monkeypatch.setattr(pp, "_open_pact_read_handle", lambda _path, _branch_id=None: Handle())
 
     assert pp._trace_rows_from_pact_file("/tmp/session.pact") == [{"trace_id": "trace-1"}]
     node = pp._pact_node_by_id("/tmp/session.pact", "node-1")
@@ -109,7 +109,7 @@ def test_trace_tool_rows_follow_component_id_refs(monkeypatch):
         def close(self):
             pass
 
-    monkeypatch.setattr(pp, "_open_pact_read_handle", lambda _path: Handle())
+    monkeypatch.setattr(pp, "_open_pact_read_handle", lambda _path, _branch_id=None: Handle())
 
     rows = pp.trace_tool_rows_from_pact_file("/tmp/session.pact")
 
@@ -127,7 +127,7 @@ def test_projection_artifact_reads_current_view_from_handle(monkeypatch):
         def close(self):
             pass
 
-    monkeypatch.setattr(pp, "_open_pact_read_handle", lambda _path: Handle())
+    monkeypatch.setattr(pp, "_open_pact_read_handle", lambda _path, _branch_id=None: Handle())
 
     assert pp._read_pact_projection_artifact(Path("/tmp/session.pact"), {}) == {
         "schema": "pact.projection.v1",
@@ -185,7 +185,7 @@ def test_python_projection_uses_handle_project_for_non_empty_surfaces(
                 },
             }
 
-    monkeypatch.setattr(pp, "_open_pact_read_handle", lambda path: Handle())
+    monkeypatch.setattr(pp, "_open_pact_read_handle", lambda path, branch_id=None: Handle())
     monkeypatch.setattr(pp, "trace_tool_rows_from_pact_file", lambda *_args, **_kwargs: [])
     monkeypatch.setattr(pp, "_attach_pact_media_refs_to_projection", lambda loaded, _path: loaded)
 

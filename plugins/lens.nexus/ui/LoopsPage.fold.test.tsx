@@ -143,7 +143,7 @@ describe("Global fold on the Loops page", () => {
     render(<LoopsPage backend={backend} projectId="lens" targets={["agent:triage"]} gatewayUrl="http://127.0.0.1:7777" />);
 
     expect(await screen.findByText("Lens branch check")).toBeTruthy();
-    expect(screen.getByText("triage-stale-check")).toBeTruthy();
+    expect(screen.getByText("Stale check")).toBeTruthy();
 
     const toggle = screen.getByRole("button", { name: /^Global\b/ });
     expect(toggle.getAttribute("aria-expanded")).toBe("false");
@@ -154,14 +154,14 @@ describe("Global fold on the Loops page", () => {
     expect(panel?.hidden).toBe(true);
 
     expect(screen.queryByText("Global housekeeping")).toBeNull();
-    expect(screen.queryByText("pm-notice")).toBeNull();
+    expect(screen.queryByText("PM notice")).toBeNull();
     expect(screen.queryByText("ERP deploy check")).toBeNull();
 
     fireEvent.click(toggle);
     expect(toggle.getAttribute("aria-expanded")).toBe("true");
     expect(panel?.hidden).toBe(false);
     expect(screen.getByText("Global housekeeping")).toBeTruthy();
-    expect(screen.getByText("pm-notice")).toBeTruthy();
+    expect(screen.getByText("PM notice")).toBeTruthy();
     // Another project's explicit loop is never leaked into Global.
     expect(screen.queryByText("ERP deploy check")).toBeNull();
 
@@ -169,15 +169,15 @@ describe("Global fold on the Loops page", () => {
     expect(toggle.getAttribute("aria-expanded")).toBe("false");
     expect(toggle.textContent).toContain("2");
     expect(screen.queryByText("Global housekeeping")).toBeNull();
-    expect(screen.queryByText("pm-notice")).toBeNull();
+    expect(screen.queryByText("PM notice")).toBeNull();
 
     fireEvent.keyDown(toggle, { key: "ArrowRight" });
     expect(toggle.getAttribute("aria-expanded")).toBe("true");
-    expect(screen.getByText("pm-notice")).toBeTruthy();
+    expect(screen.getByText("PM notice")).toBeTruthy();
 
     fireEvent.keyDown(toggle, { key: "ArrowLeft" });
     expect(toggle.getAttribute("aria-expanded")).toBe("false");
-    expect(screen.queryByText("pm-notice")).toBeNull();
+    expect(screen.queryByText("PM notice")).toBeNull();
   });
 
   it("exposes machine-discovered routines under Global even when the project itself has zero loops and allows inspecting them", async () => {
@@ -193,13 +193,13 @@ describe("Global fold on the Loops page", () => {
     const toggle = screen.getByRole("button", { name: /^Global\b/ });
     expect(toggle.getAttribute("aria-expanded")).toBe("false");
     expect(toggle.textContent).toContain("1");
-    expect(screen.queryByText("pm-notice")).toBeNull();
+    expect(screen.queryByText("PM notice")).toBeNull();
 
     fireEvent.click(toggle);
-    const inspectBtn = screen.getByRole("button", { name: "Inspect pm-notice" });
+    const inspectBtn = screen.getByRole("button", { name: "Inspect PM notice" });
     expect(inspectBtn).toBeTruthy();
     fireEvent.click(inspectBtn);
-    const inspector = await screen.findByRole("complementary", { name: "Inspect pm-notice" });
+    const inspector = await screen.findByRole("complementary", { name: "Inspect PM notice" });
     expect(await within(inspector).findByText("Service started")).toBeTruthy();
     expect(invoke).toHaveBeenCalledWith("loops_history", { loopId: globalCandidate.id });
   });
@@ -227,14 +227,14 @@ describe("Global fold on the Loops page", () => {
     const second = render(<LoopsPage backend={backend} projectId="lens" targets={["agent:triage"]} />);
     const restoredToggle = await screen.findByRole("button", { name: /^Global\b/ });
     expect(restoredToggle.getAttribute("aria-expanded")).toBe("true");
-    expect(screen.getByText("pm-notice")).toBeTruthy();
+    expect(screen.getByText("PM notice")).toBeTruthy();
     second.unmount();
 
     // A different project keeps Global folded by default.
     render(<LoopsPage backend={backend} projectId="other" targets={[]} />);
     const otherToggle = await screen.findByRole("button", { name: /^Global\b/ });
     expect(otherToggle.getAttribute("aria-expanded")).toBe("false");
-    expect(screen.queryByText("pm-notice")).toBeNull();
+    expect(screen.queryByText("PM notice")).toBeNull();
   });
 
   it.each(["[]", "null", "123", "\"oops\"", "{bad json"])(
@@ -269,11 +269,11 @@ describe("Global fold on the Loops page", () => {
 
     fireEvent.click(toggle);
     expect(toggle.getAttribute("aria-expanded")).toBe("true");
-    expect(screen.getByText("pm-notice")).toBeTruthy();
+    expect(screen.getByText("PM notice")).toBeTruthy();
 
     fireEvent.click(toggle);
     expect(toggle.getAttribute("aria-expanded")).toBe("false");
-    expect(screen.queryByText("pm-notice")).toBeNull();
+    expect(screen.queryByText("PM notice")).toBeNull();
   });
 
   it("reveals matching Global rows during an active filter and restores the saved fold when cleared", async () => {
@@ -290,7 +290,7 @@ describe("Global fold on the Loops page", () => {
 
     expect(screen.getByRole("button", { name: /^Global\b/ }).getAttribute("aria-expanded")).toBe("true");
     expect(screen.getByText("Global housekeeping")).toBeTruthy();
-    expect(screen.getByText("pm-notice")).toBeTruthy();
+    expect(screen.getByText("PM notice")).toBeTruthy();
     expect(screen.queryByText("Lens branch check")).toBeNull();
 
     // Clearing the filter restores the folded preference.
@@ -303,7 +303,7 @@ describe("Global fold on the Loops page", () => {
     fireEvent.click(screen.getByRole("button", { name: /Needs attention/ }));
     expect(screen.getByRole("button", { name: /^Global\b/ }).getAttribute("aria-expanded")).toBe("true");
     expect(screen.getByText("Global housekeeping")).toBeTruthy();
-    expect(screen.queryByText("pm-notice")).toBeNull();
+    expect(screen.queryByText("PM notice")).toBeNull();
   });
 
   it("allows folding sections on the global Loops page with persistence while staying expanded by default", async () => {
@@ -312,19 +312,19 @@ describe("Global fold on the Loops page", () => {
 
     const foundToggle = await screen.findByRole("button", { name: /^Found on this machine\b/ });
     expect(foundToggle.getAttribute("aria-expanded")).toBe("true");
-    expect(screen.getByText("pm-notice")).toBeTruthy();
+    expect(screen.getByText("PM notice")).toBeTruthy();
 
     fireEvent.click(foundToggle);
     expect(foundToggle.getAttribute("aria-expanded")).toBe("false");
     expect(foundToggle.textContent).toContain("2");
-    expect(screen.queryByText("pm-notice")).toBeNull();
+    expect(screen.queryByText("PM notice")).toBeNull();
 
     first.unmount();
 
     render(<LoopsPage backend={backend} />);
     const restored = await screen.findByRole("button", { name: /^Found on this machine\b/ });
     expect(restored.getAttribute("aria-expanded")).toBe("false");
-    expect(screen.queryByText("pm-notice")).toBeNull();
+    expect(screen.queryByText("PM notice")).toBeNull();
   });
 
   it("renders available project rows immediately while the optional machine catalog read is still deferred, then reveals Global on arrival", async () => {
@@ -343,7 +343,7 @@ describe("Global fold on the Loops page", () => {
     render(<LoopsPage backend={{ invoke } as LoopsBackend} projectId="lens" targets={["agent:triage"]} />);
 
     expect(await screen.findByText("Lens branch check")).toBeTruthy();
-    expect(screen.getByText("triage-stale-check")).toBeTruthy();
+    expect(screen.getByText("Stale check")).toBeTruthy();
     expect(screen.queryByText("Reading loops…")).toBeNull();
     expect(screen.queryByRole("button", { name: /^Global\b/ })).toBeNull();
 

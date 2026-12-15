@@ -1,0 +1,209 @@
+@layer lens-features {
+  .nerve-commit-history, .nerve-commit-chip, .nerve-commit-drawer {
+    --commit-blue: color-mix(in srgb, var(--lens-project-blue) 52%, var(--lens-text-normal));
+  }
+
+  button.nerve-commit-chip {
+    display: inline-flex;
+    align-items: center;
+    vertical-align: middle;
+    gap: .375rem;
+    padding: .25rem .5rem;
+    max-width: 100%;
+    min-width: 0;
+    color: var(--commit-blue);
+    background: color-mix(in srgb, currentColor 10%, transparent);
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, currentColor 9%, transparent);
+    border: none;
+    border-radius: .44rem;
+    font: 500 var(--lens-text-micro)/1.5 var(--lens-font-mono);
+    cursor: pointer;
+    letter-spacing: 0;
+    text-align: start;
+    & span { overflow-wrap: anywhere; }
+    & svg { flex: none; }
+    &:hover { background: color-mix(in srgb, currentColor 20%, transparent); }
+    &:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
+  }
+  .nerve-commit-history {
+    container: commit-history / inline-size;
+    display: block;
+    margin: 1.65rem 0 0;
+    padding-top: 1.55rem;
+    border-top: 1px solid var(--lens-border-default);
+    color: var(--lens-text-normal);
+    font-family: var(--lens-font-ui);
+    letter-spacing: -.018em;
+    & .nerve-commit-heading {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: .5rem;
+      margin-bottom: 1rem;
+      &::before { content: "Commit history"; font-size: 1.25rem; font-weight: 620; }
+      & button {
+        display: inline-flex;
+        align-items: center;
+        gap: .4rem;
+        padding: .375rem 0;
+        border: none;
+        background: transparent;
+        color: var(--lens-text-muted);
+        font: 480 .8125rem/1.4 var(--lens-font-ui);
+        cursor: pointer;
+        &::before { content: attr(data-label); }
+        &:hover { color: var(--commit-blue); }
+      }
+    }
+    & .nerve-commit-step {
+      position: relative;
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) fit-content(42%);
+      gap: .4rem 1.25rem;
+      padding: 0 0 1.25rem 1.7rem;
+      margin-left: .25rem;
+      align-items: start;
+      &::before {
+        content: "";
+        position: absolute;
+        left: 0;
+        top: .5rem;
+        width: .6rem;
+        height: .6rem;
+        border: 1px solid var(--commit-blue);
+        border-radius: 50%;
+      }
+      &:not(:last-child)::after {
+        content: "";
+        position: absolute;
+        left: .3rem;
+        top: 1.25rem;
+        bottom: -.35rem;
+        width: 1px;
+        background: color-mix(in srgb, var(--commit-blue) 25%, transparent);
+      }
+    }
+    & .nerve-commit-prose {
+      grid-area: 1 / 1;
+      color: var(--lens-text-muted);
+      font-size: var(--lens-text-xs);
+      line-height: 1.54;
+      overflow-wrap: anywhere;
+      &::first-letter { text-transform: uppercase; }
+      &::before {
+        content: attr(data-title);
+        display: block;
+        margin-bottom: .125rem;
+        font-weight: 600;
+        font-size: var(--lens-text-sm);
+        color: var(--lens-text-normal);
+      }
+    }
+    & .nerve-commit-refs {
+      grid-area: 1 / 2;
+      display: flex;
+      justify-content: flex-end;
+      flex-wrap: wrap;
+      gap: .3125rem;
+      min-width: 0;
+    }
+    & .nerve-commit-join { display: none; }
+    @container commit-history (max-width: 33rem) {
+      & .nerve-commit-step { grid-template-columns: minmax(0, 1fr); padding-left: 1.35rem; }
+      & .nerve-commit-refs { grid-area: 2 / 1; justify-content: start; }
+      & .nerve-commit-heading::before { font-size: 1.125rem; }
+    }
+  }
+
+  .lens-dialog-frame-overlay.nerve-commit-overlay {
+    padding: .5rem;
+    place-items: stretch end;
+    background: color-mix(in srgb, var(--lens-chrome-bg) 32%, transparent);
+    grid-template-rows: minmax(0, 1fr);
+    grid-template-columns: minmax(0, 1fr);
+    & .nerve-commit-drawer {
+      width: min(26.25rem, 100%);
+      min-width: 0;
+      border-radius: 1.1rem;
+      padding: 1.375rem;
+      overflow-wrap: anywhere;
+      overscroll-behavior: contain;
+      font: 450 var(--lens-text-sm)/1.52 var(--lens-font-ui);
+      color: var(--lens-text-normal);
+      letter-spacing: -.018em;
+      & .lens-modal-titlebar {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        padding: 0;
+        border: none;
+        margin: 0 0 1rem;
+        & h2 { font-size: 1.25rem; letter-spacing: -.035em; }
+      }
+      & small, & footer { font-size: .8125rem; color: var(--lens-text-muted); }
+      & h3 { font-size: 1.0625rem; line-height: 1.26; margin: 1.125rem 0 .625rem; }
+      & code {
+        display: inline;
+        user-select: all;
+        padding: .2rem .32rem;
+        font: var(--lens-text-micro)/1.55 var(--lens-font-mono);
+        background: var(--lens-bg-hover);
+        color: color-mix(in srgb, var(--lens-warning) 68%, var(--lens-text-normal));
+        border-radius: .25rem;
+      }
+      & :is(.nerve-commit-total, .nerve-commit-file, .nerve-commit-choice, summary) {
+        display: flex;
+        gap: .7rem;
+        justify-content: space-between;
+        align-items: baseline;
+        padding: .5rem 0;
+      }
+      & .nerve-commit-file { font-size: .8125rem; }
+      & .nerve-commit-counts { flex: none; font-variant-numeric: tabular-nums; }
+      & [data-sign="+"] { color: color-mix(in srgb, var(--lens-good) 76%, var(--lens-text-normal)); }
+      & [data-sign="-"] { color: color-mix(in srgb, var(--lens-danger) 76%, var(--lens-text-normal)); }
+      & [data-sign="@"] { color: var(--commit-blue); }
+      & .nerve-commit-total, & footer, & details {
+        margin-block: 1rem .5rem;
+        border-top: 1px solid var(--lens-border-default);
+        padding-top: .875rem;
+      }
+      & summary { cursor: pointer; font-weight: 600; font-size: var(--lens-text-base); }
+      & summary::after { content: "+"; color: var(--lens-text-muted); }
+      & details[open] summary::after { content: "−"; }
+      & pre {
+        font: 400 var(--lens-font-code-size)/1.6 var(--lens-font-mono);
+        background: var(--lens-bg-primary);
+        white-space: pre-wrap;
+        overflow-wrap: anywhere;
+        padding: .875rem;
+        margin: .75rem 0 0;
+        border-radius: .625rem;
+        letter-spacing: 0;
+      }
+      & > button {
+        display: block;
+        width: 100%;
+        color: var(--commit-blue);
+        font: inherit;
+        text-align: start;
+        background: transparent;
+        cursor: pointer;
+        border: none;
+        padding: .625rem 0;
+        &:hover { color: var(--lens-text-normal); }
+        &.nerve-commit-choice { display: flex; border-bottom: 1px solid var(--lens-border-default); }
+      }
+    }
+    @media (max-width: 32rem) {
+      align-items: end;
+      padding: 0;
+      & .nerve-commit-drawer {
+        width: 100%;
+        max-height: 84dvh;
+        border-radius: 1.35rem 1.35rem 0 0;
+        padding: 1.2rem 1.2rem calc(1.2rem + env(safe-area-inset-bottom));
+      }
+    }
+  }
+}

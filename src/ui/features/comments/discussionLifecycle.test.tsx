@@ -11,6 +11,7 @@ import { installLensRuntime } from "@/runtime/LensRuntimeProvider";
 import { createTestRuntime } from "@/runtime/implementations/testRuntime";
 import {
   appendComment,
+  closeBoardItem,
   createActionDecision,
   answerActionDecision,
   openCommentThread,
@@ -49,7 +50,17 @@ async function discussion(body: string) {
 
 async function move(status: string) {
   await act(async () => {
-    await updateActionItem("a1", { status } as Partial<PersistedActionItem>);
+    if (status === "done") {
+      const current = backend.table.get("a1");
+      const result = await closeBoardItem({
+        itemId: "a1",
+        expectedProjectId: current?.egregoreProjectId ?? "p1",
+        expectedUpdatedAt: current?.updatedAt ?? 1,
+      });
+      if (!result.ok) throw new Error(result.message);
+    } else {
+      await updateActionItem("a1", { status } as Partial<PersistedActionItem>);
+    }
   });
   await flush();
 }

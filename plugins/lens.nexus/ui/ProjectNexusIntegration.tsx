@@ -109,7 +109,7 @@ import { memberPresenceMark, rosterFromCapturedSource } from "./conversationHead
 import { exactAgentSideChatTarget, exactThreadSideChatTarget } from "./exactAgentSideChat";
 import { loopTargetGateway } from "./loopsApi";
 import { LoopsPage } from "./LoopsPage";
-import { Identicon } from "./identicon";
+import { Identicon, identiconMark } from "./identicon";
 import { NEXUS_AGENT_LINK_KIND, NEXUS_THREAD_LINK_KIND, gatewaySourceProblem, refusalNotice, type Notice } from "./projectNexusLinkWrite";
 import { normalizeGatewayUrl } from "./runtimeSnapshotState";
 import type { RailConversation, RailUnreadMark, RailUnreadTracker } from "./railUnread";
@@ -969,31 +969,38 @@ export function ProjectNexusIntegrationView(props: ProjectNexusProps) {
 
   if (props.mode === "expanded") {
     if (!ui.ctx) return <p role="alert">The Nexus backend is unavailable.</p>;
+    if (props.agentLaunch?.dialogOnly) return <ProjectAgentLauncher
+      project={props.agentLaunch} projectId={projectId} ui={ui} snapshot={snapshot} pending={false}
+      {...(props.runtimeLinkActions && { actions: props.runtimeLinkActions })} />;
+    if (props.agentLaunch) return <div className="nx-project-team" key={projectId}>
+      <ProjectNexusLinksView {...props} snapshot={snapshot} agents={agents} threads={threads} />
+    </div>;
     const gateway = loopTargetGateway(snapshot);
+    const targetLabels = new Map<string, string>();
     const targets = [...agents, ...threads].flatMap(({ resolution }) => {
       if (resolution.state !== "resolved") return [];
+      if (resolution.kind === NEXUS_AGENT_LINK_KIND) {
+        targetLabels.set(`agent:${resolution.member.name}`, resolution.member.name);
+        if (resolution.member.agentId) {
+          targetLabels.set(`agent:${resolution.member.agentId}`, resolution.member.name);
+          targetLabels.set(resolution.member.agentId, resolution.member.name);
+        }
+        return [`agent:${resolution.member.name}`, ...(resolution.member.agentId ? [`agent:${resolution.member.agentId}`] : [])];
+      }
+      targetLabels.set(`thread:${resolution.thread.name}`, `#${resolution.thread.name}`);
+      return [`thread:${resolution.thread.name}`];
+    });
+    const wakeTargets = [...agents, ...threads].flatMap(({ resolution }) => {
+      if (resolution.state !== "resolved") return [];
       return resolution.kind === NEXUS_AGENT_LINK_KIND
-        ? [`agent:${resolution.member.name}`, ...(resolution.member.agentId ? [`agent:${resolution.member.agentId}`] : [])]
+        ? [`agent:${resolution.member.name}`]
         : [`thread:${resolution.thread.name}`];
     });
-    const jobs = <LoopsPage key={projectId} backend={ui.ctx.backend} projectId={projectId} targets={targets} wakeTargets={gateway ? targets : []}
+    return <LoopsPage key={projectId} backend={ui.ctx.backend} projectId={projectId} projectName={props.projectName} targets={targets} targetLabels={targetLabels} wakeTargets={gateway ? wakeTargets : []}
       gatewayUrl={snapshot.status?.gatewayUrl ?? undefined}
       onOpenAllJobs={ui.ctx.nav ? () => ui.ctx?.nav?.openSurface("nexus", { view: "loops" }, { title: "Nexus" }) : undefined} />;
-    if (!props.agentLaunch) return jobs;
-    return <div className="nx-project-team" key={projectId}>
-      <ProjectNexusLinksView {...props} snapshot={snapshot} agents={agents} threads={threads} />
-      <ProjectAgentJobs>{jobs}</ProjectAgentJobs>
-    </div>;
   }
   return <ProjectNexusLinksView {...props} snapshot={snapshot} agents={agents} threads={threads} />;
-}
-
-function ProjectAgentJobs({ children }: { children: ReactNode }) {
-  const [visible, setVisible] = useState(false);
-  return <details onToggle={event => setVisible(event.currentTarget.open)}>
-    <summary>Scheduled jobs</summary>
-    {visible && children}
-  </details>;
 }
 
 type OpenedChannelCreate = Readonly<{
@@ -2041,9 +2048,9 @@ function ProjectNexusLinksView({
                 compacting={agentCompaction.compacting}
                 compaction={agentCompaction.compaction}
                 isManager={isManager(entry)}
-                {...(agentLaunch && resolvedMember && {
-                  projectRole: isManager(entry) ? "Project manager" : roleOf(resolvedMember),
-                  onThreads: agentLaunch.onThreads,
+                {...(agentLaunch && {
+                  projectRole: isManager(entry) ? "Project manager" : resolvedMember ? roleOf(resolvedMember) : "Agent",
+                  onThreads: resolvedMember ? agentLaunch.onThreads : undefined,
                 })}
                 menuItem={projectManager?.menuItems.get(entry.link.id)}
                 agentMenuEnabled={!agentActionsDisabled && hasAgentActions}
@@ -2075,9 +2082,9 @@ function ProjectNexusLinksView({
           <h3 className="nx-project-section-title"><UserRoundCheck size={16} aria-hidden="true" /> Project manager</h3>
           {manager?.resolution.state === "resolved" && manager.resolution.kind === NEXUS_AGENT_LINK_KIND
             ? <Button variant="ghost" onClick={() => onSelect(manager.link.id)}>
-                <Identicon name={manager.resolution.member.name} className="nx-project-avatar" />
-                {manager.resolution.member.name}
+                <ProjectAgentChip name={manager.resolution.member.name} />
               </Button>
+            : manager ? <ProjectAgentChip name={storedLabel(manager.link)} />
             : !projectManager.status && <span>{agents.length ? "Choose Make PM in an agent’s menu." : "Link an agent to choose a manager."}</span>}
           {projectManager.status}
           <small>Default recipient for project task comments</small>
@@ -2213,6 +2220,18 @@ function removableHere(link: ProjectIntegrationRuntimeLink): boolean {
     link.source !== null &&
     link.provider_id === NEXUS_PLUGIN_ID &&
     link.integration_id === NEXUS_INTEGRATION_ID
+  );
+}
+
+function ProjectAgentChip({ name, waiting }: { name: string; waiting?: boolean }) {
+  return (
+    <span className="nx-project-agent-chip" style={{ "--agent-tone": identiconMark(name).color } as CSSProperties}>
+      <span className="nx-agent-ident-wrap">
+        <Identicon name={name} className="nx-project-avatar" />
+        {waiting && <span className="nx-agent-waiting-dot" aria-hidden="true" />}
+      </span>
+      <span className="nx-project-link-name">{name}</span>
+    </span>
   );
 }
 
@@ -2630,12 +2649,20 @@ const LinkedAgentRow = memo(function LinkedAgentRow({
       isManager={isManager}
       waitingRequests={waitingRequests}
     >
-      <span className="nx-agent-ident-wrap">
-        <Identicon name={label} className="nx-project-avatar" />
-        {waitingOnYou && <span className="nx-agent-waiting-dot" aria-hidden="true" />}
-      </span>
-      <span className="nx-project-link-name">{label}</span>
-      {projectRole && <small className="nx-project-row-role">{projectRole}</small>}
+      {projectRole ? (
+        <span className="nx-project-agent-summary">
+          <ProjectAgentChip name={label} waiting={waitingOnYou} />
+          <small className="nx-project-row-role">{projectRole}</small>
+        </span>
+      ) : (
+        <>
+          <span className="nx-agent-ident-wrap">
+            <Identicon name={label} className="nx-project-avatar" />
+            {waitingOnYou && <span className="nx-agent-waiting-dot" aria-hidden="true" />}
+          </span>
+          <span className="nx-project-link-name">{label}</span>
+        </>
+      )}
       {!cached && lifecycleDisplay ? (
         <span
           className={`nx-rail-lifecycle-badge nx-rail-lifecycle-badge--${lifecycleDisplay.tone}`}
@@ -2662,7 +2689,7 @@ const LinkedAgentRow = memo(function LinkedAgentRow({
           {lifecycleError}
         </span>
       ) : null}
-      {isManager && <span className="nx-project-pm" title="Project manager · Default recipient for project task comments">PM</span>}
+      {isManager && !projectRole && <span className="nx-project-pm" title="Project manager · Default recipient for project task comments">PM</span>}
       {compacting && (
         <span
           className="nx-project-compacting"

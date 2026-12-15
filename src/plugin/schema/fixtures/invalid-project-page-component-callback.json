@@ -1,0 +1,41 @@
+{
+  "name": "invalid-project-page-component-callback",
+  "folder": "lens.pageprovider",
+  "valid": false,
+  "errorContains": [
+    "[plugin-gate] lens.pageprovider",
+    "contributes.projectIntegrations[0].pageComponents",
+    ".pageComponents[0].render"
+  ],
+  "raw": {
+    "id": "lens.pageprovider",
+    "name": "Page provider",
+    "version": "1.0.0",
+    "capabilities": [],
+    "contributes": {
+      "projectIntegrations": [
+        {
+          "id": "nexus",
+          "contract": "lens.project-nexus",
+          "version": 1,
+          "title": "Agents",
+          "goToLabel": "Open",
+          "pageComponents": [
+            {
+              "id": "agent-activity",
+              "version": 1,
+              "source": "fleet",
+              "render": "fn"
+            }
+          ],
+          "fleet": {
+            "kinds": [
+              "agent"
+            ],
+            "label": "Agent"
+          }
+        }
+      ]
+    }
+  }
+}

@@ -86,6 +86,7 @@ import { ProjectReferenceScope, ReferenceScope, useReferenceScope } from "@/ui/f
 import { useProjectReferenceScope } from "@/ui/features/references/useProjectReferenceScope";
 import type { ReferenceScope as ReferenceScopeValue } from "@/ui/features/references/references";
 import { ProjectFleetLanes } from "@/ui/features/references/ProjectFleetLanes";
+import { AgentMark, ReferenceChip } from "@/ui/features/references/chips/ReferenceChip";
 import { PeekFor, ProjectPersonPeek } from "@/ui/features/references/chips/kindChips";
 import { useCommentMentions, type CommentMentionControl } from "./CommentMentions";
 
@@ -841,7 +842,7 @@ export function CommentRecipientSelection({
           <PeekFor key={recipient.id} person={{ name: recipient.label, role: "Receives this reply" }}
             scope={{ projectId: recipient.projectId, links: links ?? [] }} openOnClick>
             <span className="lens-comments-recipient-peek">
-              <Chip title={recipient.targetId}>
+              <Chip title={recipient.label}>
                 <Identicon seed={recipient.targetId} className="lens-comments-avatar" />
                 {recipient.label}
               </Chip>
@@ -971,7 +972,7 @@ export const CommentComposer = forwardRef<HTMLTextAreaElement, CommentComposerPr
  * is never shown more certain than the record says. The comment's alias is
  * the age's hover text.
  */
-export function CommentCardEntry({ entry, delivery, action }: { entry: CommentEntryView; delivery?: ReactNode; action?: ReactNode }) {
+export function CommentCardEntry({ entry, delivery, action, ticket }: { ticket?: boolean; entry: CommentEntryView; delivery?: ReactNode; action?: ReactNode }) {
   const { author } = entry;
   const text = useRef<HTMLDivElement>(null);
   const content = useRef<HTMLDivElement>(null);
@@ -992,12 +993,20 @@ export function CommentCardEntry({ entry, delivery, action }: { entry: CommentEn
   const name = author.kind === "user" ? "You" : authorName(author);
   return (
     <li className="lens-comments-card-entry" data-author={author.kind} aria-label={`Comment ${entry.alias}`}>
-      <CommentAuthorAvatar author={author} evidence={entry} openOnClick />
+      {!ticket && <CommentAuthorAvatar author={author} evidence={entry} openOnClick />}
       <div className="lens-comments-card-entry-body">
         <div className="lens-comments-card-entry-head">
           <CommentAuthorPeek author={author} evidence={entry} openOnClick>
-            <span className="lens-comments-author">{name}</span>
+            {ticket && author.kind === "agent" ? (
+              <ReferenceChip as="span" kind="agent" written={name} label={name}
+                mark={<AgentMark name={author.id || name} />} title={name} />
+            ) : (
+              <span className="lens-comments-author">
+                {ticket && <CommentAuthorAvatar author={author} />}{name}
+              </span>
+            )}
           </CommentAuthorPeek>
+          {ticket && <span className="lens-comments-card-kind">Comment</span>}
           <CommentProvenanceMark author={author} provenance={entry.provenance} />
           {(() => {
             const rel = formatCommentRelativeTime(entry.createdAt);
@@ -1009,7 +1018,7 @@ export function CommentCardEntry({ entry, delivery, action }: { entry: CommentEn
                 dateTime={isoTime(entry.createdAt)}
                 title={full ? `${full} · ${entry.alias}` : entry.alias}
               >
-                {rel}
+                {ticket ? new Date(entry.createdAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hourCycle: "h23" }) : rel}
               </time>
             );
           })()}

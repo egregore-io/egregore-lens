@@ -88,6 +88,41 @@
   background: var(--lens-bg-secondary);
 }
 
+.lens-logs-structured-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--lens-space-2);
+  border-bottom: 1px solid var(--lens-border-subtle);
+  padding: var(--lens-space-2) var(--lens-space-3);
+  background: var(--lens-bg-secondary);
+}
+
+.lens-logs-structured-input {
+  min-width: 120px;
+  max-width: 220px;
+  flex: 1 1 140px;
+  font-size: var(--lens-logs-meta-font-size);
+  font-family: var(--lens-font-mono);
+}
+
+.lens-logs-trace-chip {
+  margin-left: var(--lens-space-2);
+  padding: 0 var(--lens-space-1);
+  border: 1px solid var(--lens-border-subtle);
+  border-radius: var(--lens-radius-sm, 4px);
+  background: var(--lens-surface-inset);
+  color: var(--lens-text-muted);
+  font-family: var(--lens-font-mono);
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.lens-logs-trace-chip:hover {
+  color: var(--lens-text-primary, var(--lens-text-normal));
+  border-color: var(--lens-border-default, var(--lens-border-subtle));
+}
+
 .lens-logs-search-icon {
   flex: 0 0 auto;
   color: var(--lens-text-muted);

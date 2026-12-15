@@ -1,14 +1,14 @@
 // Shared atoms: harness badges, marks, presence — the session-type
 // visibility requirement (every author/member/card carries these).
 import type { HarnessKind } from "./model";
-import { harnessKind } from "./model";
+import { harnessKind, harnessLabel } from "./model";
 
 export function HarnessBadge({ kind }: { kind: string | null | undefined }) {
   const resolved: HarnessKind = harnessKind(kind);
   return (
     <span className={`nx-badge nx-badge-${resolved}`}>
       <i />
-      {resolved}
+      {harnessLabel(resolved)}
     </span>
   );
 }

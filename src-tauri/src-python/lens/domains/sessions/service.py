@@ -410,6 +410,7 @@ class SessionsService(CommandService):
             if not SessionMetaStore(SESSIONS_ROOT).path(session_id).exists():
                 raise RuntimeError(f"session not found: {session_id}")
             agent = resume_session_agent(session_id)
+        emit_change(app_handle, "sessions_changed", {"id": session_id, "loaded": True})
 
         return InitResult(
             agent_id=agent.agent_id,
@@ -439,9 +440,13 @@ class SessionsService(CommandService):
         from lens.runtime.egregore_adapter import bus_relay, runtime_registry
         bus_relay.attach(app_handle)
         session_id = body.session_id or self._current_session_id()
+        prev_session_id = self.store.get("current_session_id")
+        had_agent = bool(session_id and runtime_registry.agent_for(session_id) is not None)
         if session_id:
             self.store["current_session_id"] = session_id
         agent = ensure_session_agent(session_id, self.store)
+        if (session_id and session_id != prev_session_id) or not had_agent:
+            emit_change(app_handle, "sessions_changed", {"id": session_id or "", "initialized": True})
         return InitResult(
             agent_id=agent.agent_id,
             provider=agent.provider,
@@ -814,7 +819,9 @@ class SessionsService(CommandService):
             "[session] selected draft lane (epoch=%s)",
             body.navigation_epoch,
         )
-        return session_admin.clear_current_session(body)
+        result = session_admin.clear_current_session(body)
+        emit_change(app_handle, "sessions_changed", {"cleared": True})
+        return result
 
     @register_command
     async def rename_session(

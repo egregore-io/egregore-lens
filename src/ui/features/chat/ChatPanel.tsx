@@ -221,11 +221,12 @@ export function ChatPanel({
     removeItem: chatQuotes.removeItem,
     advanceItem: chatQuotes.advanceItem,
   });
-  const footerStatusNode = footerStatus ? (
+  const activeFooterStatus = phone ? undefined : footerStatus;
+  const footerStatusNode = activeFooterStatus ? (
     <FooterStatusBar
-      contract={footerStatus.contract}
-      onPagerAction={footerStatus.onPagerAction}
-      onTokenModeToggle={footerStatus.onTokenModeToggle}
+      contract={activeFooterStatus.contract}
+      onPagerAction={activeFooterStatus.onPagerAction}
+      onTokenModeToggle={activeFooterStatus.onTokenModeToggle}
     />
   ) : null;
   const identity = contract.core.identity;
@@ -441,7 +442,7 @@ export function ChatPanel({
       >
         <div
           className="lens-chat-shell-bottom-chrome-inner"
-          data-reserve-status-space={composer != null && !footerStatus ? "true" : undefined}
+          data-reserve-status-space={!phone && composer != null && !activeFooterStatus ? "true" : undefined}
         >
           {composer != null &&
           auxQuoteSlot.claimedBy === null &&
@@ -464,12 +465,12 @@ export function ChatPanel({
             </div>
           ) : null}
           {composer}
-          {footerStatus?.contract.placement === "below-composer"
+          {activeFooterStatus?.contract.placement === "below-composer"
             ? footerStatusNode
             : null}
         </div>
       </div>
-      {footerStatus?.contract.placement === "status-dock" ? (
+      {activeFooterStatus?.contract.placement === "status-dock" ? (
         <div className="lens-chat-shell-status-dock">{footerStatusNode}</div>
       ) : null}
     </PanelSurface>

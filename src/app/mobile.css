@@ -245,6 +245,8 @@ html[data-lens-phone] {
     & > :is(.lens-chat-shell-occlusion-top,.lens-chat-shell-occlusion-bottom) { display: none; }
   }
   & .lens-chat-shell-bottom-chrome-inner { padding: 0; }
+  & .lens-chat-shell-bottom-chrome-inner[data-reserve-status-space="true"] { padding-bottom: 0; }
+  & :is(.lens-chat-shell-status-bar, .lens-chat-shell-status-dock) { display: none; }
   & .lens-composer-root { padding: 8px 12px 12px; }
   & .lens-composer-auxbar { width: 100%; }
   & .lens-composer-shell {
@@ -256,21 +258,114 @@ html[data-lens-phone] {
   & .lens-composer-send-slot { margin-left: auto; }
   & .lens-composer-send { width: 44px; height: 44px; }
   & .lens-projects-rail :is(button,.lens-styled-row):not(.lens-refchip) { min-height: 40px; }
-  & [data-phone-chats] > :is(.lens-rl-nav,.lens-rl-foot,.lens-rl-head) { display: none; }
-  & [data-phone-chats] .lens-rl-body { padding: 6px 10px; }
+  /* The More drawer owns its toolbar. Keep its dock above the phone nav
+     and let only the list scroll, including on short landscape screens. */
+  & .lens-rail-shell[data-phone-more-drawer] {
+    & > .lens-files-drawer-head {
+      height: 48px;
+      padding-inline: 16px 4px;
+      font-size: 17px;
+      letter-spacing: -.025em;
+      & strong {
+        flex: 1;
+        overflow: hidden;
+        white-space: nowrap;
+        text-overflow: ellipsis;
+        font-weight: 550;
+        pointer-events: none;
+      }
+      & button { flex: none; touch-action: manipulation; }
+      & svg { width: 18px; height: 18px; stroke-width: 1.7; }
+    }
+    & > .lens-files-grip {
+      position: absolute;
+      right: 0;
+      top: 48px;
+      bottom: 64px;
+      z-index: 1;
+    }
+    & .lens-rail-merged { background: transparent; }
+    & .lens-ws-body {
+      padding-inline: 8px 24px;
+      scroll-padding-block: 8px;
+    }
+    & .lens-ws-section { margin-bottom: 8px; }
+    & .lens-ws-bar { margin-bottom: 0; }
+    & .lens-ws-bar span { background: none; }
+    & .lens-ws-bar button, & .lens-ws-tab, & .lens-ws-more-tabs {
+      min-height: 44px;
+      min-width: 44px;
+    }
+    & .lens-ws-more-tabs {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      width: 100%;
+      border: none;
+      background: transparent;
+      color: var(--lens-text-secondary);
+      font: 500 13px var(--lens-font-ui);
+    }
+    & .lens-ws-more-tabs[aria-expanded=true] svg { transform: rotate(180deg); }
+    & .lens-rl-foot { margin: 0; padding: 0 12px; border: 0; }
+    & .lens-rl-foot:not(:has(.lens-rl-footer-plugins > div > *)) { display: none; }
+    & .lens-workspace-dock {
+      padding: 6px 10px;
+      background: var(--lens-bg-primary);
+    }
+    & .lens-dock-bar {
+      padding: 4px 0;
+      border: 0;
+      box-shadow: none;
+      background: transparent;
+      gap: 6px;
+    }
+    & .lens-dock-tab { height: 44px; }
+    & .lens-dock-tab[aria-pressed=true] {
+      background: color-mix(in srgb, var(--lens-text-primary) 9%, transparent);
+    }
+    & [data-phone-chats] .lens-ws-body { padding-block: 6px; }
+  }
+  &:has([data-phone-more-drawer]) :is(.lens-phone-nav,.lens-phone-head) {
+    border-color: transparent;
+  }
+  & :is(.lens-ws-launcher,.lens-dock-menu) button { min-height: 44px; }
+  & .lens-ws-launcher {
+    width: min(90vw, 340px);
+    padding: 6px;
+    & .lens-rl-workspace { padding: 0; }
+    & .lens-rl-row {
+      touch-action: manipulation;
+      gap: 12px;
+      padding-inline: 12px;
+      font-size: 14px;
+      font-weight: 500;
+      color: var(--lens-text-primary);
+      border-radius: 10px;
+    }
+    & .lens-rl-row.is-active { background: var(--lens-surface-selected); }
+    & .lens-rl-row.is-active::before { content: none; }
+    & .lens-rl-row > svg {
+      width: 16px;
+      height: 16px;
+      stroke-width: 1.65;
+      color: var(--lens-text-secondary);
+    }
+  }
   & .lens-surface-frame-row { max-width: 100%; overflow-x: auto; }
   @media (max-height: 500px) {
     --phone-bottom: calc(45px + var(--phone-inset));
     --phone-head: 44px;
     & .lens-phone-nav button { flex-direction: row; }
-    /* A landscape rail can be shorter than its non-shrinking nav and
-       footer. Scroll them as one list rather than clipping Settings. */
-    & .lens-rail-merged:not([data-phone-chats]) { overflow-y: auto; }
-    & .lens-rail-merged:not([data-phone-chats]) .lens-rl-body { flex: none; overflow: visible; }
     & .lens-composer-root { padding-block: 2px; }
     & .lens-composer-input { min-height: 32px; max-height: 48px; }
   }
   & [role=dialog] { max-inline-size: 100vw; max-block-size: var(--mobile-height, 100dvh); }
+  & [role=dialog]:is(.lens-dock-menu,.lens-ws-launcher) {
+    max-block-size: min(var(--mobile-height, 100dvh),var(--radix-popover-content-available-height));
+    max-inline-size: var(--radix-popover-content-available-width);
+  }
 }
 
 /* T-1322. One scrollable lane below the phone title, outside chat layout. */

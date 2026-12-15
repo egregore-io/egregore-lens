@@ -22,6 +22,8 @@ import {
   createProjectPage,
   listProjectPageReads,
   listProjectPageTemplates,
+  readProjectPageReview,
+  approveProjectPage,
   markProjectPageRead,
   projectPageReadState,
   projectPageRefusalOf,
@@ -34,6 +36,18 @@ import { writeProjectDoc } from "./tauriDomains";
 import { createTauriPythonRuntime } from "./tauriPythonRuntime";
 
 const calls = () => vi.mocked(invokeBackend).mock.calls.map(([command, args]) => [command, args]);
+
+it("pins review and confirmation to the same saved bytes without passing caller identity", async () => {
+  vi.clearAllMocks();
+  const page = { project_id: "p1", kind: "plans", slug: "pilot", sha256: "a".repeat(64) };
+  const input = { ...page, approved_by: "ignored", confirmed: true as const };
+  await readProjectPageReview(input);
+  await approveProjectPage(input);
+  expect(calls()).toEqual([
+    ["projects.project_page_review", page],
+    ["projects.project_page_approve", { ...page, confirmed: true }],
+  ]);
+});
 
 describe("Nerve Center pages runtime (iteration 6)", () => {
   beforeEach(() => {
@@ -184,6 +198,23 @@ describe("Nerve Center pages runtime (iteration 6)", () => {
     expect(projectPageReadState({ path: "/a.md", sha256: "2" }, reads)).toBe("changed");
     expect(projectPageReadState({ path: "/b.md", sha256: "1" }, reads)).toBe("changed");
     expect(projectPageReadState({ path: "/c.md", sha256: "1" }, reads)).toBe("new");
+  });
+
+  it("passes project evidence, release and revision through the native review port", async () => {
+    const projects = createTauriPythonRuntime().projects;
+    const scope = { project_id: "p1", release: "2", feature: "Identity" };
+    const review = {
+      ...scope, candidate_id: "a".repeat(64), expected_revision: "b".repeat(64),
+      action: "merge", merge_into: "c".repeat(64), confirmed: true,
+    } as const;
+    await projects.readPageCoverage(scope);
+    await projects.readProjectKnowledge(scope);
+    await projects.reviewProjectKnowledge(review);
+    expect(calls()).toEqual([
+      ["projects.project_page_coverage", scope],
+      ["projects.project_knowledge", scope],
+      ["projects.project_knowledge_review", review],
+    ]);
   });
 
   it("exposes every page call on the projects runtime", () => {

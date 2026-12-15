@@ -110,6 +110,21 @@ from lens_nexus.models.hook_requests import (
     HookWire,
 )
 from lens_nexus.transport.hook_requests import read_hook_response, send_hook_reply
+from lens_nexus.transport.observability import configure_transport_observability
+
+
+def _install_transport_observability() -> None:
+    try:
+        from lens.trace_context import emit_lens_nexus_event, inject_trace_header
+    except Exception:
+        return
+    configure_transport_observability(
+        inject_trace_header=inject_trace_header,
+        emit_event=emit_lens_nexus_event,
+    )
+
+
+_install_transport_observability()
 from lens_nexus_plugin.hook_rule_commands import RuleGateway, RuleId, RuleList, RuleResult, RuleToggle, apply_offer, management_scope
 from lens_nexus_plugin.hook_watches import HookWatchRegistry
 from lens_nexus_plugin.global_permissions import GlobalPermissions, GlobalPermissionScope, permission_denied, read_permissions
@@ -128,7 +143,13 @@ from lens_nexus.resources.agents import (
     is_agent_not_found_error,
     require_lifecycle_result,
 )
-from lens_nexus_plugin.submission_recovery import SubmissionConflict, SubmissionJournal, dismissal_viewer, submission_scope
+from lens_nexus_plugin.submission_recovery import (
+    SubmissionConflict,
+    SubmissionJournal,
+    dismissal_viewer,
+    submission_scope,
+    submission_viewer,
+)
 from lens_nexus_plugin.channel_history import (
     CHANNEL_HISTORY_LIMIT, ChannelHistoryStore, channel_viewer, encode_cursor, is_after,
 )
@@ -1172,8 +1193,22 @@ class _IntegrationTransport:
 _LINK_ADMIN_ALLOWED_METHODS = frozenset({"GET", "POST", "PUT", "PATCH", "DELETE"})
 
 
-def _is_link_admin_path(normalized: str) -> bool:
-    return (
+_ACCOUNT_ADMIN_PATCH_RE = re.compile(
+    r"^/api/v1/accounts/[A-Za-z0-9][A-Za-z0-9_-]*/label$"
+)
+_ACCOUNT_ADMIN_POST_RE = re.compile(
+    r"^/api/v1/(?:"
+    r"accounts/[A-Za-z0-9][A-Za-z0-9_-]*/(?:pause|resume|refresh-usage)"
+    r"|identities/[A-Za-z0-9][A-Za-z0-9_-]*/accounts/attach"
+    r")$"
+)
+_ACCOUNT_ADMIN_DELETE_RE = re.compile(
+    r"^/api/v1/identities/[A-Za-z0-9][A-Za-z0-9_-]*/accounts/[A-Za-z0-9][A-Za-z0-9_-]*$"
+)
+
+
+def _is_link_admin_path(normalized: str, method: str = "GET") -> bool:
+    if (
         normalized == "/api/v1/links"
         or normalized.startswith("/api/v1/links/")
         or normalized == "/api/v1/devices"
@@ -1182,7 +1217,15 @@ def _is_link_admin_path(normalized: str) -> bool:
         or normalized == "/api/v1/admin/settings/agent-memory"
         or normalized == "/api/v1/device-auth/info"
         or normalized == "/api/login"
-    )
+    ):
+        return True
+    if method == "PATCH" and _ACCOUNT_ADMIN_PATCH_RE.fullmatch(normalized):
+        return True
+    if method == "POST" and _ACCOUNT_ADMIN_POST_RE.fullmatch(normalized):
+        return True
+    if method == "DELETE" and _ACCOUNT_ADMIN_DELETE_RE.fullmatch(normalized):
+        return True
+    return False
 
 
 def _validate_link_admin_request(
@@ -1214,9 +1257,9 @@ def _validate_link_admin_request(
             "Gateway link transport refused encoded path traversal", kind="user"
         )
     normalized = posixpath.normpath(path)
-    if not _is_link_admin_path(normalized):
+    if not _is_link_admin_path(normalized, method):
         raise PluginCommandError(
-            "Gateway link transport restricted to /api/v1/links, /api/v1/devices, /api/v1/admin/settings/remote-access, and /api/v1/admin/settings/agent-memory",
+            "Gateway link transport restricted to /api/v1/links, /api/v1/devices, /api/v1/admin/settings/remote-access, /api/v1/admin/settings/agent-memory, and account mutations",
             kind="user",
         )
     if outgoing_url is not None:
@@ -1233,9 +1276,9 @@ def _validate_link_admin_request(
                 "Gateway link transport refused path traversal", kind="user"
             )
         final_norm = posixpath.normpath(outgoing_url.path)
-        if not _is_link_admin_path(final_norm):
+        if not _is_link_admin_path(final_norm, method):
             raise PluginCommandError(
-                "Gateway link transport restricted to /api/v1/links, /api/v1/devices, /api/v1/admin/settings/remote-access, and /api/v1/admin/settings/agent-memory",
+                "Gateway link transport restricted to /api/v1/links, /api/v1/devices, /api/v1/admin/settings/remote-access, /api/v1/admin/settings/agent-memory, and account mutations",
                 kind="user",
             )
 
@@ -1340,6 +1383,12 @@ class _LinkAdminTransport:
         if self._explicit_auth is not None and method in ("POST", "PUT", "PATCH", "DELETE"):
             self._backend._require_csrf_for_cookie_writes(self._gateway)
         headers = self._headers()
+        try:
+            from lens.trace_context import inject_trace_header
+
+            headers = inject_trace_header(headers)
+        except Exception:
+            pass
         expected_headers = httpx.Headers(headers)
 
         async def _on_request(request: httpx.Request) -> None:
@@ -1471,6 +1520,8 @@ class NexusBackend:
             tuple[str, str | None, str | None, str | None], Nexus
         ] = {}
         self._http_pool: dict[tuple[Any, ...], httpx.AsyncClient] = {}
+        self._http_pool_loops: dict[int, weakref.ref[asyncio.AbstractEventLoop]] = {}
+        self._http_pool_loop_ids: dict[int, int] = {}
         self._portable_scope = None
         self._session_source_generation = self._observers.source_generation
         self._recording_auth = RecordingAuth()
@@ -1481,6 +1532,7 @@ class NexusBackend:
         self._control_auth_loop: asyncio.AbstractEventLoop | None = None
         self._control_auth_refresh_inflight = False
         self._control_auth_refresh_lock = threading.Lock()
+        self._control_auth_proactive_timer: asyncio.TimerHandle | None = None
         self._last_control_bearer: tuple[RecordingAuthScope, str] | None = None
         self._last_control_proof = None
         self._observers.set_on_auth_error(self._schedule_local_operator_auth_refresh)
@@ -1533,6 +1585,7 @@ class NexusBackend:
         if retire_control and hasattr(self, "_recording_auth"):
             self._recording_auth.invalidate()
         if retire_control and hasattr(self, "_control_auth"):
+            self._cancel_proactive_control_auth_refresh()
             self._control_auth.invalidate()
             self._control_scope = None
             self._control_auth_error = None
@@ -1663,8 +1716,121 @@ class NexusBackend:
             with self._control_auth_refresh_lock:
                 self._control_auth_refresh_inflight = False
 
+    def _cancel_proactive_control_auth_refresh(self) -> None:
+        timer = getattr(self, "_control_auth_proactive_timer", None)
+        self._control_auth_proactive_timer = None
+        if timer is not None:
+            try:
+                timer.cancel()
+            except Exception:  # noqa: BLE001
+                pass
+
+    def _has_active_local_operator_streams(self, gateway: str) -> bool:
+        target = gateway.rstrip("/")
+        observers = getattr(self, "_observers", None)
+        readers = getattr(observers, "_readers", None)
+        if isinstance(readers, dict):
+            for reader in list(readers.values()):
+                if str(getattr(reader, "_base_url", "")).rstrip("/") == target:
+                    return True
+        fleet = getattr(self, "_fleet", None)
+        if fleet is not None and str(getattr(fleet, "base_url", "")).rstrip("/") == target:
+            return True
+        return False
+
+    def _schedule_proactive_control_auth_refresh(
+        self,
+        scope: RecordingAuthScope,
+        *,
+        lead_ms: int = 60_000,
+    ) -> None:
+        """Schedule a single proactive bearer rotation before expiry so active
+        ObserveReaders refresh in-band instead of dropping with 401 (T-1342)."""
+        self._cancel_proactive_control_auth_refresh()
+        if (
+            self._has_explicit_credentials()
+            or self._control_auth_stopped
+            or self._control_scope != scope
+        ):
+            return
+        expires_at = self._control_auth.expires_at(scope)
+        if expires_at is None:
+            return
+        loop = getattr(self, "_control_auth_loop", None)
+        if loop is None or loop.is_closed() or not loop.is_running():
+            return
+        remaining_ms = expires_at - self._control_auth._now_ms() - lead_ms
+        delay_s = max(1.0, remaining_ms / 1000.0)
+        generation = self._session_source_generation
+        try:
+            self._control_auth_proactive_timer = loop.call_later(
+                delay_s,
+                self._on_proactive_control_auth_timer,
+                scope,
+                generation,
+            )
+        except RuntimeError:
+            self._control_auth_proactive_timer = None
+
+    def _on_proactive_control_auth_timer(
+        self,
+        scope: RecordingAuthScope,
+        source_generation: str,
+    ) -> None:
+        self._control_auth_proactive_timer = None
+        if (
+            source_generation != self._session_source_generation
+            or self._has_explicit_credentials()
+            or self._control_auth_stopped
+            or self._control_scope != scope
+        ):
+            return
+        if not self._has_active_local_operator_streams(scope.gateway):
+            return
+        with self._control_auth_refresh_lock:
+            if self._control_auth_refresh_inflight:
+                return
+            self._control_auth_refresh_inflight = True
+        try:
+            asyncio.create_task(
+                self._proactive_refresh_local_operator_auth(scope, source_generation)
+            )
+        except RuntimeError:
+            with self._control_auth_refresh_lock:
+                self._control_auth_refresh_inflight = False
+
+    async def _proactive_refresh_local_operator_auth(
+        self,
+        scope: RecordingAuthScope,
+        source_generation: str,
+    ) -> None:
+        try:
+            if (
+                source_generation != self._session_source_generation
+                or self._has_explicit_credentials()
+                or self._control_auth_stopped
+                or self._control_scope != scope
+            ):
+                return
+            current_scope = await self._recording_auth_scope()
+            if (
+                current_scope != scope
+                or source_generation != self._session_source_generation
+                or self._has_explicit_credentials()
+            ):
+                return
+            await self._ensure_local_operator_auth(
+                (scope.gateway, scope.source), force_refresh=True
+            )
+        except Exception:  # noqa: BLE001 — background refresh must not crash loop
+            logger.debug("proactive local-operator auth refresh failed", exc_info=True)
+        finally:
+            with self._control_auth_refresh_lock:
+                self._control_auth_refresh_inflight = False
+
     def close(self) -> None:
         """Cancel all pending compact timers/bookkeeping and stop observers."""
+        self._cancel_proactive_control_auth_refresh()
         for cid in list(getattr(self, "_compact_pending", ())):
             self._pop_compact_pending(cid)
         observers = getattr(self, "_observers", None)
@@ -2147,6 +2313,7 @@ class NexusBackend:
             except RuntimeError:
                 pass
         if self._has_explicit_credentials():
+            self._cancel_proactive_control_auth_refresh()
             if self._control_scope is not None:
                 self._control_auth.invalidate()
                 self._control_scope = None
@@ -2248,6 +2415,7 @@ class NexusBackend:
                     renewal = (NexusAuth(gateway=scope.gateway, bearer=rotated_from),
                                NexusAuth(gateway=scope.gateway, bearer=new_bearer))
                 self._rotate_local_operator_clients(scope.gateway, new_bearer, renewal=renewal)
+            self._schedule_proactive_control_auth_refresh(scope)
 
     async def _check_control_scope(self, scope: RecordingAuthScope, bearer: str) -> None:
         if (self._has_explicit_credentials() or scope != self._control_scope
@@ -2256,6 +2424,7 @@ class NexusBackend:
             raise PluginCommandError("Gateway control scope changed before dispatch", kind="user")
 
     def _reject_control_auth(self, status: int) -> None:
+        self._cancel_proactive_control_auth_refresh()
         self._control_auth.invalidate()
         self._last_control_bearer = None
         self._last_control_proof = None
@@ -2500,7 +2669,8 @@ class NexusBackend:
             self._control_scope != scope or self._scoped_bearer(url) != bearer
         ):
             raise PluginCommandError("Gateway control HTTP scope changed during client resolution", kind="user")
-        loop_id = id(asyncio.get_running_loop())
+        running_loop = asyncio.get_running_loop()
+        loop_id = id(running_loop)
         pool_key = (
             loop_id,
             generation,
@@ -2511,6 +2681,7 @@ class NexusBackend:
         pool = getattr(self, "_http_pool", None)
         if pool is None:
             pool = self._http_pool = {}
+        self._prune_dead_loop_clients()
         cached = pool.get(pool_key)
         if cached is not None and not cached.is_closed:
             if str(cached.base_url).rstrip("/") == url.rstrip("/"):
@@ -2528,9 +2699,84 @@ class NexusBackend:
             oldest_key = next(iter(pool))
             evicted = pool.pop(oldest_key, None)
             if evicted is not None:
-                self._retire_pooled_client(evicted)
+                self._retire_pooled_client(evicted, pool_loop_id=oldest_key[0] if oldest_key else None)
         pool[pool_key] = client
+        loops = getattr(self, "_http_pool_loops", None)
+        if loops is None:
+            loops = self._http_pool_loops = {}
+        loops[id(client)] = weakref.ref(running_loop)
+        loop_ids = getattr(self, "_http_pool_loop_ids", None)
+        if loop_ids is None:
+            loop_ids = self._http_pool_loop_ids = {}
+        loop_ids[id(client)] = loop_id
         return client, url
+
+    def _prune_dead_loop_clients(self) -> None:
+        """Drop pool entries whose owning event loop has closed or been collected."""
+        pool = getattr(self, "_http_pool", None)
+        if not pool:
+            return
+        loops = getattr(self, "_http_pool_loops", None)
+        if not loops:
+            return
+        inflight = getattr(self, "_http_pool_inflight", None)
+        retired = getattr(self, "_http_pool_retired", None)
+        loop_ids = getattr(self, "_http_pool_loop_ids", None)
+        for key, client in list(pool.items()):
+            cid = id(client)
+            owner_ref = loops.get(cid)
+            if owner_ref is None:
+                continue
+            owner_loop = owner_ref()
+            if owner_loop is None or owner_loop.is_closed():
+                pool.pop(key, None)
+                loops.pop(cid, None)
+                if loop_ids is not None:
+                    loop_ids.pop(cid, None)
+                if inflight is not None:
+                    inflight.pop(cid, None)
+                if retired is not None:
+                    retired.discard(cid)
+
+    def _schedule_pooled_client_close(
+        self, client: httpx.AsyncClient, *, pool_loop_id: int | None = None
+    ) -> None:
+        """Schedule ``client.aclose()`` only on the client's own live event loop."""
+        if client.is_closed:
+            return
+        cid = id(client)
+        loops = getattr(self, "_http_pool_loops", None)
+        owner_ref = loops.pop(cid, None) if loops is not None else None
+        loop_ids = getattr(self, "_http_pool_loop_ids", None)
+        recorded_loop_id = loop_ids.pop(cid, None) if loop_ids is not None else None
+        effective_loop_id = recorded_loop_id if recorded_loop_id is not None else pool_loop_id
+
+        if owner_ref is not None:
+            owner_loop = owner_ref()
+            if owner_loop is None or owner_loop.is_closed():
+                return
+            try:
+                running = asyncio.get_running_loop()
+            except RuntimeError:
+                running = None
+            if running is owner_loop:
+                owner_loop.create_task(client.aclose())
+            elif owner_loop.is_running():
+                try:
+                    owner_loop.call_soon_threadsafe(owner_loop.create_task, client.aclose())
+                except RuntimeError:
+                    pass
+            return
+
+        try:
+            running = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+        if running.is_closed():
+            return
+        if effective_loop_id is not None and effective_loop_id != id(running):
+            return
+        running.create_task(client.aclose())
 
     def _acquire_pooled_client_lease(self, client: httpx.AsyncClient) -> None:
         inflight = getattr(self, "_http_pool_inflight", None)
@@ -2552,15 +2798,11 @@ class NexusBackend:
         retired = getattr(self, "_http_pool_retired", None)
         if retired is not None and cid in retired:
             retired.discard(cid)
-            if not client.is_closed:
-                try:
-                    loop = asyncio.get_running_loop()
-                    if not loop.is_closed():
-                        loop.create_task(client.aclose())
-                except RuntimeError:
-                    pass
+            self._schedule_pooled_client_close(client)
 
-    def _retire_pooled_client(self, client: httpx.AsyncClient) -> None:
+    def _retire_pooled_client(
+        self, client: httpx.AsyncClient, *, pool_loop_id: int | None = None
+    ) -> None:
         """Close an evicted/cleared pooled client once any active borrower releases it."""
         if client.is_closed:
             return
@@ -2572,12 +2814,7 @@ class NexusBackend:
                 retired = self._http_pool_retired = set()
             retired.add(cid)
             return
-        try:
-            loop = asyncio.get_running_loop()
-            if not loop.is_closed():
-                loop.create_task(client.aclose())
-        except RuntimeError:
-            pass
+        self._schedule_pooled_client_close(client, pool_loop_id=pool_loop_id)
 
     def _evict_pooled_client(self, client: httpx.AsyncClient) -> None:
         """Drop only this failed pooled client entry without closing unrelated in-flight clients."""
@@ -2587,16 +2824,16 @@ class NexusBackend:
         for key, entry in list(pool.items()):
             if entry is client:
                 pool.pop(key, None)
-                self._retire_pooled_client(entry)
+                self._retire_pooled_client(entry, pool_loop_id=key[0] if key else None)
 
     def _clear_http_pool(self) -> None:
         pool = getattr(self, "_http_pool", None)
         if not pool:
             return
-        clients = list(pool.values())
+        items = list(pool.items())
         pool.clear()
-        for client in clients:
-            self._retire_pooled_client(client)
+        for key, client in items:
+            self._retire_pooled_client(client, pool_loop_id=key[0] if key else None)
 
     async def _get(
         self,
@@ -2642,9 +2879,21 @@ class NexusBackend:
         )
         async def _dispatch(http_client: httpx.AsyncClient) -> httpx.Response:
             _check_source_generation("before dispatch")
+            trace_hdrs: dict[str, str] = {}
+            try:
+                from lens.trace_context import inject_trace_header
+
+                trace_hdrs = inject_trace_header({})
+            except Exception:
+                trace_hdrs = {}
             if captured_scope is not None:
                 gateway, auth = captured_scope
-                outgoing = http_client.build_request("GET", path, params=params or {})
+                outgoing = http_client.build_request(
+                    "GET",
+                    path,
+                    params=params or {},
+                    **({"headers": trace_hdrs} if trace_hdrs else {}),
+                )
                 expected_url = httpx.URL(gateway.rstrip("/") + path).copy_merge_params(params or {})
                 expected_headers = httpx.Headers(auth.headers_for(gateway, anonymous=anonymous))
                 if outgoing.url != expected_url or any(
@@ -2656,7 +2905,11 @@ class NexusBackend:
                 _check_source_generation("before dispatch")
                 # Send the inspected immutable request, without a second ambient header/URL build.
                 return await http_client.send(outgoing, auth=None, follow_redirects=False)
-            return await http_client.get(path, params=params or {})
+            return await http_client.get(
+                path,
+                params=params or {},
+                **({"headers": trace_hdrs} if trace_hdrs else {}),
+            )
         try:
             if pooled:
                 self._acquire_pooled_client_lease(client)
@@ -4159,10 +4412,17 @@ class NexusBackend:
                 timing = current_send.get() if path == "/api/v1/messages" else None
                 if timing:
                     timing.emit("submit")
+                req_headers = dict(headers) if headers else {}
+                try:
+                    from lens.trace_context import inject_trace_header
+
+                    req_headers = inject_trace_header(req_headers)
+                except Exception:
+                    pass
                 response = await client.post(
                     path,
                     json=payload,
-                    **({"headers": headers} if headers else {}),
+                    **({"headers": req_headers} if req_headers else {}),
                     **({"timeout": timeout_s} if timeout_s is not None else {}),
                 )
         except httpx.HTTPError as err:
@@ -4200,7 +4460,18 @@ class NexusBackend:
         try:
             async with client:
                 self._check_captured_http_auth(client, url, captured_scope)
-                response = await client.patch(path, json=payload)
+                req_headers: dict[str, str] = {}
+                try:
+                    from lens.trace_context import inject_trace_header
+
+                    req_headers = inject_trace_header({})
+                except Exception:
+                    pass
+                response = await client.patch(
+                    path,
+                    json=payload,
+                    **({"headers": req_headers} if req_headers else {}),
+                )
         except httpx.HTTPError as err:
             _invalidate_gateway_health(url)  # contract §2: failure invalidates
             raise PluginCommandError(
@@ -4248,7 +4519,18 @@ class NexusBackend:
                 self._check_captured_http_auth(client, url, captured_scope)
                 if dispatch_guard is not None:
                     dispatch_guard()
-                response = await client.delete(path, params=params or {})
+                req_headers: dict[str, str] = {}
+                try:
+                    from lens.trace_context import inject_trace_header
+
+                    req_headers = inject_trace_header({})
+                except Exception:
+                    pass
+                response = await client.delete(
+                    path,
+                    params=params or {},
+                    **({"headers": req_headers} if req_headers else {}),
+                )
         except httpx.HTTPError as err:
             _invalidate_gateway_health(url)  # contract §2: failure invalidates
             raise PluginCommandError(
@@ -5334,6 +5616,12 @@ class NexusBackend:
             return NexusPromptRejection(sessionId=body.session_id,
                 clientMessageId=client_message_id, error=str(error))
         except Exception:
+            logger.exception(
+                "nexus.prompt local submission preparation failed for agent=%s session=%s client_message_id=%s",
+                body.agent_id,
+                body.session_id,
+                client_message_id,
+            )
             return NexusPromptRejection(sessionId=body.session_id,
                 clientMessageId=client_message_id,
                 error="Local submission preparation failed; no input was enqueued.")
@@ -5366,11 +5654,29 @@ class NexusBackend:
                 clientMessageId=client_message_id, sourceGeneration=source_generation,
             )
 
-    def _submission_scope(self, gateway: str) -> str:
+    def _submission_credential_scope(self, gateway: str) -> str:
         cookie, csrf = self._scoped_pair(gateway)
         return submission_scope(gateway, NexusAuth(
             bearer=self._scoped_bearer(gateway), human_cookie=cookie,
             csrf_token=csrf, gateway=gateway))
+
+    def _submission_scope(self, gateway: str) -> str:
+        """Who a submission inspection belongs to: this Gateway and its operator.
+
+        Like ``_dismissal_viewer``, the proved local operator (name and project)
+        keeps one stable inspection scope across restarts and token rotation so
+        pending rows stay reconcilable instead of leaking across ephemeral token
+        digests. Explicit credentials, or an operator whose identity is not
+        proved, keep the narrower credential digest. Never exposed.
+        """
+        scope = getattr(self, "_control_scope", None)
+        if (not self._has_explicit_credentials() and scope is not None
+                and scope.gateway.rstrip("/") == gateway.rstrip("/")
+                and scope.generation == self._session_source_generation):
+            identity = self._control_auth.identity(scope)
+            if identity is not None:
+                return submission_viewer(gateway, ["local-operator", identity[0], identity[1]])
+        return self._submission_credential_scope(gateway)
 
     def _dismissal_viewer(self, gateway: str) -> str:
         """Who a dismissal belongs to: this Gateway and its operator.
@@ -5387,7 +5693,7 @@ class NexusBackend:
             identity = self._control_auth.identity(scope)
             if identity is not None:
                 return dismissal_viewer(gateway, ["local-operator", identity[0], identity[1]])
-        return dismissal_viewer(gateway, ["credentials", self._submission_scope(gateway)])
+        return dismissal_viewer(gateway, ["credentials", self._submission_credential_scope(gateway)])
 
     async def queue_dismiss(
         self, body: NexusQueueDismissArgs, app_handle: "AppHandle"
@@ -5883,11 +6189,20 @@ class NexusBackend:
             return NexusPromptOutcome(disposition="ack_pending_uncertain",
                 sessionId=body.session_id, clientMessageId=client_message_id,
                 sourceGeneration=generation)
-        except Exception as error:
+        except PluginCommandError as error:
             return NexusPromptRejection(sessionId=body.session_id,
                 clientMessageId=client_message_id,
-                error=str(error) if isinstance(error, PluginCommandError) else
-                "Local redirect preparation failed; no input was enqueued.")
+                error=str(error))
+        except Exception:
+            logger.exception(
+                "nexus.steer local redirect preparation failed for agent=%s session=%s client_message_id=%s",
+                body.agent_id,
+                body.session_id,
+                client_message_id,
+            )
+            return NexusPromptRejection(sessionId=body.session_id,
+                clientMessageId=client_message_id,
+                error="Local redirect preparation failed; no input was enqueued.")
         try:
             result = await self._steer_attempt(
                 body.model_copy(update={"client_message_id": client_message_id}), app_handle,
@@ -6580,7 +6895,9 @@ class NexusBackend:
                 reader_ref = weakref.ref(reader)
             except TypeError:
                 reader_ref = None
+        written = False
         def _apply() -> None:
+            nonlocal written
             now = time.monotonic()
             expired = [
                 cid
@@ -6607,11 +6924,54 @@ class NexusBackend:
                 "reader_ref": reader_ref if reader_ref is not None else (existing.get("reader_ref") if existing else None),
             }
             dispositions.move_to_end(client_command_id)
+            written = True
         if lock is None:
             _apply()
         else:
             with lock:
                 _apply()
+        if written:
+            self._publish_compact_settled(
+                client_command_id,
+                state,
+                session_id=session_id,
+                agent_id=agent_id,
+                error=error,
+            )
+
+    def _publish_compact_settled(
+        self,
+        client_command_id: str,
+        state: str,
+        *,
+        session_id: str | None = None,
+        agent_id: str | None = None,
+        error: str | None = None,
+    ) -> None:
+        if state not in ("done", "refused", "uncertain", "unsubmitted"):
+            return
+        lanes_fn = getattr(self, "_lanes", None)
+        lanes = lanes_fn() if callable(lanes_fn) else None
+        if lanes is None:
+            return
+        status = "done" if state == "done" else ("refused" if state == "refused" else "uncertain")
+        payload: dict[str, Any] = {
+            "clientCommandId": client_command_id,
+            "ok": status == "done",
+            "status": status,
+            "state": state,
+        }
+        if session_id:
+            payload["sessionId"] = session_id
+        if agent_id:
+            payload["agentId"] = agent_id
+        if error:
+            payload["error"] = error
+        slot_key = f"compact|{agent_id or session_id or 'lane'}"
+        try:
+            lanes.set_now("lens.nexus/agents", "compact.settled", slot_key, payload)
+        except Exception:
+            logger.exception("lens.nexus compact.settled publish failed for %s", client_command_id)
 
     def _update_compact_disposition_state(
         self,
@@ -6624,7 +6984,9 @@ class NexusBackend:
         dispositions = getattr(self, "_compact_dispositions", None)
         if dispositions is None:
             return
+        published_meta: tuple[str | None, str | None, str | None] | None = None
         def _apply() -> None:
+            nonlocal published_meta
             entry = dispositions.get(client_command_id)
             if entry is None:
                 return
@@ -6637,11 +6999,24 @@ class NexusBackend:
             if error is not None:
                 entry["error"] = error
             dispositions.move_to_end(client_command_id)
+            published_meta = (
+                entry.get("session_id"),
+                entry.get("agent_id"),
+                entry.get("error"),
+            )
         if lock is None:
             _apply()
         else:
             with lock:
                 _apply()
+        if published_meta is not None:
+            self._publish_compact_settled(
+                client_command_id,
+                state,
+                session_id=published_meta[0],
+                agent_id=published_meta[1],
+                error=published_meta[2],
+            )
 
     def _mark_compact_attempted(self, client_command_id: str) -> None:
         lock = getattr(self, "_compact_disposition_lock", None)
@@ -9454,6 +9829,7 @@ def _gateway_error_words(text: str) -> str:
 
 
 def register(host: BackendHost) -> None:
+    _install_transport_observability()
     backend = NexusBackend(host)
     # T-1170 B2: bind lens.nexus/asks to its table's file now, before a window
     # can subscribe (a subscriber would otherwise bind it to the bus default).
@@ -9475,6 +9851,7 @@ def register(host: BackendHost) -> None:
     host.command(loops.loops_set_enabled)
     host.command(loops.loops_history)
     host.command(loops.loops_delete)
+    host.command(loops.loops_adopt)
     voice = VoiceCommands(host)
     from lens_nexus_plugin.codex_speech import Provider
     backend._speech_provider = Provider()
@@ -9609,6 +9986,19 @@ def register(host: BackendHost) -> None:
     host.command(backend.terminal_input)
     host.command(backend.terminal_resize)
     host.command(backend.terminal_detach)
+    from lens_nexus_plugin.accounts_commands import AccountsManagerCommands
+    accounts_mgr = AccountsManagerCommands(
+        backend._nexus,
+        lambda: backend._link_client(None),
+    )
+    host.command(accounts_mgr.accounts_list)
+    host.command(accounts_mgr.accounts_get)
+    host.command(accounts_mgr.accounts_rename)
+    host.command(accounts_mgr.accounts_pause)
+    host.command(accounts_mgr.accounts_resume)
+    host.command(accounts_mgr.accounts_refresh_usage)
+    host.command(accounts_mgr.identity_attach_account)
+    host.command(accounts_mgr.identity_detach_account)
     register_inventory = getattr(host, "register_active_agent_inventory", None)
     if callable(register_inventory):
         register_inventory(backend.active_agents_inventory)

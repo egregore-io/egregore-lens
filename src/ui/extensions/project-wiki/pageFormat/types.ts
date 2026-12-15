@@ -31,6 +31,8 @@ export type PageSourceRange = Readonly<{
  * (a list value is an array), matching ProjectDocSummary.header.
  */
 export type PageFrontmatter = Readonly<{
+  /** The page title (single source of truth when written in frontmatter). */
+  title?: string;
   /** The template the page was made from, e.g. "plan" or "report-24h". */
   template?: string;
   /** Who wrote it. Only a fallback for the file owner chip; never shown as an "author" field. */
@@ -79,7 +81,7 @@ export type ParsedPage = Readonly<{
   frontmatter: PageFrontmatter;
   /** Top-level nodes in source order. */
   nodes: readonly PageNode[];
-  /** The first `# ` heading in the body, if any. */
+  /** The page title: front matter `title:` when written, else the first `# ` heading in the body. */
   title?: string;
   /** Line where the body starts (after the frontmatter's closing `---`). */
   bodyStartLine: number;
@@ -88,6 +90,9 @@ export type ParsedPage = Readonly<{
 export type PageParseErrorCode =
   | "frontmatter-unclosed"
   | "frontmatter-invalid"
+  | "title-mismatch"
+  | "title-invalid"
+  | "heading-invalid"
   | "tag-unclosed"
   | "tag-mismatched"
   | "tag-invalid-props";

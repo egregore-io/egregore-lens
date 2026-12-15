@@ -2555,3 +2555,67 @@ async def test_backend_held_reply_carries_only_new_rows_and_copy_has_no_duplicat
     saved_ids = [row["id"] for row in store.read(lane, "saved")["events"]]
     assert len(saved_ids) == len(set(saved_ids))
     assert saved_ids == before_ids + new
+
+
+def test_keep_live_cached_hit_tail_order_covers_evicted_observed_prefix(tmp_path):
+    store = lanes.LaneHistoryStore(tmp_path)
+    current = lambda: True
+
+    def row(key):
+        return {"id": key, "occurrenceId": key, "role": "agent", "when": 1, "text": key}
+
+    # Prior copy holds 200 rows: 175 shared + 25 retained operator rows interleaved.
+    prior_rows = []
+    for i in range(175):
+        prior_rows.append(row(f"shared-{i:03d}"))
+        if i < 25:
+            prior_rows.append(row(f"retained-{i:03d}"))
+    assert len(prior_rows) == lanes.MAX_LIVE
+    _, first_meta = lanes.keep_live(store, LANE, prior_rows, None, current)
+
+    # Next observe_tail window has 25 older prefix rows + the 175 shared rows (200 total).
+    # Merging yields 225 rows, so the bounded copy (MAX_LIVE=200) evicts prefix-000..024.
+    observed_rows = [row(f"prefix-{i:03d}") for i in range(25)] + [row(f"shared-{i:03d}") for i in range(175)]
+    out1, meta1 = lanes.keep_live(store, LANE, observed_rows, None, current)
+    assert [r["id"] for r in out1] == [r["id"] for r in observed_rows]
+    assert set(r["id"] for r in out1).issubset(meta1["tailOrder"])
+
+    # Subsequent cold read hits `previous.startswith(prefix)` with the same events.
+    # Its tailOrder MUST still include prefix-000..024 BEFORE shared-000, never omitting them.
+    out2, meta2 = lanes.keep_live(store, LANE, observed_rows, None, current)
+    out2_ids = [r["id"] for r in out2]
+    tail_order = meta2["tailOrder"]
+    assert out2_ids == [r["id"] for r in observed_rows]
+    assert set(out2_ids).issubset(tail_order)
+    obs_positions = [tail_order.index(k) for k in out2_ids]
+    assert obs_positions == sorted(obs_positions)
+    prior_ids = [r["id"] for r in prior_rows]
+    prior_positions = [tail_order.index(k) for k in prior_ids]
+    assert prior_positions == sorted(prior_positions)
+    assert tail_order.index("prefix-024") < tail_order.index("shared-000")
+    assert meta2["tailRevision"] == meta1["tailRevision"]
+    assert meta1["tailRevision"] != first_meta["tailRevision"]
+
+
+def test_keep_live_stale_writer_supplement_tail_order_covers_all_returned_events(tmp_path):
+    store = lanes.LaneHistoryStore(tmp_path)
+    current = lambda: True
+
+    def row(key):
+        return {"id": key, "occurrenceId": key, "role": "agent", "when": 1, "text": key}
+
+    # Newer writer fills 198 of MAX_LIVE=200 slots.
+    newer_rows = [row(f"new-{i:03d}") for i in range(198)]
+    lanes.keep_live(store, LANE, newer_rows, None, current, writer_id="w-new", write_epoch=2)
+
+    # Stale writer arrives with 5 older rows + shared anchor new-000. Only 2 fit in supplement,
+    # yet all 6 observed rows are returned; tailOrder must include all 6 in chronological order.
+    stale_rows = [row(f"old-{i:03d}") for i in range(5)] + [row("new-000")]
+    out, meta = lanes.keep_live(store, LANE, stale_rows, None, current, writer_id="w-old", write_epoch=1)
+    out_ids = [r["id"] for r in out]
+    tail_order = meta["tailOrder"]
+    assert out_ids == [r["id"] for r in stale_rows]
+    assert set(out_ids).issubset(tail_order)
+    obs_positions = [tail_order.index(k) for k in out_ids]
+    assert obs_positions == sorted(obs_positions)
+    assert tail_order.index("old-004") < tail_order.index("new-000")

@@ -114,6 +114,14 @@ export type {
 
 export type {
   ProjectDecisionBacklink,
+  ProjectKnowledgeArgs, ProjectKnowledgeReviewArgs, KnowledgeLink, ProjectKnowledgeResult,
+  CoverageAudience, CoverageState, CoverageScope, CoverageRow, CoverageEvidence, GuideRecord, ProjectCoverageRequest, ProjectCoverage,
+  ProjectCommit,
+  ProjectCommitPreview,
+  ProjectSymbolQuery,
+  ProjectSymbolMatch,
+  ProjectPageRevision,
+  ProjectPageReview,
   ProjectPageKey,
   ProjectHistoryEntry,
   ProjectPageHistory,
@@ -122,6 +130,7 @@ export type {
   ProjectPageInventory,
   ProjectPageEnrollment,
   ProjectDecisionBacklinksResult,
+  ProjectPassage,
   ProjectDocsSearchHit,
   ProjectDocsSearchResult,
   ProjectPageCreateInput,

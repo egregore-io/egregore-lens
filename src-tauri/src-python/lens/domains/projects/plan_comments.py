@@ -240,6 +240,9 @@ def _read_project_plan_comment_notifications(project_id: str) -> list[dict[str, 
         log_context="projects.comment-notifications",
     )
     raw_items = decoded.get("notifications") if isinstance(decoded, dict) else []
+    # The queue file is absent until the first deferred delivery.
+    if not isinstance(raw_items, list):
+        return []
     return [item for item in raw_items if isinstance(item, dict)]
 
 
@@ -328,15 +331,23 @@ def _deliver_project_plan_comment_notification(
         delivered = False
     if delivered:
         return True
-    _enqueue_project_plan_comment_notification(
-        project_id=project_id,
-        kind=kind,
-        slug=slug,
-        owner=owner,
-        event=event,
-        comment=comment,
-        message=message,
-    )
+    try:
+        _enqueue_project_plan_comment_notification(
+            project_id=project_id,
+            kind=kind,
+            slug=slug,
+            owner=owner,
+            event=event,
+            comment=comment,
+            message=message,
+        )
+    except Exception:
+        # The comment is already durable. Rejecting the command would invite
+        # a duplicate submission and suppress the normal change event.
+        logger.exception(
+            "[projects.plan-comments] could not queue notification project_id=%s comment_id=%s event=%s",
+            project_id, comment.id, event,
+        )
     return False
 
 
@@ -412,23 +423,20 @@ def _project_plan_draft_gate_reason(
     )
 
 
-def _find_quote_offset(content: str, quote: str, previous_offset: int | None) -> int | None:
-    if not quote:
+def _find_quote_offset(content: str, quote: str) -> int | None:
+    """Only one matching passage proves a legacy selection, regardless of distance."""
+    words = quote.split()
+    if not words:
         return None
-    if previous_offset is not None:
-        start = max(0, int(previous_offset) - 800)
-        end = min(len(content), int(previous_offset) + len(quote) + 800)
-        local = content.find(quote, start, end)
-        if local >= 0:
-            return local
-    exact = content.find(quote)
-    if exact >= 0:
-        return exact
-    pattern = r"\s+".join(re.escape(part) for part in quote.split())
-    if not pattern:
+    # Allow reflow within a paragraph. Count exact and reflowed copies together,
+    # including overlapping matches. The old offset cannot disambiguate them.
+    gap = r"(?:[^\S\n]+|[^\S\n]*\n[^\S\n]*)"
+    pattern = re.compile(gap.join(re.escape(part) for part in words))
+    match = pattern.search(content)
+    if not match or pattern.search(content, match.start() + 1):
         return None
-    match = re.search(pattern, content)
-    return match.start() if match else None
+    # The reader captures offsets with JavaScript String.indexOf (UTF-16).
+    return len(content[:match.start()].encode("utf-16-le")) // 2
 
 
 def _reanchor_project_plan_comments(
@@ -442,7 +450,7 @@ def _reanchor_project_plan_comments(
     for comment in result.comments:
         if comment.resolved or not comment.quote:
             continue
-        next_offset = _find_quote_offset(content, comment.quote, comment.quote_offset)
+        next_offset = _find_quote_offset(content, comment.quote)
         if next_offset is None:
             if not comment.drifted:
                 comment.drifted = True

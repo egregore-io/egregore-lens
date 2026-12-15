@@ -6,20 +6,6 @@
   .lens-page-diff span {display:block;}
   .lens-page-diff [data-sign="+"] {color:var(--lens-good); background:color-mix(in srgb,var(--lens-good) 9%,transparent);}
   .lens-page-diff [data-sign="-"] {color:var(--lens-danger); background:color-mix(in srgb,var(--lens-danger) 9%,transparent);}
-  /* <Decision id /> on a page: the Decisions tab's card, framed as a block of the page. */
-  .lens-page-decision {
-    margin: var(--lens-space-3) 0;
-    padding: 0 var(--lens-space-3);
-    border: 1px solid var(--lens-border-subtle);
-    border-radius: var(--lens-plate-radius);
-    background: var(--lens-surface-panel);
-  }
-
-  .lens-page-decision > .lens-decision-card,
-  .lens-page-decision > .lens-projects-decision:first-of-type {
-    border-top: 0;
-  }
-
   .lens-page-decision-problem {
     margin: var(--lens-space-2) 0;
     color: var(--lens-danger);
@@ -29,7 +15,29 @@
 
 @layer lens-features {
   .lens-page-history-trigger {cursor:pointer;background:none;border:none;padding:0;color:var(--lens-accent)}
-  .lens-page-history.lens-nerve-dialog {width:min(64rem,96vw);max-width:96vw}
+  .lens-page-history-overlay {
+    grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+    background: color-mix(in srgb, var(--lens-bg-primary) 65%, transparent);
+    overscroll-behavior: contain;
+  }
+  .lens-page-history.lens-nerve-dialog {
+    width: min(64rem, 100%);
+    max-width: 100%;
+    background: var(--lens-bg-secondary);
+    & .lens-nerve-dialog-body {
+      grid-template-columns: minmax(0, 1fr);
+      overflow-wrap: anywhere;
+      overscroll-behavior: contain;
+    }
+    & .lens-nerve-dialog-body > button { justify-self: start; }
+    &:not(:has(.lens-page-versions)) {
+      width: min(34rem, 100%);
+      & h3 { margin: 0 0 var(--lens-space-2); font-size: var(--lens-text-base); }
+      & p { margin: 0; line-height: 1.55; }
+      & p + p { margin-top: var(--lens-space-2); color: var(--lens-text-muted); }
+      & p + button { margin-top: var(--lens-space-3); }
+    }
+  }
   .lens-page-history pre, .lens-nerve-approval pre {white-space:pre-wrap;overflow-wrap:anywhere;font-family:var(--lens-font-mono);font-size:var(--lens-text-xs)}
   .lens-nerve-approval {grid-column:1/-1;min-inline-size:0}
   .lens-page-versions {display:grid;gap:var(--lens-space-4);grid-template-columns:minmax(10rem,1fr) minmax(0,2fr)}

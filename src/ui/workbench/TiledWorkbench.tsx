@@ -1,3 +1,4 @@
+import { MainRailOwner, RailCompanions } from "./RailCompanion";
 import { memo, useCallback, useEffect, useMemo } from "react";
 import type { ScaffoldAssociation, ScaffoldInvocation } from "@/ports";
 import { useScaffoldStateStore } from "@/stores/ai/scaffolds";
@@ -206,7 +207,7 @@ export const TiledWorkbench = memo(function TiledWorkbench() {
     surface: SurfaceInstance,
     context: SurfaceRenderContext,
   ) =>
-    resolveSurface(surface, {
+    <MainRailOwner.Provider value={context.regionId === "main" ? surface.id : null}>{resolveSurface(surface, {
       ["active"]: surface.id === port.state.activeSurfaceId,
       contractContext: {
         bus: compositionBus,
@@ -218,7 +219,7 @@ export const TiledWorkbench = memo(function TiledWorkbench() {
         regionId: context.regionId,
         safeAreaClassName: context.safeAreaClassName,
       },
-    });
+    })}</MainRailOwner.Provider>;
 
   const renderRailPane = (
     paneSeed: RailPaneSeed,
@@ -227,8 +228,8 @@ export const TiledWorkbench = memo(function TiledWorkbench() {
     const pane = workbenchPaneForRailSeed(context.contract, paneSeed);
     if (!pane) {
       return (
-        <div className="lens-pane-unknown">
-          Unknown rail pane: {paneSeed.title ?? paneSeed.surfaceId}
+        <div className="lens-pane-unknown" data-surface-id={paneSeed.surfaceId}>
+          This view isn&apos;t available right now.
         </div>
       );
     }
@@ -256,12 +257,12 @@ export const TiledWorkbench = memo(function TiledWorkbench() {
   };
 
   return (
-    <TiledLayout
+    <RailCompanions><TiledLayout
       port={port}
       renderSurface={renderSurface}
       railContract={railContract}
       renderRailPane={renderRailPane}
-    />
+    /></RailCompanions>
   );
 });
 

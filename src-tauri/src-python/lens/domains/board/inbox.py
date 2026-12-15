@@ -18,7 +18,9 @@ from __future__ import annotations
 import hashlib
 import logging
 import os
+import re
 import tempfile
+import threading
 import time
 import uuid
 from pathlib import Path
@@ -32,16 +34,42 @@ from lens.stores.scaffold_cache import _connect_ui_cache_db
 
 SenderFn = Callable[..., str]
 DEFAULT_OVERFLOW_MAX_CHARS = 1800
+_NON_AGENT_RECIPIENTS = frozenset({"", "unassigned"})
+_IDEM_UNSAFE_RE = re.compile(r"[^A-Za-z0-9._:-]+")
+_DELIVERY_FAILURE_BACKOFF_LOCK = threading.Lock()
+_DELIVERY_FAILURE_BACKOFF: dict[tuple[str, str], tuple[int, int]] = {}
+_DELIVERY_FAILURE_BACKOFF_MS = 60_000
 
 
-def _active_ticket_count_conn(conn: Any, agent_id: str, *, exclude_item_id: str | None = None) -> int:
+def _sanitize_idem_segment(value: str) -> str:
+    cleaned = _IDEM_UNSAFE_RE.sub("_", str(value or "").strip()).strip("_")
+    return cleaned or "unknown"
+
+
+def _db_identity(conn: Any) -> str:
+    try:
+        row = conn.execute("PRAGMA database_list").fetchone()
+        if row and len(row) >= 3 and row[2]:
+            return str(row[2])
+    except Exception:
+        pass
+    return ":memory:"
+
+
+def _active_ticket_count_conn(
+    conn: Any,
+    agent_id: str,
+    *,
+    exclude_item_id: str | None = None,
+    active_reviews: dict[str, dict[str, Any]] | None = None,
+) -> int:
     if not agent_id:
         return 0
     if exclude_item_id:
         rows = conn.execute(
             """
             SELECT id FROM board_items
-            WHERE type = 'ticket' AND owner = ? AND id <> ?
+            WHERE owner <> '' AND owner = ? AND type = 'ticket' AND id <> ?
               AND status NOT IN ('done', 'dropped', 'cancelled')
             """,
             (agent_id, exclude_item_id),
@@ -50,7 +78,7 @@ def _active_ticket_count_conn(conn: Any, agent_id: str, *, exclude_item_id: str 
         rows = conn.execute(
             """
             SELECT id FROM board_items
-            WHERE type = 'ticket' AND owner = ?
+            WHERE owner <> '' AND owner = ? AND type = 'ticket'
               AND status NOT IN ('done', 'dropped', 'cancelled')
             """,
             (agent_id,),
@@ -59,11 +87,36 @@ def _active_ticket_count_conn(conn: Any, agent_id: str, *, exclude_item_id: str 
 
     active = 0
     for (iid,) in rows:
-        rev = board_store.project_active_review_conn(conn, str(iid))
+        sid = str(iid)
+        rev = active_reviews.get(sid) if active_reviews is not None else board_store.project_active_review_conn(conn, sid)
         if rev is not None and rev.get("verdict") == "PASS":
             continue
         active += 1
     return active
+
+
+def _batch_active_ticket_counts_conn(
+    conn: Any,
+    *,
+    active_reviews: dict[str, dict[str, Any]],
+) -> dict[str, int]:
+    """Count active non-PASS tickets per owner in one indexed pass over ``idx_board_items_owner``."""
+    rows = conn.execute(
+        """
+        SELECT owner, id FROM board_items
+        WHERE owner <> '' AND type = 'ticket'
+          AND status NOT IN ('done', 'dropped', 'cancelled')
+        """
+    ).fetchall()
+    counts: dict[str, int] = {}
+    for owner, iid in rows:
+        sid = str(iid)
+        rev = active_reviews.get(sid)
+        if rev is not None and rev.get("verdict") == "PASS":
+            continue
+        owner_key = str(owner)
+        counts[owner_key] = counts.get(owner_key, 0) + 1
+    return counts
 
 
 def _is_pm_in_any_project_conn(conn: Any, agent_id: str) -> bool:
@@ -104,8 +157,9 @@ def _has_active_review_conn(conn: Any, agent_id: str) -> bool:
         SELECT 1
         FROM board_links l
         JOIN board_items i ON i.id = l.from_id
-        WHERE l.kind = 'reviewed_by'
+        WHERE l.to_type = 'agent'
           AND l.to_ref = ?
+          AND l.kind = 'reviewed_by'
           AND i.status NOT IN ('done', 'dropped', 'cancelled')
         LIMIT 1
         """,
@@ -330,18 +384,26 @@ def evaluate_inbox_digests(
     ts_ms = now_ms if now_ms is not None else int(time.time() * 1000)
     interval_ms = max(1, int(digest_interval_sec)) * 1000
     sent_notices: list[dict[str, Any]] = []
+    planned_sends: list[tuple[str, str, list[tuple[Any, ...]]]] = []
 
     conn = _connect_ui_cache_db()
     try:
         ensure_board_v2_schema(conn)
-        conn.execute("BEGIN IMMEDIATE")
+        db_key = _db_identity(conn)
+        from lens.domains.board import store as board_store
+
+        active_reviews = board_store.batch_project_active_reviews_conn(conn)
+        active_ticket_counts = _batch_active_ticket_counts_conn(conn, active_reviews=active_reviews)
         recipients = [
             str(r[0])
             for r in conn.execute(
                 "SELECT DISTINCT recipient_id FROM board_inbox_messages WHERE read_at_ms IS NULL"
             ).fetchall()
         ]
+        state_updates: list[tuple[str, int | None, int, int]] = []
         for recipient_id in recipients:
+            if recipient_id.strip().lower() in _NON_AGENT_RECIPIENTS:
+                continue
             unread = conn.execute(
                 """
                 SELECT id, sender_id, topic, body, created_at_ms, notified_at_ms
@@ -375,7 +437,23 @@ def evaluate_inbox_digests(
             is_idle = fresh and not is_busy
             turn_just_ended = was_busy and is_idle
 
-            has_tickets = _active_ticket_count_conn(conn, recipient_id) > 0 or _has_active_review_conn(conn, recipient_id)
+            if state_row is None or bool(state_row[1]) != is_busy:
+                state_updates.append((recipient_id, last_digest_ms, 1 if is_busy else 0, ts_ms))
+
+            if unnotified == 0:
+                continue
+
+            with _DELIVERY_FAILURE_BACKOFF_LOCK:
+                backoff = _DELIVERY_FAILURE_BACKOFF.get((db_key, recipient_id))
+            if backoff is not None:
+                set_at, until_at = backoff
+                if set_at <= ts_ms < until_at:
+                    continue
+
+            has_tickets = (
+                active_ticket_counts.get(recipient_id, 0) > 0
+                or _has_active_review_conn(conn, recipient_id)
+            )
             is_pm = _is_pm_in_any_project_conn(conn, recipient_id)
             eligible_for_idle_inbox = has_tickets or is_pm
             busy_anchor_ms = last_digest_ms if last_digest_ms is not None else oldest_unnotified_ms
@@ -383,10 +461,7 @@ def evaluate_inbox_digests(
 
             should_notify = False
             reason = ""
-            if unnotified == 0:
-                # Never re-nag about unread items that were already notified in an earlier digest.
-                should_notify = False
-            elif is_idle and not eligible_for_idle_inbox:
+            if is_idle and not eligible_for_idle_inbox:
                 # Rule 2: idle non-PM agent with NO active tickets/reviews does NOT get an inbox notice (PM rule applies).
                 should_notify = False
             elif is_idle and eligible_for_idle_inbox:
@@ -406,60 +481,125 @@ def evaluate_inbox_digests(
                 should_notify = True
                 reason = "digest_15m"
 
+            if should_notify:
+                notify_rows = [(r[0], r[1], r[2], r[3], r[4]) for r in unnotified_rows]
+                planned_sends.append((recipient_id, reason, notify_rows))
+
+        if state_updates:
+            conn.execute("BEGIN IMMEDIATE")
+            for recipient_id, last_digest_ms, busy_flag, upd_ms in state_updates:
+                conn.execute(
+                    """
+                    INSERT INTO board_inbox_digest_state (recipient_id, last_digest_ms, last_turn_active, updated_at_ms)
+                    VALUES (?, ?, ?, ?)
+                    ON CONFLICT(recipient_id) DO UPDATE SET
+                        last_turn_active = excluded.last_turn_active,
+                        updated_at_ms = excluded.updated_at_ms
+                    """,
+                    (recipient_id, last_digest_ms, busy_flag, upd_ms),
+                )
+            conn.commit()
+    except Exception:
+        if conn.in_transaction:
+            conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+    if not planned_sends:
+        return sent_notices
+
+    # Perform synchronous network delivery outside any SQLite write transaction so
+    # main-thread IPC queries and writes never stall on ui-cache.sqlite3 locks.
+    _LEGACY_RAW_TOPIC_RE = re.compile(r"^([a-z_]+)\s*\((board-[a-z0-9-]+)\)$", re.IGNORECASE)
+    _TOPIC_RULE_MAP = {
+        "assigned": "Assigned",
+        "reassigned": "Reassigned",
+        "enters_review": "Ready for review",
+        "hold": "Review held",
+        "pass": "Review passed",
+        "done": "Done",
+        "raised_urgent": "Urgent",
+        "mention": "Mentioned",
+    }
+
+    def _clean_topic(topic: str) -> str:
+        t = str(topic or "").strip()
+        m = _LEGACY_RAW_TOPIC_RE.match(t)
+        if not m:
+            return t
+        rule_key = m.group(1).lower()
+        return _TOPIC_RULE_MAP.get(rule_key, rule_key.replace("_", " ").capitalize())
+
+    def _fmt_item(topic: str, body: str) -> str:
+        t = _clean_topic(topic)
+        b = str(body or "").strip()
+        if not t or b == t or b.startswith(t) or (b and _LEGACY_RAW_TOPIC_RE.match(str(topic or "").strip())):
+            return b or t
+        return f"{t}: {b}"
+
+    succeeded: list[tuple[str, int, str, str | None, str, list[str]]] = []
+    bucket = ts_ms // interval_ms
+    for recipient_id, reason, notify_rows in planned_sends:
+        topics_summary = "; ".join(_fmt_item(r[2], r[3]) for r in notify_rows)
+        notice = f"You have {len(notify_rows)} unread message(s) in your inbox: {topics_summary}"
+        overflow_path: str | None = None
+        if len(notice) > overflow_max_chars:
+            overflow_path = _write_overflow_attachment(
+                recipient_id, notify_rows, overflow_dir=overflow_dir, now_ms=ts_ms
+            )
+            topic_list = ", ".join(dict.fromkeys(_clean_topic(str(r[2])) for r in notify_rows if _clean_topic(str(r[2]))))
+            notice = (
+                f"You have {len(notify_rows)} unread message(s) in your inbox "
+                f"(topics: {topic_list}). Full digest spilled to overflow attachment: {overflow_path}"
+            )
+
+        safe_recipient = _sanitize_idem_segment(recipient_id)
+        idem_key = f"lens-inbox-digest:{safe_recipient}:{len(notify_rows)}:{reason}:{bucket}"
+        try:
+            msg_id = sender(recipient_id, notice, priority="normal", idempotency_key=idem_key)
+        except Exception as exc:  # noqa: BLE001 — isolate per-recipient failure so earlier deliveries commit
+            logger.warning("inbox digest delivery failed for %s: %s", recipient_id, exc)
+            with _DELIVERY_FAILURE_BACKOFF_LOCK:
+                _DELIVERY_FAILURE_BACKOFF[(db_key, recipient_id)] = (
+                    ts_ms,
+                    ts_ms + min(interval_ms, _DELIVERY_FAILURE_BACKOFF_MS),
+                )
+            continue
+
+        with _DELIVERY_FAILURE_BACKOFF_LOCK:
+            _DELIVERY_FAILURE_BACKOFF.pop((db_key, recipient_id), None)
+        sent_ids = [str(r[0]) for r in notify_rows]
+        succeeded.append((recipient_id, len(notify_rows), reason, overflow_path, msg_id, sent_ids))
+
+    if not succeeded:
+        return sent_notices
+
+    conn = _connect_ui_cache_db()
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        for recipient_id, count, reason, overflow_path, msg_id, sent_ids in succeeded:
+            for offset in range(0, len(sent_ids), 500):
+                batch = sent_ids[offset : offset + 500]
+                placeholders = ",".join("?" for _ in batch)
+                conn.execute(
+                    f"UPDATE board_inbox_messages SET notified_at_ms = ? WHERE id IN ({placeholders}) AND read_at_ms IS NULL AND notified_at_ms IS NULL",
+                    [ts_ms, *batch],
+                )
             conn.execute(
                 """
                 INSERT INTO board_inbox_digest_state (recipient_id, last_digest_ms, last_turn_active, updated_at_ms)
-                VALUES (?, ?, ?, ?)
+                VALUES (?, ?, 0, ?)
                 ON CONFLICT(recipient_id) DO UPDATE SET
-                    last_turn_active = excluded.last_turn_active,
+                    last_digest_ms = excluded.last_digest_ms,
                     updated_at_ms = excluded.updated_at_ms
                 """,
-                (recipient_id, last_digest_ms, 1 if is_busy else 0, ts_ms),
-            )
-            if not should_notify:
-                continue
-
-            def _fmt_item(topic: str, body: str) -> str:
-                t = str(topic or "").strip()
-                b = str(body or "").strip()
-                if not t or b == t or b.startswith(t):
-                    return b or t
-                return f"{t}: {b}"
-
-            notify_rows = [(r[0], r[1], r[2], r[3], r[4]) for r in unnotified_rows]
-            topics_summary = "; ".join(_fmt_item(r[2], r[3]) for r in notify_rows)
-            notice = f"You have {len(notify_rows)} unread message(s) in your inbox: {topics_summary}"
-            overflow_path: str | None = None
-            if len(notice) > overflow_max_chars:
-                overflow_path = _write_overflow_attachment(
-                    recipient_id, notify_rows, overflow_dir=overflow_dir, now_ms=ts_ms
-                )
-                topic_list = ", ".join(dict.fromkeys(str(r[2]) for r in notify_rows))
-                notice = (
-                    f"You have {len(notify_rows)} unread message(s) in your inbox "
-                    f"(topics: {topic_list}). Full digest spilled to overflow attachment: {overflow_path}"
-                )
-
-            bucket = ts_ms // interval_ms
-            idem_key = f"lens-inbox-digest:{recipient_id}:{len(notify_rows)}:{reason}:{bucket}"
-            try:
-                msg_id = sender(recipient_id, notice, priority="normal", idempotency_key=idem_key)
-            except Exception as exc:  # noqa: BLE001 — isolate per-recipient failure so earlier deliveries commit
-                logger.warning("inbox digest delivery failed for %s: %s", recipient_id, exc)
-                continue
-
-            conn.execute(
-                "UPDATE board_inbox_messages SET notified_at_ms = ? WHERE recipient_id = ? AND read_at_ms IS NULL AND notified_at_ms IS NULL",
-                (ts_ms, recipient_id),
-            )
-            conn.execute(
-                "UPDATE board_inbox_digest_state SET last_digest_ms = ?, updated_at_ms = ? WHERE recipient_id = ?",
-                (ts_ms, ts_ms, recipient_id),
+                (recipient_id, ts_ms, ts_ms),
             )
             sent_notices.append(
                 {
                     "recipientId": recipient_id,
-                    "count": len(notify_rows),
+                    "count": count,
                     "reason": reason,
                     "overflowPath": overflow_path,
                     "messageId": msg_id,
@@ -467,7 +607,8 @@ def evaluate_inbox_digests(
             )
         conn.commit()
     except Exception:
-        conn.rollback()
+        if conn.in_transaction:
+            conn.rollback()
         raise
     finally:
         conn.close()

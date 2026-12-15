@@ -119,12 +119,21 @@ def _register_slides_plugin():
     assert manifest.contributes.file_editors[0].binary_capable is True
     assert manifest.contributes.file_editors[0].max_edit_bytes == 52_428_800
 
-    # Register only once in the shared command registry.
+    # Register only once in the shared command registry and remove what this
+    # module added on teardown so later loader tests see a clean registry.
+    added_wires: list[str] = []
     if "slides.status" not in _REGISTRY:
+        before = set(_REGISTRY)
         host = BackendHost(manifest)
         from lens_slides import backend
 
         backend.register(host)
+        added_wires = [wire for wire in _REGISTRY if wire not in before]
+    try:
+        yield
+    finally:
+        for wire in added_wires:
+            _REGISTRY.pop(wire, None)
 
 
 @pytest.fixture(autouse=True)

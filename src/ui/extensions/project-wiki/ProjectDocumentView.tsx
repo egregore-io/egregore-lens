@@ -1,13 +1,18 @@
+import { CompanionContent } from "@/ui/workbench/RailCompanion";
 // One Control Center document as Lens reads it: the header, the rendered
 // Markdown with its links, and (for plans) the comment rail beside it.
 import { useEffect, useMemo, useRef, useState, type ComponentType, type ReactNode } from "react";
 import {
   AlertTriangle,
   BookOpen,
+  BookOpenCheck,
+  ChevronRight,
   Check,
   CheckCircle2,
   ExternalLink,
   Link as LinkIcon,
+  ListTree,
+  ScrollText,
   MessageSquare,
   PencilLine,
   Pin,
@@ -15,6 +20,10 @@ import {
   Reply,
   X,
 } from "lucide-react";
+import { withHtmlBlocks } from "./ReaderHtml";
+import { createPortal } from "react-dom";
+import { DialogFrame } from "@/ui/design/patterns/frames";
+import { bindModalEscapeDismissal } from "@/ui/workbench/overlays/escapeCoordinator";
 import { Identicon } from "@/ui/design/primitives";
 import { Button, IconButton } from "@/ui/design/primitives";
 import { LoadingPlaceholder } from "@/ui/design/patterns";
@@ -42,7 +51,6 @@ import {
   type ProjectPlanCommentsResult,
 } from "@/ui/extensions/host";
 import {
-  formatDocDate as formatDate,
   planCommentActionId,
   syncPlanCommentActionItem,
 } from "./planCommentStore";
@@ -54,15 +62,28 @@ import {
   pageBlockAnchors,
   pageFallbackOwner,
   pageSourceOf,
+  stripLeadingH1,
 } from "./projectDocumentModel";
 import { frontmatterFrom, parsePage } from "./pageFormat/parse";
 import type { PageNode, ParsedPage } from "./pageFormat/types";
 import { pagePluginLabel, usePageComponentRegistry } from "./pageComponents/registry";
+import { registerDocumentExamples } from "./pageComponents/documentExamples";
+import { registerLocalComponents } from "./pageComponents/local";
 import { registerBriefBodyComponents } from "./pageComponents/briefBody";
 import { ProjectPageBody, componentDrawsNothing } from "./ProjectPageRenderer";
 import { ProjectPageSource, type PageSourceEditorProps, type ProjectPageWriter } from "./ProjectPageSource";
+import { PageApproval } from "./PageApproval";
 import { usePageCommentsSlot, usePageHistoryDoor, type PageBlockAnchor } from "./pageSlots";
-import { SectionArt } from "./SectionArt";
+import { DocumentTable, DocumentTableScope } from "./DocumentTable";
+import { pageChapters, type Chapter } from "./pageFormat/chapters";
+import { DocumentContents, ChapterFooter, ChapterIndex } from "./DocumentContents";
+import { ReaderMenu, ReaderSource } from "./ReaderTools";
+import { ProjectCommitScope, commitMarkdownComponents, CommitText } from "./ProjectCommits";
+import { ReaderLists, ReaderListItem, ReaderSession } from "./ReaderLists";
+import { literalPlaceholders, sourcePreamble, readerProse } from "./ReaderProse";
+import "./reader.css";
+import { DirectoryCover } from "./DirectoryCover";
+
 import { nerveSectionLabel } from "./sections";
 
 import {
@@ -79,6 +100,8 @@ import { nervePageReadState, noteNervePageReadChanged, useNerveHomeApi, useNerve
 
 // The brief body pieces (C-055) are Lens core: every page can use them.
 registerBriefBodyComponents();
+registerDocumentExamples();
+registerLocalComponents();
 
 export type WikiCommentState = {
   result: ProjectPlanCommentsResult | null;
@@ -87,6 +110,7 @@ export type WikiCommentState = {
   submitting: string;
 };
 export type PendingCommentSelection = {
+  section?: boolean;
   quote: string;
   quoteOffset: number | null;
   anchor: string;
@@ -129,6 +153,7 @@ export function ProjectDocumentView({
   pageWriter,
   onDocSaved,
   onReload,
+  externalChangeAuthor,
   pageSourceEditor,
 }: {
   commentState: WikiCommentState;
@@ -158,6 +183,8 @@ export function ProjectDocumentView({
   onDocSaved?: (doc: ProjectDoc) => void;
   /** Read the page again (after a refused save). */
   onReload?: () => void;
+  /** Who wrote the most recent concurrent external change to this page, if known. */
+  externalChangeAuthor?: string | null;
   /** The code editor in Edit; the app's own unless a test passes another. */
   pageSourceEditor?: ComponentType<PageSourceEditorProps>;
 }) {
@@ -168,8 +195,18 @@ export function ProjectDocumentView({
   const [pendingSelection, setPendingSelection] =
     useState<PendingCommentSelection | null>(null);
   const [commentDraft, setCommentDraft] = useState("");
+  const reviewTrigger = useRef<HTMLButtonElement>(null);
+  const [reviewOpen, setReviewOpen] = useState(false);
   const [selectedCommentId, setSelectedCommentId] = useState("");
   const [mode, setMode] = useState<"read" | "edit">("read");
+  const [editAnchor, setEditAnchor] = useState<{
+    path: string;
+    doc: ProjectDoc;
+    source: string;
+    reloadNonce: number;
+  } | null>(null);
+  const [sourceOpen, setSourceOpen] = useState(false);
+  const historyRef = useRef<HTMLButtonElement>(null);
   const [showComponents, setShowComponents] = useState(false);
   // Unsaved Edit text and its save belong to the page's draft in the store above
   // this view (pageDrafts.ts): Read, a reload, a breadcrumb or any other way out of
@@ -196,6 +233,8 @@ export function ProjectDocumentView({
   const [readSaving, setReadSaving] = useState(false);
   const registry = usePageComponentRegistry();
   const pageView = useMemo(() => (doc ? readPage(doc) : null), [doc]);
+  const [chapter, setChapter] = useState<{ document: string; id: string } | null>(null);
+  const [readingMode, setReadingMode] = useState<{ document: string; sectioned: boolean } | null>(null);
   const comments = commentState.result?.comments ?? [];
   const openComments = comments.filter((comment) => !comment.resolved && !comment.drifted);
   const driftedComments = comments.filter((comment) => !comment.resolved && comment.drifted);
@@ -216,6 +255,10 @@ export function ProjectDocumentView({
     setPendingSelection(null);
     setCommentDraft("");
     setSelectedCommentId("");
+    setReviewOpen(false);
+    setSourceOpen(false);
+    setShowComponents(false);
+    setEditAnchor(null);
     setMode("read");
   }, [pageIdentity]);
 
@@ -268,8 +311,23 @@ export function ProjectDocumentView({
   }, [commentState.result, doc, projectId, columnsRevision]);
 
   const markdownComponents: AssistantMarkdownComponents = {
+    ...commitMarkdownComponents,
+    ...readerProse,
+    li: ReaderListItem,
+    table: DocumentTable,
     a({ href, children, node, title, ...rest }) {
       void node;
+      if (href?.startsWith("#") && href.length > 1) {
+        let fragment = href.slice(1);
+        try { fragment = decodeURIComponent(fragment); } catch { /* Keep a literal percent sign. */ }
+        const entry = pageView?.entries.find(item => item.slug === fragment);
+        if (entry) {
+          return <a {...rest} href={href} title={title} onClick={event => {
+            event.preventDefault();
+            navigation?.onSelect(entry);
+          }}>{children}</a>;
+        }
+      }
       const target = wikiHrefTarget(href);
       if (!target) {
         // A ticket opens in a tab; a local path in a Files tab and
@@ -336,7 +394,39 @@ export function ProjectDocumentView({
       </>
     );
   }
-  const { page, source, nodes, blocks } = pageView;
+  const { page, source, nodes, blocks, entries } = pageView;
+  const documentKey = JSON.stringify([projectId, doc.path]);
+  const selected = (chapter?.document === documentKey && entries.find(entry => entry.id === chapter.id)) || entries[0];
+  const canSection = entries.length > 1 && entries[0].end < nodes.length;
+  const sectioned = readingMode?.document === documentKey ? readingMode.sectioned : pageView.paged;
+  const paged = canSection && sectioned && selected && !showComponents;
+  const changeReadingMode = (next: boolean) => {
+    if (next === paged) return;
+    setReadingMode({ document: documentKey, sectioned: next });
+    // Keep the header in view at the beginning. Otherwise follow the active
+    // heading into the new layout without moving focus off the control.
+    if (selected !== entries[0]) {
+      requestAnimationFrame(() => {
+        const heading = markdownRef.current?.querySelector<HTMLElement>(`[data-start-line="${selected.line}"]`);
+        scrollWithinDocument(heading ?? null);
+      });
+    }
+  };
+  const parentChapter = paged && selected.parentId
+    ? entries.find(entry => entry.id === selected.parentId && entry.start !== selected.start)
+    : undefined;
+  const navigation = selected ? { entries, selected, onSelect: (entry: Chapter, quote?: string) => {
+    if (!commentDraft.trim()) setPendingSelection(null);
+    setChapter({ document: documentKey, id: entry.id });
+    requestAnimationFrame(() => {
+      const destination = markdownRef.current?.querySelector<HTMLElement>(`[data-start-line="${entry.line}"]`);
+      if (!destination) return;
+      destination.tabIndex = -1;
+      destination.focus({ preventScroll: true });
+      if (quote && scrollToCommentQuote(markdownRef.current, quote)) return;
+      destination.scrollIntoView?.({ block: "start" });
+    });
+  } } : null;
   // Comments sit only on parts the page draws.
   const drawnBlocks = blocks.filter((_, index) => !componentDrawsNothing(registry, nodes[index], page));
   const editing = mode === "edit" && Boolean(pageWriter) && holdsEditor;
@@ -349,7 +439,8 @@ export function ProjectDocumentView({
   const pageCommentsOn = !["off", "false", "no"].includes(String(page.frontmatter.raw.comments ?? "").trim().toLowerCase());
   const fallbackOwner = pageFallbackOwner(page.frontmatter) ?? doc.owner ?? undefined;
   const sectionId = pageSectionId(doc, page);
-  const updatedLabel = `updated ${formatUpdated(doc.updated_at)}`;
+  const openHistory = HistoryDoor ? () => historyRef.current?.click() : undefined;
+  const updatedLabel = doc.updated_at ? `updated ${formatUpdated(doc.updated_at)}` : "";
   // Read belongs to a revision: a receipt for other bytes than the ones shown is "changed".
   const readState =
     readReceipts && nerveApi.markPageRead ? nervePageReadState(readReceipts.get(doc.path), doc.sha256) : null;
@@ -376,19 +467,43 @@ export function ProjectDocumentView({
   // that save's result (its hash is the next save's base).
   const latestDoc = pageEditRevision(doc, saveReceipts);
   const latestSource = latestDoc === doc ? source : pageSourceOf(latestDoc);
-  // Edit works on the page as it was when the typing began: a save of kept text
-  // over a newer file is refused (C-048) instead of overwriting it.
-  const editBase = keptDraft?.base ?? latestDoc;
-  const editSource = keptDraft?.baseSource ?? latestSource;
+  // Edit works on the page as it was when the edit session opened (or typing began):
+  // pinning `editAnchor` prevents an external save from silently remounting the editor
+  // or silently advancing the base hash before the user notices the concurrent change.
+  const anchored = editAnchor && editAnchor.path === doc.path ? editAnchor : null;
+  const editBase = keptDraft?.base ?? anchored?.doc ?? latestDoc;
+  const editSource = keptDraft?.baseSource ?? anchored?.source ?? latestSource;
+  const externalChange =
+    editing && latestDoc.sha256 && editBase.sha256 && latestDoc.sha256 !== editBase.sha256
+      ? {
+          sha256: latestDoc.sha256,
+          author: externalChangeAuthor || latestDoc.last_author || null,
+          updatedAt: latestDoc.updated_at,
+        }
+      : null;
   // Only the page's one editor writes its text: no view writes over text it did not type.
   const isPageEditor = () => draftStore.editor(draftKey)?.id === editorClaim.id;
+  const pinEditAnchor = () => {
+    const anchorDoc = keptDraft?.base ?? latestDoc;
+    const anchorSource = keptDraft?.baseSource ?? latestSource;
+    setEditAnchor((prev) => ({
+      path: doc.path,
+      doc: anchorDoc,
+      source: anchorSource,
+      reloadNonce: (prev?.reloadNonce ?? 0) + 1,
+    }));
+  };
   const openEdit = () => {
     if (!pageWriter || !draftKey) return;
-    if (draftStore.claimEditor(draftKey, editorClaim)) setMode("edit");
+    if (draftStore.claimEditor(draftKey, editorClaim)) {
+      pinEditAnchor();
+      setMode("edit");
+    }
   };
   const editHere = () => {
     if (!pageWriter || !draftKey || draftStore.fence(draftKey)) return;
     draftStore.takeEditor(draftKey, editorClaim);
+    pinEditAnchor();
     setMode("edit");
   };
   const keepDraft = (text: string) => {
@@ -401,8 +516,8 @@ export function ProjectDocumentView({
       else draftStore.set(draftKey, { ...current, text });
       return;
     }
-    if (text === latestSource) return;
-    draftStore.set(draftKey, { text, base: latestDoc, baseSource: latestSource, landed: false });
+    if (text === editSource) return;
+    draftStore.set(draftKey, { text, base: editBase, baseSource: editSource, landed: false });
   };
   // Discard drops the text only; a save in flight keeps its own fence (pageDrafts.ts).
   const discardDraft = () => {
@@ -413,15 +528,15 @@ export function ProjectDocumentView({
   // A save settles on the page's draft, not on the editor that sent it: an editor
   // remounted by Read and Edit, or a view left and opened again, sees the same save.
   // Each send owns its fence; null means another send of this page is still out.
-  const startSave = (sent: string): number | null => {
+  const startSave = (sent: string, reviewedSha256?: string): number | null => {
     if (!isPageEditor()) return null;
     const shared = draftStore.get(draftKey);
     // The text sent must be the page's text as it stands; never another copy's.
     if (shared && shared.text !== sent) return null;
-    const fence = draftStore.beginSave(draftKey, sent, (shared?.base ?? latestDoc).sha256 ?? null);
+    const fence = draftStore.beginSave(draftKey, sent, reviewedSha256 ?? (shared?.base ?? editBase).sha256 ?? null);
     if (!fence) return null;
     const current = draftStore.get(draftKey);
-    draftStore.set(draftKey, current ? { ...current, text: sent } : { text: sent, base: latestDoc, baseSource: latestSource, landed: false });
+    draftStore.set(draftKey, current ? { ...current, text: sent } : { text: sent, base: editBase, baseSource: editSource, landed: false });
     return fence.id;
   };
   const endSave = (id: number) => draftStore.endSave(draftKey, id);
@@ -433,13 +548,21 @@ export function ProjectDocumentView({
     const current = draftStore.get(draftKey);
     if (!current || current.text === sent) {
       draftStore.set(draftKey, undefined);
+      setEditAnchor(null);
       setMode("read");
     } else {
       // Newer text was typed while the save was out: keep it, now on the saved revision.
+      const savedSource = pageSourceOf(saved);
+      setEditAnchor((prev) => ({
+        path: saved.path,
+        doc: saved,
+        source: savedSource,
+        reloadNonce: prev?.reloadNonce ?? 0,
+      }));
       draftStore.set(draftKey, {
         ...current,
         base: saved,
-        baseSource: pageSourceOf(saved),
+        baseSource: savedSource,
         landed: true,
       });
     }
@@ -447,26 +570,72 @@ export function ProjectDocumentView({
     // New bytes: every read chip reads its receipts again (the page shows "changed").
     noteNervePageReadChanged();
   };
+  // A restore is an ordinary new save. The hash belongs to the revision
+  // shown in the comparison, never to a file re-read just before writing.
+  const restoreBlocked = draftDirty || pageEditor
+    ? "Finish or discard your edits before restoring."
+    : saveFence ? "Wait for the current save to finish." : undefined;
+  const restoreRevision = async (content: string, expectedSha256: string) => {
+    if (!pageWriter || !draftKey || doc.project_id !== projectId || !/^[a-f0-9]{64}$/.test(expectedSha256)
+        || latestDoc.sha256 !== expectedSha256
+        || pageEditRevision(doc, draftStore.receipts(draftKey)).sha256 !== expectedSha256) {
+      throw new Error("The page changed. Reopen history to compare the current revision.");
+    }
+    if (draftStore.get(draftKey) || draftStore.editor(draftKey) || draftStore.fence(draftKey)) {
+      throw new Error("Finish or discard your edits before restoring.");
+    }
+    const fence = draftStore.beginSave(draftKey, content, expectedSha256);
+    if (!fence) throw new Error("Wait for the current save to finish.");
+    const claim = { ...editorClaim, id: `restore-${editorClaim.id}` };
+    try {
+      if (!draftStore.claimEditor(draftKey, claim)) throw new Error("Finish editing before restoring.");
+      const saved = await pageWriter({ projectId, kind: doc.kind, slug: doc.slug, content, expectedSha256 });
+      settleSave(saved, content);
+    } finally {
+      draftStore.releaseEditor(draftKey, claim.id);
+      endSave(fence.id);
+    }
+  };
   const OwnerChip = commentsSlot?.OwnerChip;
   const Scope = commentsSlot?.Scope;
   const Body = pageCommentsOn ? commentsSlot?.Body : undefined;
   const BlockFrame = pageCommentsOn ? commentsSlot?.BlockFrame : undefined;
   const Margin = pageCommentsOn ? commentsSlot?.Margin : undefined;
   const BlockAction = pageCommentsOn ? commentsSlot?.BlockAction : undefined;
+  const intro = paged && selected.start === 0 ? pageView.intro : null;
+  const renderMarkdown = (source: string) => withHtmlBlocks(source, markdown => (
+    <AssistantMarkdown documentPath={doc.path} content={markdownWithWikiLinks(literalPlaceholders(markdown))}
+      referencePathsInCode components={markdownComponents} />
+  ));
   const renderMarkdownBlock = (markdown: string, key: string) => (
     <div key={key} className="markdown-body lens-render-md lens-project-wiki-markdown lens-page-markdown">
-      <AssistantMarkdown
-        content={markdownWithWikiLinks(markdown)}
-        referencePathsInCode
-        components={markdownComponents}
-      />
+      <DocumentTableScope.Provider value={{ documentKey, tableKey: key }}>
+        {intro && key === "top:0" ? <div className="nr-evidence">
+          {renderMarkdown(intro.history)}
+          <details><summary>Source material</summary>
+            <AssistantMarkdown content={markdownWithWikiLinks(intro.material)} referencePathsInCode
+              components={{ ...markdownComponents, li: ({ children, node: _node, ...rest }) =>
+                <li {...rest}><CommitText timeline={false}>{children}</CommitText></li> }} />
+          </details>
+        </div> : <ReaderLists block={key} markdown={markdown} hasDraft={!!commentDraft.trim()}
+          discuss={draftPlan && pageCommentsOn ? (quote, draft) => {
+            if (!commentDraft.trim()) {
+              const offset = doc.content.indexOf(quote);
+              setPendingSelection({ quote, quoteOffset: offset < 0 ? null : offset,
+                anchor: `selection:${offset >= 0 ? offset : Date.now()}`, left: 0, top: 0 });
+              setCommentDraft(draft);
+            }
+            setReviewOpen(true);
+          } : undefined}>{renderMarkdown(markdown)}</ReaderLists>}
+      </DocumentTableScope.Provider>
     </div>
   );
   const commentsEnabled = doc.kind === "plans";
+  const showPlanReview = commentsEnabled && reviewOpen && !editing;
   const authoringEnabled =
     commentsEnabled && String(doc.status || "").toLowerCase() === "draft";
   const captureSelection = () => {
-    if (!authoringEnabled) return;
+    if (!authoringEnabled || commentDraft.trim()) return;
     const selection = readDocCommentSelection(
       markdownRef.current,
       frameRef.current,
@@ -475,14 +644,40 @@ export function ProjectDocumentView({
     setPendingSelection(selection);
     if (selection) setCommentDraft("");
   };
+  // Section notes use the exact heading in this saved revision. A passage
+  // selected by the operator always wins over the current chapter heading.
+  const heading = selected && source.split("\n", selected.line)[selected.line - 1];
+  const sectionQuote = heading?.replace(/^ {0,3}#{1,6}\s+/, "").trim() || doc.title;
+  const sectionOffset = heading && selected
+    ? source.split("\n", selected.line - 1).reduce((n, line) => n + line.length + 1, 0) + heading.indexOf(sectionQuote)
+    : source.indexOf(sectionQuote);
   const submitComment = () => {
-    if (!pendingSelection || !commentDraft.trim()) return;
-    onCreateComment(pendingSelection, commentDraft);
+    if (!commentDraft.trim() || (!pendingSelection && sectionOffset < 0)) return;
+    onCreateComment(pendingSelection ?? {
+      quote: sectionQuote, quoteOffset: sectionOffset, anchor: `selection:${sectionOffset}`, top: 0, left: 0,
+    }, commentDraft);
     setPendingSelection(null);
     setCommentDraft("");
   };
   const pinComment = (comment: ProjectPlanComment) => {
+    setReviewOpen(false);
     setSelectedCommentId(comment.id);
+    if (comment.drifted || !comment.quote) return;
+    // Offsets belong to the saved file. Mount the containing chapter before looking for the quote in the DOM.
+    if (paged && navigation) {
+      const offset = source === doc.content && comment.quote_offset != null && comment.quote_offset >= 0
+        ? comment.quote_offset : source.indexOf(comment.quote);
+      if (offset >= 0) {
+        const line = source.slice(0, offset).split("\n").length;
+        let entry = entries[0];
+        for (const heading of entries) {
+          if (heading.line > line) break;
+          entry = heading;
+        }
+        navigation.onSelect(entry, comment.quote);
+        return;
+      }
+    }
     scrollToCommentQuote(markdownRef.current, comment.quote);
   };
 
@@ -516,30 +711,32 @@ export function ProjectDocumentView({
   return (
     <ReferenceScope value={referenceScope}>
     {wrapPage(
-    <article ref={frameRef} className="lens-project-wiki-doc">
+    <article ref={frameRef} className="lens-project-wiki-doc nerve-reader">
       <header className="lens-project-wiki-doc-header lens-page-header">
         <div className="lens-page-topbar">
           <nav className="lens-page-crumb" aria-label="Breadcrumb">
             <CrumbStep onClick={onOpenNerveHome}>{homeLabel}</CrumbStep>
-            <span aria-hidden="true">/</span>
+            <ChevronRight size={14} aria-hidden />
             <CrumbStep onClick={onOpenSection ? () => onOpenSection(sectionId) : undefined}>
               {nerveSectionLabel(sectionId)}
             </CrumbStep>
           </nav>
+          {canSection && !editing && !showComponents && (
+            <div className="nr-reading-mode" role="group" aria-label="Reading mode">
+              <button type="button" aria-pressed={paged} onClick={() => changeReadingMode(true)}>
+                <ListTree aria-hidden size={15} />Sectioned
+              </button>
+              <button type="button" aria-pressed={!paged} onClick={() => changeReadingMode(false)}>
+                <ScrollText aria-hidden size={15} />Continuous
+              </button>
+            </div>
+          )}
           <div className="lens-page-actions">
-            {OwnerChip ? (
-              <OwnerChip projectId={projectId} pagePath={doc.path} fallbackOwner={fallbackOwner} />
-            ) : fallbackOwner ? (
-              <FallbackOwnerChip name={fallbackOwner} />
-            ) : null}
             {readState ? (
               <button
                 type="button"
-                // "Mark read" until it is read, then a quiet "✓ Read" (not a pressed
-                // toggle, so it never looks like the Read / Edit switch beside it).
-                // Its name stays "Mark read" in both states; the pressed state says which.
                 className="lens-page-read-mark"
-                aria-label="Mark read"
+                aria-label="Mark as read"
                 aria-pressed={readState === "read"}
                 data-read-state={readState}
                 disabled={readSaving}
@@ -552,59 +749,85 @@ export function ProjectDocumentView({
                 }
                 onClick={toggleRead}
               >
-                {readState === "read" ? <Check aria-hidden="true" className="lens-page-icon" /> : null}
-                {readState === "read" ? "Read" : "Mark read"}
+                {readState === "read" ? <Check aria-hidden size={17} /> : <BookOpenCheck aria-hidden size={17} />}
+                <span>{readState === "read" ? "Read" : "Mark as read"}</span>
               </button>
             ) : null}
-            <button
-              type="button"
-              className="lens-page-toggle"
-              aria-pressed={showComponents}
-              disabled={editing}
-              title="Show which plugin draws each part of the page"
-              onClick={() => setShowComponents((on) => !on)}
-            >
-              <Puzzle aria-hidden="true" className="lens-page-icon" />
-              Components
-              {componentCount ? <span className="lens-page-toggle-count">{componentCount}</span> : null}
-            </button>
-            {pageWriter ? (
-              <div className="lens-page-mode" role="group" aria-label="Read or edit">
-                <button type="button" aria-pressed={!editing} onClick={() => setMode("read")}>
-                  <BookOpen aria-hidden="true" className="lens-page-icon" />
-                  Read
-                </button>
-                <button type="button" aria-pressed={editing} onClick={openEdit}>
-                  <PencilLine aria-hidden="true" className="lens-page-icon" />
-                  Edit
-                </button>
-              </div>
-            ) : null}
-            {openInOwnTab}
+            {pageWriter && (editing ? (
+              <button type="button" className="nr-edit" onClick={() => setMode("read")}>
+                <BookOpen aria-hidden size={16} />Read
+              </button>
+            ) : (
+              <button type="button" className="nr-edit" aria-label="Edit" title="Edit Markdown" onClick={openEdit}>
+                <PencilLine aria-hidden size={16} /><span>Edit</span>
+              </button>
+            ))}
+            {!editing && commentsEnabled && (
+              <button
+                type="button"
+                className="nr-review" ref={reviewTrigger} aria-haspopup="dialog"
+                aria-expanded={reviewOpen}
+                onClick={() => setReviewOpen(open => !open)}
+              >
+                <MessageSquare aria-hidden="true" className="lens-page-icon" />
+                Review{openComments.length ? ` · ${openComments.length}` : ""}
+              </button>
+            )}
+            <ReaderMenu key={documentKey} editing={editing} inspecting={showComponents}
+              count={componentCount} onInspect={() => setShowComponents(on => !on)}
+              onSource={() => setSourceOpen(true)} onHistory={openHistory} onOpenTab={onOpenInOwnTab} />
           </div>
         </div>
-        <div className="lens-page-cover" data-section={sectionId}>
-          {onOpenNerveHome && !editing && <>
-            <SectionArt section={sectionId} />
-            <span className="lens-page-kind">{nerveSectionLabel(sectionId)}</span>
-          </>}
-          <h1 className="lens-page-title">{doc.title}</h1>
-          <div className="lens-page-byline">
+        <DirectoryCover doc={doc} section={sectionId} frontmatter={page.frontmatter}
+          onOpenTicket={onOpenTicket} links={
+            <ProjectDocumentHeader
+              linksOnly
+              doc={doc}
+              lookup={lookup}
+              onOpenDocument={onFollowWikiLink}
+              renderReference={(value) => {
+                // The related line names tickets, paths and documents.
+                const reference = referenceFor(value);
+                if (reference?.kind === "ticket") {
+                  return <TicketLink alias={reference.value} onOpen={onOpenTicket}>{value}</TicketLink>;
+                }
+                if (reference?.kind === "path" && !reference.text.startsWith("~/")) {
+                  return <MarkdownPathLink href={reference.text}>{value}</MarkdownPathLink>;
+                }
+                // Any other reference (a decision, a ~/ path, a plugin's kind) is drawn by its kind.
+                if (reference) return <ReferenceAnchor reference={reference}>{value}</ReferenceAnchor>;
+                const linked = lookup.get(normalizeWikiTarget(value));
+                return linked ? (
+                  <button type="button" className="lens-project-doc-ref" onClick={() => onFollowWikiLink(normalizeWikiTarget(value))}>
+                    {linked.doc.title}
+                  </button>
+                ) : value;
+              }}
+            />
+          } byline={<>
+            {OwnerChip ? (
+              <OwnerChip projectId={projectId} pagePath={doc.path} fallbackOwner={fallbackOwner} />
+            ) : fallbackOwner ? (
+              <FallbackOwnerChip name={fallbackOwner} />
+            ) : null}
             {HistoryDoor ? (
               <HistoryDoor
+                triggerRef={historyRef}
                 projectId={projectId}
                 kind={doc.kind}
                 slug={doc.slug}
                 pagePath={doc.path}
                 updatedAt={doc.updated_at}
-                label={updatedLabel}
+                current={{ reviewable: doc.project_id === projectId && doc.sha256 === latestDoc.sha256 && !editing && !showPlanReview, source: latestSource, sha256: latestDoc.sha256, blocked: restoreBlocked,
+                  restore: pageWriter ? restoreRevision : undefined }}
+                label={updatedLabel || "History"}
               />
-            ) : (
+            ) : updatedLabel ? (
               <span className="lens-page-updated">{updatedLabel}</span>
-            )}
+            ) : null}
             {plugins.length ? (
               <>
-                <span aria-hidden="true">·</span>
+                {(HistoryDoor || updatedLabel) && <span aria-hidden="true">·</span>}
                 <span className="lens-page-uses" title="This page may only use components from the plugins it lists">
                   uses
                   {plugins.map((plugin) => {
@@ -623,47 +846,13 @@ export function ProjectDocumentView({
                 </span>
               </>
             ) : null}
-          </div>
-        </div>
-        {/* The byline replaces the old header chips and the folded outline row. */}
-        <ProjectDocumentHeader
-          linksOnly
-          doc={doc}
-          lookup={lookup}
-          onOpenDocument={onFollowWikiLink}
-          renderReference={(value) => {
-            // The related line names tickets, paths and documents.
-            const reference = referenceFor(value);
-            if (reference?.kind === "ticket") {
-              return <TicketLink alias={reference.value} onOpen={onOpenTicket}>{value}</TicketLink>;
-            }
-            if (reference?.kind === "path" && !reference.text.startsWith("~/")) {
-              return <MarkdownPathLink href={reference.text}>{value}</MarkdownPathLink>;
-            }
-            // Any other reference (a decision, a ~/ path, a plugin's kind) is drawn by its kind.
-            if (reference) return <ReferenceAnchor reference={reference}>{value}</ReferenceAnchor>;
-            const linked = lookup.get(normalizeWikiTarget(value));
-            return linked ? (
-              <button type="button" className="lens-project-doc-ref" onClick={() => onFollowWikiLink(normalizeWikiTarget(value))}>
-                {linked.doc.title}
-              </button>
-            ) : value;
-          }}
-        />
-        {commentsEnabled ? (
-          <div className="lens-project-wiki-comment-meta" aria-live="polite">
-            <span>
-              Plan review · Round {commentState.result?.round ?? 1}
-            </span>
-            <span>
-              {commentState.result?.open_count ?? 0} open
-            </span>
-            {driftedComments.length ? (
-              <span data-tone="warning">{driftedComments.length} drifted</span>
-            ) : null}
-            {resolvedCount ? <span>{resolvedCount} resolved</span> : null}
-          </div>
-        ) : null}
+          </>} />
+        {sourceOpen && <ReaderSource source={source} onClose={() => setSourceOpen(false)} />}
+        {showComponents && !editing && <div className="nr-inspecting" role="status">
+          <Puzzle aria-hidden size={16} />
+          {componentCount ? `${componentCount} page component${componentCount === 1 ? "" : "s"}` : "Markdown only · No page components"}
+          <button type="button" onClick={() => setShowComponents(false)}>Done</button>
+        </div>}
       </header>
       {editing && pageWriter && keptDraft?.landed ? (
         <div className="lens-page-edit-alert" role="status">
@@ -673,7 +862,7 @@ export function ProjectDocumentView({
       ) : null}
       {editing && pageWriter ? (
         <ProjectPageSource
-          key={`${editBase.slug}:${editBase.updated_at}`}
+          key={`${editBase.slug}:${anchored?.reloadNonce ?? 0}`}
           doc={editBase}
           source={editSource}
           initialDraft={keptDraft?.text}
@@ -681,15 +870,18 @@ export function ProjectDocumentView({
           savePending={Boolean(saveFence)}
           onSaveStart={startSave}
           onSaveEnd={endSave}
+          externalChange={externalChange}
           projectId={projectId}
           writer={pageWriter}
           onSaved={settleSave}
           onCancel={() => {
             discardDraft();
+            setEditAnchor(null);
             setMode("read");
           }}
           onReload={() => {
             discardDraft();
+            setEditAnchor(null);
             // Conflict recovery: the fresh read wins; no earlier save's receipt outranks it.
             draftStore.clearReceipts(draftKey);
             setMode("read");
@@ -734,10 +926,19 @@ export function ProjectDocumentView({
       ) : null}
       <div
         className="lens-project-wiki-doc-layout"
-        data-comments={commentsEnabled || Margin ? "true" : "false"}
+        data-contents={Boolean(navigation)}
+        data-comments={Margin ? "true" : "false"}
       >
+        {navigation && <CompanionContent kind="contents">
+          {entries.map(entry => (
+            <button key={entry.id} type="button" aria-current={entry.id === selected?.id ? "location" : undefined}
+              style={{ paddingInlineStart: 10 + Math.min(4, Math.max(0, entry.depth - 1)) * 12 }}
+              onClick={() => navigation.onSelect(entry)}>{entry.label || entry.title}</button>
+          ))}
+        </CompanionContent>}
+        {navigation && <DocumentContents key={documentKey} {...navigation} onSource={() => setSourceOpen(true)} onHistory={openHistory} />}
         <div className="lens-project-wiki-doc-reader">
-          {authoringEnabled && pendingSelection ? (
+          {authoringEnabled && pendingSelection && !reviewOpen && pendingSelection.top > 0 ? (
             <button
               className="lens-project-wiki-floating-comment"
               style={{
@@ -745,23 +946,44 @@ export function ProjectDocumentView({
                 top: `${pendingSelection.top}px`,
               }}
               type="button"
-              onClick={() => setCommentDraft((current) => current || "")}
+              onClick={() => {
+                setReviewOpen(true);
+                requestAnimationFrame(() => {
+                  document.querySelector<HTMLTextAreaElement>(".nr-review-dialog textarea")?.focus();
+                });
+              }}
             >
               <MessageSquare className="lens-project-wiki-button-icon" />
               Comment
             </button>
           ) : null}
+          {parentChapter && navigation && (
+            <div className="nr-section-path">
+              <button type="button" title={parentChapter.label} onClick={() => navigation.onSelect(parentChapter)}>
+                {parentChapter.label}
+              </button>
+              {selected.number && selected.title === selected.label && <>
+                <ChevronRight size={13} aria-hidden />
+                <span>{selected.number}</span>
+              </>}
+            </div>
+          )}
           <div
             ref={markdownRef}
             className="lens-page-reader-body"
             onKeyUp={captureSelection}
             onMouseUp={captureSelection}
+            onTouchEnd={() => requestAnimationFrame(captureSelection)}
           >
+            <ProjectCommitScope projectId={projectId} source={source}>
+            <ReaderSession key={documentKey + (doc.sha256 ?? "")}>
             {wrapBody(
               <ProjectPageBody
                 page={page}
-                nodes={nodes}
-                blocks={blocks}
+                nodes={paged ? nodes.slice(selected.start, selected.end) : nodes}
+                blocks={paged ? blocks.slice(selected.start, selected.end) : blocks}
+                trailingSources={Boolean(intro)}
+                offset={paged ? selected.start : 0}
                 projectId={projectId}
                 pagePath={doc.path}
                 pageSlug={doc.slug}
@@ -782,10 +1004,25 @@ export function ProjectDocumentView({
                 }
               />,
             )}
+            </ReaderSession>
+            </ProjectCommitScope>
           </div>
+          {navigation && paged && <>
+            <ChapterIndex {...navigation} />
+            <ChapterFooter {...navigation} />
+          </>}
         </div>
         {commentsEnabled ? (
           <PlanCommentRail
+            key={"review:" + documentKey}
+            visible={showPlanReview}
+            trigger={reviewTrigger.current}
+            onClose={() => setReviewOpen(false)}
+            section={sectionOffset < 0 ? null : sectionQuote}
+            resolvedCount={resolvedCount}
+            approval={showPlanReview && doc.sha256 && doc.project_id === projectId && doc.sha256 === latestDoc.sha256 && (
+              <PageApproval project_id={projectId} kind={doc.kind} slug={doc.slug} sha256={doc.sha256} blocked={!!restoreBlocked} />
+            )}
             mentionsFor={mentionsFor ?? null}
             authoringEnabled={authoringEnabled}
             commentDraft={commentDraft}
@@ -795,7 +1032,13 @@ export function ProjectDocumentView({
               setPendingSelection(null);
               setCommentDraft("");
             }}
-            onChangeDraft={setCommentDraft}
+            onChangeDraft={value => {
+              if (!pendingSelection && value && sectionOffset >= 0) {
+                setPendingSelection({ quote: sectionQuote, quoteOffset: sectionOffset,
+                  anchor: `selection:${sectionOffset}`, left: 0, top: 0, section: true });
+              }
+              setCommentDraft(value);
+            }}
             onPinComment={pinComment}
             onReplyComment={onReplyComment}
             onResolveComment={onResolveComment}
@@ -827,11 +1070,10 @@ export function ProjectDocumentView({
       </div>
       </>
       )}
-      <footer className="lens-project-wiki-footer">
+      {!!doc.wikilinks.length && <footer className="lens-project-wiki-footer">
         <div className="lens-project-wiki-links">
           <LinkIcon className="lens-project-wiki-button-icon" />
-          {doc.wikilinks.length ? (
-            doc.wikilinks.map((target) => {
+          {doc.wikilinks.map((target) => {
               const resolved = lookup.get(target);
               return (
                 <button
@@ -847,13 +1089,9 @@ export function ProjectDocumentView({
                   {resolved?.doc.title ?? target}
                 </button>
               );
-            })
-          ) : (
-            <span>No links</span>
-          )}
+            })}
         </div>
-        <span>Updated {formatDate(doc.updated_at)}</span>
-      </footer>
+      </footer>}
     </article>,
     )}
     </ReferenceScope>
@@ -861,6 +1099,7 @@ export function ProjectDocumentView({
 }
 
 function PlanCommentRail({
+  visible, trigger, onClose, section, approval, resolvedCount,
   mentionsFor,
   authoringEnabled,
   commentDraft,
@@ -876,6 +1115,12 @@ function PlanCommentRail({
   pendingSelection,
   selectedCommentId,
 }: {
+  visible: boolean;
+  trigger: HTMLElement | null;
+  onClose(): void;
+  section: string | null;
+  approval: ReactNode;
+  resolvedCount: number;
   authoringEnabled: boolean;
   mentionsFor: CommentMentionControl | null;
   commentDraft: string;
@@ -904,16 +1149,18 @@ function PlanCommentRail({
     });
   };
 
-  return (
+  useEffect(() => {
+    if (visible) return bindModalEscapeDismissal(onClose);
+  }, [visible, onClose]);
+  if (!visible) return null;
+  return createPortal(<DialogFrame title={`Plan review · Round ${commentState.result?.round ?? 1}`}
+    panelClassName="nr-review-dialog" overlayClassName="nr-review-overlay" bodyClassName="nr-review-body"
+    returnFocusTo={trigger} onClose={onClose} closeLabel="Close review" closeOnOverlayMouseDown
+    footer={approval} footerClassName="nr-approval">
     <aside className="lens-project-wiki-comments" aria-label="Plan comments">
-      <div className="lens-project-wiki-comments-header">
-        <span>
-          <MessageSquare className="lens-project-wiki-button-icon" />
-          Plan review
-        </span>
-        <span className="lens-project-wiki-count">
-          {commentState.loading ? "loading" : `${commentState.result?.open_count ?? 0} open`}
-        </span>
+      <div className="nr-review-meta" aria-live="polite">
+        {commentState.loading ? "Loading comments…" : `${commentState.result?.open_count ?? openComments.length} open · ${resolvedCount} resolved`}
+        {driftedComments.length ? ` · ${driftedComments.length} drifted` : ""}
       </div>
       {commentState.error ? (
         <div className="lens-project-wiki-comment-error">{commentState.error}</div>
@@ -923,15 +1170,14 @@ function PlanCommentRail({
           Quote threads can be started while the plan is a draft.
         </div>
       ) : null}
-      {authoringEnabled && pendingSelection ? (
+      {authoringEnabled && (pendingSelection || section) ? (
         <section className="lens-project-wiki-comment-composer">
-          <div className="lens-project-wiki-comment-quote">
-            {pendingSelection.quote}
-          </div>
+          {pendingSelection ? <div className="lens-project-wiki-comment-quote">{pendingSelection.quote}</div>
+            : <strong>{section}</strong>}
           <DocumentNoteField mentionsFor={mentionsFor}
             className="lens-project-wiki-comment-textarea"
             onAnswer={onChangeDraft}
-            placeholder="Leave a comment"
+            placeholder={pendingSelection && !pendingSelection.section ? "Leave a comment" : "Add a note to this section…"}
             rows={3}
             value={commentDraft}
           />
@@ -940,7 +1186,7 @@ function PlanCommentRail({
               type="button"
               size="xs"
               variant="ghost"
-              onClick={onCancelDraft}
+              onClick={() => { onCancelDraft(); onClose(); }}
             >
               <X className="lens-project-wiki-button-icon" />
               Cancel
@@ -952,7 +1198,7 @@ function PlanCommentRail({
               disabled={!commentDraft.trim() || commentState.submitting === "new"}
             >
               <MessageSquare className="lens-project-wiki-button-icon" />
-              Add comment
+              {pendingSelection && !pendingSelection.section ? "Add comment" : "Add note"}
             </Button>
           </div>
         </section>
@@ -1066,7 +1312,7 @@ function PlanCommentRail({
         </section>
       ) : null}
     </aside>
-  );
+  </DialogFrame>, document.body);
 }
 
 function readDocCommentSelection(
@@ -1091,13 +1337,13 @@ function readDocCommentSelection(
   if (!quote) return null;
   const range = selection.getRangeAt(0);
   const rect = range.getBoundingClientRect();
-  const frameRect = frame.getBoundingClientRect();
+  const frameRect = (markdownRoot.closest(".lens-project-wiki-doc-reader") ?? frame).getBoundingClientRect();
   const quoteOffset = doc.content.indexOf(quote);
   return {
     quote,
     quoteOffset: quoteOffset >= 0 ? quoteOffset : null,
     anchor: `selection:${quoteOffset >= 0 ? quoteOffset : Date.now()}`,
-    left: Math.max(0, rect.left - frameRect.left),
+    left: Math.max(0, Math.min(frameRect.width - 108, rect.left - frameRect.left)),
     top: Math.max(0, rect.bottom - frameRect.top + 8),
   };
 }
@@ -1106,7 +1352,7 @@ function installCommentHighlights(
   markdownRoot: HTMLElement | null,
   comments: ProjectPlanComment[],
 ) {
-  if (!markdownRoot || typeof window === "undefined") return undefined;
+  if (!markdownRoot || typeof window === "undefined" || typeof CSS === "undefined") return undefined;
   const highlightCtor = (window as typeof window & { Highlight?: new (...ranges: Range[]) => unknown }).Highlight;
   const cssHighlights = (CSS as typeof CSS & {
     highlights?: { set(name: string, value: unknown): void; delete(name: string): void };
@@ -1129,25 +1375,30 @@ function installCommentHighlights(
 function rangeForQuote(markdownRoot: HTMLElement, quote: string): Range | null {
   const ownerDocument = markdownRoot.ownerDocument;
   const walker = ownerDocument.createTreeWalker(markdownRoot, NodeFilter.SHOW_TEXT);
+  if (!quote) return null;
+  let matched: Range | null = null;
   let node = walker.nextNode();
   while (node) {
     const text = node.textContent ?? "";
     const offset = text.indexOf(quote);
     if (offset >= 0) {
+      if (matched || text.indexOf(quote, offset + 1) !== -1) return null;
       const range = ownerDocument.createRange();
       range.setStart(node, offset);
       range.setEnd(node, offset + quote.length);
-      return range;
+      matched = range;
     }
     node = walker.nextNode();
   }
-  return null;
+  return matched;
 }
 
 function scrollToCommentQuote(markdownRoot: HTMLElement | null, quote: string) {
-  if (!markdownRoot || !quote) return;
-  const range = rangeForQuote(markdownRoot, quote);
-  scrollWithinDocument(range?.startContainer.parentElement ?? null, "center");
+  if (!markdownRoot || !quote) return false;
+  const target = rangeForQuote(markdownRoot, quote)?.startContainer.parentElement;
+  if (!target) return false;
+  scrollWithinDocument(target, "center");
+  return true;
 }
 
 /**
@@ -1200,6 +1451,9 @@ function readPage(doc: ProjectDoc): {
   source: string;
   nodes: PageNode[];
   blocks: PageBlockAnchor[];
+  entries: Chapter[];
+  paged: boolean;
+  intro: ReturnType<typeof sourcePreamble>;
 } {
   const source = pageSourceOf(doc);
   const parsed = parsePage(source).page;
@@ -1212,7 +1466,7 @@ function readPage(doc: ProjectDoc): {
   for (const node of page.nodes) {
     if (!titleDropped && node.type === "markdown") {
       titleDropped = true;
-      const markdown = bodyWithoutTitle(node.markdown, doc.title).replace(/^\s*\n/, "");
+      const markdown = (page.frontmatter.title ? stripLeadingH1(node.markdown) : bodyWithoutTitle(node.markdown, doc.title)).replace(/^\s*\n/, "");
       if (!markdown.trim()) continue;
       if (markdown !== node.markdown) {
         const dropped = node.markdown.split("\n").length - markdown.split("\n").length;
@@ -1223,7 +1477,11 @@ function readPage(doc: ProjectDoc): {
     titleDropped = true;
     nodes.push(node);
   }
-  return { page, source, nodes, blocks: pageBlockAnchors(nodes, source) };
+  const chapters = pageChapters(nodes);
+  const first = chapters.nodes[0];
+  const intro = chapters.paged && first?.type === "markdown" && chapters.entries[0].line > first.range.endLine
+    ? sourcePreamble(first.markdown) : null;
+  return { page, source, ...chapters, intro, blocks: pageBlockAnchors(chapters.nodes, source) };
 }
 
 function countComponents(nodes: readonly PageNode[]): number {

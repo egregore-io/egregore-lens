@@ -208,7 +208,10 @@ It must behave as follows; each line is tested.
    icon, then its time and alias. No provenance phrase or explanation is
    inline in the row.
    - Avatars are decorative beside the name. The user: a neutral user glyph
-     and the stored name. Script, relay and door replies use the shared
+     and the stored name. In the Project Threads conversation, local placeholder
+     names use the same verified project operator as the thread list and
+     contributors, falling back to “You”. This changes display only.
+     Script, relay and door replies use the shared
      identicon (`Identicon` from `@/ui/design/primitives`, never a plugin
      import) seeded from the view's stored author `id`, else the label.
      That id is not qualified by source, so marks can collide across
@@ -407,8 +410,10 @@ provider: the host passes a `CommentDelivery`
   offline, unavailable, unresolved) is shown, never a reason to send or not.
 - `ownerLinkId`: the subject's OWNER while it is a current target (exact
   target id; names never match), else `null` (Owner 2026-12-10). A task's
-  owner is its assignee (the ticket's "Owner"); a decision's is its project's
-  manager; a file's is its assigned file owner (Files threads, Files HTML and
+  owner is its assignee (the ticket's "Owner"); a decision's is its asking
+  agent by exact project target ID (T-1428). Only a decision without asking
+  metadata defaults to the project manager. Explicit non-agent, unavailable and
+  ambiguous requesters do not redirect to the manager. For files, use the assigned file owner (Files threads, Files HTML and
   PDF review, Mockups). It replaces `askerLinkId` and `assigneeLinkId`
   (retired 2026-12-10, Owner's routing rule). The Action Board's Owner picker
   (task detail and new task) stores a linked agent by its exact target id
@@ -450,7 +455,7 @@ over; delivery, queueing and retry are Nexus's.
    notes in Mockups and Files HTML and PDF):
    - **The owner plus this comment's mentions, owner first, de-duplicated.**
      The owner (`ownerLinkId`, stored as an exact id, `ownerId`: a task's
-     assignee, a decision's project manager, a file's assigned file owner)
+     assignee, a decision's asking agent, a file's assigned file owner)
      and each agent @mentioned in THAT comment. Nobody else is a default.
      With no owner and no mention, the comment is saved only (Save only as an
      explicit choice is undecided by Owner and not specified here).
@@ -590,7 +595,7 @@ expansion and scrolling the last table column into view inside the comment.
   failed read, no or only closed threads, a superseded read dropped on a
   decision switch; starting a thread on the captured decision with the
   shown project expected, replying, closing the panel; the project
-  manager as the decision's owner and the decision envelope; another project's or a gone
+  manager on a legacy decision and the decision envelope; another project's or a gone
   decision refused in place with nothing written, admitted or sent.
   `src/ports/comments/runtimeCommentsPort.test.ts` ("decision subjects"):
   key, filter, stored subject, expected project, batched summaries and
@@ -790,7 +795,7 @@ expansion and scrolling the last table column into view inside the comment.
   changes; at most 200, said when more exist), expanding to the decision's
   discussion with the project's delivery; a decision with open threads is
   Open, one with only closed threads Closed. The badge adds the decisions'
-  open threads and is unknown while either read is. A failed read says
+  open threads and the project's open surface threads. Incomplete reads leave the badge unknown. A failed read says
   "Comment threads could not be read." or "Decision threads could not be
   read." with a Retry; a read still pending is never "No comment threads".
 - First host: the Action Board task detail (`ActionBoardDetail.tsx`), subject
@@ -822,9 +827,9 @@ expansion and scrolling the last table column into view inside the comment.
   to another project"), a gone one says "Not saved: this subject no longer
   exists." and turns read-only; either way nothing is written, admitted or
   sent and the draft stays. Sending: the host passes
-  `useProjectCommentDelivery({projectId})` as `delivery` (core comments
+  `useProjectCommentDelivery({projectId, decisionAsker})` as `delivery` (core comments
   cannot build one), so who it goes to follows Owner's routing rule above,
-  as for a task: the decision's owner is its project's manager
+  as for a task: the decision's owner is its requesting agent
   (`ownerLinkId`), plus the agents each comment mentions. Without
   `delivery`, comments are saved only.
   Mounting it in an extension means adding `DecisionDiscussion` (and, if
@@ -836,7 +841,7 @@ expansion and scrolling the last table column into view inside the comment.
   `DecisionNoteSenderInput`, `DecisionNoteSendResult`) returns `{ready,
   recipientLabel, recipientKey, note, send(text, expected?)}` for
   a host with its own note box. A note goes to the decision's owner (its
-  project's manager) plus the agents the note itself @mentions, the owner
+  requesting agent) plus the agents the note itself @mentions, the owner
   first, under Owner's routing rule (T-981 r2: the decision card's Discuss
   note included); nobody else is a default. Mentions are read as the panel
   reads them (`mentionTargetsOf` and `mentionedTargetsIn` in
@@ -1287,3 +1292,18 @@ in plain text alone cannot satisfy this filter. Free-text search remains
 independent. A name match is only a display hint and grants no launch or
 delivery authority. The launch form shows the proposed instruction and
 source for review before sending anything.
+
+## Project collections
+
+`TaskDiscussionSummaries.useProjectSurfaces` shares the project-scoped `listProjectSurfaceThreads` read between the
+badge and the list. Page notes appear once as Pages. Other files, captured quotes and visual reviews have separate collections.
+The list counts each decision as one row, while the tab badge counts its open threads individually.
+
+Rank sources before filtering by the most recent comment, falling back to thread creation for empty threads and
+breaking ties by source key. Show up to three illustrated shortcuts. All sources includes the rest and supports search.
+Selecting a source includes closed discussions. Search and filters work across the full loaded set, displayed 30 rows at a time.
+The default layout opens on the table. Focus can open the first discussion in a wide pane. Preserve manual selection by ID.
+
+Open a file, page or captured quote discussion with its exact project and thread filter. File replies use the owner's delivery.
+A captured quote never opens or resolves a file path. Review marks use the shared read-only renderer and page older entries
+by thread ID. Replies to a visual mark stay in the review host with the original placement and version.

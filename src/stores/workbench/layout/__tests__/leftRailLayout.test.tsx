@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { installLensRuntime } from "@/runtime/LensRuntimeProvider";
 import { createTestRuntime } from "@/runtime/implementations/testRuntime";
 import { WorkbenchEngineProvider } from "@/stores/workbench/engine";
+import { SURFACE_STATE_STORAGE_KEY } from "@/stores/workbench/engine/surfaceStateSlice";
 import { WindowStoreProvider, useWindowPort } from "@/stores/workbench/windows";
 import {
   activateRailDomain,
@@ -108,13 +109,16 @@ describe("left rail panes and railShell chrome unified inside LayoutStore", () =
     expect(capturedLayout!.state.regions.left.chromeMode).toBe("spine");
     expect(capturedRail).toEqual({ mode: "spine", domain: "agents" });
 
-    // Wait past the 250ms LayoutStore persistence debounce and prove ONLY the unified key is written.
+    // Wait past the 250ms LayoutStore persistence debounce and prove ONLY the unified layout and surface-state keys are written.
     await act(async () => {
       await new Promise((resolve) => setTimeout(resolve, 300));
     });
     expect(window.localStorage.getItem(TILING_LAYOUT_STORAGE_KEY)).toBeTruthy();
+    expect(window.localStorage.getItem(SURFACE_STATE_STORAGE_KEY)).toBeTruthy();
     expect(window.localStorage.getItem(LEGACY_RAIL_SHELL_STORAGE_KEY)).toBeNull();
-    expect(window.localStorage.length).toBe(1);
+    expect(
+      Array.from({ length: window.localStorage.length }, (_, idx) => window.localStorage.key(idx)).sort(),
+    ).toEqual([SURFACE_STATE_STORAGE_KEY, TILING_LAYOUT_STORAGE_KEY].sort());
   });
 
   it("keeps railShell toggle/domain updates synchronized with LayoutStore without viewport override", () => {

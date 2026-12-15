@@ -163,6 +163,92 @@ def _project_lens_items(items_models: list[Any]) -> list[dict[str, Any]]:
         conn.close()
 
 
+def _project_lens_items_subset(conn: Any, items_models: list[Any], item_ids: set[str]) -> list[dict[str, Any]]:
+    """Enrich a bounded subset of PersistedActionItem models with canonical board_items fields."""
+    if not item_ids:
+        return []
+    ordered = sorted(item_ids)
+    placeholders = ",".join("?" for _ in ordered)
+    canonical_by_id: dict[str, dict[str, Any]] = {}
+    try:
+        board_store.ensure_board_v2_schema(conn)
+        brows = conn.execute(
+            f"""
+            SELECT id, type, subtype, title, description, status, priority, owner, required_role,
+                   project_id, track_id, turn_over_when_json, labels_json, metadata_json,
+                   decision_json, item_json, status_changed_at, completed_at, revision, last_seq,
+                   created_at, updated_at
+            FROM board_items
+            WHERE id IN ({placeholders})
+            """,
+            ordered,
+        ).fetchall()
+        for row in brows:
+            bitem = board_store._row_to_item(conn, row)
+            canonical_by_id[bitem["id"]] = bitem
+    except Exception:
+        canonical_by_id = {}
+
+    out: list[dict[str, Any]] = []
+    seen_ids: set[str] = set()
+    for m in items_models:
+        d = m.model_dump(by_alias=True) if hasattr(m, "model_dump") else dict(m)
+        iid = str(d.get("id") or "")
+        seen_ids.add(iid)
+        bitem = canonical_by_id.get(iid)
+        if bitem is not None:
+            canonical_changed = (
+                d.get("status") != bitem["status"]
+                or d.get("title") != bitem["title"]
+                or d.get("priority") != bitem["priority"]
+            )
+            d["status"] = bitem["status"]
+            d["title"] = bitem["title"]
+            d["priority"] = bitem["priority"]
+            if bitem["owner"] and (not isinstance(d.get("assignee"), dict) or d["assignee"].get("id") != bitem["owner"]):
+                d["assignee"] = {"id": bitem["owner"], "name": bitem["owner"]}
+                canonical_changed = True
+            elif not bitem["owner"] and d.get("assignee") is not None:
+                d["assignee"] = None
+                canonical_changed = True
+            if bitem.get("projectId") is not None:
+                d["egregoreProjectId"] = bitem["projectId"]
+            d["boardLinks"] = bitem["boardLinks"]
+            d["linkedDocs"] = bitem["linkedDocs"]
+            d["childIds"] = bitem["childIds"]
+            d["parent_id"] = bitem["parentId"] if bitem["parentId"] is not None else d.get("parent_id")
+            d["currentStep"] = bitem["currentStep"]
+            d["sortOrder"] = bitem["sortOrder"]
+            d["steps"] = bitem["steps"]
+            b_upd_ms = int(round(float(bitem["updatedAt"]) * 1000))
+            if canonical_changed and isinstance(d.get("updatedAt"), (int, float)) and b_upd_ms > int(d["updatedAt"]):
+                d["updatedAt"] = b_upd_ms
+            if bitem.get("activeReview") is not None:
+                d["activeReview"] = bitem["activeReview"]
+        else:
+            try:
+                link_proj = board_store._project_item_links_conn(conn, iid)
+                d["boardLinks"] = link_proj["boardLinks"]
+                d["linkedDocs"] = link_proj["linkedDocs"]
+                if not d.get("parent_id") and link_proj["parentId"]:
+                    d["parent_id"] = link_proj["parentId"]
+                d["childIds"] = link_proj["childIds"]
+            except Exception:
+                d.setdefault("boardLinks", [])
+                d.setdefault("linkedDocs", [])
+                d.setdefault("childIds", [])
+            d.setdefault("currentStep", None)
+            d.setdefault("sortOrder", None)
+            d.setdefault("steps", [])
+        out.append(d)
+
+    for iid, bitem in canonical_by_id.items():
+        if iid in seen_ids:
+            continue
+        out.append(_board_only_to_lens_dict(bitem))
+    return out
+
+
 def _project_single_lens_item(item_id: str, items_models: list[Any] | None = None) -> dict[str, Any]:
     if items_models is not None:
         projected = _project_lens_items(items_models)
@@ -274,7 +360,7 @@ class BoardService(CommandService):
                     if (isinstance(it.get("assignee"), dict) and it["assignee"].get("id") == owner)
                     or it.get("owner") == owner
                 ]
-            return {"items": items}
+            return {"items": items, "headSeq": listed.headSeq}
         return {
             "items": board_store.list_items(
                 project_id=d.get("projectId") or d.get("project_id"),
@@ -622,16 +708,20 @@ class BoardService(CommandService):
     @register_command
     async def hook_flush(self, body: _AnyArgs, app_handle: "AppHandle") -> dict[str, Any]:
         """wire: board.hook_flush"""
+        from lens.stores.blocking import run_blocking
+
         d = body.model_dump()
         sender = board_delivery.make_nexus_sender(
             app_handle,
             gateway_url=d.get("expectedGatewayUrl") or d.get("gatewayUrl"),
         )
-        return {"delivered": board_hooks.flush_due_intents(sender=sender)}
+        return {"delivered": await run_blocking(board_hooks.flush_due_intents, sender=sender)}
 
     @register_command
     async def reminder_tick(self, body: _AnyArgs, app_handle: "AppHandle") -> dict[str, Any]:
         """wire: board.reminder_tick"""
+        from lens.stores.blocking import run_blocking
+
         d = body.model_dump()
         facts = d.get("runtimeFacts")
         if not isinstance(facts, dict):
@@ -640,20 +730,22 @@ class BoardService(CommandService):
             app_handle,
             gateway_url=d.get("expectedGatewayUrl") or d.get("gatewayUrl"),
         )
-        sent = board_hooks.evaluate_reminders(runtime_facts=facts, sender=sender)
+        sent = await run_blocking(board_hooks.evaluate_reminders, runtime_facts=facts, sender=sender)
         return {"sent": sent}
 
     @register_command
     async def msg_send(self, body: _AnyArgs, app_handle: "AppHandle") -> dict[str, Any]:
         """wire: board.msg_send"""
         from lens.domains.board import inbox as board_inbox
+        from lens.stores.blocking import run_blocking
 
         d = body.model_dump()
         sender = board_delivery.make_nexus_sender(
             app_handle,
             gateway_url=d.get("expectedGatewayUrl") or d.get("gatewayUrl"),
         )
-        return board_inbox.send_message(
+        return await run_blocking(
+            board_inbox.send_message,
             to=str(d.get("to") or ""),
             topic=str(d.get("topic") or ""),
             body=str(d.get("body") or d.get("message") or ""),
@@ -714,7 +806,10 @@ class BoardService(CommandService):
         )
         raw_dir = d.get("overflowDir")
         overflow_dir = Path(str(raw_dir)) if raw_dir else board_scheduler._resolve_overflow_dir()
-        notices = board_inbox.evaluate_inbox_digests(
+        from lens.stores.blocking import run_blocking
+
+        notices = await run_blocking(
+            board_inbox.evaluate_inbox_digests,
             runtime_facts=facts,
             sender=sender,
             digest_interval_sec=digest_sec,
@@ -774,7 +869,73 @@ class BoardService(CommandService):
         """wire: board.attribution_ingest"""
         d = body.model_dump()
         envelope = d.get("envelope") if isinstance(d.get("envelope"), dict) else d
-        return board_attribution.ingest_event(envelope)
+        return board_attribution.ingest_event(
+            envelope,
+            skip_unattributed=bool(d.get("skipUnattributed", False)),
+            skip_reminders=bool(d.get("skipReminders", False)),
+        )
+
+    @register_command
+    async def link_reattribute(self, body: _AnyArgs, app_handle: "AppHandle") -> dict[str, Any]:
+        """wire: board.link_reattribute"""
+        d = body.model_dump()
+        try:
+            res = board_attribution.reattribute_link(
+                target_item_ref=str(d.get("toItemRef") or d.get("toItemId") or d.get("targetItemRef") or d.get("targetItemId") or ""),
+                link_id=d.get("linkId") or d.get("link_id"),
+                commit_sha=d.get("commitSha") or d.get("commit_sha") or d.get("sha"),
+                to_ref=d.get("toRef") or d.get("to_ref"),
+                from_item_ref=d.get("fromItemRef") or d.get("fromItemId") or d.get("from_item_ref"),
+                actor=_IPC_OPERATOR_ACTOR,
+            )
+            return {"ok": True, **res}
+        except ValueError as exc:
+            msg = str(exc)
+            code = "NOT_FOUND" if msg.startswith(("Unknown ", "No matching ")) else "INVALID_INPUT"
+            return {"ok": False, "code": code, "message": msg}
+
+    @register_command
+    async def pact_git_scan(self, body: _AnyArgs, app_handle: "AppHandle") -> dict[str, Any]:
+        """wire: board.pact_git_scan"""
+        from pathlib import Path
+        from lens.domains.board import pact_git_reader
+
+        d = body.model_dump()
+        raw_dirs = d.get("recordingsDirs") or d.get("recordings_dirs")
+        roots = [Path(str(p)).expanduser() for p in raw_dirs if str(p).strip()] if isinstance(raw_dirs, list) else None
+        return pact_git_reader.scan_pact_git_incremental(
+            roots=roots,
+            max_wall_ms=int(d.get("maxWallMs") or pact_git_reader.DEFAULT_INCREMENTAL_WALL_MS),
+            max_files=int(d.get("maxFiles") or pact_git_reader.DEFAULT_INCREMENTAL_MAX_FILES),
+            max_traces_per_file=int(
+                d.get("maxTracesPerFile") or pact_git_reader.DEFAULT_INCREMENTAL_MAX_TRACES_PER_FILE
+            ),
+            max_envelopes=int(d.get("maxEnvelopes") or pact_git_reader.DEFAULT_INCREMENTAL_MAX_ENVELOPES),
+        )
+
+    @register_command
+    async def backfill_git_work(self, body: _AnyArgs, app_handle: "AppHandle") -> dict[str, Any]:
+        """wire: board.backfill_git_work"""
+        from pathlib import Path
+        from lens.domains.board import pact_git_reader
+
+        d = body.model_dump()
+        raw_dirs = d.get("recordingsDirs") or d.get("recordings_dirs")
+        roots = [Path(str(p)).expanduser() for p in raw_dirs if str(p).strip()] if isinstance(raw_dirs, list) else None
+        since = d.get("since", pact_git_reader.DEFAULT_BACKFILL_SINCE)
+        try:
+            return {
+                "ok": True,
+                **pact_git_reader.backfill_git_work_from_pact(
+                    since=since,
+                    roots=roots,
+                    max_files=int(d.get("maxFiles") or pact_git_reader.DEFAULT_BACKFILL_MAX_FILES),
+                    max_wall_ms=int(d.get("maxWallMs") or pact_git_reader.DEFAULT_BACKFILL_WALL_MS),
+                    dry_run=bool(d.get("dryRun", d.get("dry_run", False))),
+                ),
+            }
+        except ValueError as exc:
+            return {"ok": False, "code": "INVALID_INPUT", "message": str(exc)}
 
     @register_command
     async def audit_run(self, body: _AnyArgs, app_handle: "AppHandle") -> dict[str, Any]:

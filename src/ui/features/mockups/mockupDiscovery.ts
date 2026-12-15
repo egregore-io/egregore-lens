@@ -250,12 +250,129 @@ export function filterMockupCatalog(
 }
 
 const EMPTY_DOCUMENTS: readonly ActionItemDocument[] = Object.freeze([]);
+const MAX_CONCURRENT_ASSOCIATION_READS = 4;
+
+type ListAssociationsFn = NonNullable<
+  NonNullable<ReturnType<typeof useLensRuntimeOptional>>["actionItems"]
+>["listAssociations"];
+
+// Keyed by the runtime's `listAssociations` door so tests and runtime restarts
+// stay isolated, while repeated mounts and single-ticket documentCount updates
+// reuse already-fetched per-ticket documents instead of re-bursting all tickets.
+// Clearing prior-visit entries when `visit` advances keeps memory bounded in
+// long-lived desktop sessions.
+const ticketDocsCache = new WeakMap<
+  ListAssociationsFn,
+  { visit: number; entries: Map<string, readonly ActionItemDocument[]> }
+>();
+const ticketDocsInFlight = new WeakMap<
+  ListAssociationsFn,
+  Map<string, Promise<readonly ActionItemDocument[] | null>>
+>();
+
+function cacheMapFor(fn: ListAssociationsFn, visit: number): Map<string, readonly ActionItemDocument[]> {
+  let bucket = ticketDocsCache.get(fn);
+  if (!bucket || bucket.visit !== visit) {
+    bucket = { visit, entries: new Map() };
+    ticketDocsCache.set(fn, bucket);
+  }
+  return bucket.entries;
+}
+
+function inFlightMapFor(
+  fn: ListAssociationsFn,
+): Map<string, Promise<readonly ActionItemDocument[] | null>> {
+  let map = ticketDocsInFlight.get(fn);
+  if (!map) {
+    map = new Map();
+    ticketDocsInFlight.set(fn, map);
+  }
+  return map;
+}
+
+function fetchTicketDocumentsDeduped(
+  fn: ListAssociationsFn,
+  visit: number,
+  cacheKey: string,
+  ticketId: string,
+): Promise<readonly ActionItemDocument[] | null> {
+  const cache = cacheMapFor(fn, visit);
+  const cached = cache.get(cacheKey);
+  if (cached !== undefined) return Promise.resolve(cached);
+
+  const inFlightKey = `${visit}:${cacheKey}`;
+  const inFlight = inFlightMapFor(fn);
+  const existing = inFlight.get(inFlightKey);
+  if (existing) return existing;
+
+  const promise = Promise.resolve()
+    .then(() => fn(ticketId))
+    .then(
+      (res) => {
+        const docs = Array.isArray(res?.documents) ? res.documents : EMPTY_DOCUMENTS;
+        const currentBucket = ticketDocsCache.get(fn);
+        if (currentBucket && currentBucket.visit === visit) {
+          currentBucket.entries.set(cacheKey, docs);
+        }
+        return docs;
+      },
+      () => null,
+    )
+    .finally(() => {
+      inFlight.delete(inFlightKey);
+    });
+  inFlight.set(inFlightKey, promise);
+  return promise;
+}
+
+async function readTicketDocumentsBounded(
+  fn: ListAssociationsFn,
+  visit: number,
+  tickets: readonly PersistedActionItem[],
+  isCancelled: () => boolean,
+): Promise<ActionItemDocument[]> {
+  const cache = cacheMapFor(fn, visit);
+  const perTicket: Array<readonly ActionItemDocument[] | null> = new Array(tickets.length).fill(null);
+  const pendingIndices: number[] = [];
+
+  for (let i = 0; i < tickets.length; i += 1) {
+    const ticket = tickets[i];
+    const cacheKey = `${ticket.id}:${ticket.documentCount ?? 0}`;
+    const cached = cache.get(cacheKey);
+    if (cached !== undefined) {
+      perTicket[i] = cached;
+    } else {
+      pendingIndices.push(i);
+    }
+  }
+
+  let cursor = 0;
+  const workerCount = Math.min(MAX_CONCURRENT_ASSOCIATION_READS, pendingIndices.length);
+  const workers = Array.from({ length: workerCount }, async () => {
+    while (!isCancelled()) {
+      const nextPos = cursor;
+      cursor += 1;
+      if (nextPos >= pendingIndices.length) return;
+      const idx = pendingIndices[nextPos];
+      const ticket = tickets[idx];
+      const cacheKey = `${ticket.id}:${ticket.documentCount ?? 0}`;
+      perTicket[idx] = await fetchTicketDocumentsDeduped(fn, visit, cacheKey, ticket.id);
+    }
+  });
+  await Promise.all(workers);
+
+  const combined: ActionItemDocument[] = [];
+  for (const docs of perTicket) {
+    if (docs && docs.length > 0) combined.push(...docs);
+  }
+  return combined;
+}
 
 /**
  * T-1185: the files attached to these tickets on the board, read through the board's own
  * associations door (as the ticket's Documents section reads them), only for tickets the board
- * counts documents on. Read again when a count changes or the runtime visit moves; empty while
- * disabled or reading.
+ * counts documents on. Cached per (visit, ticketId, documentCount), deduped in flight, and
+ * bounded in concurrency so large boards never flood the Electron bridge invoke queue.
  */
 export function useTicketDocuments(
   tickets: readonly PersistedActionItem[],
@@ -272,19 +389,21 @@ export function useTicketDocuments(
   latest.current = withDocuments;
   const [read, setRead] = useState<{ key: string; documents: readonly ActionItemDocument[] } | null>(null);
   useEffect(() => {
-    if (!key || typeof listAssociations !== "function") return;
+    if (!key || visit === null || typeof listAssociations !== "function") return;
     let cancelled = false;
-    void Promise.allSettled(latest.current.map((ticket) => listAssociations(ticket.id))).then((results) => {
+    void readTicketDocumentsBounded(
+      listAssociations,
+      visit,
+      latest.current,
+      () => cancelled,
+    ).then((documents) => {
       if (cancelled) return;
-      setRead({
-        key,
-        documents: results.flatMap((result) => (result.status === "fulfilled" ? result.value.documents : [])),
-      });
+      setRead({ key, documents });
     });
     return () => {
       cancelled = true;
     };
-  }, [key, listAssociations]);
+  }, [key, visit, listAssociations]);
   return read && read.key === key ? read.documents : EMPTY_DOCUMENTS;
 }
 

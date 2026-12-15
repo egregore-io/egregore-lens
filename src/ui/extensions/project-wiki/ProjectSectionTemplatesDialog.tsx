@@ -16,7 +16,7 @@ import {
   type NerveTemplate,
 } from "./nerveHomeApi";
 import { errorMessage } from "./planCommentStore";
-import { nerveSectionIcon } from "./ProjectSectionPage";
+import { nerveSectionIcon } from "./nerveSectionIcons";
 
 export function ProjectSectionTemplatesDialog({
   sections,

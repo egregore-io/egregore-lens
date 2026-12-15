@@ -1,20 +1,15 @@
 import { useMemo, useState, type CSSProperties, type ReactNode } from "react";
-import { Activity, ArrowRight, BookOpen, ChartNoAxesColumn, Clock, ChevronRight, Files, GitFork, Map as MapIcon, NotebookPen, type LucideIcon } from "lucide-react";
+import { ArrowRight, ArrowUpRight, Clock, ChevronRight } from "lucide-react";
 import { Identicon, identiconMark } from "@/ui/design/primitives";
 import { LoadingPlaceholder } from "@/ui/design/patterns";
 import type { ProjectDocSummary } from "@/ui/extensions/host";
 import type { Appearance } from "../projects-dashboard/projectAppearance";
 import { HorizonSky } from "../projects-dashboard/HorizonSky";
 import { docRefOf, nerveAge, nerveSectionIcon, type NerveDocRef } from "./ProjectSectionPage";
-import { nerveContributors, nerveContributorsLine, nerveDocOwner, nerveSectionOfDoc } from "./projectWikiModel";
+import { nerveContributors, nerveContributorsLine, nerveByline, nerveSectionOfDoc } from "./projectWikiModel";
 import { sectionLabelFrom, type NerveSectionRecord } from "./nerveHomeApi";
 import { SectionArt } from "./SectionArt";
 import "./nerve-showcase.css";
-
-const icons: Record<string, LucideIcon> = {
-  plans: MapIcon, specs: BookOpen, briefs: NotebookPen, reports: ChartNoAxesColumn,
-  documents: Files, decisions: GitFork, rcas: Activity,
-};
 
 function Person({ name }: { name?: string | null }) {
   if (!name) return null;
@@ -51,7 +46,7 @@ export function NerveShowcase({
   const [latest, setLatest] = useState(false);
   const writers = useMemo(() => nerveContributors(docs), [docs]);
   const label = (id: string) => sectionLabelFrom(sections, id);
-  const icon = (id: string) => icons[id] ?? nerveSectionIcon(id, sections.find(s => s.id === id)?.icon);
+  const icon = (id: string) => nerveSectionIcon(id, sections.find(s => s.id === id)?.icon);
   const preferred = {
     desk: "decisions", team: "decisions", focus: "plans", horizon: "plans", reader: "plans",
     workbench: "documents", library: "specs", spotlight: null, gallery: null, sections: null, mosaic: null,
@@ -85,10 +80,13 @@ export function NerveShowcase({
         {featured ? featured.title : loaded ? "Create your first page" : failed ? "Pages unavailable" : "Loading pages…"}
       </button>
       {featured && <>
-        <p>{pageDate(featured, true)}</p>
+        <p className="lens-nerve-feature-byline">
+          {layout === "reader" && <Person name={nerveByline(featured)} />}
+          {pageDate(featured, true)}
+        </p>
         <div className="lens-nerve-feature-meta">
-          <Person name={nerveDocOwner(featured)} />
-          <button type="button" onClick={() => onOpenDocument(docRefOf(featured))}>Read page <ArrowRight size={17} /></button>
+          {layout !== "reader" && <Person name={nerveByline(featured)} />}
+          <button type="button" onClick={() => onOpenDocument(docRefOf(featured))}>{layout === "horizon" ? "View details" : "Read page"} <ArrowRight size={17} /></button>
         </div>
       </>}
     </section>
@@ -112,7 +110,7 @@ export function NerveShowcase({
                     <span className="lens-nerve-sr-only">{label(id)} · {nerveAge(doc.updated_at)}</span>
                   </span>
                   <span className="lens-nerve-read">Read <ArrowRight size={15} /></span>
-                  <Person name={nerveDocOwner(doc)} />
+                  <Person name={nerveByline(doc)} />
                 </button>
               </li>;
             })}
@@ -130,17 +128,19 @@ export function NerveShowcase({
         return (
           <button key={id} type="button" data-section={id} className="lens-nerve-tile-open"
             aria-label={`Open ${label(id)}, ${count}`} onClick={() => onOpenSection(id)}>
-            <span><Symbol aria-hidden="true" />{layout !== "mosaic" && <small>{count}</small>}</span>
+            <span><Symbol aria-hidden="true" />{layout !== "mosaic" && layout !== "reader" && <small>{count}</small>}</span>
             <SectionArt section={id} />
             <strong>{label(id)}<ChevronRight aria-hidden="true" size={17} /></strong>
             {layout === "mosaic" && <>
               {first && <b>{first.title}</b>}
               <small>{count}</small>
-              {first && <Person name={nerveDocOwner(first)} />}
+              {first && <Person name={nerveByline(first)} />}
+              <ArrowUpRight aria-hidden="true" size={17} className="lens-nerve-open-mark" />
             </>}
           </button>
         );
       })}
+      {layout === "reader" && contributors}
     </div>
   );
   const galleryCover = (page: ProjectDocSummary) => (
@@ -148,7 +148,7 @@ export function NerveShowcase({
       className="lens-nerve-gallery-cover" onClick={() => onOpenDocument(docRefOf(page))}>
       <SectionArt section={nerveSectionOfDoc(page)} />
       <strong>{page.title}</strong>
-      <Person name={nerveDocOwner(page)} />
+      <Person name={nerveByline(page)} />
     </button>
   );
   const stack = (top: ReactNode, bottom: ReactNode) => <div className="lens-nerve-stack">{top}{bottom}</div>;
@@ -159,7 +159,7 @@ export function NerveShowcase({
       case "library": return <>{stack(contributors, lead)}{stack(books, recent)}</>;
       case "sections": return <>{stack(contributors, recent)}{books}</>;
       case "team": return <>{recent}{stack(lead, contributors)}{books}</>;
-      case "reader": return <>{stack(books, contributors)}{lead}{stack(recent, docs.length > limit && (
+      case "reader": return <>{books}{lead}{stack(recent, docs.length > limit && (
         <section className="lens-nerve-recent">
           <h2>More pages</h2>
           {docs.slice(limit, limit + 2).map(doc => <button key={doc.path} type="button"

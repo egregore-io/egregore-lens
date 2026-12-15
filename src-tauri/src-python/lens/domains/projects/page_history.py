@@ -98,34 +98,99 @@ def _recent_counts(repository: str, project_id: str, kind: str, slug: str, commi
     return (None, None) if delta.truncated else (delta.added, delta.removed)
 
 
+_BYLINE = re.compile(
+    r"^(?:authors?|byline|written by|prepared by|authored by|by)(?:\s*:\s*|\s+)(.+)$", re.I,
+)
+
+
+def _name(value: object, excluded: set[str]) -> str | None:
+    if not isinstance(value, str):
+        return None
+    name = value.strip(" \t*_\"'`").removeprefix("@").strip()
+    if not name or name.casefold() in excluded or len(name) > 64:
+        return None
+    if not re.fullmatch(r"[^\W\d_][\w.'’-]*(?: [^\W\d_][\w.'’-]*){0,3}", name):
+        return None
+    return name
+
+
+def _excluded(header: dict) -> set[str]:
+    # The report producer (including a named skill) is not a page author.
+    return {"impeccable", "unknown", "unassigned", "local user", "none", "null", "system", "n/a", *(
+        value.strip().casefold().removeprefix("@") for key in ("skill", "generator", "generated_by", "tool")
+        if isinstance(value := header.get(key), str)
+    )}
+
+
+def page_authors(header: dict, body: str) -> list[str]:
+    """Only explicit credits in the already-read front matter and leading byline area."""
+    credits = []
+    for key in ("author", "authors", "byline", "written_by", "contributors"):
+        value = header.get(key)
+        credits.extend(value if isinstance(value, list) else [value])
+    for line in body[:2048].splitlines()[:10]:
+        line = line.strip()
+        if not line or line.startswith("# "):
+            continue
+        match = _BYLINE.fullmatch(line.strip("*_").replace("**", ""))
+        if not match:
+            break
+        credits.append(re.split(r"\s+(?:[·|—–]|-)\s+", match[1], maxsplit=1)[0])
+    excluded = _excluded(header)
+    names = {}
+    for credit in credits:
+        if isinstance(credit, str):
+            for part in re.split(r"[,;&]|\s+and\s+", credit, flags=re.I):
+                if name := _name(part, excluded):
+                    names.setdefault(name.casefold(), name)
+    return list(names.values())
+
+
+def add_page_credit(page: ProjectDocSummary, raw: object, *, latest: bool = False) -> None:
+    name = _name(raw, _excluded(page.header))
+    if name is None:
+        return
+    existing = next((c for c in page.contributors if c.casefold() == name.casefold()), None)
+    if not existing:
+        page.contributors.append(name)
+    if latest:
+        page.last_author = existing or name
+
+
 def add_contributors(project_id: str, pages: list[ProjectDocSummary]) -> None:
-    """One ledger read per listing. Never label an earlier save as the file currently on disk."""
+    """One event window and one receipt ledger per listing. No Git author inference."""
+    from lens.domains.comments.file_ownership import page_last_writers
+
+    pages = [p for p in pages if p.project_id == project_id]
     if not pages:
         return
+    writers = page_last_writers(project_id, [p.path for p in pages])
     for page in pages:
-        name = page.header.get("author")
-        if isinstance(name, str) and name:
-            page.last_author = name
-            page.contributors = [name]
+        if not page.contributors:
+            page.contributors = page_authors(page.header, "")
+        page.last_author = next(iter(page.contributors), None)
+        add_page_credit(page, writers.get(page.path), latest=True)
     repo = None
     try:
         repo = nh._open_repo(_project_internal_workspace_dir(project_id))
         if not repo:
             return
-        by_path = {f"{p.kind}/{p.slug}.md": p for p in pages}
+        by_path = {f"{p.kind}/{p.slug}.md": p for p in pages if p.category != "impeccable"}
         latest = {}
         for receipt in nh._receipts(repo):
             page = by_path.get(receipt.get("path"))
             if not page or receipt.get("kind") != "save":
                 continue
-            author = nh._claimed_writer(receipt)
-            if author != "Unknown" and author not in page.contributors:
-                page.contributors.append(author)
+            if receipt.get("writer") == "claimed":
+                add_page_credit(page, receipt.get("claim"))
             latest[page.path] = receipt
-        for page in pages[:10]:
+        for index, page in enumerate(pages):
             receipt = latest.get(page.path)
             if receipt and receipt.get("sha256") == page.sha256:
-                page.last_author = nh._claimed_writer(receipt)
+                if receipt.get("writer") == "claimed":
+                    add_page_credit(page, receipt.get("claim"), latest=True)
+                if index >= 10:
+                    continue
                 try:
                     page.added, page.removed = _recent_counts(repo.identity, project_id, page.kind, page.slug, receipt["commit"])
                 except (*_GIT_ERRORS, RuntimeError, ValueError):

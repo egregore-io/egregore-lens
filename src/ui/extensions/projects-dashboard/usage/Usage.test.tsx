@@ -86,7 +86,7 @@ describe("Projects usage", () => {
     expect(within(sheet).getByText(/Claude: 38% weekly left, 52 hours to reset/)).toBeTruthy();
     fireEvent.click(within(sheet).getByRole("button", { name: "Open in CLI Manager" }));
     expect(navigate).toHaveBeenCalledWith({
-      kind: "extension-surface", extensionId: "lens.cli-manager", extensionSurfaceId: "cli-manager", params: { section: "usage" },
+      kind: "extension-surface", extensionId: "lens.nexus", extensionSurfaceId: "nexus", params: { view: "manager", section: "usage" },
     });
   });
 
@@ -154,47 +154,13 @@ it("uses compact strip labels and keeps full names on meter descriptions", () =>
   expect(screen.getByRole("meter", { name: "7-day limit left" })).toBeTruthy();
 });
 
-it("starts vendor login in the newly allocated slot and cancels the active attempt", async () => {
-  render(<CliProxyPage section="accounts" onSection={vi.fn()} />);
-  expect(screen.getAllByRole("button", {name: "Add account"})).toHaveLength(5);
-  const claude = within(screen.getByRole("region", {name: "Claude"}));
-  fireEvent.click(claude.getByRole("button", {name: "Add account"}));
-  await waitFor(() => expect(usage.beginSignIn).toHaveBeenCalledWith("claude", 2));
-  expect(usage.addAccount).toHaveBeenCalledWith("claude");
-  expect(claude.queryByLabelText(/callback/i)).toBeNull();
-  fireEvent.click(claude.getByRole("button", {name: "Cancel"}));
-  await waitFor(() => expect(usage.cancelSignIn).toHaveBeenCalledWith("claude", 2, "fixture-flow"));
-  expect(screen.queryByText(/status-line setup|capture command/i)).toBeNull();
-});
-
-it("cancels a superseded late OAuth attempt using its original vendor, slot and login ID", async () => {
-  let release!: (value: {status:string; login_id:string}) => void;
-  usage.beginSignIn.mockImplementationOnce(() => new Promise(resolve => {release = resolve;}))
-    .mockResolvedValueOnce({status:"pending", login_id:"new-attempt"});
-  usage.accounts = [account("agy", {slot: 3, auth_state: "expired"})];
-  render(<CliProxyPage section="accounts" onSection={vi.fn()} />);
-  fireEvent.click(screen.getByRole("button", {name: "Log in again"}));
-  fireEvent.click(screen.getByRole("button", {name: "Cancel"}));
-  fireEvent.click(screen.getByRole("button", {name: "Log in again"}));
-  await screen.findByText(/Finish in the agy sign-in window/);
-  release({status:"pending", login_id:"old-attempt"});
-  await waitFor(() => expect(usage.cancelSignIn).toHaveBeenCalledWith("agy", 3, "old-attempt"));
-  expect(usage.cancelSignIn).not.toHaveBeenCalledWith("agy", 3, "new-attempt");
-  expect(screen.queryByRole("textbox")).toBeNull();
-});
-
-it("collects a vendor key in a masked field only, clears it after submit, and never echoes a server error", async () => {
-  usage.connectKey.mockRejectedValue(new Error("synthetic-key"));
-  render(<CliProxyPage section="accounts" onSection={vi.fn()} />);
-  const go = within(screen.getByRole("region", {name: "OpenCode Go"}));
-  fireEvent.click(go.getByRole("button", {name: "Add account"}));
-  const key = await go.findByLabelText("OpenCode Go API key") as HTMLInputElement;
-  expect(key.type).toBe("password");
-  fireEvent.change(key, {target: {value: "synthetic-key"}});
-  fireEvent.click(go.getByRole("button", {name: "Connect account"}));
-  await waitFor(() => expect(usage.connectKey).toHaveBeenCalledWith("opencode-go", 1, "synthetic-key"));
-  expect(key.value).toBe("");
-  expect(go.queryByText(/synthetic-key/)).toBeNull();
+it("renders zero OAuth or API-key login triggers after retirement and points expired accounts to vendor CLI", () => {
+  usage.accounts = [account("agy", { slot: 1, auth_state: "expired" })];
+  const { container } = render(<CliProxyPage section="accounts" onSection={vi.fn()} />);
+  expect(screen.queryByRole("button", { name: "Add account" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Log in again" })).toBeNull();
+  expect(container.querySelector('input[type="password"]')).toBeNull();
+  expect(screen.getByText(/Sign in via the vendor CLI in your terminal/i)).toBeTruthy();
 });
 
 it("saves an ordered threshold pair and leaves invalid edits local", () => {
@@ -262,29 +228,13 @@ it("retains the same confirmed reset request after an uncertain receipt", async 
   expect(usage.redeemReset.mock.calls[0]).toEqual(usage.redeemReset.mock.calls[1]);
 });
 
-it("polls a browser sign-in to completion and confirms account removal before dispatch", async () => {
-  usage.completeSignIn.mockResolvedValue({status:"complete"});
-  const view = render(<CliProxyPage section="accounts" onSection={vi.fn()} />);
-  const codex = within(screen.getByRole("region", {name:"Codex"}));
-  fireEvent.click(codex.getByRole("button", {name:"Add account"}));
-  await codex.findByText("Account connected.", {}, {timeout: 4000});
-  expect(usage.completeSignIn).toHaveBeenCalledWith("codex", 2, "fixture-flow");
-  fireEvent.click(codex.getByRole("button", {name:"Remove Codex account 1"}));
-  expect(usage.removeAccount).not.toHaveBeenCalled();
-  fireEvent.click(codex.getByRole("button", {name:"Remove"}));
-  await waitFor(() => expect(usage.removeAccount).toHaveBeenCalledWith("codex", 1, "local-v1"));
-  view.unmount();
-  expect(usage.cancelSignIn).not.toHaveBeenCalled();
-});
-
-it("explains a missing vendor registration and leaves a fresh sign-in available", async () => {
-  usage.beginSignIn.mockResolvedValue({status:"unconfigured", login_id:null});
+it("confirms account removal before dispatch", async () => {
   render(<CliProxyPage section="accounts" onSection={vi.fn()} />);
-  const claude = within(screen.getByRole("region", {name:"Claude"}));
-  fireEvent.click(claude.getByRole("button", {name:"Add account"}));
-  await claude.findByText("Sign-in unavailable. Lens has no OAuth registration for Claude.");
-  expect((claude.getByRole("button", {name:"Add account"}) as HTMLButtonElement).disabled).toBe(false);
-  expect(usage.completeSignIn).not.toHaveBeenCalled();
+  const codex = within(screen.getByRole("region", { name: "Codex" }));
+  fireEvent.click(codex.getByRole("button", { name: "Remove Codex account 1" }));
+  expect(usage.removeAccount).not.toHaveBeenCalled();
+  fireEvent.click(codex.getByRole("button", { name: "Remove" }));
+  await waitFor(() => expect(usage.removeAccount).toHaveBeenCalledWith("codex", 1, "local-v1"));
 });
 
 it.each([{slot:1, version:"owner-a"}, {slot:2, version:null}])(
@@ -329,48 +279,6 @@ it("dismisses a refused removal and asks for a new confirmation without exposing
   expect(screen.queryByText(/fixture-private-payload/)).toBeNull();
 });
 
-it("shows a truthful notice on explicit Cancel only when a vendor request is already in flight", async () => {
-  usage.cancelSignIn
-    .mockResolvedValueOnce({ status: "cancelled", in_flight: true })
-    .mockResolvedValueOnce({ status: "cancelled", in_flight: false });
-  render(<CliProxyPage section="accounts" onSection={vi.fn()} />);
-  const agy = within(screen.getByRole("region", { name: "agy" }));
-
-  fireEvent.click(agy.getByRole("button", { name: "Add account" }));
-  await agy.findByText(/Finish in the agy sign-in window/);
-  fireEvent.click(agy.getByRole("button", { name: "Cancel" }));
-  await agy.findByText(/Sign-in cancelled\. A previously started agy request may still finish, but no credentials will be saved\./);
-
-  fireEvent.click(agy.getByRole("button", { name: "Add account" }));
-  await agy.findByText(/Finish in the agy sign-in window/);
-  fireEvent.click(agy.getByRole("button", { name: "Cancel" }));
-  await waitFor(() => expect(agy.queryByText(/Finish in the agy sign-in window/)).toBeNull());
-  expect(agy.queryByText(/previously started/i)).toBeNull();
-});
-
-it("exits waiting state on failed or expired sign-in, shows step diagnostic, and recovers via Try again", async () => {
-  usage.completeSignIn
-    .mockResolvedValueOnce({ status: "failed", step: "project_lookup", detail: "HTTP 403", error: "Vendor authorization was refused." })
-    .mockResolvedValueOnce({ status: "expired", step: "expired", detail: "expired", error: "Sign-in timed out." });
-  render(<CliProxyPage section="accounts" onSection={vi.fn()} />);
-  const agy = within(screen.getByRole("region", { name: "agy" }));
-
-  fireEvent.click(agy.getByRole("button", { name: "Add account" }));
-  await agy.findByText(/Finish in the agy sign-in window/);
-  await agy.findByText(/Sign-in failed at project_lookup \(HTTP 403\)\./, {}, { timeout: 4000 });
-  expect(agy.queryByText(/Finish in the agy sign-in window/)).toBeNull();
-  expect(agy.queryByText(/Could not check sign-in/i)).toBeNull();
-
-  // Recover directly via Try again without clicking Cancel.
-  fireEvent.click(agy.getByRole("button", { name: "Try again" }));
-  await agy.findByText(/Finish in the agy sign-in window/);
-  await agy.findByText(/Sign-in timed out\./, {}, { timeout: 4000 });
-  expect(agy.queryByText(/Finish in the agy sign-in window/)).toBeNull();
-
-  // Close dismisses the failure banner cleanly.
-  fireEvent.click(agy.getByRole("button", { name: "Close" }));
-  expect(agy.queryByText(/Sign-in timed out\./)).toBeNull();
-});
 
 describe("UsageStrip vendor grouping", () => {
   it("groups multi-account vendors under one vendor header while keeping single-account vendors as single compact rows", async () => {

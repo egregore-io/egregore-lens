@@ -459,14 +459,17 @@ describe("Nexus subagents consistency across runtime snapshot, fleet rows, Conve
     expect(store.getSnapshot().runtimes[0]?.subagents).toEqual([]);
     expect(machineSubagentsFromSnapshot(store.getSnapshot())).toEqual([]);
 
-    // 2. Fresh-new lifecycle patch updates members, runtimes, and machine total immediately.
+    // 2. Fresh-new lifecycle patch updates members, runtimes, and machine total
+    // after the 160ms trailing status-coalescing window (T-1154) flushes.
     store.applyBusEvent({
       kind: "agent_lifecycle",
       lifecycle: "status",
       sessionId: "s_A",
       data: { subagents: [newChild] },
     });
-    expect(store.getSnapshot().members[0]?.subagents).toEqual([newChild]);
+    await vi.waitFor(() => {
+      expect(store.getSnapshot().members[0]?.subagents).toEqual([newChild]);
+    });
     expect(store.getSnapshot().runtimes[0]?.subagents).toEqual([newChild]);
     expect(machineSubagentsFromSnapshot(store.getSnapshot())).toHaveLength(1);
 

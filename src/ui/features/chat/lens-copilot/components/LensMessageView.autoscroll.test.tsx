@@ -145,7 +145,10 @@ function fireResize(target: Element) {
 }
 
 describe("LensMessageView autoscroll", () => {
-  afterEach(() => cleanup());
+  afterEach(() => {
+    cleanup();
+    vi.unstubAllGlobals();
+  });
 
   beforeEach(() => {
     resizeObservations = [];
@@ -501,6 +504,26 @@ describe("LensMessageView autoscroll", () => {
       } else {
         delete (HTMLElement.prototype as { offsetHeight?: number }).offsetHeight;
       }
+      vi.useRealTimers();
+    }
+  });
+
+  it("cancels the virtualizer scroll-idle timeout on unmount so no timer fires after teardown", () => {
+    vi.useFakeTimers();
+    try {
+      const view = render(<LensMessageView viewModel={viewModel()} />);
+      const scroller = messagesElement();
+      scrollGeometry(scroller, {
+        scrollHeight: 1000,
+        clientHeight: 400,
+        scrollTop: 200,
+      });
+      fireEvent.scroll(scroller);
+      expect(vi.getTimerCount()).toBeGreaterThan(0);
+
+      view.unmount();
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
       vi.useRealTimers();
     }
   });

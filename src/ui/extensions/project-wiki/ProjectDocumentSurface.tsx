@@ -1,6 +1,7 @@
 // A Control Center document in its own tab (plan, doc or report). Opening
 // another document from here, or from the Documents index, adds another tab.
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { LENS_PROJECTS_REFRESH_EVENT } from "@/lib/protocol";
 import {
   addProjectPlanComment,
   useDocumentNoteMentions,
@@ -26,6 +27,7 @@ import { projectDocumentOpenInput, projectDocumentRef, type ProjectDocumentRef }
 import { buildWikiDocLookup } from "./projectWikiModel";
 import { useProjectNerveIndex } from "./nerveIndex";
 import type { ProjectPageWriter } from "./ProjectPageSource";
+import { InstalledPageComponents } from "./pageComponents/installed";
 import { PageDraftsProvider } from "./pageDrafts";
 import "./project-wiki.css";
 import "./nerve-home.css";
@@ -62,12 +64,21 @@ export function ProjectDocumentSurface({ contract, pane }: ExtensionSurfaceRende
     },
     [layout],
   );
+  const onRedirected = useCallback(
+    (next: ProjectDocumentRef & { title?: string }) => {
+      updateParams(
+        { projectId: next.projectId, kind: next.kind, slug: next.slug },
+        next.title ? { title: next.title } : undefined,
+      );
+    },
+    [updateParams],
+  );
   if (!ref) {
     return <div className="lens-project-wiki lens-project-wiki-empty">This document is no longer available.</div>;
   }
   return (
     <PageDraftsProvider>
-      <ProjectDocumentPane documentRef={ref} onTitle={onTitle} onOpenDocument={openDocumentTab} />
+      <ProjectDocumentPane documentRef={ref} onTitle={onTitle} onOpenDocument={openDocumentTab} onRedirected={onRedirected} />
     </PageDraftsProvider>
   );
 }
@@ -81,6 +92,7 @@ export function ProjectDocumentPane({
   documentRef,
   onTitle,
   onOpenDocument,
+  onRedirected,
   projectName,
   onOpenNerveHome,
   onOpenSection,
@@ -90,6 +102,8 @@ export function ProjectDocumentPane({
   documentRef: ProjectDocumentRef;
   onTitle?: (title: string) => void;
   onOpenDocument: (ref: ProjectDocumentRef & { title?: string }) => void;
+  /** Called when reading an old slug followed a server redirect to the canonical page. */
+  onRedirected?: (ref: ProjectDocumentRef & { title?: string }) => void;
   /** Breadcrumb: the project's name ("<Project> Nerve Center"). */
   projectName?: string;
   /** Breadcrumb: back to the Nerve Center home (the Nerve Center tab passes it). */
@@ -106,12 +120,16 @@ export function ProjectDocumentPane({
   const [docError, setDocError] = useState("");
   const [commentState, setCommentState] = useState<WikiCommentState>(NO_COMMENTS);
   const [readCount, setReadCount] = useState(0);
+  const [externalChangeAuthor, setExternalChangeAuthor] = useState<string | null>(null);
 
   // The page the pane holds now. Reading ANOTHER page clears the view while it
   // loads; reading the same page again (a refused save's newer version, the page
   // comments' file watcher) keeps it mounted, so open comment and Edit drafts
   // survive, and swaps in the new source when it arrives.
   const loadedPage = useRef("");
+  const loadedSha256 = useRef("");
+  const handleRedirectRef = useRef(onRedirected ?? onOpenDocument);
+  handleRedirectRef.current = onRedirected ?? onOpenDocument;
   useEffect(() => {
     if (!projectId || !slug) return;
     let cancelled = false;
@@ -119,18 +137,33 @@ export function ProjectDocumentPane({
     const samePage = loadedPage.current === target;
     if (!samePage) {
       loadedPage.current = "";
+      loadedSha256.current = "";
+      setExternalChangeAuthor(null);
       setDoc(null);
       setDocError("");
     }
     readProjectDoc(projectId, kind, slug)
       .then((next) => {
         if (cancelled) return;
-        if (next.project_id !== projectId || next.kind !== kind || next.slug !== slug) {
+        const redirected =
+          next.project_id === projectId &&
+          next.redirected_from === slug &&
+          (next.slug !== slug || next.kind !== kind);
+        if (next.project_id !== projectId || (!redirected && (next.kind !== kind || next.slug !== slug))) {
           throw new Error("Received a different page. Reopen the page to try again.");
         }
-        loadedPage.current = target;
+        loadedPage.current = `${next.project_id}\u0000${next.kind}\u0000${next.slug}`;
+        loadedSha256.current = next.sha256 ?? "";
         setDoc(next);
         setDocError("");
+        if (redirected) {
+          handleRedirectRef.current({
+            projectId: next.project_id,
+            kind: next.kind as ProjectDocumentRef["kind"],
+            slug: next.slug,
+            title: next.title,
+          });
+        }
       })
       .catch((err) => {
         if (cancelled) return;
@@ -150,6 +183,35 @@ export function ProjectDocumentPane({
       cancelled = true;
     };
   }, [kind, projectId, slug, readCount]);
+
+  // Refresh the open page when the backend announces a live save or rename.
+  // Because `samePage` stays true, open Edit drafts stay mounted and receive
+  // the concurrent-change notice instead of losing work.
+  useEffect(() => {
+    if (!projectId || !slug || typeof window === "undefined") return undefined;
+    const onProjectChanged = (event: Event) => {
+      const detail = (event as CustomEvent<Record<string, unknown>>).detail;
+      if (!detail || typeof detail !== "object") return;
+      if (detail.resync) {
+        setReadCount((count) => count + 1);
+        return;
+      }
+      const eventProjectId = detail.id ?? detail.project_id;
+      if (eventProjectId !== projectId) return;
+      const eventKind = detail.doc_kind ?? detail.kind;
+      if (eventKind && eventKind !== kind) return;
+      const matchesPage = detail.slug === slug || detail.renamed_from === slug;
+      if (!matchesPage) return;
+      const nextSha = typeof detail.sha256 === "string" ? detail.sha256 : "";
+      if (nextSha && nextSha === loadedSha256.current && detail.renamed_from !== slug) return;
+      if (typeof detail.author === "string" && detail.author.trim()) {
+        setExternalChangeAuthor(detail.author.trim());
+      }
+      setReadCount((count) => count + 1);
+    };
+    window.addEventListener(LENS_PROJECTS_REFRESH_EVENT, onProjectChanged);
+    return () => window.removeEventListener(LENS_PROJECTS_REFRESH_EVENT, onProjectChanged);
+  }, [kind, projectId, slug]);
 
   // Direct opens of plain pages need no directory scans. For links, use
   // the same project-scoped index the rail and the library already own.
@@ -320,6 +382,7 @@ export function ProjectDocumentPane({
   return (
     <div className="lens-project-wiki lens-project-document">
       <main className="lens-project-wiki-body">
+        <InstalledPageComponents>
         <ProjectDocumentView
           mentionsFor={control}
           commentState={commentState}
@@ -337,9 +400,18 @@ export function ProjectDocumentPane({
           onOpenSection={onOpenSection}
           onOpenInOwnTab={onOpenInOwnTab}
           pageWriter={pageWriter}
-          onDocSaved={setDoc}
-          onReload={() => setReadCount((count) => count + 1)}
+          externalChangeAuthor={externalChangeAuthor}
+          onDocSaved={(saved) => {
+            loadedSha256.current = saved.sha256 ?? "";
+            setExternalChangeAuthor(null);
+            setDoc(saved);
+          }}
+          onReload={() => {
+            setExternalChangeAuthor(null);
+            setReadCount((count) => count + 1);
+          }}
         />
+        </InstalledPageComponents>
       </main>
     </div>
   );

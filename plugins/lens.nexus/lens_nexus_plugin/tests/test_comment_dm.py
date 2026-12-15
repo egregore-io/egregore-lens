@@ -313,6 +313,8 @@ async def test_ticket_update_rejected_from_dm_and_other_channels_and_lightweight
         return httpx.Response(404)
 
     _mock_async_client(monkeypatch, gateway)
+    route_fleet = Mock(wraps=backend._route_fleet)
+    monkeypatch.setattr(backend, "_route_fleet", route_fleet)
     app = SimpleNamespace(emit=Mock())
     await backend.members(backend_module.NexusEmptyArgs(), app)
     _, _, _, emit = listener.call_args.args
@@ -328,7 +330,7 @@ async def test_ticket_update_rejected_from_dm_and_other_channels_and_lightweight
     ]:
         await emit(ignored_event)
     receive.assert_not_awaited()
-    assert app.emit.call_count == 6
+    assert route_fleet.call_count == 6
 
     # dm_history and other thread_history must NEVER ingest ticket-updates
     await backend.dm_history(backend_module.NexusDmHistoryArgs(name="nimbus", me="owner"), app)
@@ -336,7 +338,11 @@ async def test_ticket_update_rejected_from_dm_and_other_channels_and_lightweight
     receive.assert_not_awaited()
 
     # Lightweight push notification on sys.message.thread.ticket-updates (no inline body)
-    # fetches ticket-updates history, ingests quietly, and does NOT emit FLEET_EVENT.
+    # fetches ticket-updates history, ingests quietly, and does NOT route onto Nexus lanes.
+    # dm_history/thread_history above subscribed new topics and replaced the reader token,
+    # so dispatch through the current active TopicEventReader's emit callback.
+    _, _, _, emit = listener.call_args.args
+    route_fleet.reset_mock()
     app.emit.reset_mock()
     await emit({
         "kind": "message",
@@ -355,4 +361,5 @@ async def test_ticket_update_rejected_from_dm_and_other_channels_and_lightweight
         app_handle=app,
         channel="ticket-updates",
     )
+    route_fleet.assert_not_called()
     app.emit.assert_not_called()

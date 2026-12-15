@@ -28,7 +28,7 @@ it("keeps read failure independent of settings revisions while a refresh is in f
   expect(store.snapshot().warn).toBe(42);
 });
 
-it("shares one monitor cadence across the dashboard widget, details and monitor host", async () => {
+it("shares one mount read across widgets without running a 60s background poll", async () => {
   vi.useFakeTimers();
   try {
     const api = { dashboard: vi.fn(async () => data), refresh: vi.fn(async () => data) } as unknown as UsageTransport;
@@ -39,10 +39,10 @@ it("shares one monitor cadence across the dashboard widget, details and monitor 
     expect(api.refresh).toHaveBeenCalledTimes(1);
     cleanup[0](); cleanup[1]();
     await vi.advanceTimersByTimeAsync(60_000);
-    expect(api.refresh).toHaveBeenCalledTimes(2);
+    expect(api.refresh).toHaveBeenCalledTimes(1);
     cleanup[2]();
     await vi.advanceTimersByTimeAsync(60_000);
-    expect(api.refresh).toHaveBeenCalledTimes(2);
+    expect(api.refresh).toHaveBeenCalledTimes(1);
   } finally { vi.useRealTimers(); }
 });
 

@@ -1203,4 +1203,56 @@ describe("FileViewer as the Files rail element (files-v5a)", () => {
     fireEvent.click(screen.getByRole("button", { name: "Show file tree" }));
     expect(onToggleTree).toHaveBeenCalledTimes(1);
   });
+
+  it("omits Sync to context from open-file tab context menus while keeping Remove from context and File versions", async () => {
+    const plain = fileResult("/repo/plain.md");
+    const synced = fileResult("/repo/synced.md");
+    const onRemoveFromContext = vi.fn().mockResolvedValue(undefined);
+    const onOpenFileVersions = vi.fn();
+    render(
+      <FileViewer
+        {...baseProps}
+        file={plain}
+        openPaths={[plain.path, synced.path]}
+        activePath={plain.path}
+        syncedPaths={new Set([synced.path])}
+        onRemoveFromContext={onRemoveFromContext}
+        hasFileVersions={() => true}
+        onOpenFileVersions={onOpenFileVersions}
+      />,
+    );
+
+    fireEvent.contextMenu(screen.getByRole("tab", { name: /plain\.md/ }));
+    expect(await screen.findByRole("menuitem", { name: "File versions…" })).toBeTruthy();
+    expect(screen.queryByRole("menuitem", { name: "Sync to context" })).toBeNull();
+    expect(screen.queryByRole("menuitem", { name: "Remove from context" })).toBeNull();
+    fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
+
+    fireEvent.contextMenu(screen.getByRole("tab", { name: /synced\.md/ }));
+    const removeItem = await screen.findByRole("menuitem", { name: "Remove from context" });
+    expect(screen.queryByRole("menuitem", { name: "Sync to context" })).toBeNull();
+    fireEvent.click(removeItem);
+    expect(onRemoveFromContext).toHaveBeenCalledWith(synced.path);
+  });
+
+  it("does not open an empty tab context menu when unsynced with no file versions even if onPrefetchFileVersions is passed", () => {
+    const plain = fileResult("/repo/plain.md");
+    render(
+      <FileViewer
+        {...baseProps}
+        file={plain}
+        openPaths={[plain.path]}
+        activePath={plain.path}
+        syncedPaths={new Set()}
+        onRemoveFromContext={vi.fn().mockResolvedValue(undefined)}
+        hasFileVersions={() => false}
+        onPrefetchFileVersions={vi.fn()}
+        onOpenFileVersions={vi.fn()}
+      />,
+    );
+
+    fireEvent.contextMenu(screen.getByRole("tab", { name: /plain\.md/ }));
+    expect(screen.queryByRole("menu")).toBeNull();
+    expect(screen.queryByRole("menuitem")).toBeNull();
+  });
 });

@@ -27,6 +27,7 @@ from lens.domains.workspace.files import (
 from lens.domains.workspace import file_edit
 from lens.domains.workspace.tree import workspace_tree_payload
 from lens.runtime.command import CommandService, register_command
+from lens.stores.blocking import run_blocking
 from lens.schemas import (
     BeginBinaryWorkspaceFileEditArgs,
     BeginWorkspaceBinaryFileEditArgs,
@@ -95,19 +96,22 @@ class WorkspaceService(CommandService):
         With ``visit_id`` (the Files pane only) the host also records that this
         visit read this selected path: the admission a workspace edit needs.
         """
-        result = read_workspace_file(
-            body.path,
-            cwd=body.cwd,
-            default_cwd=DEFAULT_STARTING_CWD,
-            max_bytes=body.max_bytes,
-            expected_path=body.expected_path,
-            preview_project_id=body.preview_project_id,
-        )
-        if body.visit_id and body.max_bytes != 0 and body.expected_path is None and body.preview_project_id is None:
-            file_edit.record_visit_read(
-                body.visit_id, body.path, body.cwd, DEFAULT_STARTING_CWD, shown=result.path
+        def _read_sync() -> WorkspaceFileReadResult:
+            result = read_workspace_file(
+                body.path,
+                cwd=body.cwd,
+                default_cwd=DEFAULT_STARTING_CWD,
+                max_bytes=body.max_bytes,
+                expected_path=body.expected_path,
+                preview_project_id=body.preview_project_id,
             )
-        return result
+            if body.visit_id and body.max_bytes != 0 and body.expected_path is None and body.preview_project_id is None:
+                file_edit.record_visit_read(
+                    body.visit_id, body.path, body.cwd, DEFAULT_STARTING_CWD, shown=result.path
+                )
+            return result
+
+        return await run_blocking(_read_sync)
 
     @register_command
     async def read_image_thumbnail(
@@ -164,7 +168,7 @@ class WorkspaceService(CommandService):
         durable. One action id keeps one receipt. Not a PACT edit, version,
         restore point or context sync.  wire: workspace.save_file_edit
         """
-        return file_edit.save_file_edit(
+        result = file_edit.save_file_edit(
             grant_id=body.grant_id,
             raw_path=body.path,
             content=body.content,
@@ -173,6 +177,21 @@ class WorkspaceService(CommandService):
             visit_id=body.visit_id,
             default_cwd=DEFAULT_STARTING_CWD,
         )
+        if result.status == "saved" and result.written and result.path:
+            from lens.bridge_events import emit_change
+            from lens.domains.workspace.project_documents import project_document_target
+
+            target = project_document_target(result.path)
+            if target is not None:
+                project_id, kind, slug = target
+                emit_change(app_handle, "projects_changed", {
+                    "id": project_id,
+                    "doc_kind": kind,
+                    "slug": slug,
+                    "page_saved": True,
+                    **({"sha256": result.sha256} if result.sha256 else {}),
+                })
+        return result
 
     @register_command
     async def begin_binary_file_edit(
@@ -248,7 +267,7 @@ class WorkspaceService(CommandService):
         """Atomically save a confirmed binary file edit under its C30 grant.
         wire: workspace.save_binary_file_edit
         """
-        return await asyncio.to_thread(
+        result = await asyncio.to_thread(
             file_edit.save_uploaded_binary_file_edit,
             grant_id=body.grant_id,
             raw_path=body.path,
@@ -260,6 +279,27 @@ class WorkspaceService(CommandService):
             expected_sha256=body.expected_sha256,
             default_cwd=DEFAULT_STARTING_CWD,
         )
+        if result.status == "saved" and result.written and result.path:
+            from lens.bridge_events import emit_change
+            from lens.domains.workspace.project_documents import project_document_target
+
+            target = project_document_target(result.path)
+            if target is not None:
+                project_id, kind, slug = target
+                emit_change(app_handle, "projects_changed", {
+                    "id": project_id,
+                    "doc_kind": kind,
+                    "slug": slug,
+                    "page_saved": True,
+                    **({"sha256": result.sha256} if result.sha256 else {}),
+                })
+            emit_change(app_handle, "comment_threads_changed", {
+                "subjectKind": "file",
+                "subjectKey": result.path,
+                "action": "review_saved",
+                **({"sha256": result.sha256} if result.sha256 else {}),
+            })
+        return result
 
     @register_command
     async def save_binary_file_copy(
@@ -280,7 +320,7 @@ class WorkspaceService(CommandService):
             return WorkspaceBinaryFileCopyResult(
                 path=body.source_path, status="refused", refusal="not_admitted", message=declined
             )
-        return await asyncio.to_thread(
+        result = await asyncio.to_thread(
             file_edit.save_binary_file_copy,
             source_path=body.source_path,
             copy_path=body.copy_path,
@@ -293,6 +333,27 @@ class WorkspaceService(CommandService):
             upload_id=body.upload_id,
             expected_sha256=body.expected_sha256,
         )
+        if result.status == "saved" and result.path:
+            from lens.bridge_events import emit_change
+            from lens.domains.workspace.project_documents import project_document_target
+
+            target = project_document_target(result.path)
+            if target is not None:
+                project_id, kind, slug = target
+                emit_change(app_handle, "projects_changed", {
+                    "id": project_id,
+                    "doc_kind": kind,
+                    "slug": slug,
+                    "page_saved": True,
+                    **({"sha256": result.sha256} if result.sha256 else {}),
+                })
+            emit_change(app_handle, "comment_threads_changed", {
+                "subjectKind": "file",
+                "subjectKey": result.path,
+                "action": "review_copy_saved",
+                **({"sha256": result.sha256} if result.sha256 else {}),
+            })
+        return result
 
     @register_command
     async def begin_staged_binary_file_edit(
@@ -370,7 +431,8 @@ class WorkspaceService(CommandService):
         app_handle: "AppHandle",
     ) -> WorkspaceTreeResult:
         """Read a bounded workspace tree for UI navigation only.  wire: workspace.read_workspace_tree"""
-        return workspace_tree_payload(
+        return await run_blocking(
+            workspace_tree_payload,
             body.path,
             cwd=body.cwd,
             default_cwd=DEFAULT_STARTING_CWD,

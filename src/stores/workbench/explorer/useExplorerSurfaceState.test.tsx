@@ -407,14 +407,14 @@ describe("useExplorerSurfaceState", () => {
     expect(mockSaveWorkspaceFileEdit).not.toHaveBeenCalled();
   });
   // Bravo's sequence, verbatim; the assertion marked INVERTED replaces his broken-outcome one.
-  it("sync refusal from an unmounted pane publishes no global toast",async()=>{
+  it("remove-from-context refusal from an unmounted pane publishes no global toast",async()=>{
     const toastView=renderHook(()=>useToasts());let reject!:(e:Error)=>void;
     mockFileManagerInvoke.mockImplementationOnce(()=>new Promise((_r,j)=>{reject=j}));
     const view=renderExplorerHook();let pending!:Promise<void>;
-    act(()=>{pending=view.result.current.syncFileToContext("/repo/fixture.txt")});view.unmount();
-    await act(async()=>{reject(new Error("unmounted sync refused"));await pending});
+    act(()=>{pending=view.result.current.removeFileFromContext("/repo/fixture.txt")});view.unmount();
+    await act(async()=>{reject(new Error("unmounted remove refused"));await pending});
     // INVERTED: was true.
-    expect(toastView.result.current.some(t=>t.message.includes("unmounted sync refused"))).toBe(false);
+    expect(toastView.result.current.some(t=>t.message.includes("unmounted remove refused"))).toBe(false);
   });
   it("an old native save completes after rebind without replacing the new session's current bytes",async()=>{
     const {contract}=createFilesStateHarness("old-save-visit");

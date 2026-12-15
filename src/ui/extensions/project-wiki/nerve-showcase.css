@@ -142,10 +142,41 @@
     --sky2: color-mix(in srgb, var(--lens-project-purple) 72%, var(--fg));
     --horizon: color-mix(in srgb, var(--lens-project-orange) 47%, var(--fg));
     --sunlight: var(--lens-md-code);
-    min-height: clamp(325px, 25cqi, 575px); background: var(--ink);
+    min-height: clamp(325px, 25cqi, 575px);
   }
   .lens-nerve-feature .sky {
-    position: static; width: 100%; height: auto; mask-image: none;
+    width: 82%; mask-image: linear-gradient(90deg, transparent, currentColor 60%);
+  }
+  .lens-nerve-bento[data-style="horizon"] .lens-nerve-stack:first-child {
+    grid-template-rows: 1fr auto;
+  }
+  .lens-nerve-bento[data-style="horizon"] .lens-nerve-feature p { color: var(--fg); }
+  .lens-nerve-bento[data-style="horizon"] .lens-nerve-recent-item:has(.lens-nerve-person) .lens-nerve-read { display: none; }
+  @container lens-nerve (width > 960px) {
+    .lens-nerve-bento[data-style="horizon"] .lens-nerve-stack:last-child {
+      /* Keep the column edges aligned without scaling a single line of credits indefinitely. */
+      grid-template-rows: 1fr minmax(min-content, clamp(112px, 16cqi, 210px));
+    }
+    .lens-nerve-bento[data-style="horizon"] .lens-nerve-recent {
+      gap: clamp(22px, 3cqi, 44px);
+    }
+    .lens-nerve-bento[data-style="horizon"] .lens-nerve-recent-list {
+      /* A short list should not spread two entries across the full height of the rail. */
+      align-content: start;
+      gap: clamp(24px, 2.7cqi, 48px);
+    }
+  }
+  @container lens-nerve (max-width:1500px) {
+    .lens-nerve-bento[data-style="horizon"] .lens-nerve-recent-item i { display: none; }
+  }
+  .lens-nerve-home .lens-nerve-source-note {
+    grid-column: 1/-1; color: var(--quiet); font-size: .86em; line-height: 1.6;
+    padding-block: var(--spacing); border-top: 1px solid var(--lens-border-subtle);
+  }
+  @container lens-nerve (max-width:960px) {
+    .lens-nerve-feature .sky { width: 100%; mask-image: linear-gradient(0deg, transparent, currentColor); }
+    .lens-nerve-bento[data-style="horizon"] .lens-nerve-feature { min-height: 325px; }
+    .lens-nerve-home .lens-nerve-bento[data-style="horizon"] { gap: var(--spacing); }
   }
   .lens-nerve-home .lens-nerve-bento[data-style="team"] { grid-template-columns: 1fr 1.3fr .84fr; }
   .lens-nerve-bento[data-style="team"] .lens-nerve-stack { align-content: start; }
@@ -165,10 +196,12 @@
     border-radius: var(--lens-radius-xl); background: var(--paper); font-size: .87em;
   }
   .lens-nerve-home .lens-nerve-bento[data-style="reader"] { grid-template-columns: .72fr 1.65fr 1fr; align-items: start; }
-  .lens-nerve-bento[data-style="reader"] .lens-nerve-feature { padding: 0 2em 2em; justify-content: start; }
+  .lens-nerve-bento[data-style="reader"] .lens-nerve-feature { padding: 0 2em 2em; justify-content: start; background: var(--paper); gap: 1em; }
+  .lens-nerve-bento[data-style="reader"] .lens-nerve-feature-byline { display: flex; align-items: center; flex-wrap: wrap; gap: 1em; }
   .lens-nerve-bento[data-style="reader"] .lens-nerve-feature-title { margin: 0; }
   .lens-nerve-bento[data-style="reader"] .lens-nerve-art {
-    position: static; mask-image: none; width: calc(100% + 4em); height: clamp(160px,15cqi,355px); margin-inline: -2em;
+    position: static; mask-image: none; width: calc(100% + 4em);
+    background: linear-gradient(100deg, color-mix(in srgb, var(--collection) 25%, var(--paper)), var(--paper)); height: clamp(160px,15cqi,355px); margin-inline: -2em;
   }
   .lens-nerve-bento:is([data-style="reader"],[data-style="focus"],[data-style="team"]) .lens-nerve-tiles {
     padding: var(--pad); background: var(--paper); border-radius: calc(var(--lens-radius-xl) * 22 / 12);
@@ -183,12 +216,23 @@
   .lens-nerve-tiles:has(h2) .lens-nerve-tile-open small { order: 2; margin-left: auto; }
   .lens-nerve-tiles:has(h2) .lens-nerve-tile-open strong { font-size: inherit; }
   .lens-nerve-tiles:has(h2) :is(.lens-nerve-art,strong svg) { display: none; }
+  .lens-nerve-bento[data-style="reader"] .lens-nerve-tiles .lens-nerve-tile-open {
+    color: color-mix(in srgb, var(--collection) 58%, var(--fg)); gap: .4em; border-radius: 0;
+  }
+  .lens-nerve-bento[data-style="reader"] .lens-nerve-tile-open span svg { width: 1.18em; height: 1.18em; color: inherit; }
+  .lens-nerve-bento[data-style="reader"] .lens-nerve-tile-open strong { flex: 1; font-weight: 550; letter-spacing: normal; }
+  .lens-nerve-bento[data-style="reader"] .lens-nerve-tiles .lens-nerve-tile-open strong svg { display: block; width: 1em; }
+  .lens-nerve-bento[data-style="reader"] .lens-nerve-contributors { grid-column: 1/-1; padding: 1em 0 0; }
   .lens-nerve-home .lens-nerve-bento[data-style="mosaic"] {
     grid-template-columns: repeat(12,minmax(0,1fr));
     grid-template-areas: "a a a a a b b b c c c c" "a a a a a d d d r r r r" "e e e e f f f f r r r r" "e e e e f f f f p p p p";
     grid-template-rows: 1fr 1fr .6fr auto;
   }
   .lens-nerve-bento[data-style="mosaic"] .lens-nerve-tiles { display: contents; }
+  .lens-nerve-bento[data-style="mosaic"] .lens-nerve-recent-item i { display: none; }
+  .lens-nerve-bento:is([data-style="mosaic"], [data-style="reader"]) .lens-nerve-recent-item:not(:hover, :focus-visible) .lens-nerve-read { visibility: hidden; }
+  .lens-nerve-bento[data-style="mosaic"] .lens-nerve-tile-open strong svg { display: block; width: 1em; }
+  .lens-nerve-bento[data-style="mosaic"] .lens-nerve-tile-open .lens-nerve-open-mark { position: absolute; right: var(--pad); bottom: var(--pad); }
   .lens-nerve-bento[data-style="mosaic"] .lens-nerve-tile-open {
     position: relative; isolation: isolate; align-items: flex-start; justify-content: start;
     gap: .8em; min-height: clamp(175px,12cqi,300px); padding: var(--pad); border-radius: calc(var(--lens-radius-xl) * 22 / 12);
@@ -202,7 +246,7 @@
   .lens-nerve-bento[data-style="mosaic"] .lens-nerve-tile-open:nth-child(n+7) { grid-column: 1/-1; }
   .lens-nerve-bento[data-style="mosaic"] .lens-nerve-tile-open > span:first-child { position: absolute; }
   .lens-nerve-bento[data-style="mosaic"] strong {
-    font-size: 1em; padding-left: 2.1em; color: color-mix(in srgb,var(--collection) 58%,var(--fg));
+    font-size: 1em; padding-left: 2.1em; font-weight: 550; gap: .65em; color: color-mix(in srgb,var(--collection) 58%,var(--fg));
   }
   .lens-nerve-bento[data-style="mosaic"] .lens-nerve-art {
     position: absolute; width: 60%; height: 100%; inset: 0 0 auto auto; z-index: -1;
@@ -234,10 +278,19 @@
     background: linear-gradient(125deg,color-mix(in srgb,var(--collection) 25%, var(--lens-bg-tertiary)),var(--paper));
     border-radius: calc(var(--lens-radius-control) * 2); height: clamp(95px,7cqi,170px);
   }
-  .lens-nerve-bento:is([data-style="desk"],[data-style="workbench"],[data-style="horizon"],[data-style="library"],[data-style="sections"]) .lens-nerve-tile-open:last-child {
+  .lens-nerve-bento[data-style="horizon"] .lens-nerve-tile-open[data-section="rcas"],
+  .lens-nerve-bento:is([data-style="desk"],[data-style="workbench"],[data-style="library"],[data-style="sections"]) .lens-nerve-tile-open:last-child {
     grid-column: 1/-1; display: grid; grid-template-columns: .75fr 1fr auto; align-items: center; min-height: auto;
   }
-  .lens-nerve-bento:not([data-style="spotlight"]) .lens-nerve-tile-open:last-child .lens-nerve-art { height: 66px; }
+  .lens-nerve-bento[data-style="horizon"] .lens-nerve-tile-open[data-section="rcas"] {
+    column-gap: 1em;
+  }
+  .lens-nerve-bento[data-style="horizon"] .lens-nerve-tile-open[data-section="rcas"] > span {
+    justify-content: start;
+    gap: 1em;
+  }
+  .lens-nerve-bento[data-style="horizon"] .lens-nerve-tile-open[data-section="rcas"] .lens-nerve-art,
+  .lens-nerve-bento:not([data-style="spotlight"],[data-style="horizon"]) .lens-nerve-tile-open:last-child .lens-nerve-art { height: 66px; }
   [data-pc-accent]:not([data-pc-accent=Default]) .lens-nerve-home {
     --blue: var(--lens-accent); --collection: var(--lens-accent);
   }
@@ -255,7 +308,7 @@
     .lens-nerve-home:has([data-style="reader"]) .lens-nerve-home-acts { justify-self: end; align-self: center; }
     .lens-nerve-home:has([data-style="reader"]) .lens-nerve-search-row { grid-area: 2/2; }
     .lens-nerve-home .lens-nerve-bento[data-style="reader"] { display: contents; }
-    .lens-nerve-bento[data-style="reader"] .lens-nerve-stack:first-child { grid-area: 2/1/4/2; }
+    .lens-nerve-bento[data-style="reader"] .lens-nerve-tiles { grid-area: 2/1/4/2; }
     .lens-nerve-bento[data-style="reader"] .lens-nerve-stack:last-child { grid-area: 2/3/4/4; }
     .lens-nerve-bento[data-style="reader"] .lens-nerve-feature { grid-area: 3/2; }
     .lens-nerve-home:has([data-style="sections"]) { grid-template-columns: 2fr 1fr; gap: var(--spacing); align-items: start; }
@@ -270,6 +323,7 @@
     .lens-nerve-gallery-row > .lens-nerve-gallery-label { grid-column: 1/-1; }
     .lens-nerve-bento .lens-nerve-recent-list .lens-nerve-recent-item { gap: .68em; }
     .lens-nerve-bento .lens-nerve-recent-item .lens-nerve-person { display: none; }
+    .lens-nerve-bento[data-style="horizon"] .lens-nerve-recent-item:has(.lens-nerve-person) .lens-nerve-read { display: flex; }
   }
   @container lens-nerve (max-width:1170px) {
     .lens-nerve-tiles .lens-nerve-tile-open[data-section] { padding: 14px; }
@@ -283,27 +337,32 @@
     .lens-nerve-home .lens-nerve-search-row { grid-area: 2/1/3/-1; }
     .lens-nerve-home .lens-nerve-bento[data-style] { grid-template-columns: 100%; }
     .lens-nerve-bento .lens-nerve-feature .lens-nerve-feature-title { max-width: 92%; }
-    .lens-nerve-feature .lens-nerve-art { opacity: .55; }
-    .lens-nerve-bento[data-style="reader"] .lens-nerve-stack:first-child { order: 2; }
+    .lens-nerve-bento:not([data-style="reader"]) .lens-nerve-feature .lens-nerve-art { opacity: .55; }
+    .lens-nerve-bento[data-style="reader"] .lens-nerve-tiles { order: 2; }
     .lens-nerve-bento[data-style="reader"] .lens-nerve-stack:last-child { order: 3; }
     .lens-nerve-home .lens-nerve-bento[data-style="mosaic"] {
       grid-template-columns: 1fr 1fr; grid-template-rows: auto;
       grid-template-areas: "a a" "b c" "d e" "f f" "r r" "p p";
     }
     .lens-nerve-bento[data-style="mosaic"] .lens-nerve-tile-open:first-child { min-height: 315px; }
-    .lens-nerve-bento[data-style="mosaic"] .lens-nerve-tile-open b { max-width: 100%; }
-    .lens-nerve-bento[data-style="mosaic"] .lens-nerve-tile-open:not(:first-child) .lens-nerve-art { opacity: .33; }
     .lens-nerve-home .lens-nerve-bento:not([data-style="spotlight"],[data-style="library"]) .lens-nerve-feature-title { max-width: 90%; }
     .lens-nerve-bento .lens-nerve-feature { min-height: auto; }
     .lens-nerve-bento[data-style="spotlight"] .lens-nerve-feature { min-height: 265px; }
     .lens-nerve-bento[data-style="reader"] .lens-nerve-feature { padding: 0 24px 24px; }
     .lens-nerve-bento[data-style="reader"] .lens-nerve-art { width: calc(100% + 48px); margin-inline: -24px; }
     .lens-nerve-home .lens-nerve-bento[data-style="reader"] .lens-nerve-feature-title { margin: 0; }
-    .lens-nerve-bento[data-style="mosaic"] .lens-nerve-recent { grid-column: 1/-1; }
 
     .lens-nerve-bento[data-style="reader"] .lens-nerve-tiles { grid-template-columns: repeat(3,minmax(0,1fr)); }
   }
+  @container lens-nerve (min-width:721px) and (max-width:960px) {
+    .lens-nerve-home .lens-nerve-bento[data-style="mosaic"] {
+      grid-template-areas: "a b" "a c" "d r" "e r" "f p";
+    }
+  }
   @container lens-nerve (max-width:720px) {
+    .lens-nerve-bento[data-style="mosaic"] .lens-nerve-tile-open b { max-width: 100%; }
+    .lens-nerve-bento[data-style="mosaic"] .lens-nerve-tile-open:not(:first-child) .lens-nerve-art { opacity: .33; }
+    .lens-nerve-bento[data-style="mosaic"] .lens-nerve-tile-open .lens-nerve-open-mark { display: none; }
     .lens-nerve-home .lens-nerve-bento[data-style] .lens-nerve-tiles { grid-template-columns: repeat(2,minmax(0,1fr)); }
     .lens-nerve-bento .lens-nerve-tiles:has(h2) { grid-template-columns: 100%; }
     .lens-nerve-bento .lens-nerve-feature-meta { gap: .85em; }
@@ -328,7 +387,6 @@
     .lens-nerve-home .lens-nerve-search-row { grid-area: 3/1; }
     .lens-nerve-home .lens-nerve-bento[data-style] .lens-nerve-tiles:has(h2) { grid-template-columns: 100%; }
     .lens-nerve-home .lens-nerve-bento[data-style="reader"] .lens-nerve-tiles:has(h2) { grid-template-columns: repeat(2,minmax(0,1fr)); }
-    .lens-nerve-bento[data-style="reader"] .lens-nerve-tile-open small { display: none; }
     .lens-nerve-bento[data-style="reader"] .lens-nerve-tiles { gap: 12px; }
   }
 }

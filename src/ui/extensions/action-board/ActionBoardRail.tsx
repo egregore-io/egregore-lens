@@ -1,5 +1,6 @@
 import { countedActionItems, isDone, itemKind, useActionColumnScopes, useActionColumnsRevision } from "./actionBoardColumns";
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { projectIconForValue } from "@/ui/design/projectIcons";
 import { egregoreChatEnabled } from "@/lib/buildFeatures";
 import {
   Archive,
@@ -8,19 +9,13 @@ import {
   Check,
   Circle,
   ClipboardList,
-  Code2,
-  Database,
   Folder,
   FolderPlus,
-  Gamepad2,
   Inbox,
   Link2,
   MessageSquarePlus,
   MoreHorizontal,
-  Network,
-  SquareTerminal,
   Tag,
-  type LucideIcon,
 } from "lucide-react";
 import {
   Button,
@@ -72,15 +67,6 @@ type ActionBoardCounts = {
   projectIds: Record<string, number>;
   projectNames: Record<string, number>;
 };
-
-const PROJECT_ICONS: Array<{ value: string; Icon: LucideIcon }> = [
-  { value: "folder", Icon: Folder },
-  { value: "code", Icon: Code2 },
-  { value: "database", Icon: Database },
-  { value: "terminal", Icon: SquareTerminal },
-  { value: "network", Icon: Network },
-  { value: "game", Icon: Gamepad2 },
-];
 
 export function ActionBoardRail({
   activePane,
@@ -653,10 +639,6 @@ function normalizeActionBoardFilter(
   return filters.includes(value as ActionBoardFilter)
     ? (value as ActionBoardFilter)
     : "all";
-}
-
-export function projectIconForValue(value?: string | null): LucideIcon {
-  return PROJECT_ICONS.find((item) => item.value === value)?.Icon ?? Folder;
 }
 
 function toDateKey(date: Date) {

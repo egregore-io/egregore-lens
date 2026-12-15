@@ -154,4 +154,40 @@ describe("FileTreePane skeleton", () => {
     fireEvent.click(screen.getByRole("menuitem", { name: "Open in right rail" }));
     expect(onOpenInRightRail).toHaveBeenCalledWith("/home/user/repo/spec.md");
   });
+
+  it("omits Sync to context while preserving Remove from context for synced files and File versions", async () => {
+    const onRemoveFromContext = vi.fn().mockResolvedValue(undefined);
+    const onOpenFileVersions = vi.fn();
+    const tree = {
+      name: "repo",
+      path: "/home/user/repo",
+      is_dir: true,
+      children: [
+        { name: "plain.md", path: "/home/user/repo/plain.md", is_dir: false },
+        { name: "synced.md", path: "/home/user/repo/synced.md", is_dir: false },
+      ],
+    };
+    render(
+      <FileTreePane
+        {...baseProps}
+        tree={tree}
+        syncedPaths={new Set(["/home/user/repo/synced.md"])}
+        onRemoveFromContext={onRemoveFromContext}
+        hasFileVersions={() => true}
+        onOpenFileVersions={onOpenFileVersions}
+      />,
+    );
+
+    fireEvent.contextMenu(screen.getByTitle("/home/user/repo/plain.md"));
+    expect(await screen.findByRole("menuitem", { name: "File versions…" })).toBeTruthy();
+    expect(screen.queryByRole("menuitem", { name: "Sync to context" })).toBeNull();
+    expect(screen.queryByRole("menuitem", { name: "Remove from context" })).toBeNull();
+    fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
+
+    fireEvent.contextMenu(screen.getByTitle("/home/user/repo/synced.md"));
+    const removeItem = await screen.findByRole("menuitem", { name: "Remove from context" });
+    expect(screen.queryByRole("menuitem", { name: "Sync to context" })).toBeNull();
+    fireEvent.click(removeItem);
+    expect(onRemoveFromContext).toHaveBeenCalledWith("/home/user/repo/synced.md");
+  });
 });

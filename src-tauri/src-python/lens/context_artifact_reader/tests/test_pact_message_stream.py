@@ -73,7 +73,13 @@ def test_activity_surface_uses_indexed_message_window_without_full_projection(
         def close(self):
             closed.append(True)
 
-    monkeypatch.setattr(pp, "_open_pact_read_handle", lambda path: Handle())
+    open_calls: list[tuple[Path | str, str | None]] = []
+
+    def fake_open(path: Path | str, branch_id: str | None = None):
+        open_calls.append((path, branch_id))
+        return Handle()
+
+    monkeypatch.setattr(pp, "_open_pact_read_handle", fake_open)
     monkeypatch.setattr(
         pp,
         "lens_ui_projection_from_artifacts",
@@ -91,10 +97,10 @@ def test_activity_surface_uses_indexed_message_window_without_full_projection(
         limit=7,
     )
 
+    assert open_calls == [(pact_path, "child-1")]
     assert stream_calls == [
         {
             "mode": "message_surface",
-            "branch_id": "child-1",
             "anchor_row_id": "node:turn-1",
             "anchor_seq": 1,
             "direction": "after",
@@ -126,7 +132,7 @@ def test_activity_surface_propagates_stale_message_cursor(tmp_path, monkeypatch)
         def close(self):
             pass
 
-    monkeypatch.setattr(pp, "_open_pact_read_handle", lambda path: Handle())
+    monkeypatch.setattr(pp, "_open_pact_read_handle", lambda path, branch_id=None: Handle())
     monkeypatch.setattr(
         pp,
         "lens_ui_projection_from_artifacts",
@@ -198,7 +204,7 @@ def test_indexed_message_window_projects_tool_call_and_result(tmp_path, monkeypa
         def close(self):
             pass
 
-    monkeypatch.setattr(pp, "_open_pact_read_handle", lambda path: Handle())
+    monkeypatch.setattr(pp, "_open_pact_read_handle", lambda path, branch_id=None: Handle())
 
     result = pp.pact_stream_from_artifacts(
         session_id,

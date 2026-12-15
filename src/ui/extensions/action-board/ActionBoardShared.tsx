@@ -1,5 +1,5 @@
 import { useEffect, useState, type ReactNode } from "react";
-import { Sparkles } from "lucide-react";
+import { CircleAlert, Sparkles } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger, Select, StatusRingGlyph } from "@/ui/design/primitives";
 import { FormField } from "@/ui/design/patterns";
@@ -266,26 +266,16 @@ export function StatusRing({ status: id, scope = "" }: { status: ActionStatus; s
   return <StatusRingGlyph stage={statusStage(id, scope)} />;
 }
 
-const PRIORITY_BARS: Record<ActionPriority, number> = {
-  urgent: 3,
-  high: 3,
-  medium: 2,
-  low: 1,
-  none: 0,
-};
+const PRIORITY_BARS = { high: 3, medium: 2, low: 1 };
 
-export function PriorityGlyph({ priority, quiet = false }: { priority: ActionPriority; quiet?: boolean }) {
+export function PriorityGlyph({ priority }: { priority: ActionPriority }) {
   if (priority === "none") {
     return <span className="lens-board-priority" data-priority="none" aria-hidden="true" />;
   }
-  if (priority === "urgent" && !quiet) {
+  if (priority === "urgent") {
     return (
-      <span
-        className="lens-board-priority lens-board-priority-urgent"
-        data-priority="urgent"
-        aria-hidden="true"
-      >
-        !
+      <span className="lens-board-priority lens-board-priority-urgent" data-priority="urgent" aria-hidden="true">
+        <CircleAlert size={14} />
       </span>
     );
   }

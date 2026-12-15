@@ -356,3 +356,55 @@ def test_replayed_agent_reply_does_not_reopen_a_decided_discussion(store):
     with sqlite3.connect(store["db"]) as conn:
         assert append_agent_reply(conn, thread.id, "triage", "triage", "After", provider_id="fake", message_id="two")
     assert threads_of(decision_subject(asked.id))[thread.id].state == "open"
+
+
+def test_board_close_item_closes_open_discussions_and_queues_thread_events(store) -> None:
+    from lens.domains.board import store as board_store
+
+    done_task = task(title="Board close done")
+    abandoned_task = task(title="Board close abandon")
+    t1, t2 = open_thread(done_task.id), open_thread(done_task.id)
+    t3 = open_thread(abandoned_task.id)
+    append(t1.id, "Ready for close")
+    store["events"].clear()
+    store["lane"].clear()
+
+    board_store.close_item(item_id=done_task.id, actor="owner", actor_role="operator", outcome="done")
+    board_store.close_item(item_id=abandoned_task.id, actor="owner", actor_role="operator", outcome="abandoned")
+
+    shown_done = threads_of(task_subject(done_task.id))
+    assert {shown_done[t.id].state for t in (t1, t2)} == {"closed"}
+    assert {shown_done[t.id].closed_reason for t in (t1, t2)} == {"ticket done"}
+    shown_abandoned = threads_of(task_subject(abandoned_task.id))
+    assert shown_abandoned[t3.id].state == "closed"
+    assert shown_abandoned[t3.id].closed_reason == "ticket cancelled"
+    assert closures(store["db"]) == {
+        t1.id: ("ticket done", "subject", done_task.ref),
+        t2.id: ("ticket done", "subject", done_task.ref),
+        t3.id: ("ticket cancelled", "subject", abandoned_task.ref),
+    }
+    changes = thread_events(store)
+    assert (t1.id, "closed") in changes
+    assert (t2.id, "closed") in changes
+    assert (t3.id, "closed") in changes
+    assert (None, "subject_state") in changes
+
+
+def test_board_update_item_status_transitions_drive_discussion_lifecycle(store) -> None:
+    from lens.domains.board import store as board_store
+
+    work = task(title="Board update lifecycle")
+    old = open_thread(work.id)
+    store["lane"].clear()
+
+    board_store.update_item(work.id, status="done")
+    assert threads_of(task_subject(work.id))[old.id].state == "closed"
+    assert closures(store["db"])[old.id] == ("ticket done", "subject", work.ref)
+    assert (old.id, "closed") in thread_events(store)
+
+    store["lane"].clear()
+    board_store.update_item(work.id, status="todo")
+    assert threads_of(task_subject(work.id))[old.id].state == "closed"
+    assert (None, "subject_state") in thread_events(store)
+    fresh = open_thread(work.id)
+    assert fresh.state == "open"

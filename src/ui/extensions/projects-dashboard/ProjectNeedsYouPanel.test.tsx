@@ -117,7 +117,7 @@ describe("ProjectNeedsYouPanel", () => {
     expect(document.activeElement).toBe(summary);
     const body = within(details).getByRole("region", { name: "Details of D-3" });
     expect(body.getAttribute("tabindex")).toBe("0");
-    expect(body.textContent).toContain("Asked by User");
+    expect(body.textContent).toContain("Asked by You");
     // Context is plain text, never markdown.
     expect(within(body).getByText(/\*\*not markdown\*\*/)).toBeTruthy();
     expect(body.textContent).toContain("Today, before the editor.");
@@ -278,7 +278,7 @@ describe("ProjectNeedsYouPanel", () => {
       expect(tile(/Wait for editor/).getAttribute("aria-pressed")).toBe("true");
       expect(tile(/Ship now/).getAttribute("aria-pressed")).toBe("false");
       fireEvent.click(screen.getByRole("button", { name: "Approve B: Wait for editor" }));
-      await screen.findByText("D-3 recorded and accepted by the bus for triage.");
+      await screen.findByText("D-3 recorded and sent to triage.");
       expect(answer).toHaveBeenCalledTimes(1);
       expect(answer).toHaveBeenCalledWith(shown, { kind: "option", key: "b", note: "" }, expect.any(Function));
       expect(given!.send).toHaveBeenCalledWith("Decided D-3: (b) Wait for editor", { recipientKey: "link-triage", purpose: "outcome", revision: expect.any(Number) });
@@ -298,7 +298,7 @@ describe("ProjectNeedsYouPanel", () => {
       // Typing never changes the mode by itself.
       expect(screen.getByRole("button", { name: "Approve" }).getAttribute("aria-pressed")).toBe("true");
       fireEvent.click(screen.getByRole("button", { name: "Approve B: Wait for editor, with note" }));
-      await screen.findByText("D-3 recorded and accepted by the bus for triage.");
+      await screen.findByText("D-3 recorded and sent to triage.");
       expect(answer).toHaveBeenCalledWith(shown, { kind: "option", key: "b", note: "after the demo" }, expect.any(Function));
       expect(given!.send).toHaveBeenCalledWith("Decided D-3: (b) Wait for editor. Note: after the demo", { recipientKey: "link-triage", purpose: "outcome", revision: expect.any(Number) });
     });
@@ -313,7 +313,7 @@ describe("ProjectNeedsYouPanel", () => {
       fireEvent.click(tile(/Wait for editor/));
       expect(tile(/Wait for editor/).getAttribute("aria-pressed")).toBe("false");
       fireEvent.click(screen.getByRole("button", { name: "Approve A: Ship now (recommended)" }));
-      await screen.findByText("D-3 recorded and accepted by the bus for triage.");
+      await screen.findByText("D-3 recorded and sent to triage.");
       expect(answer).toHaveBeenCalledWith(shown, { kind: "approve", note: "" }, expect.any(Function));
     });
 
@@ -346,7 +346,7 @@ describe("ProjectNeedsYouPanel", () => {
       expect((send as HTMLButtonElement).disabled).toBe(true);
       fireEvent.click(tile(/Hold/));
       fireEvent.click(screen.getByRole("button", { name: "Approve B: Hold" }));
-      await screen.findByText("D-3 recorded and accepted by the bus for triage.");
+      await screen.findByText("D-3 recorded and sent to triage.");
       expect(answer).toHaveBeenCalledWith(plain, { kind: "option", key: "b", note: "" }, expect.any(Function));
     });
 
@@ -365,7 +365,7 @@ describe("ProjectNeedsYouPanel", () => {
       fireEvent.change(box, { target: { value: "Neither, park it" } });
       expect(screen.getByRole("button", { name: "Change" }).getAttribute("aria-pressed")).toBe("true");
       fireEvent.click(screen.getByRole("button", { name: "Record my answer" }));
-      await screen.findByText("D-3 recorded and accepted by the bus for triage.");
+      await screen.findByText("D-3 recorded and sent to triage.");
       expect(answer).toHaveBeenCalledWith(shown, { kind: "text", text: "Neither, park it" }, expect.any(Function));
       expect(given!.send).toHaveBeenCalledWith("Decided D-3: Neither, park it", { recipientKey: "link-triage", purpose: "outcome", revision: expect.any(Number) });
     });

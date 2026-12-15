@@ -140,8 +140,7 @@ export class NativeModelSwitchOutcomeError extends Error {
   }
 }
 
-const LIFECYCLE_REFRESH_ATTEMPTS = 5;
-const LIFECYCLE_REFRESH_DELAY_MS = 200;
+const LIFECYCLE_SETTLE_TIMEOUT_MS = 1000;
 
 /** "dm" is the SYNTHETIC DM THREAD: the full two-way DM lane with one peer,
  * rendered like a channel (Owner, 2026-07-05). */
@@ -678,7 +677,9 @@ export class NexusUi {
   private historySourceEpoch = {};
   private offlineRetryTimer: ReturnType<typeof setTimeout> | null = null;
   private offlineRetryDelay = 2_000;
+  private mountedGatewayRehydrateTimer: ReturnType<typeof setTimeout> | null = null;
   private pendingTranscriptPushSeq = new Map<string, number>();
+  private readonly staleSourceRetriedLanes = new Set<string>();
   private sessionRecordingListeners = new Map<string, Set<() => void>>();
   private sessionBindings = new Map<string, string>();
   private sessionModelBindings = new Map<string, SessionModelBinding>();
@@ -737,6 +738,7 @@ export class NexusUi {
       count: number;
       mountEpoch: number;
       historyFailureCurrent?: () => boolean;
+      transientHistoryRetryAfter?: number;
     }
   >();
   private warmSessionObservers = new Map<
@@ -1057,6 +1059,7 @@ export class NexusUi {
         "input_uncertain",
         "command_receipt",
         "transcript_updated",
+        "cursor_reset",
         "session_model",
         "agent_lifecycle",
       ].includes(mutation.op)
@@ -1364,6 +1367,7 @@ export class NexusUi {
             // admitProvedGeneration): the replaced witness (g1) is retired at the moment of proof.
             this.admitProvedGeneration(nextSourceGeneration, [pending.witness]);
           }
+          this.scheduleMountedGatewayRehydrate();
         }
       } else if (
         sourceGenerationChanged &&
@@ -1393,11 +1397,18 @@ export class NexusUi {
           previousSourceGeneration,
           this.sessionSourceGeneration,
         ]);
+        if (!sameProvenViewer) {
+          this.scheduleMountedGatewayRehydrate();
+        }
       }
       previousViewer = viewer ?? null;
       if (status?.connected === true) previousSourceGeneration = nextSourceGeneration;
+      const recoveredFromOffline = wasOffline && !gatewayOffline;
       wasOffline = Boolean(gatewayOffline);
       this.reconcileOfflineRetry();
+      if (recoveredFromOffline) {
+        this.scheduleMountedGatewayRehydrate();
+      }
       if (nextHistorySource !== historySource) {
         if (historySource) {
           clearPeerLinksCache();
@@ -1568,7 +1579,12 @@ export class NexusUi {
     this.unread.dispose();
     this.apiErrorAutoContinue.dispose();
     this.sessionStream.dispose();
+    if (this.mountedGatewayRehydrateTimer !== null) {
+      globalThis.clearTimeout(this.mountedGatewayRehydrateTimer);
+      this.mountedGatewayRehydrateTimer = null;
+    }
     this.pendingTranscriptPushSeq.clear();
+    this.staleSourceRetriedLanes.clear();
     this.submissionRecovery.dispose();
     this.historyBehindSince.clear();
     for (const watch of this.submissionRecoveryWatches.values())
@@ -1646,6 +1662,7 @@ export class NexusUi {
     const streamMutations = routed.filter(
       (mutation) =>
         mutation.op !== "transcript_updated" &&
+        mutation.op !== "cursor_reset" &&
         mutation.op !== "session_model" &&
         mutation.op !== "agent_lifecycle",
     );
@@ -1719,6 +1736,14 @@ export class NexusUi {
             Math.max(transcriptPushLanes.get(laneKey) ?? 0, seq),
           );
         }
+      }
+      if (mutation.op === "cursor_reset") {
+        // Observe cursor was rejected by Gateway and reattached without afterId:
+        // pull durable saved history immediately to heal any skipped live events.
+        transcriptPushLanes.set(
+          laneKey,
+          Math.max(transcriptPushLanes.get(laneKey) ?? 0, 0),
+        );
       }
       if (mutation.op === "session_model") {
         this.handleSessionModelPush(mutation);
@@ -2524,6 +2549,12 @@ export class NexusUi {
     if (entry.historyFailureCurrent?.()) {
       return;
     }
+    if (
+      entry.transientHistoryRetryAfter !== undefined &&
+      Date.now() < entry.transientHistoryRetryAfter
+    ) {
+      return;
+    }
     this.pendingTranscriptPushSeq.delete(canonicalKey);
     const historyReadCurrent = this.captureHistoryRead(entry.target, entry.authority);
     const pending = this.hydrateLatestSessionPage(entry.target, entry.authority);
@@ -2536,14 +2567,109 @@ export class NexusUi {
       ) {
         return;
       }
-      // One visible incident per mounted lane/source. Live observation and
-      // other lanes remain independent; explicit verified Retry can resume.
+      if (isTransientHistoryReadError(error)) {
+        // Bounded backoff on transient errors: never wedge future pushes permanently.
+        entry.transientHistoryRetryAfter = Date.now() + 2_000;
+        return;
+      }
+      // One visible incident per mounted lane/source for permanent failures.
+      // Live observation and other lanes remain independent; explicit verified Retry can resume.
       entry.historyFailureCurrent = historyReadCurrent;
       // A later explicit caller may share this read. Its rejection remains
       // intact; that caller owns the visible failure.
       if (!this.callerOwnedHistoryFailures.has(pending)) {
         this.ctx.fail(`nexus.session_transcript(${entry.target})`, error);
       }
+    });
+  }
+
+  /**
+   * Event-driven one-shot rehydrate for mounted Gateway lanes after a recovery
+   * transition (source-generation proof release, viewer clear, or offline->online
+   * recovery). Never starts a repeating polling timer.
+   */
+  private scheduleMountedGatewayRehydrate(): void {
+    if (
+      this.disposed ||
+      this.mountedGatewayRehydrateTimer !== null ||
+      this.sessionLoginPending ||
+      this.awaitingGenerationProof !== null ||
+      this.store.getSnapshot().gatewayOffline ||
+      this.store.getSnapshot().status?.recordingMode !== "gateway"
+    ) {
+      return;
+    }
+    const gateway = this.store.getSnapshot().status?.gatewayUrl;
+    if (!gateway) return;
+    const hasEligible = [...this.sessionObserverRefs.values()].some(
+      (entry) =>
+        entry.count > 0 &&
+        !entry.authority?.node &&
+        entry.gateway === gateway &&
+        !entry.historyFailureCurrent?.() &&
+        !this.isSessionObserverUnretained(entry),
+    );
+    if (!hasEligible) return;
+    this.mountedGatewayRehydrateTimer = globalThis.setTimeout(() => {
+      this.mountedGatewayRehydrateTimer = null;
+      if (
+        this.disposed ||
+        this.sessionLoginPending ||
+        this.awaitingGenerationProof !== null ||
+        this.store.getSnapshot().gatewayOffline ||
+        this.store.getSnapshot().status?.recordingMode !== "gateway"
+      ) {
+        return;
+      }
+      const activeGateway = this.store.getSnapshot().status?.gatewayUrl;
+      if (!activeGateway) return;
+      for (const [laneKey, entry] of this.sessionObserverRefs.entries()) {
+        if (
+          entry.count > 0 &&
+          !entry.authority?.node &&
+          entry.gateway === activeGateway &&
+          !entry.historyFailureCurrent?.() &&
+          !this.isSessionObserverUnretained(entry)
+        ) {
+          this.handleTranscriptUpdatedPush(laneKey, 0);
+        }
+      }
+    }, 0);
+  }
+
+  /** Quietly refresh a kept-mounted session lane when it becomes visible again (T-1342). */
+  refreshSessionOnReveal(
+    target: string,
+    authority?: NexusSessionLaneAuthority,
+  ): void {
+    if (
+      this.disposed ||
+      this.store.getSnapshot().gatewayOffline ||
+      this.store.getSnapshot().status?.recordingMode !== "gateway"
+    ) {
+      return;
+    }
+    const key = this.sessionLaneKey(target, authority);
+    const entry = this.sessionObserverRefs.get(key);
+    if (
+      !entry ||
+      entry.count <= 0 ||
+      this.isSessionUnretained(target, authority) ||
+      entry.historyFailureCurrent?.()
+    ) {
+      return;
+    }
+    delete entry.transientHistoryRetryAfter;
+    if (this.sessionBootstraps.has(key) || this.sessionPageLoads.has(key)) {
+      this.pendingTranscriptPushSeq.set(
+        key,
+        Math.max(this.pendingTranscriptPushSeq.get(key) ?? 0, 0),
+      );
+      return;
+    }
+    void this.hydrateLatestSessionPage(target, authority).catch(() => {
+      // Background reveal refresh: hydrateLatestSessionPage already records
+      // transient backoff vs permanent failure without flashing an unsolicited toast.
     });
   }
 
@@ -4043,10 +4169,12 @@ export class NexusUi {
     this.sessionDeltaLoads.clear();
     this.observedTailRevisions.clear();
     this.laneLiveSourceSeqs.clear();
+    this.staleSourceRetriedLanes.clear();
   }
 
   private clearKeptSessions(): void {
     this.clearPhoneSessionWrites();
+    this.staleSourceRetriedLanes.clear();
     this.sessionOutgoing.clear();
     this.clearCompactPrompts();
     this.flushWarmSessionObservers();
@@ -4720,7 +4848,9 @@ export class NexusUi {
           this.sessionObserverRefs.get(key) === observer
         ) {
           delete observer.historyFailureCurrent;
+          delete observer.transientHistoryRetryAfter;
         }
+        this.staleSourceRetriedLanes.delete(key);
         this.publishSessionHistory(key, null);
       })
       .catch((error) => {
@@ -4738,12 +4868,28 @@ export class NexusUi {
               key,
               Math.max(this.pendingTranscriptPushSeq.get(key) ?? 0, 0),
             );
+          } else if (
+            this.awaitingGenerationProof === null &&
+            !this.sessionLoginPending &&
+            !this.staleSourceRetriedLanes.has(key)
+          ) {
+            this.staleSourceRetriedLanes.add(key);
+            this.pendingTranscriptPushSeq.set(
+              key,
+              Math.max(this.pendingTranscriptPushSeq.get(key) ?? 0, 0),
+            );
           }
           return;
         }
         if (observer && (observer.count <= 0 || this.sessionObserverRefs.get(key) !== observer)) return;
         if ((this.sessionPactGenerations.get(key) ?? 0) === generation) {
-          if (observer) observer.historyFailureCurrent = historyReadCurrent;
+          if (observer) {
+            if (isTransientHistoryReadError(error)) {
+              observer.transientHistoryRetryAfter = Date.now() + 2_000;
+            } else {
+              observer.historyFailureCurrent = historyReadCurrent;
+            }
+          }
           this.publishSessionHistory(
             key,
             error instanceof Error ? error.message : String(error),
@@ -6199,6 +6345,14 @@ export class NexusUi {
       if (command.state !== "completed") {
         continue;
       }
+      if (command.nativeQueued === true) {
+        const sub = command.clientMessageId
+          ? state.nativeSubmissions.get(command.clientMessageId)
+          : undefined;
+        if (sub?.commandId !== command.commandId || sub.text !== command.text) {
+          continue;
+        }
+      }
       if (
         command.deliveryEvidence === "ack_pending_uncertain" ||
         command.deliveryEvidence === "terminal_uncertain"
@@ -6627,12 +6781,30 @@ export class NexusUi {
     // - Identical phenotype for headed & headless (same composer, queue view, controls).
     // - Headless: Nexus owns the queue (queued/claimed stay in queueProjection).
     // - Headed: 'Dispatching' means handing to Nexus / typing into the terminal
-    //   (saving/started). Once in the terminal (state === "completed", including
-    //   nativeQueued: true) or echoed in the transcript, Dispatching ends immediately
-    //   and queued/sent state mirrors only the harness's own native queue (nq.tray),
-    //   never a second Lens queue or a native_submissions receipt wait.
+    //   (saving/started). Once accepted without native queueing, Dispatching ends
+    //   immediately. When a headed agent queues the input in its own TUI
+    //   (completed + nativeQueued: true), it remains mirrored in queueProjection
+    //   (via nq.tray when observable, or as native_queued until retired by exact
+    //   native submission / user_input).
+    const awaitingNativeSubmit = (command: NexusQueueCommand): boolean => {
+      const clientId = command.clientMessageId;
+      if (
+        command.state !== "completed" ||
+        command.nativeQueued !== true ||
+        !clientId ||
+        !this.isCurrentQueueCorrelation(command, clientId)
+      ) {
+        return false;
+      }
+      const submission = state.nativeSubmissions.get(clientId);
+      return (
+        submission?.commandId !== command.commandId ||
+        submission.text !== command.text
+      );
+    };
     const isCompletedByNexus = (command: NexusQueueCommand): boolean =>
       command.state === "completed" &&
+      !awaitingNativeSubmit(command) &&
       command.deliveryEvidence !== "ack_pending_uncertain" &&
       command.deliveryEvidence !== "terminal_uncertain";
     const completedClientIds = new Set<string>();
@@ -6697,13 +6869,15 @@ export class NexusUi {
         ? { sequence: command.sequence }
         : {}),
       ...(command.error ? { error: command.error } : {}),
-      ...(command.deliveryEvidence
-        ? { deliveryEvidence: command.deliveryEvidence }
-        : command.state === "saving" || command.state === "started"
-          ? { deliveryEvidence: "dispatching" as const }
-          : command.state === "completed"
-            ? { deliveryEvidence: "sent" as const }
-            : {}),
+      ...(command.nativeQueued === true
+        ? { deliveryEvidence: "native_queued" as const }
+        : command.deliveryEvidence
+          ? { deliveryEvidence: command.deliveryEvidence }
+          : command.state === "saving" || command.state === "started"
+            ? { deliveryEvidence: "dispatching" as const }
+            : command.state === "completed"
+              ? { deliveryEvidence: "sent" as const }
+              : {}),
       ...overrides,
     });
 
@@ -6829,19 +7003,27 @@ export class NexusUi {
       }
 
       // 3. Remaining local/in-flight/failed/uncertain operator commands not yet in tray/overflow.
-      // Once Nexus marks a command completed (in the terminal) or it is echoed in the
-      // transcript, Dispatching ends immediately; queued state mirrors only nq.tray.
+      // An owned completed nativeQueued command whose exact matching native input has NOT yet
+      // arrived stays inspectable separately from rows actually in the TUI (no agent_tray
+      // location) until ONLY its matching native input retires it.
       for (const command of commands.values()) {
         if (representedCommandIds.has(command.commandId)) continue;
-        if (
-          isCompletedByNexus(command) ||
-          command.state === "cancelled" ||
-          isDismissedOrCompact(command)
-        ) {
-          continue;
+        if (command.state === "cancelled" || isDismissedOrCompact(command)) continue;
+        if (command.state === "completed") {
+          if (awaitingNativeSubmit(command)) {
+            messages.push(
+              mapCommandRow(command, {
+                deliveryEvidence: nq.sending ? "dispatching" : "terminal_uncertain",
+                readOnly: true,
+              }),
+            );
+            continue;
+          }
+          if (isCompletedByNexus(command)) continue;
         }
         if (
           (command.state === "saving" || command.state === "started") &&
+          command.deliveryEvidence !== "reconciling" &&
           isDeliveredInTranscript(command)
         ) {
           continue;
@@ -6905,6 +7087,7 @@ export class NexusUi {
           !isDismissedOrCompact(command) &&
           !(
             (command.state === "saving" || command.state === "started") &&
+            command.deliveryEvidence !== "reconciling" &&
             isDeliveredInTranscript(command)
           ) &&
           !overflowMatchedCommandIds.has(command.commandId)
@@ -6980,6 +7163,7 @@ export class NexusUi {
             !isDismissedOrCompact(command) &&
             !(
               (command.state === "saving" || command.state === "started") &&
+              command.deliveryEvidence !== "reconciling" &&
               isDeliveredInTranscript(command)
             ),
         )
@@ -7974,10 +8158,9 @@ export class NexusUi {
     ) {
       const error = new Error(result.error);
       this.markQueueFailed(target, text, clientMessageId, error, authority);
-      const inBubble = this.sessionOutgoing.refuse(
-        this.sessionLaneKey(target, authority), clientMessageId, error.message, true,
-      );
+      const laneKey = this.sessionLaneKey(target, authority);
       if (isActiveTurnRequiredError(error)) {
+        this.sessionOutgoing.discard(laneKey, clientMessageId);
         try {
           await this.refreshQueueProjection(target, authority);
         } catch (refreshError) {
@@ -7986,13 +8169,17 @@ export class NexusUi {
         if (lane.isCurrent())
           this.sessionStream.apply({
             session: target,
-            laneKey: this.sessionLaneKey(target, authority),
+            laneKey,
             runtimeSessionId: lane.args.sessionId,
             op: "turn_active",
             turnActive: false,
             turnEndObserved: false,
           });
+        throw error;
       }
+      const inBubble = this.sessionOutgoing.refuse(
+        laneKey, clientMessageId, error.message, true,
+      );
       if (inBubble) return;
       throw error;
     }
@@ -9493,24 +9680,44 @@ export class NexusUi {
     targetNode: string | null = null,
   ): Promise<void> {
     const normalizedNode = targetNode?.trim().toLowerCase() || null;
-    for (let attempt = 0; attempt < LIFECYCLE_REFRESH_ATTEMPTS; attempt += 1) {
-      await this.store.refresh();
-      const member =
-        this.store
-          .getSnapshot()
-          .members.find(
-            (candidate) =>
-              (remoteNodeOf(candidate)?.trim().toLowerCase() || null) === normalizedNode &&
-              (candidate.agentId === source ||
-                candidate.sessionId === source ||
-                (!candidate.agentId?.trim() && candidate.name === source)),
-          ) ?? null;
-      if (settled(member)) return;
-      if (attempt < LIFECYCLE_REFRESH_ATTEMPTS - 1) {
-        await new Promise((resolve) =>
-          globalThis.setTimeout(resolve, LIFECYCLE_REFRESH_DELAY_MS),
-        );
+    const findMember = () =>
+      this.store
+        .getSnapshot()
+        .members.find(
+          (candidate) =>
+            (remoteNodeOf(candidate)?.trim().toLowerCase() || null) === normalizedNode &&
+            (candidate.agentId === source ||
+              candidate.sessionId === source ||
+              (!candidate.agentId?.trim() && candidate.name === source)),
+        ) ?? null;
+
+    await this.store.refresh();
+    if (settled(findMember())) return;
+
+    // Wait for the Gateway's push update on lens.nexus/agents instead of
+    // re-reading on a tight loop; do one bounded fallback refresh on timeout.
+    const arrivedByPush = await new Promise<boolean>((resolve) => {
+      let done = false;
+      let timer: ReturnType<typeof globalThis.setTimeout> | undefined;
+      let unsubscribe: (() => void) | undefined;
+      const finish = (matched: boolean) => {
+        if (done) return;
+        done = true;
+        if (timer !== undefined) globalThis.clearTimeout(timer);
+        unsubscribe?.();
+        resolve(matched);
+      };
+      unsubscribe = this.store.subscribe(() => {
+        if (settled(findMember())) finish(true);
+      });
+      if (settled(findMember())) {
+        finish(true);
+        return;
       }
+      timer = globalThis.setTimeout(() => finish(false), LIFECYCLE_SETTLE_TIMEOUT_MS);
+    });
+    if (!arrivedByPush && !settled(findMember())) {
+      await this.store.refresh();
     }
   }
 
@@ -11855,6 +12062,7 @@ export class NexusUi {
             wire.sourceGeneration === this.sessionSourceGeneration) &&
           wire.clientMessageId === clientMessageId &&
           wire.sessionId === lane.args.sessionId &&
+          wire.receipt === undefined &&
           (wire.disposition === "acknowledged" || wire.accepted === true);
         if (
           prior &&
@@ -12216,6 +12424,13 @@ export class NexusUi {
     authority?: NexusSessionLaneAuthority,
   ) {
     this.assertGatewayOnline();
+    // The captured source of the lane is both what is validated and what is
+    // sent; a lane linked on another Gateway cannot mutate at all. Check this
+    // before member resolution so cross-Gateway sends report the Gateway mismatch
+    // instead of a missing-member binding error.
+    if (!this.laneSourceCurrent(authority)) {
+      throw new Error("This conversation is linked on another Gateway; reconnect to that Gateway to use it");
+    }
     const exactAuthority =
       authority === undefined ? null : normalizeSessionLaneAuthority(authority);
     const member = this.memberForAgent(target, authority);
@@ -12226,11 +12441,6 @@ export class NexusUi {
       throw new Error(
         "Session mutation requires a unique captured gateway, agent and runtime session binding",
       );
-    }
-    // The captured source of the lane is both what is validated and what is
-    // sent; a lane linked on another Gateway cannot mutate at all.
-    if (!this.laneSourceCurrent(authority)) {
-      throw new Error("This conversation is linked on another Gateway; reconnect to that Gateway to use it");
     }
     const gateway = this.laneGateway(authority);
     const agentId = member?.agentId;
@@ -13519,6 +13729,35 @@ export function isSupersededHistoryDelta(error: unknown): boolean {
 
 export function isInterruptedHistoryRead(error: unknown): boolean {
   return error instanceof Error && "code" in error && error.code === "LENS_DISCONNECTED";
+}
+
+const TRANSIENT_HISTORY_READ_MARKERS = [
+  "timeout",
+  "timed out",
+  "econnrefused",
+  "econnreset",
+  "etimedout",
+  "fetch failed",
+  "network error",
+  "mobile bridge is busy",
+  "temporarily unavailable",
+  "recording_locked",
+  "backpressure",
+  "http 502",
+  "http 503",
+  "http 504",
+  "502 bad gateway",
+  "503 service unavailable",
+  "504 gateway timeout",
+] as const;
+
+export function isTransientHistoryReadError(error: unknown): boolean {
+  if (isInterruptedHistoryRead(error)) return true;
+  if (error instanceof Error && error.name === "AbortError") return true;
+  const message = (
+    error instanceof Error ? error.message : typeof error === "string" ? error : ""
+  ).toLowerCase();
+  return TRANSIENT_HISTORY_READ_MARKERS.some((marker) => message.includes(marker));
 }
 
 export function isStaleSourceRead(error: unknown): boolean {

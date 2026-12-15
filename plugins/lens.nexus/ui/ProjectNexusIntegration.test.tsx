@@ -333,6 +333,22 @@ describe("Nexus project integration: threads", () => {
     expect(screen.queryByLabelText(/thread/i)).toBeNull();
   });
 
+  it("shows a saved manager without offering a replacement while the roster is offline", () => {
+    const ui = { ...fakeUi({ members: [], gatewayOffline: true }), ctx: { backend: { invoke: vi.fn() } } };
+    render(<ProjectWidgetManagerContext.Provider value={{ linkId: "link-alpha", menuItems: new Map(), status: null }}>
+      {view({ ui, mode: "expanded", agentLaunch: { projectName: "Atlas", folders: [] },
+        runtimeLinks: [agentLink("alpha", { metadata: { label: "Alpha" } })] })}
+    </ProjectWidgetManagerContext.Provider>);
+    const card = within(screen.getByRole("region", { name: "Project manager" }));
+    expect(card.getByText("Alpha").closest(".nx-project-agent-chip")).toBeTruthy();
+    const roster = within(screen.getByRole("region", { name: "Linked agents" }));
+    expect(roster.getByText("Alpha").closest(".nx-project-agent-chip")).toBeTruthy();
+    expect(roster.getByText("Project manager")).toBeTruthy();
+    expect(roster.queryByText("PM")).toBeNull();
+    expect(card.queryByText(/Choose Make PM/)).toBeNull();
+    expect(card.queryByRole("button")).toBeNull();
+  });
+
   it("puts the designated PM first in the rail and keeps the other agents in stored order", () => {
     const names = ["nimbus", "alpha", "triage", "quartz"];
     const ui = fakeUi({ members: names.map(name => member({ name, sessionId: name, agentId: name })) });
@@ -1198,6 +1214,25 @@ describe("project agent launch", () => {
   const review = () => fireEvent.click(screen.getByRole("button", { name: "Review launch" }));
   const confirm = () => fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Launch agent" }));
 
+  it("keeps thread launch dialog-only until dismissed and leaves Jobs on its own route", async () => {
+    const store = mutableUi({ members: [member({ name: "Bravo", agentId: "a_bravo", sessionId: "s_bravo" })] });
+    const onConsumed = vi.fn();
+    const invoke = vi.fn();
+    const ui = { ...store.ui, ctx: { backend: { invoke } } };
+    const props = { mode: "expanded" as const, ui, runtimeLinkActions: fakeActions() };
+    const host = render(view({ ...props, agentLaunch: { ...fromThread, dialogOnly: true, onConsumed } }));
+    const dialog = await screen.findByRole("dialog");
+    expect(onConsumed).not.toHaveBeenCalled();
+    expect(screen.queryByText("Scheduled jobs")).toBeNull();
+    expect(screen.queryByRole("heading", { name: "Agents" })).toBeNull();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    expect(onConsumed).toHaveBeenCalledWith("thread-4");
+    expect(invoke).not.toHaveBeenCalled();
+    host.rerender(view({ ...props, agentLaunch: { projectName: "Atlas", folders: [] } }));
+    expect(screen.getByRole("heading", { name: "Agents" })).toBeTruthy();
+    expect(screen.queryByText("Scheduled jobs")).toBeNull();
+  });
+
   it("reviews a thread task, links only the returned session and retries only the failed join", async () => {
     const { store, invoke, actions, addThreadMember } = setup();
     addThreadMember.mockRejectedValueOnce(new Error("not available"));
@@ -2037,7 +2072,7 @@ describe("Nexus project integration: fleet source", () => {
 });
 
 describe("Nexus project integration: manifest entry", () => {
-  it("declares the panel labels and the write, Fleet and project manager kinds", () => {
+  it("declares the panel labels, write, Fleet, page component and project manager kinds", () => {
     expect(nexusManifest.contributes.projectIntegrations).toEqual([
       {
         id: "nexus",
@@ -2048,6 +2083,7 @@ describe("Nexus project integration: manifest entry", () => {
         runtimeLinks: { write: ["nexus-agent", "nexus-thread"] },
         projectManagerKind: "nexus-agent",
         fleet: { kinds: ["nexus-agent"], label: "Nexus agent" },
+        pageComponents: [{ id: "agent-activity", version: 1, source: "fleet" }],
         projectTab: { label: "Agents" },
       },
     ]);

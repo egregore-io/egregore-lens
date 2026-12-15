@@ -53,9 +53,15 @@ interface LogFilterDraft {
   sources: string[];
   levels: string[];
   components: string[];
+  agent: string;
+  event: string;
+  trace_id: string;
+  outcome: string;
   time_from: string;
   time_to: string;
 }
+
+const NEXUS_OUTCOMES = ["ok", "fail", "retry", "held", "timeout", "skip", "cancelled"] as const;
 
 interface SemanticHitState {
   filtersKey: string;
@@ -82,12 +88,20 @@ interface RequestOptions {
 
 function createEmptyFilters(): LogFilterDraft {
   return {
+    agent: "",
     components: [],
+    event: "",
     levels: [],
+    outcome: "",
     sources: [],
     time_from: "",
     time_to: "",
+    trace_id: "",
   };
+}
+
+function isStructuredNexusSource(source: string): boolean {
+  return source === "nexus" || source === "lens_nexus";
 }
 
 export function LogsDockSurface(_props: Partial<PaneContributionRenderProps>) {
@@ -124,6 +138,7 @@ export function LogsDockSurface(_props: Partial<PaneContributionRenderProps>) {
     createEmptyFilters(),
   );
   const [componentFilterQuery, setComponentFilterQuery] = useState("");
+  const [liveTail, setLiveTail] = useState(false);
   const requestSerialRef = useRef(0);
   const appliedFilterKey = filterDraftKey(appliedFilters);
   const currentQueryKey = requestQueryKey(mode, query);
@@ -256,7 +271,7 @@ export function LogsDockSurface(_props: Partial<PaneContributionRenderProps>) {
           filters: resetPayload,
           limit: DEFAULT_LIMIT,
           pattern: "",
-          scope: "current_session",
+          scope: isStructuredNexusSource(source) ? "all" : "current_session",
           session_id: sessionId,
           source,
         });
@@ -332,7 +347,7 @@ export function LogsDockSurface(_props: Partial<PaneContributionRenderProps>) {
         filters,
         limit: DEFAULT_LIMIT,
         pattern: query,
-        scope: "current_session",
+        scope: isStructuredNexusSource(source) ? "all" : "current_session",
         session_id: sessionId,
         source,
       });
@@ -409,6 +424,21 @@ export function LogsDockSurface(_props: Partial<PaneContributionRenderProps>) {
     }
     void runRegexSearch(payload);
   };
+
+  const filterByTraceId = (traceId: string) => {
+    const nextFilters: LogFilterDraft = { ...filterDraft, trace_id: traceId };
+    setFilterDraft(nextFilters);
+    setAppliedFilters(nextFilters);
+    void runRegexSearch(buildFilterPayload(nextFilters));
+  };
+
+  useEffect(() => {
+    if (!liveTail || mode !== "regex") return;
+    const timer = window.setInterval(() => {
+      void runRegexSearch(buildFilterPayload(appliedFilters));
+    }, 2000);
+    return () => window.clearInterval(timer);
+  }, [liveTail, mode, source, sessionId, query, appliedFilterKey]);
 
   const refresh = async () => {
     const filters = buildFilterPayload(appliedFilters);
@@ -491,6 +521,17 @@ export function LogsDockSurface(_props: Partial<PaneContributionRenderProps>) {
           <Button
             type="button"
             size="sm"
+            variant={liveTail ? "secondary" : "ghost"}
+            onClick={() => setLiveTail((current) => !current)}
+            className="lens-logs-icon-button"
+            aria-pressed={liveTail}
+            title="Auto-refresh logs every 2s"
+          >
+            {liveTail ? "Live: On" : "Live"}
+          </Button>
+          <Button
+            type="button"
+            size="sm"
             variant="ghost"
             onClick={() => void refresh()}
             disabled={busy !== null}
@@ -528,6 +569,110 @@ export function LogsDockSurface(_props: Partial<PaneContributionRenderProps>) {
           Search
         </Button>
       </div>
+
+      {(isStructuredNexusSource(source) ||
+        Boolean(
+          filterDraft.agent ||
+            filterDraft.event ||
+            filterDraft.trace_id ||
+            filterDraft.outcome,
+        )) && (
+        <div className="lens-logs-structured-bar" aria-label="Structured log filters">
+          <Input
+            aria-label="Agent filter"
+            className="lens-logs-structured-input"
+            list="lens-logs-agent-options"
+            placeholder="Agent (e.g. vega)"
+            spellCheck={false}
+            value={filterDraft.agent}
+            onChange={(event) =>
+              setFilterDraft((cur) => ({ ...cur, agent: event.target.value }))
+            }
+            onKeyDown={(event) => {
+              if (event.key === "Enter") applyFilters();
+            }}
+          />
+          <datalist id="lens-logs-agent-options">
+            {(facets.agents ?? []).map((agent) => (
+              <option key={agent} value={agent} />
+            ))}
+          </datalist>
+          <Input
+            aria-label="Event filter"
+            className="lens-logs-structured-input"
+            list="lens-logs-event-options"
+            placeholder="Event glob (e.g. delivery.*)"
+            spellCheck={false}
+            value={filterDraft.event}
+            onChange={(event) =>
+              setFilterDraft((cur) => ({ ...cur, event: event.target.value }))
+            }
+            onKeyDown={(event) => {
+              if (event.key === "Enter") applyFilters();
+            }}
+          />
+          <datalist id="lens-logs-event-options">
+            {(facets.events ?? []).map((ev) => (
+              <option key={ev} value={ev} />
+            ))}
+          </datalist>
+          <Input
+            aria-label="Trace ID filter"
+            className="lens-logs-structured-input"
+            placeholder="Trace ID (tr_...)"
+            spellCheck={false}
+            value={filterDraft.trace_id}
+            onChange={(event) =>
+              setFilterDraft((cur) => ({ ...cur, trace_id: event.target.value }))
+            }
+            onKeyDown={(event) => {
+              if (event.key === "Enter") applyFilters();
+            }}
+          />
+          <Select
+            aria-label="Outcome filter"
+            className="lens-logs-select"
+            value={filterDraft.outcome}
+            onChange={(event) =>
+              setFilterDraft((cur) => ({ ...cur, outcome: event.target.value }))
+            }
+          >
+            <option value="">Any outcome</option>
+            {NEXUS_OUTCOMES.map((oc) => (
+              <option key={oc} value={oc}>
+                {oc}
+              </option>
+            ))}
+          </Select>
+          <Button type="button" size="sm" variant="secondary" onClick={applyFilters}>
+            Apply
+          </Button>
+          {(filterDraft.agent ||
+            filterDraft.event ||
+            filterDraft.trace_id ||
+            filterDraft.outcome) && (
+            <Button
+              type="button"
+              size="sm"
+              variant="ghost"
+              onClick={() => {
+                const cleared: LogFilterDraft = {
+                  ...filterDraft,
+                  agent: "",
+                  event: "",
+                  trace_id: "",
+                  outcome: "",
+                };
+                setFilterDraft(cleared);
+                setAppliedFilters(cleared);
+                void runRegexSearch(buildFilterPayload(cleared));
+              }}
+            >
+              Clear
+            </Button>
+          )}
+        </div>
+      )}
 
       <div className="lens-logs-statusbar">
         <StatusPill capabilities={capabilities} />
@@ -617,7 +762,13 @@ export function LogsDockSurface(_props: Partial<PaneContributionRenderProps>) {
               <span role="gridcell">No log lines matched.</span>
             </div>
           ) : (
-            lines.map((line) => <LogLineRow key={line.id} line={line} />)
+            lines.map((line) => (
+              <LogLineRow
+                key={line.id}
+                line={line}
+                onSelectTrace={filterByTraceId}
+              />
+            ))
           )}
         </div>
       </div>
@@ -632,7 +783,7 @@ async function loadFacets(
 ): Promise<RuntimeLogFacetResult | null> {
   try {
     return await runtime.logs.facets({
-      scope: "current_session",
+      scope: isStructuredNexusSource(source) ? "all" : "current_session",
       session_id: sessionId,
       source,
     });
@@ -965,7 +1116,13 @@ function ColumnHeader({
   );
 }
 
-function LogLineRow({ line }: { line: RuntimeLogLine }) {
+function LogLineRow({
+  line,
+  onSelectTrace,
+}: {
+  line: RuntimeLogLine;
+  onSelectTrace?: (traceId: string) => void;
+}) {
   const [expanded, setExpanded] = useState(false);
   const level = normalizeLevel(line.level);
   const detailId = `lens-log-detail-${line.id.replace(/[^A-Za-z0-9_-]/g, "-")}`;
@@ -1004,6 +1161,19 @@ function LogLineRow({ line }: { line: RuntimeLogLine }) {
         </span>
         <span className="lens-logs-line-message" role="gridcell">
           {line.message}
+          {line.trace_id && onSelectTrace && (
+            <button
+              type="button"
+              className="lens-logs-trace-chip"
+              title={`Filter by trace ${line.trace_id}`}
+              onClick={(event) => {
+                event.stopPropagation();
+                onSelectTrace(line.trace_id!);
+              }}
+            >
+              {line.trace_id}
+            </button>
+          )}
         </span>
       </div>
       {expanded && (
@@ -1015,6 +1185,10 @@ function LogLineRow({ line }: { line: RuntimeLogLine }) {
           <span className="lens-logs-line-detail" role="gridcell">
             <span className="lens-logs-line-detail-meta">
               raw
+              {line.event ? ` event=${line.event}` : ""}
+              {line.outcome ? ` outcome=${line.outcome}` : ""}
+              {line.trace_id ? ` trace=${line.trace_id}` : ""}
+              {typeof line.duration_ms === "number" ? ` duration=${line.duration_ms}ms` : ""}
               {line.session_id ? ` session=${line.session_id}` : ""}
               {line.agent_id ? ` agent=${line.agent_id}` : ""}
               {line.task_id ? ` task=${line.task_id}` : ""}
@@ -1136,6 +1310,16 @@ function buildFilterPayload(
   if (filters.sources.length > 0) payload.sources = filters.sources;
   if (filters.levels.length > 0) payload.levels = filters.levels;
   if (filters.components.length > 0) payload.components = filters.components;
+  if (filters.agent.trim()) payload.agents = [filters.agent.trim()];
+  if (filters.event.trim()) {
+    const events = filters.event
+      .split(",")
+      .map((entry) => entry.trim())
+      .filter(Boolean);
+    if (events.length > 0) payload.events = events;
+  }
+  if (filters.trace_id.trim()) payload.trace_id = filters.trace_id.trim();
+  if (filters.outcome.trim()) payload.outcomes = [filters.outcome.trim()];
   if (filters.time_from.trim()) payload.time_from = filters.time_from.trim();
   if (filters.time_to.trim()) payload.time_to = filters.time_to.trim();
   return Object.keys(payload).length > 0 ? payload : null;
@@ -1148,11 +1332,15 @@ function filterDraftKey(filters: LogFilterDraft): string {
 function filterPayloadKey(filters: RuntimeLogColumnFilters | null): string {
   if (!filters) return "";
   return JSON.stringify({
+    agents: [...(filters.agents ?? [])].sort(),
     components: [...(filters.components ?? [])].sort(),
+    events: [...(filters.events ?? [])].sort(),
     levels: [...(filters.levels ?? [])].sort(),
+    outcomes: [...(filters.outcomes ?? [])].sort(),
     sources: [...(filters.sources ?? [])].sort(),
     time_from: filters.time_from ?? "",
     time_to: filters.time_to ?? "",
+    trace_id: filters.trace_id ?? "",
   });
 }
 
@@ -1161,6 +1349,10 @@ function countFilters(filters: LogFilterDraft): number {
     filters.sources.length +
     filters.levels.length +
     filters.components.length +
+    (filters.agent.trim() ? 1 : 0) +
+    (filters.event.trim() ? 1 : 0) +
+    (filters.trace_id.trim() ? 1 : 0) +
+    (filters.outcome.trim() ? 1 : 0) +
     (filters.time_from.trim() ? 1 : 0) +
     (filters.time_to.trim() ? 1 : 0)
   );

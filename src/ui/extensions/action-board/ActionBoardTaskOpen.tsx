@@ -30,6 +30,7 @@ import { linkActivation } from "@/ui/design/utils/linkActivation";
 import { openLinkedTicketPopup } from "./actionBoardTicketOpen";
 import { authoredLineBreaks } from "./taskDescriptionText";
 import { TicketOwnerNamesSource, useTicketOwnerDisplay } from "./ticketOwnerNames";
+import { backendRefusalText } from "./actionBoardStore";
 
 /** Subtasks shown before "Show more". */
 export const SUBTASKS_SHOWN = 6;
@@ -190,7 +191,7 @@ export function TaskMetaLine({
         <ActionStatusChip status={status} scope={item.egregoreProjectId} target={item.id} disabled={busy} onChange={onStatusChange} onMoveToIdeas={onMoveToIdeas} ring />
       ) : null}
       <ActionItemBlockedChip item={item} />
-      {type ? (
+      {type && !metadata ? (
         <span className="lens-task-chip" title={`Type: ${type.label}`}>
           <type.Icon aria-hidden="true" className="lens-project-action-glyph" />
           <span className="lens-task-chip-word">{type.label}</span>
@@ -208,7 +209,9 @@ export function TaskMetaLine({
           <Clock aria-hidden="true" className="lens-project-action-glyph" />
           {age}
         </span>}
-        {lifecycleAction}
+        {metadata && lifecycleAction ? <details className="ticket-more">
+          <summary aria-label="More ticket actions">•••</summary>{lifecycleAction}
+        </details> : lifecycleAction}
         {dirty ? <Pill tone="amber">Unsaved</Pill> : null}
         {onOpenOwn ? (
           <IconButton className="lens-task-icon" title="Open in its own tab" aria-label="Open in its own tab" size="icon-xs" variant="ghost" onClick={onOpenOwn}>
@@ -360,13 +363,13 @@ export function TaskSubtasks({
     setAddError(null);
     onAdd(title, addingWith).then(
       () => setAddingWith(null),
-      (error: unknown) => setAddError(`Not added: ${error instanceof Error ? error.message : String(error)}`),
+      (error: unknown) => setAddError(`Not added: ${backendRefusalText(error)}`),
     );
   };
   const [all, setAll] = useState(false);
   const [finished, setFinished] = useState(false);
-  const progress = storyProgress(subtasks);
-  if (!progress) return null;
+  const progress = storyProgress(subtasks) ?? (compact && onAdd ? { done: 0, total: 0, allDropped: false } : null);
+  if (!progress) return compact ? <div className="ticket-subtasks">Subtasks · 0</div> : null;
   const live = subtasks.filter((item) => !isDone(item) && itemKind(item) !== "dropped");
   const closed = subtasks.filter((item) => !live.includes(item));
   // The open ticket stays listed whatever is folded.
@@ -406,43 +409,45 @@ export function TaskSubtasks({
           onKeyDown={submit} onBlur={() => { if (!addError) setAddingWith(null); }} />
       ) : null}
       {addError ? <p className="lens-board-detail-error" role="alert">{addError}</p> : null}
-      <ul className="lens-task-subtasks" aria-label={`Subtasks of ${name}`}>
-        {shown.map((item) => {
-          const title = actionDisplayTitle(item);
-          const open = item.id === openId;
-          const own = !open && depth >= NESTED_DEPTH_CAP && onOpenOwn && item.ref ? onOpenOwn : null;
-          return (
-            <li key={item.id} className="lens-task-subtask" data-open={open ? "true" : undefined}>
-              <button
-                type="button"
-                className="lens-task-subtask-row"
-                title={title}
-                aria-label={`${open ? "Close" : "Open"} ${title}`}
-                aria-expanded={own ? undefined : open}
-                {...linkActivation((alternate, from) => {
-                  if (alternate && openLinkedTicketPopup(item, from)) return;
-                  if (own) own(item);
-                  else setOpenId(open ? null : item.id);
-                })}
-              >
-                <StatusRing status={item.status} scope={item.egregoreProjectId} />
-                {item.ref ? <PeekFor ticket={item.ref}><span className="lens-task-ref">{item.ref}</span></PeekFor> : null}
-                <span className="lens-task-subtask-title">{title}</span>
-                {open ? null : (
-                  <>
-                    <TaskTypeGlyph item={item} />
-                    {!item.assignee.id && <TaskOwnerMark id="" />}
-                  </>
-                )}
-              </button>
-              {!open && item.assignee.id ? (
-                <TaskOwnerPeek id={item.assignee.id} projectId={item.egregoreProjectId || null} role="Owner of this subtask" />
-              ) : null}
-              {open ? renderOpen(item) : null}
-            </li>
-          );
-        })}
-      </ul>
+      {shown.length > 0 ? (
+        <ul className="lens-task-subtasks" aria-label={`Subtasks of ${name}`}>
+          {shown.map((item) => {
+            const title = actionDisplayTitle(item);
+            const open = item.id === openId;
+            const own = !open && depth >= NESTED_DEPTH_CAP && onOpenOwn && item.ref ? onOpenOwn : null;
+            return (
+              <li key={item.id} className="lens-task-subtask" data-open={open ? "true" : undefined}>
+                <button
+                  type="button"
+                  className="lens-task-subtask-row"
+                  title={title}
+                  aria-label={`${open ? "Close" : "Open"} ${title}`}
+                  aria-expanded={own ? undefined : open}
+                  {...linkActivation((alternate, from) => {
+                    if (alternate && openLinkedTicketPopup(item, from)) return;
+                    if (own) own(item);
+                    else setOpenId(open ? null : item.id);
+                  })}
+                >
+                  <StatusRing status={item.status} scope={item.egregoreProjectId} />
+                  {item.ref ? <PeekFor ticket={item.ref}><span className="lens-task-ref">{item.ref}</span></PeekFor> : null}
+                  <span className="lens-task-subtask-title">{title}</span>
+                  {open ? null : (
+                    <>
+                      <TaskTypeGlyph item={item} />
+                      {!item.assignee.id && <TaskOwnerMark id="" />}
+                    </>
+                  )}
+                </button>
+                {!open && item.assignee.id ? (
+                  <TaskOwnerPeek id={item.assignee.id} projectId={item.egregoreProjectId || null} role="Owner of this subtask" />
+                ) : null}
+                {open ? renderOpen(item) : null}
+              </li>
+            );
+          })}
+        </ul>
+      ) : null}
       {hidden > 0 ? (
         <button type="button" className="lens-task-more" aria-label={`Show ${hidden} more ${hidden === 1 ? "subtask" : "subtasks"}`} onClick={() => setAll(true)}>
           <ChevronDown aria-hidden="true" className="lens-project-action-glyph" />
@@ -458,9 +463,9 @@ export function TaskSubtasks({
       ) : null}
     </section>
   );
-  if (!compact || !subtasks.length) return content;
+  if (!compact) return content;
   return <details key={story.id} className="ticket-subtasks">
-    <summary>Subtasks · {progress.allDropped ? "All dropped" : `${progress.done}/${progress.total}`}
+    <summary>Subtasks · {!subtasks.length ? "0" : progress.allDropped ? "All dropped" : `${progress.done}/${progress.total}`}
       <ChevronRight aria-hidden="true" className="lens-project-action-glyph" />
     </summary>
     {content}

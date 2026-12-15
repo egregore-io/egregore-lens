@@ -365,7 +365,7 @@ describe("useProjectOpenDecisions", () => {
       const decided = seen.at(-1)!.decided;
       if (decided.state !== "current") throw new Error("not current");
       const row = decided.decisions[0] as DecidedDecision;
-      expect(row).toEqual({ id: "d0", ref: "D-2", title: "Ship?", answer: "(b) Wait", note: "", decidedAt: 50, revision: 7 });
+      expect(row).toEqual({ id: "d0", ref: "D-2", title: "Ship?", answer: "(b) Wait", selectedOption: { key: "b", label: "Wait" }, note: "", decidedAt: 50, revision: 7 });
       await act(() => seen.at(-1)!.reopen!(row));
       expect(w.reopen).toHaveBeenCalledWith("d0", 7);
     });

@@ -194,7 +194,7 @@ it("shows only this project's recorded completion dates in the seven-day portfol
 it("shows activity placeholders without creating agent identities", async () => {
   const { HorizonPerson } = await import("./ProjectHorizon");
   const view = render(<HorizonPerson name="Unknown" />);
-  expect(screen.getByText("Unknown").tagName).toBe("SMALL");
+  expect(screen.queryByText("Unknown")).toBeNull();
   expect(view.container.querySelector(".person, svg")).toBeNull();
   view.rerender(<HorizonPerson name=" UNKNOWN " />);
   expect(view.container.querySelector(".person, svg")).toBeNull();

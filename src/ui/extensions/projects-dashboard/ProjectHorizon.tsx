@@ -1,17 +1,30 @@
 import type { CSSProperties, ReactNode } from "react";
-import { ArrowRight, ChevronRight, FileCheck2, Radio } from "lucide-react";
-import { countedActionItems, knownActionItemKind, type PersistedActionItem } from "@/ui/extensions/host";
+import { ArrowRight, ChevronRight, Ban, Radio } from "lucide-react";
+import {
+  countedActionItems,
+  humanLocalActorName,
+  isGenericLocalActor,
+  knownActionItemKind,
+  useTicketOwnerDisplay,
+  type PersistedActionItem,
+} from "@/ui/extensions/host";
 import { Identicon, identiconMark } from "@/ui/design/primitives";
 import { overviewTicketTiles } from "./OverviewGlance";
 import { HorizonSky } from "./HorizonSky";
 import "./projectHorizon.css";
 
-export function HorizonPerson({ name }: { name?: string }) {
-  const label = name?.trim().toLowerCase();
-  if (!name || !label || label === "unassigned") return <small>Unassigned</small>;
-  if (label === "unknown") return <small>Unknown</small>;
-  return <span className="person" title={name} style={{ "--tone": identiconMark(name).color } as CSSProperties}>
-    <Identicon seed={name} /><span>{name}</span>
+export function HorizonPerson({ name, projectId }: { name?: string; projectId?: string | null }) {
+  const ownerDisplay = useTicketOwnerDisplay();
+  const raw = name?.trim() ?? "";
+  const lower = raw.toLowerCase();
+  if (!raw || lower === "unassigned") return <small>Unassigned</small>;
+  if (lower === "unknown") return null;
+  const resolved = isGenericLocalActor(raw)
+    ? { name: humanLocalActorName(raw), title: humanLocalActorName(raw) }
+    : ownerDisplay(projectId, raw);
+  const display = resolved.name || raw;
+  return <span className="person" title={resolved.title || display} style={{ "--tone": identiconMark(display).color } as CSSProperties}>
+    <Identicon seed={display} /><span>{display}</span>
   </span>;
 }
 
@@ -43,7 +56,7 @@ export function ProjectHorizon({ projectId, name, tickets, unavailable, onOpen, 
         <h2>{headline}</h2>
         {lead && <>
           <p title={lead.title}>Latest · {lead.title}</p>
-          <div className="by"><HorizonPerson name={lead.assignee?.id} />
+          <div className="by"><HorizonPerson name={lead.assignee?.id} projectId={lead.egregoreProjectId} />
             <small>{lead.ref && `${lead.ref} · `}{new Date(lead.updatedAt).toLocaleString("en-GB", {
               day: "numeric", month: "short", hour: "2-digit", minute: "2-digit",
             })}</small></div>
@@ -53,7 +66,7 @@ export function ProjectHorizon({ projectId, name, tickets, unavailable, onOpen, 
         </>}
       </div>
       {blocked && <button type="button" className="second" title={blocked.title} onClick={() => onOpen(blocked.id)}>
-        <FileCheck2 size={18} /><b>{blocked.title}</b><small>{blocked.ref && `${blocked.ref} · `}Blocked</small><ChevronRight size={18} />
+        <Ban size={18} /><b>{blocked.title}</b><small>{blocked.ref && `${blocked.ref} · `}Blocked</small><ChevronRight size={18} />
       </button>}
     </section>
     {tracks}
@@ -82,7 +95,7 @@ export function TrackDial({ groups }: {
         <><strong>{Math.round(done/total*100)}<sup>%</sup></strong><small>{done} of {total}</small></>}</div>
     </div>
     {items.slice(0,3).map((group, i) => <div className={`legend t${i}`} key={group.id}>
-      <i />{group.name}<b>{group.unknown ? "Partial" : group.done}</b>{!group.unknown && <small>/ {group.total}</small>}
+      <i /><span>{group.name}</span><b>{group.unknown ? "Partial" : group.done}</b>{!group.unknown && <small>/ {group.total}</small>}
     </div>)}
   </>;
 }

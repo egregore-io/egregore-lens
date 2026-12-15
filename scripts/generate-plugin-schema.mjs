@@ -46,6 +46,7 @@ const context = {
   headerInsets: enumValues("headerInset"),
   surfacePresentations: enumValues("surfacePresentation"),
   surfaceHeaders: enumValues("surfaceHeader"),
+  railBehaviors: enumValues("railBehavior"),
   regionClaims: enumValues("regionClaim"),
   restartPolicies: defs.sidecar.properties.restart.enum,
   topFields: fieldNames(schema),
@@ -58,6 +59,10 @@ const context = {
   runtimeLinkKindPattern: defs.runtimeLinkKind.pattern,
   projectIntegrationFleetFields: fieldNames(defs.projectIntegrationFleet),
   projectIntegrationFleetLabelMaxLength: defs.projectIntegrationFleet.properties.label.maxLength,
+  pageComponentFields: fieldNames(defs.projectPageComponent),
+  pageComponentIdPattern: defs.projectPageComponent.properties.id.pattern,
+  pageComponentVersion: defs.projectPageComponent.properties.version.const,
+  pageComponentSource: defs.projectPageComponent.properties.source.const,
   projectIntegrationProjectTabFields: fieldNames(defs.projectIntegrationProjectTab),
   projectIntegrationProjectTabLabelMaxLength: defs.projectIntegrationProjectTab.properties.label.maxLength,
   agentToolFields: fieldNames(defs.agentTool),
@@ -124,6 +129,7 @@ export const SURFACE_HEADER_INSETS = ${json(c.headerInsets)} as const;
 export const SURFACE_PRESENTATIONS = ${json(c.surfacePresentations)} as const;
 /** Header presentation a surface may declare it supplies (H0 title seat). */
 export const SURFACE_HEADERS = ${json(c.surfaceHeaders)} as const;
+export const RAIL_BEHAVIORS = ${json(c.railBehaviors)} as const;
 export const REGION_CLAIMS = ${json(c.regionClaims)} as const;
 export const SIDECAR_RESTART_POLICIES = ${json(c.restartPolicies)} as const;
 
@@ -136,6 +142,8 @@ const PROJECT_INTEGRATION_FIELDS = ${json(c.projectIntegrationFields)} as const;
 const PROJECT_INTEGRATION_RUNTIME_LINKS_FIELDS = ${json(c.projectIntegrationRuntimeLinksFields)} as const;
 const PROJECT_INTEGRATION_FLEET_FIELDS = ${json(c.projectIntegrationFleetFields)} as const;
 const PROJECT_INTEGRATION_FLEET_LABEL_MAX_LENGTH = ${c.projectIntegrationFleetLabelMaxLength};
+const PAGE_COMPONENT_FIELDS = ${json(c.pageComponentFields)} as const;
+const PAGE_COMPONENT_ID_PATTERN = new RegExp(${q(c.pageComponentIdPattern)});
 const PROJECT_INTEGRATION_PROJECT_TAB_FIELDS = ${json(c.projectIntegrationProjectTabFields)} as const;
 const PROJECT_INTEGRATION_PROJECT_TAB_LABEL_MAX_LENGTH = ${c.projectIntegrationProjectTabLabelMaxLength};
 // Unicode category Cc, as the Projects locator rule.
@@ -179,6 +187,7 @@ export type PluginChrome = (typeof PLUGIN_CHROMES)[number];
 export type SurfaceHeaderInset = (typeof SURFACE_HEADER_INSETS)[number];
 export type SurfacePresentation = (typeof SURFACE_PRESENTATIONS)[number];
 export type SurfaceHeaderDeclaration = (typeof SURFACE_HEADERS)[number];
+export type RailBehavior = (typeof RAIL_BEHAVIORS)[number];
 export type RegionClaim = (typeof REGION_CLAIMS)[number];
 export type ActivationEvent =
   | \`onSurface:\${string}\`
@@ -204,8 +213,8 @@ export interface PluginProjectIntegrationRuntimeLinks {
 }
 
 export interface PluginProjectIntegrationContribution {
-  id: "action-board" | "nexus";
-  contract: "lens.project-action-board" | "lens.project-nexus";
+  id: "action-board" | "nexus" | "video";
+  contract: "lens.project-action-board" | "lens.project-nexus" | "lens.project-video";
   version: number;
   title: string;
   goToLabel: string;
@@ -213,9 +222,17 @@ export interface PluginProjectIntegrationContribution {
   runtimeLinks?: PluginProjectIntegrationRuntimeLinks;
   /** Runtime link kinds this integration projects into a project's Fleet. */
   fleet?: PluginProjectIntegrationFleet;
+  /** Declarative names for views of this integration's existing Fleet source. */
+  pageComponents?: readonly PluginProjectPageComponent[];
   projectManagerKind?: string;
   /** Absent: Overview widget only. Present: declares one project-page tab. */
   projectTab?: PluginProjectIntegrationProjectTab;
+}
+
+export interface PluginProjectPageComponent {
+  id: string;
+  version: ${c.pageComponentVersion};
+  source: ${q(c.pageComponentSource)};
 }
 
 export interface PluginProjectIntegrationProjectTab {
@@ -310,6 +327,7 @@ interface PluginSurfaceContributionBase {
   presentation?: SurfacePresentation;
   restorableParams?: readonly string[];
   listed?: boolean;
+  railBehavior?: RailBehavior;
   regionClaim?: RegionClaim;
   companionOf?: string;
   cardinality?: 1;
@@ -725,6 +743,12 @@ export function validateRawPluginManifest(
         );
       }
       if (
+        surface.railBehavior !== undefined &&
+        !RAIL_BEHAVIORS.includes(surface.railBehavior as RailBehavior)
+      ) {
+        return fail(folder, \`\${locus}.railBehavior\`, "surfaceRailBehaviorInvalid");
+      }
+      if (
         surface.regionClaim !== undefined &&
         (typeof surface.regionClaim !== "string" ||
           !REGION_CLAIMS.includes(surface.regionClaim as RegionClaim))
@@ -944,12 +968,13 @@ export function validateRawPluginManifest(
     }
 
     const seenProjectIntegrationIds = new Set<string>();
+    const seenPageComponentIds = new Set<string>();
     for (const [index, integration] of ((raw.contributes.projectIntegrations ?? []) as unknown[]).entries()) {
       const locus = \`lens-plugin.json#contributes.projectIntegrations[\${index}]\`;
       if (!isRecord(integration)) return fail(folder, locus, "projectIntegrationObject");
       const extra = firstExtraKey(integration, PROJECT_INTEGRATION_FIELDS);
       if (extra) return fail(folder, \`\${locus}.\${extra}\`, "extraField");
-      if (integration.id !== "action-board" && integration.id !== "nexus") {
+      if (integration.id !== "action-board" && integration.id !== "nexus" && integration.id !== "video") {
         return fail(folder, \`\${locus}.id\`, "projectIntegrationIdInvalid");
       }
       if (seenProjectIntegrationIds.has(integration.id)) {
@@ -958,7 +983,9 @@ export function validateRawPluginManifest(
       seenProjectIntegrationIds.add(integration.id);
       const expectedContract = integration.id === "action-board"
         ? "lens.project-action-board"
-        : "lens.project-nexus";
+        : integration.id === "video"
+          ? "lens.project-video"
+          : "lens.project-nexus";
       if (integration.contract !== expectedContract) {
         return fail(folder, \`\${locus}.contract\`, "projectIntegrationContractInvalid");
       }
@@ -1045,6 +1072,27 @@ export function validateRawPluginManifest(
           FLEET_LABEL_CONTROL.test(fleetLabel)
         ) {
           return fail(folder, \`\${fleetLocus}.label\`, "projectIntegrationFleetLabelInvalid");
+        }
+      }
+      if (integration.pageComponents !== undefined) {
+        const components = integration.pageComponents;
+        const pageLocus = locus + ".pageComponents";
+        if (!integration.fleet || !Array.isArray(components) || !components.length) {
+          return fail(folder, pageLocus, "projectPageComponentsInvalid");
+        }
+        for (const [offset, component] of (components as unknown[]).entries()) {
+          const entryLocus = pageLocus + "[" + offset + "]";
+          if (!isRecord(component) || typeof component.id !== "string" ||
+              !PAGE_COMPONENT_ID_PATTERN.test(component.id) ||
+              component.version !== ${c.pageComponentVersion} || component.source !== ${q(c.pageComponentSource)}) {
+            return fail(folder, entryLocus, "projectPageComponentInvalid");
+          }
+          const extra = firstExtraKey(component, PAGE_COMPONENT_FIELDS);
+          if (extra !== null) return fail(folder, entryLocus + "." + extra, "extraField");
+          if (seenPageComponentIds.has(component.id)) {
+            return fail(folder, entryLocus + ".id", "projectPageComponentDuplicate");
+          }
+          seenPageComponentIds.add(component.id);
         }
       }
       if (integration.projectTab !== undefined) {
@@ -1364,6 +1412,7 @@ PLUGIN_CHROMES = ${pyTuple(c.chromes)}
 SURFACE_HEADER_INSETS = ${pyTuple(c.headerInsets)}
 SURFACE_PRESENTATIONS = ${pyTuple(c.surfacePresentations)}
 SURFACE_HEADERS = ${pyTuple(c.surfaceHeaders)}
+RAIL_BEHAVIORS = ${pyTuple(c.railBehaviors)}
 REGION_CLAIMS = ${pyTuple(c.regionClaims)}
 SIDECAR_RESTART_POLICIES = ${pyTuple(c.restartPolicies)}
 
@@ -1376,6 +1425,8 @@ PROJECT_INTEGRATION_FIELDS = frozenset(${pyTuple(c.projectIntegrationFields)})
 PROJECT_INTEGRATION_RUNTIME_LINKS_FIELDS = frozenset(${pyTuple(c.projectIntegrationRuntimeLinksFields)})
 PROJECT_INTEGRATION_FLEET_FIELDS = frozenset(${pyTuple(c.projectIntegrationFleetFields)})
 PROJECT_INTEGRATION_FLEET_LABEL_MAX_LENGTH = ${c.projectIntegrationFleetLabelMaxLength}
+PAGE_COMPONENT_FIELDS = frozenset(${pyTuple(c.pageComponentFields)})
+PAGE_COMPONENT_ID_PATTERN = re.compile(${q(c.pageComponentIdPattern)})
 PROJECT_INTEGRATION_PROJECT_TAB_FIELDS = frozenset(${pyTuple(c.projectIntegrationProjectTabFields)})
 PROJECT_INTEGRATION_PROJECT_TAB_LABEL_MAX_LENGTH = ${c.projectIntegrationProjectTabLabelMaxLength}
 # Unicode category Cc, as the Projects locator rule.
@@ -1437,6 +1488,9 @@ class SurfaceContribution(_Model):
     )
     header: Literal${pyLiteral(c.surfaceHeaders)} | None = None
     presentation: Literal${pyLiteral(c.surfacePresentations)} | None = None
+    rail_behavior: Literal${pyLiteral(c.railBehaviors)} | None = Field(
+        default=None, alias="railBehavior"
+    )
     region_claim: Literal${pyLiteral(c.regionClaims)} | None = Field(
         default=None, alias="regionClaim"
     )
@@ -1470,13 +1524,19 @@ class ProjectIntegrationFleet(_Model):
     label: str = Field(min_length=1)
 
 
+class ProjectPageComponent(_Model):
+    id: str = Field(pattern=${q(c.pageComponentIdPattern)})
+    version: Literal[${c.pageComponentVersion}]
+    source: Literal[${q(c.pageComponentSource)}]
+
+
 class ProjectIntegrationProjectTab(_Model):
     label: str = Field(min_length=1)
 
 
 class ProjectIntegrationContribution(_Model):
-    id: Literal["action-board", "nexus"]
-    contract: Literal["lens.project-action-board", "lens.project-nexus"]
+    id: Literal["action-board", "nexus", "video"]
+    contract: Literal["lens.project-action-board", "lens.project-nexus", "lens.project-video"]
     version: int = Field(ge=1)
     title: str
     go_to_label: str = Field(alias="goToLabel")
@@ -1484,6 +1544,7 @@ class ProjectIntegrationContribution(_Model):
         default=None, alias="runtimeLinks"
     )
     fleet: ProjectIntegrationFleet | None = None
+    page_components: list[ProjectPageComponent] | None = Field(default=None, alias="pageComponents")
     project_manager_kind: str | None = Field(default=None, alias="projectManagerKind")
     project_tab: ProjectIntegrationProjectTab | None = Field(default=None, alias="projectTab")
 
@@ -1839,6 +1900,8 @@ def schema_violation_for_raw(folder: str, raw: object) -> GateViolation | None:
                     f"{locus}.presentation",
                     "surfacePresentationInvalid",
                 )
+            if "railBehavior" in surface_record and surface_record["railBehavior"] not in RAIL_BEHAVIORS:
+                return _gate(folder, f"{locus}.railBehavior", "surfaceRailBehaviorInvalid")
             region_claim = surface_record.get("regionClaim")
             if region_claim is not None and region_claim not in REGION_CLAIMS:
                 return _gate(folder, f"{locus}.regionClaim", "surfaceRegionClaimInvalid")
@@ -2035,6 +2098,7 @@ def schema_violation_for_raw(folder: str, raw: object) -> GateViolation | None:
                 return _gate(folder, f"{locus}.title", "commandTitleMissing")
 
         seen_project_integration_ids: set[str] = set()
+        seen_page_component_ids: set[str] = set()
         for index, integration in enumerate(contributes_record.get("projectIntegrations", [])):
             locus = f"lens-plugin.json#contributes.projectIntegrations[{index}]"
             integration_record = _record(integration)
@@ -2044,7 +2108,7 @@ def schema_violation_for_raw(folder: str, raw: object) -> GateViolation | None:
             if extra:
                 return _gate(folder, f"{locus}.{extra}", "extraField")
             integration_id = integration_record.get("id")
-            if integration_id not in ("action-board", "nexus"):
+            if integration_id not in ("action-board", "nexus", "video"):
                 return _gate(folder, f"{locus}.id", "projectIntegrationIdInvalid")
             if integration_id in seen_project_integration_ids:
                 return _gate(
@@ -2057,6 +2121,8 @@ def schema_violation_for_raw(folder: str, raw: object) -> GateViolation | None:
             expected_contract = (
                 "lens.project-action-board"
                 if integration_id == "action-board"
+                else "lens.project-video"
+                if integration_id == "video"
                 else "lens.project-nexus"
             )
             if integration_record.get("contract") != expected_contract:
@@ -2132,6 +2198,29 @@ def schema_violation_for_raw(folder: str, raw: object) -> GateViolation | None:
                     or FLEET_LABEL_CONTROL.search(fleet_label)
                 ):
                     return _gate(folder, f"{fleet_locus}.label", "projectIntegrationFleetLabelInvalid")
+            if "pageComponents" in integration_record:
+                components = integration_record["pageComponents"]
+                page_locus = f"{locus}.pageComponents"
+                if "fleet" not in integration_record or not isinstance(components, list) or not components:
+                    return _gate(folder, page_locus, "projectPageComponentsInvalid")
+                for offset, component in enumerate(components):
+                    entry_locus = f"{page_locus}[{offset}]"
+                    entry = _record(component)
+                    if (
+                        entry is None
+                        or not isinstance(entry.get("id"), str)
+                        or not PAGE_COMPONENT_ID_PATTERN.fullmatch(entry["id"])
+                        or type(entry.get("version")) is not int
+                        or entry["version"] != ${c.pageComponentVersion}
+                        or entry.get("source") != ${q(c.pageComponentSource)}
+                    ):
+                        return _gate(folder, entry_locus, "projectPageComponentInvalid")
+                    extra = _extra_key(entry, PAGE_COMPONENT_FIELDS)
+                    if extra is not None:
+                        return _gate(folder, f"{entry_locus}.{extra}", "extraField")
+                    if entry["id"] in seen_page_component_ids:
+                        return _gate(folder, f"{entry_locus}.id", "projectPageComponentDuplicate")
+                    seen_page_component_ids.add(entry["id"])
             if "projectTab" in integration_record:
                 tab_locus = f"{locus}.projectTab"
                 tab_record = _record(integration_record["projectTab"])

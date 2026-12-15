@@ -763,14 +763,4 @@ class LaneBus:
             self._stores.clear()
 
 
-def nudge(data_root: Path) -> bool:
-    """Tell a running Lens that a store has new events (best-effort, no data)."""
-    path = Path(data_root) / "bus" / "nudge.sock"
-    sock = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
-    try:
-        sock.sendto(b"n", str(path))
-        return True
-    except OSError:
-        return False
-    finally:
-        sock.close()
+from lens.bus.nudge import nudge  # noqa: F401 — re-exported for callers

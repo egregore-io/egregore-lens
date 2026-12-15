@@ -1,24 +1,29 @@
 import { FileChip, MarkdownPathLink, PersonChip, ReferenceText } from "@/ui/extensions/host";
+import { humanVerdictLabel } from "@/lib/humanLabels";
 import type { BoardReviewRound } from "@/runtime/types/projects";
 import type { ActionItem, ActionItemActiveReview } from "./actionBoardModel";
 import { useActionItemUpdates } from "./actionBoardStore";
+import { useTicketOwnerDisplay } from "./ticketOwnerNames";
 import { useReviewRounds } from "./ticketHistory";
 import "./ticketHistory.css";
 
 type Review = ActionItemActiveReview & Partial<Pick<BoardReviewRound, "body" | "state">>;
 
 function ReviewRound({ round, projectId }: { round: Review; projectId: string }) {
+  const ownerDisplay = useTicketOwnerDisplay();
   const verdict = round.verdict === "PASS" || round.verdict === "HOLD" ? round.verdict : undefined;
-  const state = verdict === "PASS" ? "Passed" : verdict === "HOLD" ? "HOLD" :
+  const state = verdict ? humanVerdictLabel(verdict) :
     round.state === "superseded" ? "Superseded" : "Awaiting review";
+  const reviewerName = round.reviewerId ? ownerDisplay(projectId, round.reviewerId).name || round.reviewerId : "";
+  const shortPin = round.pin && /^[0-9a-f]{7,64}$/i.test(round.pin) ? round.pin.slice(0, 8) : round.pin;
   return <article className="lens-ticket-event">
     <h3 data-verdict={verdict}>{state} · Round {round.round}</h3>
     <div className="lens-ticket-event-meta">
-      {round.reviewerId ? <>Reviewed by <PersonChip name={round.reviewerId} projectId={projectId} /></> :
+      {reviewerName ? <>Reviewed by <PersonChip name={reviewerName} projectId={projectId} /></> :
         "No reviewer linked"}
-      {round.pin && <code title={round.pin}>{round.pin}</code>}
+      {shortPin && <code title={round.pin ?? undefined}>{shortPin}</code>}
     </div>
-    {round.body && <div><ReferenceText text={round.body} /></div>}
+    {round.body && <div><ReferenceText text={round.body} projectId={projectId || null} /></div>}
     {(round.receipt || round.repro) && <div className="lens-ticket-event-meta">
       {round.receipt && (/^https?:\/\//i.test(round.receipt)
         ? <MarkdownPathLink href={round.receipt}>Review receipt</MarkdownPathLink>
@@ -56,11 +61,11 @@ export function TicketReview({ item }: { item: ActionItem }) {
       <summary>Review updates · {legacy.length}</summary>
       {legacy.map(event => <article className="lens-ticket-event" key={event.id}>
         <strong data-verdict={event.kind === "held" ? "HOLD" : event.kind === "passed" ? "PASS" : undefined}>
-          {event.kind === "held" ? "HOLD" : event.kind === "passed" ? "Passed" : "Sent to review"}
+          {event.kind === "held" ? "Held" : event.kind === "passed" ? "Passed" : "Sent to review"}
         </strong>
-        <div><ReferenceText text={event.body} /></div>
+        <div><ReferenceText text={event.body} projectId={item.egregoreProjectId || null} /></div>
         {event.findings.length > 0 && <ul>{event.findings.map((finding, i) =>
-          <li key={i}><ReferenceText text={finding} /></li>)}</ul>}
+          <li key={i}><ReferenceText text={finding} projectId={item.egregoreProjectId || null} /></li>)}</ul>}
       </article>)}
     </details>}
   </section>;

@@ -6,6 +6,7 @@ import type {
   ProjectIntegrationActivation,
   ProjectIntegrationContribution,
 } from "@/ports";
+import { humanErrorMessage } from "@/lib/humanErrors";
 import {
   listRegisteredProjectIntegrations,
   registeredExtensionsRevision,
@@ -74,9 +75,7 @@ const DECIDED_UNAVAILABLE: DecidedView = Object.freeze({ state: "unavailable" as
 const DECIDED_LOADING: DecidedView = Object.freeze({ state: "loading" as const });
 
 function refusalWords(error: unknown): string {
-  if (error instanceof Error && error.message) return error.message;
-  if (typeof error === "string" && error) return error;
-  return "The store refused the change.";
+  return humanErrorMessage(error, "The store refused the change.");
 }
 
 type Capture = Readonly<{

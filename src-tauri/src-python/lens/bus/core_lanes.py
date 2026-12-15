@@ -45,14 +45,25 @@ CORE_LANES = [
         },
     },
     {
-        # Per-session notices, keyed by session (the sessions lane D1 extends).
+        # Per-session notices, keyed by session (T-1170 D1 / T-1481).
         "name": "sessions", "kind": "event", "key": "session_id",
         "types": {
             "display_shape.updated": {"type": "object", "properties": {"session_id": _STR}, "required": ["session_id"]},
+            "session.changed": {"type": "object", "properties": {"session_id": _STR}, "required": ["session_id"]},
+            "session.file_restored": {"type": "object", "properties": {"session_id": _STR}, "required": ["session_id"]},
         },
     },
     {
-        # Comment-thread live updates across all subjects (file, file_mark, task, decision).
+        # Project, Nerve Center document, and plan-comment notices (T-1170 D2 / T-1481).
+        "name": "projects", "kind": "event", "key": "key",
+        "types": {
+            "project.changed": _KEYED,
+            "doc.changed": _KEYED,
+            "plan_comment.changed": _KEYED,
+        },
+    },
+    {
+        # Comment-thread & file-review live updates across all subjects (T-1170 D3 / T-1481).
         "name": "comments", "kind": "event", "key": "threadId",
         "types": {
             "comment.added": {
@@ -66,6 +77,35 @@ CORE_LANES = [
                 },
                 "required": ["threadId", "subjectKind", "subjectKey", "change", "entryId"],
             },
+            "thread.changed": {
+                "type": "object",
+                "properties": {
+                    "threadId": _STR,
+                    "subjectKind": _STR,
+                    "subjectKey": {"type": "string", "maxLength": 1024},
+                    "change": _STR,
+                },
+                "required": ["threadId"],
+            },
+            "review.changed": {
+                "type": "object",
+                "properties": {
+                    "threadId": _STR,
+                    "subjectKind": _STR,
+                    "subjectKey": {"type": "string", "maxLength": 1024},
+                    "path": {"type": "string", "maxLength": 1024},
+                    "change": _STR,
+                },
+                "required": ["threadId"],
+            },
+        },
+    },
+    {
+        # Approval / control request lifecycle (T-1170 D5 / T-1481).
+        "name": "controls", "kind": "event", "key": "requestId",
+        "types": {
+            "control.request": {"type": "object", "properties": {"requestId": _STR}, "required": ["requestId"]},
+            "control.resolved": {"type": "object", "properties": {"requestId": _STR}, "required": ["requestId"]},
         },
     },
     {

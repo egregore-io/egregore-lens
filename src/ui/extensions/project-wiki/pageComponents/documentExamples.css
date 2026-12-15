@@ -1,0 +1,43 @@
+@layer lens-features {
+  :is(.nerve-document-identity, .nerve-document-steps, .nerve-document-reference) {
+    --document-example-accent: color-mix(in srgb, var(--lens-project-blue) 64%, var(--lens-text-normal));
+    font-family: var(--lens-font-ui);
+    font-size: clamp(15px, 1.07vw, 19px);
+    color: var(--lens-text-readable);
+    line-height: 1.66;
+    overflow-wrap: anywhere;
+    letter-spacing: -.015em;
+    & :is(strong, b) { letter-spacing: -.035em; }
+    & b { font-weight: 580; }
+  }
+  .nerve-document-identity {
+    display: flex;
+    gap: 10px;
+    flex-wrap: wrap;
+    margin: 1.2em 0;
+    & > div {
+      flex: 1;
+      min-width: 0;
+      padding: 1em;
+      background: var(--lens-bg-tertiary);
+      border-radius: var(--lens-radius-xl);
+      display: grid;
+      gap: 5px;
+      align-content: center;
+    }
+    & strong { font-weight: 700; }
+    @media (max-width: 540px) {
+      & > div { padding: .7em; font-size: .85em; }
+    }
+  }
+  .nerve-document-identity-name, .nerve-document-reference { color: var(--document-example-accent); }
+  .nerve-document-steps {
+    list-style: decimal;
+    padding-left: 1.4em;
+    margin: 1em 0;
+    & li { padding-left: .4em; }
+    & li::marker { color: var(--document-example-accent); }
+    & p { margin: .7em 0; }
+  }
+  .nerve-document-example-invalid { color: var(--lens-text-muted); }
+}

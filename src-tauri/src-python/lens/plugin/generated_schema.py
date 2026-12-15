@@ -30,18 +30,21 @@ PLUGIN_CHROMES = ("main", "inspector", "rail")
 SURFACE_HEADER_INSETS = ("offset", "under")
 SURFACE_PRESENTATIONS = ("chat", "view", "inspector")
 SURFACE_HEADERS = ("descriptor",)
+RAIL_BEHAVIORS = ("available", "follow", "dedicated")
 REGION_CLAIMS = ("shared", "exclusive")
 SIDECAR_RESTART_POLICIES = ("backoff", "never")
 
 TOP_LEVEL_FIELDS = frozenset(("id", "name", "version", "description", "logo", "kernel", "interop", "contributes", "capabilities", "frontend", "backend", "sidecars", "activation", "dataSpaces", "uses", "lanes", "laneUses"))
 CONTRIBUTES_FIELDS = frozenset(("surfaces", "rail", "commands", "projectIntegrations", "agentTools", "settings", "panePicker", "referenceKinds", "fileEditors"))
-SURFACE_FIELDS = frozenset(("id", "label", "slot", "chrome", "headerInset", "headerRightControls", "header", "presentation", "restorableParams", "listed", "regionClaim", "companionOf", "cardinality", "initialState"))
+SURFACE_FIELDS = frozenset(("id", "label", "slot", "chrome", "headerInset", "headerRightControls", "header", "presentation", "restorableParams", "listed", "railBehavior", "regionClaim", "companionOf", "cardinality", "initialState"))
 RAIL_FIELDS = frozenset(("id", "placement", "label", "defaultCollapsed"))
 COMMAND_FIELDS = frozenset(("id", "title"))
-PROJECT_INTEGRATION_FIELDS = frozenset(("id", "contract", "version", "title", "goToLabel", "runtimeLinks", "projectManagerKind", "fleet", "projectTab"))
+PROJECT_INTEGRATION_FIELDS = frozenset(("id", "contract", "version", "title", "goToLabel", "runtimeLinks", "projectManagerKind", "fleet", "pageComponents", "projectTab"))
 PROJECT_INTEGRATION_RUNTIME_LINKS_FIELDS = frozenset(("write",))
 PROJECT_INTEGRATION_FLEET_FIELDS = frozenset(("kinds", "label"))
 PROJECT_INTEGRATION_FLEET_LABEL_MAX_LENGTH = 64
+PAGE_COMPONENT_FIELDS = frozenset(("id", "version", "source"))
+PAGE_COMPONENT_ID_PATTERN = re.compile("^[a-z][a-z0-9-]{0,63}$")
 PROJECT_INTEGRATION_PROJECT_TAB_FIELDS = frozenset(("label",))
 PROJECT_INTEGRATION_PROJECT_TAB_LABEL_MAX_LENGTH = 32
 # Unicode category Cc, as the Projects locator rule.
@@ -163,6 +166,10 @@ GATE_FIXES = {
   "surfaceHeaderInvalid": {
     "violation": "header must be \"descriptor\"",
     "fix": "Use \"header\": \"descriptor\" when the surface binds a header descriptor factory, or remove \"header\""
+  },
+  "surfaceRailBehaviorInvalid": {
+    "violation": "invalid railBehavior",
+    "fix": "Use available, follow or dedicated"
   },
   "surfaceRegionClaimInvalid": {
     "fix": "Use \"regionClaim\": \"shared\" or \"exclusive\""
@@ -323,7 +330,7 @@ GATE_FIXES = {
   },
   "projectIntegrationIdInvalid": {
     "violation": "project integration id is invalid",
-    "fix": "Use \"action-board\" or \"nexus\""
+    "fix": "Use \"action-board\", \"nexus\", or \"video\""
   },
   "projectIntegrationContractInvalid": {
     "violation": "project integration contract is invalid",
@@ -368,6 +375,18 @@ GATE_FIXES = {
   "projectIntegrationFleetLabelInvalid": {
     "violation": "fleet.label must be a non-blank string of at most 64 characters without control characters",
     "fix": "Use a short human label such as \"Linked agent\""
+  },
+  "projectPageComponentsInvalid": {
+    "violation": "pageComponents requires a non-empty list and a fleet declaration on this integration",
+    "fix": "Declare fleet on the same integration or omit pageComponents"
+  },
+  "projectPageComponentInvalid": {
+    "violation": "invalid page component declaration",
+    "fix": "Use a unique lowercase id such as agent-activity, version 1 and source fleet"
+  },
+  "projectPageComponentDuplicate": {
+    "violation": "duplicate page component id",
+    "fix": "Give each page component a unique id within the plugin"
   },
   "projectIntegrationProjectTabObject": {
     "violation": "projectTab must be an object",
@@ -578,6 +597,9 @@ class SurfaceContribution(_Model):
     )
     header: Literal["descriptor"] | None = None
     presentation: Literal["chat", "view", "inspector"] | None = None
+    rail_behavior: Literal["available", "follow", "dedicated"] | None = Field(
+        default=None, alias="railBehavior"
+    )
     region_claim: Literal["shared", "exclusive"] | None = Field(
         default=None, alias="regionClaim"
     )
@@ -611,13 +633,19 @@ class ProjectIntegrationFleet(_Model):
     label: str = Field(min_length=1)
 
 
+class ProjectPageComponent(_Model):
+    id: str = Field(pattern="^[a-z][a-z0-9-]{0,63}$")
+    version: Literal[1]
+    source: Literal["fleet"]
+
+
 class ProjectIntegrationProjectTab(_Model):
     label: str = Field(min_length=1)
 
 
 class ProjectIntegrationContribution(_Model):
-    id: Literal["action-board", "nexus"]
-    contract: Literal["lens.project-action-board", "lens.project-nexus"]
+    id: Literal["action-board", "nexus", "video"]
+    contract: Literal["lens.project-action-board", "lens.project-nexus", "lens.project-video"]
     version: int = Field(ge=1)
     title: str
     go_to_label: str = Field(alias="goToLabel")
@@ -625,6 +653,7 @@ class ProjectIntegrationContribution(_Model):
         default=None, alias="runtimeLinks"
     )
     fleet: ProjectIntegrationFleet | None = None
+    page_components: list[ProjectPageComponent] | None = Field(default=None, alias="pageComponents")
     project_manager_kind: str | None = Field(default=None, alias="projectManagerKind")
     project_tab: ProjectIntegrationProjectTab | None = Field(default=None, alias="projectTab")
 
@@ -980,6 +1009,8 @@ def schema_violation_for_raw(folder: str, raw: object) -> GateViolation | None:
                     f"{locus}.presentation",
                     "surfacePresentationInvalid",
                 )
+            if "railBehavior" in surface_record and surface_record["railBehavior"] not in RAIL_BEHAVIORS:
+                return _gate(folder, f"{locus}.railBehavior", "surfaceRailBehaviorInvalid")
             region_claim = surface_record.get("regionClaim")
             if region_claim is not None and region_claim not in REGION_CLAIMS:
                 return _gate(folder, f"{locus}.regionClaim", "surfaceRegionClaimInvalid")
@@ -1176,6 +1207,7 @@ def schema_violation_for_raw(folder: str, raw: object) -> GateViolation | None:
                 return _gate(folder, f"{locus}.title", "commandTitleMissing")
 
         seen_project_integration_ids: set[str] = set()
+        seen_page_component_ids: set[str] = set()
         for index, integration in enumerate(contributes_record.get("projectIntegrations", [])):
             locus = f"lens-plugin.json#contributes.projectIntegrations[{index}]"
             integration_record = _record(integration)
@@ -1185,7 +1217,7 @@ def schema_violation_for_raw(folder: str, raw: object) -> GateViolation | None:
             if extra:
                 return _gate(folder, f"{locus}.{extra}", "extraField")
             integration_id = integration_record.get("id")
-            if integration_id not in ("action-board", "nexus"):
+            if integration_id not in ("action-board", "nexus", "video"):
                 return _gate(folder, f"{locus}.id", "projectIntegrationIdInvalid")
             if integration_id in seen_project_integration_ids:
                 return _gate(
@@ -1198,6 +1230,8 @@ def schema_violation_for_raw(folder: str, raw: object) -> GateViolation | None:
             expected_contract = (
                 "lens.project-action-board"
                 if integration_id == "action-board"
+                else "lens.project-video"
+                if integration_id == "video"
                 else "lens.project-nexus"
             )
             if integration_record.get("contract") != expected_contract:
@@ -1273,6 +1307,29 @@ def schema_violation_for_raw(folder: str, raw: object) -> GateViolation | None:
                     or FLEET_LABEL_CONTROL.search(fleet_label)
                 ):
                     return _gate(folder, f"{fleet_locus}.label", "projectIntegrationFleetLabelInvalid")
+            if "pageComponents" in integration_record:
+                components = integration_record["pageComponents"]
+                page_locus = f"{locus}.pageComponents"
+                if "fleet" not in integration_record or not isinstance(components, list) or not components:
+                    return _gate(folder, page_locus, "projectPageComponentsInvalid")
+                for offset, component in enumerate(components):
+                    entry_locus = f"{page_locus}[{offset}]"
+                    entry = _record(component)
+                    if (
+                        entry is None
+                        or not isinstance(entry.get("id"), str)
+                        or not PAGE_COMPONENT_ID_PATTERN.fullmatch(entry["id"])
+                        or type(entry.get("version")) is not int
+                        or entry["version"] != 1
+                        or entry.get("source") != "fleet"
+                    ):
+                        return _gate(folder, entry_locus, "projectPageComponentInvalid")
+                    extra = _extra_key(entry, PAGE_COMPONENT_FIELDS)
+                    if extra is not None:
+                        return _gate(folder, f"{entry_locus}.{extra}", "extraField")
+                    if entry["id"] in seen_page_component_ids:
+                        return _gate(folder, f"{entry_locus}.id", "projectPageComponentDuplicate")
+                    seen_page_component_ids.add(entry["id"])
             if "projectTab" in integration_record:
                 tab_locus = f"{locus}.projectTab"
                 tab_record = _record(integration_record["projectTab"])

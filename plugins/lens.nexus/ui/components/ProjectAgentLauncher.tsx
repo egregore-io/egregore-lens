@@ -60,17 +60,22 @@ export function ProjectAgentLauncher(props: Props) {
     handled.current = requested.id;
     if (source) setNotice("Finish the current launch before opening another.");
     else open(requested.initialPrompt);
-    project.onConsumed?.(requested.id);
+    if (!project.dialogOnly) project.onConsumed?.(requested.id);
   }, [requested, project, props.snapshot, pending, source]);
   const enabled = Boolean(launchSource(props));
   return <>
-    <Button size="sm" variant="primary" disabled={pending || !enabled}
+    {!project.dialogOnly && <Button size="sm" variant="primary" disabled={pending || !enabled}
       title={enabled ? undefined : unavailable} onClick={() => open()}>
       <Plus aria-hidden="true" size={15} /> Launch agent
-    </Button>
-    {notice && <span role="alert">{notice}</span>}
+    </Button>}
+    {notice && <span role="alert">{notice}
+      {project.dialogOnly && requested && <Button onClick={() => project.onConsumed?.(requested.id)}>Dismiss</Button>}
+    </span>}
     {source && createPortal(
-      <LaunchDialog {...props} source={source} close={() => setSource(null)} />,
+      <LaunchDialog {...props} source={source} close={() => {
+        setSource(null);
+        if (project.dialogOnly && requested) project.onConsumed?.(requested.id);
+      }} />,
       document.body,
     )}
   </>;

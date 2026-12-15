@@ -1625,3 +1625,22 @@ def test_cli_suggestions_bind_base_version_and_for_entry(store):
     after_second = call("open", path=str(doc))
     assert len(after_second.suggestions) == 2
     assert after_second.suggestions[-1].base_hash == second_sha
+
+
+def test_mockup_source_lookup_keeps_pinned_bytes_out_of_the_bridge(store, monkeypatch):
+    import hashlib
+    from lens.domains.comments import review
+
+    path = store["tmp"] / "walkthrough.html"
+    original = ("<p>Résumé — 進捗 🧭</p>" * 65000).encode()
+    path.write_bytes(original)
+    pinned = call("open", path=str(path)).versions[0]
+    path.write_text("<p>Later revision</p>")
+    latest = call("open", path=str(path)).versions[-1]
+    assert latest.source_hash != pinned.source_hash
+    monkeypatch.setattr(review.base64, "b64encode", lambda *_: pytest.fail("Unexpected HTML encoding"))
+    ref = call("content", path=str(path), version=1, source_only=True)
+    assert ref.source_hash == pinned.source_hash == hashlib.sha256(original).hexdigest()
+    assert not ref.data_url and len(ref.model_dump_json()) < 128
+    with pytest.raises(ValueError, match="Unknown file review version"):
+        call("content", path=str(path), version=9, source_only=True)

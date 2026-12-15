@@ -199,7 +199,8 @@ class CommentsService(CommandService):
     async def review_open(self, body: ReviewOpenArgs, app_handle: "AppHandle") -> ReviewFile:
         """wire: comments.review_open"""
         from lens.domains.comments import review
-        return review.open_review(body)
+        from lens.stores.blocking import run_blocking
+        return await run_blocking(review.open_review, body)
 
     @register_command
     async def review_content(self, body: ReviewContentArgs, app_handle: "AppHandle") -> ReviewContent:

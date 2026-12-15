@@ -16,7 +16,10 @@ describe("standalone breaks before authored Markdown blocks", () => {
     { name: "table", source: "| Label | Value |\n| --- | --- |\n| one | two |", selector: "table td", text: "one" },
   ])("retains a break and the following $name", async ({ source, selector, text }) => {
     const { container } = render(<AuthoredMarkdown allowBreakTags content={`Before.\n\n<br>\n${source}`} />);
-    await waitFor(() => expect(container.querySelector("p")?.textContent).toBe("Before."), { timeout: 3000 });
+    await waitFor(() => {
+      expect(container.querySelector("p")?.textContent).toBe("Before.");
+      expect(container.querySelector(selector)?.textContent?.trim()).toBe(text);
+    }, { timeout: 3000 });
     const following = container.querySelector(selector);
     expect(following?.textContent?.trim()).toBe(text);
     expect.soft([...container.querySelectorAll("p")].map(node => node.textContent)).not.toContain("\\");

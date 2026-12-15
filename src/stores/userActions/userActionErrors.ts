@@ -1,3 +1,4 @@
+import { humanErrorMessage } from "@/lib/humanErrors";
 import { logInteraction } from "@/lib/interactionLog";
 import { MobileDisconnect } from "@/lib/mobileDisconnect";
 import { toast as showToast } from "@/stores/toasts";
@@ -104,8 +105,5 @@ function formatUserActionMessage(
 }
 
 function errorMessage(error: unknown): string {
-  if (error instanceof Error) return error.message;
-  if (typeof error === "string") return error;
-  if (error == null) return "";
-  return String(error);
+  return humanErrorMessage(error, "");
 }

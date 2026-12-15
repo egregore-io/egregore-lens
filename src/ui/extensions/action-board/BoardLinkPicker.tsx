@@ -20,11 +20,37 @@ const documents = {
   rca: "RCA", brief: "Brief", spec: "Spec", plan: "Plan", report: "Report", receipt: "Receipt", research: "Research",
 };
 const designs = { design: "Design", mockup: "Mock-up" };
+const extraLinkLabels: Record<string, string> = {
+  parent_of: "Sub-task",
+  blocked_by: "Blocked by",
+  duplicated_by: "Duplicated by",
+  has_follow_up: "Follow-up",
+  causes: "Causes",
+  caused_by: "Caused by",
+  documented_by: "Document",
+  implemented_in: "Implementation",
+  decides: "Decision",
+  evidenced_by: "Evidence",
+  tested_by: "Test",
+  commit: "Commit",
+  branch: "Branch",
+  worktree: "Worktree",
+  pr: "Pull request",
+  file: "File",
+  document: "Document",
+  doc: "Document",
+  url: "Link",
+};
 const names = { ...tickets, ...documents, ...designs };
 type Choice = keyof typeof names;
 
 export function linkName(kind: string) {
-  return Object.prototype.hasOwnProperty.call(names, kind) ? names[kind as Choice] : kind.replace(/_/g, " ");
+  const clean = (kind ?? "").trim();
+  if (!clean) return "Link";
+  if (Object.prototype.hasOwnProperty.call(names, clean)) return names[clean as Choice];
+  if (Object.prototype.hasOwnProperty.call(extraLinkLabels, clean)) return extraLinkLabels[clean]!;
+  const words = clean.replace(/[_-]+/g, " ").trim();
+  return words ? `${words[0]!.toUpperCase()}${words.slice(1)}` : "Link";
 }
 
 export function documentKind(name: unknown) {

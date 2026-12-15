@@ -106,7 +106,7 @@ describe("Nexus role driver", () => {
     expect(await driver.listSkills!()).toEqual([{ name: "crit", description: "Review" }, { name: "run", description: "Run it" }]);
     expect(await driver.listProjectJobs!("lens", ["triage"])).toEqual([
       { name: "disk-check", kind: "routine", when: "Every week", summary: "", target: "triage" },
-      { name: "pr-opened", kind: "notice", when: "when a PR opens", summary: "", target: null },
+      { name: "pr-opened", kind: "notice", when: "Continuous watcher", summary: "", target: null },
     ]);
     expect(invoke).toHaveBeenCalledWith("loops_list", { project: "lens", targets: ["triage"], gatewayUrl: "http://127.0.0.1:7777" });
   });

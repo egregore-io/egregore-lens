@@ -20,6 +20,8 @@ from lens.domains.projects.role_skills import (
     ProjectSkillFileVersionBody,
 )
 from lens.schemas import (
+    ActionBoardChangesSinceArgs,
+    ActionBoardChangesSinceResult,
     ActionDecision,
     ActionDecisionAnswerArgs,
     ActionDecisionCreateArgs,
@@ -92,6 +94,11 @@ from lens.schemas import (
     ProjectPageHistoryResult,
     ProjectPageDiffArgs,
     ProjectPageDiffResult,
+    ProjectKnowledgeArgs,
+    ProjectKnowledgeReviewArgs,
+    ProjectKnowledgeResult,
+    ProjectPageCoverageArgs,
+    ProjectPageCoverageResult,
     ProjectStatisticsArgs,
     ProjectStatisticsResult,
     ProjectPageInventoryArgs,
@@ -104,6 +111,9 @@ from lens.schemas import (
     ProjectPageMarkReadResult,
     ProjectPageReadsArgs,
     ProjectPageReadsResult,
+    ProjectPageApproveArgs,
+    ProjectPageReviewArgs,
+    ProjectPageReviewResult,
     ProjectPageTemplateReviewArgs,
     ProjectPageTemplatesArgs,
     ProjectPageTemplatesResult,
@@ -115,6 +125,7 @@ from lens.schemas import (
     ProjectDocIndexResult,
     ProjectDocPromoteArgs,
     ProjectDocReadArgs,
+    ProjectDocRenameArgs,
     ProjectDocWriteArgs,
     ProjectDocsListArgs,
     ProjectDocsListResult,
@@ -134,6 +145,12 @@ from lens.schemas import (
     ProjectConciergeSessionArgs,
     ProjectPlanCommentsGetArgs,
     ProjectPlanCommentsResult,
+    ProjectResolveCommitsArgs,
+    ProjectCommitsResult,
+    ProjectReadCommitArgs,
+    ProjectCommitPreview,
+    ProjectResolveSymbolsArgs,
+    ProjectSymbolsResult,
     ProjectRepoBranchesArgs,
     ProjectRepoBranchesResult,
     ProjectRuntimeLinkReceipt,
@@ -188,6 +205,12 @@ class ProjectsService(CommandService):
         """wire: projects.project_doc_write"""
         from lens.domains.projects.docs import project_doc_write_impl
         return await project_doc_write_impl(body, app_handle)
+
+    @register_command
+    async def project_doc_rename(self, body: ProjectDocRenameArgs, app_handle: "AppHandle") -> ProjectDoc:
+        """wire: projects.project_doc_rename"""
+        from lens.domains.projects.docs import project_doc_rename_impl
+        return await project_doc_rename_impl(body, app_handle)
 
     @register_command
     async def project_doc_promote(self, body: ProjectDocPromoteArgs, app_handle: "AppHandle") -> ProjectDoc:
@@ -250,6 +273,33 @@ class ProjectsService(CommandService):
         return await asyncio.to_thread(project_page_diff, body)
 
     @register_command
+    async def project_knowledge(
+        self, body: ProjectKnowledgeArgs, app_handle: "AppHandle"
+    ) -> ProjectKnowledgeResult:
+        """wire: projects.project_knowledge"""
+        from lens.domains.projects.knowledge import read_knowledge
+        return await asyncio.to_thread(read_knowledge, body, app_handle)
+
+    @register_command
+    async def project_knowledge_review(
+        self, body: ProjectKnowledgeReviewArgs, app_handle: "AppHandle"
+    ) -> ProjectKnowledgeResult:
+        """wire: projects.project_knowledge_review"""
+        from lens.bridge_events import emit_change
+        from lens.domains.projects.knowledge import review_knowledge
+        result = await asyncio.to_thread(review_knowledge, body, app_handle)
+        emit_change(app_handle, "projects_changed", {"id": body.project_id, "knowledge_review": True})
+        return result
+
+    @register_command
+    async def project_page_coverage(
+        self, body: ProjectPageCoverageArgs, app_handle: "AppHandle",
+    ) -> ProjectPageCoverageResult:
+        """wire: projects.project_page_coverage"""
+        from lens.domains.projects.page_coverage import read_coverage
+        return await asyncio.to_thread(read_coverage, body)
+
+    @register_command
     async def project_statistics(self, body: ProjectStatisticsArgs, app_handle: "AppHandle") -> ProjectStatisticsResult:
         """wire: projects.project_statistics"""
         from lens.domains.projects.statistics import project_statistics
@@ -265,8 +315,27 @@ class ProjectsService(CommandService):
     @register_command
     async def project_page_enroll(self, body: ProjectPageEnrollArgs, app_handle: "AppHandle") -> ProjectPageEnrollResult:
         """wire: projects.project_page_enroll"""
+        from lens.bridge_events import emit_change
         from lens.domains.projects.page_history import project_page_enroll
-        return await asyncio.to_thread(project_page_enroll, body)
+        result = await asyncio.to_thread(project_page_enroll, body)
+        emit_change(app_handle, "projects_changed", {"id": body.project_id, "enrolled": True})
+        return result
+
+    @register_command
+    async def project_page_review(
+        self, body: ProjectPageReviewArgs, app_handle: "AppHandle"
+    ) -> ProjectPageReviewResult:
+        """wire: projects.project_page_review"""
+        from lens.domains.projects.page_review import read_review
+        return await asyncio.to_thread(read_review, body)
+
+    @register_command
+    async def project_page_approve(
+        self, body: ProjectPageApproveArgs, app_handle: "AppHandle"
+    ) -> ProjectPageReviewResult:
+        """wire: projects.project_page_approve"""
+        from lens.domains.projects.page_review import approve
+        return await approve(body, app_handle)
 
     @register_command
     async def project_page_template_review(
@@ -331,8 +400,11 @@ class ProjectsService(CommandService):
     @register_command
     async def project_skill_file_save(self, body: ProjectSkillFileSaveArgs, app_handle: "AppHandle") -> ProjectSkillFile:
         """wire: projects.project_skill_file_save"""
+        from lens.bridge_events import emit_change
         from lens.domains.projects.role_skills import project_skill_file_save_impl
-        return await project_skill_file_save_impl(body, app_handle)
+        result = await project_skill_file_save_impl(body, app_handle)
+        emit_change(app_handle, "projects_changed", {"id": body.project_id, "skill_saved": True})
+        return result
 
     @register_command
     async def project_git_changes(self, body: ProjectGitChangesArgs, app_handle: "AppHandle") -> ProjectGitChangesResult:
@@ -379,8 +451,12 @@ class ProjectsService(CommandService):
     @register_command
     async def ensure_project_concierge_session(self, body: ProjectConciergeSessionArgs, app_handle: "AppHandle") -> SessionMeta:
         """wire: projects.ensure_project_concierge_session"""
+        from lens.bridge_events import emit_change
         from lens.domains.projects.concierge import ensure_project_concierge_session_impl
-        return await ensure_project_concierge_session_impl(body, app_handle)
+        result = await ensure_project_concierge_session_impl(body, app_handle)
+        emit_change(app_handle, "sessions_changed", {"id": result.id, "concierge": True})
+        emit_change(app_handle, "projects_changed", {"id": body.project_id, "concierge_session_id": result.id})
+        return result
 
     # ------------------------------------------------------------------
     # Project CRUD
@@ -432,6 +508,24 @@ class ProjectsService(CommandService):
         """wire: projects.link_project_folder"""
         from lens.domains.projects.folders import link_project_folder_impl
         return await link_project_folder_impl(body, app_handle)
+
+    @register_command
+    async def resolve_commits(self, body: ProjectResolveCommitsArgs, app_handle: "AppHandle") -> ProjectCommitsResult:
+        """wire: projects.resolve_commits"""
+        from lens.domains.projects.repo_commits import resolve_commits
+        return await asyncio.to_thread(resolve_commits, body)
+
+    @register_command
+    async def read_commit(self, body: ProjectReadCommitArgs, app_handle: "AppHandle") -> ProjectCommitPreview:
+        """wire: projects.read_commit"""
+        from lens.domains.projects.repo_commits import read_commit
+        return await asyncio.to_thread(read_commit, body)
+
+    @register_command
+    async def resolve_symbols(self, body: ProjectResolveSymbolsArgs, app_handle: "AppHandle") -> ProjectSymbolsResult:
+        """wire: projects.resolve_symbols"""
+        from lens.domains.projects.repo_symbols import resolve_symbols
+        return await asyncio.to_thread(resolve_symbols, body)
 
     @register_command
     async def repo_branches(self, body: ProjectRepoBranchesArgs, app_handle: "AppHandle") -> ProjectRepoBranchesResult:
@@ -541,6 +635,19 @@ class ProjectsService(CommandService):
         """wire: projects.action_items_list"""
         from lens.domains.projects.action_items import action_items_list_impl
         return await action_items_list_impl(app_handle)
+
+    @register_command
+    async def action_board_changes_since(
+        self,
+        body: ActionBoardChangesSinceArgs,
+        app_handle: "AppHandle",
+    ) -> ActionBoardChangesSinceResult:
+        """wire: projects.action_board_changes_since"""
+        from lens.domains.projects import board_lane
+        from lens.stores.blocking import run_blocking
+
+        raw = await run_blocking(board_lane.hydrated_changes_since, int(body.after_seq))
+        return ActionBoardChangesSinceResult.model_validate(raw)
 
     @register_command
     async def action_item_create(self, body: ActionItemCreateArgs, app_handle: "AppHandle") -> ActionItem:
@@ -806,8 +913,11 @@ class ProjectsService(CommandService):
     @register_command
     async def role_policy_set(self, body: _RolePolicyArgs, app_handle: "AppHandle") -> dict[str, Any]:
         """wire: projects.role_policy_set"""
+        from lens.bridge_events import emit_change
         from lens.domains.projects.role_policies import set_policy
         d = body.model_dump()
         pid = str(d.get("projectId") or d.get("project_id") or "")
         policy = d.get("policy") if isinstance(d.get("policy"), dict) else d
-        return set_policy(pid, policy)
+        result = set_policy(pid, policy)
+        emit_change(app_handle, "projects_changed", {"id": pid, "role_policy": True})
+        return result

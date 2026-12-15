@@ -778,6 +778,38 @@ describe("Approve finds the mock-up's ticket from the board's attached documents
     expect(screen.getByText("T-1040 · Ticket 1040")).toBeTruthy();
     expect(listAssociations).not.toHaveBeenCalled();
   });
+
+  it("bounds concurrent listAssociations calls and caches per-ticket results across refreshes", async () => {
+    const tickets = Array.from({ length: 80 }, (_, idx) => boardTicket(2000 + idx, 1));
+    registerReviewBoard(tickets);
+
+    let inFlight = 0;
+    let maxInFlight = 0;
+    const listAssociations = vi.fn(async (itemId: string) => {
+      inFlight += 1;
+      maxInFlight = Math.max(maxInFlight, inFlight);
+      await new Promise((resolve) => setTimeout(resolve, 1));
+      inFlight -= 1;
+      return {
+        item_id: itemId,
+        documents: itemId === "uuid-2042"
+          ? [{ id: "doc-42", item_id: itemId, kind: "file" as const, target: legacyDlpmcg, label: "v1", created_at: 1, created_by: "operator" }]
+          : [],
+        links: [],
+        blocked: false,
+        blocked_by_refs: [],
+      };
+    });
+    fixture.runtime = { actionItems: { listAssociations } };
+    fixture.headerState = sampleHeaderState({ versionLabel: "v2", sourceHash: "hash-2" });
+    const row = renderFramed();
+    await openFromChat(legacyPlaenm);
+
+    await waitFor(() => expect(row().textContent).toContain("T-2042"), { timeout: 5000 });
+    expect(listAssociations).toHaveBeenCalledTimes(80);
+    expect(maxInFlight).toBeLessThanOrEqual(4);
+    expect(maxInFlight).toBeGreaterThanOrEqual(1);
+  });
 });
 
 describe("mockupHeaderDeclaration", () => {

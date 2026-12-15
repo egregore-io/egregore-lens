@@ -39,6 +39,7 @@ function savedTexts(): string[] {
 }
 
 async function mount() {
+  const listeners = new Map<string, (payload: unknown) => void>();
   const ctx = {
     backend: { invoke: vi.fn(async (verb: string) => {
       if (verb === "status") return { configured: true, connected: true, writeAuthenticated: true,
@@ -54,7 +55,12 @@ async function mount() {
       if (verb === "history") return { messages: [] };
       return {};
     }) },
-    events: { on: () => () => {} },
+    events: {
+      on: (stream: string, listener: (payload: unknown) => void) => {
+        listeners.set(stream, listener);
+        return () => { listeners.delete(stream); };
+      },
+    },
     storage: { get: (_key: string, fallback: unknown) => fallback, set: async () => {} },
     fail: vi.fn(), chatPlane: createChatPlaneContract(),
   } as unknown as PluginContext;
@@ -64,13 +70,29 @@ async function mount() {
   const Conversation = makeConversation(ui);
   render(<Conversation params={{ mode: "session", target: "triage", ...authority }} active updateParams={() => {}} />);
   await act(async () => {});
-  return { ui, key: ui.sessionLaneKey("triage", authority) };
+  let pushSeq = 0;
+  const pushTranscript = async () => {
+    listeners.get("session-stream")?.({
+      session: "triage",
+      gateway: fixture.binding.gateway,
+      agentId: authority.agentId,
+      runtimeSessionId: authority.sessionId,
+      op: "transcript_updated",
+      latestSeq: ++pushSeq,
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(16);
+      for (let i = 0; i < 8; i += 1) await Promise.resolve();
+    });
+  };
+  return { ui, key: ui.sessionLaneKey("triage", authority), pushTranscript };
 }
 
 it("shows the saved history's rows when the live stream is stuck, with no saved-history mark", async () => {
   vi.useFakeTimers();
-  const { ui, key } = await mount();
+  const { ui, key, pushTranscript } = await mount();
   await act(async () => { await vi.advanceTimersByTimeAsync(14_000); });
+  await pushTranscript();
   expect(ui.sessionFollowingHistory(key)).toBe(true);
   const lane = screen.getByTestId("nexus-conversation");
   for (const text of savedTexts()) expect(lane.textContent).toContain(text);

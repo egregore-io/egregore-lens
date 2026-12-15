@@ -11,6 +11,7 @@ import {
   subscribePanelDragActive,
 } from "@/ui/workbench/routing/panelDragSignals";
 import { useVirtualizer } from "@tanstack/react-virtual";
+import { observeVirtualElementOffset } from "@/lib/observeVirtualElementOffset";
 import { ChevronDown } from "lucide-react";
 import { renderCodexTurn } from "@/ui/features/chat/history/CodexTurnRenderer";
 import {
@@ -41,7 +42,7 @@ export type LensMessageViewProps = {
   assistantMarkdownTransform?: (content: string) => string;
 };
 
-const BOTTOM_ROUNDING_PX = 1;
+const BOTTOM_ROUNDING_PX = 4;
 const LOAD_BEFORE_PX = 160;
 const MIN_CONTENT_WIDTH_PX = 320;
 type RewindSnapshotStatus = "checking" | "available" | "unavailable";
@@ -68,6 +69,8 @@ export function LensMessageView({
   // large streaming chunk doesn't read a stale "far from bottom" height.
   const pinnedRef = useRef(true);
   const lastScrollTop = useRef(0);
+  const wasHiddenRef = useRef(false);
+  const seenOutgoingIdsRef = useRef<Set<string> | null>(null);
   const [detached, setDetached] = useState(false);
   const follow = useCallback((enabled: boolean) => {
     if (pinnedRef.current === enabled) return;
@@ -76,6 +79,7 @@ export function LensMessageView({
   }, []);
   const paginationReadyRef = useRef(false);
   const paginationRequestRef = useRef(false);
+  const checkPaginationRef = useRef<(() => void) | null>(null);
   const pendingPrependRef = useRef<{
     scrollHeight: number;
     scrollTop: number;
@@ -101,6 +105,7 @@ export function LensMessageView({
   const virtualizer = useVirtualizer({
     count: virtualize ? turns.length : 0,
     getScrollElement: () => scrollEl,
+    observeElementOffset: observeVirtualElementOffset,
     estimateSize: () => 240,
     overscan: 6,
     measureElement: (el) => el?.getBoundingClientRect().height ?? 0,
@@ -186,9 +191,15 @@ export function LensMessageView({
           paginationRequestRef.current = false;
         });
     };
+    checkPaginationRef.current = onScroll;
     onScroll();
     scrollEl.addEventListener("scroll", onScroll, { passive: true });
-    return () => scrollEl.removeEventListener("scroll", onScroll);
+    return () => {
+      if (checkPaginationRef.current === onScroll) {
+        checkPaginationRef.current = null;
+      }
+      scrollEl.removeEventListener("scroll", onScroll);
+    };
   }, [scrollEl, turns.length, viewModel.pagination]);
 
   // Land at the bottom when the THREAD identity changes (new session/chat), not
@@ -235,6 +246,19 @@ export function LensMessageView({
     };
     const scroll = () => {
       const { scrollHeight, clientHeight, scrollTop } = scrollEl;
+      if (clientHeight <= 0 && scrollHeight <= 0) {
+        wasHiddenRef.current = true;
+        return;
+      }
+      if (clientHeight <= 0) {
+        wasHiddenRef.current = true;
+        return;
+      }
+      if (wasHiddenRef.current) {
+        // Browsers reset scrollTop to 0 while hidden via display: none; let the
+        // reveal ResizeObserver re-measure and restore the pinned bottom.
+        return;
+      }
       // Browser scroll events can arrive after the content has already
       // grown again. A changed distance from the end is not a scroll.
       const previousTop = lastScrollTop.current;
@@ -303,6 +327,8 @@ export function LensMessageView({
     paginationReadyRef.current = false;
     paginationRequestRef.current = false;
     pendingPrependRef.current = null;
+    wasHiddenRef.current = false;
+    seenOutgoingIdsRef.current = null;
     follow(true);
     // Drop cached turn heights from the previous thread before re-landing.
     // getItemKey already returns each turn's unique key (derived from row ids),
@@ -311,7 +337,7 @@ export function LensMessageView({
     scrollToBottom();
     const frame = window.requestAnimationFrame(() => {
       paginationReadyRef.current = true;
-      scrollEl?.dispatchEvent(new Event("scroll"));
+      checkPaginationRef.current?.();
     });
     return () => window.cancelAnimationFrame(frame);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -400,6 +426,36 @@ export function LensMessageView({
     });
   }, [follow, rowReveal, scrollEl, turns, virtualize]);
 
+  // Re-pin and scroll to the bottom whenever the operator submits a new local
+  // outgoing message in this pane (e.g. after mobile keyboard/DPR unpin).
+  useLayoutEffect(() => {
+    const currentSentIds = new Set<string>();
+    for (const msg of viewModel.messages) {
+      if (msg.role === "user" && msg.metadata?.outgoingStatus === "sent") {
+        currentSentIds.add(msg.id);
+      }
+    }
+    if (seenOutgoingIdsRef.current === null) {
+      seenOutgoingIdsRef.current = currentSentIds;
+      return;
+    }
+    let hasNewLocalSend = false;
+    for (const id of currentSentIds) {
+      if (!seenOutgoingIdsRef.current.has(id)) {
+        hasNewLocalSend = true;
+        break;
+      }
+    }
+    seenOutgoingIdsRef.current = currentSentIds;
+    if (!hasNewLocalSend) return;
+    follow(true);
+    scrollToBottom();
+    const frame = window.requestAnimationFrame(() => {
+      if (pinnedRef.current) scrollToBottom();
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [follow, scrollToBottom, threadKey, viewModel.messages]);
+
   // Stick to the bottom on ANY content-height growth — new turns AND streaming
   // tokens that grow the last row WITHOUT changing its key (a [lastKey, inFlight]
   // dep would miss intra-row token growth, since the key is stable and inFlight
@@ -414,9 +470,29 @@ export function LensMessageView({
     const content = contentRef.current;
     if (!content && !scrollEl) return;
     let pendingAfterDrag = false;
+    let revealFrame: number | null = null;
     const observer = new ResizeObserver(() => {
       if (isPanelDragActive()) {
         pendingAfterDrag = true;
+        return;
+      }
+      if (scrollEl && scrollEl.clientHeight <= 0) {
+        wasHiddenRef.current = true;
+        return;
+      }
+      if (wasHiddenRef.current) {
+        wasHiddenRef.current = false;
+        if (virtualize) {
+          virtualizerRef.current.measure();
+        }
+        if (pinnedRef.current) {
+          scrollToBottom();
+          if (revealFrame !== null) window.cancelAnimationFrame(revealFrame);
+          revealFrame = window.requestAnimationFrame(() => {
+            revealFrame = null;
+            if (pinnedRef.current) scrollToBottom();
+          });
+        }
         return;
       }
       if (pinnedRef.current) scrollToBottom();
@@ -432,8 +508,9 @@ export function LensMessageView({
     return () => {
       observer.disconnect();
       unsubDrag();
+      if (revealFrame !== null) window.cancelAnimationFrame(revealFrame);
     };
-  }, [scrollEl, scrollToBottom]);
+  }, [scrollEl, scrollToBottom, virtualize]);
 
   const canBranch = viewModel.canBranch ?? viewModel.canRewind;
   const historyActionsDisabled = !canBranch || viewModel.inFlight;

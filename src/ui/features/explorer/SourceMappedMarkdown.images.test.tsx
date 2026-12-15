@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { AssistantMarkdown } from "../chat/rendering/xmlRenderers";
 import { LensRuntimeProvider } from "@/runtime";
 import { SourceMappedMarkdown } from "./SourceMappedMarkdown";
 
@@ -27,6 +28,15 @@ describe("SourceMappedMarkdown workspace image resolution and security", () => {
     } as unknown as Parameters<typeof LensRuntimeProvider>[0]["runtime"];
     return render(<LensRuntimeProvider runtime={runtime}>{ui}</LensRuntimeProvider>);
   }
+
+  it("resolves report screenshots through the same image port as file previews", async () => {
+    renderWithArtifacts(<AssistantMarkdown documentPath="/project/reports/inventory.md"
+      content="![Screen map](assets/map.png)" referencePathsInCode />);
+    const image = await screen.findByRole("img", { name: "Screen map" }, { timeout: 4000 });
+    expect(image.getAttribute("src")).toContain(encodeURIComponent("/project/reports/assets/map.png"));
+    expect(artifactUrlForPath).toHaveBeenCalledWith("project", "/project/reports/assets/map.png",
+      "/project/reports", { mode: "images" });
+  });
 
   it("renders repo-relative HTML <img> (README repro) and markdown ![]() inside the workspace, plus https images", async () => {
     const markdown = [

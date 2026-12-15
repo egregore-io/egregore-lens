@@ -2,7 +2,15 @@ import { useState, type ReactNode } from "react";
 import { useLensRuntimeOptional } from "@/runtime";
 import type { ProjectDetail, ProjectRepoBranchesResult } from "@/runtime/types/projects";
 import { Chip } from "@/ui/design/patterns";
-import { FileChip, openFileInApp, type PersistedActionItem } from "@/ui/extensions/host";
+import {
+  actionColumnOf,
+  FileChip,
+  humanizeEnumToken,
+  openFileInApp,
+  shortPathLabel,
+  useTicketOwnerDisplay,
+  type PersistedActionItem,
+} from "@/ui/extensions/host";
 import { Button, Identicon } from "@/ui/design/primitives";
 import { repoWorkspaceKey, useRepoRead } from "./projectRepoReads";
 import { isWorkspaceResource } from "./projectWorkspaces";
@@ -36,6 +44,7 @@ export function ProjectCodingFiles({ detail, tickets, openTicket, children }: {
   openTicket(id: string): void; children: ReactNode;
 }) {
   const runtime = useLensRuntimeOptional();
+  const ownerDisplay = useTicketOwnerDisplay();
   const folders = detail?.resources.filter(isWorkspaceResource) ?? [];
   const [selected, select] = useState("");
   const current = folders.find(f => f.id === selected) ?? folders.find(f => f.kind === "repo") ?? folders[0];
@@ -56,7 +65,7 @@ export function ProjectCodingFiles({ detail, tickets, openTicket, children }: {
       {folders.length > 1 ? <select className="project-title" aria-label="Workspace" value={id} onChange={event => select(event.target.value)}>
         {folders.map(f => <option value={f.id} key={f.id}>{f.label}</option>)}
       </select> : <h1 className="project-title">{current.label}</h1>}
-      <code>{repo?.head_branch ?? repo?.head_commit?.slice(0,9) ?? current.path}</code></div>
+      <code>{repo?.head_branch ?? repo?.head_commit?.slice(0,9) ?? shortPathLabel(current.path, current.label)}</code></div>
         {current.path && <Button size="sm" onClick={() => openFileInApp(current.path!)}>Open files</Button>}
     </header>}
     <details open={visible} onToggle={event => setFoldersOpen(event.currentTarget.open)}>
@@ -70,22 +79,27 @@ export function ProjectCodingFiles({ detail, tickets, openTicket, children }: {
       <h2>Worktrees · {rows.length}</h2>
       {!tickets && <p>Ticket links unavailable.</p>}
       {rows.map(({ tree, branch, matches }) => {
-        const owner = tree.assigned?.name ?? matches[0]?.ticket.assignee?.id;
+        const rawOwner = tree.assigned?.name ?? matches[0]?.ticket.assignee?.id;
+        const resolvedOwner = rawOwner ? ownerDisplay(projectId, rawOwner) : null;
+        const owner = resolvedOwner?.name || rawOwner;
         const revision = [
           branch?.ahead != null && repo.default_branch ? branch.ahead + " ahead of " + repo.default_branch : null,
           tree.commit?.slice(0,9),
         ].filter(Boolean).join(" · ");
         return <article key={tree.path}>
-          {matches.map(({ ticket }) => <div className="project-section-line" key={ticket.id}>
-            <Button variant="ghost" size="sm" onClick={() => openTicket(ticket.id)}>{ticket.ref && <Chip className="project-ticket-id" data-state={ticket.status}>{ticket.ref}</Chip>} {ticket.title}</Button>
-            <small className="project-status" data-warning={ticket.status === "paused"}>{ticket.status === "in_progress" ? "Active" : ticket.status.replaceAll("_", " ")}</small>
-          </div>)}
+          {matches.map(({ ticket }) => {
+            const stageLabel = actionColumnOf(ticket)?.name ?? (ticket.status === "in_progress" ? "Active" : humanizeEnumToken(ticket.status));
+            return <div className="project-section-line" key={ticket.id}>
+              <Button variant="ghost" size="sm" onClick={() => openTicket(ticket.id)}>{ticket.ref && <Chip className="project-ticket-id" data-state={ticket.status}>{ticket.ref}</Chip>} {ticket.title}</Button>
+              <small className="project-status" data-warning={ticket.status === "paused"}>{stageLabel}</small>
+            </div>;
+          })}
           <code>{tree.branch || tree.name}</code>
-          <p>{owner && <Chip className="project-worktree-owner"><Identicon seed={owner} />{owner}</Chip>}
+          <p>{owner && <Chip className="project-worktree-owner" title={resolvedOwner?.title || owner}><Identicon seed={owner} />{owner}</Chip>}
             {owner && revision && " · "}{revision}</p>
           <details><summary>Files</summary>
             <FileChip path={tree.path} label={tree.name} written={tree.path} />
-            {matches.map(({ ticket }) => ticket.linkedFile && <FileChip key={ticket.id} path={ticket.linkedFile} written={ticket.linkedFile} label={ticket.linkedFile} />)}
+            {matches.map(({ ticket }) => ticket.linkedFile && <FileChip key={ticket.id} path={ticket.linkedFile} written={ticket.linkedFile} label={shortPathLabel(ticket.linkedFile, ticket.linkedFile)} />)}
           </details>
         </article>;
       })}

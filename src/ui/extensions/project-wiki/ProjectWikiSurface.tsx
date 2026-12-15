@@ -7,13 +7,12 @@ import {
   ChevronRight,
   ArrowRight,
   FileText,
-  Layers3,
-  Newspaper,
   Plus,
   RefreshCw,
   Search,
   X,
 } from "lucide-react";
+import { LENS_PROJECTS_REFRESH_EVENT } from "@/lib/protocol";
 import { Button } from "@/ui/design/primitives";
 import { LoadingPlaceholder, paneTabStripShortcuts } from "@/ui/design/patterns";
 import {
@@ -31,13 +30,13 @@ import {
 } from "./projectWikiEvents";
 import type { ProjectNerveIndex } from "./nerveIndex";
 import { sectionLabelFrom, type NerveSectionRecord } from "./nerveHomeApi";
-import { docRefOf, nerveAge, NerveOwner, type NerveDocRef } from "./ProjectSectionPage";
+import { docRefOf, nerveAge, nerveSectionIcon, NerveOwner, type NerveDocRef } from "./ProjectSectionPage";
 import { NerveShowcase } from "./NerveShowcase";
 import type { Appearance } from "../projects-dashboard/projectAppearance";
+import { SearchPassage, type Selection as PassageSelection } from "./SearchPassage";
 import { useNerveSearch } from "./useNerveSearch";
 import {
   PROJECT_WIKI_KINDS,
-  filterNerveDocs,
   flattenNerveDocs,
   groupNerveDocsBySection,
   nerveSectionOfDoc,
@@ -83,9 +82,9 @@ const WIKI_TABS: Array<{
   label: string;
   Icon: typeof BookOpen;
 }> = [
-  { kind: "plans", label: "Plans", Icon: Layers3 },
-  { kind: "docs", label: "Docs", Icon: BookOpen },
-  { kind: "reports", label: "Reports", Icon: Newspaper },
+  { kind: "plans", label: "Plans", Icon: nerveSectionIcon("plans") },
+  { kind: "docs", label: "Docs", Icon: nerveSectionIcon("documents") },
+  { kind: "reports", label: "Reports", Icon: nerveSectionIcon("reports") },
 ];
 
 export function ProjectWikiSurface({
@@ -222,6 +221,23 @@ export function ProjectWikiIndex({
   useEffect(() => {
     loadIndexes();
   }, [loadIndexes]);
+
+  useEffect(() => {
+    if (!projectId) return;
+    const onChanged = (event: Event) => {
+      const detail = ((event as CustomEvent).detail ?? {}) as Record<string, unknown>;
+      const id = detail.id ?? detail.project_id;
+      if (typeof id === "string" && id && id !== projectId) return;
+      const docEvent = Boolean(
+        detail.doc_kind || detail.source_kind || detail.page_saved || detail.sections || detail.resync
+        || detail.resource_added || detail.resource_removed || detail.resource_updated || detail.commit,
+      );
+      if (!docEvent && Object.keys(detail).some(key => key !== "id" && key !== "project_id")) return;
+      loadIndexes();
+    };
+    window.addEventListener(LENS_PROJECTS_REFRESH_EVENT, onChanged);
+    return () => window.removeEventListener(LENS_PROJECTS_REFRESH_EVENT, onChanged);
+  }, [loadIndexes, projectId]);
 
   useEffect(() => {
     if (!projectId) {
@@ -660,7 +676,7 @@ export type NerveHomeTracker = Readonly<{
  * every page by title with section pills. Titles only: no file path is a label.
  */
 export function ProjectNerveHome({
-  layout = "spotlight",
+  layout = "horizon",
   tools,
   projectId,
   projectName,
@@ -696,7 +712,9 @@ export function ProjectNerveHome({
 }) {
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState<string>("all");
-  const search = useNerveSearch(projectId, query, { index, limit: 200 });
+  const [ranking, setRanking] = useState<"bm25" | "hybrid">("bm25");
+  const [passage, selectPassage] = useState<PassageSelection>();
+  const search = useNerveSearch(projectId, query, { index, limit: 200, ranking });
   const loaded = index.total !== null;
   const docs = useMemo(() => flattenNerveDocs(index.kinds.map((entry) => entry.docs)), [index]);
   const groups = useMemo(
@@ -706,23 +724,25 @@ export function ProjectNerveHome({
   const sectionLabel = (id: string) => sectionLabelFrom(sections, id);
   const searching = Boolean(query.trim());
   const matched = useMemo(() => {
-    if (!searching) return docs;
-    const byPath = new Map(docs.map((doc) => [doc.path, doc]));
-    return search.results.flatMap((result) => {
-      const doc = byPath.get(result.path);
-      if (!doc || doc.project_id !== projectId || doc.slug !== result.slug || doc.kind !== result.kind) return [];
-      if (result.sha256 && doc.sha256 && result.sha256 !== doc.sha256) return [];
-      return [doc];
-    });
+    const matches: { doc: ProjectDocSummary; hit?: (typeof search.results)[number] }[] = [];
+    if (!searching) {
+      for (const doc of docs) matches.push({ doc });
+      return matches;
+    }
+    const byPath = new Map(docs.map(doc => [doc.path, doc]));
+    for (const hit of search.results) {
+      const doc = byPath.get(hit.path);
+      if (!doc || doc.project_id !== projectId || doc.slug !== hit.slug || doc.kind !== hit.kind) continue;
+      if (hit.sha256 && doc.sha256 && hit.sha256 !== doc.sha256) continue;
+      // Multiple ranked passages in one file must not share snippets or anchors.
+      matches.push({ doc, hit });
+    }
+    return matches;
   }, [docs, projectId, search.results, searching]);
-  const listed = filterNerveDocs(matched, filter);
-  // Where a page matched in its text (backend search), the matching line shows under its title.
-  const snippets = useMemo(
-    () => new Map(searching ? search.results.filter((hit) => hit.match === "body").map((hit) => [hit.path, hit.snippet]) : []),
-    [search.results, searching],
-  );
+  const forSection = (id: string) => id === "all" ? matched : matched.filter(({ doc }) => nerveSectionOfDoc(doc) === id);
+  const listed = forSection(filter);
   const pillIds = ["all", ...[...groups.keys()]];
-  const countOf = (id: string) => (id === "all" ? matched.length : filterNerveDocs(matched, id).length);
+  const countOf = (id: string) => forSection(id).length;
   const [browsing, setBrowsing] = useState(false);
   const showIndex = () => {
     setBrowsing(true);
@@ -754,6 +774,15 @@ export function ProjectNerveHome({
         <button type="button" aria-label="Show results" onClick={showIndex}><ArrowRight size={17} /></button>
       </div>
 
+      {searching && <div className="lens-nerve-pills" role="group" aria-label="Search ranking">
+        <button type="button" className="lens-nerve-pill" aria-pressed={ranking === "bm25"}
+          onClick={() => setRanking("bm25")}>Keywords</button>
+        <button type="button" className="lens-nerve-pill" aria-pressed={ranking === "hybrid"}
+          onClick={() => setRanking("hybrid")}>Keywords and meaning</button>
+        {search.ranking === "bm25_fallback" && <small role="status">Local semantic search unavailable. Showing keyword matches.</small>}
+        {ranking === "hybrid" && search.ranking === "bm25" && <small>Exact reference search</small>}
+      </div>}
+      {passage?.projectId === projectId && <SearchPassage selection={passage} close={() => selectPassage(undefined)}/>}
       {!searching && (
         <NerveShowcase layout={layout} docs={docs} groups={groups} sections={sections} loaded={loaded}
           failed={Boolean(index.failed)} projectName={projectName} onOpenSection={onOpenSection}
@@ -804,13 +833,18 @@ export function ProjectNerveHome({
             <LoadingPlaceholder className="lens-nerve-empty" label="Searching..." />
           ) : listed.length ? (
             <ul className="lens-nerve-card lens-nerve-doc-list" aria-label={filter === "all" ? "All pages" : `${sectionLabel(filter)} pages`}>
-              {listed.map((doc) => (
-                <li key={doc.path}>
-                  <button type="button" className="lens-nerve-doc-row" onClick={() => onOpenDocument(docRefOf(doc))}>
+              {listed.map(({ doc, hit }) => {
+                const open = () => onOpenDocument(docRefOf(doc));
+                return (
+                <li key={hit?.passage?.block_id ?? doc.path}>
+                  <button type="button" className="lens-nerve-doc-row" onClick={event => {
+                    if (hit?.passage) selectPassage({ projectId, hit, from: event.currentTarget, open });
+                    else open();
+                  }}>
                     <NerveOwner doc={doc} showName={false} />
                     <span className="lens-nerve-recent-main">
                       <span className="lens-nerve-row-title">{doc.title}</span>
-                      {snippets.has(doc.path) && <span className="lens-nerve-row-snippet">{snippets.get(doc.path)}</span>}
+                      {hit?.match === "body" && <span className="lens-nerve-row-snippet">{hit.snippet}</span>}
                       <span className="lens-nerve-row-update">
                         {doc.last_author && <span className="lens-nerve-last-writer">{doc.last_author}</span>}
                         {doc.added != null && doc.removed != null && (
@@ -823,7 +857,7 @@ export function ProjectNerveHome({
                     <ChevronRight aria-hidden="true" className="lens-nerve-row-chevron" />
                   </button>
                 </li>
-              ))}
+              ); })}
             </ul>
           ) : (
             <div className="lens-nerve-empty lens-nerve-card">
@@ -855,6 +889,14 @@ export function ProjectNerveHome({
           )}
         </section>
       </details>
+      {layout === "horizon" && !searching && (
+        <footer className="lens-nerve-source-note">
+          {projectName && <>{projectName} · </>}
+          {new Date().toLocaleString("en-GB", { day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" })}
+          {" "}{Intl.DateTimeFormat().resolvedOptions().timeZone.split("/").pop()?.replaceAll("_", " ")}
+          {"　/　"}Project documents and decisions. Reports show audit indexes. Templates contain example content.
+        </footer>
+      )}
     </div>
   );
 }

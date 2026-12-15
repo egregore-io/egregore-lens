@@ -18,6 +18,7 @@ import "./peekDiscussion.css";
 type PeekSubject = Extract<CommentSubjectInput, { kind: "task" | "decision" }>;
 type Props = {
   subject: PeekSubject;
+  decisionAsker?: { kind: string; id: string } | null;
   taskOwner?: { projectId: string | null; assigneeId: string | null };
   alias: string;
   renderFooter: (toggle: ReactNode) => ReactNode;
@@ -76,9 +77,10 @@ function Entry({ entry, posted, controls }: { entry: CommentEntryView; posted: b
   </li>;
 }
 
-function DiscussionBody({ editor, port, subject, taskOwner, alias, onPost }: {
+function DiscussionBody({ editor, port, subject, taskOwner, decisionAsker, alias, onPost }: {
   editor: PeekReplyDraft;
   taskOwner: Props["taskOwner"];
+  decisionAsker?: Props["decisionAsker"];
   port: CommentsPort; subject: PeekSubject; alias: string; onPost: () => void;
 }) {
   const comments = useCommentThreads(port, subject, "preview");
@@ -100,7 +102,7 @@ function DiscussionBody({ editor, port, subject, taskOwner, alias, onPost }: {
   });
   const field = useRef<HTMLInputElement>(null);
   const host = useProjectCommentDelivery(subject.kind === "decision"
-    ? { projectId: subject.projectId ?? null }
+    ? { projectId: subject.projectId ?? null, decisionAsker }
     : taskOwner ?? { projectId: null, assigneeId: null });
   const delivery = canSend(port) ? host : null;
   const latest = useRef(delivery);
@@ -220,7 +222,7 @@ export function PeekDiscussion(props: Props) {
 }
 
 /** The approved compact discussion, hosted in place outside a reference peek. */
-export function InlineSubjectDiscussion({ subject, alias, taskOwner }: Omit<Props, "renderFooter">) {
+export function InlineSubjectDiscussion({ subject, alias, taskOwner, decisionAsker }: Omit<Props, "renderFooter">) {
   const inherited = usePeekReplyOwner();
   const local = useNewPeekReplyOwner();
   const owner = inherited ?? local;
@@ -229,7 +231,7 @@ export function InlineSubjectDiscussion({ subject, alias, taskOwner }: Omit<Prop
   const id = subject.kind === "task" ? subject.taskId : subject.decisionId;
   const key = JSON.stringify([visit.current.generation, subject.kind, id, subject.kind === "decision" ? subject.projectId : null]);
   return <InlineDiscussionScope key={key}>
-    <SubjectDiscussion subject={subject} alias={alias} taskOwner={taskOwner} owner={owner} renderFooter={toggle => <footer>{toggle}</footer>} />
+    <SubjectDiscussion subject={subject} alias={alias} taskOwner={taskOwner} decisionAsker={decisionAsker} owner={owner} renderFooter={toggle => <footer>{toggle}</footer>} />
   </InlineDiscussionScope>;
 }
 
@@ -238,7 +240,7 @@ function StandaloneDiscussion(props: Props) {
   return <SubjectDiscussion {...props} owner={owner} />;
 }
 
-function SubjectDiscussion({ subject, alias, taskOwner, renderFooter, layout, owner }: Props & { owner: PeekReplyOwner }) {
+function SubjectDiscussion({ subject, alias, taskOwner, decisionAsker, renderFooter, layout, owner }: Props & { owner: PeekReplyOwner }) {
   const { discussionOpen, setDiscussionOpen } = usePeekDiscussion();
   const section = useRef<HTMLElement>(null);
   useEffect(() => {
@@ -260,7 +262,7 @@ function SubjectDiscussion({ subject, alias, taskOwner, renderFooter, layout, ow
   const label = count === null ? "Discussion" : `Discussion, ${count} ${count === 1 ? "comment" : "comments"}`;
   const panel = discussionOpen && <section ref={section} className="lens-peek-discussion" aria-label={alias + " discussion"} id={panelId}>
     {port ? <DiscussionBody key={visit.current.generation + key} editor={editor}
-      port={port} subject={subject} taskOwner={taskOwner} alias={alias} onPost={refresh} /> : <p>Discussion unavailable</p>}
+      port={port} subject={subject} taskOwner={taskOwner} decisionAsker={decisionAsker} alias={alias} onPost={refresh} /> : <p>Discussion unavailable</p>}
   </section>;
   const footer = renderFooter(<button type="button" className="lens-peek-discuss" data-peek-discuss=""
     aria-label={label} title={label} aria-expanded={discussionOpen} aria-controls={panelId}

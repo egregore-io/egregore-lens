@@ -9,6 +9,7 @@ import {
   JobRoleIcon,
   jobRoleColorVar,
 } from "@/ui/design/patterns/badges/jobRoleVisuals";
+import { humanErrorMessage } from "@/lib/humanErrors";
 import {
   addJobRole,
   deleteJobRole,
@@ -53,7 +54,7 @@ function useSkillLibrary(driver: RoleAgentDriver | null): SkillLibrary {
     driver.listSkills().then(
       (skills) => { if (live) setLibrary({ state: "ready", skills }); },
       (error) => {
-        if (live) setLibrary({ state: "unavailable", reason: `Could not read this machine's skills: ${error instanceof Error ? error.message : String(error)}` });
+        if (live) setLibrary({ state: "unavailable", reason: `Could not read this machine's skills: ${humanErrorMessage(error, "Please try again.")}` });
       },
     );
     return () => { live = false; };

@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { beforeEach, describe, it, expect, vi } from "vitest";
+import { afterEach, beforeEach, describe, it, expect, vi } from "vitest";
 
 const { toastSpy } = vi.hoisted(() => ({
   toastSpy: vi.fn(),
@@ -19,10 +19,14 @@ import { useSessionStore } from "@/stores/session/store/sessionStore";
 
 // Since useSessionNavigationActions uses useCallback internally, we call it
 // inside a React render via renderHook.
-import { renderHook, act, waitFor } from "@testing-library/react";
+import { renderHook, act, cleanup, waitFor } from "@testing-library/react";
 
 beforeEach(() => {
   toastSpy.mockClear();
+});
+
+afterEach(() => {
+  cleanup();
 });
 
 function makeDeps(overrides: Record<string, unknown> = {}) {
@@ -863,6 +867,80 @@ describe("useSessionNavigationActions.editMessageAction async revalidation and e
       ).toHaveLength(0);
     } finally {
       window.requestAnimationFrame = origRaf;
+      window.removeEventListener("lens:composer-set-draft", onDraft);
+      window.removeEventListener("lens:composer-focus", onFocus);
+    }
+  });
+
+  it("cancels pending branch focus and draft rAF callbacks on unmount so earlier renders cannot leak focus events", async () => {
+    const cancelledIds: number[] = [];
+    const queuedFrames = new Map<number, FrameRequestCallback>();
+    let nextId = 1;
+    const origRaf = window.requestAnimationFrame;
+    const origCancelRaf = window.cancelAnimationFrame;
+    window.requestAnimationFrame = ((cb: FrameRequestCallback) => {
+      const id = nextId++;
+      queuedFrames.set(id, cb);
+      return id;
+    }) as typeof window.requestAnimationFrame;
+    window.cancelAnimationFrame = ((id: number) => {
+      cancelledIds.push(id);
+      queuedFrames.delete(id);
+    }) as typeof window.cancelAnimationFrame;
+
+    const draftEvents: CustomEvent[] = [];
+    const focusEvents: CustomEvent[] = [];
+    const onDraft = (event: Event) => draftEvents.push(event as CustomEvent);
+    const onFocus = (event: Event) => focusEvents.push(event as CustomEvent);
+    window.addEventListener("lens:composer-set-draft", onDraft);
+    window.addEventListener("lens:composer-focus", onFocus);
+
+    try {
+      const deps = makeDeps({
+        sessionIdRef: { current: "session-parent" },
+        navigationEpochRef: { current: 1 },
+        inFlightRef: { current: false },
+        messagesRef: {
+          current: [
+            { id: "u1", role: "user", content: "Original prompt", timestamp: 10 },
+            { id: "a1", role: "assistant", content: "Reply", timestamp: 20 },
+          ],
+        },
+        runtime: {
+          sessions: {
+            create: vi.fn(),
+            reserveBranch: vi.fn().mockResolvedValue({}),
+            resolveRewindTargetForMessage: vi.fn().mockResolvedValue({ target: null }),
+            listRewindSnapshots: vi.fn().mockResolvedValue({ snapshots: [] }),
+          },
+          profiles: { getActive: vi.fn() },
+        },
+      });
+      deps.localSessionResetDeps.sessionIdRef = deps.sessionIdRef;
+
+      const { result, unmount } = renderHook(() => useSessionNavigationActions(deps));
+      await act(async () => {
+        await result.current.editMessageAction(1, "u1", "Original prompt", {
+          composerInstanceId: "composer-pane-main",
+        });
+      });
+      expect(queuedFrames.size).toBe(2);
+
+      // Simulate unmount before queued frames fire (e.g. test teardown or pane close).
+      const pendingBeforeUnmount = [...queuedFrames.values()];
+      unmount();
+      expect(cancelledIds).toHaveLength(2);
+      expect(queuedFrames.size).toBe(0);
+
+      // Even if a frame callback had already been dequeued by the host, unmount suppresses dispatch.
+      for (const cb of pendingBeforeUnmount) {
+        cb(0);
+      }
+      expect(draftEvents).toHaveLength(0);
+      expect(focusEvents).toHaveLength(0);
+    } finally {
+      window.requestAnimationFrame = origRaf;
+      window.cancelAnimationFrame = origCancelRaf;
       window.removeEventListener("lens:composer-set-draft", onDraft);
       window.removeEventListener("lens:composer-focus", onFocus);
     }

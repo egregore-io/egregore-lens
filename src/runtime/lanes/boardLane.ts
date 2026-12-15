@@ -13,12 +13,6 @@ import { subscribeLane } from "./laneChannel";
 
 export const BOARD_LANE = "lens.action-board/items";
 
-/** The one slow safety poll, only for writers outside the app that write the
- * board's SQLite directly (lens_links.py, lens_update.py, lens_thread.py) and
- * so publish nothing. In-app writes arrive on the lane. Retire it with T-1133,
- * when every write goes through the host. */
-export const OUT_OF_PROCESS_SAFETY_POLL_MS = 30_000;
-
 const REFRESH_BY_TYPE: Record<string, string> = {
   "board.changed": LENS_ACTION_ITEMS_REFRESH_EVENT,
   "thread.changed": LENS_COMMENT_THREADS_REFRESH_EVENT,
@@ -37,6 +31,9 @@ const REFRESH_BY_TYPE: Record<string, string> = {
   "decision.answered": LENS_ACTION_ITEMS_REFRESH_EVENT,
   "decision.reopened": LENS_ACTION_ITEMS_REFRESH_EVENT,
   "decision.withdrawn": LENS_ACTION_ITEMS_REFRESH_EVENT,
+  "close_policy.updated": LENS_ACTION_ITEMS_REFRESH_EVENT,
+  "ticket.switch_requested": LENS_ACTION_ITEMS_REFRESH_EVENT,
+  "inbox.changed": LENS_ACTION_ITEMS_REFRESH_EVENT,
 };
 
 function dispatch(name: string, detail: unknown): void {

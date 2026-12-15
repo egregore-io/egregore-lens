@@ -1,0 +1,34 @@
+{
+  "name": "invalid-project-page-component-without-fleet",
+  "folder": "lens.pageprovider",
+  "valid": false,
+  "errorContains": [
+    "[plugin-gate] lens.pageprovider",
+    "contributes.projectIntegrations[0].pageComponents",
+    "requires a non-empty list and a fleet declaration"
+  ],
+  "raw": {
+    "id": "lens.pageprovider",
+    "name": "Page provider",
+    "version": "1.0.0",
+    "capabilities": [],
+    "contributes": {
+      "projectIntegrations": [
+        {
+          "id": "nexus",
+          "contract": "lens.project-nexus",
+          "version": 1,
+          "title": "Agents",
+          "goToLabel": "Open",
+          "pageComponents": [
+            {
+              "id": "agent-activity",
+              "version": 1,
+              "source": "fleet"
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

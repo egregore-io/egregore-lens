@@ -287,16 +287,17 @@ def test_project_doc_title_from_heading():
 
 
 def test_project_doc_title_fallback_to_slug():
-    assert _project_doc_title("some body without heading", "my-plan") == "My Plan"
+    # Display titles come from front matter or `# `, never from the file name (T-1419).
+    assert _project_doc_title("some body without heading", "my-plan") == "Untitled page"
 
 
 def test_project_doc_title_empty_body():
-    assert _project_doc_title("", "hello-world") == "Hello World"
+    assert _project_doc_title("", "hello-world") == "Untitled page"
 
 
 def test_project_doc_title_skips_h2():
-    # ## heading should NOT be used — only #
-    assert _project_doc_title("## Sub\nbody", "my-slug") == "My Slug"
+    # ## heading should NOT be used — only # or front matter title
+    assert _project_doc_title("## Sub\nbody", "my-slug") == "Untitled page"
 
 
 # ---------------------------------------------------------------------------
@@ -467,7 +468,7 @@ class _FakeHandle:
     pass
 
 
-def _make_comment_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[str, str]:
+def _make_comment_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, defer=False) -> tuple[str, str]:
     """Set up a minimal temp filesystem for comment operations. Returns (project_id, slug)."""
     project_id = "round-trip-proj"
     slug = "my-plan"
@@ -486,14 +487,15 @@ def _make_comment_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[
         "lens.domains.projects.plan_comments.emit_change",
         lambda *a, **k: None,
     )
-    # Stub _route_project_plan_comment_notification to be a no-op
-    monkeypatch.setattr(
-        pc_mod,
-        "_route_project_plan_comment_notification",
-        lambda *a, **k: None,
-    )
-    # Stub _emit_project_doc_bus_fact in docs (imported lazily)
     import lens.domains.projects.docs as docs_mod
+    if defer:
+        from types import SimpleNamespace
+
+        monkeypatch.setattr(docs_mod, "_project_doc_path", lambda *args: plans_dir / f"{slug}.md")
+        monkeypatch.setattr(docs_mod, "_project_doc_from_path", lambda *args: SimpleNamespace(owner="writer"))
+        monkeypatch.setattr("lens.runtime.egregore_adapter.agent_factory.notify_runtime_session", lambda *a, **k: False)
+    else:
+        monkeypatch.setattr(pc_mod, "_route_project_plan_comment_notification", lambda *a, **k: None)
     monkeypatch.setattr(docs_mod, "_emit_project_doc_bus_fact", lambda **k: None)
 
     return project_id, slug
@@ -612,6 +614,46 @@ def test_code_comment_notification_routes_to_explicit_session(monkeypatch):
     assert calls[0][2:] == ("lens.project_code_comments", "info")
     assert "code issue" in calls[0][1]
     assert "plan_comment_reply" not in calls[0][1]
+
+
+@pytest.mark.parametrize("initial", [None, {}, {"notifications": None}])
+def test_first_deferred_plan_comment_and_reply(tmp_path, monkeypatch, initial):
+    from lens.domains.projects import plan_comments as pc
+
+    project_id, slug = _make_comment_env(tmp_path, monkeypatch, defer=True)
+    queue = pc._project_plan_comment_notifications_path(project_id)
+    if initial is not None:
+        queue.write_text(json.dumps(initial))
+    target = dict(project_id=project_id, slug=slug)
+    result = asyncio.run(pc.plan_comments_add_impl(pc.ProjectPlanCommentAddArgs(**target, body="Review"), _FakeHandle()))
+    assert result.open_count == 1
+    comment_id = result.comments[0].id
+    reply = pc.ProjectPlanCommentReplyArgs(**target, comment_id=comment_id, body="Follow up")
+    asyncio.run(pc.plan_comments_reply_impl(reply, _FakeHandle()))
+    saved = pc._project_plan_comments_payload(project_id, "plans", slug)
+    assert len(saved.comments) == 1
+    assert [r.body for r in saved.comments[0].replies] == ["Follow up"]
+    assert [(n["event"], n["comment_id"]) for n in pc._read_project_plan_comment_notifications(project_id)] == [
+        ("created", comment_id), ("reply", comment_id),
+    ]
+
+
+def test_saved_comment_survives_notification_storage_failure(tmp_path, monkeypatch, caplog):
+    from lens.domains.projects import plan_comments as pc
+
+    project_id, slug = _make_comment_env(tmp_path, monkeypatch, defer=True)
+    changes = []
+    monkeypatch.setattr(pc, "emit_change", lambda handle, event, payload: changes.append(event))
+
+    def unavailable(*args, **kwargs):
+        raise OSError("queue unavailable")
+
+    monkeypatch.setattr(pc, "_write_project_plan_comment_notifications", unavailable)
+    args = pc.ProjectPlanCommentAddArgs(project_id=project_id, slug=slug, body="Review")
+    result = asyncio.run(pc.plan_comments_add_impl(args, _FakeHandle()))
+    assert result.open_count == 1
+    assert result.comments[0].id in caplog.text
+    assert changes == ["projects_changed"]
 
 
 def test_plan_comment_add_round_trip(tmp_path, monkeypatch):

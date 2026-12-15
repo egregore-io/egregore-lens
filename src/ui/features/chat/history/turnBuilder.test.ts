@@ -147,3 +147,12 @@ test("merged reasoning tail still streams as one chip", () => {
   assert.equal(streaming["r1"], true);
   assert.equal("r2" in streaming, false);
 });
+
+test("attaching or detaching the tail thinking indicator keeps the turn key stable", () => {
+  const userRow = msg("u1", "carry on", "user_message", { role: "user" });
+  const idleTurns = turnsOf([userRow], false);
+  const busyTurns = turnsOf([userRow], true);
+  assert.equal(idleTurns.length, 1);
+  assert.equal(busyTurns.length, 1);
+  assert.equal(busyTurns[0]!.key, idleTurns[0]!.key);
+});

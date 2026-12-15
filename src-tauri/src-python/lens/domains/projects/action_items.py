@@ -547,9 +547,10 @@ def _upsert_action_item(conn: Any, item: dict[str, Any]) -> int | None:
 # Command implementations
 # ---------------------------------------------------------------------------
 
-async def action_items_list_impl(app_handle: "AppHandle") -> ActionItemsListResult:
+def _action_items_list_sync() -> ActionItemsListResult:
     from lens.domains.projects.action_item_associations import attach_item_association_summaries
     from lens.domains.projects.action_item_updates import batch_update_summaries
+    from lens.domains.board.store import batch_project_active_reviews_conn
 
     # Items, columns, and update summaries come from one snapshot: a concurrent
     # write between reads can never mix states.
@@ -559,20 +560,34 @@ async def action_items_list_impl(app_handle: "AppHandle") -> ActionItemsListResu
         ).fetchall()
         columns = ColumnsCache(conn)
         summaries = batch_update_summaries(conn)
-        from lens.domains.board.store import project_active_review_conn
+        active_reviews = batch_project_active_reviews_conn(conn)
 
         items = []
         for row in rows:
             served = served_item(columns, _action_item_from_row(row))
             latest, count = summaries.get(served.id, (None, 0))
-            active_review = project_active_review_conn(conn, served.id)
+            active_review = active_reviews.get(served.id)
             items.append(
                 served.model_copy(
                     update={"latestUpdate": latest, "updateCount": count, "activeReview": active_review}
                 )
             )
         items = attach_item_association_summaries(conn, columns, items)
-    return ActionItemsListResult(items=items)
+        try:
+            head_row = conn.execute(
+                "SELECT head_seq FROM lens_bus_lane_heads WHERE lane = ?",
+                (board_lane.LANE,),
+            ).fetchone()
+            head_seq = int(head_row[0]) if head_row else 0
+        except Exception:
+            head_seq = 0
+    return ActionItemsListResult(items=items, headSeq=head_seq)
+
+
+async def action_items_list_impl(app_handle: "AppHandle") -> ActionItemsListResult:
+    from lens.stores.blocking import run_blocking
+
+    return await run_blocking(_action_items_list_sync)
 
 
 async def action_item_create_impl(
@@ -597,10 +612,27 @@ async def action_item_create_impl(
     _require_kind(body.item.kind)
     if body.item.idea and parent_id is not None:
         raise RuntimeError("an idea is not part of a story; promote it first")
+    from lens.domains.projects._agent_identity import (
+        fetch_live_nexus_agents,
+        is_durable_agent_id,
+        resolve_stored_agent_id,
+    )
+
     item = _action_item_json(body.item)
     item["trackId"] = track_id
     item["parent_id"] = parent_id
+    raw_assignee_id = str((item.get("assignee") or {}).get("id") or "")
+    live_snapshot = None
+    if raw_assignee_id and not is_durable_agent_id(raw_assignee_id):
+        live_snapshot = await fetch_live_nexus_agents(app_handle)
     with _write_transaction() as conn:
+        if raw_assignee_id:
+            item["assignee"]["id"] = resolve_stored_agent_id(
+                conn,
+                raw_assignee_id,
+                project_id=item["egregoreProjectId"] or None,
+                snapshot=live_snapshot,
+            )
         if conn.execute("SELECT 1 FROM action_items WHERE id = ?", (item["id"],)).fetchone() is not None:
             raise RuntimeError(f"action item already exists: {item['id']}; change it with an update")
         if parent_id is not None:
@@ -733,9 +765,30 @@ async def action_item_update_impl(
     body: ActionItemUpdateArgs,
     app_handle: "AppHandle",
 ) -> ActionItem:
+    from lens.domains.projects._agent_identity import (
+        fetch_live_nexus_agents,
+        is_durable_agent_id,
+        resolve_agent_display_name,
+        resolve_stored_agent_id,
+    )
+
     action_id = str(body.id or "").strip()
     if not action_id:
         raise RuntimeError("action item id cannot be empty")
+    raw_patch = body.patch or {}
+    live_snapshot = None
+    needs_live_snapshot = is_durable_agent_id(body.update_author)
+    if not needs_live_snapshot and "assignee" in raw_patch:
+        raw_assignee = raw_patch.get("assignee")
+        candidate_id = (
+            raw_assignee
+            if isinstance(raw_assignee, str)
+            else str(raw_assignee.get("id") or "") if isinstance(raw_assignee, dict) else ""
+        )
+        if candidate_id and not is_durable_agent_id(candidate_id):
+            needs_live_snapshot = True
+    if needs_live_snapshot:
+        live_snapshot = await fetch_live_nexus_agents(app_handle)
     with _write_transaction() as conn:
         row = conn.execute(
             "SELECT item_json, ref_number FROM action_items WHERE id = ?",
@@ -778,6 +831,13 @@ async def action_item_update_impl(
         patch["id"] = action_id
         patch["updatedAt"] = max(int(time.time() * 1000), previous["updatedAt"] + 1)
         item = _normalize_action_item_dict({**previous, **patch})
+        if "assignee" in patch and item["assignee"]["id"]:
+            item["assignee"]["id"] = resolve_stored_agent_id(
+                conn,
+                item["assignee"]["id"],
+                project_id=item["egregoreProjectId"] or None,
+                snapshot=live_snapshot,
+            )
         columns = ColumnsCache(conn)
         status_report = _status_after_update(columns, previous, patch, item, patch["updatedAt"])
         parent_report = _parent_after_update(conn, previous, patch, item)
@@ -787,28 +847,49 @@ async def action_item_update_impl(
         was_terminal = lifecycle.is_terminal(conn, "task", action_id)
         ref_number = _upsert_action_item(conn, item)
         served = served_item(columns, _action_item_model(item, ref_number))
-        from lens.domains.projects.action_item_updates import batch_update_summaries, insert_update, record_auto_updates
+        from lens.domains.projects.action_item_updates import (
+            batch_update_summaries,
+            insert_update,
+            is_redundant_auto_note,
+            record_auto_updates,
+        )
 
-        old_served_status = columns.get(item_scope(previous)).serve(previous["status"])
+        prev_scope = columns.get(item_scope(previous))
+        next_scope = columns.get(item_scope(item))
+        old_served_status = prev_scope.serve(previous["status"])
+        old_col = prev_scope.get(old_served_status)
+        new_col = next_scope.get(served.status)
         old_assignee_id = str((previous.get("assignee") or {}).get("id") or "")
         new_assignee_id = str((item.get("assignee") or {}).get("id") or "")
-        record_auto_updates(
+        resolved_author = (
+            resolve_agent_display_name(
+                conn,
+                body.update_author,
+                project_id=item["egregoreProjectId"] or None,
+                snapshot=live_snapshot,
+            )
+            if body.update_author
+            else None
+        )
+        auto_created = record_auto_updates(
             conn,
             item_id=action_id,
             old_status=old_served_status,
             new_status=served.status,
+            old_status_label=old_col.name if old_col else None,
+            new_status_label=new_col.name if new_col else None,
             old_assignee_id=old_assignee_id,
             new_assignee_id=new_assignee_id,
             now_s=float(patch["updatedAt"]) / 1000.0,
-            author=body.update_author or "system",
+            author=resolved_author or "system",
         )
-        if body.update_note is not None:
+        if body.update_note is not None and not is_redundant_auto_note(body.update_note, auto_created):
             insert_update(
                 conn,
                 item_id=action_id,
                 kind="note",
                 body=body.update_note,
-                author=body.update_author or "user",
+                author=resolved_author or "user",
                 source=body.update_source or "ui",
                 now_s=patch["updatedAt"] / 1000.0,
             )
@@ -827,7 +908,7 @@ async def action_item_update_impl(
             **parent_report,
         })
         from lens.domains.board.store import sync_legacy_action_item
-        sync_legacy_action_item(conn, item, ref_number, before_dict=previous, actor=body.update_author or "user")
+        sync_legacy_action_item(conn, item, ref_number, before_dict=previous, actor=resolved_author or "user")
     lifecycle.announce(app_handle, closed)
     return served
 

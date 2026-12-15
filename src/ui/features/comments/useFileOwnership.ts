@@ -7,6 +7,7 @@
 // Waiting comments are enumerated across ALL open entries via `port.listFileUnsent`;
 // Send hands each to `sendComment` (owner plus its own @mentions, resolved at the click).
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { humanErrorMessage } from "@/lib/humanErrors";
 import type {
   CommentDelivery,
   CommentDeliveryTarget,
@@ -360,7 +361,7 @@ export function useFileOwnership({
         publish(ownerVisit, (current) => ({
           ...current,
           loading: false,
-          error: err instanceof Error ? err.message : "Could not read file owner.",
+          error: humanErrorMessage(err, "Could not read file owner."),
         }));
       }
     },
@@ -603,7 +604,7 @@ export function useFileOwnership({
         publish(visit, (current) => ({
           ...current,
           saving: false,
-          error: err instanceof Error ? err.message : "Could not update file owner.",
+          error: humanErrorMessage(err, "Could not update file owner."),
         }));
         return false;
       }
@@ -676,7 +677,7 @@ export function useFileOwnership({
       onCommentsUpdated?.();
       return results;
     } catch (err) {
-      const message = err instanceof Error ? err.message : "Could not send comments.";
+      const message = humanErrorMessage(err, "Could not send comments.");
       publish(visit, (current) => ({ ...current, sending: false, sendError: message }));
       return null;
     } finally {

@@ -184,7 +184,9 @@ class ScaffoldsService(CommandService):
         self, body: SaveScaffoldProfileBundleArgs, app_handle: "AppHandle"
     ) -> ScaffoldProfileListResult:
         # Returns the full updated list so the frontend can refresh in one round-trip.
-        await _profiles.save_scaffold_profile_bundle(body, app_handle, self._profile_store())
+        saved = await _profiles.save_scaffold_profile_bundle(body, app_handle, self._profile_store())
+        profile_key = str(getattr(saved, "id", None) or getattr(body, "profile_id", None) or "saved")
+        publish_core("lens.core/settings", "scaffold_profile.changed", {"key": profile_key, "id": profile_key}, by="lens.scaffolds")
         return await _profiles.list_scaffold_profiles(app_handle, self._profile_store())
 
     @register_command
@@ -212,7 +214,15 @@ class ScaffoldsService(CommandService):
     async def delete_scaffold_profile(  # wire: scaffolds.delete_scaffold_profile
         self, body: DeleteProfileArgs, app_handle: "AppHandle"
     ) -> bool:
-        return await _profiles.delete_scaffold_profile(body, app_handle, self._profile_store())
+        deleted = await _profiles.delete_scaffold_profile(body, app_handle, self._profile_store())
+        if deleted:
+            publish_core(
+                "lens.core/settings",
+                "scaffold_profile.changed",
+                {"key": str(body.profile_id), "id": body.profile_id, "deleted": True},
+                by="lens.scaffolds",
+            )
+        return deleted
 
     # ------------------------------------------------------------------
     # Read-only views of current-profile data (portable — Phase 4)

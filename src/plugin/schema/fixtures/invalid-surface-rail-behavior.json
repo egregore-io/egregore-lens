@@ -1,0 +1,26 @@
+{
+  "name": "invalid-surface-rail-behavior",
+  "folder": "lens.sample",
+  "valid": false,
+  "errorContains": [
+    "contributes.surfaces[0].railBehavior",
+    "invalid railBehavior"
+  ],
+  "raw": {
+    "id": "lens.sample",
+    "name": "Sample",
+    "version": "0.1.0",
+    "contributes": {
+      "surfaces": [
+        {
+          "id": "view0",
+          "label": "View",
+          "slot": "main",
+          "chrome": "main",
+          "headerInset": "offset",
+          "railBehavior": "replace"
+        }
+      ]
+    }
+  }
+}

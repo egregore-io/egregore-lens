@@ -7,7 +7,7 @@ import type { CommentDelivery, CommentDeliveryTarget } from "@/ports/comments/Co
 import { fileOwnerRecipient, type CommentFileOwnershipView } from "@/ports/comments/CommentsPort";
 import type { MockupCanvasProps } from "./MockupCanvas";
 import type { MockupHeaderState } from "./mockupHeader";
-import { MockupReviewHost, htmlFromDataUrl } from "./MockupReviewHost";
+import { MockupReviewHost } from "./MockupReviewHost";
 import { addressingPort, nexusSend } from "../explorer/review/reviewSendTestKit";
 
 const fixture = vi.hoisted(() => {
@@ -113,7 +113,6 @@ vi.mock("./MockupCanvas", async (importOriginal) => {
 
 const PATH = "/work/topic-mockups/notify-settings.html";
 const HTML = "<h1>Réglages</h1>";
-const base64 = (text: string) => btoa(String.fromCharCode(...new TextEncoder().encode(text)));
 
 const doc = (marks: ReviewMark[] = []): ReviewFile => ({
   path: PATH,
@@ -154,7 +153,6 @@ beforeEach(() => {
   fixture.operator = null;
   fixture.operatorOptions = undefined;
   fixture.review.open.mockImplementation(async () => doc());
-  fixture.review.content.mockImplementation(async () => ({ data_url: "data:text/html;base64," + base64(HTML) }));
   fixture.readTree.mockResolvedValue({
     path: "/work/topic-mockups",
     root: { name: "topic-mockups", path: "/work/topic-mockups", is_dir: true, children: [] },
@@ -178,8 +176,8 @@ it("serves the shown version's HTML from memory on the mock-up partition", async
   expect((await screen.findByTestId("served")).textContent).toBe(
     "lens-mockups https://lens-mockups.invalid/t1/notify-settings.html",
   );
-  expect(fixture.review.content).toHaveBeenCalledWith(PATH, 1);
-  expect(mockupOpen).toHaveBeenCalledWith({ filePath: PATH, html: HTML });
+  expect(fixture.review.content).not.toHaveBeenCalled();
+  expect(mockupOpen).toHaveBeenCalledWith({ filePath: PATH, review: { version: 1, sourceHash: "h1" } });
 });
 
 it("saves a picked element as a review note with its key, quote and rect", async () => {
@@ -227,11 +225,13 @@ it("says plainly when the desktop bridge is missing", async () => {
   expect((await screen.findByRole("alert")).textContent).toBe("Mock-ups open in the Lens desktop app.");
 });
 
-it("reads stored versions from base64 and percent-encoded data URLs", () => {
-  expect(htmlFromDataUrl("data:text/html;base64," + base64(HTML))).toBe(HTML);
-  expect(htmlFromDataUrl("data:text/html," + encodeURIComponent(HTML))).toBe(HTML);
-  expect(() => htmlFromDataUrl("bytes-1")).toThrow("This version has no readable HTML.");
+it("reports a snapshot read error without trying to decode a bridge response", async () => {
+  mockupOpen.mockRejectedValueOnce(new Error("Stored mock-up failed its integrity check."));
+  render(<MockupReviewHost name="notify-settings" path={PATH} />);
+  expect(await screen.findByText(/failed its integrity check/)).toBeTruthy();
+  expect(fixture.review.content).not.toHaveBeenCalled();
 });
+
 
 it("toggles Look and Note via the floating tool buttons", async () => {
   render(<MockupReviewHost name="notify-settings" path={PATH} />);
@@ -543,9 +543,6 @@ it("opens a second token for stored-version Compare, closes it on Escape and tog
       { number: 2, hash: "h2", source_hash: "s2", author: "Operator", created_at: 2, edits: [], texts: { "element:0.3": "New" } },
     ],
   });
-  fixture.review.content.mockImplementation(async (_p, v) => ({
-    data_url: "data:text/html;base64," + base64(`<h1>v${v}</h1>`),
-  }));
 
   let header: MockupHeaderState | null = null;
   const { container, unmount } = render(
@@ -578,7 +575,7 @@ it("opens a second token for stored-version Compare, closes it on Escape and tog
 
   await waitFor(() => expect(screen.getAllByTestId("mockups-compare-webview")).toHaveLength(2));
   expect(screen.getByText("1 change")).toBeTruthy();
-  expect(fixture.review.content).toHaveBeenCalledWith(PATH, 1);
+  expect(mockupOpen).toHaveBeenCalledWith({ filePath: PATH, review: { version: 1, sourceHash: "s1" } });
 
   fireEvent.keyDown(container.querySelector(".mockups-compare-canvas")!, { key: "Escape" });
   await waitFor(() => expect(header!.comparing).toBe(false));
@@ -694,9 +691,6 @@ it("keeps left and right Compare pane selectors independent across 3+ stored ver
       { number: 3, hash: "h3", source_hash: "s3", author: "Box", created_at: 3, edits: [], texts: { k: "c" } },
     ],
   });
-  fixture.review.content.mockImplementation(async (_p, v) => ({
-    data_url: "data:text/html;base64," + base64(`<h1>v${v}</h1>`),
-  }));
 
   let header: MockupHeaderState | null = null;
   render(
@@ -730,7 +724,7 @@ it("keeps left and right Compare pane selectors independent across 3+ stored ver
   expect(rightSelect.value).toBe("3");
 
   fireEvent.change(leftSelect, { target: { value: "2" } });
-  await waitFor(() => expect(fixture.review.content).toHaveBeenCalledWith(PATH, 2));
+  await waitFor(() => expect(mockupOpen).toHaveBeenCalledWith({ filePath: PATH, review: { version: 2, sourceHash: "s2" } }));
   expect((screen.getByLabelText("Compare left version") as HTMLSelectElement).value).toBe("2");
   expect((screen.getByLabelText("Compare right version") as HTMLSelectElement).value).toBe("3");
   expect(header!.comparing).toBe(true);
@@ -799,23 +793,15 @@ it("keeps sibling Compare pane selectors independent across 3+ siblings without 
   expect((screen.getByLabelText("Compare right version") as HTMLSelectElement).value).toBe(firstRevisionPath);
 });
 
-it("does not call mockupOpen when unmounted while content loading is in flight", async () => {
-  let resolveContent!: (value: { data_url: string }) => void;
-  fixture.review.content.mockImplementation(
-    () =>
-      new Promise<{ data_url: string }>((resolve) => {
-        resolveContent = resolve;
-      }),
-  );
-
+it("retires a snapshot token returned after the pane unmounts", async () => {
+  let finish!: (value: { token: string }) => void;
+  mockupOpen.mockImplementation(() => new Promise(resolve => { finish = resolve; }));
   const { unmount } = render(<MockupReviewHost name="notify-settings" path={PATH} />);
-  await waitFor(() => expect(fixture.review.content).toHaveBeenCalledTimes(1));
-
+  await waitFor(() => expect(mockupOpen).toHaveBeenCalledTimes(1));
   unmount();
-  await act(async () => {
-    resolveContent({ data_url: "data:text/html;base64," + base64(HTML) });
-  });
-  expect(mockupOpen).not.toHaveBeenCalled();
+  await act(async () => { finish({ token: "late" }); });
+  expect(mockupClose).toHaveBeenCalledWith("late");
+  expect(fixture.review.content).not.toHaveBeenCalled();
 });
 
 it("moves Look/Note out of the canvas overlay into header state when hosted in SurfaceFrame", async () => {

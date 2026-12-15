@@ -46,8 +46,19 @@ function invokeErrorEnvelope(error, command, defaultTimeoutMs) {
   return null;
 }
 
-/** Main's lens:invoke handler body: a success envelope, a typed failure
- *  envelope, or a rejection for an untyped failure. */
+/** Strip internal IPC/command prefixes before surfacing untyped bridge errors. */
+function cleanUntypedErrorMessage(error) {
+  const raw = error && typeof error.message === "string" ? error.message : String(error || "");
+  const cleaned = raw
+    .replace(/^Error invoking remote method '[^']*':\s*/i, "")
+    .replace(/^(?:Error|RuntimeError|ValueError|PluginCommandError):\s*/i, "")
+    .trim();
+  return cleaned || "The request failed.";
+}
+
+/** Main's lens:invoke handler body: always returns a plain-data envelope so
+ *  Electron's ipcMain.handle never wraps rejections with
+ *  "Error invoking remote method 'lens:invoke': Error:". */
 async function answerInvoke(invoke, command, args, defaultTimeoutMs) {
   try {
     const value = await invoke(command, args || {});
@@ -55,7 +66,10 @@ async function answerInvoke(invoke, command, args, defaultTimeoutMs) {
   } catch (error) {
     const envelope = invokeErrorEnvelope(error, command, defaultTimeoutMs);
     if (envelope) return envelope;
-    throw error;
+    return {
+      __lensInvokeResult: false,
+      message: cleanUntypedErrorMessage(error),
+    };
   }
 }
 

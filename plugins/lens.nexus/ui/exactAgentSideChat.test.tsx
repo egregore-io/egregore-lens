@@ -533,9 +533,15 @@ describe("exact agent side chat: render, restore and rename", () => {
         return {};
       });
       const fail = vi.fn();
+      const listeners = new Map<string, (payload: unknown) => void>();
       const ctx = {
         backend: { invoke },
-        events: { on: () => () => {} },
+        events: {
+          on: (stream: string, listener: (payload: unknown) => void) => {
+            listeners.set(stream, listener);
+            return () => { listeners.delete(stream); };
+          },
+        },
         storage: { get: (_key: string, fallback: unknown) => fallback, set: async () => {} },
         fail,
         chatPlane: createChatPlaneContract(),
@@ -599,6 +605,22 @@ describe("exact agent side chat: render, restore and rename", () => {
       const lCount = liveTranscripts();
 
       await act(async () => {
+        listeners.get("session-stream")?.({
+          session: "alpha",
+          gateway: GATEWAY,
+          agentId: "a_alpha",
+          runtimeSessionId: "s_1",
+          op: "transcript_updated",
+          latestSeq: 1,
+        });
+        listeners.get("session-stream")?.({
+          session: "alpha",
+          gateway: GATEWAY,
+          agentId: "a_alpha_live",
+          runtimeSessionId: "s_2",
+          op: "transcript_updated",
+          latestSeq: 1,
+        });
         await vi.advanceTimersByTimeAsync(10_000);
       });
 

@@ -54,6 +54,11 @@ page opens directly, including a lone index. A failed index listing offers Retry
 - **H4. One token per shown document.** Every shown document is registered under a random token
   path. A version can be served from memory, so two versions can be shown at once. Tokens belong
   to the window that opened them and are dropped when it closes or calls `lens:mockup-close`.
+  For stored versions, the renderer passes `review: {version, sourceHash}` with the file path.
+  The desktop or mobile host resolves that file, checks the review digest through C39, verifies
+  the pinned blob bytes and decodes strict UTF-8 locally. An invalid version, digest mismatch,
+  oversize file or malformed text must fail visibly. Never substitute the current disk file.
+  Compare uses the same path for each stored version. Preserve the original root for assets.
 - **H5. Scripts: one switch.** `MOCKUP_SCRIPTS` in `mockupHostCore.cjs` is the only place that
   decides whether a mock-up's own scripts run (Operator, 2026-12-06: `true`). Inline and same-origin
   `.js`/`.mjs` scripts run inside the sealed `lens-mockups` session with `connect-src 'none'`, no

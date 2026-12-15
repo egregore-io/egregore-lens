@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { ChevronRight } from "lucide-react";
 import { statisticsQuery } from "./projectStatisticsCache";
 import type { ProjectStatisticsSnapshot as Snapshot } from "@/ui/extensions/host";
 import "./project-statistics.css";
@@ -141,7 +142,7 @@ function StatisticsGrid({ name, snapshot, show, sources }: { name: string; snaps
         </button>;
       })}</div>
       <div className="series"><span>Cycle measured on {cycles.length} of {closed.length} {closed.length === 1 ? "closure" : "closures"}</span>
-        <button className="link" onClick={() => show("Closed tickets", ticketRows(closed))}>View closed ↗</button></div>
+        <button className="link" onClick={() => show("Closed tickets", ticketRows(closed))}>View closed <ChevronRight aria-hidden="true" size={15} /></button></div>
     </article>
     <Reviews reviews={snapshot.reviews} show={show} />
     <article className="agents">
@@ -150,14 +151,14 @@ function StatisticsGrid({ name, snapshot, show, sources }: { name: string; snaps
       {agents.slice(0, 6).map(([agent, items]) => <button className="entry" key={agent} onClick={() => show(agent, ticketRows(items))}>
         <span className="name">{agent}</span><span className="track"><i style={{ width: percent(items.length, agents[0][1].length) }} /></span>
         <b>{items.length}</b></button>)}
-      <button className="link" onClick={() => show("All assignments", ticketRows(agents.flatMap(([, rows]) => rows)))}>All assignments ↗</button>
+      <button className="link" onClick={() => show("All assignments", ticketRows(agents.flatMap(([, rows]) => rows)))}>All assignments <ChevronRight aria-hidden="true" size={15} /></button>
     </article>
     <aside className="proxy">
       <div className="row"><h2>Model usage</h2><span className="tag">Nexus Proxy</span></div>
       <div className="figures">{["Requests", "Tokens", "Cost"].map(label =>
         <div key={label}><small>{label}</small><strong>—</strong></div>)}</div>
       <p>No project totals for this period. An agent may work on multiple projects, so its full usage can’t be assigned to {name}.</p>
-      <button className="link" onClick={sources}>What the proxy measures ↗</button>
+      <button className="link" onClick={sources}>What the proxy measures <ChevronRight aria-hidden="true" size={15} /></button>
     </aside>
     <Builds builds={builds} show={show} />
   </div>;
@@ -189,7 +190,7 @@ function Builds({ builds, show }: { builds: Snapshot["builds"]; show: Detail }) 
       <p>{builds.length} {builds.length === 1 ? "run" : "runs"} · {percent(passed, completed)} passed ({passed} of {completed} completed)</p>
       <p>{count("failed")} failed · {count("interrupted")} interrupted · {count("unknown")} unknown</p>
       <button className="link" onClick={() => show("Builds by link date", builds.map(b =>
-        <div className="row" key={b.run_id}><b>{b.ref}</b><small>{shortDate(b.at_ms)}</small><span>{b.run_id} · {b.status}</span></div>))}>View runs ↗</button>
+        <div className="row" key={b.run_id}><b>{b.ref}</b><small>{shortDate(b.at_ms)}</small><span>{b.run_id} · {b.status}</span></div>))}>View runs <ChevronRight aria-hidden="true" size={15} /></button>
     </>}
   </aside>;
 }

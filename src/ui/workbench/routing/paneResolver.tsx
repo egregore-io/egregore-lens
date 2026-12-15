@@ -54,8 +54,8 @@ function UnknownPane({
   paneContributionId: string;
 }) {
   return (
-    <div className="lens-pane-unknown">
-      Unknown pane: {pane.title} ({paneContributionId})
+    <div className="lens-pane-unknown" data-pane-id={paneContributionId} title={pane.title}>
+      This view isn&apos;t available right now.
     </div>
   );
 }

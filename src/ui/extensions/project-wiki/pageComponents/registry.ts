@@ -1,10 +1,5 @@
-// Page component registry (iteration 6, T-808): the host-internal list of components a
-// Nerve Center page can use, keyed by tag. Part A registers built-ins (Lens core),
-// Action Board and decisions here (lane A5's builtinComponents.ts). Part B adds a
-// manifest `pageComponents` contribution that feeds the same registry; until then
-// nothing here is declared in a plugin manifest.
-//
-// Lane A3 owns this file after the scaffold.
+// Lens core and reviewed built-ins use the base registry. The document pane
+// scopes manifest-backed handles to the currently installed project integrations.
 import { createContext, createElement, useContext, type ComponentType, type ReactNode } from "react";
 import type { PageComponentNode, ParsedPage } from "../pageFormat/types";
 
@@ -82,6 +77,7 @@ const PAGE_PLUGIN_LABELS: Record<string, string> = {
   [PAGE_CORE_PROVIDER]: "Lens core",
   "action-board": "Action Board",
   nexus: "Nexus",
+  "lens.nexus": "Nexus",
   "cli-proxy": "CLI Manager",
   "cli-manager": "CLI Manager",
 };

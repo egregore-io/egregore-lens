@@ -203,6 +203,18 @@ class CommentThread(BaseModel):
     file_anchor: CommentFileAnchor | None = None
 
 
+class CommentEntryPreview(BaseModel):
+    id: str
+    preview: str
+    created_at: int
+    kind: str
+    author: CommentAuthor
+    source: str
+    relay: CommentRelayRef | None = None
+    reply_to_entry_id: str | None = None
+    reply_capability_id: str | None = None
+
+
 class CommentThreadPage(BaseModel):
     """A thread with its newest comments, oldest first.
 
@@ -217,6 +229,9 @@ class CommentThreadPage(BaseModel):
     entries_before: int | None = None
     recipients: list[CommentThreadRecipient] | None = None
     repliers: list[CommentReplier] | None = None
+    # Project surface summaries omit entries, recipients and delivery records.
+    latest: CommentEntryPreview | None = None
+    is_project_page: bool = False
 
 
 class CommentThreadsListArgs(BaseModel):
@@ -233,6 +248,7 @@ class CommentThreadsListArgs(BaseModel):
     entry_limit: int = 20
     thread_limit: int = 20
     threads_before: int | None = None
+    surface_previews: bool = False
 
 
 class CommentLastSent(BaseModel):
@@ -273,18 +289,6 @@ class CommentDecisionSummariesArgs(BaseModel):
         if (self.decision_ids is None) == (self.project_id is None):
             raise ValueError("decision summaries take decision_ids or project_id, not both")
         return self
-
-
-class CommentEntryPreview(BaseModel):
-    id: str
-    preview: str
-    created_at: int
-    kind: str
-    author: CommentAuthor
-    source: str
-    relay: CommentRelayRef | None = None
-    reply_to_entry_id: str | None = None
-    reply_capability_id: str | None = None
 
 
 class CommentTaskSummary(BaseModel):

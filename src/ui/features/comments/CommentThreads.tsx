@@ -108,6 +108,8 @@ export type CommentThreadsProps = {
    * the thread rules are the same in every presentation.
    */
   presentation?: "full" | "discussion" | "conversation" | "card";
+  /** Project conversation display only. C40 provenance and stored labels stay unchanged. */
+  localAuthorLabel?: (stored: string) => string | undefined;
   /** A tight card (a Board card): the reply hint is one word and the recipient its avatar. */
   tight?: boolean;
   /**
@@ -125,6 +127,8 @@ export type CommentThreadsProps = {
    * threads of a file). The new-thread composer opens when none is shown.
    */
   entryAction?: (entry: CommentEntryView) => import("react").ReactNode;
+  /** A recorded event shown with comments, outside the editable thread entries. */
+  cardNote?: import("react").ReactNode;
   threadFilter?: (thread: CommentThreadView) => boolean;
   /**
    * When `threadFilter` narrows a multi-section subject (a file), tells
@@ -199,11 +203,13 @@ function CommentThreadsPanel({
   label = "Comments",
   delivery = null,
   presentation = "full",
+  localAuthorLabel,
   tight = false,
   marks = false,
   initialThreadRef,
   threadOpenRequest,
   entryAction,
+  cardNote,
   threadFilter,
   hasOlderThreads,
   scope,
@@ -757,7 +763,12 @@ function CommentThreadsPanel({
           openRequest={entry === initial ? threadOpenRequest : undefined}
           previewActions={compact && canWrite ? <>{threadAction}{index === 0 && newThreadAction}</> : undefined}
           thread={thread}
-          entries={entry.entries}
+          entries={conversation && localAuthorLabel ? entry.entries.map(comment => {
+            const { author } = comment;
+            if (author.kind !== "user") return comment;
+            const label = localAuthorLabel(author.label);
+            return label && label !== author.label ? { ...comment, author: { ...author, label } } : comment;
+          }) : entry.entries}
           recipients={entry.recipients.map((recipient) => ({ ...recipient, label: nameForRecipient(recipient) }))}
           recipientsError={entry.recipientsError}
           error={entry.error}
@@ -779,6 +790,7 @@ function CommentThreadsPanel({
   };
 
   if (card) {
+    const ticket = label === "Ticket comments";
     // The thread on the card: the one replies go to (the requested, the
     // selected, else the first open one), else the first listed.
     const shown = replyThread ?? (requestedThread ? undefined : visibleThreads[0]);
@@ -792,7 +804,7 @@ function CommentThreadsPanel({
         sendTitle: labels.sendTitle ?? labels.sendLabel,
         saves: chosen !== undefined && chosen.length === 0,
         // Recipient-aware in both (A-136): "Comment or ask <who> about this", else "Write a comment".
-        placeholder: tight ? "Comment" : labels.placeholder ?? (isNew ? "Write a comment" : "Reply"),
+        placeholder: ticket ? "Comment or @mention…" : tight ? "Comment" : labels.placeholder ?? (isNew ? "Write a comment" : "Reply"),
       };
     };
     const renderCardThread = (entry: CommentThreadState) => {
@@ -803,7 +815,7 @@ function CommentThreadsPanel({
       const open = thread.state === "open" || (subject.kind === "decision" && thread.closedReason === "decision decided" && !subjectClosed);
       const addressed = Boolean(initialThreadRef && initial?.thread.id === thread.id);
       const all = addressed || earlierShown[thread.id] === true;
-      const latest = all ? entry.entries : entry.entries.slice(-2);
+      const latest = all ? entry.entries : entry.entries.slice(ticket ? -3 : -2);
       const earlierCount = Math.max(0, thread.entryCount - latest.length);
       const showEarlier = () => {
         setEarlierShown((current) => ({ ...current, [thread.id]: true }));
@@ -847,9 +859,9 @@ function CommentThreadsPanel({
       return (
           <article className="lens-comments-card-thread" data-state={thread.state} aria-label={`Comment thread ${thread.alias}`}>
             <div className="lens-comments-card-head">
-              <span className="lens-comments-card-label">{label === "Ticket comments" ? "Comments" : "Discussion"}</span>
-              <span className="lens-comments-card-count" title={`Comment thread ${thread.alias}`}>{thread.alias}</span>
-              <span className="lens-comments-card-count" title={commentCountLabel(thread.entryCount)}>{thread.entryCount}</span>
+              <span className="lens-comments-card-label">{ticket ? "Comments" : "Discussion"}</span>
+              {!ticket && <span className="lens-comments-card-count" title={`Comment thread ${thread.alias}`}>{thread.alias}</span>}
+              <span className="lens-comments-card-count" title={ticket ? `${thread.alias} · ${commentCountLabel(thread.entryCount)}` : commentCountLabel(thread.entryCount)}>{thread.entryCount + (cardNote ? 1 : 0)}</span>
               {open ? null : (
                 <span className="lens-comments-card-count" data-state="closed"
                   title={reopenBlocked(thread) ?? undefined}>Closed</span>
@@ -872,6 +884,7 @@ function CommentThreadsPanel({
                 {entry.loadingOlder ? "Loading earlier comments" : `${earlierCount} earlier`}
               </button>
             ) : null}
+            {cardNote}
             {latest.length ? (
               <CommentThreadScope thread={thread}>
                 <ol className="lens-comments-card-entries">
@@ -879,6 +892,7 @@ function CommentThreadsPanel({
                     <CommentCardEntry
                       key={comment.id}
                       entry={comment}
+                      ticket={ticket}
                       action={canWrite ? entryAction?.(comment) : undefined}
                       delivery={entryDelivery && comment.provenance === "local" ? entryDelivery(comment) : undefined}
                     />
@@ -933,7 +947,7 @@ function CommentThreadsPanel({
           />
         ) : null}
         {state.loadError && port ? <CommentNoticeLine notice={state.loadError} /> : null}
-        {shown ? renderCardThread(shown) : null}
+        {shown ? renderCardThread(shown) : cardNote}
         {showNewComposer ? (
           <CommentReplyLine
             ref={focus.register(newKey)}

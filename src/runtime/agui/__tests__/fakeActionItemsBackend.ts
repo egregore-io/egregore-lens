@@ -155,6 +155,7 @@ export function domainActionItemsRuntime(): LensActionItemsRuntime {
     createWithLinks: domain.createBoardItemWithLinks,
     movePlanning: domain.moveBoardPlanning,
     reorderTodo: domain.reorderBoardTodo,
+    closeBoardItem: domain.closeBoardItem,
     update: domain.updateActionItem,
     delete: domain.deleteActionItem,
     listAssociations: domain.listActionItemAssociations,
@@ -751,6 +752,45 @@ export function createFakeActionItemsBackend() {
             : {}),
         });
         return projectItemUpdates(item);
+      }
+      case "board.item_close": {
+        const id = String(args.itemId ?? args.id ?? "");
+        const previous = table.get(id);
+        if (!previous) return { ok: false, code: "NOT_FOUND", message: `Unknown board item: ${id}` };
+        if (typeof args.expectedProjectId === "string" && (previous.egregoreProjectId ?? "") !== args.expectedProjectId) {
+          return { ok: false, code: "STALE_CONFLICT", message: `Target ticket project changed before close (item ${id}).` };
+        }
+        if (typeof args.expectedUpdatedAt === "number" && previous.updatedAt !== args.expectedUpdatedAt) {
+          return { ok: false, code: "STALE_CONFLICT", message: `Target ticket was modified before close (item ${id}).` };
+        }
+        const outcome = args.outcome === "abandoned" ? "abandoned" : "done";
+        const targetStatus = typeof args.status === "string" && args.status
+          ? args.status
+          : outcome === "abandoned" ? "cancelled" : "done";
+        state.clock += 1000;
+        const item: PersistedActionItem = {
+          ...previous,
+          status: targetStatus as PersistedActionItem["status"],
+          updatedAt: state.clock,
+          statusChangedAt: previous.status !== targetStatus ? state.clock : previous.statusChangedAt,
+          completedAt: outcome === "done" ? (previous.completedAt ?? state.clock) : null,
+        };
+        const wasTerminal = comments.terminal("task", id) !== null;
+        table.set(id, item);
+        if (previous.status !== item.status) {
+          pushUpdate(id, {
+            kind: "status_change",
+            body: `Status: ${previous.status || "none"} -> ${item.status}`,
+            findings: [],
+            author: "system",
+            source: "auto",
+            auto: true,
+            busMessageId: null,
+          });
+        }
+        comments.subjectStateChanged("task", id, wasTerminal);
+        emitFrame("action_items_changed", { id, updated: true });
+        return { ok: true, canonicalItem: projectItemUpdates(item) };
       }
       // As action_items.py: one write, refused as a whole.
       case "projects.action_items_group_into_story": {

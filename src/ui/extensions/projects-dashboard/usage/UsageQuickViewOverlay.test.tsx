@@ -110,7 +110,7 @@ describe("v23 CLI Manager Usage quick view", () => {
     expect(noAccess.queryByText("Signed in")).toBeNull();
     fireEvent.click(expired.getByRole("button", { name: "Sign in to Codex account 2" }));
     expect(close).toHaveBeenCalledWith({ restoreFocus: false });
-    expect(navigate).toHaveBeenCalledWith(expect.objectContaining({ params: { section: "accounts" } }));
+    expect(navigate).toHaveBeenCalledWith(expect.objectContaining({ extensionId: "lens.nexus", extensionSurfaceId: "nexus", params: { view: "manager", section: "accounts" } }));
   });
 
   it("clearly marks retained data and never infers sign-out from a failed refresh", () => {

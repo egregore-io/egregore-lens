@@ -19,6 +19,7 @@ import type {
   ShellState,
   WorkspaceFileReadResult,
 } from "@/lib/types";
+import { LENS_PROJECTS_REFRESH_EVENT } from "@/lib/protocol";
 import { Button, Spinner } from "@/ui/design/primitives";
 import { LoadingPlaceholder } from "@/ui/design/patterns";
 import {
@@ -329,6 +330,27 @@ export function ProjectCodingSurface({
       cancelled = true;
     };
   }, [projectId, sessionId]);
+
+  useEffect(() => {
+    if (!projectId) return;
+    let cancelled = false;
+    const onChanged = (event: Event) => {
+      const detail = ((event as CustomEvent).detail ?? {}) as Record<string, unknown>;
+      const id = detail.id ?? detail.project_id;
+      if (typeof id === "string" && id && id !== projectId) return;
+      if (detail.doc_kind !== "plans" && detail.source_kind !== "plans" && !detail.resync) return;
+      void listProjectDocs(projectId, "plans").then((result) => {
+        if (cancelled) return;
+        setPlans(result.docs);
+        setActiveSlug((current) => current || result.docs[0]?.slug || "");
+      }).catch(() => {});
+    };
+    window.addEventListener(LENS_PROJECTS_REFRESH_EVENT, onChanged);
+    return () => {
+      cancelled = true;
+      window.removeEventListener(LENS_PROJECTS_REFRESH_EVENT, onChanged);
+    };
+  }, [projectId]);
 
   useEffect(() => {
     if (!sessionId) return;

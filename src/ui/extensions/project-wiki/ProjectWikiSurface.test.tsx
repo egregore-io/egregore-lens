@@ -71,6 +71,7 @@ vi.mock("@/ui/extensions/host", async (importOriginal) => ({
       ReferenceAnchor,
       ReferenceScope,
       useProjectReferenceScope,
+      registeredExtensionsRevision, subscribeRegisteredExtensions, listRegisteredProjectIntegrations, registeredExtensionIsDisabled,
     } = original;
     return {
       actionColumnsFor,
@@ -89,6 +90,7 @@ vi.mock("@/ui/extensions/host", async (importOriginal) => ({
       ReferenceAnchor,
       ReferenceScope,
       useProjectReferenceScope,
+      registeredExtensionsRevision, subscribeRegisteredExtensions, listRegisteredProjectIntegrations, registeredExtensionIsDisabled,
     };
   })(),
   MarkdownPathLink: ({ children, href }: { children: React.ReactNode; href?: string }) =>
@@ -97,8 +99,8 @@ vi.mock("@/ui/extensions/host", async (importOriginal) => ({
   useOpenTaskTabOptional: () => openTaskTabMock,
   // No reference overlay is mounted here: a ticket link falls back to its rail tab.
   openReferenceOverlay: () => false,
-  AssistantMarkdown: ({ content, referencePathsInCode }: { content: string; referencePathsInCode?: boolean }) =>
-    React.createElement("div", { "data-testid": "markdown", "data-paths-in-code": String(Boolean(referencePathsInCode)) }, content),
+  AssistantMarkdown: ({ content, referencePathsInCode, documentPath }: { content: string; documentPath?: string; referencePathsInCode?: boolean }) =>
+    React.createElement("div", { "data-testid": "markdown", "data-doc-path": documentPath, "data-paths-in-code": String(Boolean(referencePathsInCode)) }, content),
   addProjectPlanComment: addProjectPlanCommentMock,
   useDocumentNoteMentions: () => ({ control: null, capture: () => async () => "" }),
   DocumentNoteField: (await importOriginal<typeof import("@/ui/extensions/host")>()).DocumentNoteField,
@@ -303,6 +305,14 @@ describe("ProjectWikiSurface silent-failure surfacing", () => {
     );
   });
 
+  it("passes the report path to Markdown for screenshots saved alongside the page", async () => {
+    const body = "![Screen map](assets/map.png)";
+    const path = "/project/reports/inventory.md";
+    readProjectDocMock.mockResolvedValue({ ...doc, kind: "reports", slug: "inventory", path, body, content: body });
+    renderDocument({ projectId: "project-1", kind: "reports", slug: "inventory" });
+    expect((await screen.findByText(body)).getAttribute("data-doc-path")).toBe(path);
+  });
+
   it("exposes roving accessible tabs and a labelled tab panel", async () => {
     renderWiki({ paneParams: { projectId: "project-1", kind: "plans" } });
     const plans = await screen.findByRole("tab", { name: /Plans/ });
@@ -384,10 +394,14 @@ describe("ProjectWikiSurface silent-failure surfacing", () => {
       }),
     );
     expect(screen.getByTitle("depends on: 02-missing (not written yet)")).toBeTruthy();
-    // No outline row; the title is not repeated in the body.
-    expect(screen.queryByRole("button", { name: "Context" })).toBeNull();
-    expect(screen.getByTestId("markdown").textContent).not.toContain("# Roadmap");
-    expect(screen.getByTestId("markdown").textContent).toContain("Intro");
+    // The outline lives in Contents, separate from the header's related links.
+    const header = screen.getByRole("heading", { name: "Roadmap" }).closest("header")!;
+    expect(within(header).queryByRole("button", { name: "Context" })).toBeNull();
+    const toc = screen.getByRole("navigation", { name: "Table of Contents" });
+    expect(within(toc).getAllByText("Context").length).toBeGreaterThan(0);
+    const text = screen.getAllByTestId("markdown").map(el => el.textContent).join("\n");
+    expect(text).not.toContain("# Roadmap");
+    expect(text).toContain("Intro");
   });
 
   it("makes tickets and paths live: in the related line and in the text", async () => {
@@ -425,6 +439,7 @@ describe("ProjectWikiSurface silent-failure surfacing", () => {
 
     renderDocument();
 
+    fireEvent.click(await screen.findByRole("button", { name: /^Review(?: ·|$)/ }));
     await screen.findByPlaceholderText("Reply");
     await waitFor(() => {
       expect(screen.queryByText("Loading document...")).toBeNull();
@@ -466,11 +481,13 @@ describe("ProjectWikiSurface silent-failure surfacing", () => {
       : commentsResult());
     const pane = (slug: string) => <ProjectDocumentPane documentRef={{ projectId: "project-1", kind: "plans", slug }} onOpenDocument={vi.fn()} />;
     const view = render(pane("roadmap"));
+    fireEvent.click(await screen.findByRole("button", { name: /^Review(?: ·|$)/ }));
     fireEvent.change(await screen.findByPlaceholderText("Reply"), { target: { value: "Reply for roadmap" } });
     fireEvent.click(screen.getByRole("button", { name: /^reply$/i }));
     expect(replyProjectPlanCommentMock).toHaveBeenCalled();
     view.rerender(pane("second"));
     await screen.findByRole("heading", { name: "Second plan" });
+    fireEvent.click(await screen.findByRole("button", { name: /^Review(?: ·|$)/ }));
     await screen.findByText("Second plan comment");
     await act(async () => finishReply(commentsResult()));
     expect(screen.queryByText("Please clarify this.")).toBeNull();
@@ -481,6 +498,7 @@ describe("ProjectWikiSurface silent-failure surfacing", () => {
     renderDocument({ projectId: "project-1", kind: "plans", slug: "roadmap" });
 
     await screen.findByRole("heading", { name: "Roadmap" });
+    fireEvent.click(await screen.findByRole("button", { name: /^Review(?: ·|$)/ }));
     await screen.findByPlaceholderText("Reply");
     expect(readProjectDocMock).toHaveBeenCalledWith("project-1", "plans", "roadmap");
   });

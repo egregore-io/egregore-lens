@@ -8,7 +8,7 @@ import { createContext, type ReactNode } from "react";
 import { ArrowUpRight, Clock, PanelRight, Pencil, User } from "lucide-react";
 import { Identicon } from "@/ui/design/primitives";
 import type { SurfaceHeaderDeclaration } from "@/ui/workbench/frame/surfaceHeader";
-import { actionDisplayTitle, assigneeLabel, type ActionItem } from "./actionBoardModel";
+import { PRIORITY_LABEL, actionDisplayTitle, assigneeLabel, type ActionItem } from "./actionBoardModel";
 import { PriorityGlyph, StatusRing } from "./ActionBoardShared";
 
 /** Only the ticket that owns this frame publishes its metadata. Subtask cards keep their own controls. */
@@ -66,7 +66,7 @@ export function ticketHeaderDeclaration({
       },
       {
         id: "priority",
-        label: task.priority,
+        label: PRIORITY_LABEL[task.priority] ?? task.priority,
         display: "text",
         fold: 4,
         tone: task.priority === "urgent" || task.priority === "high" ? "danger" : "neutral",

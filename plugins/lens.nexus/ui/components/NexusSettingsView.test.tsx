@@ -6,10 +6,14 @@ import type { NexusUi } from "../runtime";
 import { agentLifecycleTargetKey } from "../agentLifecycle";
 import type { AgentMemorySettingsResponse } from "../memorySettingsApi";
 import { makeDashboard } from "./Dashboard";
+import { resetLoopsCacheForTest } from "../loopsApi";
 import { NexusSettingsView, normalizeNexusSettingsSection } from "./NexusSettingsView";
 import { AgentMemoryModal } from "./AgentMemoryModal";
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  resetLoopsCacheForTest();
+});
 
 function makeMemorySettings(
   overrides: Partial<AgentMemorySettingsResponse> = {},
@@ -543,10 +547,11 @@ describe("Iteration 8 — Nexus Dashboard, Nexus Settings & Agent Memory modal",
     });
     const Dashboard = makeDashboard(ui);
     render(<Dashboard params={{}} active updateParams={vi.fn()} />);
-    const [first, second] = (await screen.findAllByRole("switch")) as HTMLButtonElement[];
-    fireEvent.click(first!);
-    const offered = !second?.disabled && second?.getAttribute("aria-disabled") !== "true";
-    if (offered) fireEvent.click(second!);
+    const first = (await screen.findByRole("switch", { name: "Enable Daily triage" })) as HTMLButtonElement;
+    const second = (await screen.findByRole("switch", { name: "Enable Second job" })) as HTMLButtonElement;
+    fireEvent.click(first);
+    const offered = !second.disabled && second.getAttribute("aria-disabled") !== "true";
+    if (offered) fireEvent.click(second);
     release();
     if (offered) {
       await waitFor(() =>

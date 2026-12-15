@@ -23,8 +23,16 @@ import { useLensRuntimeOptional, type LensRuntimeContract } from "@/runtime";
 import { useLayoutPortOptional } from "@/stores/workbench/layout";
 import { useNavigationOptional } from "@/stores/workbench/navigation/NavigationProvider";
 import { MarkdownPathLink } from "@/ui/features/chat/rendering/MarkdownPathLink";
-import { splitTrailingPathPunctuation } from "@/ui/features/chat/rendering/localFileLink";
+import { isLinkableLocalPath, parseLocalFileLink, splitTrailingPathPunctuation } from "@/ui/features/chat/rendering/localFileLink";
 import { projectsDashboardViewRef } from "@/ui/extensions/projects-dashboard/projectsDashboardNavigation";
+import {
+  openProjectPageInNerveCenter,
+  parseProjectPageLink,
+} from "@/ui/features/projects/projectPageLink";
+import { projectPageRefHref, type ProjectPageLinkTarget } from "@/ui/features/projects/projectPageUri";
+import { commitRefHref, parseCommitLink } from "@/ui/features/projects/commitUri";
+import { parseSymbolLink, symbolRefHref } from "@/ui/features/projects/symbolUri";
+import { openFileInApp } from "./chips/referenceSource";
 import { DiscussionChip } from "./chips/DiscussionChip";
 import { DecisionChip, ScopedChip, TicketChip } from "./chips/kindChips";
 import { QuestionReference } from "./chips/QuestionReference";
@@ -108,6 +116,58 @@ if (decision) {
       const runtime = context.runtime as LensRuntimeContract | undefined;
       if (!navigation) return false;
       void openDecision(ref.value, navigation, runtime);
+      return true;
+    },
+  });
+}
+
+const projectPage = referenceKind("project-page");
+if (projectPage) {
+  registerReferenceKind({
+    ...projectPage,
+    open(ref, context) {
+      const navigation = context.navigation as Navigator | undefined;
+      const parsed = parseProjectPageLink(ref.value);
+      if (!navigation || !parsed) return false;
+      return openProjectPageInNerveCenter(parsed, navigation);
+    },
+  });
+}
+
+const commitRef = referenceKind("commit");
+if (commitRef) {
+  registerReferenceKind({
+    ...commitRef,
+    open(ref) {
+      const parsed = parseCommitLink(ref.value);
+      if (!parsed) return false;
+      return openReferenceOverlay({ kind: "commit", target: parsed, projectId: parsed.projectId ?? null });
+    },
+  });
+}
+
+const symbolRef = referenceKind("symbol");
+if (symbolRef) {
+  registerReferenceKind({
+    ...symbolRef,
+    open(ref, context) {
+      const parsed = parseSymbolLink(ref.value);
+      const runtime = context.runtime as LensRuntimeContract | undefined;
+      const layout = context.layout as LayoutPort | undefined;
+      if (!parsed || !parsed.projectId || !runtime?.projects?.resolveSymbols) return false;
+      void runtime.projects
+        .resolveSymbols(parsed.projectId, [
+          {
+            name: parsed.name,
+            ...(parsed.repo ? { repo: parsed.repo } : {}),
+            ...(parsed.path ? { path: parsed.path } : {}),
+          },
+        ])
+        .then((rows) => {
+          const match = rows.find((row) => row.name === parsed.name) ?? rows[0] ?? null;
+          if (match) openFileInApp(match.path, layout, match.line);
+        })
+        .catch(() => {});
       return true;
     },
   });
@@ -275,17 +335,37 @@ function HomePathLink({
 export function ReferenceAnchor({
   reference,
   trailingPunct,
+  projectId,
   children,
 }: {
   reference: Reference;
   trailingPunct?: string;
+  projectId?: string | null;
   children: ReactNode;
 }) {
   if (isHomePath(reference)) return <HomePathLink reference={reference} trailingPunct={trailingPunct}>{children}</HomePathLink>;
-  if (reference.kind === "path" || reference.kind === "address") {
+  if (
+    reference.kind === "path" ||
+    reference.kind === "address" ||
+    reference.kind === "project-page" ||
+    reference.kind === "commit" ||
+    reference.kind === "symbol"
+  ) {
+    let href = hrefForReference(reference);
+    if (reference.kind === "commit" && projectId) {
+      const parsed = parseCommitLink(reference.value);
+      if (parsed && !parsed.projectId) {
+        href = commitRefHref({ ...parsed, projectId });
+      }
+    } else if (reference.kind === "symbol" && projectId) {
+      const parsed = parseSymbolLink(reference.value);
+      if (parsed && !parsed.projectId) {
+        href = symbolRefHref({ ...parsed, projectId });
+      }
+    }
     return (
       <MarkdownPathLink
-        href={hrefForReference(reference)}
+        href={href}
         {...(trailingPunct ? { "data-trailing-punct": trailingPunct } : {})}
       >
         {children}
@@ -297,6 +377,89 @@ export function ReferenceAnchor({
 
 const noSubscription = () => () => {};
 
+const RELATIVE_PROJECT_PAGE_EXACT =
+  /^(plans|docs|reports)\/([A-Za-z0-9][A-Za-z0-9._-]*)\.md(?:#([^\s`<>"'\u201c\u2018\u201d\u2019\u00bb]+))?$/i;
+const MARKDOWN_PROJECT_LINK = /\[([^\]\r\n]+)\]\(([^)\s]+)\)/g;
+const RELATIVE_PROJECT_PAGE_IN_TEXT =
+  /(?<![\w:/.-])(?:plans|docs|reports)\/[A-Za-z0-9][A-Za-z0-9._-]*\.md(?:#[^\s`<>"'\u201c\u2018\u201d\u2019\u00bb]+)?/gi;
+const ABSOLUTE_PATH_IN_TEXT =
+  /(?<![\w:/.-])\/[^\s`<>"'\u201c\u2018\u201d\u2019\u00bb]+/g;
+
+function relativeProjectPageTarget(raw: string, projectId: string): ProjectPageLinkTarget | null {
+  const match = RELATIVE_PROJECT_PAGE_EXACT.exec(raw.trim());
+  if (!match) return null;
+  const [, kind, slug, anchor] = match;
+  const uri = `lens://project/${projectId}/${kind!.toLowerCase()}/${slug}${anchor ? `#${anchor}` : ""}`;
+  return parseProjectPageLink(uri);
+}
+
+type ExtraLinkSpan = {
+  start: number;
+  end: number;
+  href: string;
+  label: string;
+};
+
+function scanExtraProjectLinks(segment: string, projectId: string | null, limit: number): ExtraLinkSpan[] {
+  if (limit <= 0 || !segment) return [];
+  const raw: ExtraLinkSpan[] = [];
+  if (segment.includes("](")) {
+    for (const match of segment.matchAll(MARKDOWN_PROJECT_LINK)) {
+      const label = match[1]?.trim();
+      const dest = match[2]?.trim();
+      if (!label || !dest) continue;
+      const target = parseProjectPageLink(dest) ?? (projectId ? relativeProjectPageTarget(dest, projectId) : null);
+      if (target) {
+        const start = match.index ?? 0;
+        raw.push({ start, end: start + match[0].length, href: projectPageRefHref(target), label });
+        continue;
+      }
+      const commitTarget = parseCommitLink(dest);
+      if (commitTarget) {
+        const start = match.index ?? 0;
+        const resolved = !commitTarget.projectId && projectId ? { ...commitTarget, projectId } : commitTarget;
+        raw.push({ start, end: start + match[0].length, href: commitRefHref(resolved), label });
+        continue;
+      }
+      const symbolTarget = parseSymbolLink(dest);
+      if (symbolTarget) {
+        const start = match.index ?? 0;
+        const resolved = !symbolTarget.projectId && projectId ? { ...symbolTarget, projectId } : symbolTarget;
+        raw.push({ start, end: start + match[0].length, href: symbolRefHref(resolved), label });
+      }
+    }
+  }
+  if (projectId && /(?:plans|docs|reports)\//i.test(segment)) {
+    for (const match of segment.matchAll(RELATIVE_PROJECT_PAGE_IN_TEXT)) {
+      const [written] = splitTrailingPathPunctuation(match[0]);
+      const target = relativeProjectPageTarget(written, projectId);
+      if (!target) continue;
+      const start = match.index ?? 0;
+      raw.push({ start, end: start + written.length, href: projectPageRefHref(target), label: written });
+    }
+  }
+  if (projectId && segment.includes("/")) {
+    for (const match of segment.matchAll(ABSOLUTE_PATH_IN_TEXT)) {
+      const [written] = splitTrailingPathPunctuation(match[0]);
+      const parsed = parseLocalFileLink({ href: written, text: written });
+      if (!parsed || !isLinkableLocalPath(parsed.path)) continue;
+      const start = match.index ?? 0;
+      raw.push({ start, end: start + written.length, href: written, label: written });
+    }
+  }
+  if (!raw.length) return [];
+  raw.sort((a, b) => a.start - b.start || b.end - a.end);
+  const kept: ExtraLinkSpan[] = [];
+  let cursor = 0;
+  for (const span of raw) {
+    if (kept.length >= limit) break;
+    if (span.start < cursor) continue;
+    kept.push(span);
+    cursor = span.end;
+  }
+  return kept;
+}
+
 /**
  * Plain text (a comment entry, board text) with its references clickable:
  * references in the prose, and the references inside a backticked span
@@ -304,9 +467,19 @@ const noSubscription = () => () => {};
  * whole). At most REFERENCE_LINK_LIMIT links per text; everything else stays
  * as written. `code`: a backticked span with no reference in it is shown as
  * code too, without its backticks (a comment, as the description shows it);
- * it is still plain text, never HTML.
+ * it is still plain text, never HTML. `projectId`: when set, also linkifies
+ * relative Nerve Center page paths (`plans/<slug>.md`, `docs/...`, `reports/...`),
+ * Markdown `lens://project/...` links, and local paths for that project.
  */
-export function ReferenceText({ text, code = false }: { text: string; code?: boolean }) {
+export function ReferenceText({
+  text,
+  code = false,
+  projectId = null,
+}: {
+  text: string;
+  code?: boolean;
+  projectId?: string | null;
+}) {
   // A kind bound or unbound (a plugin activating) draws the text afresh.
   useSyncExternalStore(subscribeReferenceKinds, referenceKindsRevision, referenceKindsRevision);
   const scope = useReferenceScope();
@@ -315,16 +488,36 @@ export function ReferenceText({ text, code = false }: { text: string; code?: boo
   useSyncExternalStore(hasBareName ? subscribeScopedReferences : noSubscription, scopedReferencesRevision, scopedReferencesRevision);
   const parts: ReactNode[] = [];
   let left = REFERENCE_LINK_LIMIT;
-  const prose = (from: number, to: number) => {
+  const emitPlainProse = (from: number, to: number) => {
     const segment = text.slice(from, to);
     let at = 0;
     for (const span of scanReferences(segment, left)) {
       if (span.start > at) parts.push(<Fragment key={`t${from + at}`}>{segment.slice(at, span.start)}</Fragment>);
-      parts.push(<ReferenceAnchor key={`r${from + span.start}`} reference={span.ref}>{span.ref.text}</ReferenceAnchor>);
+      parts.push(<ReferenceAnchor key={`r${from + span.start}`} reference={span.ref} projectId={projectId}>{span.ref.text}</ReferenceAnchor>);
       left -= 1;
       at = span.end;
     }
     if (at < segment.length) parts.push(<Fragment key={`t${from + at}`}>{segment.slice(at)}</Fragment>);
+  };
+  const prose = (from: number, to: number) => {
+    const segment = text.slice(from, to);
+    const extras = projectId || segment.includes("](") ? scanExtraProjectLinks(segment, projectId, left) : [];
+    if (!extras.length) {
+      emitPlainProse(from, to);
+      return;
+    }
+    let at = 0;
+    for (const extra of extras) {
+      if (extra.start > at) emitPlainProse(from + at, from + extra.start);
+      if (left > 0) {
+        parts.push(<MarkdownPathLink key={`p${from + extra.start}`} href={extra.href}>{extra.label}</MarkdownPathLink>);
+        left -= 1;
+      } else {
+        parts.push(<Fragment key={`t${from + extra.start}`}>{segment.slice(extra.start, extra.end)}</Fragment>);
+      }
+      at = extra.end;
+    }
+    if (at < segment.length) emitPlainProse(from + at, to);
   };
   let at = 0;
   for (const { start, end, code: value } of ranges) {
@@ -332,11 +525,37 @@ export function ReferenceText({ text, code = false }: { text: string; code?: boo
     prose(at, start);
     at = end;
     if (value === undefined) {
-      parts.push(<Fragment key={`k${start}`}>{text.slice(start, end)}</Fragment>);
+      const rawSlice = text.slice(start, end);
+      const mdMatch = left > 0 ? /^\[([^\]\r\n]+)\]\(([^)\s]+)\)$/.exec(rawSlice) : null;
+      const mdTarget = mdMatch
+        ? parseProjectPageLink(mdMatch[2]) ?? (projectId ? relativeProjectPageTarget(mdMatch[2]!, projectId) : null)
+        : null;
+      const mdCommit = mdMatch && !mdTarget ? parseCommitLink(mdMatch[2]) : null;
+      const mdSymbol = mdMatch && !mdTarget && !mdCommit ? parseSymbolLink(mdMatch[2]) : null;
+      if (mdMatch && mdTarget) {
+        left -= 1;
+        parts.push(<MarkdownPathLink key={`m${start}`} href={projectPageRefHref(mdTarget)}>{mdMatch[1]!.trim()}</MarkdownPathLink>);
+      } else if (mdMatch && mdCommit) {
+        left -= 1;
+        const resolved = !mdCommit.projectId && projectId ? { ...mdCommit, projectId } : mdCommit;
+        parts.push(<MarkdownPathLink key={`m${start}`} href={commitRefHref(resolved)}>{mdMatch[1]!.trim()}</MarkdownPathLink>);
+      } else if (mdMatch && mdSymbol) {
+        left -= 1;
+        const resolved = !mdSymbol.projectId && projectId ? { ...mdSymbol, projectId } : mdSymbol;
+        parts.push(<MarkdownPathLink key={`m${start}`} href={symbolRefHref(resolved)}>{mdMatch[1]!.trim()}</MarkdownPathLink>);
+      } else {
+        parts.push(<Fragment key={`k${start}`}>{rawSlice}</Fragment>);
+      }
       continue;
     }
     const links = codeSpanReferences(value, left);
     if (!links.length) {
+      const relativeTarget = left > 0 && projectId ? relativeProjectPageTarget(value, projectId) : null;
+      if (relativeTarget) {
+        left -= 1;
+        parts.push(<MarkdownPathLink key={`c${start}`} href={projectPageRefHref(relativeTarget)}><code>{value}</code></MarkdownPathLink>);
+        continue;
+      }
       const agent = left > 0 && scope && bareCodeAgent(value);
       if (agent && resolveScopedReference(agent, scope)) {
         left -= 1;
@@ -349,7 +568,7 @@ export function ReferenceText({ text, code = false }: { text: string; code?: boo
     }
     left -= links.length;
     const anchor = (link: CodeSpanLink, key: string, children: ReactNode) => link.ref
-      ? <ReferenceAnchor key={key} reference={link.ref}>{children}</ReferenceAnchor>
+      ? <ReferenceAnchor key={key} reference={link.ref} projectId={projectId}>{children}</ReferenceAnchor>
       : <MarkdownPathLink key={key} href={link.url}>{children}</MarkdownPathLink>;
     if (links.length === 1 && value.slice(links[0].start, links[0].end) === value.trim()) {
       // Exactly one reference: that link, shown as code.

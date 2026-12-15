@@ -128,17 +128,28 @@ def build_commands() -> Any:
 
 
 def main() -> int:
+    import asyncio
     from anyio.from_thread import start_blocking_portal
     from dotenv import load_dotenv
+    from lens.domains.board import delivery as board_delivery
+    from lens.domains.board import scheduler as board_scheduler
 
     load_dotenv()
     with start_blocking_portal("asyncio") as portal:
-        commands = build_commands()
-        app = builder_factory().build(
-            context=context_factory(),
-            invoke_handler=commands.generate_handler(portal),
-        )
-        return app.run_return()
+        try:
+            board_delivery.set_host_async_loop(portal.call(asyncio.get_running_loop))
+        except Exception:
+            pass
+        try:
+            commands = build_commands()
+            app = builder_factory().build(
+                context=context_factory(),
+                invoke_handler=commands.generate_handler(portal),
+            )
+            return app.run_return()
+        finally:
+            board_scheduler.stop_board_scheduler()
+            board_delivery.set_host_async_loop(None)
 
 
 if __name__ == "__main__":

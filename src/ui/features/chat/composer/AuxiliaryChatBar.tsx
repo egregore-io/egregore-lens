@@ -1172,10 +1172,16 @@ function DurableQueueRow({
             : message.deliveryEvidence === "nexus_overflow"
               ? "Waiting in Nexus"
               : message.deliveryEvidence === "native_queued"
-                ? message.queueLocation === "agent_tray"
-                  ? "Queued in agent"
-                  : "Queued"
+                ? message.readOnly
+                  ? "In terminal queue"
+                  : message.queueLocation === "agent_tray"
+                    ? "In queue"
+                    : "Queued"
                 : durableQueueStateLabel(displayState);
+  const readOnlyTerminalNote =
+    message.deliveryEvidence === "native_queued" && message.readOnly
+      ? "Edit in terminal"
+      : null;
   const mutable = state === "queued" && !redirected && !message.readOnly;
   const canEdit = mutable && Boolean(onEdit);
   const effectiveEditing = editing && canEdit;
@@ -1308,10 +1314,18 @@ function DurableQueueRow({
       <span
         aria-label={`Queue state: ${displayLabel}`}
         className="lens-composer-auxbar-meta lens-composer-queue-state"
-        title={message.error ?? displayLabel}
+        title={message.error ?? (readOnlyTerminalNote ? "Edits happen in the terminal" : displayLabel)}
       >
         {displayLabel}
       </span>
+      {readOnlyTerminalNote ? (
+        <span
+          className="lens-composer-auxbar-meta lens-composer-queue-state"
+          title="Edits happen in the terminal"
+        >
+          {readOnlyTerminalNote}
+        </span>
+      ) : null}
       {waited ? (
         <span
           aria-label={`Waiting ${waited}`}

@@ -41,31 +41,35 @@ def test_bridge_preserves_scheduler_ownership_and_gateway_scope(tmp_path, monkey
         call = commands["nexus.loops_" + name]
         return asyncio.run(call(**_kwargs_for(call, args, None))).model_dump()
 
-    native = invoke("save", draft=reminder(project=None, target="agent:Triage"))["id"]
+    # Legacy systemd-managed project job remains manageable alongside new portable SDK jobs (D-104).
+    legacy = schedulers.linux.save(reminder(project="project-a", target="agent:Triage"))["id"]
+    machine_wide = invoke("save", draft=reminder(project=None, target="agent:Triage"))["id"]
     linked = dict(project="project-a", targets=["agent:Triage"], gatewayUrl=gateway)
-    assert invoke("list", **linked)["loops"][0]["id"] == native
-    assert not invoke("list", **{**linked, "targets": ["thread:Triage"]})["loops"]
-    assert not invoke("list", **{**linked, "gatewayUrl": "http://localhost:9999"})["loops"]
+    # Machine-wide (project=None) jobs stay under All jobs, not inside a single project (T-1415).
+    assert [row["id"] for row in invoke("list", **linked)["loops"]] == [legacy]
+    assert {row["id"] for row in invoke("list")["loops"]} == {legacy, machine_wide}
 
     online = False
     fallback = invoke("save", draft=reminder(project="project-a"))["id"]
     state = invoke("list", **linked)
     assert state["scheduler"] == "in-process"
-    assert {row["id"]: row["scheduler"] for row in state["loops"]} == {native: "systemd", fallback: "in-process"}
+    assert {row["id"]: row["scheduler"] for row in state["loops"]} == {legacy: "systemd", fallback: "in-process"}
     assert state["companion_ready"] is False
     with pytest.raises(PluginCommandError, match="companion"):
         invoke("run", loopId=fallback)
 
     online = True
-    invoke("save", loopId=fallback, draft=reminder(project="project-a", schedule="daily"))
+    invoke("save", loopId=fallback, draft=reminder(project="project-a", schedule="Daily at 3:00 AM"))
     invoke("set_enabled", loopId=fallback, enabled=False)
     state = invoke("list", **linked)
     portable = next(row for row in state["loops"] if row["id"] == fallback)
-    assert state["scheduler"] == "systemd" and portable["scheduler"] == "in-process"
+    assert state["scheduler"] == "in-process" and portable["scheduler"] == "in-process"
+    assert portable["schedule"] == "Daily at 3:00 AM"
     assert portable["enabled"] is False
     assert invoke("history", loopId=fallback) == {"entries": []}
     invoke("delete", loopId=fallback)
-    invoke("delete", loopId=native)
+    invoke("delete", loopId=legacy)
+    invoke("delete", loopId=machine_wide)
     assert invoke("list")["loops"] == []
 
 

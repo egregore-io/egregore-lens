@@ -7,8 +7,10 @@ import gzip
 import hashlib
 import json
 import logging
+import os
 import shutil
 import sqlite3
+import threading
 import time
 import uuid
 import zlib
@@ -388,9 +390,82 @@ def _ensure_project_runtime_link_columns(conn: Any) -> None:
         raise
 
 
+_UI_CACHE_SCHEMA_LOCK = threading.Lock()
+_UI_CACHE_INITIALIZED: dict[tuple[str, int, int], tuple[int, tuple[Any, ...]]] = {}
+
+
+def _ui_cache_schema_fingerprint() -> tuple[Any, ...]:
+    """Identify the exact schema functions and step tuples active in this process."""
+    from lens.stores import (
+        action_board_schema,
+        comment_lifecycle,
+        comment_threads_schema,
+        file_comments_schema,
+        project_manager_schema,
+    )
+
+    return (
+        id(ensure_action_board_schema),
+        id(ensure_project_manager_schema),
+        id(ensure_file_comments_schema),
+        id(ensure_comment_lifecycle_schema),
+        id(ensure_comment_threads_schema),
+        id(action_board_schema._ACTION_BOARD_OBJECTS),
+        id(project_manager_schema._PROJECT_MANAGER_OBJECTS),
+        id(comment_threads_schema._COMMENT_THREAD_OBJECTS),
+        id(file_comments_schema.FILE_COMMENT_OBJECTS),
+        id(comment_lifecycle.COMMENT_LIFECYCLE_OBJECTS),
+    )
+
+
+def _ui_cache_file_key(path: Path) -> tuple[str, int, int] | None:
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    return (str(path.resolve()), int(st.st_dev), int(st.st_ino))
+
+
 def _connect_ui_cache_db() -> sqlite3.Connection:
     UI_CACHE_DB_PATH.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(UI_CACHE_DB_PATH, timeout=10)
+    fingerprint = _ui_cache_schema_fingerprint()
+    file_key = _ui_cache_file_key(UI_CACHE_DB_PATH)
+    if file_key is not None:
+        with _UI_CACHE_SCHEMA_LOCK:
+            cached = _UI_CACHE_INITIALIZED.get(file_key)
+        if cached is not None and cached[1] == fingerprint:
+            expected_sv = cached[0]
+            try:
+                sv_row = conn.execute("PRAGMA schema_version").fetchone()
+                if sv_row is not None and int(sv_row[0]) == expected_sv:
+                    from lens.domains.comments import availability
+
+                    comment_status = availability.status(availability.store_key(conn))
+                    if comment_status is not None and comment_status.schema_version == expected_sv:
+                        meta_rows = conn.execute(
+                            "SELECT key, value FROM board_meta "
+                            "WHERE key IN ('board_v2_migrated', 'board_v2_ts_repaired', 'board_v2_doc_links_synced')"
+                        ).fetchall()
+                        meta = {str(r[0]): str(r[1]) for r in meta_rows}
+                        board_ready = (
+                            meta.get("board_v2_migrated") == "1"
+                            and meta.get("board_v2_ts_repaired") == "1"
+                            and meta.get("board_v2_doc_links_synced") == "1"
+                        )
+                        catch_up_ready = (
+                            not comment_status.available
+                            or conn.execute("SELECT 1 FROM comment_lifecycle_catch_up WHERE id = 1").fetchone() is not None
+                        )
+                        refs_ready = (
+                            conn.execute("SELECT 1 FROM action_items WHERE ref_number IS NULL LIMIT 1").fetchone() is None
+                            and conn.execute("SELECT 1 FROM action_tracks WHERE ref_number IS NULL LIMIT 1").fetchone() is None
+                        )
+                        if board_ready and catch_up_ready and refs_ready:
+                            conn.execute("PRAGMA synchronous=NORMAL")
+                            return conn
+            except sqlite3.Error:
+                pass
     conn.execute("PRAGMA journal_mode=WAL")
     conn.execute("PRAGMA synchronous=NORMAL")
     conn.execute(
@@ -619,6 +694,12 @@ def _connect_ui_cache_db() -> sqlite3.Connection:
     )
     conn.execute(
         """
+        CREATE INDEX IF NOT EXISTS idx_action_items_updated_created
+        ON action_items (updated_at DESC, created_at DESC)
+        """
+    )
+    conn.execute(
+        """
         CREATE INDEX IF NOT EXISTS idx_project_resources_project_kind
         ON project_resources (project_id, kind)
         """
@@ -706,6 +787,15 @@ def _connect_ui_cache_db() -> sqlite3.Connection:
         # connection is never returned.
         conn.close()
         raise
+    post_key = _ui_cache_file_key(UI_CACHE_DB_PATH)
+    if post_key is not None:
+        try:
+            sv_row = conn.execute("PRAGMA schema_version").fetchone()
+            if sv_row is not None:
+                with _UI_CACHE_SCHEMA_LOCK:
+                    _UI_CACHE_INITIALIZED[post_key] = (int(sv_row[0]), fingerprint)
+        except sqlite3.Error:
+            pass
     return conn
 
 

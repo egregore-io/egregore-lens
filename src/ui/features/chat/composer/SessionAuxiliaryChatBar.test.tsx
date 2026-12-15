@@ -535,7 +535,9 @@ describe("SessionAuxiliaryChatBar unified control requests and queue rows", () =
     expect(
       screen.getByText("3 queued in agent · 1 waiting in Nexus"),
     ).toBeTruthy();
-    expect(screen.getAllByText("Queued in agent")).toHaveLength(2);
+    // D-91 (a): read-only terminal queue rows show "In terminal queue" with an edit-in-terminal note.
+    expect(screen.getAllByText("In terminal queue")).toHaveLength(2);
+    expect(screen.getAllByText("Edit in terminal")).toHaveLength(2);
     expect(screen.getByText("Waiting in Nexus")).toBeTruthy();
     expect(screen.getByText("Bus · 2 msgs ·")).toBeTruthy();
     expect(screen.getByText("pulse ·")).toBeTruthy();

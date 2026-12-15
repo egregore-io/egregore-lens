@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import { ControlLayouts } from "./ControlLayouts";
 import type { Appearance, GlanceWidget } from "./projectAppearance";
 import { countedActionItems, knownActionItemKind, useActionColumns } from "@/ui/extensions/host";
@@ -41,9 +41,8 @@ export function ProjectOverviewAtAGlance(props: Props) {
   const needs = useOverviewNeeds(props);
   useActionColumns(projectId);
   const [foldersOpen, setFoldersOpen] = useState(false);
-  const [history, setHistory] = useState(!!props.editing);
-  useEffect(() => { if (props.editing) setHistory(true); }, [props.editing]);
-  const tickets = countedActionItems(actionsUnavailable ? [] : actions.filter(t => t.egregoreProjectId === projectId))
+  const projectActions = actionsUnavailable ? [] : actions.filter(t => t.egregoreProjectId === projectId);
+  const tickets = countedActionItems(projectActions)
     .sort((a, b) => b.updatedAt - a.updatedAt);
   const current = tickets.filter(t => {
     const kind = knownActionItemKind(t);
@@ -83,13 +82,13 @@ export function ProjectOverviewAtAGlance(props: Props) {
     manager: <OverviewManagerAvatar fleet={fleet} projectName={detail?.project.name ?? "project"} />,
   });
   const agents = <LinkedAgents fleet={fleet} all={props.showAgents} />;
-  const activity = <RecentActivity projectId={projectId} open={entry => {
+  const activity = <RecentActivity projectId={projectId} actions={projectActions} open={entry => {
         if (entry.target_kind === "decision") props.onOpenDecision?.(entry.target_ref ?? entry.target_id);
         else if (entry.target_kind === "thread") props.onOpenThread?.(entry.target_id);
         else {
           const ticket = tickets.find(t => t.id === entry.target_id || (entry.ticket_ref && entry.ticket_ref === t.ref));
           if (ticket) props.onOpenTicket(ticket.id);
-          else setHistory(true);
+          else queue?.();
         }
       }} />;
   return <div className="lens-glance pc-workspace">
@@ -109,10 +108,8 @@ export function ProjectOverviewAtAGlance(props: Props) {
       {activity}
       {agents}
     </ProjectHorizon>}
+    {header}
     {props.widgets ? <div className="lens-glance-stack lens-glance-page" data-arranged>
-      <details data-pc-width="full" open={history} onToggle={event => setHistory(event.currentTarget.open)}>
-        <summary>Project details</summary>{header}
-      </details>
       {props.widgets.map(({id, size}) => <div key={id} data-pc-width={size}>{content[id]}</div>)}
     </div> : <>
       {props.layout === "horizon" && <div className="pc-under">
@@ -123,26 +120,11 @@ export function ProjectOverviewAtAGlance(props: Props) {
         </details>
       </div>}
       {(needs.count > 0 || needs.receipts.length > 0) && content.needs}
-      <details className="pc-project-details" open={history} onToggle={event => setHistory(event.currentTarget.open)}>
-        <summary aria-label="Project details">
-          <span>{detail?.project.name} · {stamp.toLocaleDateString("en-GB", {day: "numeric", month: "short", year: "numeric"})}
-            {" · "}{stamp.toLocaleTimeString("en-GB", {hour: "2-digit", minute: "2-digit"})} {zone}</span>
-          {!actionsUnavailable && !partial && <span>{closed.length} of {included.length} tickets closed overall.</span>}
-
-        </summary>
-        {header}
-        <div className="lens-glance-stack lens-glance-page">
-          {content.tiles}
-          {!needs.count && !needs.receipts.length && content.needs}
-          {history && props.layout !== "horizon" && content.folders}
-          {content.reports}
-          {content.metrics}
-          {content.work}
-          {history && content.activity}
-          <OverviewTrackRows projectId={projectId} actions={actions} actionsUnavailable={actionsUnavailable}
-            integrations={props.integrations} />
-        </div>
-      </details>
+      <footer className="pc-project-details">
+        <span>{detail?.project.name} · {stamp.toLocaleDateString("en-GB", {day: "numeric", month: "short", year: "numeric"})}
+          {" · "}{stamp.toLocaleTimeString("en-GB", {hour: "2-digit", minute: "2-digit"})} {zone}</span>
+        {!actionsUnavailable && !partial && <span>{closed.length} of {included.length} tickets closed overall.</span>}
+      </footer>
     </>}
   </div>;
 }

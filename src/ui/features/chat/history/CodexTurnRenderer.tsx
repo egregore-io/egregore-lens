@@ -1,4 +1,5 @@
 import { memo } from "react";
+import { humanErrorMessage } from "@/lib/humanErrors";
 import { ChatTurn } from "../rows/ChatTurn";
 import { RegistryComponent } from "../rendering/componentRegistry";
 import { useAguiComponent } from "@/stores/session/sessions/runtime/aguiComponentStore";
@@ -72,7 +73,7 @@ export function renderCodexTurn({
   if (turn.kind === "boot-error") {
     return (
       <div className="lens-history-boot-error">
-        {turn.error}
+        {humanErrorMessage(turn.error, "Could not start the session.")}
       </div>
     );
   }

@@ -15,13 +15,13 @@ import {
   type ButtonHTMLAttributes,
   type ReactNode,
 } from "react";
-import { FileCode2, FileImage, FileText, FileX2, Folder, Globe, Hash, MessageSquare } from "lucide-react";
+import { Braces, FileCode2, FileImage, FileText, FileX2, Folder, GitCommitHorizontal, Globe, Hash, MessageSquare } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Identicon, StatusRingGlyph } from "@/ui/design/primitives";
 import { ticketStage } from "./ticketStatus";
 import "./chips.css";
 
-export type ChipKind = "question" | "ticket" | "decision" | "discussion" | "channel" | "agent" | "file" | "link";
+export type ChipKind = "question" | "ticket" | "decision" | "discussion" | "channel" | "agent" | "file" | "commit" | "symbol" | "link";
 export type ChipState = "loading" | "done" | "cancelled" | "withdrawn" | "missing";
 
 const ROLE: Record<ChipKind, string> = {
@@ -32,6 +32,8 @@ const ROLE: Record<ChipKind, string> = {
   channel: "channel",
   agent: "agent",
   file: "file",
+  commit: "commit",
+  symbol: "symbol",
   link: "Nexus link",
 };
 
@@ -202,6 +204,14 @@ export function FileMark({ type }: { type: FileMarkType }) {
 
 export function MessageMark() {
   return <MessageSquare className="lens-refchip-icon" aria-hidden="true" strokeWidth={1.75} />;
+}
+
+export function CommitMark() {
+  return <GitCommitHorizontal className="lens-refchip-icon" aria-hidden="true" strokeWidth={1.85} />;
+}
+
+export function SymbolMark() {
+  return <Braces className="lens-refchip-icon" aria-hidden="true" strokeWidth={1.85} />;
 }
 
 // ---- file names ----------------------------------------------------------

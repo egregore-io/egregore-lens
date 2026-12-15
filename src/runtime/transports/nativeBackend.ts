@@ -101,6 +101,13 @@ export async function invokeBackend<T>(
         ) {
           throw new BackendNotAdmittedError(response.label ?? command, response.message);
         }
+        if (response.__lensInvokeResult === false) {
+          throw new Error(
+            typeof response.message === "string" && response.message
+              ? response.message
+              : "The request failed.",
+          );
+        }
         if (response.__lensInvokeResult === true) {
           return response.value;
         }
@@ -110,7 +117,7 @@ export async function invokeBackend<T>(
     return bridge.invoke<T>(command, args);
   }
   if (!hasBackendBridge()) {
-    throw new Error(`Lens backend bridge is not available for ${command}.`);
+    throw new Error("The app backend is unavailable right now.");
   }
   return pyInvoke<T>(command, args);
 }

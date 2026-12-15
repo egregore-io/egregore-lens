@@ -2,7 +2,7 @@
 
 const { randomUUID } = require("node:crypto");
 const { mobileMockups } = require("./mobileMockups.cjs");
-const { resolveMockupRoot } = require("./mockupHostCore.cjs");
+const { resolveMockupRoot, readMockupVersion } = require("./mockupHostCore.cjs");
 const fs = require("node:fs/promises");
 const os = require("node:os");
 const path = require("node:path");
@@ -38,7 +38,7 @@ async function upload({ name, mimeType, base64 }, tempRoot, image) {
 
 // The gateway has admitted this one connection. Its ownership ends on close,
 // including all replay handles, pending preparations and owned local PTYs.
-function createMobileDesktop({ createHost, invoke, tempRoot, sessionsRoot, maxImageBytes }, publish) {
+function createMobileDesktop({ createHost, invoke, tempRoot, sessionsRoot, dataHome, maxImageBytes }, publish) {
   let witness = { generation: 1 };
   const sender = { id: randomUUID(), send: (_, frame) => publish(frame.event, frame.payload) };
   const terminal = createTerminalHandlers({
@@ -62,7 +62,10 @@ function createMobileDesktop({ createHost, invoke, tempRoot, sessionsRoot, maxIm
         case "mockupOpen": {
           const resolved = await resolveMockupRoot(args.filePath);
           if (!resolved || !witness || mobileMockups.size() >= 32) throw new Error("Mock-up unavailable.");
-          const registration = mobileMockups.open({ ...resolved, html: args.html, owner: sender.id });
+          const html = args.review === undefined ? args.html
+            : await readMockupVersion(resolved.file, args.review, invoke, dataHome);
+          if (!witness || mobileMockups.size() >= 32) throw new Error("Mock-up unavailable.");
+          const registration = mobileMockups.open({ ...resolved, html, owner: sender.id });
           return { ...registration, partition: "lens-mobile", scripts: mobileMockups.scripts };
         }
         case "mockupClose":

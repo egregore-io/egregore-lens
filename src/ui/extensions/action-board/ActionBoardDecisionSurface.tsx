@@ -77,7 +77,7 @@ function BoundDecisionDiscussion({ decisionRef, threadRef, contract }: {
   const decision = useDecisionByRef(decisionRef);
   const projectId = decision?.project_id ?? null;
   // The decision's own project: its linked agents, as a task's discussion has.
-  const delivery = useProjectCommentDelivery({ projectId });
+  const delivery = useProjectCommentDelivery({ projectId, decisionAsker: decision?.asker });
   const subject = useMemo<CommentSubjectInput | null>(
     () => decision
       ? { kind: "decision", decisionId: decision.id, alias: decision.ref, title: decision.title, projectId }

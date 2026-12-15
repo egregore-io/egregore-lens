@@ -33,6 +33,8 @@ import type {
 } from "@/ui/extensions/host";
 import { actionDisplayTitle, statusLabel } from "./actionBoardModel";
 import { updateActionBoardItem, writeSelectedActionId } from "./actionBoardStore";
+import { useTicketOwnerDisplay } from "./ticketOwnerNames";
+import { humanActionOwnerLabel } from "@/lib/humanLabels";
 
 /** A refusal in words: the store's own message. */
 const refusalWords = (error: unknown) => (error instanceof Error && error.message ? error.message : "The Action Board refused this.");
@@ -174,7 +176,11 @@ function ActionRow({
   // The row as DISPLAYED: its checkbox carries this visit, scope and ticket.
   const intent = captureBoardIntent(itemScope(item), item.id);
   const title = actionDisplayTitle(item);
-  const agent = actionAgent(item);
+  const ownerDisplay = useTicketOwnerDisplay();
+  const rawAgent = actionAgent(item);
+  const resolved = rawAgent ? ownerDisplay(item.egregoreProjectId, rawAgent) : null;
+  const agent = resolved ? resolved.name : humanActionOwnerLabel(item.owner) || null;
+  const agentTitle = resolved?.title || agent || undefined;
   return (
     <div className="lens-projects-action-row" data-done={completed ? "true" : "false"}>
       <input
@@ -200,10 +206,10 @@ function ActionRow({
         data-stage={stageTone(status, item)}
         title={item.metadata?.waiting_on === "user" ? "Waiting on you" : undefined}
       >
-        {statusLabel(status)}
+        {statusLabel(status, item)}
       </span>
-      <PeekFor openOnClick person={agent ? { name: agent, role: "Owner of this task", projectId: item.egregoreProjectId || null } : undefined}>
-        <span className="lens-projects-action-col">{agent || "—"}</span>
+      <PeekFor openOnClick person={agent && agent !== "Unassigned" ? { name: agent, role: "Owner of this task", projectId: item.egregoreProjectId || null } : undefined}>
+        <span className="lens-projects-action-col" title={agentTitle}>{agent || "—"}</span>
       </PeekFor>
       <span className="lens-projects-act-when">
         {formatRelativeTime(item.updatedAt)}
@@ -234,7 +240,7 @@ function groupActionsByProject(
     const group = groups.get(key) ?? {
       id: key,
       projectId: projectId || null,
-      label: project?.name ?? (projectId ? item.project || projectId : "Unassigned"),
+      label: project?.name ?? (projectId ? (item.project && item.project !== projectId ? item.project : "Unknown project") : "Unassigned"),
       color: project?.color || "var(--lens-accent)",
       items: [],
     };
@@ -255,10 +261,10 @@ function stageTone(status: PersistedActionItem["status"], item: PersistedActionI
 }
 
 function actionAgent(item: PersistedActionItem): string | null {
-  if (item.assignee?.type === "profile" || item.assignee?.type === "squad") {
-    return item.assignee.id || null;
+  if (item.assignee?.id) {
+    return item.assignee.id;
   }
-  return item.owner || null;
+  return null;
 }
 
 function ActionsWidgetDisabled() {

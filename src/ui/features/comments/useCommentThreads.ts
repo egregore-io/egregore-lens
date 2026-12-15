@@ -33,6 +33,7 @@
 // answer recorded and kept per comment for its row. Nothing is retried,
 // frozen, admitted or retargeted here; delivery is Nexus's job.
 import { useCallback, useEffect, useReducer, useRef } from "react";
+import { humanErrorMessage } from "@/lib/humanErrors";
 import type { CommentDelivery } from "@/ports/comments/CommentDeliveryPort";
 import {
   CommentsPortError,
@@ -365,8 +366,7 @@ export function contained<T>(run: () => Promise<T>): Promise<T> {
 
 export function failure(error: unknown): CommentsPortError {
   if (error instanceof CommentsPortError) return error;
-  const message =
-    error instanceof Error && error.message ? error.message : String(error || "unknown error");
+  const message = humanErrorMessage(error, "Something went wrong. Please try again.");
   return new CommentsPortError("failed", message);
 }
 
@@ -1177,7 +1177,7 @@ export function useCommentThreads(
           addressing,
         });
       } catch (error) {
-        const words = error instanceof Error && error.message ? error.message : "Lens could not send it.";
+        const words = humanErrorMessage(error, "Lens could not send it.");
         outcomes = addressing.recipients.map(({ target, role }) => ({ label: target.label, role, ok: false, error: words }));
       }
       // The stored rows (who it went to, Nexus's answer) are read again for the row.

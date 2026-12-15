@@ -518,6 +518,7 @@
   /* ------------------------------------------------------------------ */
 
   .lens-board-triage {
+    container: triage / inline-size;
     padding-block: var(--lens-space-2) var(--lens-space-8);
   }
 
@@ -687,6 +688,52 @@
     color: var(--lens-danger);
   }
 
+  /* Narrow / 390px triage rows: keep the ticket title full-width on its own
+     line so metadata chips (ref, project, due date, avatar) never squeeze it
+     out of view. */
+  @container triage (max-width: 520px) {
+    .lens-board-triage:not([data-phone-list]) .lens-board-triage-row:not(.lens-abl-row) {
+      height: auto;
+      flex-wrap: wrap;
+      row-gap: var(--lens-space-1);
+      column-gap: var(--lens-space-2);
+      padding: var(--lens-space-2) var(--lens-space-3);
+    }
+
+    .lens-board-triage:not([data-phone-list]) .lens-board-triage-row:not(.lens-abl-row) > * {
+      order: 3;
+    }
+
+    .lens-board-triage:not([data-phone-list]) .lens-board-triage-row:not(.lens-abl-row) > .lens-board-triage-status {
+      order: 1;
+    }
+
+    .lens-board-triage:not([data-phone-list]) .lens-board-triage-row:not(.lens-abl-row) > .lens-board-ref-column {
+      order: 2;
+      margin-inline-end: auto;
+    }
+
+    .lens-board-triage:not([data-phone-list]) .lens-board-triage-row:not(.lens-abl-row) > .lens-board-triage-project {
+      max-inline-size: 9rem;
+    }
+
+    .lens-board-triage:not([data-phone-list]) .lens-board-triage-row:not(.lens-abl-row) > .lens-board-triage-due {
+      min-inline-size: 0;
+    }
+
+    .lens-board-triage:not([data-phone-list]) .lens-board-triage-row:not(.lens-abl-row) > .lens-board-triage-title {
+      order: 10;
+      flex: 1 0 100%;
+      inline-size: 100%;
+      display: -webkit-box;
+      -webkit-line-clamp: 2;
+      -webkit-box-orient: vertical;
+      white-space: normal;
+      overflow-wrap: anywhere;
+      font-weight: 500;
+    }
+  }
+
   .lens-board-priority {
     display: inline-flex;
     align-items: flex-end;
@@ -722,13 +769,8 @@
 
   .lens-board-priority-urgent {
     align-items: center;
-    border-radius: var(--lens-radius-xs);
-    background: var(--lens-warning);
-    color: var(--lens-bg-primary);
     block-size: 14px;
-    font-size: var(--lens-text-micro);
-    font-weight: 700;
-    line-height: 1;
+    color: var(--lens-danger);
   }
 
   .lens-board-list-wrap {

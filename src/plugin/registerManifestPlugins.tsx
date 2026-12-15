@@ -2269,6 +2269,9 @@ function makeLazyProjectIntegration(
         label: integration.fleet.label,
       })
     : undefined;
+  const pageComponents = integration.pageComponents?.map(({ id, version, source }) =>
+    Object.freeze({ id, version, source }),
+  );
   const projectTab = integration.projectTab
     ? Object.freeze({ label: integration.projectTab.label })
     : undefined;
@@ -2346,6 +2349,7 @@ function makeLazyProjectIntegration(
     ...(fleetDeclaration
       ? {
           fleetDeclaration,
+          ...(pageComponents ? { pageComponents: Object.freeze(pageComponents) } : {}),
           fleet: makeLazyProjectFleet(manifest, integration.id, entries),
           // Comment delivery goes only to the declared Fleet kinds.
           commentDelivery: makeLazyCommentDelivery(manifest, integration.id, entries, fleetDeclaration.kinds),
@@ -3123,6 +3127,7 @@ export function registerManifestPlugins(options?: {
               listed: surface.listed,
               preferredSlot: surface.slot,
               preferredChrome: surface.chrome,
+              railBehavior: surface.railBehavior,
               regionClaim: surface.regionClaim,
               companionOf: surface.companionOf,
               restorableParams: surface.restorableParams,

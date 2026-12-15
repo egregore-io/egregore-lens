@@ -28,7 +28,7 @@ export function ProjectMetricsSection({ sessionCount, onStatistics }: { onStatis
         <ChevronDown aria-hidden="true" className="lens-projects-metrics-chevron" />
       </button>
       <ProjectMetricsFigures id={bodyId} hidden={!open} sessionCount={sessionCount} />
-      {open && onStatistics && <Button variant="quiet" onClick={onStatistics}>Project statistics ↗</Button>}
+      {open && onStatistics && <Button variant="quiet" onClick={onStatistics}>Project statistics</Button>}
     </section>
   );
 }

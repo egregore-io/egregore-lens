@@ -10,7 +10,7 @@ import tempfile
 
 PACKAGE = Path(__file__).resolve().parent
 MODULES = ("loop_companion", "nexus_loops", "nexus_loops_fallback", "nexus_loops_systemd",
-           "nexus_loops_runner")
+           "nexus_loops_runner", "nexus_sdk_jobs")
 SERVICE = "lens-nexus-loops-companion.service"
 DROPIN = "70-lens-nexus-loops.conf"
 OWNER = "# Installed by the Nexus Loops companion\n"

@@ -337,3 +337,51 @@ it("repositions an earlier disjoint observation when a partial replay supplies i
   store.seed("Bravo", [], false, store.getSnapshot("Bravo").revision, undefined, false, ["a", "b", "c", "d"]);
   expect(ids(store)).toEqual(["a", "b", "c", "d"]);
 });
+
+it("keeps older observed prefix rows before shared anchors when tailOrder omits them", () => {
+  const store = new NexusSessionStreamStore();
+  // Incoming live tail has older prefix [p1, p2] followed by shared [s1, s2, s3],
+  // while a bounded backend tailOrder only covers [s1, cached-mid, s2, s3].
+  // Omitted prefix rows must stay ahead of s1 instead of being appended after s3.
+  const incoming = ["p1", "p2", "s1", "s2", "s3"].map((id) => row(id));
+  store.seed("Bravo", [row("s1"), row("cached-mid"), row("s2"), row("s3")], false);
+  store.seed(
+    "Bravo",
+    incoming,
+    false,
+    store.getSnapshot("Bravo").revision,
+    undefined,
+    false,
+    ["s1", "cached-mid", "s2", "s3"],
+  );
+  expect(ids(store)).toEqual(["p1", "p2", "s1", "cached-mid", "s2", "s3"]);
+});
+
+it("self-heals an already inverted retained tail when partial tailOrder omits prefix rows", () => {
+  const store = new NexusSessionStreamStore();
+  // Cold seed with partial tailOrder previously produced [s1, s2, p1, p2].
+  store.seed("Bravo", ["s1", "s2", "p1", "p2"].map((id) => row(id)), false);
+  expect(ids(store)).toEqual(["s1", "s2", "p1", "p2"]);
+  const incoming = ["p1", "p2", "s1", "s2"].map((id) => row(id));
+  store.seed(
+    "Bravo",
+    incoming,
+    false,
+    store.getSnapshot("Bravo").revision,
+    undefined,
+    false,
+    ["s1", "s2"],
+  );
+  expect(ids(store)).toEqual(["p1", "p2", "s1", "s2"]);
+});
+
+it("preserves omitted prefix and interior rows in applyBatch with partial observedOrder", () => {
+  const store = new NexusSessionStreamStore();
+  store.seed("Bravo", [row("s1"), row("s2")], false);
+  const incoming = ["p1", "s1", "mid", "s2", "after"].map((id) => row(id));
+  store.applyBatch(
+    incoming.map((r) => ({ session: "Bravo", op: "upsert" as const, row: r })),
+    { session: "Bravo", rowIds: ["s1", "s2"] },
+  );
+  expect(ids(store)).toEqual(["p1", "s1", "mid", "s2", "after"]);
+});

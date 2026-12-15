@@ -100,6 +100,7 @@ function setup(options?: {
       gateway: GATEWAY,
       agentId: LANE.agentId,
       runtimeSessionId: LANE.sessionId,
+      sourceGeneration: "gen-1",
       ...payload,
     });
   };
@@ -132,11 +133,12 @@ function setup(options?: {
 }
 
 describe("Immediate send and clear-on-accept/deliver (no stuck Dispatching)", () => {
-  it("clears a completed nativeQueued prompt immediately without waiting for native_submissions correlation", async () => {
+  it("keeps a completed nativeQueued prompt mirrored in the queue until native submission retires it", async () => {
     const { ui, emit, flush, openSession } = setup();
     const unobserve = await openSession();
 
-    // Agent is mid-turn; Owner sends from Lens, then Nexus marks the command completed with nativeQueued: true.
+    // Agent is mid-turn; Owner sends from Lens, then Nexus marks the command completed with nativeQueued: true
+    // because the headed harness (e.g. Claude) queued it inside its own TUI input queue.
     emit({ op: "turn_active", turnActive: true });
     ui.markQueueSaving("triage", "first message while working", "cm-1", LANE);
     emit({
@@ -157,14 +159,20 @@ describe("Immediate send and clear-on-accept/deliver (no stuck Dispatching)", ()
     });
     await flush();
 
-    // Even though native_submissions returns matched: [], completed must clear immediately.
+    // T-1458: must remain mirrored in queueProjection as native_queued (and NOT injected as Sent in transcript)
+    // until the agent's TUI actually submits it.
     const proj = ui.queueProjection("triage", LANE);
-    expect(proj.messages).toHaveLength(0);
+    expect(proj.messages).toHaveLength(1);
+    expect(proj.messages[0]).toMatchObject({
+      commandId: "cmd-1",
+      content: "first message while working",
+      deliveryEvidence: "native_queued",
+    });
 
     unobserve();
   });
 
-  it("clears completed nativeQueued prompts even when nativeQueue tray is observable and sending", async () => {
+  it("keeps an omitted completed nativeQueued prompt inspectable while observable tray is sending", async () => {
     const { ui, emit, flush, openSession } = setup();
     const unobserve = await openSession();
 
@@ -203,7 +211,12 @@ describe("Immediate send and clear-on-accept/deliver (no stuck Dispatching)", ()
     await flush();
 
     const proj = ui.queueProjection("triage", LANE);
-    expect(proj.messages).toHaveLength(0);
+    expect(proj.messages).toHaveLength(1);
+    expect(proj.messages[0]).toMatchObject({
+      commandId: "cmd-2",
+      content: "second message",
+      deliveryEvidence: "native_queued",
+    });
 
     unobserve();
   });

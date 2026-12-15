@@ -13,7 +13,7 @@ import {
 import { cn } from "@/lib/utils";
 import { formatRelativeTime } from "@/ui/design/utils/relativeTime";
 import type { ActionItemManualUpdateKind, ActionItemUpdateKind } from "@/runtime/types/projects";
-import { ownerChangeText, type ActionItem } from "./actionBoardModel";
+import { formatUpdateSummary, type ActionItem } from "./actionBoardModel";
 import { useTicketOwnerDisplay } from "./ticketOwnerNames";
 
 export interface UpdateKindSpec {
@@ -118,7 +118,7 @@ export function ActionItemLatestUpdateMark({
   if (!latest) return null;
   const spec = updateKindSpec(latest.kind);
   const age = formatRelativeTime(latest.createdAt);
-  const body = ownerChangeText(latest.kind, latest.body.trim(), (id) => ownerDisplay(item.egregoreProjectId, id)).text;
+  const body = formatUpdateSummary(latest.kind, latest.body.trim(), (id) => ownerDisplay(item.egregoreProjectId, id), item).text;
   const parts = [spec.label, body, age].filter(Boolean);
   const tooltip = parts.join(" · ");
   const Icon = spec.Icon;

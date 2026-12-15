@@ -12,6 +12,7 @@
 //   createNerveHomeApi({ readProjectSections, addProjectSection,
 //     listProjectPageTemplates, createProjectPage, listProjectPageReads })
 import { createContext, createElement, useContext, useEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from "react";
+import { LENS_PROJECTS_REFRESH_EVENT } from "@/lib/protocol";
 import {
   addProjectSection,
   createProjectPage,
@@ -21,7 +22,7 @@ import {
   readProjectSections,
   type ProjectDocSummary,
 } from "@/ui/extensions/host";
-import { nerveSectionLabel } from "./sections";
+import { SECTION_DEFAULTS, nerveSectionLabel } from "./sections";
 
 // --- A2's host shapes (exact; see lanes/a2-backend.md "Exact host API") -------
 
@@ -201,18 +202,7 @@ export const BUILT_IN_TEMPLATES: readonly NerveTemplate[] = [
   { id: "contract", label: "Contract", description: "What a part of the system promises, and its tests", section: "documents", origin: "built_in" },
 ];
 
-/** The seeded sections, as A2 seeds them: (id, template, icon). */
-const SEEDED: ReadonlyArray<readonly [string, string, string]> = [
-  ["plans", "plan", "compass"],
-  ["specs", "design", "layers"],
-  ["briefs", "brief", "bookOpen"],
-  ["reports", "report-24h", "activity"],
-  ["documents", "note", "bookOpen"],
-  ["decisions", "decision", "check"],
-  ["rcas", "rca", "activity"],
-];
-
-export const SEEDED_SECTIONS: readonly NerveSectionRecord[] = SEEDED.map(([id, template, icon]) => ({
+export const SEEDED_SECTIONS: readonly NerveSectionRecord[] = SECTION_DEFAULTS.map(([id, template, icon]) => ({
   id,
   label: nerveSectionLabel(id),
   template,
@@ -404,6 +394,20 @@ export function useNerveCatalogue(projectId: string | null, revision: number = 0
   const api = useNerveHomeApi();
   const [sections, setSections] = useState<{ projectId: string; rows: readonly NerveSectionRecord[] }>();
   const [templates, setTemplates] = useState<{ projectId: string; rows: readonly NerveTemplate[] }>();
+  const [liveRevision, setLiveRevision] = useState(0);
+  useEffect(() => {
+    if (!projectId) return undefined;
+    const onChanged = (event: Event) => {
+      const detail = ((event as CustomEvent).detail ?? {}) as Record<string, unknown>;
+      const id = detail.id ?? detail.project_id;
+      if (typeof id === "string" && id && id !== projectId) return;
+      if (detail.sections || detail.template_review || detail.doc_kind === "templates" || detail.resync) {
+        setLiveRevision((value) => value + 1);
+      }
+    };
+    window.addEventListener(LENS_PROJECTS_REFRESH_EVENT, onChanged);
+    return () => window.removeEventListener(LENS_PROJECTS_REFRESH_EVENT, onChanged);
+  }, [projectId]);
   useEffect(() => {
     if (!projectId) return;
     let current = true;
@@ -411,7 +415,7 @@ export function useNerveCatalogue(projectId: string | null, revision: number = 0
       if (current) setSections({ projectId, rows });
     });
     return () => { current = false; };
-  }, [api, projectId, revision]);
+  }, [api, projectId, revision, liveRevision]);
   useEffect(() => {
     if (!projectId || !needTemplates) return;
     let current = true;
@@ -419,7 +423,7 @@ export function useNerveCatalogue(projectId: string | null, revision: number = 0
       if (current) setTemplates({ projectId, rows });
     });
     return () => { current = false; };
-  }, [api, projectId, revision, needTemplates]);
+  }, [api, projectId, revision, liveRevision, needTemplates]);
   return {
     sections: sections?.projectId === projectId ? sections.rows : SEEDED_SECTIONS,
     templates: templates?.projectId === projectId ? templates.rows : BUILT_IN_TEMPLATES,
@@ -474,6 +478,20 @@ export function useNerveReadReceipts(
   const api = useNerveHomeApi();
   const [state, setState] = useState<{ key: string; read: ReadonlyMap<string, NervePageRead> | null } | null>(null);
   const epoch = useSyncExternalStore(subscribeReads, () => readsEpoch, () => readsEpoch);
+  const [liveEpoch, setLiveEpoch] = useState(0);
+  useEffect(() => {
+    if (!projectId) return undefined;
+    const onChanged = (event: Event) => {
+      const detail = ((event as CustomEvent).detail ?? {}) as Record<string, unknown>;
+      const id = detail.id ?? detail.project_id;
+      if (typeof id === "string" && id && id !== projectId) return;
+      if (detail.doc_kind || detail.source_kind || detail.page_read || detail.page_saved || detail.resync) {
+        setLiveEpoch((value) => value + 1);
+      }
+    };
+    window.addEventListener(LENS_PROJECTS_REFRESH_EVENT, onChanged);
+    return () => window.removeEventListener(LENS_PROJECTS_REFRESH_EVENT, onChanged);
+  }, [projectId]);
   const key = `${projectId ?? ""}\u0000${revision}`;
   useEffect(() => {
     if (!projectId) return undefined;
@@ -488,7 +506,7 @@ export function useNerveReadReceipts(
     return () => {
       current = false;
     };
-  }, [api, projectId, key, epoch]);
+  }, [api, projectId, key, epoch, liveEpoch]);
   // A receipt changed elsewhere (epoch) reads again under the same key: the last
   // reading stays shown until the new one arrives, so chips and toggle do not blink.
   return state?.key === key ? state.read : null;

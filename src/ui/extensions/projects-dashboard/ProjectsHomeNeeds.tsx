@@ -8,7 +8,7 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import { Archive, ChevronDown, ChevronLeft, ChevronRight, Clock3, KeyRound, MessageSquare, PanelRightOpen, Unplug } from "lucide-react";
+import { Archive, ArrowRight, ChevronDown, ChevronLeft, ChevronRight, Clock3, PanelRightOpen } from "lucide-react";
 import { Chip, PanelSurface, SectionHeader, TicketPresenter } from "@/ui/design/patterns";
 import { Button, IconButton, Identicon } from "@/ui/design/primitives";
 import type { AgentHealthAlert, WaitingAgentRequest } from "@/ports/attention";
@@ -121,11 +121,6 @@ function NeedRow({ row, scope }: { row: ProjectsHomeNeed; scope: Scope }) {
   </ProjectNeedRow>;
 }
 
-const HEALTH_MARKS = {
-  setup: { Icon: KeyRound, label: "Needs setup or sign-in" },
-  unreachable: { Icon: Unplug, label: "Not taking input" },
-};
-
 /**
  * Gate 3 ruling (A-chat.md, T-480): agent health is not its own group. An
  * agent that cannot go on until you fix it sits in the same Needs you card,
@@ -140,21 +135,20 @@ function HealthRows({ alerts, heading }: { alerts: readonly AgentHealthAlert[]; 
       {heading && <NeedsYouGroupHeading kind="agents" count={ordered.length} />}
       <ul className="lens-waiting-rows ph-health-rows" data-testid="needs-you-health">
         {ordered.map((alert) => {
-          const { Icon, label } = HEALTH_MARKS[alert.kind];
+          const { name, seed } = alert.agent;
           return (
             <li key={alert.key} className="lens-waiting-row lens-health-row" data-kind={alert.kind}>
               <div className="lens-waiting-row-header">
-                <div className="lens-waiting-row-toggle lens-health-row-main" title={alert.detail}>
-                  <span className="lens-waiting-kind" data-kind={alert.kind} role="img" aria-label={label} title={label}>
-                    <Icon aria-hidden="true" />
+                <div className="lens-waiting-row-toggle lens-health-row-main" title={alert.detail ?? alert.title}>
+                  <span className="ph-manager"><Identicon seed={seed ?? name} />{name}</span>
+                  <span className="ph-health-status">
+                    {alert.kind === "setup" ? "Needs setup or sign-in" : "Not accepting input"}
                   </span>
-                  <span className="lens-waiting-title">{alert.title}</span>
                 </div>
                 {alert.open && (
-                  <Button className="lens-health-row-open" size="xs" variant="outline"
-                    title={`Open ${alert.agent.name}’s lane`} onClick={() => alert.open?.()}>
-                    <MessageSquare aria-hidden="true" />
-                    Open
+                  <Button className="lens-health-row-open" size="sm" variant="outline"
+                    aria-label={`Open ${name}’s lane`} title={`Open ${name}’s lane`} onClick={() => alert.open?.()}>
+                    Open <ArrowRight aria-hidden="true" />
                   </Button>
                 )}
               </div>
@@ -191,6 +185,7 @@ export function ProjectsHomeNeeds({
   const [expanded, setExpanded] = useState(false);
   const [kind, setKind] = useState<keyof typeof needLabels | null>(null);
   const heading = useId();
+  const [queueClosed, setQueueClosed] = useState(false);
   const landing = useWaitingRequestLanding();
   const focusRequest = scope === "queue" && active ? landing : null;
   const requestPrefix = scope + "/request/";
@@ -198,7 +193,10 @@ export function ProjectsHomeNeeds({
     ? focusRequest.key : null;
   useEffect(() => {
     if (!focusRequest) return;
-    if (focusKey) ctx.setOpen(requestPrefix + focusKey, scope);
+    if (focusKey) {
+      setQueueClosed(false);
+      ctx.setOpen(requestPrefix + focusKey, scope);
+    }
     consumeWaitingRequestLanding(focusRequest);
   }, [ctx.setOpen, focusKey, focusRequest, requestPrefix, scope]);
   const entries = new Map(ctx.rows.map((row) => [row.key, row]));
@@ -222,11 +220,19 @@ export function ProjectsHomeNeeds({
   const limit = scope === "queue" && !more ? 6 : matching.length;
   const shown = matching.slice(0, limit);
   const selected = matching.find((row) => scope + "/" + row.key === ctx.open);
-  // Keep permissions, health alerts and pending undo receipts visible at all times.
+  // Automatic summaries must never hide agent requests or pending undo receipts.
   const summarize = summary && scope === "queue" && groups.size > 1 && !unknown
     && !requests.length && !alerts.length && !pending.size;
+  const closed = portfolio && queueClosed && !focusKey;
+  useEffect(() => {
+    if (!total && !alerts.length && !requests.length) setQueueClosed(false);
+  }, [total, alerts.length, requests.length]);
   const collapsed = summarize && !expanded && !filter && !selected;
-  if (portfolio && !all.length && !requests.length && !alerts.length && !pending.size) return null;
+  // Project-specific undo receipts are included in all, even after the item leaves the queue.
+  if (!all.length && !requests.length && !alerts.length) {
+    if (portfolio && !pending.size) return null;
+    if (scope === "card" && !unknown) return null;
+  }
   if (selected && !shown.includes(selected)) shown[shown.length - 1] = selected;
   return (
     <section
@@ -235,7 +241,7 @@ export function ProjectsHomeNeeds({
       aria-label={scope === "card" ? "Needs you in this project" : undefined}
     >
       {portfolio && <PortfolioQueue rows={all} unknown={unknown} count={total + requests.length + alerts.length}
-        heading={heading} selected={selected} />}
+        heading={heading} selected={selected} closed={closed} toggle={() => setQueueClosed(!closed)} />}
       {!portfolio && scope === "queue" && <ProjectNeedHeading id={heading} count={total + requests.length + alerts.length} partial={unknown}
         action={summarize && <Button variant="ghost" size="xs" className="ph-see-all" aria-expanded={!collapsed}
           onClick={() => {
@@ -244,13 +250,16 @@ export function ProjectsHomeNeeds({
             setExpanded(collapsed || !!filter);
             setMore(collapsed || !!filter);
           }}>{collapsed || filter ? "See all" : "Show less"}</Button>} />}
-      <WaitingAgentGroup
-        requests={requests}
-        focusRequest={focusRequest ?? undefined}
-        openKey={focusKey ?? (ctx.open?.startsWith(requestPrefix) ? ctx.open.slice(requestPrefix.length) : null)}
-        onOpenChange={(key) => ctx.setOpen(key ? requestPrefix + key : null, scope)}
-      />
-      <HealthRows alerts={alerts} heading={!requests.length} />
+      {/* Keep unanswered agent drafts mounted while the portfolio is folded. */}
+      <div className="ph-agent-requests" hidden={closed}>
+        <WaitingAgentGroup
+          requests={requests}
+          focusRequest={focusRequest ?? undefined}
+          openKey={focusKey ?? (ctx.open?.startsWith(requestPrefix) ? ctx.open.slice(requestPrefix.length) : null)}
+          onOpenChange={(key) => ctx.setOpen(key ? requestPrefix + key : null, scope)}
+        />
+        <HealthRows alerts={alerts} heading={!requests.length && total > 0} />
+      </div>
       {!portfolio && !!all.length && !collapsed && <NeedsYouGroupHeading kind="decisions" count={total} />}
       {!portfolio && scope === "queue" && groups.size > 1 && <div className="ph-need-kinds" role="group" aria-label="Filter by request">
         {[...groups].map(([key, count]) => <Button key={key} size="xs" variant={filter === key ? "quiet" : "ghost"}
@@ -285,11 +294,11 @@ export function ProjectsHomeNeeds({
   );
 }
 
-function PortfolioQueue({ rows, count, unknown, heading, selected }: {
+function PortfolioQueue({ rows, count, unknown, heading, selected, closed, toggle }: {
+  closed: boolean; toggle(): void;
   rows: ProjectsHomeNeed[]; count: number; unknown: boolean; heading: string; selected?: ProjectsHomeNeed;
 }) {
   const ctx = useNeeds();
-  const [closed, setClosed] = useState(false);
   const pending = new Set(ctx.receipts.map(receipt => receipt.row.key));
   const live = rows.filter(row => !pending.has(row.key));
   const index = Math.max(0, live.findIndex(row => row === selected));
@@ -298,7 +307,7 @@ function PortfolioQueue({ rows, count, unknown, heading, selected }: {
   return <div className="ph-desk">
     {count > 0 && <header className="ph-requests-heading">
       <h2>
-      <button type="button" id={heading} aria-expanded={!closed} onClick={() => setClosed(!closed)}>
+      <button type="button" id={heading} aria-expanded={!closed} onClick={toggle}>
         {closed ? <ChevronRight size={16} /> : <ChevronDown size={16} />}Needs you
         <span>{count}{unknown && "+"}</span>
       </button>

@@ -300,7 +300,7 @@ def backend(monkeypatch):
     async def resolve():
         return BINDING["gateway"], "storage"
     monkeypatch.setattr(result, "_resolve_gateway", resolve)
-    monkeypatch.setattr(result, "_scoped_bearer", lambda _url: "captured-token")
+    monkeypatch.setattr(result, "_configured_bearer", lambda _url: "captured-token")
     # These are SDK/projection tests; actual auth exchange is exercised in
     # test_recording_auth.py. Never substitute a broad credential as fallback.
     async def acquire(_scope, is_current):
@@ -511,7 +511,7 @@ def test_scope_change_during_read_discards_old_result(monkeypatch):
     egregore_nexus = pytest.importorskip("egregore_nexus", reason="optional SDK must be on the test import path")
     instance = backend(monkeypatch)
     def request(request):
-        monkeypatch.setattr(instance, "_scoped_bearer", lambda _url: "replacement-token")
+        monkeypatch.setattr(instance, "_configured_bearer", lambda _url: "replacement-token")
         return httpx.Response(200, json=page(), headers={"x-nexus-agent-id": "a_exact", "x-nexus-session-id": "s_exact"})
     mock_http(monkeypatch, request)
     with pytest.raises(Exception, match="scope changed"):

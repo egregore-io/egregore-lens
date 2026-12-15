@@ -51,7 +51,7 @@ it("never promotes a stored epic or story marker to a ticket type", () => {
   const view = render(<BoardMarks item={{ ...ticket, kind:"epic", labels:["type:story"] }} />);
   expect(screen.getByText("Ticket")).toBeTruthy();
   view.rerender(<BoardMarks item={{ ...ticket, kind:"story", labels:["type:epic", "type:bug"] }} />);
-  expect(screen.getByText("bug")).toBeTruthy();
+  expect(screen.getByText("Bug")).toBeTruthy();
 });
 
 it("shows the current linked reviewer alongside the assignee on both card layouts", () => {
@@ -71,20 +71,20 @@ it("shows the current linked reviewer alongside the assignee on both card layout
 it("presents a single hold once on a card without dropping the reason or standalone mark", () => {
   const item = { ...ticket, activeReview: { ...review, verdict: "HOLD", holdCount: 1, holdReasons: ["missing test"] } };
   const { container, rerender } = render(<><BoardMarks item={item} withProgress /><BoardProgress item={item} card /></>);
-  expect(container.textContent?.match(/HOLD/g)).toHaveLength(1);
-  expect(screen.getByText("missing test")).toBeTruthy();
+  expect(container.textContent?.match(/Held/g)).toHaveLength(1);
+  expect(screen.getByText("Missing test")).toBeTruthy();
   rerender(<BoardMarks item={item} />);
-  expect(screen.getByText("HOLD")).toBeTruthy();
+  expect(screen.getByText("Held")).toBeTruthy();
 });
 
 it("displays projected HOLD counts and reasons, never estimating them from the round number", () => {
   const item = { ...ticket, activeReview: { ...review, holdCount: 3, holdReasons: ["bug", "missing test"] } };
   const view = render(<BoardProgress item={item} />);
-  expect(screen.getByText(/3 HOLDs/)).toBeTruthy();
-  expect(screen.getByText("bug")).toBeTruthy();
-  expect(screen.getByText("missing test")).toBeTruthy();
+  expect(screen.getByText(/3 holds/)).toBeTruthy();
+  expect(screen.getByText("Bug")).toBeTruthy();
+  expect(screen.getByText("Missing test")).toBeTruthy();
   view.rerender(<BoardProgress item={{ ...ticket, activeReview: review }} />);
-  expect(screen.queryByText(/HOLD/)).toBeNull();
+  expect(screen.queryByText(/holds?/i)).toBeNull();
   expect(screen.getByRole("img", {name:/Reviewed \(current\)/})).toBeTruthy();
   view.rerender(<BoardProgress item={{ ...ticket, status:"done", activeReview:review }} />);
   expect(screen.getByRole("img", {name:/Done \(current\)/})).toBeTruthy();

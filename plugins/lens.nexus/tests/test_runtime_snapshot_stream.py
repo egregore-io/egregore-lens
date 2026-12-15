@@ -2,9 +2,14 @@ import asyncio
 import copy
 import json
 from pathlib import Path
+import sys
 
 import pytest
 from aiohttp import web
+
+_PLUGIN_ROOT = str(Path(__file__).resolve().parents[1])
+if _PLUGIN_ROOT not in sys.path:
+    sys.path.insert(0, _PLUGIN_ROOT)
 
 from lens_nexus.config import NexusAuth
 from lens_nexus.transport.runtime_snapshots import RuntimeSnapshotStream
@@ -30,6 +35,7 @@ async def bounded_result(event, task):
         await asyncio.gather(waiter, return_exceptions=True)
 
 
+@pytest.mark.loopback
 def test_actual_socket_hydrates_fences_sequence_and_distinguishes_unavailable():
     async def scenario():
         requests, sent, events = [], [], []
@@ -71,6 +77,7 @@ def test_actual_socket_hydrates_fences_sequence_and_distinguishes_unavailable():
     asyncio.run(scenario())
 
 
+@pytest.mark.loopback
 def test_reconnect_uses_fresh_subscription_and_rehydrates_at_one():
     async def scenario():
         subscriptions, events = [], []
@@ -113,6 +120,7 @@ def test_foreign_gateway_credentials_are_rejected_before_any_connection():
         RuntimeSnapshotStream("http://127.0.0.1:1234", "a", auth=NexusAuth(bearer="foreign", gateway="http://127.0.0.1:5678"))
 
 
+@pytest.mark.loopback
 @pytest.mark.parametrize("fixture_name", ["runtime.last-response-usage.json", "runtime.last-prompt-usage.json"])
 def test_latest_usage_socket_preserves_replaced_samples_and_rejects_unknown_scope(fixture_name):
     fixture = json.loads((Path(__file__).parent / "fixtures" / fixture_name).read_text())

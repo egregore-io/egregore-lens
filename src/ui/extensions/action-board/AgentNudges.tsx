@@ -1,10 +1,13 @@
 import { useEffect, useRef, useState } from "react";
 import { useLensRuntimeOptional } from "../../../runtime";
 import { currentBoardVisit, isBoardVisitCurrent } from "./actionBoardStore";
+import { useTicketOwnerDisplay } from "./ticketOwnerNames";
 
 /** An agent preference, not a pause on the displayed ticket. */
-export function AgentNudges({ agentId }: { agentId: string }) {
+export function AgentNudges({ agentId, projectId }: { agentId: string; projectId?: string | null }) {
   const board = useLensRuntimeOptional()?.actionItems;
+  const ownerDisplay = useTicketOwnerDisplay();
+  const displayName = ownerDisplay(projectId, agentId).name || agentId;
   const [refresh, retry] = useState(0);
   const [snapshot, set] = useState<{ paused: boolean; untilMs: number | null }>();
   const [pending, busy] = useState(false);
@@ -62,5 +65,5 @@ export function AgentNudges({ agentId }: { agentId: string }) {
   return failed ? <p role="alert">Could not confirm idle nudges. <button type="button"
     onClick={() => { fail(false); set(undefined); retry(n => n + 1); }}>Retry</button></p>
     : <button type="button" className="lens-task-chip lens-task-chip-action" disabled={!snapshot || pending}
-      onClick={() => void toggle()}>{snapshot?.paused ? "Resume" : "Pause"} idle nudges for {agentId}</button>;
+      onClick={() => void toggle()}>{snapshot?.paused ? "Resume" : "Pause"} idle nudges for {displayName}</button>;
 }

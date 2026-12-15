@@ -20,6 +20,7 @@ export {
   threadInBlock,
   useFileComments,
   useFileOwnership,
+  useOperatorIdentity,
   useProjectCommentDelivery,
   useRuntimeCommentsPort,
   type FileCommentFocus,

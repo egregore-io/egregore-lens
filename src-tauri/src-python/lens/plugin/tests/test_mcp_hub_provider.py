@@ -470,7 +470,10 @@ async def test_execute_hub_invocation_real_action_board_and_security_controls(
     assert item["origin"] == {"type": "agent", "id": "a_nel_7"}
     assert created["structuredContent"]["createdByAgentName"] == "nel"
     assert json.loads(created["content"][0]["text"])["item"]["id"] == item["id"]
-    assert [(e.type, e.payload) for e in lane_events] == [("board.changed", {"id": item["id"], "created": True})]
+    assert [e.type for e in lane_events] == ["board.changed", "item.created"]
+    assert lane_events[0].payload == {"id": item["id"], "created": True}
+    assert lane_events[1].payload["itemId"] == item["id"]
+    assert lane_events[1].payload["title"] == "Wire dynamic hub provider"
     unsubscribe()
 
     # 3. Remote caller is refused fail-closed before handler runs and audited.

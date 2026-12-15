@@ -1,19 +1,29 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { formatRelativeTime } from "@/ui/design/utils/relativeTime";
-import { PersonChip, DecisionChip, FileChip, MarkdownPathLink, TicketChip } from "@/ui/extensions/host";
+import { ProjectCoverageDoor, PersonChip, DecisionChip, FileChip, MarkdownPathLink, ReferenceText, TicketChip } from "@/ui/extensions/host";
 import { ReportAction } from "../ReportAction";
 import { TicketLinks, documentKind, linkName } from "./BoardLinkPicker";
 import { readActionBoardItems } from "./actionBoardStore";
 import { useLensRuntimeOptional } from "@/runtime";
-import { PRIORITY_LABEL, assigneeLabel, taskType, type ActionItem } from "./actionBoardModel";
-import { TicketActivity } from "./TicketActivity";
+import {
+  PRIORITY_LABEL,
+  assigneeLabel,
+  humanAttributionRuleLabel,
+  humanUiPartLabel,
+  shortSha,
+  taskType,
+  type ActionItem,
+} from "./actionBoardModel";
+import { TicketStage } from "./BoardProgress";
+import { TicketActivityRows } from "./TicketActivity";
 import { TicketReview } from "./TicketReview";
 import { TicketLifecycle } from "./TicketLifecycle";
 import { AgentNudges } from "./AgentNudges";
 import { TicketBuildLink, TicketBuilds, useTicketBuilds } from "./TicketBuilds";
-import { useBoardLinks } from "./ticketHistory";
+import { useBoardActivity, useBoardLinks } from "./ticketHistory";
 import { activeBoardLinks, boardDocumentKind, updateLine } from "./actionBoardListModel";
 import "./ticketPage.css";
+import "./ticketConversation.css";
 
 type Props = {
   item: ActionItem;
@@ -32,7 +42,7 @@ type Props = {
   extensions?: ReactNode;
 };
 
-function StoryParts({item}: {item: ActionItem}) {
+function StoryParts({item, activity}: {item: ActionItem; activity: ReturnType<typeof useBoardActivity>}) {
   const data = item.metadata;
   const links = activeBoardLinks(item);
   const document = (type: string) => links.find(link => boardDocumentKind(link) === type);
@@ -40,6 +50,8 @@ function StoryParts({item}: {item: ActionItem}) {
     (link.metadata.kind === "hold_repro" && item.activeReview && link.toVersion === item.activeReview.roundRef)) &&
     (link.toType === "document" || link.toType === "evidence"));
   const tests = links.filter(link => link.kind === "tested_by" && link.toType === "test_case");
+  const totals = activity.rows.filter(row => row.testTotals)
+    .sort((a,b) => b.timestampMs - a.timestampMs)[0]?.testTotals;
   const extras = [
     ["Bug report", data.bug_report],
     ["Steps to reproduce", data.steps_to_reproduce],
@@ -47,35 +59,59 @@ function StoryParts({item}: {item: ActionItem}) {
     ["Actual", data.actual],
   ];
   return <>
-    {(data.asked_for || data.out_of_scope) && <details>
+    <details>
       <summary>Asked for &amp; scope</summary>
-      {data.asked_for && <p>{data.asked_for}</p>}
-      {data.out_of_scope && <div><h4>Out of scope</h4><p>{data.out_of_scope}</p></div>}
-    </details>}
+      {data.asked_for && <p><ReferenceText text={String(data.asked_for)} code projectId={item.egregoreProjectId || null} /></p>}
+      {data.out_of_scope && <div><h4>Out of scope</h4><p><ReferenceText text={String(data.out_of_scope)} code projectId={item.egregoreProjectId || null} /></p></div>}
+      {!data.asked_for && !data.out_of_scope && <p>No scope recorded.</p>}
+    </details>
     {extras.map(([label, text]) => typeof text === "string" && text.trim()
-      ? <div key={String(label)}><h4>{label}</h4><div style={{whiteSpace:"pre-wrap"}}>{text}</div></div>
+      ? <div key={String(label)}><h4>{label}</h4><div style={{whiteSpace:"pre-wrap"}}><ReferenceText text={text} code projectId={item.egregoreProjectId || null} /></div></div>
       : null)}
+    {!document("design") && !document("mockup") && <div className="ticket-evidence"><small>Design</small>No mock-up linked</div>}
     {[document("design"), document("mockup"), repro].map((link,index) => {
       const path = link?.toRef ?? (index === 2 ? item.activeReview?.repro : null);
       return typeof path === "string" && path.trim() ? <div key={index} className="ticket-evidence">
         <small>{index === 2 ? "Repro" : "Design"}</small>
         {/^https?:\/\//i.test(path) ? <MarkdownPathLink href={path}>{path}</MarkdownPathLink> :
-          <FileChip path={path} written={path} label={path.split("/").pop() || path}
+          <FileChip path={path} written={path} label={index === 1 ? "Mock-up" : path.split("/").pop() || path}
             documentKind={index === 2 ? "repro" : index === 1 ? "mockup" : undefined}/>}
         {index !== 2 && link?.toVersion && <small>@ {link.toVersion}</small>}
       </div> : null;
     })}
-    {tests.length > 0 && <div><h4>Tests</h4>{tests.map(link => <div key={link.id}>
-      <span>{link.toRef}</span>{link.toVersion && <small> @ {link.toVersion}</small>}
-    </div>)}</div>}
+    <div><h4>Tests</h4>
+      {totals ? <p>{totals.passed} passed · {totals.failed} failed</p> :
+          !tests.length && <small>No test results recorded</small>}
+      {tests.map(link => <div key={link.id}>
+        <span>{link.toRef}</span>{link.toVersion && <small> @ {link.toVersion}</small>}
+      </div>)}
+    </div>
   </>;
 }
 
-function LinkedWork({ item, related }: {item: ActionItem; related: ReactNode}) {
+function formatWorkProvenance(meta: Record<string, unknown>): string {
+  const parts: string[] = [];
+  const agent = typeof meta.agentName === "string" && meta.agentName.trim()
+    ? meta.agentName.trim()
+    : typeof meta.agentId === "string" && meta.agentId.trim()
+      ? meta.agentId.trim()
+      : "";
+  if (agent) parts.push(agent);
+  if (typeof meta.harness === "string" && meta.harness.trim()) parts.push(meta.harness.trim());
+  if (typeof meta.model === "string" && meta.model.trim()) parts.push(meta.model.trim());
+  return parts.join(" · ");
+}
+
+function LinkedWork({ item, related, buildsLink }: {item: ActionItem; related: ReactNode; buildsLink: ReactNode}) {
   const { rows, error, refresh } = useBoardLinks(item.id);
-  const remove = useLensRuntimeOptional()?.actionItems?.removeBoardLink;
+  const actionItems = useLensRuntimeOptional()?.actionItems;
+  const remove = actionItems?.removeBoardLink;
+  const reattribute = actionItems?.reattributeBoardLink;
   const [pending, setPending] = useState<string>();
   const [failed, setFailed] = useState<string>();
+  const [movingLinkId, setMovingLinkId] = useState<string | null>(null);
+  const [moveTargetRef, setMoveTargetRef] = useState("");
+  const [moveError, setMoveError] = useState<string | null>(null);
   async function unlink(linkId: string, auto: boolean) {
     if (!remove || pending) return;
     setFailed(undefined);
@@ -90,6 +126,30 @@ function LinkedWork({ item, related }: {item: ActionItem; related: ReactNode}) {
       setPending(undefined);
     }
   }
+  async function submitReattribute(linkId: string) {
+    const cleanTarget = moveTargetRef.trim().toUpperCase();
+    if (!reattribute || pending || !cleanTarget) return;
+    setMoveError(null);
+    setPending(linkId);
+    try {
+      const res = await reattribute({
+        linkId,
+        toItemRef: cleanTarget,
+        fromItemRef: item.ref || item.id,
+      });
+      if (res.ok) {
+        setMovingLinkId(null);
+        setMoveTargetRef("");
+        refresh();
+      } else {
+        setMoveError(res.message || "Could not move this link.");
+      }
+    } catch {
+      setMoveError("Could not move this link.");
+    } finally {
+      setPending(undefined);
+    }
+  }
   const links = rows.filter(row => row.state !== "pruned" && row.state !== "removed" &&
     (row.fromId === item.id || row.kind === "decides" || (row.toType === "item" && row.toRef === item.id)));
   const decisions = links.filter(row => row.kind === "decides" || row.toType === "decision");
@@ -100,8 +160,10 @@ function LinkedWork({ item, related }: {item: ActionItem; related: ReactNode}) {
   function renderLink(row: typeof links[number]) {
     const outgoing = row.fromId === item.id;
     const target = outgoing ? row.toRef : row.fromId;
-    const ref = row.toType === "item" && !decisions.includes(row)
-      ? readActionBoardItems().find(t => t.id === target)?.ref || target : target;
+    const matchedTicket = row.toType === "item" && !decisions.includes(row)
+      ? readActionBoardItems().find(t => t.id === target) : undefined;
+    const ref = matchedTicket?.ref || target;
+    const unresolvedBoardId = row.toType === "item" && !matchedTicket?.ref && /^board-/i.test(target);
     const meta = row.metadata ?? {};
     const docKind = meta.docKind ?? meta.docType;
     const inverse: Record<string,string> = {parent_of: "sub_task_of", blocks: "blocked_by",
@@ -112,6 +174,10 @@ function LinkedWork({ item, related }: {item: ActionItem; related: ReactNode}) {
     const rule = row.rule ?? meta.rule;
     const docState = row.docState ?? meta.docState;
     const state = docState === "draft" ? "Draft" : docState === "complete" ? "Complete" : null;
+    const provenance = kind === "implemented_in" ? formatWorkProvenance(meta) : "";
+    const canMove = Boolean(reattribute && outgoing && kind === "implemented_in");
+    const displayRef = shortSha(ref);
+    const displayVersion = row.toVersion ? shortSha(row.toVersion) : null;
     return <div className="ticket-link" key={row.id}>
       <span>{linkName(typeof docKind === "string" ? docKind : kind === "implemented_in" ? row.toType : kind)}</span>
       {/^D-\d+$/.test(ref) ? <DecisionChip alias={ref}/> :
@@ -119,27 +185,46 @@ function LinkedWork({ item, related }: {item: ActionItem; related: ReactNode}) {
         row.toType === "url" ? <MarkdownPathLink href={ref}>{label}</MarkdownPathLink> :
         ["file","document","path","mockup","doc"].includes(row.toType) ? <FileChip path={ref} written={ref} label={label}
           documentKind={documentKind(docKind)}/> :
-        <code>{ref}</code>}
-      {row.toVersion && <small>@ {row.toVersion}</small>}
-      {auto && <small title={typeof rule === "string" && rule ? "Auto-linked via " + rule : "Auto-linked"}>auto</small>}
+        unresolvedBoardId ? <span>{typeof meta.label === "string" && meta.label.trim() ? meta.label.trim() : "Linked ticket"}</span> :
+        <code title={displayRef !== ref ? ref : undefined}>{displayRef}</code>}
+      {displayVersion && <small title={displayVersion !== row.toVersion ? row.toVersion ?? undefined : undefined}>@ {displayVersion}</small>}
+      {provenance && <small className="ticket-link-provenance">{provenance}</small>}
+      {auto && <small title={humanAttributionRuleLabel(rule)}>auto</small>}
       {(row.origin ?? meta.origin) === "manual" && <small>manual</small>}
       {state && <small>{state}</small>}
+      {canMove && movingLinkId !== row.id &&
+        <button type="button" className="ticket-reattribute-btn" disabled={!!pending}
+          aria-label={"Move " + ref + " to another ticket"}
+          title="Move this git work link to another ticket"
+          onClick={() => { setMovingLinkId(row.id); setMoveTargetRef(""); setMoveError(null); }}>Move…</button>}
       {remove && outgoing && (row.removable ?? meta.removable) === true &&
         <button type="button" className="ticket-unlink" disabled={!!pending}
           aria-label={(auto ? "Remove auto-link to " : "Remove link to ") + ref}
           title={auto ? "Remove and prevent automatic re-linking" : "Remove link"}
           onClick={() => void unlink(row.id, auto)}>{pending === row.id ? "…" : "×"}</button>}
+      {canMove && movingLinkId === row.id &&
+        <form className="ticket-reattribute-form" onSubmit={(ev) => { ev.preventDefault(); void submitReattribute(row.id); }}>
+          <input type="text" value={moveTargetRef} placeholder="T-1234"
+            aria-label={"Target ticket for " + ref}
+            onChange={(ev) => setMoveTargetRef(ev.target.value)} />
+          <button type="submit" disabled={!!pending || !moveTargetRef.trim()}>{pending === row.id ? "…" : "Move"}</button>
+          <button type="button" disabled={!!pending}
+            onClick={() => { setMovingLinkId(null); setMoveTargetRef(""); setMoveError(null); }}>Cancel</button>
+          {moveError && <small role="alert">{moveError}</small>}
+        </form>}
       {failed === row.id && <small role="alert">Could not remove this link.</small>}
     </div>;
   }
-  const facts = [["Repository",item.repo],["Branch",item.branch],["Pull request",item.linkedPullRequest],["Issue",item.linkedIssue],["Run",item.runId]].filter(([,v]) => v);
+  const facts = [["Repository",item.repo],["Branch",item.branch],["Pull request",item.linkedPullRequest],["Issue",item.linkedIssue]].filter(([,v]) => v);
   return <>
     <TicketLinks.Provider value={{rows: associations, render: renderLink}}>{related}</TicketLinks.Provider>
     {error && <p role="alert">{error} <button type="button" onClick={refresh}>Retry</button></p>}
-    <details className="ticket-decisions"><summary>Decisions <small>{decisions.length}</small></summary>
+    <details className="ticket-decisions"><summary>Decisions</summary>
       {decisions.length ? decisions.map(renderLink) : <p>No linked decisions</p>}
     </details>
-    <details className="ticket-work"><summary>Work &amp; tests <small>{facts.length + work.length + Number(!!item.linkedFile)}</small></summary>
+    <details className="ticket-work"><summary>Work &amp; tests</summary>
+      {buildsLink}
+      {item.egregoreProjectId && <ProjectCoverageDoor scope={{ project_id: item.egregoreProjectId, ticket_id: item.id }} />}
       {facts.map(([label,value]) => <div key={label} className="ticket-link"><span>{label}</span><code>{value}</code></div>)}
       {item.linkedFile && <FileChip path={item.linkedFile} written={item.linkedFile} label={item.linkedFile.split("/").pop() || item.linkedFile}/>}
       {work.map(renderLink)}
@@ -156,44 +241,64 @@ export function TicketPage({item, hasChildren, ownerName, project, track, manage
   const builds = useTicketBuilds(item.ref);
   const buildsButton = useRef<HTMLButtonElement>(null);
   const hasBuilds = builds !== null;
-  const tabs = hasBuilds ? ["Brief","Review","Activity","Builds"] : ["Brief","Review","Activity"];
+  const tabs = ["Brief","Review","Activity"];
+  const activity = useBoardActivity(item.id);
   useEffect(() => { select("Brief"); }, [item.id, threadRequest, editing]);
   useEffect(() => {
     if (tab === "Builds" && !hasBuilds) select("Brief");
   }, [tab, hasBuilds]);
-  const current = editing || !tabs.includes(tab) ? "Brief" : tab;
+  useEffect(() => {
+    if (tab === "Builds") {
+      buildsButton.current?.focus();
+      buildsButton.current?.scrollIntoView?.({ block: "start", inline: "nearest" });
+    }
+  }, [tab]);
+  const current = editing || (tab === "Builds" ? !hasBuilds : !tabs.includes(tab)) ? "Brief" : tab;
   const review = item.activeReview;
   const latest = updateLine(item);
   const person = (name: string) => <PersonChip name={name} projectId={item.egregoreProjectId || null} />;
+  const type = taskType(item) ?? item.labels.find(label => /^(bug|feature|improvement|chore)$/i.test(label));
+  const owner = ownerName || assigneeLabel(item.assignee);
+  const kind = item.idea ? "Idea" : item.parent_id ? "Sub-task" : hasChildren ? "Story" : "Ticket";
   const fields: [string, ReactNode][] = [
-    ["Owner", ownerName ? person(ownerName) : assigneeLabel(item.assignee) || "Unassigned"],
+    ["Owner", owner ? person(owner) : "Unassigned"],
     ["Reviewed by", review?.reviewerId ? person(review.reviewerId) : "—"],
-    ["Priority", PRIORITY_LABEL[item.priority]], ["Type", item.idea ? "Idea" : item.parent_id ? "Sub-task" : hasChildren ? "Story" : taskType(item) || "Ticket"],
-    ["Project", project || item.project || "—"], ["Track", track || "—"], ["PM", manager ? person(manager) : "—"],
-    ["Asked for", item.metadata.asked_for], ["Due", item.dueDate], ["UI part",item.metadata.ui_part],
+    ["Kind", type ? kind + " · " + type[0].toUpperCase() + type.slice(1) : kind],
+    ["Priority", PRIORITY_LABEL[item.priority]],
+    ["UI part", humanUiPartLabel(item.metadata.ui_part)],
+    ["Project", (project ?? item.project) || "—"], ["Track", track || "—"], ["PM", manager ? person(manager) : "—"],
+    ["Due", item.dueDate],
   ];
   return <div className="ticket-page">
     <div className="ticket-layout">
       <div className="ticket-main">
         <nav className="ticket-tabs" aria-label="Ticket sections">
-          {tabs.map(name => <button type="button" key={name} ref={name === "Builds" ? buildsButton : null} aria-pressed={current===name}
+          {tabs.map(name => <button type="button" key={name} aria-pressed={(current === "Builds" ? "Activity" : current) === name}
             disabled={editing && name!=="Brief"} onClick={()=>select(name)}>{name}</button>)}
         </nav>
         <div className="ticket-brief" hidden={current!=="Brief"}>
-          <section className="ticket-story"><h3>Story</h3>{story}<StoryParts item={item}/></section>
-          {subtasks}
+          <section className="ticket-story"><h3>Story</h3>{story}<StoryParts item={item} activity={activity}/></section>
+          {subtasks ?? <div className="ticket-subtasks">Subtasks · 0</div>}
           {comments}
         </div>
         {current==="Review" && <TicketReview item={item}/>}
-        {current==="Activity" && <TicketActivity item={item}/>}
+        {current==="Builds" && hasBuilds &&
+          <button type="button" ref={buildsButton} aria-pressed={true}
+            onClick={() => select("Activity")}>Builds</button>}
+        {current==="Activity" && <TicketActivityRows item={item} activity={activity}/>}
+        <div hidden={current!=="Activity"}>
+          {!editing && <ReportAction key={item.id} target={{ itemId: item.id }} />}
+          {!editing && <TicketLifecycle key={JSON.stringify([item.id, item.updatedAt, item.status, item.assignee.id, item.egregoreProjectId])} item={item}/>}
+          {extensions}
+        </div>
         {current==="Builds" && builds !== null && <TicketBuilds builds={builds}/>}
       </div>
       <aside className="ticket-aside" aria-label="Ticket details">
         <section><h3>Ticket details</h3>
-          {!editing && <ReportAction key={item.id} target={{ itemId: item.id }} />}
-          {!editing && <TicketLifecycle key={JSON.stringify([item.id, item.updatedAt, item.status, item.assignee.id, item.egregoreProjectId])} item={item}/>}
+          <TicketStage item={item}/>
           <dl>{fields.map(([key,val]) => val ? <div key={String(key)}><dt>{key}</dt><dd>{val}</dd></div> : null)}</dl>
           {latest && item.latestUpdate && <small>Latest update · {latest} · {formatRelativeTime(item.latestUpdate.createdAt)}</small>}
+          <div className="ticket-full-title"><small>Full title</small><p>{item.title}</p></div>
           {!editing && item.assignee.type === "profile" && item.assignee.id &&
             <AgentNudges key={item.assignee.id} agentId={item.assignee.id} />}
           {!item.egregoreProjectId && !manager && <p>
@@ -202,14 +307,10 @@ export function TicketPage({item, hasChildren, ownerName, project, track, manage
               onClick={onLinkProject}>Link to project</button>}
           </p>}
         </section>
-        {builds && !editing && current !== "Builds" &&
-          <TicketBuildLink builds={builds} open={() => {
-            select("Builds");
-            buildsButton.current?.focus();
-            buildsButton.current?.scrollIntoView?.({ block: "start", inline: "nearest" });
-          }} />}
-        <LinkedWork key={item.id} item={item} related={related}/>
-        {extensions}
+        <LinkedWork key={item.id} item={item} related={related} buildsLink={
+          builds && !editing && current !== "Builds" &&
+            <TicketBuildLink builds={builds} open={() => select("Builds")} />
+        } />
       </aside>
     </div>
   </div>;

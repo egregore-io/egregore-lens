@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef, useState, useSyncExternalStore } from "react";
 import { ArrowLeft, ChevronRight, Cpu, Mic, RefreshCw, Server, Smartphone } from "lucide-react";
+import { humanErrorMessage } from "@/lib/humanErrors";
 import { VoiceSettings } from "./VoiceSettings";
 import type { NexusUi } from "../runtime";
 import { useNexusSnapshot } from "../hooks";
@@ -225,7 +226,7 @@ export function NexusSettingsView({
       await ui.runAgentLifecycleAction!(member, "restart");
     } catch (err) {
       setLifecycleError(
-        err instanceof Error ? err.message : "Could not restart agent.",
+        humanErrorMessage(err, "Could not restart agent."),
       );
     }
   };

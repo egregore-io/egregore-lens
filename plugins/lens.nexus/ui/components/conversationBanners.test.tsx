@@ -82,6 +82,8 @@ async function mountConversation(options: {
   let fleet: NexusRuntime[] = [];
   let watchId: string | undefined;
   let consumeWatch: ((event: unknown) => void) | undefined;
+  let consumeSessionStream: ((event: unknown) => void) | undefined;
+  let transcriptSeq = 0;
   const ctx = {
     backend: {
       invoke: vi.fn(async (verb: string, args?: { watchId?: string }) => {
@@ -135,6 +137,12 @@ async function mountConversation(options: {
     },
     events: {
       on: (channel: string, handler: (event: unknown) => void) => {
+        if (channel === "session-stream") {
+          consumeSessionStream = handler;
+          return Object.assign(() => {
+            consumeSessionStream = undefined;
+          }, { ready: Promise.resolve() });
+        }
         if (channel !== "runtime-snapshot" || !options.lifecycle) return () => {};
         consumeWatch = handler;
         return Object.assign(() => {
@@ -192,6 +200,22 @@ async function mountConversation(options: {
     },
     setHistoryError: (next: string | null) => {
       currentHistoryError = next;
+    },
+    pushTranscriptUpdate: async () => {
+      expect(consumeSessionStream).toBeTypeOf("function");
+      transcriptSeq += 1;
+      await act(async () => {
+        consumeSessionStream!({
+          op: "transcript_updated",
+          session: "one",
+          laneKey: ui.sessionLaneKey("one", authority),
+          agentId: authority.agentId,
+          runtimeSessionId: authority.sessionId,
+          gateway: "http://gateway",
+          latestSeq: transcriptSeq,
+        });
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      });
     },
   };
 }
@@ -316,50 +340,38 @@ describe("mounted Nexus Conversation banners", () => {
   });
 
   it("dismisses recording warning and reappears on a distinct warning or after recovery", async () => {
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const mounted = await mountConversation({ warning: "retained predecessor" });
 
     expect(screen.getByTestId("recording-warning-banner")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Dismiss recording warning" }));
     expect(screen.queryByTestId("recording-warning-banner")).toBeNull();
 
-    // Another poll with the exact same warning stays dismissed.
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(2_000);
-    });
+    // Another refresh with the exact same warning stays dismissed.
+    await mounted.pushTranscriptUpdate();
     expect(screen.queryByTestId("recording-warning-banner")).toBeNull();
 
     // A genuinely different warning reappears.
     mounted.setWarning("disk full");
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(2_000);
-    });
+    await mounted.pushTranscriptUpdate();
     expect(screen.getByTestId("recording-warning-banner").textContent).toContain("disk full");
 
     // Dismissing then recovering (null) allows a later recurrence to reappear.
     fireEvent.click(screen.getByRole("button", { name: "Dismiss recording warning" }));
     expect(screen.queryByTestId("recording-warning-banner")).toBeNull();
     mounted.setWarning(null);
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(2_000);
-    });
+    await mounted.pushTranscriptUpdate();
     mounted.setWarning("disk full");
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(2_000);
-    });
+    await mounted.pushTranscriptUpdate();
     expect(screen.getByTestId("recording-warning-banner").textContent).toContain("disk full");
   });
 
   it("dismisses load errors and deduplicates identical recording + history errors without revealing a copy on dismiss", async () => {
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const mounted = await mountConversation({ warning: "PACT recording stopped: uncertain seal" });
     expect(screen.getByTestId("recording-warning-banner")).toBeTruthy();
 
     // Now a background history load fails with the EXACT same underlying error detail.
     mounted.setHistoryError("PACT recording stopped: uncertain seal");
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(2_000);
-    });
+    await mounted.pushTranscriptUpdate();
 
     // Only ONE banner should render (the higher-priority load-error alert carrying Retry history),
     // never both recording-warning-banner and nx-conversation-error stacked.
@@ -793,7 +805,6 @@ describe("host inset, available-space clamp, and A->B->A dismissal policy", () =
   });
 
   it("re-surfaces a dismissed warning A after changing to warning B and returning to A without an empty poll", async () => {
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const mounted = await mountConversation({ warning: "warning A" });
     expect(screen.getByTestId("recording-warning-banner").textContent).toContain("warning A");
 
@@ -801,16 +812,12 @@ describe("host inset, available-space clamp, and A->B->A dismissal policy", () =
     expect(screen.queryByTestId("recording-warning-banner")).toBeNull();
 
     mounted.setWarning("warning B");
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(2_000);
-    });
+    await mounted.pushTranscriptUpdate();
     expect(screen.getByTestId("recording-warning-banner").textContent).toContain("warning B");
 
     // Returning directly to warning A (without null poll) must surface the renewed warning A.
     mounted.setWarning("warning A");
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(2_000);
-    });
+    await mounted.pushTranscriptUpdate();
     expect(screen.getByTestId("recording-warning-banner").textContent).toContain("warning A");
   });
 
@@ -962,14 +969,11 @@ describe("complete dismiss, deduplication, and non-clipping contracts", () => {
       ),
     ).toBe("Recording paused — saved history remains available.");
 
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const mounted = await mountConversation({ warning: "Recording paused: disk full" });
     expect(screen.getByTestId("recording-warning-banner")).toBeTruthy();
 
     mounted.setHistoryError("disk full");
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(2_000);
-    });
+    await mounted.pushTranscriptUpdate();
 
     expect(screen.queryByTestId("recording-warning-banner")).toBeNull();
     const alert = screen.getByRole("alert");

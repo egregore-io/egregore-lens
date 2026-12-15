@@ -141,9 +141,15 @@ describe("Lens main UI stall-until-reload reproductions", () => {
       }
       return {};
     });
+    const listeners = new Map<string, (payload: unknown) => void>();
     const ctx = {
       backend: { invoke },
-      events: { on: () => () => {} },
+      events: {
+        on: (stream: string, listener: (payload: unknown) => void) => {
+          listeners.set(stream, listener);
+          return () => { listeners.delete(stream); };
+        },
+      },
       storage: { get: (_k: string, f: unknown) => f, set: async () => {} },
       fail: vi.fn(),
     } as unknown as PluginContext;
@@ -153,9 +159,19 @@ describe("Lens main UI stall-until-reload reproductions", () => {
     await ui.store.refresh();
     const release = ui.retainSessionObserver("triage", localAgent.sessionId, localAgent);
     await ui.bootstrapSession("triage", localAgent.sessionId, true, localAgent);
+    await vi.advanceTimersByTimeAsync(0);
     try {
-      // Poll 2 hits the rotation race error; polls 3..5 should recover and paint rev=2.
-      await advance(8_000);
+      // Push-driven read #2 hits the token-rotation stale-scope error; the bounded
+      // quiet retry runs read #3 automatically and paints rev=2 without polling.
+      listeners.get("session-stream")?.({
+        session: "triage",
+        gateway,
+        agentId: localAgent.agentId,
+        runtimeSessionId: localAgent.sessionId,
+        op: "transcript_updated",
+        latestSeq: 1,
+      });
+      await advance(2_000);
       const bodies = ui
         .sessionConversationRows("triage", "Owner", localAgent)
         .map((row) => row.body);
@@ -225,6 +241,7 @@ describe("Lens main UI stall-until-reload reproductions", () => {
     expect(ui.store.getSnapshot().status?.connected).toBe(true);
     const release = ui.retainSessionObserver("triage", localAgent.sessionId, localAgent);
     await ui.bootstrapSession("triage", localAgent.sessionId, true, localAgent);
+    await vi.advanceTimersByTimeAsync(0);
     try {
       // One transient non-transport status() failure (e.g. 30s bridge timeout).
       failNextStatus = true;

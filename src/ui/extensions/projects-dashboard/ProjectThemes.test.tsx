@@ -68,6 +68,7 @@ it("previews a bundle without activating its templates and stages only on reques
 });
 
 it.each([
+  ["board", "Compact", "compact"],
   ["jobs", "Cards", "cards"],
   ["threads", "Focus", "focus"],
 ] as const)("previews and applies the %s layout only for this project", async (active, label, layout) => {
@@ -93,9 +94,10 @@ it.each([
   }));
 });
 
-it("restores only Jobs to Lens default while retaining Threads and the project cover", async () => {
+it("restores only Jobs to Lens default while retaining Board, Threads and the project cover", async () => {
   const appearance = {
     ...DEFAULT_APPEARANCE,
+    board: { layout: "compact", accent: "Green", finish: "Outline" },
     jobs: { layout: "cards", accent: "Coral", finish: "Outline" },
     threads: { layout: "compact", accent: "Blue", finish: "Glass" },
   } as const;
@@ -108,4 +110,15 @@ it("restores only Jobs to Lens default while retaining Threads and the project c
   expect(update.mock.calls[0][1].metadata).toEqual({
     cover: "Sail", appearance: { ...appearance, jobs: DEFAULT_APPEARANCE.jobs },
   });
+});
+
+it("opens Action Board and Jobs independently in the project tab order", () => {
+  const navigate = vi.fn();
+  render(<ProjectThemes project={project} active="control" preview={DEFAULT_APPEARANCE}
+    change={change} navigate={navigate} onSaved={saved} close={vi.fn()} />);
+  const tabs = screen.getAllByRole("button").filter(el => el.hasAttribute("aria-pressed"));
+  expect(tabs.map(el => el.textContent)).toEqual(["Control Center", "Nerve Center", "Action Board", "Jobs", "Threads"]);
+  fireEvent.click(button("Action Board"));
+  fireEvent.click(button("Jobs"));
+  expect(navigate.mock.calls).toEqual([["board"], ["jobs"]]);
 });

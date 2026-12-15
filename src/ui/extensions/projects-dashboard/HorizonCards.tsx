@@ -1,13 +1,15 @@
 import { useState } from "react";
-import { Columns2, Layers, Network, RotateCcw, type LucideIcon } from "lucide-react";
-import { knownActionItemKind, type PersistedActionItem, type ProjectActivityEntry } from "@/ui/extensions/host";
+import { ArrowRight, Ban, CircleCheck, CirclePlay, Eye, Pause, Ticket, type LucideIcon } from "lucide-react";
+import { activityCaption, projectAuthor } from "./projectActivityDisplay";
+import { humanizeEnumToken, useOperatorIdentity, knownActionItemKind, type PersistedActionItem, type ProjectActivityEntry } from "@/ui/extensions/host";
 import type { OverviewFleet } from "./OverviewRightColumn";
 import { useProjectActivity } from "./useProjectActivity";
 import { HorizonPerson } from "./ProjectHorizon";
 
 const stage: Record<string, [string, string, LucideIcon]> = {
-  active: ["In progress", "t0", Network], review: ["In review", "t1", Columns2],
-  waiting: ["Blocked", "state-waiting", Layers], done: ["Done", "t2", RotateCcw],
+  paused: ["Paused", "t0", Pause],
+  active: ["In progress", "t0", CirclePlay], review: ["In review", "t1", Eye],
+  waiting: ["Blocked", "state-waiting", Ban], done: ["Done", "t2", CircleCheck],
 };
 
 export function CurrentWork({ tickets, unavailable, open, all }: {
@@ -18,15 +20,15 @@ export function CurrentWork({ tickets, unavailable, open, all }: {
     {!tickets.length && <p>{unavailable ? "Board unavailable." : "Nothing in flight."}</p>}
     {tickets.slice(0,4).map(ticket => {
       const kind = knownActionItemKind(ticket);
-      const [status, color, Icon] = stage[ticket.blocked ? "waiting" : kind ?? ""] ?? [ticket.status, "t0", Layers];
+      const [status, color, Icon] = stage[ticket.blocked ? "waiting" : ticket.status === "paused" ? "paused" : kind ?? ""] ?? [humanizeEnumToken(ticket.status, "Open"), "t0", Ticket];
       return <button key={ticket.id} className="task" title={ticket.title} onClick={() => open(ticket.id)}>
         <span className="glyph"><Icon size={20} /></span>
         <span className="what"><b>{ticket.title}</b><small>{ticket.ref}</small></span>
-        <span className={`state ${color}`}><i />{ticket.status === "paused" ? "Paused" : status}</span>
-        <HorizonPerson name={ticket.assignee?.id} />
+        <span className={`state ${color}`}><i />{status}</span>
+        <HorizonPerson name={ticket.assignee?.id} projectId={ticket.egregoreProjectId} />
       </button>;
     })}
-    {all && !unavailable && <button className="moreRows" onClick={all}>All {tickets.length} ticket{tickets.length === 1 ? "" : "s"} →</button>}
+    {all && !unavailable && <button className="moreRows" onClick={all}>All {tickets.length} ticket{tickets.length === 1 ? "" : "s"} <ArrowRight size={15} aria-hidden="true" /></button>}
   </section>;
 }
 
@@ -40,24 +42,29 @@ export function LinkedAgents({ fleet, all }: { fleet: OverviewFleet; all?(): voi
       <HorizonPerson name={member.name} /><small>{member.role ?? "Agent"}</small>
     </button>)}
     {all && <button className="moreRows" onClick={all}>
-      {members.length ? `All ${members.length} linked agent${members.length === 1 ? "" : "s"}` : "Agents"} →
+      {members.length ? `All ${members.length} linked agent${members.length === 1 ? "" : "s"}` : "Agents"} <ArrowRight size={15} aria-hidden="true" />
     </button>}
   </section>;
 }
 
-export function RecentActivity({ projectId, open }: { projectId: string; open(entry: ProjectActivityEntry): void }) {
+export function RecentActivity({ projectId, actions, open }: { projectId: string; actions: readonly PersistedActionItem[]; open(entry: ProjectActivityEntry): void }) {
+  const operator = useOperatorIdentity({ projectId });
   const feed = useProjectActivity(projectId, { overview: "everything", limit: 4 });
   const zone = Intl.DateTimeFormat().resolvedOptions().timeZone.split("/").pop()?.replaceAll("_", " ");
   return <section className="updates">
     <h2>Activity<small>{zone} time</small></h2>
     {feed.error ? <button className="moreRows" onClick={() => void feed.refresh()}>Retry loading changes</button>
       : !feed.items.length && <p>{feed.loading ? "Loading activity…" : "No activity yet"}</p>}
-    {feed.items.slice(0,4).map(entry => <button key={entry.id} className="log" onClick={() => open(entry)}>
-      <i className={entry.kind === "done" ? "t2" : "t1"} />
-      <span><small>{new Date(entry.created_at).toLocaleTimeString("en-GB", {hour: "2-digit", minute: "2-digit"})}</small>
-        <HorizonPerson name={entry.actor} /><span className="summary">{entry.summary}</span>
-      </span>
-    </button>)}
+    {feed.items.slice(0,4).map(entry => {
+      const name = projectAuthor(entry.actor, entry.kind === "your_comment", operator?.name);
+      const caption = activityCaption(entry, actions);
+      return <button key={entry.id} className="log" title={caption} onClick={() => open(entry)}>
+        <i className={entry.kind === "done" ? "t2" : "t1"} />
+        <span><small className="pc-log-time">{new Date(entry.created_at).toLocaleTimeString("en-GB", {hour: "2-digit", minute: "2-digit"})}</small>
+          {name && <HorizonPerson name={name} />}<span className="summary">{caption}</span>
+        </span>
+      </button>;
+    })}
   </section>;
 }
 
@@ -66,7 +73,7 @@ export function RecentlyClosed({ tickets, open }: { tickets: PersistedActionItem
   return <details><summary>Recently closed</summary>
     {!tickets.length && <p>No closed tickets.</p>}
     {tickets.slice(0, more ? undefined : 5).map(item =>
-      <button key={item.id} onClick={() => open(item.id)}>{item.ref} · {item.title}<HorizonPerson name={item.assignee?.id} /></button>)}
+      <button key={item.id} onClick={() => open(item.id)}>{item.ref} · {item.title}<HorizonPerson name={item.assignee?.id} projectId={item.egregoreProjectId} /></button>)}
     {tickets.length > 5 && <button onClick={() => setMore(!more)}>{more ? "Show less" : "Show all"}</button>}
   </details>;
 }

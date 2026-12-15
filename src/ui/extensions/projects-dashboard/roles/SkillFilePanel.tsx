@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { FileText, History, X } from "lucide-react";
 import { Button, Textarea } from "@/ui/design/primitives/controls";
+import { humanErrorMessage } from "@/lib/humanErrors";
 import {
   readProjectSkillFile,
   readProjectSkillFileVersion,
@@ -16,7 +17,7 @@ type Load =
   | { state: "error"; message: string };
 
 function errorText(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
+  return humanErrorMessage(error, "Something went wrong. Please try again.");
 }
 
 /**

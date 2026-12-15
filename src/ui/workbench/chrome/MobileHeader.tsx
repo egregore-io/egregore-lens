@@ -10,10 +10,63 @@ import { requestNarrowRightRailHide, useNarrowRightRailStashed } from "@/stores/
 import { useNavigation } from "@/stores/workbench/navigation/NavigationProvider";
 import { closeRailPeek, setRailShellMode, useRailShell } from "@/stores/workbench/railShell";
 import { useSurfaceHeaderDeclaration } from "@/ui/workbench/frame/surfaceHeader";
-import { findSurfaceRegion } from "@/ui/workbench/protocol";
+import { findSurfaceRegion, type SurfaceInstance } from "@/ui/workbench/protocol";
 import { revealPhoneFiles } from "@/ui/workbench/routing/openWorkspaceFilesPane";
 import { useBriefButtonSeat } from "./WorkbenchTileRowExtras";
 import { surfaceForDisplay } from "@/ui/workbench/surfaces/surfaceForDisplay";
+
+const SURFACE_KIND_LABELS: Record<string, string> = {
+  chat: "Chat",
+  files: "Files",
+  browser: "Browser",
+  mockups: "Mock-ups",
+  context: "Context",
+  shell: "Shell",
+  terminal: "Terminal",
+  logs: "Logs",
+  events: "Events",
+  "token-timeline": "Usage timeline",
+  "tool-detail": "Tool details",
+  auxiliary: "Conversation",
+  settings: "Settings",
+  extension: "Workspace",
+  picker: "New tab",
+  page: "Page",
+};
+
+const EXTENSION_SURFACE_LABELS: Record<string, string> = {
+  "action-board": "Action Board",
+  "project-action-board": "Action Board",
+  "projects-dashboard": "Projects",
+  "project-wiki": "Nerve Center",
+  "project-document": "Page",
+  "nexus-conversation": "Chat",
+  "nexus-agent-brief": "Agent details",
+  "nexus-thread-brief": "Thread details",
+};
+
+const PAGE_CONTRIBUTION_LABELS: Record<string, string> = {
+  workspace: "Workspace",
+  profiles: "Profiles",
+  agents: "Agents",
+  extensions: "Extensions",
+  settings: "Settings",
+  chat: "Chat",
+  session_brief: "Session details",
+};
+
+export function surfaceFallbackTitle(surface: Pick<SurfaceInstance, "kind" | "extensionSurfaceId" | "params">): string {
+  if (surface.kind === "extension" && surface.extensionSurfaceId) {
+    const extLabel = EXTENSION_SURFACE_LABELS[surface.extensionSurfaceId];
+    if (extLabel) return extLabel;
+  }
+  if (surface.kind === "page") {
+    const contributionId = typeof surface.params?.contributionId === "string" ? surface.params.contributionId : "";
+    const pageLabel = PAGE_CONTRIBUTION_LABELS[contributionId];
+    if (pageLabel) return pageLabel;
+  }
+  return SURFACE_KIND_LABELS[surface.kind] ?? "Tab";
+}
 
 export function MobileHeader() {
   const layout = useLayoutPort();
@@ -176,11 +229,14 @@ export function MobileHeader() {
             {nodePicker && <button onClick={() => {
               dialog.current?.close();
               nodePicker.postMessage("switch");
-            }}>Switch node</button>}
-            {Object.values(state.surfaces).map(surface => (
-              <button key={surface.id} aria-current={surface.id === visibleId ? "page" : undefined}
-                onClick={() => show(surface.id)}>{surfaceForDisplay(surface).title || surface.kind}</button>
-            ))}
+            }}>Switch computer</button>}
+            {Object.values(state.surfaces).map(surface => {
+              const display = surfaceForDisplay(surface);
+              return (
+                <button key={surface.id} aria-current={surface.id === visibleId ? "page" : undefined}
+                  onClick={() => show(surface.id)}>{display.title?.trim() || surfaceFallbackTitle(display)}</button>
+              );
+            })}
           </>
         )}
       </dialog>

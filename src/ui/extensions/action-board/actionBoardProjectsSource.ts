@@ -47,8 +47,9 @@ function failureText(error: unknown): string {
   return String(error || "unknown error");
 }
 
-export function useActionBoardProjects(): ActionBoardProjects {
-  const source: ProjectsSource = useProjectsListReader();
+export function useActionBoardProjects(enabled = true): ActionBoardProjects {
+  const reader = useProjectsListReader();
+  const source: ProjectsSource = enabled ? reader : null;
   // What was published, and for which source; another source's values are
   // never returned.
   const [state, setState] = useState<{ source: ProjectsSource; value: ActionBoardProjects }>(() => ({

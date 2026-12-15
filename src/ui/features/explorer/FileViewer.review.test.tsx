@@ -84,11 +84,11 @@ it("keeps the HTML Review elements label in the compact surface-frame tools", ()
   expect(screen.getByRole("complementary", { name: "File review" })).toBeTruthy();
 });
 
-it("keeps PDFs on the unified PdfFileViewer surface with no separate Review file toggle", () => {
+it("keeps PDFs on the unified PdfFileViewer surface with no separate Review file toggle", async () => {
   open("book.pdf");
   expect(screen.queryByRole("button", { name: "Review file" })).toBeNull();
   expect(screen.queryByRole("button", { name: "Review elements" })).toBeNull();
-  expect(screen.getByText("PDF preview")).toBeTruthy();
+  expect(await screen.findByText("PDF preview")).toBeTruthy();
 });
 
 it("keeps documents outside the supported media in their usual reader", () => {

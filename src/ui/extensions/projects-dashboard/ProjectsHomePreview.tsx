@@ -1,7 +1,7 @@
 // C-127: a project card's peek. Its purpose and up to four of its active
 // tickets, each with Open (the ticket as an overlay), above the
 // project's Needs you list. Done, dropped and subtask rows never show here.
-import { ArrowUpRight } from "lucide-react";
+import { Ticket } from "lucide-react";
 import {
   actionItemKind,
   openReferenceOverlay,
@@ -75,18 +75,18 @@ export function ProjectsHomePreview({
               const ref = ticket.ref && /^T-[1-9]\d*$/.test(ticket.ref) ? ticket.ref : null;
               return (
                 <li key={ticket.id} className="ph-preview-ticket" data-kind={kind}>
-                  {ref ? <span className="ph-preview-ref">{ref}</span> : null}
+                  <span className="ph-preview-ref"><Ticket aria-hidden="true" />{ref ?? "Ticket"}</span>
                   <span className="ph-preview-title" title={ticket.title}>{ticket.title}</span>
                   <span className="ph-preview-state">{KIND_LABEL[kind] ?? kind}</span>
                   <Button
-                    size="xs"
+                    size="sm"
                     variant="ghost"
                     disabled={!ref || !open}
                     title={ref ? `Open ${ref}` : "This ticket has no reference to open"}
                     aria-label={`Open ${ref ?? ticket.title}`}
                     onClick={() => (ref && open ? open(ref) : undefined)}
                   >
-                    <ArrowUpRight aria-hidden="true" /> Open
+                    Open
                   </Button>
                 </li>
               );

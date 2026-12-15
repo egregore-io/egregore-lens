@@ -14,7 +14,7 @@ import { EMPTY_DRAFT, type ActionItem } from "./actionBoardModel";
 import { ActionItemMeta } from "./ActionBoardCard";
 import { ActionDetail } from "./ActionBoardDetail";
 import { ActionItemLatestUpdateMark } from "./ActionBoardLatestUpdateMark";
-import { ActionBoardUpdates } from "./ActionBoardUpdates";
+import { ActionBoardDiscussion, ActionBoardUpdates } from "./ActionBoardUpdates";
 
 function makeItem(patch: Partial<ActionItem> = {}): ActionItem {
   return {
@@ -355,6 +355,25 @@ describe("Open ticket section order and empty Discussion single-line collapse", 
     cleanup();
     await act(async () => undefined);
     delete window.lensElectron;
+  });
+
+  it("shows only recorded review verdicts in ticket comments and keeps the draft when the review changes", async () => {
+    const item = makeItem();
+    backend.table.set(item.id, item as never);
+    const discussion = (verdict?: string) => (
+      <ActionBoardDiscussion presentation="card" label="Ticket comments"
+        subject={{ kind: "task", taskId: item.id, title: item.title, alias: item.ref ?? null }}
+        review={{ roundRef: "r2", round: 2, reviewerId: "runner", verdict }} />
+    );
+    const { rerender } = render(discussion());
+    const field = await screen.findByPlaceholderText("Comment or @mention…");
+    fireEvent.change(field, { target: { value: "PASS in a draft" } });
+    expect(screen.queryByRole("article", { name: "Review note" })).toBeNull();
+    rerender(discussion("PASS"));
+    expect(screen.getByRole("article", { name: "Review note" }).textContent).toContain("PASS · R2 · @runner");
+    rerender(discussion("HOLD"));
+    expect(screen.getByRole("article", { name: "Review note" }).textContent).toContain("HOLD · R2 · @runner");
+    expect(screen.getByDisplayValue("PASS in a draft")).toBe(field);
   });
 
   it("orders Description -> Subtasks -> Updates -> Discussion and collapses empty Discussion until Ask is clicked", async () => {

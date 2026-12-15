@@ -27,6 +27,7 @@ export type {
   MainPluginSurfaceContribution,
   OtherPluginSurfaceContribution,
   RawPluginManifest,
+  RailBehavior,
   RegionClaim,
   SidecarHealthCheck,
   SidecarRestartPolicy,

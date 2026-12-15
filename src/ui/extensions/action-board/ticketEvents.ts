@@ -1,8 +1,9 @@
 import type { ActionItemUpdate, BoardEvent, BoardActivityEvent } from "@/runtime/types/projects";
+import { isLegacyCliDuplicateNote, PRIORITY_LABEL, shortSha, statusLabel } from "./actionBoardModel";
 
 /** §10.11. Hook summaries arrive pre-redacted and condensed by their producer.
  * Never stringify the event payload or take arbitrary tool input as summary. */
-export type TicketEvent = BoardActivityEvent;
+export type TicketEvent = BoardActivityEvent & { auto?: boolean };
 
 export const filters = ["All", "Edits", "Commands", "Tests", "Git", "Builds"] as const;
 export function activityGroup(kind: string) {
@@ -14,9 +15,71 @@ export function activityGroup(kind: string) {
   return null;
 }
 
+const EVENT_KIND_LABELS: Record<string, string> = {
+  started: "Started",
+  sent_to_review: "Sent to review",
+  held: "Held",
+  passed: "Passed",
+  shipped: "Merged or shipped",
+  blocked: "Blocked",
+  note: "Note",
+  status_change: "Status",
+  assignee_change: "Assignment",
+  "item.created": "Created",
+  "item.priority_changed": "Priority",
+  "review.started": "Review requested",
+  "review.verdict": "Review verdict",
+  "inbox.queued": "Queued in inbox",
+  "link.added": "Linked",
+  "link.removed": "Unlinked",
+  "file.edit": "File edit",
+  "file.write": "File edit",
+  "doc.upsert": "Document updated",
+  "cmd.exec": "Command",
+  "test.run": "Tests",
+  "git.commit": "Git commit",
+  "git.push": "Git push",
+  "git.branch": "Git branch",
+  "git.worktree": "Git worktree",
+  "git.merge": "Git merge",
+  "build.run": "Build",
+};
+
+export function ticketEventKindLabel(kind: string): string {
+  const clean = (kind ?? "").trim();
+  if (!clean) return "Update";
+  const mapped = EVENT_KIND_LABELS[clean] ?? EVENT_KIND_LABELS[clean.toLowerCase()];
+  if (mapped) return mapped;
+  const words = clean.split(/[._-]+/).filter(Boolean);
+  if (!words.length) return "Update";
+  return words
+    .map((word, index) => (index === 0 ? `${word[0]!.toUpperCase()}${word.slice(1).toLowerCase()}` : word.toLowerCase()))
+    .join(" ");
+}
+
 function field(input: unknown, key: string) {
   const value: unknown = input && typeof input === "object" ? Reflect.get(input, key) : null;
   return typeof value === "string" ? value : "";
+}
+
+function normalizeStatusKey(raw: string): string {
+  return raw.trim().toLowerCase().replace(/[\s-]+/g, "_");
+}
+
+function autoDedupKey(kind: string, summary: string): string {
+  if (kind === "status_change") {
+    const match = /^(?:Status:?\s+)?(.+?)\s*(?:->|→)\s*(.+)$/.exec(summary.trim());
+    if (match) {
+      return `status_change:${normalizeStatusKey(match[1]!)}->${normalizeStatusKey(match[2]!)}`;
+    }
+  }
+  return `${kind}:${summary.trim()}`;
+}
+
+function humanPriority(raw: string): string {
+  const clean = raw.trim().toLowerCase();
+  if (!clean || clean === "none") return "";
+  return (PRIORITY_LABEL as Record<string, string>)[clean] ?? `${clean[0]!.toUpperCase()}${clean.slice(1)}`;
 }
 
 function boardRow(event: BoardEvent): TicketEvent | null {
@@ -25,12 +88,16 @@ function boardRow(event: BoardEvent): TicketEvent | null {
     eventId: "board:" + event.id,
     agentId: field(payload, "actor"),
     timestampMs: Math.round(event.createdAt * 1000),
+    auto: true,
   };
   switch (type) {
     case "review.started":
       return { ...base, kind: type, summary: `Review requested${payload.reviewerId ? " · " + field(payload, "reviewerId") : ""}` };
-    case "review.verdict":
-      return { ...base, kind: type, summary: [field(payload, "verdict"), field(payload, "body")].filter(Boolean).join(" · ") };
+    case "review.verdict": {
+      const rawVerdict = field(payload, "verdict").trim().toUpperCase();
+      const verdict = rawVerdict === "PASS" ? "Passed" : rawVerdict === "HOLD" ? "Held" : field(payload, "verdict");
+      return { ...base, kind: type, summary: [verdict, field(payload, "body")].filter(Boolean).join(" · ") };
+    }
     case "item.created":
       return { ...base, kind: type, summary: "Ticket created" };
     case "inbox.queued": {
@@ -46,17 +113,32 @@ function boardRow(event: BoardEvent): TicketEvent | null {
       const owner = field(payload.after, "owner");
       return { ...base, kind: "assignee_change", summary: owner ? "Assigned to " + owner : "Unassigned" };
     }
-    case "item.status_changed":
+    case "item.status_changed": {
+      const before = field(payload.before, "status");
+      const after = field(payload.after, "status");
+      const beforeLabel = before && before !== "none" ? statusLabel(before) : "";
+      const afterLabel = statusLabel(after) || after;
+      return {
+        ...base,
+        kind: "status_change",
+        summary: beforeLabel ? `${beforeLabel} → ${afterLabel}` : `Moved to ${afterLabel}`,
+      };
+    }
     case "item.priority_changed": {
-      const status = type === "item.status_changed";
-      const key = status ? "status" : "priority";
-      return { ...base, kind: status ? "status_change" : type,
-        summary: `${status ? "Status" : "Priority"}: ${field(payload.before, key) || "none"} -> ${field(payload.after, key)}` };
+      const before = humanPriority(field(payload.before, "priority"));
+      const after = humanPriority(field(payload.after, "priority")) || field(payload.after, "priority");
+      return {
+        ...base,
+        kind: type,
+        summary: before ? `Priority: ${before} → ${after}` : `Priority: ${after}`,
+      };
     }
     case "link.added":
-    case "link.removed":
-      return { ...base, kind: type, summary: [type === "link.added" ? "Linked" : "Unlinked",
-        field(payload.link, "toRef"), field(payload.link, "toVersion")].filter(Boolean).join(" ") };
+    case "link.removed": {
+      const ref = shortSha(field(payload.link, "toRef"));
+      const version = shortSha(field(payload.link, "toVersion"));
+      return { ...base, kind: type, summary: [type === "link.added" ? "Linked" : "Unlinked", ref, version].filter(Boolean).join(" ") };
+    }
     default:
       return null;
   }
@@ -72,13 +154,19 @@ export function ticketEvents(
   const automatic = new Map<string, number[]>();
   for (const update of updates) {
     if (update.itemId !== itemId) continue;
+    if (isLegacyCliDuplicateNote(update)) continue;
     const eventId = "update:" + update.id;
     rows.set(eventId, {
-      eventId, kind: update.kind, timestampMs: update.createdAt, agentId: update.author,
-      summary: update.body, detailLines: update.findings,
+      eventId,
+      kind: update.kind,
+      timestampMs: update.createdAt,
+      agentId: update.author,
+      summary: update.body,
+      detailLines: update.findings,
+      auto: Boolean(update.auto || update.kind === "status_change" || update.kind === "assignee_change"),
     });
     if (update.auto) {
-      const key = update.kind + ":" + update.body;
+      const key = autoDedupKey(update.kind, update.body);
       const times = automatic.get(key) ?? [];
       times.push(update.createdAt);
       automatic.set(key, times);
@@ -89,7 +177,7 @@ export function ticketEvents(
     const row = boardRow(event);
     if (!row) continue;
     // Legacy writes also publish a board event from the same transaction.
-    const times = automatic.get(row.kind + ":" + row.summary);
+    const times = automatic.get(autoDedupKey(row.kind, row.summary));
     const match = times?.findIndex(at => Math.abs(at - row.timestampMs) < 1000) ?? -1;
     if (times && match !== -1) times.splice(match, 1);
     else rows.set(row.eventId, row);

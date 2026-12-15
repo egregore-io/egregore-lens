@@ -11,7 +11,7 @@ import {
 } from "react";
 import { egregoreChatEnabled } from "@/lib/buildFeatures";
 import {
-  ArrowLeft, BookOpen, ListChecks, ChevronDown, LayoutDashboard, MessagesSquare, Network, Plus, Settings2,
+  BookOpen, Clapperboard, Clock3, ClipboardList, ChevronDown, LayoutDashboard, MessagesSquare, Plus, Puzzle, Settings,
   Check,
   Code2,
   ArrowUpRight,
@@ -65,7 +65,7 @@ import { PROJECTS_CENTER_TITLE, projectsDashboardViewRef, publishProjectsDashboa
 import { invalidateProjectBranches } from "./projectRepoReads";
 import { projectRefreshConcerns } from "./useProjectLinkedFleet";
 import { projectIntegrationViewRef } from "./projectIntegrationNavigation";
-import type { OwnedProjectIntegration } from "./projectDependencyState";
+import { officialProjectIntegration, type OwnedProjectIntegration } from "./projectDependencyState";
 import { useProjectDependency } from "./useProjectDependency";
 import { ProjectCommentThreads, openDecisionThreadCount, projectCommentThreadRows } from "./ProjectCommentThreads";
 import { ProjectReports } from "./ProjectReports";
@@ -109,6 +109,7 @@ import { ProjectRolesTab } from "./roles";
 import { usePhoneLayout } from "@/ui/design/utils/phonePeek";
 import { ProjectSettings } from "./ProjectSettings";
 import { ProjectCodingFiles } from "./ProjectCodingFiles";
+import { humanErrorMessage } from "@/lib/humanErrors";
 import {
   registerExtensionSubView,
   subscribeExtensionSubViewRequests,
@@ -135,9 +136,22 @@ export const DOCUMENTS_TITLE = "Documents";
 export function ProjectsDashboardSurface(props: ExtensionSurfaceRenderProps) {
   return (
     <PageDraftsProvider>
-      <DashboardSurface {...props} />
+      <DashboardSurface key={props.contract.identity?.surfaceId} {...props} />
     </PageDraftsProvider>
   );
+}
+
+// C31 retains the last committed location while this exact surface is alive.
+// It is never a surface param or a restart preference. A Back/Forward request
+// is applied separately and always wins over this initial value.
+function initialDashboardPlace(contract: ExtensionSurfaceRenderProps["contract"], projectId: string) {
+  const saved = contract.instanceState?.snapshot.dashboardPlace;
+  if (!projectId || !saved || typeof saved !== "object" || !("projectId" in saved) || saved.projectId !== projectId) return null;
+  const fields: Record<string, string> = {};
+  for (const [key, value] of Object.entries(saved)) {
+    if (typeof value === "string") fields[key] = value;
+  }
+  return dashboardPlaceFromSubView(fields);
 }
 
 function DashboardSurface({
@@ -278,15 +292,17 @@ function DashboardSurface({
   // and link selection compare against this token so switching projects
   // never flashes the previous project's tab or selected link. A new object
   // per projectId change keeps project 1 -> 2 -> 1 from reviving 1's state.
-  const projectGeneration = useMemo<ProjectVisit>(
-    () => Object.freeze({ projectId }),
-    [projectId],
-  );
+  // React may discard a memo during Fast Refresh. Visit identity must only
+  // change when the project actually changes.
+  const [visit, setVisit] = useState<ProjectVisit>(() => Object.freeze({ projectId }));
+  const projectGeneration = visit.projectId === projectId ? visit : Object.freeze({ projectId });
+  if (projectGeneration !== visit) setVisit(projectGeneration);
+  const [initialPlace] = useState(() => initialDashboardPlace(contract, projectId));
   const currentProjectGeneration = useRef<ProjectVisit | null>(null);
   const [dashboardTabState, setDashboardTabState] = useState<{
     visit: ProjectVisit;
     tab: ActiveProjectDashboardTab;
-  } | null>(null);
+  } | null>(() => initialPlace ? { visit: projectGeneration, tab: initialPlace.tab } : null);
   const dashboardTab: ActiveProjectDashboardTab =
     dashboardTabState?.visit === projectGeneration
       ? dashboardTabState.tab
@@ -297,7 +313,9 @@ function DashboardSurface({
     visit: ProjectVisit;
     target: NerveCenterTarget;
     page: NerveCenterPage | null;
-  } | null>(null);
+  } | null>(() => initialPlace ? {
+    visit: projectGeneration, target: { section: initialPlace.section ?? null }, page: initialPlace.page,
+  } : null);
   const nerveState = nerveStateRaw?.visit === projectGeneration
     ? nerveStateRaw
     : { visit: projectGeneration, target: {}, page: null };
@@ -327,7 +345,9 @@ function DashboardSurface({
   // Detail handed to the Action Board by the Overview or a comment-thread row.
   const [selectedBoardTarget, setBoardTarget] = useState<{
     visit: ProjectVisit; taskId: string; threadId?: string; landing?: string;
-  } | null>(null);
+  } | null>(() => initialPlace?.taskId ? {
+    visit: projectGeneration, taskId: initialPlace.taskId, threadId: initialPlace.threadId,
+  } : null);
   const boardTarget = selectedBoardTarget?.visit === projectGeneration ? selectedBoardTarget : null;
   // The Overview's edit mode ("Edit widgets"): view state, never stored;
   // leaving the Overview or the project ends it.
@@ -382,7 +402,7 @@ function DashboardSurface({
   }, [dropLanding, projectGeneration]);
   // C-005: the Control Center's tab and Nerve Center page join Back/Forward
   // through the generic extension sub-view bridge. They are never surface
-  // params (restorableParams stays ["projectId"], a remount opens Overview);
+  // params (restorableParams stays ["projectId"], a fresh pane opens Overview);
   // a user change records the place, a restore applies it without recording.
   // C-018: the open Nerve Center section is part of the place, so Back and
   // Forward step through sections as well as pages.
@@ -395,7 +415,16 @@ function DashboardSurface({
   );
   const [preview, setPreview] = useState<{ visit: ProjectVisit; value: Appearance; center: ThemeTab } | null>(null);
   const dashboardPlaceRef = useRef(dashboardPlace);
-  dashboardPlaceRef.current = dashboardPlace;
+  useLayoutEffect(() => {
+    dashboardPlaceRef.current = dashboardPlace;
+  }, [dashboardPlace]);
+  const instanceState = contract.instanceState;
+  useEffect(() => {
+    if (!instanceState) return;
+    const next = projectId && dashboardPlace ? { projectId, ...dashboardPlace } : null;
+    const previous = instanceState.snapshot.dashboardPlace ?? null;
+    if (JSON.stringify(previous) !== JSON.stringify(next)) instanceState.patch({ dashboardPlace: next });
+  }, [dashboardPlace, instanceState, projectId]);
   // The project bar's "you are here" (C-015): the main Control Center
   // publishes its tab and Nerve Center page whenever they change.
   const publishedProjectId = scope.kind === "project" ? scope.projectId : null;
@@ -800,10 +829,11 @@ function DashboardSurface({
   }, [discussions.threads, commentsUnavailable, loadedActionSource, actionItemsSource, scopedActions]);
   // The project's decisions that have comment threads: rows of the same Threads tab.
   const decisionThreads = TaskDiscussionSummaries.useProjectDecisions(projectId || null);
+  const surfaces = TaskDiscussionSummaries.useProjectSurfaces(projectId || null);
   const openDecisionThreads = openDecisionThreadCount(decisionThreads);
-  // Unknown on either side is not a count.
-  const openCommentCount = commentRows && openDecisionThreads !== null
-    ? commentRows.filter(row => row.state === "open").length + openDecisionThreads
+  // A partial read cannot establish the project count.
+  const openCommentCount = commentRows && openDecisionThreads !== null && !decisionThreads.more && surfaces.rows
+    ? commentRows.filter(row => row.state === "open").length + openDecisionThreads + surfaces.rows.filter(row => row.state === "open").length
     : null;
   const openSession = useCallback(
     (nextSessionId: string) => {
@@ -1025,7 +1055,8 @@ function DashboardSurface({
   const editing = preview?.visit === projectGeneration ? preview : null;
   const theme = editing?.value ?? readAppearance(currentDetail?.project.metadata?.appearance);
   const center: ThemeTab = effectiveDashboardTab === "nerve-center" ? "nerve"
-    : effectiveDashboardTab === "action-board" ? "jobs"
+    : effectiveDashboardTab === "action-board" ? "board"
+    : effectiveDashboardTab === "jobs" ? "jobs"
     : effectiveDashboardTab === "threads" ? "threads"
     : effectiveDashboardTab === "overview" ? "control" : editing?.center ?? "control";
   const showThemes = () => {
@@ -1038,23 +1069,29 @@ function DashboardSurface({
     if (currentProjectGeneration.current !== projectGeneration) return;
     setPreview(old => old?.visit === projectGeneration ? { ...old, center: next } : old);
     if (next === "control") setWidgetVisit(null);
-    chooseDashboardTab(next === "nerve" ? "nerve-center" : next === "jobs" ? "action-board"
+    chooseDashboardTab(next === "nerve" ? "nerve-center" : next === "board" ? "action-board" : next === "jobs" ? "jobs"
       : next === "threads" ? "threads" : "overview");
   };
   const agentEntry = integrationTabs.find(entry => entry.owned.integration.projectManagerDeclaration);
+  const jobsIntegration = officialProjectIntegration(projectIntegrations, "nexus");
+  const jobsEntry = integrationTabs.find(entry => entry.owned === jobsIntegration);
+  const panelEntry = effectiveDashboardTab === "jobs" ? jobsEntry : activeIntegrationTab;
   type Context = NonNullable<ProjectIntegrationRenderProps["agentLaunch"]>;
   const [agentRequest, setAgentRequest] = useState<{
-    visit: ProjectVisit; entry: ProjectIntegrationTabEntry["id"]; request: NonNullable<Context["request"]>;
+    visit: ProjectVisit; entry: ProjectIntegrationTabEntry["id"]; origin: string; request: NonNullable<Context["request"]>;
   } | null>(null);
   const [filterAuthor, setFilterAuthor] = useState<{ visit: ProjectVisit; name: string } | null>(null);
   const requestSequence = useRef(0);
   function launch(action: "launch" | "link", initialPrompt = "") {
     if (!agentEntry || !currentDetail || currentProjectGeneration.current !== projectGeneration) return;
-    setAgentRequest({ visit: projectGeneration, entry: agentEntry.id,
+    setAgentRequest({ visit: projectGeneration, entry: agentEntry.id, origin: action === "launch" ? effectiveDashboardTab : agentEntry.id,
       request: { action, initialPrompt, id: String(++requestSequence.current) } });
-    chooseDashboardTab(agentEntry.id);
+    if (action === "link") chooseDashboardTab(agentEntry.id);
   }
-  const agentLaunch: Context | undefined = currentDetail && activeIntegrationTab === agentEntry && agentEntry ? {
+  const dialogOnly = agentRequest?.visit === projectGeneration && agentRequest.origin === effectiveDashboardTab
+    && agentRequest.request.action === "launch" && activeIntegrationTab !== agentEntry;
+  const agentLaunch: Context | undefined = currentDetail && (activeIntegrationTab === agentEntry || dialogOnly) && agentEntry ? {
+    dialogOnly,
     projectName: currentDetail.project.name,
     recentDiscussions: commentRows?.slice(0, 3).map(({ task, threadId }) => ({
       id: threadId, title: task.title, ref: task.ref ?? "",
@@ -1074,7 +1111,7 @@ function DashboardSurface({
     },
   } : undefined;
   useEffect(() => {
-    if (agentRequest && (agentRequest.visit !== projectGeneration || agentRequest.entry !== effectiveDashboardTab)) setAgentRequest(null);
+    if (agentRequest && (agentRequest.visit !== projectGeneration || agentRequest.origin !== effectiveDashboardTab)) setAgentRequest(null);
     if (filterAuthor && (filterAuthor.visit !== projectGeneration || effectiveDashboardTab !== "threads")) setFilterAuthor(null);
     if (preview && preview.visit !== projectGeneration) setPreview(null);
   }, [projectGeneration, effectiveDashboardTab, agentRequest, filterAuthor, preview]);
@@ -1086,7 +1123,7 @@ function DashboardSurface({
     if (decisionRef && projectId) setLandingRef({ ref: decisionRef, projectId });
   };
 
-  const ProjectMark = selectedProject?.icon ? projectIconForValue(selectedProject.icon) ?? Network : Network;
+  const ProjectMark = projectIconForValue(selectedProject?.icon);
   const contentPane = useRef<HTMLDivElement>(null);
   const positions = useMemo(() => new Map<string, number>(), [projectGeneration]);
   const scrollKey = JSON.stringify(dashboardPlace);
@@ -1158,7 +1195,7 @@ function DashboardSurface({
         {scope.kind === "project" && (
           <div className="lens-projects-tab-row pc-dock">
             <div className="pc-crumbs">
-              <button type="button" onClick={() => openDashboardScope(null)}><ArrowLeft size={16} />Projects</button>
+              <button type="button" onClick={() => openDashboardScope(null)}>Projects</button>
               <span>/</span>
               <DropdownMenu>
                 <DropdownMenuTrigger asChild>
@@ -1222,7 +1259,7 @@ function DashboardSurface({
               </details>
               <button type="button" aria-label="Project settings" title="Project settings"
                 aria-pressed={effectiveDashboardTab === "roles" || Boolean(editing)} onClick={() => selectWorkspaceTab("roles")}>
-                <Settings2 size={18} />
+                <Settings size={18} />
               </button>
             </div>
             {effectiveDashboardTab === "overview" && !atAGlance ? (
@@ -1250,14 +1287,30 @@ function DashboardSurface({
             setDetailState(old => old.detail?.project.id === project.id ? { ...old, detail: { ...old.detail, project } } : old);
             setPreview(null);
           }} />}
+        {scope.kind === "project" && dialogOnly && agentEntry && agentLaunch && (
+              <ProjectIntegrationTabView agentLaunch={agentLaunch}
+                key={`launch:${scope.projectId}:${agentRequest?.request.id}`}
+                entry={agentEntry}
+                projectId={scope.projectId}
+                projectName={projectDetail?.project.id === scope.projectId ? projectDetail.project.name : undefined}
+                runtimeLinks={projectDetail?.project.id === scope.projectId ? projectDetail.runtime_links : []}
+                selectedId={selectedThreadId}
+                onSelect={setSelectedThreadId}
+                onNavigate={(target) => navigation.to(projectIntegrationViewRef(target))}
+                visit={projectGeneration}
+                currentVisit={currentProjectGeneration}
+                refreshProjectDetail={refreshVisitDetail}
+              />
+        )}
         {scope.kind === "project" ? (
           <div ref={contentPane}
-            data-jobs-layout={effectiveDashboardTab === "action-board" ? theme.jobs.layout : undefined}
+            data-board-layout={effectiveDashboardTab === "action-board" ? theme.board.layout : undefined}
+            data-jobs-layout={effectiveDashboardTab === "jobs" ? theme.jobs.layout : undefined}
             data-threads-layout={effectiveDashboardTab === "threads" ? theme.threads.layout : undefined}
             data-control-layout={effectiveDashboardTab === "overview" ? theme.control.layout : undefined}
             data-nerve-layout={effectiveDashboardTab === "nerve-center" ? theme.nerve.layout : undefined}
-            data-pc-accent={["overview", "nerve-center", "action-board", "threads"].includes(effectiveDashboardTab) ? theme[center].accent : undefined}
-            data-pc-finish={["overview", "nerve-center", "action-board", "threads"].includes(effectiveDashboardTab) ? theme[center].finish : undefined}
+            data-pc-accent={["overview", "nerve-center", "action-board", "jobs", "threads"].includes(effectiveDashboardTab) ? theme[center].accent : undefined}
+            data-pc-finish={["overview", "nerve-center", "action-board", "jobs", "threads"].includes(effectiveDashboardTab) ? theme[center].finish : undefined}
             aria-labelledby={phone || activeIntegrationTab === agentEntry || effectiveDashboardTab === "statistics" ? undefined : `project-dashboard-tab-${effectiveDashboardTab}`}
             aria-label={phone || activeIntegrationTab === agentEntry || effectiveDashboardTab === "statistics" ? sectionLabel : undefined}
             className="lens-projects-tab-panel"
@@ -1345,6 +1398,8 @@ function DashboardSurface({
                 unavailable={commentsUnavailable}
                 onRetry={discussions.unavailable ? discussions.retry : undefined}
                 decisions={decisionThreads}
+                surfaces={surfaces}
+                onOpenPage={openDecisionOrigin}
                 onOpen={openProjectTicket}
               />
             ) : effectiveDashboardTab === "needs-you" ? (
@@ -1393,11 +1448,14 @@ function DashboardSurface({
                   onOpenPage={openDecisionOrigin}
                 />
               </div>
-            ) : activeIntegrationTab ? (
-              <ProjectIntegrationTabView agentLaunch={agentLaunch}
-                key={`${scope.projectId}:${activeIntegrationTab.id}`}
-                entry={activeIntegrationTab}
+            ) : effectiveDashboardTab === "jobs" && !jobsEntry ? (
+              <p role="status">Enable Nexus to see scheduled jobs for this project.</p>
+            ) : panelEntry ? (
+              <ProjectIntegrationTabView agentLaunch={activeIntegrationTab === agentEntry ? agentLaunch : undefined}
+                key={`${scope.projectId}:${effectiveDashboardTab}`}
+                entry={panelEntry}
                 projectId={scope.projectId}
+                projectName={projectDetail?.project.id === scope.projectId ? projectDetail.project.name : undefined}
                 runtimeLinks={projectDetail?.project.id === scope.projectId ? projectDetail.runtime_links : []}
                 selectedId={selectedThreadId}
                 onSelect={setSelectedThreadId}
@@ -1409,6 +1467,7 @@ function DashboardSurface({
             ) : (
               <ProjectNerveCenterTab
                 layout={theme.nerve.layout}
+                projectIcon={ProjectMark}
                 key={scope.projectId}
                 projectId={scope.projectId}
                 projectName={selectedProject?.name}
@@ -1494,14 +1553,15 @@ function ProjectDashboardTabs({
         }
       : { id: item.id, label: item.label },
   );
-  const primary = ["overview", "nerve-center", "action-board", "threads"];
+  const primary = ["overview", "nerve-center", "action-board", "jobs", "threads"];
   const ordered = [...primary.flatMap(id => items.filter(item => item.id === id)),
     ...items.filter(item => !primary.includes(item.id))];
   return (
     <div ref={strip} className="lens-projects-tabs" role="tablist" aria-label={CONTROL_CENTER_TITLE}>
       {ordered.map((item, index) => {
         const Icon = item.id === "overview" ? LayoutDashboard : item.id === "nerve-center" ? BookOpen
-          : item.id === "threads" ? MessagesSquare : item.id === "action-board" ? ListChecks : null;
+          : item.id === "threads" ? MessagesSquare : item.id === "action-board" ? ClipboardList : item.id === "jobs" ? Clock3
+          : item.id.startsWith("integration:") ? (item.id.endsWith(":video") ? Clapperboard : Puzzle) : null;
         return (
         <button
           key={item.id}
@@ -1559,6 +1619,7 @@ function ProjectIntegrationTabView({
   agentLaunch,
   entry,
   projectId,
+  projectName,
   runtimeLinks,
   selectedId,
   onSelect,
@@ -1570,6 +1631,7 @@ function ProjectIntegrationTabView({
   agentLaunch?: ProjectIntegrationRenderProps["agentLaunch"];
   entry: ProjectIntegrationTabEntry;
   projectId: string;
+  projectName?: string;
   runtimeLinks: ProjectDetail["runtime_links"];
   selectedId: string | null;
   onSelect(id: string): void;
@@ -1637,6 +1699,7 @@ function ProjectIntegrationTabView({
       {...(agentLaunch && owned.integration.projectManagerDeclaration ? { agentLaunch } : {})}
       mode="expanded"
       projectId={projectId}
+      {...(projectName ? { projectName } : {})}
       runtimeLinks={projectLinks}
       selectedId={selectedId}
       onSelect={handleSelect}
@@ -1806,11 +1869,7 @@ function nerveCenterRoot(layoutPath: string): string {
 
 /** The host's words without the transport prefixes Electron and the bridge add. */
 function hostRefusalText(error: unknown): string {
-  const raw = error instanceof Error && error.message ? error.message : String(error || "unknown error");
-  return raw
-    .replace(/^Error invoking remote method '[^']*':\s*/, "")
-    .replace(/^[A-Za-z]*Error:\s*/, "")
-    .replace(/^[a-z_]+\.[a-z_]+:\s*/, "");
+  return humanErrorMessage(error, "Something went wrong. Please try again.");
 }
 
 type ProjectShortcut = {
@@ -1961,6 +2020,7 @@ function ProjectHero({
       });
   };
 
+  if (glance && !editing) return null;
   const title = <h1 className="lens-projects-title" title={project?.purpose || project?.description || undefined}>
     {project?.name ?? fallbackName}
   </h1>;
@@ -2066,6 +2126,5 @@ function ProjectHero({
 }
 
 function errorMessage(error: unknown, fallback: string) {
-  if (error instanceof Error && error.message) return error.message;
-  return fallback;
+  return humanErrorMessage(error, fallback);
 }

@@ -40,4 +40,7 @@ export {
 } from "./fileReader";
 export { sendComment, resolveCommentRecipients, allTargetsOf } from "./sendComment";
 export { blockForLine, blockPlacement, selectionPlacement, sourceLines, threadInBlock } from "./fileComments";
+export { documentNoteMentionsFor } from "./DocumentNote";
+export { useCommentVoice } from "./commentVoice";
+export type { CommentMentionControl } from "./CommentMentions";
 export { useRuntimeCommentsPort } from "@/ports/comments/runtimeCommentsPort";

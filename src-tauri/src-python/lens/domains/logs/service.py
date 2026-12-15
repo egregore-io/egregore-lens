@@ -22,6 +22,14 @@ from lens.domains.logs.lens_renderer.source import (
     RENDERER_LOG_FILE,
     lens_renderer_source,
 )
+from lens.domains.logs.nexus import (
+    LENS_NEXUS_SOURCE_ID,
+    NEXUS_SOURCE_ID,
+    facets_nexus_logs_db,
+    lens_nexus_source,
+    nexus_source_info,
+    query_nexus_logs_db,
+)
 from lens.domains.logs.pact.parser import session_pact_projection_lines
 from lens.domains.logs.pact.source import pact_source
 from lens.runtime.command import CommandService, register_command
@@ -30,6 +38,8 @@ from lens.schemas import (
     LogAppendDataResult,
     LogAppendInteractionsArgs,
     LogAppendInteractionsResult,
+    LogAppendNexusEventsArgs,
+    LogAppendNexusEventsResult,
     LogAppendRendererEventsArgs,
     LogAppendRendererEventsResult,
     LogColumnFilters,
@@ -48,6 +58,7 @@ from lens.schemas import (
     LogWindowResult,
 )
 from lens.stores.log_index import LogIndexStore
+from lens.trace_context import LENS_NEXUS_LOG_FILE, emit_lens_nexus_event
 
 if TYPE_CHECKING:
     from pytauri import AppHandle
@@ -83,6 +94,7 @@ class LogsService(CommandService):
                 lens_data_source(self.logs_root),
                 lens_renderer_source(self.logs_root),
                 pact_source(),
+                lens_nexus_source(self.logs_root),
             ]
         )
 
@@ -90,6 +102,8 @@ class LogsService(CommandService):
         return [
             source.info()
             for source in self._registry.sources()
+        ] + [
+            nexus_source_info(),
         ] + [
             LogSourceInfo(
                 id="renderer",
@@ -172,7 +186,7 @@ class LogsService(CommandService):
                 and not body.include_session_pact
             ):
                 continue
-            if not source.available:
+            if not source.available or source.id == NEXUS_SOURCE_ID:
                 continue
             try:
                 if source.id == self.SESSION_PACT_SOURCE:
@@ -242,20 +256,64 @@ class LogsService(CommandService):
         return LogAppendRendererEventsResult(appended=appended, path=str(path))
 
     @register_command
+    async def append_nexus_events(
+        self,
+        body: LogAppendNexusEventsArgs,
+        app_handle: "AppHandle",
+    ) -> LogAppendNexusEventsResult:
+        path = self.logs_root / LENS_NEXUS_LOG_FILE
+        appended = 0
+        for entry in body.entries[:200]:
+            emit_lens_nexus_event(
+                event=entry.event,
+                summary=entry.summary,
+                level=entry.level,
+                component=entry.component,
+                outcome=entry.outcome,
+                trace_id=entry.trace_id,
+                agent=entry.agent,
+                session_id=entry.session_id,
+                client_message_id=entry.client_message_id,
+                duration_ms=entry.duration_ms,
+                error=entry.error,
+                data=entry.data,
+                logs_root=self.logs_root,
+            )
+            appended += 1
+        return LogAppendNexusEventsResult(appended=appended, path=str(path))
+
+    @register_command
     async def search(
         self,
         body: LogSearchArgs,
         app_handle: "AppHandle",
     ) -> LogSearchResult:
-        return self._store.search(
+        canonical = _canonical_source_id(body.source)
+        filter_sources = [
+            _canonical_source_id(s) for s in (body.filters.sources if body.filters else [])
+        ]
+        if canonical == NEXUS_SOURCE_ID or (
+            canonical == "all" and filter_sources == [NEXUS_SOURCE_ID]
+        ):
+            return query_nexus_logs_db(
+                pattern=body.pattern,
+                flags=body.flags,
+                session_id=body.session_id,
+                scope=body.scope,
+                since=body.since,
+                limit=body.limit,
+                filters=body.filters,
+            )
+        result = self._store.search(
             pattern=body.pattern,
             flags=body.flags,
             scope=body.scope,
             session_id=body.session_id,
-            source=_canonical_source_id(body.source),
+            source=canonical,
             limit=body.limit,
             filters=_filters_to_store(body.filters),
         )
+        return _filter_structured_lines(result, body.filters)
 
     @register_command
     async def semantic_search(
@@ -278,10 +336,16 @@ class LogsService(CommandService):
         body: LogFacetArgs,
         app_handle: "AppHandle",
     ) -> LogFacetResult:
+        canonical = _canonical_source_id(body.source)
+        if canonical == NEXUS_SOURCE_ID:
+            return facets_nexus_logs_db(
+                session_id=body.session_id,
+                scope=body.scope,
+            )
         return self._store.facets(
             scope=body.scope,
             session_id=body.session_id,
-            source=_canonical_source_id(body.source),
+            source=canonical,
         )
 
     @register_command
@@ -400,4 +464,71 @@ def _filters_to_store(filters: LogColumnFilters | None) -> dict[str, object] | N
         for source_id in data.get("sources") or []
         if str(source_id)
     ]
+    for opt_key in ("agents", "events", "trace_id", "outcomes"):
+        if not data.get(opt_key):
+            data.pop(opt_key, None)
     return data
+
+
+def _glob_match(value: str, pattern: str) -> bool:
+    import fnmatch
+
+    return fnmatch.fnmatchcase(value, pattern)
+
+
+def _filter_structured_lines(
+    result: LogSearchResult,
+    filters: LogColumnFilters | None,
+) -> LogSearchResult:
+    if not filters or not result.lines:
+        return result
+    agents = {a.strip() for a in (filters.agents or []) if a.strip()}
+    events = [e.strip() for e in (filters.events or []) if e.strip()]
+    trace_id = (filters.trace_id or "").strip()
+    outcomes = {o.strip().lower() for o in (filters.outcomes or []) if o.strip()}
+    if not agents and not events and not trace_id and not outcomes:
+        return result
+
+    kept: list[LogLineRecord] = []
+    for line in result.lines:
+        ev = line.event or line.logger or ""
+        tr = line.trace_id or ""
+        oc = (line.outcome or "").lower()
+        ag = line.agent_id or ""
+        if not (ev and tr and oc and ag) and line.raw.startswith("{"):
+            try:
+                parsed = json.loads(line.raw)
+                if isinstance(parsed, dict):
+                    ev = ev or str(parsed.get("event") or "")
+                    tr = tr or str(parsed.get("trace_id") or "")
+                    oc = oc or str(parsed.get("outcome") or "").lower()
+                    ag = ag or str(parsed.get("agent") or "")
+            except Exception:
+                pass
+        if agents and ag not in agents:
+            continue
+        if events and not any(_glob_match(ev, pat) for pat in events):
+            continue
+        if trace_id and tr != trace_id:
+            continue
+        if outcomes and oc not in outcomes:
+            continue
+        kept.append(
+            line.model_copy(
+                update={
+                    "event": ev or line.event,
+                    "trace_id": tr or line.trace_id,
+                    "outcome": oc or line.outcome,
+                    "agent_id": ag or line.agent_id,
+                }
+            )
+            if hasattr(line, "model_copy")
+            else line
+        )
+    return LogSearchResult(
+        lines=kept,
+        truncated=result.truncated,
+        error=result.error,
+        capabilities=result.capabilities,
+        fallback_scope=result.fallback_scope,
+    )

@@ -1,9 +1,12 @@
+import { boardTags } from "./actionBoardListModel";
 import { FileFollowUp } from "./FileFollowUp";
 import { useEffect, useLayoutEffect, useRef, useState, type DragEvent, type ReactNode } from "react";
+import { TicketProjectAudit } from "./TicketProjectAudit";
 import { TicketPage } from "./TicketPage";
 import { cn } from "@/lib/utils";
 import {
   ArrowLeft,
+  ArrowUpRight,
   CalendarDays,
   CheckCircle2,
   Link2,
@@ -38,7 +41,8 @@ import {
   actionDisplayTitle,
   PRIORITY_LABEL,
   SOURCE_LABEL,
-
+  formatActorDisplay,
+  humanUiPartLabel,
   statusLabel,
   assigneeLabel,
   linkedTicketOwners,
@@ -54,7 +58,7 @@ import {
 import type { BoardIntent } from "./actionBoardColumns";
 import type { DraftField } from "./actionBoardDraft";
 import { revealBlock } from "./ActionBoardExpand";
-import { TicketTags, CopyAlias, Field, Pill, SelectField, StatusRing, statusTone } from "./ActionBoardShared";
+import { ActionStatusChip, TicketTags, CopyAlias, Field, Pill, SelectField, StatusRing, statusTone } from "./ActionBoardShared";
 import {
   CARD_SUBTASKS_SHOWN, SUBTASKS_SHOWN, TaskCriteria, TaskCut, TaskDescription, TaskMetaLine, TaskSubtasks,
   TaskTextField, TaskTitleField, type TaskOwnerControl,
@@ -96,14 +100,51 @@ const DRAFT_FIELD_LABEL: Partial<Record<DraftField, string>> = {
   lastAgentError: "Last agent error",
 };
 
-function draftValueText(value: unknown): string {
+function draftValueText(
+  field: DraftField,
+  value: unknown,
+  context?: {
+    item?: Pick<ActionItem, "egregoreProjectId">;
+    ownerDisplay?: (id: string) => { name: string; title?: string; unknown?: boolean };
+  },
+): string {
   if (value === null || value === undefined || value === "") return "(empty)";
+  if (field === "status" && typeof value === "string") {
+    return statusLabel(value as ActionStatus, context?.item);
+  }
+  if (field === "priority" && typeof value === "string") {
+    return (PRIORITY_LABEL as Record<string, string>)[value] ?? value;
+  }
+  if (field === "executionMode" && typeof value === "string") {
+    return (EXECUTION_LABEL as Record<string, string>)[value] ?? value;
+  }
+  if (field === "owner" && typeof value === "string") {
+    return (OWNER_LABEL as Record<string, string>)[value] ?? value;
+  }
+  if (field === "source" && typeof value === "string") {
+    return (SOURCE_LABEL as Record<string, string>)[value] ?? value;
+  }
   if (Array.isArray(value)) return value.length ? value.join(", ") : "(empty)";
   if (typeof value === "object") {
     const record = value as Record<string, unknown>;
-    if (typeof record.id === "string") return record.id || "(empty)";
-    if (typeof record.waiting_on === "string") return record.waiting_on || "(empty)";
-    return JSON.stringify(value);
+    if (field === "assignee" || typeof record.id === "string") {
+      const rawId = typeof record.id === "string" ? record.id.trim() : "";
+      if (!rawId) return "Unassigned";
+      return context?.ownerDisplay ? formatActorDisplay(rawId, context.ownerDisplay as never).name : rawId;
+    }
+    const parts: string[] = [];
+    if (typeof record.waiting_on === "string" && record.waiting_on.trim()) {
+      const who = context?.ownerDisplay
+        ? formatActorDisplay(record.waiting_on, context.ownerDisplay as never).name
+        : record.waiting_on.trim();
+      parts.push(`Waiting on ${who}`);
+    }
+    if (typeof record.ui_part === "string" && record.ui_part.trim()) {
+      parts.push(`UI part: ${humanUiPartLabel(record.ui_part)}`);
+    }
+    if (parts.length) return parts.join(" · ");
+    const keys = Object.keys(record).filter((k) => record[k] !== null && record[k] !== undefined && record[k] !== "");
+    return keys.length ? `${keys.length} updated field${keys.length === 1 ? "" : "s"}` : "(empty)";
   }
   return String(value);
 }
@@ -245,7 +286,7 @@ export function ActionDetail({
   onSave: () => void;
   onUseOtherVersion?: (field: DraftField) => void;
   projectNameById: Map<string, string>;
-  projects: ProjectMeta[];
+  projects: readonly ProjectMeta[];
   /** The backend's refusal of the last save, already worded. */
   saveError?: string | null;
   /** A quiet outcome to show on the ticket (Move to Ideas landed). */
@@ -278,7 +319,10 @@ export function ActionDetail({
   // Ideas asks here (live) before it closes the card.
   const discussionRef = useRef<HTMLDivElement>(null);
   const unsentReply = () =>
-    Array.from(discussionRef.current?.querySelectorAll("textarea") ?? []).some((field) => field.value.trim() !== "");
+    Array.from(discussionRef.current?.querySelectorAll("textarea") ?? []).some((field) => field.value.trim() !== "") ||
+    Array.from(detailRef.current?.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>(".lens-upd-composer input, .lens-upd-composer textarea") ?? []).some(
+      (field) => field.value.trim() !== "",
+    );
   const [fileDropRequest, setFileDropRequest] = useState<{ path: string; nonce: number } | null>(null);
   const detailRef = useRef<HTMLElement>(null);
   useLayoutEffect(() => {
@@ -315,6 +359,7 @@ export function ActionDetail({
   useEffect(() => {
     setClosePanelOpen(false);
   }, [selected?.id, closeAction.closed, editing]);
+  const [auditId, setAuditId] = useState<string>();
   if (!selected) {
     return null;
   }
@@ -323,7 +368,7 @@ export function ActionDetail({
   const owners = linkedTicketOwners(commentDelivery?.targets ?? []);
   const ownerDisplay = ticketOwnerDisplay(owners, stored.assignee.id);
   const ownerName = stored.assignee.type === "profile" || owners.some(owner => owner.id === stored.assignee.id)
-    ? ownerDisplay.name : "";
+    ? ownerDisplay.name : assigneeLabel(stored.assignee);
   // An owned task can always be given to nobody, also with no other name to offer.
   const ownerControl: TaskOwnerControl | null = onAssign && (owners.length > 0 || Boolean(stored.assignee.id))
     ? {
@@ -339,7 +384,8 @@ export function ActionDetail({
         (track) => track.state === "active" || track.id === draft.trackId,
       )
     : [];
-  const storedProject = stored.egregoreProjectId ? projectNameById.get(stored.egregoreProjectId) ?? null : null;
+  const storedProject = projectNameById.get(stored.egregoreProjectId)
+    || (stored.project !== stored.egregoreProjectId ? stored.project : "");
   const storedTrack = tracks.find(track => track.id === stored.trackId && track.project_id === stored.egregoreProjectId);
   const trackKnown = !draft.trackId || trackOptions.some((track) => track.id === draft.trackId);
   // The stored task, not the unsaved draft, is what the threads are about.
@@ -383,12 +429,14 @@ export function ActionDetail({
       <TaskCut cut={placement === "card" || placement === "nested"}>
         <TaskDescription text={stored.description} />
       </TaskCut>
-    ) : null}
+    ) : ticketPage ? <small>No story recorded</small> : null}
     {inPlace && stored.acceptance_criteria.trim() ? (
       <TaskTextField label="Acceptance criteria" placeholder="What must be true for this ticket to be done..."
         value={draft.acceptance_criteria} onChange={(acceptance_criteria) => onChange({ acceptance_criteria })}
         onSave={onSave} onCancel={escape} />
-    ) : inPlace ? null : (
+    ) : inPlace ? null : ticketPage && !stored.acceptance_criteria.trim() ? (
+      <div><h4>Turn over when</h4><small>No acceptance criteria recorded</small></div>
+    ) : (
       <TaskCriteria label={ticketPage ? "Turn over when" : undefined} text={stored.acceptance_criteria} />
     )}
     {inPlace ? (
@@ -416,6 +464,8 @@ export function ActionDetail({
     ) : null}
   </div>
   );
+  const auditing = ticketPage && !editing && auditId === selected.id && !!stored.egregoreProjectId;
+  const manager = commentDelivery?.targets.find(t => t.linkId === commentDelivery.projectManagerLinkId)?.label;
   const detail = (
     <aside
       ref={detailRef}
@@ -429,7 +479,9 @@ export function ActionDetail({
       onDragLeave={handleCardDragLeave}
       onDrop={handleCardDrop}
     >
-      <div className="u-stack u-min-h-0">
+      {auditing && <TicketProjectAudit item={selected} project={storedProject || "Project"}
+        manager={manager} onBack={() => setAuditId(undefined)} />}
+      <div className="u-stack u-min-h-0" hidden={auditing}>
         <div className="lens-board-detail-header" hidden={!showHeader}>
           {/* A task on its own: its story is the first line, above its title (the mock-up, screen 10). */}
           {depth === 0 && showHeading && !form && path.length ? (
@@ -449,8 +501,13 @@ export function ActionDetail({
                 <ArrowLeft className="lens-board-rail-heading-glyph" />
               </IconButton>
             )}
-            {showHeading ? <span className="lens-board-detail-ring" aria-hidden="true"><StatusRing status={stored.status} scope={stored.egregoreProjectId} /></span> : null}
-            {showHeading && alias ? <CopyAlias alias={alias} what="task" className="lens-board-detail-alias" /> : null}
+            {showHeading && <span className="ticket-identity">
+              <StatusRing status={stored.status} scope={stored.egregoreProjectId} />
+              {alias && <CopyAlias alias={alias} what="task" className="ticket-id" />}
+            </span>}
+            {showHeading && !form && <ActionStatusChip status={stored.status} scope={stored.egregoreProjectId}
+              target={selected.id} disabled={changingStatus || pendingSave || closeAction.busy}
+              onChange={onStatusChange} onMoveToIdeas={onMoveToIdeas ? opened => onMoveToIdeas(opened, unsentReply) : null} />}
             {showHeading && !inPlace && (
               <h2 className="lens-board-detail-title u-min-w-0 u-flex-1">
                 {actionDisplayTitle(stored)}
@@ -489,7 +546,10 @@ export function ActionDetail({
                   <div key={field} className="u-row u-gap-2">
                     <Pill tone="amber">Changed elsewhere</Pill>
                     <span className="u-min-w-0 u-flex-1">
-                      {label} is now "{draftValueText(otherValue)}". Your text is kept;
+                      {label} is now "{draftValueText(field, otherValue, {
+                        item: selected,
+                        ownerDisplay: (id) => ticketOwnerDisplay(owners, id),
+                      })}". Your text is kept;
                       Save replaces it.
                     </span>
                     {onUseOtherVersion ? (
@@ -631,7 +691,7 @@ export function ActionDetail({
                     </Field>
                     <Field label="Waiting on">
                       <Input
-                        placeholder="Live session id or profile id"
+                        placeholder="Person or agent waiting on"
                         value={waitingOn}
                         onChange={(event) =>
                           onChange({
@@ -752,7 +812,7 @@ export function ActionDetail({
                     </Field>
                     <Field label="Linked sessions">
                       <Input
-                        placeholder="session-id, another-session-id"
+                        placeholder="Linked chat names or IDs"
                         value={draft.linkedSessionIds.join(", ")}
                         onChange={(event) =>
                           onChange({
@@ -805,43 +865,17 @@ export function ActionDetail({
                         </Field>
                       </div>
                     ) : null}
-                    <div className="lens-board-detail-subcard">
-                      <div className="lens-board-detail-subcard-title">Background run</div>
-                      <div className="lens-board-detail-field-pair u-gap-3">
-                        <Field label="Run id">
-                          <Input
-                            value={draft.runId}
-                            onChange={(event) =>
-                              onChange({ runId: event.target.value })
-                            }
-                          />
-                        </Field>
-                        <Field label="Session id">
-                          <Input
-                            value={draft.sessionId}
-                            onChange={(event) =>
-                              onChange({ sessionId: event.target.value })
-                            }
-                          />
-                        </Field>
-                      </div>
-                      <Field label="Last agent status">
-                        <Input
-                          value={draft.lastAgentStatus}
-                          onChange={(event) =>
-                            onChange({ lastAgentStatus: event.target.value })
-                          }
-                        />
-                      </Field>
-                      <Field label="Last agent error">
-                        <Input
-                          value={draft.lastAgentError}
-                          onChange={(event) =>
-                            onChange({ lastAgentError: event.target.value })
-                          }
-                        />
-                      </Field>
-                    </div>
+                    {(draft.runId || draft.sessionId || draft.lastAgentStatus || draft.lastAgentError) ? (
+                      <details className="lens-board-detail-subcard">
+                        <summary className="lens-board-detail-subcard-title">Diagnostics</summary>
+                        <dl className="u-stack u-gap-2">
+                          {draft.runId ? <div><dt>Run ID</dt><dd><code>{draft.runId}</code></dd></div> : null}
+                          {draft.sessionId ? <div><dt>Session ID</dt><dd><code>{draft.sessionId}</code></dd></div> : null}
+                          {draft.lastAgentStatus ? <div><dt>Last agent status</dt><dd>{draft.lastAgentStatus}</dd></div> : null}
+                          {draft.lastAgentError ? <div><dt>Last agent error</dt><dd>{draft.lastAgentError}</dd></div> : null}
+                        </dl>
+                      </details>
+                    ) : null}
                   </div>
                 )}
                 {tab === "More" && (
@@ -875,23 +909,18 @@ export function ActionDetail({
                 status={stored.status}
                 busy={changingStatus || pendingSave || closeAction.busy}
                 metadata={ticketPage ? <>
-                  {/* The ticket's project and due date sit with its status (v27, C-121). */}
                   <span className="ticket-byline">
                     {ownerName && (ownerDisplay.unknown ? <span title={ownerDisplay.title}>{ownerName}</span> :
                       <PersonChip name={ownerName} projectId={stored.egregoreProjectId || null} />)}
-                    {storedProject || stored.project ? <span title={`Project: ${storedProject || stored.project}`}>{storedProject || stored.project}</span> : null}
-                    {storedTrack && <span>{storedProject || stored.project ? "/ " : ""}{storedTrack.name}</span>}
+                    {storedProject ? <span title={`Project: ${storedProject}`}>{storedProject}</span> : null}
+                    {storedTrack && <span>{storedProject ? "/ " : ""}{storedTrack.name}</span>}
+                    {boardTags(selected).length > 0 && <TicketTags item={selected} />}
                   </span>
-                  {stored.dueDate ? (
-                    <span className="lens-task-chip" title={`Due ${stored.dueDate}`}>
-                      <CalendarDays aria-hidden="true" className="lens-project-action-glyph" />
-                      <span>Due {stored.dueDate}</span>
-                    </span>
-                  ) : null}
-                  <TicketTags item={selected} />
+                  {stored.egregoreProjectId && !editing && <button type="button" className="ticket-audit-link"
+                    onClick={() => setAuditId(selected.id)}>Project audit <ArrowUpRight size={15} /></button>}
                 </> : undefined}
                 editBusy={changingStatus || closeAction.busy}
-                showStatus={placement !== "card"}
+                showStatus={!ticketPage && placement !== "card"}
                 dirty={dirty && !form && !inPlace}
                 owner={ownerControl}
                 onStatusChange={onStatusChange}
@@ -973,19 +1002,21 @@ export function ActionDetail({
                     setTab("Details");
                     onEdit();
                   } : undefined}
-                  manager={commentDelivery?.targets.find(t => t.linkId === commentDelivery.projectManagerLinkId)?.label}
+                  manager={manager}
                   editing={editing} threadRequest={threadOpenRequest}
                   story={story}
                   subtasks={renderSubtask && (subtasks.length || onAddSubtask) ? <TaskSubtasks story={selected} subtasks={subtasks} depth={depth} renderOpen={renderSubtask} onOpenOwn={onOpenOwn}
                       compact shownCount={SUBTASKS_SHOWN} onAdd={onAddSubtask} /> : null}
                   comments={<div className="lens-task-col-discussion" ref={discussionRef}>
                     <ActionBoardDiscussion
+                    review={selected.activeReview}
                     initialThreadRef={initialThreadRef}
                     threadOpenRequest={threadOpenRequest}
                     presentation="card"
                     tight={false}
                     label="Ticket comments"
                     entryAction={comment => <FileFollowUp item={selected} source={comment.alias}
+                      sourceLabel={comment.alias ? `Comment ${comment.alias}` : "Comment"}
                       author={comment.author.kind === "user" ? "You" : comment.author.label} body={comment.body}/>}
                     subject={commentSubject}
                     delivery={commentDelivery}

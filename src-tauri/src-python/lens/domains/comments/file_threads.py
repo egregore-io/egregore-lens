@@ -74,6 +74,20 @@ def nerve_center_project(conn: Any, path: str) -> str | None:
     return None if row is None else str(row[0])
 
 
+def _is_project_page(conn: Any, path: str) -> bool:
+    """C45 page paths only, never ordinary Markdown in a linked repository."""
+    if not path.endswith(".md"):
+        return False
+    canonical = os.path.realpath(path)
+    project_id = nerve_center_project(conn, canonical)
+    if project_id is None:
+        return False
+    from lens.domains.projects.nerve_history import _string_reason
+
+    home = project_helpers._project_internal_workspace_dir(project_id)
+    return _string_reason(os.path.relpath(canonical, home)) is None
+
+
 def project_for_path(conn: Any, path: str) -> str | None:
     """The project a file belongs to, else None.
 
@@ -165,13 +179,14 @@ def insert_anchor(conn: Any, thread_id: str, subject: dict[str, Any], now: float
     if compare is not None:
         base_hash, base_content = str(compare[0]), str(compare[1])
         capture_hash = subject.get("contentHash")
-        if subject.get("block") == "list_item":
+        page = _is_project_page(conn, subject["path"])
+        if page or subject.get("block") == "list_item":
             base_lines = split_lines(base_content)
             target_lines = split_lines(subject["anchor"])
             while len(target_lines) > 1 and target_lines[-1] == "":
                 target_lines.pop()
             exact_at_capture = (
-                capture_hash == base_hash
+                (capture_hash == base_hash or (page and not capture_hash and subject.get("block") != "list_item"))
                 and 1 <= start <= end <= len(base_lines)
                 and base_lines[start - 1:start - 1 + len(target_lines)] == target_lines
             )
@@ -184,7 +199,8 @@ def insert_anchor(conn: Any, thread_id: str, subject: dict[str, Any], now: float
                     None,
                     base_lines,
                     quote=quote if isinstance(quote, str) else None,
-                    block="list_item",
+                    block=subject.get("block"),
+                    page=page,
                     capture_hash=capture_hash if isinstance(capture_hash, str) else None,
                     current_hash=base_hash,
                 )
@@ -278,6 +294,7 @@ def _relocate_all(
         (path,),
     ).fetchall()
     moved: list[dict[str, Any]] = []
+    page = _is_project_page(conn, path)
     for thread_id, ref_number, subject_json, start, end, state, linked, drift_line in rows:
         try:
             subject = json.loads(str(subject_json))
@@ -306,6 +323,7 @@ def _relocate_all(
             current_state=state,
             placed_start_line=int(subject["startLine"]),
             drift_line=stored_drift_line,
+            page=page,
         )
         next_drift_line = placement.drift_line if placement.state == "drifted" else None
         if (placement.start_line, placement.end_line, placement.state, next_drift_line) == (

@@ -70,6 +70,7 @@ export type DecisionNoteSender = Readonly<{
   recipientKey?: string | null;
   outcomeRecipientLabel?: string | null;
   outcomeRecipientKey?: string | null;
+  outcomeUnreachableReason?: string | null;
   /**
    * Who a Discuss note's text would go to now, for the Send label only (T-981, Owner 12-10): names,
    * owner first. Never pins the send: Send resolves the owner and each @mention from live data.
@@ -123,11 +124,13 @@ export const DECIDED_PAGE_SIZE = 100;
 
 /** One decided decision: its question, the current answer and the revision shown. */
 export type DecidedDecision = Readonly<{
+  asker?: AdmittedDecision["asker"];
   id: string;
   ref: string;
   title: string;
   /** The chosen option as "(a) label", or the written answer. */
   answer: string;
+  selectedOption?: Readonly<{ key: string; label: string }>;
   note: string;
   decidedAt: number;
   revision: number;
@@ -145,6 +148,19 @@ export type DecidedView =
       total: number;
       error?: string;
     }>;
+
+function admitAsker(value: unknown): AdmittedDecision["asker"] {
+  let asking: AdmittedDecision["asker"] = null;
+  if (value != null) {
+    const identity = record(value, "returned malformed asking metadata");
+    const kind = identity.kind;
+    if (kind !== "person" && kind !== "agent" && kind !== "system") refuse("returned malformed asking identity kind");
+    const id = text(identity.id, "returned malformed asking identity");
+    if (!id || id.length > 256 || /[\x00-\x1f\x7f]/.test(id)) refuse("returned malformed asking identity");
+    asking = Object.freeze({kind, id});
+  }
+  return asking;
+}
 
 function admitDecided(raw: unknown, projectId: string | null): DecidedDecision {
   const row = record(raw, "returned a malformed row");
@@ -173,7 +189,11 @@ function admitDecided(raw: unknown, projectId: string | null): DecidedDecision {
     refuse("returned a decided row without an answer");
   }
   const note = typeof event.note === "string" ? event.note : "";
-  return Object.freeze({ id, ref, title, answer, note, decidedAt, revision });
+  const asker = admitAsker(row.asker);
+  const selectedOption = typeof key === "string" && key && typeof label === "string" && label
+    ? Object.freeze({ key, label }) : null;
+  return Object.freeze({ id, ref, title, answer, note, decidedAt, revision,
+    ...(asker && { asker }), ...(selectedOption && { selectedOption }) });
 }
 
 /**
@@ -272,15 +292,7 @@ function admitDecision(raw: unknown, owner: ProjectDecisionsOwner): AdmittedDeci
   if (typeof revision !== "number" || !Number.isInteger(revision) || revision < 1) {
     refuse("returned a row without a revision");
   }
-  let asking: AdmittedDecision["asker"] = null;
-  if (row.asker != null) {
-    const identity = record(row.asker, "returned malformed asking metadata");
-    const kind = identity.kind;
-    if (kind !== "person" && kind !== "agent" && kind !== "system") refuse("returned malformed asking identity kind");
-    const id = text(identity.id, "returned malformed asking identity");
-    if (!id || id.length > 256 || /[\x00-\x1f\x7f]/.test(id)) refuse("returned malformed asking identity");
-    asking = Object.freeze({kind, id});
-  }
+  const asking = admitAsker(row.asker);
   return Object.freeze({
     id,
     ref,

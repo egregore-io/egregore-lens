@@ -14,7 +14,8 @@ from lens_nexus_plugin.bridge_models import NexusAgentLaunchArgs, NexusCommandAr
 
 GATEWAY = "http://localhost:19999"
 SCOPES = ["message:read", "message:send", "agent:read", "agent:configure",
-          "agent:lifecycle", "agent:launch", "thread:read", "thread:write", "search:read"]
+          "agent:lifecycle", "agent:launch", "accounts:read",
+          "thread:read", "thread:write", "search:read"]
 LOGIN = {"name": "Test Operator", "project": "test-project", "mode": "local-operator"}
 WHOAMI = {"name": "Test Operator", "project": "test-project", "sessionId": "local-operator",
           "kind": "human", "locality": "local", "tier": "admin"}

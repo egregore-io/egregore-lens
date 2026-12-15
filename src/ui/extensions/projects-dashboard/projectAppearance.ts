@@ -3,14 +3,16 @@ export const controlLayouts = [
   "sections", "team", "mosaic", "reader", "gallery",
 ] as const;
 export const nerveLayouts = controlLayouts;
-export const jobLayouts = ["comfortable", "compact", "cards"] as const;
+export const boardLayouts = ["comfortable", "compact", "cards"] as const;
+export const jobLayouts = boardLayouts;
+export type BoardLayout = typeof boardLayouts[number];
 export const threadLayouts = ["conversation", "focus", "compact"] as const;
 export type JobsLayout = typeof jobLayouts[number];
 export type ThreadsLayout = typeof threadLayouts[number];
 export const tabLayouts = {
-  control: controlLayouts, nerve: nerveLayouts, threads: threadLayouts, jobs: jobLayouts,
+  control: controlLayouts, nerve: nerveLayouts, board: boardLayouts, jobs: jobLayouts, threads: threadLayouts,
 };
-export const themeTabs = ["control", "nerve", "threads", "jobs"] as const;
+export const themeTabs = ["control", "nerve", "board", "jobs", "threads"] as const;
 export type ThemeTab = typeof themeTabs[number];
 export const accents = ["Default", "Blue", "Green", "Gold", "Coral"] as const;
 export const finishes = ["Glass", "Solid", "Outline"] as const;
@@ -36,12 +38,14 @@ function validWidgets(items: unknown) {
 export type Appearance = {
   control: Style<typeof controlLayouts[number]> & { widgets?: GlanceWidget[] };
   nerve: Style<typeof nerveLayouts[number]>;
+  board: Style<BoardLayout>;
   jobs: Style<JobsLayout>;
   threads: Style<ThreadsLayout>;
 };
 export const DEFAULT_APPEARANCE: Appearance = {
   control: { layout: "horizon", accent: "Default", finish: "Solid" },
-  nerve: { layout: "spotlight", accent: "Default", finish: "Solid" },
+  nerve: { layout: "horizon", accent: "Default", finish: "Solid" },
+  board: { layout: "comfortable", accent: "Default", finish: "Solid" },
   jobs: { layout: "comfortable", accent: "Default", finish: "Solid" },
   threads: { layout: "conversation", accent: "Default", finish: "Solid" },
 };
@@ -59,14 +63,23 @@ function validStyle<T extends ThemeTab>(tab: T, fields: unknown): fields is Appe
     && finishes.some(key => key === fields.finish);
 }
 
+// Before scheduled jobs had their own tab, "jobs" meant the Action Board.
+// Normalize before merging an import so it cannot overwrite a schedule theme.
+function migrateTabs(stored: Record<string, unknown>): Record<string, unknown> {
+  if ("board" in stored || !("jobs" in stored)) return stored;
+  const { jobs, ...rest } = stored;
+  return { ...rest, board: jobs };
+}
+
 // Older projects and bundles carry just the two center selections. A missing
 // or retired preset in stored data must not reset the other tabs.
 export function readAppearance(value: unknown): Appearance {
   if (!value || typeof value !== "object" || Array.isArray(value)) return DEFAULT_APPEARANCE;
-  const stored = value as Record<string, unknown>;
+  const stored = migrateTabs(value as Record<string, unknown>);
   return {
     control: validStyle("control", stored.control) ? stored.control : DEFAULT_APPEARANCE.control,
     nerve: validStyle("nerve", stored.nerve) ? stored.nerve : DEFAULT_APPEARANCE.nerve,
+    board: validStyle("board", stored.board) ? stored.board : DEFAULT_APPEARANCE.board,
     jobs: validStyle("jobs", stored.jobs) ? stored.jobs : DEFAULT_APPEARANCE.jobs,
     threads: validStyle("threads", stored.threads) ? stored.threads : DEFAULT_APPEARANCE.threads,
   };
@@ -74,7 +87,7 @@ export function readAppearance(value: unknown): Appearance {
 
 function validBundleAppearance(value: unknown): value is Record<string, unknown> {
   return only(value, [...themeTabs]) && themeTabs.every(tab =>
-    ((tab === "jobs" || tab === "threads") && !(tab in value)) || validStyle(tab, value[tab]));
+    ((tab !== "control" && tab !== "nerve") && !(tab in value)) || validStyle(tab, value[tab]));
 }
 
 // The renderer only consumes named layout, token and finish choices. Templates stay
@@ -93,7 +106,7 @@ export function parseThemeBundle(text: string, current = DEFAULT_APPEARANCE): Th
     throw new Error("Use up to 12 templates with unique lower-case names and page content.");
   }
   return {
-    version: 1, name: value.name, appearance: readAppearance({ ...current, ...value.appearance }),
+    version: 1, name: value.name, appearance: readAppearance({ ...current, ...migrateTabs(value.appearance) }),
     ...(list === undefined ? {} : { templates: list }),
   };
 }

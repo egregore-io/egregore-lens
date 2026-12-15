@@ -63,6 +63,7 @@ export function AgentsDomainPanel({
 /** ✚ Extensions — the browser. Pinning promotes an extension surface to its
  * own spine icon (the existing pin contract); unpinning retreats it here. */
 export function ExtensionsDomainPanel({
+  phone = false,
   pinnedSurfaces,
   groupedSurfaces,
   activeSurfaceKey,
@@ -70,6 +71,7 @@ export function ExtensionsDomainPanel({
   onTogglePin,
   onOpenCatalog,
 }: {
+  phone?: boolean;
   pinnedSurfaces: ProjectRailSurfaceEntry[];
   groupedSurfaces: ProjectRailSurfaceEntry[];
   activeSurfaceKey: string | null;
@@ -77,6 +79,25 @@ export function ExtensionsDomainPanel({
   onTogglePin: (surfaceId: string) => void;
   onOpenCatalog: () => void;
 }) {
+  if (phone) {
+    return (
+      <nav aria-label="Installed plugins" className="lens-ws-destinations">
+        {[...pinnedSurfaces, ...groupedSurfaces].map(({ id, label, Icon, ownerId, surfaceId }) => (
+          <button
+            key={id}
+            className="lens-ws-tab"
+            aria-current={activeSurfaceKey === id ? "page" : undefined}
+            onClick={() => onOpenSurface(ownerId, surfaceId)}
+          >
+            <Icon /><span>{label}</span>
+          </button>
+        ))}
+        <button className="lens-ws-tab" onClick={onOpenCatalog}>
+          <Blocks /><span>Browse plugins</span>
+        </button>
+      </nav>
+    );
+  }
   return (
     <div className="lens-rail-domain-panel" data-rail-domain="extensions">
       <div className="lens-rail-panel-title">Extensions</div>

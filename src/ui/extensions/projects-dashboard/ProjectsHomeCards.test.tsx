@@ -122,7 +122,7 @@ describe("Projects Center cards", () => {
   });
   it("restores an archived project without opening a live card", () => {
     render(<Home />);
-    fireEvent.click(screen.getByRole("button", { name: "Archived (1)" }));
+    fireEvent.click(screen.getByRole("button", { name: "Archived · 1" }));
     fireEvent.click(screen.getByRole("button", { name: "Restore Archived project" }));
     expect(restore).toHaveBeenCalledWith(expect.objectContaining({ id: "old" }));
   });

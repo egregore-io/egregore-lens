@@ -30,6 +30,7 @@ if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
 from lens.appspace import resolve_lens_data_home
+from lens.domains.projects import board_lane
 from lens.stores.action_board_schema import ensure_action_board_schema
 from lens.stores.action_column_rules import ColumnsCache, item_scope
 
@@ -188,16 +189,29 @@ def verb_add_doc(conn: sqlite3.Connection, args: argparse.Namespace) -> int:
         """,
         (doc_id, item_id, kind, target, label, time.time(), who),
     )
+    board_lane.stage_out_of_process(
+        conn,
+        "document",
+        doc_id,
+        {"kind": "document", "change": "created", "itemId": item_id, "id": doc_id},
+    )
     print("\t".join((doc_id, kind, target)))
     return 0
 
 
 def verb_remove_doc(conn: sqlite3.Connection, args: argparse.Namespace) -> int:
     doc_id = args.doc_id.strip()
-    row = conn.execute("SELECT id FROM action_item_documents WHERE id = ?", (doc_id,)).fetchone()
+    row = conn.execute("SELECT id, item_id FROM action_item_documents WHERE id = ?", (doc_id,)).fetchone()
     if row is None:
         raise ValueError(f"Unknown linked document {doc_id}.")
     conn.execute("DELETE FROM action_item_documents WHERE id = ?", (doc_id,))
+    board_lane.stage_out_of_process(
+        conn,
+        "document",
+        doc_id,
+        {"kind": "document", "change": "deleted", "itemId": str(row[1]), "id": doc_id},
+        deleted=True,
+    )
     print(f"Removed {doc_id}.")
     return 0
 
@@ -229,6 +243,12 @@ def verb_add_link(conn: sqlite3.Connection, args: argparse.Namespace) -> int:
         """,
         (link_id, stored_src, stored_tgt, stored_kind, time.time(), who),
     )
+    board_lane.stage_out_of_process(
+        conn,
+        "link",
+        link_id,
+        {"kind": "link", "change": "created", "sourceItemId": stored_src, "targetItemId": stored_tgt, "id": link_id},
+    )
     print("\t".join((link_id, args.kind, args.source, args.target)))
     return 0
 
@@ -257,16 +277,32 @@ def verb_update_link(conn: sqlite3.Connection, args: argparse.Namespace) -> int:
         "UPDATE action_item_links SET source_item_id = ?, target_item_id = ?, kind = ? WHERE id = ?",
         (new_src, new_tgt, new_kind, link_id),
     )
+    board_lane.stage_out_of_process(
+        conn,
+        "link",
+        link_id,
+        {"kind": "link", "change": "updated", "sourceItemId": new_src, "targetItemId": new_tgt, "id": link_id},
+    )
     print("\t".join((link_id, args.kind)))
     return 0
 
 
 def verb_remove_link(conn: sqlite3.Connection, args: argparse.Namespace) -> int:
     link_id = args.link_id.strip()
-    row = conn.execute("SELECT id FROM action_item_links WHERE id = ?", (link_id,)).fetchone()
+    row = conn.execute(
+        "SELECT id, source_item_id, target_item_id FROM action_item_links WHERE id = ?",
+        (link_id,),
+    ).fetchone()
     if row is None:
         raise ValueError(f"Unknown ticket link {link_id}.")
     conn.execute("DELETE FROM action_item_links WHERE id = ?", (link_id,))
+    board_lane.stage_out_of_process(
+        conn,
+        "link",
+        link_id,
+        {"kind": "link", "change": "deleted", "sourceItemId": str(row[1]), "targetItemId": str(row[2]), "id": link_id},
+        deleted=True,
+    )
     print(f"Removed {link_id}.")
     return 0
 
@@ -329,14 +365,17 @@ def main(argv: list[str] | None = None) -> int:
         with closing(sqlite3.connect(uri, uri=True, timeout=10)) as conn:
             if writes:
                 ensure_action_board_schema(conn)
+                board_lane.ensure_out_of_process_schema(conn)
                 conn.execute("BEGIN IMMEDIATE")
                 try:
                     rc = handler(conn, args)
                     conn.commit()
-                    return rc
                 except BaseException:
                     conn.rollback()
                     raise
+                if rc == 0:
+                    board_lane.nudge_out_of_process(home)
+                return rc
             conn.execute("BEGIN")
             try:
                 return handler(conn, args)

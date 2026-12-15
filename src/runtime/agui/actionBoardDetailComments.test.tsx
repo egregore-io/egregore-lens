@@ -344,7 +344,7 @@ describe("Action Board task detail: sending a comment to the task's agent", () =
   });
 
   it("sends to the task's assignee agent over Nexus and shows the receipt, then the agent's reply", async () => {
-    backend.table.set("a1", { ...task("a1", "T-1", "Plan release"), assignee: { type: "user", id: "a_triage" } } as PersistedActionItem);
+    backend.table.set("a1", { ...task("a1", "T-1", "Plan release"), project: "p1", assignee: { type: "user", id: "a_triage" } } as PersistedActionItem);
     const invoke = await registerNexus(() => ({ status: "accepted", messageId: "m_77", reason: "" }));
     installWithLinks();
     render(
@@ -356,8 +356,11 @@ describe("Action Board task detail: sending a comment to the task's agent", () =
     );
     await screen.findByRole("region", { name: /^(Task|Ticket) comments$/ });
 
+    expect(await screen.findByTitle("Project: Project One")).toBeTruthy();
+    expect(screen.queryByTitle("Project: p1")).toBeNull();
+
     // The target is explicit and visible before sending: the assignee's agent.
-    await within(panel()).findByPlaceholderText("Comment or ask triage about this");
+    await within(panel()).findByPlaceholderText("Comment or @mention…");
 
     fireEvent.change(within(panel()).getByRole("textbox", { name: "Start a comment thread" }), {
       target: { value: "Can you check the query string?" },
@@ -417,7 +420,7 @@ describe("Action Board task detail: sending a comment to the task's agent", () =
     // The owner shows by the agent's name.
     expect(await screen.findByRole("button", { name: "Change owner: triage" })).toBeTruthy();
     // The comment owner is triage: her chip leads and a plain comment is sent to her.
-    await within(panel()).findByPlaceholderText("Comment or ask triage about this");
+    await within(panel()).findByPlaceholderText("Comment or @mention…");
     fireEvent.change(within(panel()).getByRole("textbox", { name: "Start a comment thread" }), { target: { value: "Ping" } });
     fireEvent.click(plainSend(await within(panel()).findByRole("button", { name: "Send to triage" }), "triage"));
     await waitFor(() => expect(invoke.mock.calls.filter(([verb]) => verb === "dm_agent")).toHaveLength(1));
@@ -426,8 +429,8 @@ describe("Action Board task detail: sending a comment to the task's agent", () =
     expect(backend.table.get("a1")?.assignee).toEqual({ type: "user", id: "a_triage" });
   });
 
-  it("does not preselect an assignee that only names the agent, and shows a Nexus refusal", async () => {
-    backend.table.set("a1", { ...task("a1", "T-1", "Plan release"), assignee: { type: "user", id: "triage" } } as PersistedActionItem);
+  it("does not preselect an unmatched assignee, and shows a Nexus refusal", async () => {
+    backend.table.set("a1", { ...task("a1", "T-1", "Plan release"), assignee: { type: "user", id: "ghost" } } as PersistedActionItem);
     const invoke = await registerNexus(() => ({ status: "refused", messageId: null, reason: "Nexus refused the message (404): unknown agent" }));
     installWithLinks();
     render(
@@ -462,5 +465,24 @@ describe("Action Board task detail: sending a comment to the task's agent", () =
     );
     expect(within(panel()).queryByRole("button", { name: /Retry/ })).toBeNull();
     expect(invoke.mock.calls.filter((call) => call[0] === "dm_agent")).toHaveLength(1);
+  });
+
+  it("resolves a unique name-based assignee to that linked agent", async () => {
+    backend.table.set("a1", { ...task("a1", "T-1", "Plan release"), assignee: { type: "user", id: "triage" } } as PersistedActionItem);
+    const invoke = await registerNexus(() => ({ status: "accepted", messageId: "m_name_owner" }));
+    installWithLinks();
+    render(
+      <Bridge>
+        <ActionBoardDetailSurface
+          {...({ contract: { actions: { close: vi.fn() } } } as unknown as Parameters<typeof ActionBoardDetailSurface>[0])}
+        />
+      </Bridge>,
+    );
+    await screen.findByRole("region", { name: /^(Task|Ticket) comments$/ });
+    const field = await within(panel()).findByRole<HTMLTextAreaElement>("textbox", { name: "Start a comment thread" });
+    fireEvent.change(field, { target: { value: "Ping by name" } });
+    fireEvent.click(plainSend(await within(panel()).findByRole("button", { name: "Send to triage" }), "triage"));
+    await waitFor(() => expect(invoke.mock.calls.filter(([verb]) => verb === "dm_agent")).toHaveLength(1));
+    expect(invoke.mock.calls.filter(([verb]) => verb === "dm_agent")[0]![1]).toMatchObject({ agentId: "a_triage" });
   });
 });

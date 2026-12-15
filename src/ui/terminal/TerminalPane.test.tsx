@@ -157,13 +157,15 @@ describe("TerminalPane", () => {
       const pending = new Promise<void>((resolve) => { firstPrompt = resolve; }).then(() => {
         if (operatorShellAttachmentId(a.endpointId, a.surfaceId) === heldId && attached.has(heldId)) submit();
       });
-      if (action === "close") drawer.close(a.surfaceId);
-      else drawer.open("session-b");
+      const switched = action === "close" ? (drawer.close(a.surfaceId), null) : drawer.open("session-b");
       expect(bridge.terminalDetach).toHaveBeenCalledExactlyOnceWith(heldId);
       expect(operatorShellAttachmentId(a.endpointId, a.surfaceId)).toBeUndefined();
       firstPrompt();
       await pending;
       expect(submit).not.toHaveBeenCalled();
+      if (switched) {
+        await waitFor(() => expect(operatorShellAttachmentId(switched.endpointId, switched.surfaceId)).toBe("attach-2"));
+      }
 
       // PTY stays alive; going back attaches a new handle, never reviving the retired one.
       const returned = drawer.open("session-a");
@@ -508,6 +510,7 @@ describe("TerminalPane", () => {
     const connect = vi.fn(async () => ({ onOutput: () => () => {}, write: vi.fn(), resize: vi.fn(), close: vi.fn() }));
     registerTerminalProvider("lens.plugins.nexus.terminal", { connect });
     const view = render(<TerminalPane pane={pane} />);
+    await waitFor(() => expect(factory).toHaveBeenCalledTimes(1));
     view.unmount();
     await act(async () => { finishMount(); });
     expect(connect).not.toHaveBeenCalled();

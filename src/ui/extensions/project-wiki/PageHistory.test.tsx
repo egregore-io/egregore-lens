@@ -35,6 +35,26 @@ function open() {
   fireEvent.click(screen.getByRole("button",{name:"Updated"}));
   return view;
 }
+it("opens Updated above the reader outside the isolated cover and restores focus", async () => {
+  api.history.mockResolvedValueOnce({state:"not_enrolled",entries:[],pending:[]});
+  api.inventory.mockResolvedValueOnce({state:"unavailable",reason:"This folder is inside another repository."});
+  const { container } = render(<article className="lens-project-wiki-doc">
+    <header className="nd-cover"><div className="nd-cover-meta"><PageHistoryDoor {...props} /></div></header>
+    <section>Document text</section>
+  </article>);
+  const trigger = screen.getByRole("button", { name: "Updated" });
+  fireEvent.click(trigger);
+  await screen.findByText("This folder is inside another repository.");
+  const dialog = screen.getByRole("dialog", { name: "Page history" });
+  expect(dialog.closest(".nd-cover")).toBeNull();
+  expect(dialog.parentElement?.parentElement).toBe(container.querySelector("article"));
+  expect(dialog.contains(document.activeElement)).toBe(true);
+  fireEvent.click(screen.getByRole("button", { name: "Close history" }));
+  await waitFor(() => expect(document.activeElement).toBe(trigger));
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(api.enroll).not.toHaveBeenCalled();
+});
+
 it("offers an explicit baseline for the exact reviewed inventory and never enrolls on read",async()=>{
   api.history.mockResolvedValueOnce({state:"not_enrolled",entries:[],pending:[]});
   api.inventory.mockResolvedValue({state:"not_enrolled",digest:"ab",tracked_count:8,excluded_count:3});
@@ -80,4 +100,88 @@ it("paints the saved page history while a new commit is being checked", async ()
   resolve({ ...versions, entries: [{ ...entry, writer_label: "Sam" }] });
   await screen.findByText("Sam");
   expect(screen.queryByText("Jo")).toBeNull();
+});
+
+const completeSnapshot = {truncated: false};
+const previous = "# Previous plan\n\nUse **Blue**.\n\n![Image](https://example.org/image)\n";
+const latest = "# Current plan\n\nUse **Green**.\n\n![Image](https://example.org/image)\n";
+const commit = "a".repeat(40);
+const currentHash = "b".repeat(64);
+function compare(patch = {}, current = {}) {
+  const restore = vi.fn(async () => {});
+  api.history.mockResolvedValue({ ...versions, entries: [{ ...entry, commit }] });
+  api.diff.mockResolvedValue({
+    commit, path: "plans/demo.md", text: "@@ -1 +1 @@\n-parent\n+selected", added: 1, removed: 1,
+    content: previous, ...completeSnapshot, ...patch,
+  });
+  render(<PageHistoryDoor {...props} current={{ source: latest, sha256: currentHash, restore, ...current }} />);
+  fireEvent.click(screen.getByRole("button", { name: "Updated" }));
+  return restore;
+}
+
+it("compares the selected revision to the saved page in a passive reader and in Markdown", async () => {
+  const restore = compare();
+  const old = await screen.findByRole("region", { name: "Previous" });
+  const current = screen.getByRole("region", { name: "Current" });
+  expect(old.querySelector("strong")?.textContent).toBe("Blue");
+  expect(current.querySelector("strong")?.textContent).toBe("Green");
+  expect(old.querySelector(".lens-history-change")).toBeTruthy();
+  expect(old.querySelector("img")).toBeNull();
+  expect(old.querySelector(".lens-history-change strong")?.textContent).toBe("Blue");
+  expect(old.querySelector(".lens-history-change p span")).toBeNull();
+  expect(screen.getByText("-Use **Blue**.")).toBeTruthy();
+  expect(screen.getByText("+Use **Green**.")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Inspect source" }));
+  expect(document.querySelector(".lens-history-comparison > pre")?.textContent).toBe(latest);
+  fireEvent.click(screen.getByRole("button", { name: "Show commit changes" }));
+  expect(screen.getByText("-parent")).toBeTruthy();
+  expect(restore).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "Compare with current" }));
+  fireEvent.click(screen.getByRole("button", { name: "Restore as new revision" }));
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  expect(restore).toHaveBeenCalledTimes(1);
+  expect(restore).toHaveBeenCalledWith(previous, currentHash);
+});
+
+it.each([
+  [{truncated: true}, {}],
+  [{}, { sha256: "" }],
+  [{}, { blocked: "Finish editing." }],
+])("refuses partial changes, absent guards and active drafts", async (patch, current) => {
+  const restore = compare(patch, current);
+  const button = await screen.findByRole("button", { name: "Restore as new revision" });
+  expect(button.hasAttribute("disabled")).toBe(true);
+  fireEvent.click(button);
+  expect(restore).not.toHaveBeenCalled();
+});
+
+it("requires a matching historical path and version", async () => {
+  compare({ path: "plans/other.md" });
+  expect((await screen.findByRole("alert")).textContent).toContain("different page");
+  expect(screen.queryByRole("button", { name: "Restore as new revision" })).toBeNull();
+});
+
+it("keeps the comparison open after a failed write", async () => {
+  const restore = compare();
+  restore.mockRejectedValueOnce(new Error("Page changed since the comparison."));
+  fireEvent.click(await screen.findByRole("button", { name: "Restore as new revision" }));
+  expect((await screen.findByRole("alert")).textContent).toContain("Page changed");
+  expect(screen.getByRole("heading", { name: "Current plan" })).toBeTruthy();
+});
+
+it("opens the preceding comparison when the newest commit is current and respects manual selection", async () => {
+  const older = "d".repeat(40);
+  api.history.mockResolvedValue({ ...versions, entries: [{ ...entry, commit }, { ...entry, commit: older, writer_label: "Lee" }] });
+  api.diff.mockImplementation(async ({ commit: id }) => ({
+    commit: id, path: "plans/demo.md", text: "@@ -1 +1 @@\n-from\n+to", added: 1, removed: 1,
+    content: id === commit ? latest : previous, ...completeSnapshot,
+  }));
+  render(<PageHistoryDoor {...props} current={{ source: latest, sha256: currentHash }} />);
+  fireEvent.click(screen.getByRole("button", { name: "Updated" }));
+  await screen.findByRole("region", { name: "Previous" });
+  expect(screen.getByText("Lee").closest("button")?.getAttribute("aria-pressed")).toBe("true");
+  expect(screen.queryByRole("button", { name: "Restore as new revision" })).toBeNull();
+  fireEvent.click(screen.getByText("Jo"));
+  await screen.findByText("+to");
+  expect(screen.getByText("Jo").closest("button")?.getAttribute("aria-pressed")).toBe("true");
 });

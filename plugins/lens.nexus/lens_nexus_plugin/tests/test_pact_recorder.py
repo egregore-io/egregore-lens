@@ -858,6 +858,7 @@ def test_pact_transcript_preserves_webstream_identity_and_completed_turn(
     assert result["events"][0] == {
         "id": "message-1",
         "messageId": "message-1",
+        "turnId": "cursor:turn-8",
         "streamEventId": "stream-8",
         "sourceSeq": "8",
         "role": "operator",

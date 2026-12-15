@@ -1,0 +1,54 @@
+.ticket-project-audit {
+  display: grid;
+  box-sizing: border-box;
+  min-width: 0;
+  width: 100%;
+  max-width: 45rem;
+  margin: auto;
+  padding: var(--lens-space-6) var(--lens-space-4);
+  overflow-wrap: anywhere;
+  color: var(--lens-text-primary);
+}
+.ticket-project-audit h1 { margin: var(--lens-space-7) 0 var(--lens-space-2); }
+.ticket-project-audit h2 { margin: 0; font-size: var(--lens-text-xl); }
+.ticket-project-audit :is(small,time), .ticket-project-audit > button { color: var(--lens-text-secondary); }
+.ticket-project-audit > section {
+  display: grid;
+  gap: var(--lens-space-4);
+  min-width: 0;
+  margin-top: var(--lens-space-6);
+  padding: var(--lens-space-4);
+  background: var(--lens-bg-secondary);
+  border: var(--lens-border-width) solid var(--lens-border-subtle);
+  border-radius: var(--lens-radius-xl);
+}
+.ticket-project-audit article {
+  display: grid;
+  min-width: 0;
+  gap: var(--lens-space-2);
+  font-size: var(--lens-text-sm);
+}
+.ticket-project-audit article + article {
+  border-top: var(--lens-border-width) solid var(--lens-border-subtle);
+  padding-top: var(--lens-space-4);
+}
+.ticket-project-audit .audit-line { display: flex; flex-wrap: wrap; align-items: center; gap: var(--lens-space-2); }
+.ticket-project-audit time, .ticket-project-audit .audit-line > button:first-of-type { margin-inline-start: auto; }
+.ticket-project-audit button:not(.lens-refchip), .ticket-audit-picker button {
+  display: inline-flex;
+  align-items: center;
+  justify-self: start;
+  gap: var(--lens-space-2);
+  padding: 0 var(--lens-space-3);
+  min-height: 2.25rem;
+  border: var(--lens-border-width) solid var(--lens-border-strong);
+  border-radius: var(--lens-radius-md);
+  background: transparent;
+  font-size: var(--lens-text-sm);
+}
+.ticket-audit-picker { display: grid; gap: var(--lens-space-2); }
+.ticket-audit-picker button { width: 100%; text-align: start; min-height: 2.75rem; color: inherit; }
+.ticket-project-audit button:not(.lens-refchip):hover, .ticket-audit-picker button:hover {
+  color: var(--lens-text-primary);
+  background: var(--lens-bg-hover);
+}

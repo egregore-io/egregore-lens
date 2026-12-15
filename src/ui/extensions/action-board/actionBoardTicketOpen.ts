@@ -1,3 +1,5 @@
+import { readTicketPopup, readTicketPopupVersion, resetPopupStateForTests, setPopup, subscribeTicketPopup } from "./ticketPopupState";
+export { readTicketPopup, readTicketPopupVersion, subscribeTicketPopup } from "./ticketPopupState";
 // Opening a ticket (Owner 2026-11-25, mock-ups v3 and v4): ONE action,
 // `openTicket(id, target)`, called by the list, the board and the Overview
 // widget. The default target is the right rail (fixed, as ruled: no
@@ -133,30 +135,6 @@ export type TicketPopupState = Readonly<{
   returnFocusTo?: HTMLElement | null;
 }>;
 
-let popup: TicketPopupState | null = null;
-let popupVersion = 0;
-const popupListeners = new Set<() => void>();
-
-function setPopup(next: TicketPopupState | null) {
-  popup = next;
-  popupVersion += 1;
-  for (const listener of [...popupListeners]) listener();
-}
-
-export function readTicketPopup(): TicketPopupState | null {
-  return popup;
-}
-
-/** Monotonic version incremented on every popup open/close transition. */
-export function readTicketPopupVersion(): number {
-  return popupVersion;
-}
-
-export function subscribeTicketPopup(listener: () => void): () => void {
-  popupListeners.add(listener);
-  return () => void popupListeners.delete(listener);
-}
-
 export function useTicketPopup(): TicketPopupState | null {
   return useSyncExternalStore(subscribeTicketPopup, readTicketPopup, readTicketPopup);
 }
@@ -181,6 +159,7 @@ export function openTicketPopup(
   options?: TicketPopupOptions,
 ): boolean {
   if (!hasTicketPopupHost()) return false;
+  const popup = readTicketPopup();
   const outsideBoard = options?.outsideBoard ?? (origin ? false : Boolean(popup?.outsideBoard));
   const incomingReturnFocus = options?.returnFocusTo;
   const insidePopup = Boolean(incomingReturnFocus && incomingReturnFocus.closest(".lens-ticket-popup"));
@@ -215,13 +194,13 @@ export function openTicketPopup(
       kind: "ticket-popup",
       taskId: nextPopup.taskId,
       taskRef: nextPopup.taskRef,
-      version: popupVersion,
+      version: readTicketPopupVersion(),
     },
     {
       replace: true,
       returnFocusTo: nextPopup.origin ? null : (nextPopup.returnFocusTo ?? null),
       onClose: () => {
-        if (popup !== nextPopup) return;
+        if (readTicketPopup() !== nextPopup) return;
         setPopup(null);
         if (nextPopup.origin) {
           nextPopup.origin.focus();
@@ -253,7 +232,7 @@ export function openLinkedTicketPopup(
 
 /** A surface-launched popup keeps its pane mounted and returns focus to it. */
 export function closeTicketPopupToOrigin(current: TicketPopupState, from: Element | null = null): void {
-  if (popup !== current) return;
+  if (readTicketPopup() !== current) return;
   setPopup(null);
   closeOverlayKind("ticket-popup", {
     skipOnClose: true,
@@ -279,7 +258,7 @@ export function canDockTicketPopup(current: TicketPopupState): boolean {
  * it, as a click does) and the pop-up closes. False when there is no rail.
  */
 export function dockTicketPopup(current: TicketPopupState, from: Element | null = null): boolean {
-  if (popup !== current) return false;
+  if (readTicketPopup() !== current) return false;
   if (current.origin) {
     closeTicketPopupToOrigin(current, from);
     return true;
@@ -303,7 +282,7 @@ export function isTicketTabKept(surfaceId: string): boolean {
 }
 
 export function closeTicketPopup(options?: Pick<CloseOverlayOptions, "restoreFocus">): void {
-  if (!popup) return;
+  if (!readTicketPopup()) return;
   setPopup(null);
   closeOverlayKind("ticket-popup", {
     skipOnClose: true,
@@ -379,6 +358,7 @@ export function openTicket(
   if (target === "popup") {
     // Only nested links inherit the current popup. A fresh Board or project
     // activation must not pick up the previous ticket's navigation policy.
+    const popup = readTicketPopup();
     const nested = popup && from?.closest(".lens-ticket-popup");
     const outsideBoard = nested ? Boolean(popup?.outsideBoard) : source !== "board";
     if (openLinkedTicketPopup(ticket, from, { outsideBoard, initialTask: ticket })) return "popup";
@@ -397,9 +377,7 @@ export function resetTicketOpenForTest(): void {
   railTicket = null;
   doubleClickTicket = null;
   railDoors.length = 0;
-  popup = null;
-  popupVersion = 0;
+  resetPopupStateForTests();
   closeOverlayKind("ticket-popup", { skipOnClose: true, restoreFocus: false });
   cueListeners.clear();
-  popupListeners.clear();
 }

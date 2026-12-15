@@ -148,10 +148,34 @@ span.lens-refchip {
 .lens-refchip--ticket .lens-refchip-label,
 .lens-refchip--decision .lens-refchip-label,
 .lens-refchip--file .lens-refchip-label,
+.lens-refchip--commit .lens-refchip-label,
+.lens-refchip--symbol .lens-refchip-label,
 .lens-refchip--link .lens-refchip-label {
   font-family: var(--lens-font-mono);
   font-size: 0.95em;
   font-weight: 500;
+}
+
+.lens-refchip--commit {
+  --refchip-fill: color-mix(in srgb, var(--lens-project-blue) 12%, transparent);
+  --refchip-ink: color-mix(in srgb, var(--lens-project-blue) 68%, var(--lens-text-primary));
+  --refchip-mark: var(--refchip-ink);
+  border-color: color-mix(in srgb, var(--lens-project-blue) 22%, transparent);
+}
+
+.lens-refchip--symbol {
+  --refchip-fill: color-mix(in srgb, var(--lens-project-purple) 12%, transparent);
+  --refchip-ink: color-mix(in srgb, var(--lens-project-purple) 68%, var(--lens-text-primary));
+  --refchip-mark: var(--refchip-ink);
+  border-color: color-mix(in srgb, var(--lens-project-purple) 22%, transparent);
+}
+
+.lens-refchip--commit.is-missing,
+.lens-refchip--symbol.is-missing {
+  --refchip-fill: color-mix(in srgb, var(--lens-text-muted) 10%, transparent);
+  --refchip-ink: var(--lens-text-muted);
+  --refchip-mark: var(--lens-text-muted);
+  border-color: color-mix(in srgb, var(--lens-border-subtle) 85%, transparent);
 }
 
 .lens-refchip--agent {
@@ -468,6 +492,21 @@ code .lens-refchip--agent[data-peer-agent="true"] .lens-refchip-written {
 
 code .lens-refchip--agent[data-peer-agent="true"] .lens-refchip-label {
   display: inline;
+}
+
+/* A Nerve Center page link inside a multi-word code span shows its human title
+   instead of the raw 32-char project-ID lens:// URI. */
+code .lens-refchip[data-lens-project-page-link] .lens-refchip-written,
+code .lens-refchip[data-lens-commit-link] .lens-refchip-written,
+code .lens-refchip[data-lens-symbol-link] .lens-refchip-written {
+  font-size: 0;
+}
+
+code .lens-refchip[data-lens-project-page-link] .lens-refchip-label,
+code .lens-refchip[data-lens-commit-link] .lens-refchip-label,
+code .lens-refchip[data-lens-symbol-link] .lens-refchip-label {
+  display: inline-flex;
+  vertical-align: baseline;
 }
 
 code .lens-refchip--agent[data-peer-agent="true"] .lens-refchip-peer {
@@ -2514,4 +2553,121 @@ html[data-lens-phone] {
     border-color: var(--lens-border-strong); background: var(--lens-bg-primary);
   }
   & .lens-phone-sheet .lens-agent-peek-send { width: 44px; height: 44px; }
+}
+
+/* T-1479: commit details & diff view inside ReferenceOverlayShell */
+.lens-refoverlay-commit {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+
+.lens-refoverlay-commit-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  font-size: var(--lens-text-xs);
+  color: var(--lens-text-muted);
+}
+
+.lens-refoverlay-commit-oid {
+  font-family: var(--lens-font-mono);
+  font-size: var(--lens-text-xs);
+  color: var(--lens-text-secondary);
+  background: var(--lens-surface-inset);
+  border: 1px solid var(--lens-border-subtle);
+  border-radius: var(--lens-radius-xs);
+  padding: 1px 6px;
+  word-break: break-all;
+}
+
+.lens-refoverlay-commit-subject {
+  margin: 0;
+  font-size: var(--lens-text-sm);
+  font-weight: 600;
+  color: var(--lens-text-primary);
+  line-height: 1.4;
+}
+
+.lens-refoverlay-commit-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 6px;
+  border-top: 1px solid var(--lens-border-subtle);
+  font-size: var(--lens-text-xs);
+  color: var(--lens-text-secondary);
+}
+
+.lens-refoverlay-commit-counts {
+  display: inline-flex;
+  gap: 6px;
+  font-family: var(--lens-font-mono);
+  font-size: var(--lens-text-xs);
+}
+
+.lens-refoverlay-commit-counts [data-sign="+"] {
+  color: var(--lens-good);
+}
+
+.lens-refoverlay-commit-counts [data-sign="-"] {
+  color: var(--lens-bad);
+}
+
+.lens-refoverlay-commit-files {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 180px;
+  overflow-y: auto;
+}
+
+.lens-refoverlay-commit-file {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  font-family: var(--lens-font-mono);
+  font-size: var(--lens-text-xs);
+  color: var(--lens-text-primary);
+}
+
+.lens-refoverlay-commit-file-path {
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+
+.lens-refoverlay-commit-diff {
+  margin: 0;
+  padding: 10px 12px;
+  max-height: 360px;
+  overflow: auto;
+  border: 1px solid var(--lens-border-subtle);
+  border-radius: var(--lens-radius-sm);
+  background: var(--lens-surface-inset);
+  font-family: var(--lens-font-mono);
+  font-size: var(--lens-text-xs);
+  line-height: 1.45;
+  white-space: pre;
+}
+
+.lens-refoverlay-commit-diff [data-sign="+"] {
+  color: var(--lens-good);
+}
+
+.lens-refoverlay-commit-diff [data-sign="-"] {
+  color: var(--lens-bad);
+}
+
+.lens-refoverlay-commit-diff [data-sign="@"] {
+  color: var(--lens-project-blue);
+}
+
+.lens-refoverlay-commit-foot {
+  margin: 0;
+  font-size: var(--lens-text-xs);
+  color: var(--lens-text-muted);
 }

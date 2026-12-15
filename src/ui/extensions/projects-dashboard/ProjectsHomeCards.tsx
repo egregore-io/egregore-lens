@@ -2,7 +2,7 @@ import {
   useId, useLayoutEffect, useRef, useState, type ReactNode,
 } from "react";
 import {
-  ArrowUpRight, Ban, ChevronDown, ChevronRight, CircleAlert, CircleCheck, CirclePlay, Eye, Milestone, Pin, RotateCcw, UserRound, Inbox, Info, X,
+  ArrowRight, Ban, ListChecks, ChevronDown, ChevronRight, CircleAlert, CircleCheck, CirclePlay, Eye, Milestone, Pin, RotateCcw, UserRound, Inbox, Info, X,
 } from "lucide-react";
 import {
   projectIconForValue, surfaceUserActionError, type ProjectMeta,
@@ -112,9 +112,10 @@ function ProjectCard({ row, open, panelId, toggle, onGo, buttonRef }: {
     <button className="pc-preview" type="button" ref={buttonRef} aria-label={`Preview ${project.name}`}
       aria-expanded={open} aria-controls={open ? panelId : undefined} onClick={toggle}>
       <CardCounts {...row} workOnly />
+      <ChevronDown className="ph-peek-chevron" size={15} aria-hidden="true" />
     </button>
     <div className="ph-completed"><Completions row={row} /></div>
-    <span className="ph-activity">{row.lastActivity ? formatRelativeTime(row.lastActivity) : "–"}</span>
+    <span className="ph-activity">{row.lastActivity ? activityAge(row.lastActivity) : "–"}</span>
     <div className="ph-card-actions">
       {!!row.needs && <button type="button" className="ph-due" onClick={toggle} aria-label={`Review ${project.name} requests`}>
         <Inbox size={15} aria-hidden="true" />{row.needs}</button>}
@@ -123,7 +124,7 @@ function ProjectCard({ row, open, panelId, toggle, onGo, buttonRef }: {
         <Pin aria-hidden="true" fill={row.pinned ? "currentColor" : "none"} />
       </IconButton>}
       <IconButton className="ph-card-icon" size="icon-sm" variant="ghost" aria-label={`Go to ${project.name}`} title="Go to project"
-        onClick={onGo}><ArrowUpRight /></IconButton>
+        onClick={onGo}><ArrowRight /></IconButton>
     </div>
   </CardSurface>;
 }
@@ -178,13 +179,14 @@ function Details({ id, row, open, onGo, close, renderNeeds, renderPreview }: {
   }, [open, leaving]);
   if (!open && !leaving) return null;
   return <div className="ph-card-panel-wrap" data-open={open} aria-hidden={!open || undefined}
+    style={{ "--ph-tone": projectTone(coverIndex(row.project.id, row.cover)) } as React.CSSProperties}
     ref={node => { if (node) node.inert = !open; }}>
     <div className="ph-card-clip">
       <PanelSurface role="region" id={id} className="ph-card-panel" aria-label={`${row.project.name} details`}>
         <SectionHeader className="ph-card-panel-heading">
-          <ProjectsHomeProjectMark project={row.project} /> <strong>{row.project.name}</strong>
+          <strong><ListChecks aria-hidden="true" />{renderPreview ? "Active tickets" : "Project details"}</strong>
           {!!row.needs && <ProjectCount className="ph-card-metric" value={row.needs} label="need action" Icon={CircleAlert} tone="needs" />}
-          <Button size="xs" variant="outline" onClick={onGo}><ArrowUpRight /> Go to project</Button>
+          <Button size="sm" className="ph-peek-go" variant="ghost" onClick={onGo}>Go to project <ArrowRight aria-hidden="true" /></Button>
           <IconButton size="icon-sm" variant="ghost" className="ph-card-icon" title="Close" aria-label="Close" onClick={close}><X /></IconButton>
         </SectionHeader>
         {renderPreview?.(row.project)}
@@ -192,6 +194,11 @@ function Details({ id, row, open, onGo, close, renderNeeds, renderPreview }: {
       </PanelSurface>
     </div>
   </div>;
+}
+
+function activityAge(timestamp: number) {
+  const age = formatRelativeTime(timestamp);
+  return age === "now" ? "Just now" : `${age} ago`;
 }
 
 function ArchivedProjects({ projects, restore }: {
@@ -208,7 +215,7 @@ function ArchivedProjects({ projects, restore }: {
   }
   return <div className="ph-card-archived">
     <Button size="xs" variant="ghost" aria-expanded={open} onClick={() => setOpen(!open)}>
-      {open ? <ChevronDown /> : <ChevronRight />} Archived ({projects.length})
+      {open ? <ChevronDown /> : <ChevronRight />} Archived · {projects.length}
     </Button>
     {open && projects.map(project => <Row key={project.id}>
       <ProjectsHomeProjectMark project={project} /><span>{project.name}</span>

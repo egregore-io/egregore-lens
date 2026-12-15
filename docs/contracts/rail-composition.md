@@ -6,16 +6,54 @@ Tracker row: L6 in /home/developer/Projects/egregore-lens/internal/trackers/miss
 /home/developer/Projects/egregore-lens/src/ui/features/projects/ProjectsRail.tsx:82-268;
 a band can move or vanish and nothing fails.
 > **Tracker** · row L6 · stage: **🟩 ENFORCED** · spec: cara · build: beatrice
-> 🟩 ENFORCED — `buildRailComposition` + ProjectsRail band-order gates
+> 🟩 ENFORCED — WorkspaceRail and WorkspaceDock, plus legacy band-order gates
 > Hub: [00-index.md](./00-index.md) · Burn-down: [PROD-READINESS.md](./PROD-READINESS.md)
 
-## 0. Decision — what owns this seam
+## Workspace rail (T-1470)
 
-A new `buildRailComposition` (contracts module, sibling of
-`buildHeaderContract`) derives the left rail's BAND ORDER and seating from
-registries + session data. `ProjectsRail` renders ONLY from the derived
-record — no band exists outside it (the header contract's seats-exclusive
-discipline, applied to the rail column).
+The approved E4 v3 left rail belongs to the workbench. `ProjectsRail` collects
+available contributions. `WorkspaceRail` owns selection and the active heading.
+`WorkspaceDock` renders icon-only tabs along the bottom with accessible names,
+keyboard controls and a More menu. The current tab stays identifiable even
+when it falls into More. Selection changes only the rail body. Plugin launchers,
+window placement, session authority and the right rail keep their existing
+contracts.
+
+### Selection
+
+Use the active **Main** surface in this window. Focusing a side pane or another
+window cannot redirect this rail. A plugin declares `railBehavior` per surface.
+
+- **available** (default) makes a contributed tab selectable while preserving
+  the last manual selection. Projects and Action Board use this policy.
+- **follow** temporarily selects the matching visible tab. A Main-owned Files
+  browser or document outline can supply a contextual Files or Contents tab
+  through `RailCompanion`. Only the active owner's companion is available.
+  Switching documents binds the new document's outline.
+- **dedicated** reserves the rail for a specialized host such as Settings
+  or Coding Mode. The host restores the ordinary workspace on exit.
+
+A user can change automatic following for a surface. Manually choosing another
+tab takes precedence for the current context. Entering a temporary context
+never overwrites the last manual tab. Leaving restores that tab unless another
+follow rule applies. If the desired tab is missing or hidden, show Workspace.
+No global project selection is required.
+
+### Customization
+
+Workspace is always available. Its Edit action stays accessible even when
+every section is hidden. The tab and section editors independently reorder,
+hide, restore and reset their respective collections. Save stable IDs locally
+under `lens.workspace-rail.v1`. Omit unavailable contributions from view but
+retain their saved positions so temporary absence cannot erase preferences.
+Sections draw on live workbench and plugin data. The footer remains an
+independent contribution area. The body scrolls without pushing off the dock.
+
+## Legacy band composition
+
+The following numbered rules describe the legacy `buildRailComposition`
+record and its tests. E4 supersedes its fixed order and whole-column takeover
+for the ordinary workspace. Plugin slots render inside their own tabs.
 
 ## 1. The derived record
 
@@ -88,8 +126,8 @@ sideStrip contract).
 
 ## Projects Center
 
-With the all-projects dashboard in the main pane, the Projects index occupies
-the sessions-domain panel beside the spine. It retains project search and
+With the Projects tab selected and the all-projects dashboard in Main,
+the Projects index occupies the rail body. It retains project search and
 creation. Archived projects are omitted. The rail reads project changes
 through the global AG-UI project refresh event.
 

@@ -51,6 +51,9 @@ const snapshots = {
     activePath: "/repo/original.md",
     newTabOpen: false,
     treeOpen: true,
+    expandedFolders: [],
+    collapsedFolders: [],
+    selectedFolder: null,
   },
   browser: {
     tabs: [

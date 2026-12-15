@@ -2,19 +2,24 @@ import { Eye } from "lucide-react";
 import { Identicon } from "@/ui/design/primitives";
 import { FileChip } from "@/ui/extensions/host";
 import { formatRelativeTime } from "@/ui/design/utils/relativeTime";
+import { humanTaskTypeLabel, humanUiPartLabel, humanVerdictLabel, humanizeEnumToken } from "@/lib/humanLabels";
 import { actionDisplayTitle, statusLabel, taskType, type ActionItem } from "./actionBoardModel";
 import { activeBoardLinks, hasHold, mockupProgress, needsMockup, possiblyStuck, updateLine } from "./actionBoardListModel";
 import { itemKind } from "./actionBoardColumns";
+import { useTicketOwnerDisplay } from "./ticketOwnerNames";
 import "./board-progress.css";
 
 /** The active round's reviewed_by link, independent of the ticket's owner. */
-export function LinkedReviewer({ reviewer }: { reviewer: string }) {
-  return <span className="lens-abl-own" data-reviewer-link="true" title={`Reviewer (linked): ${reviewer}`}>
+export function LinkedReviewer({ reviewer, projectId }: { reviewer: string; projectId?: string | null }) {
+  const ownerDisplay = useTicketOwnerDisplay();
+  const resolved = ownerDisplay(projectId, reviewer);
+  const label = resolved.name || reviewer;
+  return <span className="lens-abl-own" data-reviewer-link="true" title={`Reviewer (linked): ${resolved.title || label}`}>
     <span className="lens-abl-oav">
-      <Identicon seed={reviewer} className="lens-abl-av" />
+      <Identicon seed={label} className="lens-abl-av" />
       <i className="lens-abl-rv lens-identity-signal" aria-hidden="true"><Eye /></i>
     </span>
-    <span className="lens-abl-nm">{reviewer}</span>
+    <span className="lens-abl-nm">{label}</span>
   </span>;
 }
 
@@ -44,24 +49,39 @@ function currentStep(item: ActionItem, links: ReturnType<typeof activeBoardLinks
 }
 
 export function BoardMarks({ item, withProgress }: { item: ActionItem; withProgress?: boolean }) {
+  const uiPart = item.metadata?.ui_part ? humanUiPartLabel(String(item.metadata.ui_part)) : "";
   return <span className="lens-board-marks">
-    <span data-board-type={taskType(item)?.toLowerCase() || "ticket"}>{taskType(item) || "Ticket"}</span>
-    {item.metadata.ui_part && <span>{item.metadata.ui_part}</span>}
-    {hasHold(item) && !(withProgress && item.activeReview?.verdict?.toUpperCase() === "HOLD") && <strong>HOLD</strong>}
+    <span data-board-type={taskType(item)?.toLowerCase() || "ticket"}>{humanTaskTypeLabel(taskType(item), "Ticket")}</span>
+    {uiPart && <span>{uiPart}</span>}
+    {hasHold(item) && !(withProgress && item.activeReview?.verdict?.toUpperCase() === "HOLD") && <strong>Held</strong>}
     {possiblyStuck(item) && <b>Possibly stuck</b>}
   </span>;
+}
+
+function ticketSteps(item: ActionItem) {
+  return !item.egregoreProjectId ? ["Started", "Turned over", "Reviewed", "Done"] : [
+    ...(/^(ui|both)$/i.test(String(item.metadata?.ui_part ?? "")) ? ["Mock-up ready", "Approved"] : []),
+    "Built", "Tested", "Reviewed", "Merged", "Deployed", "Accepted",
+  ];
+}
+
+export function TicketStage({ item }: { item: ActionItem }) {
+  const steps = ticketSteps(item);
+  const current = currentStep(item, activeBoardLinks(item));
+  const index = steps.findIndex(step => stepKey(step) === current);
+  const label = steps[index] || (item.currentStep ? humanizeEnumToken(item.currentStep) : "") || statusLabel(item.status, item);
+  return <div className="ticket-stage" aria-label="Stage">
+    <div>{steps.map((step, n) => <i key={step} title={step} data-complete={n <= index} />)}</div>
+    <small>{label}</small>
+  </div>;
 }
 
 export function BoardProgress({ item, subtasks = [], compact, list, card }: {
   item: ActionItem; subtasks?: readonly ActionItem[]; compact?: boolean; list?: boolean; card?: boolean;
 }) {
-  const data = item.metadata;
   const review = item.activeReview;
   const update = updateLine(item);
-  const steps = !item.egregoreProjectId ? ["Started", "Turned over", "Reviewed", "Done"] : [
-    ...(/^(ui|both)$/i.test(String(data.ui_part)) ? ["Mock-up ready", "Approved"] : []),
-    "Built", "Tested", "Reviewed", "Merged", "Deployed", "Accepted",
-  ];
+  const steps = ticketSteps(item);
   const links = activeBoardLinks(item);
   const current = currentStep(item, links);
   const work = (type: string) => links.find(link => link.kind === "implemented_in" && link.toType === type);
@@ -83,10 +103,10 @@ export function BoardProgress({ item, subtasks = [], compact, list, card }: {
       {steps.map(step => <i key={step} title={step} data-current={stepKey(step) === current || undefined} />)}
     </span>}
     {review && <span className="lens-board-review-summary" data-verdict={review.verdict?.toUpperCase()}>
-      <span>{card ? "Round" : "Review round"} {review.round}{review.verdict && " · " + review.verdict}</span>
+      <span>{card ? "Round" : "Review round"} {review.round}{review.verdict && " · " + humanVerdictLabel(review.verdict)}</span>
       {review.holdCount != null && !(card && review.verdict?.toUpperCase() === "HOLD" && review.holdCount === 1) &&
-        <span>{review.holdCount} {review.holdCount === 1 ? "HOLD" : "HOLDs"}</span>}
-      {review.holdReasons?.map((reason, index) => <span key={index} className="lens-board-hold-tag">{reason}</span>)}
+        <span>{review.holdCount} {review.holdCount === 1 ? "hold" : "holds"}</span>}
+      {review.holdReasons?.map((reason, index) => <span key={index} className="lens-board-hold-tag">{humanizeEnumToken(reason, reason)}</span>)}
     </span>}
     {!compact && <>
       {(branch || path || pin) && <span className="lens-board-work">

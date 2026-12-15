@@ -201,6 +201,35 @@ a repo: <id>`, `path does not exist: <path>`, `not a git repository:
 not available`, `git timed out`, `git output too large`, `git could not be
 started`, `git failed: <git's first error line>`.
 
+## Document commit references
+
+The Nerve Center uses two read-only C44 calls for citations. A citation
+describes a commit in a linked repository. It grants no page history,
+writer identity, merge status or approval.
+
+- `projects.resolve_commits {project_id, prefixes}` accepts at most 64
+  hexadecimal IDs of 7 to 40 digits. For each project repository available
+  locally, validate the stored root and use one `rev-parse --disambiguate`
+  batch. Require exactly one distinct matching object across repositories.
+  Identical copies of the same object count once. A no-walk `rev-list`
+  must return that exact commit ID. Omit unknown, ambiguous and non-commit
+  matches. Return the project ID and matching rows with lower-case prefix,
+  full object ID, subject, author date, repository label and resource ID.
+  Recheck prefixes on every request. Only immutable subject and date
+  metadata may be reused by repository and full ID.
+- `projects.read_commit {project_id, resource_id, oid}` accepts only a full
+  commit ID for a currently linked repository of this project. Recheck the
+  object and return the project ID, commit fields, up to 60 first-parent
+  file changes with line counts (null for binary), a 12 KiB patch excerpt
+  and a truncation flag. This read happens on demand.
+
+Both use the repo branch command's local Git fences, disable replacement
+objects and accept no user paths or revision expressions. Preview reads
+use `diff-tree` with external diff and text conversion disabled. Only the
+stored repository root is used. Unavailable links never trigger discovery
+outside the project, setup, fetching or writes. Ordinary document text,
+including code examples and dates, remains readable without these calls.
+
 ## Branch ownership
 
 A branch's owner is decided for the DIRECTORY it is checked out in (a
@@ -396,17 +425,19 @@ The internal project library stays separate from the attached sources.
 
 Settings stores each tab’s selection in the current project's
 `metadata.appearance`. Control Center defaults to Horizon, Nerve Center
-to Spotlight, Threads to Conversation and Jobs to Comfortable. Each
+to Horizon, Threads to Conversation and both Action Board and Jobs to Comfortable. Each
 selection has a named layout, accent and card finish. Lens default uses
 the current global theme tokens. Reset applies to the selected tab alone.
-The Jobs layout changes the presentation of the existing Action Board
-project view. Action Board still owns the tickets and its view switcher.
+The board layout changes the presentation of the existing Action Board
+project view. Jobs styles the project-scoped Nexus schedule independently.
+Earlier four-tab previews stored the board choice under `jobs`. When the
+`board` key is missing that choice stays with Action Board.
 An optional Control Center widget list includes each supported widget once
 in reading order with a full or half width. Narrow panes use a single column.
 
 A version 1 JSON bundle contains a name, an appearance and optional page
 templates. Older bundles with only Control and Nerve selections leave
-the receiving project’s Jobs and Threads settings intact. Older stored
+the receiving project’s Action Board, Jobs and Threads settings intact. Older stored
 projects inherit Lens defaults for missing tabs. Only named choices are valid. Reject unknown fields, arbitrary
 CSS, duplicate template slugs and incomplete widget lists. Imported data
 stays in the current project's preview until explicit acceptance. Editing

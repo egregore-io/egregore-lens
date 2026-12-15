@@ -1,7 +1,6 @@
 import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { Bell, BellOff, Clock3, Eye, RefreshCw, SlidersHorizontal } from "lucide-react";
 import type { ResetOutcome, UsageAccount, UsageProvider } from "@/ports/usage/UsagePort";
-import { useAccountLogin } from "./AccountLogin";
 import { Button } from "@/ui/design/primitives";
 import { amount, duration, localLabel, profileName, profiles, readingStatus, tone, weeklyWarning, type UsageData } from "./usagePresentation";
 import { UsageAllowanceBars } from "./UsageAllowanceBars";
@@ -167,19 +166,16 @@ function VendorDetails({provider, usage, now, onCheckError}: {
   provider: UsageProvider; usage: UsageData; now: number; onCheckError: (failed: boolean) => void;
 }) {
   const {name, mark, source} = profiles[provider];
-  const login = useAccountLogin(provider, usage);
   const accounts = usage.accounts.filter(a => a.provider === provider);
   if (!accounts.length) return null;
   return <section key={provider} className="usage-group" aria-label={name}>
     <h3><span className="usage-mark">{mark}</span>{name}<small>{accounts.length}</small></h3>
-    {login.editor}
     {accounts.map(a => <div key={a.slot} className="usage-account-detail" data-enabled={a.enabled}>
       <div className="usage-who"><strong>{localLabel(a, usage)}</strong><p>{a.plan && <b>{a.plan} · </b>}{source}</p></div>
       <div className="usage-windows">
         {a.auth_state === "ok" && <UsageAllowanceBars windows={a.windows} now={now} label={profileName(a, usage)} />}
         {a.auth_state === "ok" && !a.windows.length && !a.stale && !usage.readFailed && <p>Awaiting a quota reading</p>}
-        {a.auth_state === "expired" && <div className="usage-flex"><Button size="xs" variant="outline"
-          disabled={login.busy} onClick={e => void login.start(e.currentTarget, a)}>Log in again</Button></div>}
+        {a.auth_state === "expired" && <p className="usage-muted">Sign in via the vendor CLI in your terminal.</p>}
         {a.provider === "codex" && <ResetCredits key={JSON.stringify([a.account_version, a.enabled, a.connected])} account={a} usage={usage} now={now} />}
       </div>
       <div className="usage-account-side">

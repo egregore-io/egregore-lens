@@ -127,19 +127,22 @@ def test_invalid_update_never_mutates(body):
 
 
 @pytest.mark.parametrize("words,stdin,patch,note", [
-    (["status", "done"], "", {"status": "done"}, "Status todo -> done"),
+    (["status", "done"], "", {"status": "done"}, None),
     (["title", "New title"], "", {"title": "New title"}, "Title changed"),
     (["describe"], "\nNew current scope\n", {"description": "New current scope"}, "Description rewritten (current scope)"),
-    (["assign", "Owner"], "", {"assignee": {"type": "user", "id": "Owner"}}, "Assigned - -> Owner"),
+    (["assign", "Owner"], "", {"assignee": {"type": "user", "id": "Owner"}}, None),
 ])
 def test_patch_uses_cas_and_atomic_attributed_note(words, stdin, patch, note):
     calls = execute([words[0], "T-12", *words[1:], "--who", "Timber"], [
         ("projects.ref_lookup", {"task": ticket()}), ("projects.action_item_update", {"ok": True}),
     ], stdin)
-    assert calls[-1] == ("projects.action_item_update", {
+    expected = {
         "id": "item-12", "patch": patch, "expected_updated_at": 71,
-        "expected_project_id": "project-1", "update_author": "Timber", "update_note": note, "update_source": "cli",
-    })
+        "expected_project_id": "project-1", "update_author": "Timber", "update_source": "cli",
+    }
+    if note is not None:
+        expected["update_note"] = note
+    assert calls[-1] == ("projects.action_item_update", expected)
     assert len(calls) == 2
 
 
@@ -417,3 +420,46 @@ def test_inbox_list_and_read_work_with_system_python_stdlib_over_unix_socket(mon
     finally:
         stop_event.set()
         thread.join(timeout=5.0)
+
+
+def test_projects_page_save_outputs_canonical_link(monkeypatch, capsys):
+    import io
+
+    class FakeClient:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            return None
+
+        async def invoke(self, command, args):
+            assert command == "projects.project_doc_write"
+            return {
+                "project_id": args["project_id"],
+                "kind": args["kind"],
+                "slug": args["slug"],
+                "path": f"/tmp/projects/{args['project_id']}/{args['kind']}/{args['slug']}.md",
+                "sha256": "abc123",
+            }
+
+    monkeypatch.setattr(cli, "LensClient", lambda *a, **k: FakeClient())
+    monkeypatch.setattr(sys, "stdin", io.StringIO("# Screen Inventory\n"))
+    rc = cli.main(
+        ["projects", "page", "save", "proj_1", "reports", "screen-inventory", "--create-only", "--who", "Timber"],
+    )
+    assert rc == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out == {
+        "path": "/tmp/projects/proj_1/reports/screen-inventory.md",
+        "slug": "screen-inventory",
+        "sha256": "abc123",
+        "link": "lens://project/proj_1/reports/screen-inventory",
+    }
+
+    monkeypatch.setattr(sys, "stdin", io.StringIO("# Template\n"))
+    rc_tpl = cli.main(
+        ["projects", "page", "save", "proj_1", "templates", "my-tpl", "--create-only", "--who", "Timber"],
+    )
+    assert rc_tpl == 0
+    out_tpl = json.loads(capsys.readouterr().out)
+    assert "link" not in out_tpl

@@ -5,6 +5,7 @@
 // headings.
 import type { ReactNode } from "react";
 import {
+  ArrowUpRight, Ticket,
   CalendarDays,
   CircleDot,
   Flag,
@@ -134,6 +135,7 @@ export function ProjectDocumentHeader({
                 <GitBranchPlus aria-hidden="true" className="lens-project-doc-chip-icon" />
                 <span className="lens-project-doc-sr-only">depends on: </span>
                 {match.doc.title}
+                {linksOnly && <ArrowUpRight aria-hidden size={12} />}
               </button>
             ) : (
               <Chip key={`depends:${name}`} icon={GitBranchPlus} label={`depends on: ${name} (not written yet)`}>
@@ -143,9 +145,10 @@ export function ProjectDocumentHeader({
           })}
           {related.map((value) => (
             <span key={`related:${value}`} className="lens-project-wiki-chip lens-project-doc-chip" title={`related: ${value}`}>
-              <LinkIcon aria-hidden="true" className="lens-project-doc-chip-icon" />
+              {/^T-\d+$/.test(value) ? <Ticket aria-hidden className="lens-project-doc-chip-icon" /> : <LinkIcon aria-hidden className="lens-project-doc-chip-icon" />}
               <span className="lens-project-doc-sr-only">related: </span>
               {renderReference ? renderReference(value) : value}
+              {linksOnly && renderReference && /^T-\d+$/.test(value) && <ArrowUpRight aria-hidden size={12} />}
             </span>
           ))}
         </div>
@@ -154,7 +157,7 @@ export function ProjectDocumentHeader({
         <div className="lens-project-wiki-chips" aria-label="Other header keys">
           {extras.map(({ key, value }) => (
             <span key={key} className="lens-project-doc-extra">
-              <span className="lens-project-doc-extra-key">{key}</span> {value}
+              <span className="lens-project-doc-extra-key">{key}</span> {renderReference ? renderReference(value) : value}
             </span>
           ))}
         </div>

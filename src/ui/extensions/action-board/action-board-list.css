@@ -157,6 +157,39 @@
     .lens-abl[data-variant="widget"] .lens-abl-row { grid-template-columns: 16px 46px minmax(0, 1fr) auto 30px 20px; }
     .lens-abl[data-variant="widget"] .lens-abl-row[data-has-menu="true"] { grid-template-columns: 16px 46px minmax(0, 1fr) auto 30px 20px 24px; }
   }
+  /* Phone-width list rows: give each ticket title the full row below its metadata. */
+  @container abl (max-width: 440px) {
+    .lens-abl:not(.ab-library-list) .lens-abl-row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      block-size: auto;
+      row-gap: var(--lens-space-1);
+      column-gap: var(--lens-space-2);
+      padding-block: var(--lens-space-2);
+    }
+    .lens-abl:not(.ab-library-list) .lens-abl-row > .lens-abl-st { order: 1; }
+    .lens-abl:not(.ab-library-list) .lens-abl-row > .lens-abl-ref { order: 2; margin-inline-end: auto; }
+    .lens-abl:not(.ab-library-list) .lens-abl-row > .lens-abl-state { order: 3; }
+    .lens-abl:not(.ab-library-list) .lens-abl-row > .lens-abl-own { order: 4; }
+    .lens-abl:not(.ab-library-list) .lens-abl-row > .lens-abl-row-menu { order: 5; }
+    .lens-abl:not(.ab-library-list) .lens-abl-row > .lens-abl-widget-counts { order: 6; }
+    .lens-abl:not(.ab-library-list) .lens-abl-row > .lens-abl-title {
+      order: 10;
+      flex: 1 0 100%;
+      inline-size: 100%;
+      color: var(--lens-text-primary);
+      font-size: var(--lens-text-sm);
+    }
+    .lens-abl:not(.ab-library-list) .lens-abl-row .lens-abl-tt {
+      display: -webkit-box;
+      -webkit-line-clamp: 2;
+      -webkit-box-orient: vertical;
+      white-space: normal;
+      overflow-wrap: anywhere;
+      font-weight: 500;
+    }
+  }
 
   .lens-board-project-view .lens-board-column[data-collapsed="false"] .lens-board-kanban-col-header {
     block-size: 36px;

@@ -1,3 +1,4 @@
+import { bindLocalComponents } from "./local";
 // Nerve Center page parser (iteration 6, T-808, row C-044): frontmatter plus Markdown
 // with component tags, as described in ./types.ts. Pages stay `.md`; nothing here runs
 // code. The parser never throws: every problem is reported in `errors` and the best
@@ -28,7 +29,15 @@ import type {
 
 type HeaderValue = string | readonly string[];
 
-const FENCE = /^[ \t]*(```|~~~)/;
+const FENCE = /^[ \t]*(`{3,}|~{3,})/;
+const PLUGIN_START = /^ {0,3}:::lens\.plugins\b/;
+const PLUGIN_TAG = /^lens\.plugins\.([a-z][a-z0-9-]{0,63})\.([a-z][a-z0-9-]{0,63})$/;
+const PLUGIN_FIELDS = new Map([
+  ["version", /^1$/],
+  ["limit", /^(?:[1-9]|1[0-9]|20)$/],
+  ["state", /^(?:all|online|working|idle|waiting)$/],
+  ["period", /^now$/],
+]);
 const TAG_NAME = /[A-Z][A-Za-z0-9_.-]*/y;
 const ATTR_NAME = /[A-Za-z_:][A-Za-z0-9_:.-]*/y;
 const CLOSE_TAG = /<\/([A-Za-z][A-Za-z0-9_.-]*)\s*>/y;
@@ -41,14 +50,90 @@ export const parsePage: ParsePage = (source) => {
   const header = readFrontmatter(lines, errors);
   const bodyStartLine = header ? header.closeLine + 1 : 1;
   const body = lines.slice(bodyStartLine - 1).join("\n");
-  const nodes = new BodyParser(body, bodyStartLine, errors).parse();
   const frontmatter = frontmatterFrom(header?.raw ?? {});
-  const title = firstTitle(nodes);
+  const nodes = new BodyParser(body, bodyStartLine, errors, frontmatter).parse();
+  bindLocalComponents(nodes, lines, errors);
+  const heading = firstTitle(nodes);
+  const title = frontmatter.title || heading?.title;
+  if (frontmatter.title && heading && frontmatter.title.trim() !== heading.title.trim()) {
+    errors.push({
+      code: "title-mismatch",
+      message: "Front matter title and # heading do not match. Match them or omit the duplicate # heading.",
+      range: { startLine: heading.line, endLine: heading.line },
+    });
+  }
+  if (title) {
+    const titleLine = frontmatter.title ? frontmatterTitleLine(lines, header?.closeLine ?? 0) : heading!.line;
+    validateTitleStandards(title, titleLine, errors);
+  }
+  validateHeadingStandards(lines, bodyStartLine, errors);
   return {
     page: { frontmatter, nodes, ...(title ? { title } : {}), bodyStartLine },
     errors,
   };
 };
+
+const MAX_TITLE_CHARS = 60;
+const TICKET_OR_DECISION_ID = /\b(?:T|D|TH)-[1-9][0-9]*\b/i;
+const RAW_ANGLE_TAG = /<\/?[A-Za-z][A-Za-z0-9_.-]*(?:\s[^>\n]*)?\/?>/;
+
+function frontmatterTitleLine(lines: readonly string[], closeLine: number): number {
+  for (let i = 1; i < closeLine - 1; i += 1) {
+    if (/^\s*title\s*:/i.test(lines[i] ?? "")) return i + 1;
+  }
+  return 2;
+}
+
+function validateTitleStandards(title: string, line: number, errors: PageParseError[]): void {
+  const clean = title.trim();
+  const reasons: string[] = [];
+  if (clean.includes("`") || RAW_ANGLE_TAG.test(clean)) {
+    reasons.push("keep code spans and raw tags out of the title");
+  }
+  if (TICKET_OR_DECISION_ID.test(clean)) {
+    reasons.push("remove ticket or decision IDs (the ticket chip shows them)");
+  }
+  if (/[—–&]/.test(clean)) {
+    reasons.push("avoid em-dashes and ampersands");
+  }
+  if (clean.length > MAX_TITLE_CHARS) {
+    reasons.push(`keep titles to ${MAX_TITLE_CHARS} characters or fewer`);
+  }
+  if (!reasons.length) return;
+  const detail = reasons.join("; ");
+  errors.push({
+    code: "title-invalid",
+    message: `${detail[0]!.toUpperCase()}${detail.slice(1)}.`,
+    range: { startLine: line, endLine: line },
+  });
+}
+
+function validateHeadingStandards(lines: readonly string[], bodyStartLine: number, errors: PageParseError[]): void {
+  let fence = "";
+  for (let index = bodyStartLine - 1; index < lines.length; index += 1) {
+    const line = lines[index] ?? "";
+    const trimmed = line.trim();
+    if (fence) {
+      if (trimmed.startsWith(fence[0]!.repeat(fence.length)) && /^[`~]+\s*$/.test(trimmed)) fence = "";
+      continue;
+    }
+    const openFence = FENCE.exec(line);
+    if (openFence) {
+      fence = openFence[1]!;
+      continue;
+    }
+    const headingMatch = /^#{2,6}\s+(.+?)\s*#*\s*$/.exec(line);
+    if (!headingMatch) continue;
+    const text = headingMatch[1]!.trim();
+    if (text.includes("`") || RAW_ANGLE_TAG.test(text)) {
+      errors.push({
+        code: "heading-invalid",
+        message: "Keep code spans and raw tags out of headings. Use plain words instead.",
+        range: { startLine: index + 1, endLine: index + 1 },
+      });
+    }
+  }
+}
 
 // ---------------------------------------------------------------- frontmatter
 
@@ -134,12 +219,14 @@ export function pluginList(value: HeaderValue | undefined): string[] {
 
 /** The typed frontmatter from header keys as written (also used for ProjectDocSummary.header). */
 export function frontmatterFrom(raw: Readonly<Record<string, HeaderValue>>): PageFrontmatter {
+  const title = scalar(raw.title);
   const template = scalar(raw.template);
   const author = scalar(raw.author);
   const owner = scalar(raw.owner);
   const range = scalar(raw.range);
   const section = scalar(raw.section);
   return {
+    ...(title ? { title } : {}),
     ...(template ? { template } : {}),
     ...(author ? { author } : {}),
     ...(owner ? { owner } : {}),
@@ -148,6 +235,36 @@ export function frontmatterFrom(raw: Readonly<Record<string, HeaderValue>>): Pag
     ...(section ? { section } : {}),
     raw,
   };
+}
+
+// The illustrative document tags have a narrower grammar than legacy page
+// tags. Keep JSON strings and arrays distinct until their type is checked.
+const EXAMPLE_PROPS = new Map([
+  ["Nexus.IdentityMap", ["example", "sessions"]],
+  ["NerveCenter.Steps", ["items"]],
+  ["NerveCenter.Reference", ["title", "section"]],
+]);
+
+function exampleProp(src: string, start: number, array: boolean) {
+  if (src[start] !== "{") return null;
+  let quoted = false;
+  for (let i = start + 1; i < src.length && i <= start + 16385; i++) {
+    const c = src[i];
+    if (quoted && c === "\\") { i++; continue; }
+    if (c === '"') quoted = !quoted;
+    if (quoted) continue;
+    if (c === "{") return null;
+    if (c !== "}") continue;
+    const raw = src.slice(start + 1, i);
+    if (new TextEncoder().encode(raw).length > 16384) return null;
+    try {
+      const value: unknown = JSON.parse(raw);
+      if (array && Array.isArray(value)) return { value: raw, end: i + 1 };
+      if (!array && typeof value === "string") return { value, end: i + 1 };
+    } catch { /* A malformed JSON literal is reported at its opening tag. */ }
+    return null;
+  }
+  return null;
 }
 
 // ---------------------------------------------------------------- body
@@ -165,6 +282,7 @@ class BodyParser {
     private readonly src: string,
     private readonly firstLine: number,
     private readonly errors: PageParseError[],
+    private readonly header: PageFrontmatter,
   ) {
     for (let index = 0; index < src.length; index += 1) {
       if (src[index] === "\n") this.lineStarts.push(index + 1);
@@ -220,11 +338,64 @@ class BodyParser {
     let cursor = this.lineEnd(start) + 1;
     while (cursor <= this.src.length) {
       const end = this.lineEnd(cursor);
-      if (this.src.slice(cursor, end).trimStart().startsWith(marker)) return Math.min(end + 1, this.src.length);
+      const closer = this.src.slice(cursor, end).trim();
+      if (closer.length >= marker.length && closer[0] === marker[0] && /^(?:`+|~+)$/.test(closer)) {
+        return Math.min(end + 1, this.src.length);
+      }
       if (end >= this.src.length) return this.src.length;
       cursor = end + 1;
     }
     return this.src.length;
+  }
+
+  /** A directive can request a registered renderer, never an import or a scope.
+   * Consume the entire body even on error so embedded tags remain inert text. */
+  private pluginBlock(start: number, opening: string, depth: number): PageComponentNode | null {
+    const tag = opening.trim().slice(3);
+    const match = PLUGIN_TAG.exec(tag);
+    const allowed = this.header.raw.allowed_components;
+    const props: Record<string, string> = {};
+    let problem: PageParseError | undefined;
+    const reject = (message: string, at = start) => {
+      problem ??= { code: "tag-invalid-props", message, range: this.range(at, this.lineEnd(at)) };
+    };
+    if (depth || !match || tag.includes("--") || match[1].endsWith("-") || match[2].endsWith("-")) {
+      reject("Use a standalone :::lens.plugins.<plugin>.<component> block.");
+    } else if (!this.header.plugins.includes("lens." + match[1])) {
+      reject(`Declare lens.${match[1]} in the plugins header.`);
+    } else if (allowed !== undefined && (!Array.isArray(allowed) || !allowed.includes(tag))) {
+      reject(`${tag} is not approved for this template.`);
+    }
+    let nested = 0;
+    let cursor = start + opening.length + 1;
+    while (cursor < this.src.length) {
+      const end = this.lineEnd(cursor);
+      const raw = this.src.slice(cursor, end);
+      if (/^ {0,3}:::[ \t]*$/.test(raw) && nested === 0) {
+        this.pos = Math.min(end + 1, this.src.length);
+        if (!props.version) reject("Pin the component with version: 1.");
+        if (problem) {
+          this.errors.push(problem);
+          return null;
+        }
+        return { type: "component", tag, props, selfClosing: true, children: [], range: this.range(start, end) };
+      }
+      if (PLUGIN_START.test(raw)) nested++;
+      if (/^ {0,3}:::[ \t]*$/.test(raw)) nested--;
+      if (raw.trim()) {
+        const pair = /^([a-z]+):[ \t]*([a-z0-9]+)[ \t]*$/.exec(raw);
+        if (!pair || !PLUGIN_FIELDS.get(pair[1])?.test(pair[2]) || Object.prototype.hasOwnProperty.call(props, pair[1])) {
+          reject("Use each v1 field once. Check version, limit (1–20), state and period (now).", cursor);
+        } else {
+          props[pair[1]] = pair[2];
+        }
+      }
+      cursor = end + 1;
+    }
+    this.pos = this.src.length;
+    this.errors.push({ code: "tag-unclosed", message: "Close the plugin block with :::.",
+      range: this.range(start, this.pos) });
+    return null;
   }
 
   private sequence(open: readonly string[]): { nodes: PageNode[]; end: SequenceEnd } {
@@ -237,9 +408,21 @@ class BodyParser {
     };
     while (this.pos < this.src.length) {
       const at = this.pos;
-      if (this.atLineStart(at) && FENCE.test(this.src.slice(at, this.lineEnd(at)))) {
-        this.pos = this.skipFence(at);
-        continue;
+      if (this.atLineStart(at)) {
+        const line = this.src.slice(at, this.lineEnd(at));
+        if (FENCE.test(line)) {
+          this.pos = this.skipFence(at);
+          continue;
+        }
+        if (PLUGIN_START.test(line)) {
+          const node = this.pluginBlock(at, line, depth);
+          if (node) {
+            flush(at);
+            nodes.push(node);
+            textStart = this.pos;
+          }
+          continue;
+        }
       }
       if (this.src[at] !== "<" || (depth === 0 && !this.onlyIndentBefore(at))) {
         this.pos += 1;
@@ -267,7 +450,7 @@ class BodyParser {
         this.pos += 1;
         continue;
       }
-      const opened = this.openTag(at);
+      const opened = this.openTag(at, depth);
       if (!opened) {
         // Reported by openTag; the `<` stays text.
         this.pos = at + 1;
@@ -341,7 +524,7 @@ class BodyParser {
 
   /** Read `<Name props… >` or `<Name props… />` at `start`; null (and an error) when it is not a well-formed tag. */
   private openTag(
-    start: number,
+    start: number, depth: number,
   ): { name: string; props: Record<string, string>; selfClosing: boolean; end: number } | null {
     TAG_NAME.lastIndex = start + 1;
     const nameMatch = TAG_NAME.exec(this.src);
@@ -357,6 +540,30 @@ class BodyParser {
       });
       return null;
     };
+    const required = EXAMPLE_PROPS.get(name);
+    if (required) {
+      const invalid = () => fail(`<${name}> needs a standalone, self-closing tag with braced JSON values.`);
+      if (depth || !this.onlyIndentBefore(start)) return invalid();
+      for (let i = 0; i < required.length; i++) {
+        if (!/\s/.test(this.src[cursor] ?? "")) return invalid();
+        while (/\s/.test(this.src[cursor] ?? "")) cursor++;
+        ATTR_NAME.lastIndex = cursor;
+        const key = ATTR_NAME.exec(this.src)?.[0];
+        if (!key || !required.includes(key) || Object.prototype.hasOwnProperty.call(props, key)) return invalid();
+        cursor += key.length;
+        while (/[ \t]/.test(this.src[cursor] ?? "")) cursor++;
+        if (this.src[cursor] !== "=") return invalid();
+        cursor++;
+        while (/[ \t]/.test(this.src[cursor] ?? "")) cursor++;
+        const part = exampleProp(this.src, cursor, key === "items" || key === "sessions");
+        if (!part) return invalid();
+        props[key] = part.value;
+        cursor = part.end;
+      }
+      while (/\s/.test(this.src[cursor] ?? "")) cursor++;
+      if (!this.src.startsWith("/>", cursor) || this.src.slice(cursor + 2, this.lineEnd(cursor)).trim()) return invalid();
+      return { name, props, selfClosing: true, end: cursor + 2 };
+    }
     // A name must be followed by whitespace, `/` or `>`.
     if (cursor < this.src.length && !/[\s/>]/.test(this.src[cursor])) {
       return fail(`<${name}…> is not a component tag; it is shown as text.`);
@@ -446,18 +653,20 @@ function dedentBlock(text: string): string {
   return lines.map((line) => line.slice(Math.min(indent, /^[ \t]*/.exec(line)![0].length))).join("\n");
 }
 
-function firstTitle(nodes: readonly PageNode[]): string | undefined {
+function firstTitle(nodes: readonly PageNode[]): { title: string; line: number } | undefined {
   for (const node of nodes) {
     if (node.type !== "markdown") continue;
     let inFence = false;
-    for (const line of node.markdown.split("\n")) {
+    const nodeLines = node.markdown.split("\n");
+    for (let index = 0; index < nodeLines.length; index += 1) {
+      const line = nodeLines[index];
       if (FENCE.test(line)) {
         inFence = !inFence;
         continue;
       }
       if (inFence) continue;
       const match = /^#\s+(.+?)\s*#*\s*$/.exec(line);
-      if (match) return match[1].trim();
+      if (match) return { title: match[1].trim(), line: node.range.startLine + index };
     }
   }
   return undefined;

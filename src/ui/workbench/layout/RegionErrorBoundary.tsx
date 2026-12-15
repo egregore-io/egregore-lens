@@ -61,8 +61,8 @@ export class RegionErrorBoundary extends Component<Props, State> {
             color: "var(--lens-fg-muted, #b0b0b0)",
           }}
         >
-          <strong>{this.props.label ?? "This panel"} hit an error.</strong>
-          <span style={{ opacity: 0.75, wordBreak: "break-word" }}>{error.message}</span>
+          <strong>This panel ran into a problem.</strong>
+          <span style={{ opacity: 0.8 }}>Click Retry to reload it.</span>
           <button
             type="button"
             onClick={() => this.setState({ error: null })}
@@ -70,6 +70,12 @@ export class RegionErrorBoundary extends Component<Props, State> {
           >
             Retry
           </button>
+          {error.message ? (
+            <details style={{ opacity: 0.7 }}>
+              <summary style={{ cursor: "pointer" }}>Technical details</summary>
+              <div style={{ marginTop: 4, wordBreak: "break-word" }}>{error.message}</div>
+            </details>
+          ) : null}
         </div>
       );
     }

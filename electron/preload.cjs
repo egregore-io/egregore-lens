@@ -7,8 +7,24 @@ contextBridge.exposeInMainWorld("lensElectron", {
   // Error properties (such as `.code`) when copying rejected promises across
   // contextIsolation boundaries, so renderer transport unwraps the envelope
   // and constructs `BackendTimeoutError` inside the renderer world.
-  invokeEnvelope(command, args) {
-    return ipcRenderer.invoke("lens:invoke", command, args || {});
+  async invokeEnvelope(command, args) {
+    const response = await ipcRenderer.invoke("lens:invoke", command, args || {});
+    // Untyped bridge failures travel as plain-data envelopes (no `code`) so
+    // ipcMain.handle never wraps them in "Error invoking remote method ...".
+    // Re-throw them as ordinary untyped Errors here so callers get a clean message.
+    if (
+      response &&
+      typeof response === "object" &&
+      response.__lensInvokeResult === false &&
+      !response.code
+    ) {
+      throw new Error(
+        typeof response.message === "string" && response.message
+          ? response.message
+          : "The request failed.",
+      );
+    }
+    return response;
   },
   // Plain invoke: the value, or a rejection. EVERY failure envelope rejects
   // (BACKEND_TIMEOUT, NOT_ADMITTED and any later code); it is never fulfilled
@@ -21,7 +37,7 @@ contextBridge.exposeInMainWorld("lensElectron", {
       throw new Error(
         typeof response.message === "string" && response.message
           ? response.message
-          : `${command} failed`,
+          : "The request failed.",
       );
     }
     if (response && typeof response === "object" && response.__lensInvokeResult === true) {

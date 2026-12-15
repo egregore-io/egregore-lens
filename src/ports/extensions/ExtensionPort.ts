@@ -164,6 +164,9 @@ export type ExtensionSurfaceContribution = {
   listed?: boolean;
   preferredChrome: SlotChrome;
   preferredSlot: WorkbenchSlotId;
+  /** Rail intent when this surface is active in Main. Dedicated layouts still
+   * need their own composition. Does not change where the surface opens. */
+  railBehavior?: "available" | "follow" | "dedicated";
   /** "exclusive" surfaces own their whole region instead of joining its tab
    * stack (the tiling layer's SurfaceRegionClaim contract). */
   regionClaim?: "shared" | "exclusive";

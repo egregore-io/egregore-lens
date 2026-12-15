@@ -1,10 +1,11 @@
+import { CoverageDoor } from "../project-wiki/CoverageDoor";
 // The Control Center's Nerve Center tab (v23 C-004, iteration 6 C-028 to
 // C-041): the project's pages home, one section's landing, and, when a page is
 // opened, its page, all inside the tab. "Open in its own tab" still gives a
 // page a tab of its own. Sections and templates and Create a page open as
 // dialogs over the tab.
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { BookOpen, FolderOpen, Library, Plus, RefreshCw } from "lucide-react";
+import { ArrowLeft, BookOpen, FolderOpen, Library, Plus, RefreshCw } from "lucide-react";
 import type { Appearance } from "./projectAppearance";
 import { IconButton } from "@/ui/design/primitives";
 import { useProjectNerveIndex } from "../project-wiki/nerveIndex";
@@ -13,10 +14,13 @@ import { ProjectDocumentPane } from "../project-wiki/ProjectDocumentSurface";
 import { reviewProjectPageTemplate } from "@/ui/extensions/host";
 import { PageDraftsProvider } from "../project-wiki/pageDrafts";
 import { ProjectPageCreateDialog } from "../project-wiki/ProjectPageCreateDialog";
-import { ProjectSectionPage, nerveSectionIcon } from "../project-wiki/ProjectSectionPage";
+import { NerveSectionDialog, type SectionVisit } from "../project-wiki/NerveSectionDialog";
+import { Directory, isDirectory, type DirectoryVisit } from "../project-wiki/Directory";
+import { ProjectSectionPage, InboxArrivals, docRefOf, nerveSectionIcon } from "../project-wiki/ProjectSectionPage";
 import { ProjectSectionTemplatesDialog } from "../project-wiki/ProjectSectionTemplatesDialog";
 import {
   defaultTemplateFor,
+  nerveTemplateLabel,
   useNerveCatalogue,
   useNerveHomeApi,
   useNerveReadPages,
@@ -63,6 +67,7 @@ function NerveCenterTab({
   layout,
   projectId,
   projectName,
+  projectIcon,
   nerveRoot,
   target,
   page,
@@ -75,6 +80,7 @@ function NerveCenterTab({
   layout?: Appearance["nerve"]["layout"];
   projectId: string;
   projectName?: string;
+  projectIcon?: import("lucide-react").LucideIcon;
   /** The nerve center folder, when known. */
   nerveRoot: string;
   target: NerveCenterTarget;
@@ -92,6 +98,9 @@ function NerveCenterTab({
   const section = target.section ?? null;
   const browsing = !page && !normalizeWikiTarget(target.slug ?? "") ? projectId : null;
   const [catalogueRevision, setCatalogueRevision] = useState(0);
+  const directory = useRef<DirectoryVisit | null>(null);
+  const [visit, setVisit] = useState<SectionVisit | null>(null);
+  const closeList = useCallback(() => setVisit(null), []);
   const [templatesOpen, setTemplatesOpen] = useState(false);
   const [create, setCreate] = useState<CreatePreset | null>(null);
   const { sections, templates: catalogue } = useNerveCatalogue(
@@ -122,15 +131,21 @@ function NerveCenterTab({
     return map;
   }, [docs, loaded, sections]);
 
-  const openSection = useCallback((id: string | null) => onTarget({ section: id }), [onTarget]);
+  const openSection = useCallback((id: string | null) => {
+    directory.current = null;
+    onTarget({ section: id });
+  }, [onTarget]);
   // The page's breadcrumb (A3): "<Project> Nerve Center" goes home, the section
   // step opens that section's landing. Both leave the page.
   const openNerveHome = useCallback(() => {
+    setVisit(null);
     onTarget({ section: null });
     onPage(null);
   }, [onPage, onTarget]);
   const openSectionLanding = useCallback(
     (id: string) => {
+      setVisit(null);
+      if (directory.current?.section !== id) directory.current = null;
       onTarget({ section: id });
       onPage(null);
     },
@@ -169,8 +184,15 @@ function NerveCenterTab({
       }
     : null;
 
+  const listLabel = visit && (sections.find(s => s.id === visit.id)?.label ?? nerveSectionLabel(visit.id));
   const dialogs = (
     <>
+      {visit && !page && !section && loaded && !create && listLabel && (
+        <NerveSectionDialog visit={visit} icon={sections.find(s => s.id === visit.id)?.icon} label={listLabel} pages={filterNerveDocs(docs, visit.id)}
+          onClose={closeList}
+          onRead={(ref, position) => { setVisit(position); openPage(ref); }}
+          onTemplate={() => startCreate({ template: "rca", section: "rcas" })} />
+      )}
       {templatesOpen ? (
         <ProjectSectionTemplatesDialog
           sections={sections}
@@ -218,6 +240,14 @@ function NerveCenterTab({
   if (page) {
     return (
       <div className="lens-nerve-tab lens-nerve-tab-page">
+        {sectionRecord && directory.current?.section === section && (
+          <button type="button" className="nerve-list-return" aria-label={`Back to ${sectionRecord.label}`} onClick={() => onPage(null)}>
+            <ArrowLeft size={16} aria-hidden="true" />{sectionRecord.label}
+          </button>
+        )}
+        {visit && <button type="button" className="nerve-list-return" aria-label={`Back to ${listLabel}`} onClick={() => onPage(null)}>
+          <ArrowLeft size={16} aria-hidden="true" />{listLabel}
+        </button>}
         <ProjectDocumentPane
           key={`${projectId}\u0000${page.kind}\u0000${page.slug}`}
           documentRef={{ projectId, kind: page.kind, slug: page.slug }}
@@ -266,6 +296,27 @@ function NerveCenterTab({
     </nav>
   );
 
+  if (sectionRecord && isDirectory(sectionRecord.id)) {
+    const { id, template } = sectionRecord;
+    const newLabel = id === "rcas" ? "Use RCA template"
+      : template ? `New ${nerveTemplateLabel(templates, template).toLowerCase()}` : "New page";
+    return (
+      <div className="lens-nerve-tab lens-nerve-shell">
+        <Directory key={id} projectIcon={projectIcon} projectName={projectName} sections={sections} section={sectionRecord}
+          docs={loaded ? filterNerveDocs(docs, id) : null} readPages={readPages}
+          visit={directory.current?.section === id ? directory.current : null}
+          onHome={() => openSection(null)} onSection={openSection}
+          newLabel={newLabel} onNew={() => startCreate({ section: id, template })}
+          onRead={(doc, position) => { directory.current = position; openPage(docRefOf(doc)); }}
+          failed={Boolean(index.failed)} onRefresh={refresh}>
+          {id === "documents" && <CoverageDoor scope={{ project_id: projectId }} />}
+          {id === "reports" && <InboxArrivals projectId={projectId} onOpenDocument={ref => { refresh(); openPage(ref); }} />}
+        </Directory>
+        {dialogs}
+      </div>
+    );
+  }
+
   if (sectionRecord) {
     return (
       <div className="lens-nerve-tab lens-nerve-shell">
@@ -295,7 +346,10 @@ function NerveCenterTab({
         index={index}
         sections={sections}
         trackers={trackers}
-        onOpenSection={openSection}
+        onOpenSection={id => {
+          if (isDirectory(id)) openSection(id);
+          else setVisit({ id, top: 0, trigger: document.activeElement instanceof HTMLElement ? document.activeElement : null });
+        }}
         onOpenDocument={openPage}
         onCreate={() => startCreate({ template: null, section: null })}
         onNewReport={() => startCreate({ template: "report-24h", section: "reports" })}

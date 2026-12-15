@@ -367,3 +367,198 @@ async def test_historical_proof_transport_uses_captured_auth_scope(tmp_path, mon
     monkeypatch.setattr(backend, "_get", get)
     await transport.get("/api/conversation/prompt", params={"eventsAfter": 0})
     assert calls[0][1]["captured_scope"] == (client.configured_gateway, client.auth)
+
+
+def _make_local_operator_backend(tmp_path, token: str, identity=("Owner", "lens"), gateway: str = "http://localhost:19999"):
+    from lens_nexus_plugin.recording_auth import RecordingAuthScope
+
+    class _Operator:
+        def __init__(self, tok: str, ident: tuple[str, str] | None) -> None:
+            self.tok = tok
+            self.ident = ident
+
+        def bearer(self, scope):
+            return self.tok
+
+        def identity(self, scope):
+            return self.ident
+
+        def invalidate(self):
+            return None
+
+    host = SimpleNamespace(storage_dir=tmp_path, storage=SimpleNamespace(get=lambda key, default=None: default))
+    backend = NexusBackend(host)
+
+    async def resolve():
+        return gateway, "discovery"
+
+    async def operator_auth(expected_source=None):
+        return None
+
+    backend._resolve_gateway = resolve
+    backend._ensure_local_operator_auth = operator_auth
+    backend._has_explicit_credentials = lambda: False
+    backend._configured_bearer = lambda url: None
+    backend._bind_session_stream_emitter = lambda handle: None
+    backend._control_auth = _Operator(token, identity)
+    backend._control_scope = RecordingAuthScope(
+        gateway=gateway,
+        source="discovery",
+        generation=backend._session_source_generation,
+    )
+    return backend
+
+
+@pytest.mark.asyncio
+async def test_local_operator_submission_scope_survives_token_rotation_and_reconciles(tmp_path, monkeypatch):
+    from lens_nexus.resources.sessions import BoundSession, SessionsResource
+    from lens_nexus_plugin.submission_recovery import SubmissionJournal
+
+    started1 = _make_local_operator_backend(tmp_path, "token-start-1")
+
+    async def ack_prompt(self, text, **kwargs):
+        return {
+            "disposition": "acknowledged",
+            "sessionId": "s",
+            "clientMessageId": kwargs["client_message_id"],
+            "receipt": {
+                "commandId": "cmd-rot-1",
+                "clientMessageId": kwargs["client_message_id"],
+                "sessionId": "s",
+                "state": "queued",
+                "seq": 10,
+                "revision": 1,
+            },
+        }
+
+    monkeypatch.setattr(BoundSession, "prompt", ack_prompt)
+    outcome = await started1.prompt(prompt_args(), None)
+    assert outcome.disposition == "acknowledged"
+
+    # Restart with a freshly minted local-operator access token for the same proved identity.
+    started2 = _make_local_operator_backend(tmp_path, "token-start-2")
+    assert started1._submission_scope("http://localhost:19999") == started2._submission_scope("http://localhost:19999")
+
+    # Different operator, different gateway, or unproved operator stay isolated.
+    other_operator = _make_local_operator_backend(tmp_path, "token-other", identity=("Ray", "lens"))
+    unproved = _make_local_operator_backend(tmp_path, "token-start-1", identity=None)
+    assert other_operator._submission_scope("http://localhost:19999") != started2._submission_scope("http://localhost:19999")
+    assert unproved._submission_scope("http://localhost:19999") != started2._submission_scope("http://localhost:19999")
+
+    async def lookup(self, **kwargs):
+        return QueueSnapshot(target="Claude", sessionId="s", seq=10, revision=2, commands=[{
+            "commandId": "cmd-rot-1", "clientMessageId": "original", "sessionId": "s",
+            "state": "completed", "mode": "queue", "seq": 10, "revision": 2, "correlationOwned": True,
+        }])
+
+    monkeypatch.setattr(SessionsResource, "queue_snapshot", lookup)
+    recovery = await started2.submission_recovery(
+        NexusSubmissionRecoveryArgs(name="Claude", agentId="a", sessionId="s", gateway="http://localhost:19999"),
+        None,
+    )
+    assert len(recovery.entries) == 1
+    assert recovery.entries[0].status == "accepted"
+
+    # Consumer reconciliation under the rotated token cleanly retires the row.
+    await started2.submission_recovery(
+        NexusSubmissionRecoveryArgs(
+            name="Claude",
+            agentId="a",
+            sessionId="s",
+            gateway="http://localhost:19999",
+            reconciled=[{"clientMessageId": "original", "commandId": "cmd-rot-1"}],
+        ),
+        None,
+    )
+    assert SubmissionJournal(tmp_path).pending(started2._submission_scope("http://localhost:19999"), "a", "s") == []
+
+
+@pytest.mark.asyncio
+async def test_local_operator_prompt_succeeds_when_legacy_rotated_scopes_filled_journal(tmp_path, monkeypatch):
+    from lens_nexus.resources.sessions import BoundSession
+    from lens_nexus_plugin.submission_recovery import SubmissionJournal
+
+    journal = SubmissionJournal(tmp_path)
+    for index in range(journal.capacity):
+        journal.capture(
+            f"legacy-rotated-scope-{index}",
+            "http://localhost:19999",
+            "a",
+            "s",
+            "Claude",
+            f"legacy-{index}",
+            "prompt",
+            "old",
+            now=index + 1,
+        )
+
+    backend = _make_local_operator_backend(tmp_path, "token-fresh")
+
+    async def ack_prompt(self, text, **kwargs):
+        return {
+            "disposition": "acknowledged",
+            "sessionId": "s",
+            "clientMessageId": kwargs["client_message_id"],
+            "receipt": {
+                "commandId": "cmd-after-evict",
+                "clientMessageId": kwargs["client_message_id"],
+                "sessionId": "s",
+                "state": "queued",
+                "seq": 11,
+                "revision": 1,
+            },
+        }
+
+    monkeypatch.setattr(BoundSession, "prompt", ack_prompt)
+    outcome = await backend.prompt(prompt_args(), None)
+    assert outcome.disposition == "acknowledged"
+    assert len(journal.pending(backend._submission_scope("http://localhost:19999"), "a", "s")) == 1
+    assert journal.pending("legacy-rotated-scope-0", "a", "s") == []
+
+
+@pytest.mark.asyncio
+async def test_prompt_and_steer_preparation_failures_log_real_exception(tmp_path, caplog):
+    import logging
+    from lens_nexus_plugin.bridge_models import NexusSteerArgs
+
+    backend, _ = make_backend(tmp_path)
+    (tmp_path / "submission-inspection.sqlite3").write_bytes(b"not sqlite")
+
+    with caplog.at_level(logging.ERROR, logger="lens_nexus_plugin.backend"):
+        prompt_out = await backend.prompt(
+            NexusPromptArgs(
+                name="Claude",
+                agentId="a",
+                sessionId="s",
+                expectedGatewayUrl="http://localhost:19999",
+                message="sensitive prompt body never logged",
+                clientMessageId="prompt-err-1",
+            ),
+            None,
+        )
+        steer_out = await backend.steer(
+            NexusSteerArgs(
+                name="Claude",
+                agentId="a",
+                sessionId="s",
+                expectedGatewayUrl="http://localhost:19999",
+                message="sensitive steer body never logged",
+                clientMessageId="steer-err-1",
+            ),
+            None,
+        )
+
+    assert prompt_out.disposition == "rejected_before_submission"
+    assert prompt_out.error == "Local submission preparation failed; no input was enqueued."
+    assert steer_out.disposition == "rejected_before_submission"
+    assert steer_out.error == "Local redirect preparation failed; no input was enqueued."
+
+    prompt_records = [r for r in caplog.records if "nexus.prompt local submission preparation failed" in r.getMessage()]
+    steer_records = [r for r in caplog.records if "nexus.steer local redirect preparation failed" in r.getMessage()]
+    assert len(prompt_records) == 1
+    assert len(steer_records) == 1
+    assert prompt_records[0].exc_info is not None
+    assert steer_records[0].exc_info is not None
+    assert "not a database" in str(prompt_records[0].exc_info[1]).lower()
+    assert "sensitive prompt body" not in caplog.text
+    assert "sensitive steer body" not in caplog.text

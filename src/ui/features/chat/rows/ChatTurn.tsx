@@ -5,6 +5,7 @@ import {
 } from "./ChatMessageItem";
 import { memo, useContext, useState, type MouseEvent, type ReactNode } from "react";
 import { Check, Copy, Pencil, Quote, Undo2 } from "lucide-react";
+import { humanErrorMessage } from "@/lib/humanErrors";
 import { IconButton, Spinner } from "@/ui/design/primitives";
 import type { ChatKind, ChatRenderKind, ChatXmlKind } from "@/lib/types";
 import {
@@ -206,8 +207,9 @@ function ChatTurnImpl({
   const accessory = controls?.action;
   if (role === "user") {
     const outgoing = metadata?.outgoingStatus;
-    const outgoingStatus = outgoing === "sent" || outgoing === "delivered" ||
-      outgoing === "unconfirmed" || outgoing === "failed" ? outgoing : undefined;
+    const outgoingStatus = outgoing === "sending" || outgoing === "sent" || outgoing === "in_context" ||
+      outgoing === "delivered" || outgoing === "unconfirmed" || outgoing === "failed" ? outgoing : undefined;
+    const outgoingTier = typeof metadata?.outgoingTier === "string" ? metadata.outgoingTier : undefined;
     const deliveryStatus =
       metadata?.deliveryStatus === "not_delivered" ? "not_delivered" : undefined;
     const reason = deliveryStatus ? metadata?.deliveryReason : metadata?.outgoingReason;
@@ -234,6 +236,7 @@ function ChatTurnImpl({
           deliveryStatus={deliveryStatus}
           deliveryReason={deliveryReason}
           outgoingStatus={outgoingStatus}
+          outgoingTier={outgoingTier}
           rewindDisabled={rewindDisabled}
           rewindDisabledReason={rewindDisabledReason}
           onQuote={quoteAction}
@@ -442,6 +445,7 @@ function UserBubble({
   deliveryStatus,
   deliveryReason,
   outgoingStatus,
+  outgoingTier,
   onQuote,
   onCopy,
   onEdit,
@@ -461,7 +465,8 @@ function UserBubble({
   peerConversationCopy?: boolean;
   deliveryStatus?: "not_delivered";
   deliveryReason?: string;
-  outgoingStatus?: "sent" | "delivered" | "unconfirmed" | "failed";
+  outgoingStatus?: "sending" | "sent" | "in_context" | "delivered" | "unconfirmed" | "failed";
+  outgoingTier?: string;
   onQuote?: (event: MouseEvent<HTMLElement>) => void;
   onCopy?: () => Promise<void>;
   onEdit?: () => Promise<void>;
@@ -469,10 +474,20 @@ function UserBubble({
   retryInPlace?: boolean;
 }) {
   const status = deliveryStatus ?? outgoingStatus;
-  const statusLabel = status === "not_delivered" || status === "failed" ? "Not delivered"
+  const statusIsCheckmark = status === "in_context";
+  const statusLabel = status === "sending" ? "Sending…"
+    : status === "not_delivered" || status === "failed" ? "Not delivered"
     : status === "unconfirmed" ? "Delivery unconfirmed"
     : status === "delivered" ? "Delivered"
-    : "Sent";
+    : status === "in_context" ? "✓"
+    : outgoingTier === "proxy" ? "Model" : "Sent";
+  const statusTooltip = deliveryReason
+    ? humanErrorMessage(deliveryReason, "")
+    : statusIsCheckmark
+      ? `In context${outgoingTier ? ` · confirmed by ${outgoingTier}` : ""}`
+      : outgoingTier
+        ? `Confirmed by ${outgoingTier}`
+        : undefined;
   const [resending, setResending] = useState(false);
   const [resendError, setResendError] = useState<string | null>(null);
   const handleResend = onResend
@@ -484,9 +499,7 @@ function UserBubble({
           await onResend();
         } catch (error) {
           setResendError(
-            error instanceof Error && error.message
-              ? error.message
-              : "Could not resend message",
+            humanErrorMessage(error, "Could not resend message."),
           );
         } finally {
           setResending(false);
@@ -518,11 +531,12 @@ function UserBubble({
             className="lens-chat-user-delivery-status"
             data-delivery-status={status}
             role="status"
-            title={deliveryReason}
+            aria-label={statusIsCheckmark ? "In context" : undefined}
+            title={statusTooltip}
           >
             <span className="lens-chat-user-delivery-label">
               {statusLabel}
-              {deliveryReason ? ` · ${deliveryReason}` : ""}
+              {!statusIsCheckmark && deliveryReason ? ` · ${humanErrorMessage(deliveryReason, "")}` : ""}
             </span>
             {handleResend ? (
               <button

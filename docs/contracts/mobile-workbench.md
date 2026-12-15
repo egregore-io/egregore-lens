@@ -179,8 +179,14 @@ sessions. If Nexus isn't available, show an unavailable state instead.
 The Nexus build hides native Egregore Chat on both desktop and phone.
 Restored native chat lanes show a workspace landing without changing saved
 bindings or runtime startup. Development builds retain native Chat.
-Chats and More open the left rail over the current page. One tap on an
-agent or channel row reveals its chat in main and dismisses the drawer.
+Chats and More open the left rail over the current page.
+More uses one toolbar for the active rail tab, search, editing or launching, and close.
+The Workspace preview shows up to three Main tabs including the active one.
+Show all tabs expands the list in place. Settings lives in the rail dock’s overflow.
+The toolbar and dock stay visible while the list scrolls. The collapsed
+icon spine and its pin controls stay on desktop. The phone Plugins tab lists
+both pinned and unpinned destinations without modifying desktop preferences.
+One tap on an agent or channel row reveals its chat in main and dismisses the drawer.
 The peek gestures apply to inline references. Pull from the left edge
 to open; swipe the grip left, tap the backdrop or use Back to close.
 

@@ -9,6 +9,7 @@ import {
   LoadingPlaceholder,
 } from "@/ui/design/patterns";
 import type { ChatMessage, ChatStreamRow } from "@/lib/types";
+import { humanErrorMessage } from "@/lib/humanErrors";
 import { useSubscribe } from "@/lib/useSubscribe";
 import { useSessionArchivePort } from "@/stores/session/sessionArchive";
 import { surfaceUserActionError } from "@/stores/userActions";
@@ -58,7 +59,7 @@ export function ArchivedChatsPage() {
     if (sessionResult.status === "fulfilled") {
       setSessions(sessionResult.value);
     } else {
-      setError(String(sessionResult.reason));
+      setError(humanErrorMessage(sessionResult.reason, "Could not load archived chats."));
     }
     if (projectResult.status === "fulfilled") {
       setProjects(projectResult.value);
@@ -144,7 +145,7 @@ export function ArchivedChatsPage() {
       try {
         await action();
       } catch (e) {
-        setError(String(e));
+        setError(humanErrorMessage(e, "Could not update archived chat."));
         await refresh();
       } finally {
         setBusyIds((prev) => {
@@ -226,7 +227,7 @@ export function ArchivedChatsPage() {
         await refresh();
       }
     } catch (e) {
-      setError(String(e));
+      setError(humanErrorMessage(e, "Could not delete archived chats."));
       await refresh();
     } finally {
       setBusyIds((prev) => {
@@ -517,6 +518,5 @@ function formatArchivedChatDate(ms: number): string {
 }
 
 function formatErrorReason(error: unknown): string {
-  if (error instanceof Error && error.message) return error.message;
-  return String(error);
+  return humanErrorMessage(error, "Something went wrong.");
 }

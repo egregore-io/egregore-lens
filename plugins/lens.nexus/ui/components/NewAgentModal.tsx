@@ -7,6 +7,7 @@
 // 2026-07-10).
 import { useState } from "react";
 import { createPortal } from "react-dom";
+import { humanErrorMessage } from "@/lib/humanErrors";
 import { ModalDialog } from "@/ui/design/patterns/frames";
 import type { NexusUi } from "../runtime";
 import {
@@ -111,7 +112,7 @@ export function NewAgentModal({
       await ui.store.refresh();
       onLaunched(result.name);
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(humanErrorMessage(err, "Could not launch agent."));
       ui.ctx.fail("nexus.agent_launch", err);
     } finally {
       setLaunching(false);

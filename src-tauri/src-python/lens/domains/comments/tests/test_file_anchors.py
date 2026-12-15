@@ -45,6 +45,40 @@ def test_nearest_copy_wins_when_the_anchor_text_repeats():
     assert relocate("same", 4, 4, old, ["new", *old]) == Placement(5, 5, "placed")
 
 
+def test_page_moves_a_unique_block_and_keeps_a_selection_through_reflow():
+    old = ["# Plan", "", "Move this **specific passage**.", "", "## Details"]
+    moved = ["# Plan", "", "## Details", "", old[2]]
+    assert relocate(old[2], 3, 3, old, moved, page=True) == Placement(5, 5, "placed")
+    changed = ["# Plan", "", "## Details", "", "Review this **specific", "passage** today."]
+    quote = "specific passage"
+    assert relocate(old[2], 5, 5, moved, changed, page=True, quote=quote) == Placement(5, 6, "placed")
+    assert relocate(old[2], 5, 6, changed, changed[2:], page=True, quote=quote) == Placement(3, 4, "placed")
+
+
+def test_page_rejects_duplicate_and_removed_passages_even_if_the_old_line_is_nearby():
+    anchor = "We release to the pilot group after review."
+    old = ["# Plan", "", anchor]
+    copies = [*old, "", "## Elsewhere", "", anchor.replace("pilot", " pilot")]
+    assert relocate(anchor, 3, 3, old, copies, page=True).state == "drifted"
+    assert relocate(anchor, 3, 3, None, copies, page=True).state == "drifted"
+    assert relocate(anchor, 3, 3, copies, ["# Elsewhere", anchor], page=True).state == "drifted"
+    for replacement in ["We release to the pilot team after review.",
+                        "Pilot group or pilot group?", "Pilot\n\ngroup"]:
+        assert relocate(anchor, 3, 3, old, lines(replacement), quote="pilot group", page=True).state == "drifted"
+    # A partial rewrite must not carry a block to its closest fuzzy match.
+    revised = [*old[:2], anchor.replace("pilot", "test")]
+    assert relocate(anchor, 3, 3, old, revised, page=True).state == "drifted"
+    assert relocate(anchor, 3, 3, old, revised).state == "edited"
+
+
+def test_page_drift_is_not_repaired_by_a_surviving_twin():
+    previous = ["# Review", "Move me", "", "# Notes", "Move me"]
+    current = ["# Review", "", "# Notes", "Move me"]
+    assert relocate("Move me", 2, 2, previous, current, page=True, current_state="drifted").state == "drifted"
+    assert relocate("Move me", 2, 2, current, previous, page=True, current_state="drifted",
+                    placed_start_line=5, capture_hash="original", current_hash="original") == Placement(5, 5, "placed")
+
+
 def test_whitespace_only_edits_still_count_as_placed():
     new = lines(DOC.replace("Intro paragraph that explains the plan.", "Intro  paragraph that explains   the plan. "))
     assert relocate("Intro paragraph that explains the plan.", 3, 3, lines(DOC), new) == Placement(3, 3, "placed")

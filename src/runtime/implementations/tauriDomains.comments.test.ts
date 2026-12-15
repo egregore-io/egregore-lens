@@ -236,12 +236,17 @@ describe("comments runtime domain", () => {
   });
 
   it("asks to delete a task's comment threads only when told to", async () => {
-    await deleteActionItem("item-1");
-    await deleteActionItem("item-1", { delete_threads: true });
+    vi.mocked(invokeBackend)
+      .mockResolvedValueOnce({ ok: true, id: "item-1", deleted: true })
+      .mockResolvedValueOnce({ ok: true, id: "item-1", deleted: true });
+    await expect(deleteActionItem("item-1")).resolves.toBe(true);
+    await expect(deleteActionItem("item-1", { delete_threads: true })).resolves.toBe(true);
     expect(vi.mocked(invokeBackend).mock.calls).toStrictEqual([
-      ["projects.action_item_delete", { id: "item-1" }],
-      ["projects.action_item_delete", { id: "item-1", delete_threads: true }],
+      ["board.item_delete", { id: "item-1" }],
+      ["board.item_delete", { id: "item-1", deleteThreads: true }],
     ]);
+    vi.mocked(invokeBackend).mockResolvedValueOnce({ ok: false, message: "Task has open discussions." });
+    await expect(deleteActionItem("item-1")).rejects.toThrow("Task has open discussions.");
   });
 
   it("sends the send-side verbs with exact arguments and no caller authority", async () => {

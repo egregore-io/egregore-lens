@@ -42,6 +42,25 @@ def native_delivery_text_digest(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
+def submission_viewer(gateway: str, principal: list[str]) -> str:
+    """Who owns a submission inspection: the Gateway and the operator it was seen under.
+
+    The proved local operator's access token is minted again on every start and
+    rotated periodically, so a credential-hashed scope permanently orphans
+    in-flight inspections across restarts/rotations. ``principal`` is
+    ``["local-operator", name, project]`` for the proved local operator;
+    explicit credentials and unproved operators continue using
+    ``submission_scope(gateway, auth)``. Domain-separated from
+    ``submission_scope`` and ``dismissal_viewer``. Never exposed.
+    """
+    encoded = json.dumps(
+        ["nexus-submission-inspection-viewer-v1", normalize_gateway_url(gateway), principal],
+        ensure_ascii=True,
+        separators=(",", ":"),
+    ).encode()
+    return hashlib.sha256(encoded).hexdigest()
+
+
 def dismissal_viewer(gateway: str, principal: list[str]) -> str:
     """Who dismissed: the Gateway and the operator it was seen under.
 
@@ -133,8 +152,29 @@ class SubmissionJournal:
                 if tuple(prior)[:8] != values:
                     raise SubmissionConflict("original submission identity or payload changed")
                 return False
-            if db.execute("SELECT count(*) FROM inspections").fetchone()[0] >= self.capacity:
+            if db.execute("SELECT count(*) FROM inspections WHERE scope=?", (scope,)).fetchone()[0] >= self.capacity:
                 raise ValueError("submission inspection capacity reached; resolve retained submissions first")
+            total = db.execute("SELECT count(*) FROM inspections").fetchone()[0]
+            overflow = total - self.capacity + 1
+            if overflow > 0:
+                # Evict the oldest rows from other (stale/rotated) scopes instead
+                # of letting orphaned scopes starve the active scope.
+                db.execute(
+                    """DELETE FROM inspections WHERE rowid IN (
+                        SELECT rowid FROM inspections WHERE scope != ?
+                        ORDER BY created ASC, rowid ASC LIMIT ?
+                    )""",
+                    (scope, overflow),
+                )
+                db.execute(
+                    """DELETE FROM inspection_cursors
+                    WHERE NOT EXISTS (
+                        SELECT 1 FROM inspections
+                        WHERE inspections.scope = inspection_cursors.scope
+                          AND inspections.agent = inspection_cursors.agent
+                          AND inspections.session = inspection_cursors.session
+                    )"""
+                )
             db.execute("INSERT INTO inspections VALUES (?,?,?,?,?,?,?,?,?,NULL)", (*values, now))
             return True
 

@@ -1,4 +1,4 @@
-import { useRef, useState, type PointerEvent } from "react";
+import { useRef, useState, type PointerEvent, type ReactNode } from "react";
 import { X } from "lucide-react";
 import { closePhoneFilesDrawer } from "@/stores/workbench/layout/phoneFilesDrawer";
 import { isPhoneFlick } from "@/ui/design/primitives/phoneSheetDrag";
@@ -6,11 +6,12 @@ import "./phoneFilesDrawer.css";
 
 /** Only the grip and header own horizontal drags; the Files pane keeps its
  * normal tab scrolling, editor selection, navigation and file gestures. */
-export function PhoneFilesGrip({ title = "Files", onClose = closePhoneFilesDrawer }: {
-  title?: "Files" | "Browser" | "Mock-ups" | "More" | "Workspace";
+export function PhoneFilesGrip({ title = "Files", children, onClose = closePhoneFilesDrawer }: {
+  children?: ReactNode;
+  title?: "Files" | "Browser" | "Mock-ups" | "More" | "Workspace" | "Chats";
   onClose?: () => void;
 }) {
-  const sign = title === "More" || title === "Workspace" ? -1 : 1;
+  const sign = title === "More" || title === "Workspace" || title === "Chats" ? -1 : 1;
   const [expanded, setExpanded] = useState(false);
   const start = useRef<{ pointerId: number; x: number; y: number; at: number; width: number }>();
   const dragged = useRef(false);
@@ -60,7 +61,7 @@ export function PhoneFilesGrip({ title = "Files", onClose = closePhoneFilesDrawe
       }}
     />
     <div className="lens-files-drawer-head" {...drag}>
-      {title}
+      {children ?? title}
       <button type="button" aria-label={"Close " + title + " drawer"} onClick={onClose}><X size={18} /></button>
     </div>
   </>;

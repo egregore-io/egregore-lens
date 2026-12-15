@@ -214,6 +214,10 @@ def _read_stored_owner(conn: Any, path: str) -> tuple[str, CommentFileOwner | No
         """,
         (path,),
     ).fetchone()
+    return _stored_owner_row(row)
+
+
+def _stored_owner_row(row: Any) -> tuple[str, CommentFileOwner | None]:
     if row is None:
         return "missing", None
     kind, owner_id, owner_label, project_id, rec_kind, rec_source, rec_target = row
@@ -320,16 +324,11 @@ def _payload_containers(payload: dict[str, Any]) -> list[dict[str, Any]]:
     return containers
 
 
-def _payload_path_check(payload: dict[str, Any], target_path: str) -> tuple[bool, bool]:
-    """Return ``(has_path_key, matches_target_path)`` for one event payload."""
-    has_path_key = False
-    for container in _payload_containers(payload):
-        for key in _TOOL_PATH_KEYS:
-            if key in container:
-                has_path_key = True
-                if _normalize_candidate_path(container.get(key)) == target_path:
-                    return True, True
-    return has_path_key, False
+def _payload_paths(payload: dict[str, Any]) -> set[str] | None:
+    """None means no path key. A malformed end path still overrides the start."""
+    paths = [_normalize_candidate_path(container[key]) for container in _payload_containers(payload)
+             for key in _TOOL_PATH_KEYS if key in container]
+    return {path for path in paths if path} if paths else None
 
 
 def _event_call_id(payload: dict[str, Any]) -> str | None:
@@ -342,16 +341,15 @@ def _event_is_remote(payload: dict[str, Any] | None) -> bool:
     return payload.get("remote") is True or _nonempty_str(payload.get("node")) is not None
 
 
-def _event_matches_write_path(
+def _completed_write_paths(
     end_payload: dict[str, Any],
     start_payload: dict[str, Any] | None,
-    target_path: str,
-) -> bool:
+) -> set[str]:
     """Match ONLY a positively completed write/edit (`tool_end` with `ok is True`)."""
     if end_payload.get("ok") is not True:
-        return False
+        return set()
     if _event_is_remote(end_payload) or _event_is_remote(start_payload):
-        return False
+        return set()
     tool_name = (
         end_payload.get("name")
         or end_payload.get("tool_name")
@@ -361,19 +359,19 @@ def _event_matches_write_path(
         or (start_payload.get("tool") if start_payload else None)
     )
     if not _is_write_tool(tool_name):
-        return False
-    has_end_path, end_matches = _payload_path_check(end_payload, target_path)
-    if has_end_path:
-        return end_matches
-    if start_payload is not None:
-        _, start_matches = _payload_path_check(start_payload, target_path)
-        return start_matches
-    return False
+        return set()
+    paths = _payload_paths(end_payload)
+    if paths is None and start_payload is not None:
+        paths = _payload_paths(start_payload)
+    return paths or set()
 
 
-def _find_matching_writer_event(
-    event_conn: Any, target_path: str,
-) -> tuple[str, dict[str, Any], dict[str, Any] | None] | None:
+_WriterEvent = tuple[str, dict[str, Any], dict[str, Any] | None]
+
+
+def _find_matching_writer_events(event_conn: Any, targets: set[str]) -> dict[str, _WriterEvent]:
+    """Scan the bounded event window once, newest first, for every requested path."""
+    matches: dict[str, _WriterEvent] = {}
     try:
         rows = event_conn.execute(
             """
@@ -386,7 +384,7 @@ def _find_matching_writer_event(
             (_LAST_WRITER_EVENT_LIMIT,),
         ).fetchall()
     except sqlite3.Error:
-        return None
+        return matches
     parsed_rows: list[tuple[int, str, str, dict[str, Any]]] = []
     starts_by_call: dict[tuple[str, str], list[tuple[int, dict[str, Any]]]] = {}
     for rowid, kind, session_id, payload_json in rows:
@@ -417,9 +415,11 @@ def _find_matching_writer_event(
                 if start_rid < rid:
                     start_payload = candidate_start
                     break
-        if _event_matches_write_path(payload, start_payload, target_path):
-            return sid, payload, start_payload
-    return None
+        for path in _completed_write_paths(payload, start_payload) & targets:
+            matches.setdefault(path, (sid, payload, start_payload))
+        if len(matches) == len(targets):
+            break
+    return matches
 
 
 def _read_sessions_table_row(
@@ -456,12 +456,15 @@ def _read_sessions_table_row(
 
 
 def _last_file_writer(conn: Any, normalized_path: str) -> dict[str, str | None] | None:
-    """Fast, bounded read-only lookup of the latest session that wrote/edited ``normalized_path``."""
+    """The same exact-path lookup serves the single-file and project-list readers."""
     target = _normalize_candidate_path(normalized_path)
-    if target is None:
-        return None
+    return _last_file_writers(conn, {target}).get(target) if target else None
 
-    match: tuple[str, dict[str, Any], dict[str, Any] | None] | None = None
+
+def _last_file_writers(conn: Any, targets: set[str]) -> dict[str, dict[str, str | None]]:
+    if not targets:
+        return {}
+    matches: dict[str, _WriterEvent] = {}
     separate_events_conn: sqlite3.Connection | None = None
     try:
         try:
@@ -475,65 +478,36 @@ def _last_file_writer(conn: Any, normalized_path: str) -> dict[str, str | None] 
             has_local_events = False
 
         if has_local_events:
-            match = _find_matching_writer_event(conn, target)
+            matches = _find_matching_writer_events(conn, targets)
 
-        if match is None:
+        if len(matches) < len(targets):
             events_db = appspace.CACHE_ROOT / "session-events.sqlite3"
             try:
                 if events_db.is_file():
                     uri = events_db.absolute().as_uri() + "?mode=ro"
                     separate_events_conn = sqlite3.connect(uri, uri=True, timeout=1.0)
-                    match = _find_matching_writer_event(separate_events_conn, target)
+                    matches.update(_find_matching_writer_events(separate_events_conn, targets - matches.keys()))
             except (sqlite3.Error, OSError):
-                match = None
-
-        if match is None:
-            return None
-
-        session_id, payload, start_payload = match
-        agent_id = _nonempty_str(payload.get("agent_id")) or (
-            _nonempty_str(start_payload.get("agent_id")) if start_payload else None
-        )
-        agent_name = _nonempty_str(payload.get("agent_name")) or (
-            _nonempty_str(start_payload.get("agent_name")) if start_payload else None
-        )
-        project_id = _nonempty_str(payload.get("project_id")) or (
-            _nonempty_str(start_payload.get("project_id")) if start_payload else None
-        )
-
-        for db_conn in (conn, separate_events_conn):
-            if db_conn is None:
-                continue
-            s_agent_id, s_agent_name, s_project_id = _read_sessions_table_row(db_conn, session_id)
-            agent_id = s_agent_id or agent_id
-            agent_name = s_agent_name or agent_name
-            project_id = s_project_id or project_id
-
-        if project_id is None:
-            try:
-                ui_row = conn.execute(
-                    "SELECT project_id FROM session_ui WHERE session_id = ? LIMIT 1",
-                    (session_id,),
-                ).fetchone()
-                if ui_row is not None:
-                    project_id = _nonempty_str(ui_row[0])
-            except sqlite3.Error:
                 pass
 
-        meta = SessionMetaStore(appspace.LENS_DATA_HOME / "sessions").read_optional(session_id)
-        if meta is not None:
-            if meta.get("remote") is True or _nonempty_str(meta.get("node")) is not None:
-                return None
-            agent_id = agent_id or _nonempty_str(meta.get("agent_id"))
-            agent_name = agent_name or _nonempty_str(meta.get("agent_name"))
-            project_id = project_id or _nonempty_str(meta.get("project_id"))
+        result: dict[str, dict[str, str | None]] = {}
+        sessions = {}
+        for path, event in matches.items():
+            sid, payload, start = event
+            if sid not in sessions:
+                sessions[sid] = _writer_session(conn, separate_events_conn, sid)
+            if sessions[sid] is None:
+                continue
+            session, ui_project, meta = sessions[sid]
+            def value(key: str) -> str | None:
+                return (session.get(key) or _nonempty_str(payload.get(key))
+                        or _nonempty_str((start or {}).get(key))
+                        or (ui_project if key == "project_id" else None)
+                        or _nonempty_str(meta.get(key)))
 
-        return {
-            "session_id": session_id,
-            "agent_id": agent_id,
-            "agent_name": agent_name,
-            "project_id": project_id,
-        }
+            result[path] = {"session_id": sid, "agent_id": value("agent_id"),
+                            "agent_name": value("agent_name"), "project_id": value("project_id")}
+        return result
     finally:
         if separate_events_conn is not None:
             try:
@@ -542,10 +516,49 @@ def _last_file_writer(conn: Any, normalized_path: str) -> dict[str, str | None] 
                 pass
 
 
-async def comment_file_owner_get_impl(
-    body: CommentFileOwnerGetArgs, app_handle: "AppHandle",
-) -> CommentFileOwnerResult:
-    """wire: comments.file_owner_get"""
+def _writer_session(conn: Any, events: Any, session_id: str):
+    """Hydrate session metadata once per distinct writing session within this request."""
+    meta = SessionMetaStore(appspace.LENS_DATA_HOME / "sessions").read_optional(session_id) or {}
+    if _event_is_remote(meta):
+        return None
+    session = {}
+    for db_conn in (conn, events):
+        if db_conn is not None:
+            values = _read_sessions_table_row(db_conn, session_id)
+            for key, value in zip(("agent_id", "agent_name", "project_id"), values):
+                if value:
+                    session[key] = value
+    ui_project = None
+    if "project_id" not in session:
+        try:
+            ui_row = conn.execute(
+                "SELECT project_id FROM session_ui WHERE session_id = ? LIMIT 1", (session_id,),
+            ).fetchone()
+            if ui_row is not None:
+                ui_project = _nonempty_str(ui_row[0])
+        except sqlite3.Error:
+            pass
+    return session, ui_project, meta
+
+
+def page_last_writers(project_id: str, paths: list[str]) -> dict[str, str]:
+    """Read-only display provenance. Never sets ownership or chooses a recipient."""
+    from lens.domains.comments.threads import _comment_read
+
+    targets = {key: path for path in paths if (key := _normalize_candidate_path(path))}
+    try:
+        with _comment_read() as conn:
+            writers = _last_file_writers(conn, set(targets))
+    except (sqlite3.Error, OSError, RuntimeError, ValueError):
+        return {}
+    return {
+        targets[path]: name for path, writer in writers.items()
+        if writer["project_id"] in (None, project_id)
+        and (name := writer["agent_name"] or writer["agent_id"])
+    }
+
+
+def _comment_file_owner_get_sync(body: CommentFileOwnerGetArgs) -> CommentFileOwnerResult:
     from lens.domains.comments.threads import _comment_read
 
     path = absolute_path(body.path)
@@ -602,7 +615,18 @@ async def comment_file_owner_get_impl(
     )
 
 
-def page_owners(pages: list[tuple[str, str | None]]) -> dict[str, tuple[str | None, str]]:
+async def comment_file_owner_get_impl(
+    body: CommentFileOwnerGetArgs, app_handle: "AppHandle",
+) -> CommentFileOwnerResult:
+    """wire: comments.file_owner_get"""
+    from lens.stores.blocking import run_blocking
+
+    return await run_blocking(_comment_file_owner_get_sync, body)
+
+
+def page_owners(
+    pages: list[tuple[str, str | None]], *, cleared: set[str] | None = None,
+) -> dict[str, tuple[str | None, str]]:
     """The owner each page shows, by the same rule as ``comments.file_owner_get``.
 
     ``pages`` is ``(absolute path, header author)`` with the header already
@@ -617,24 +641,38 @@ def page_owners(pages: list[tuple[str, str | None]]) -> dict[str, tuple[str | No
             from lens.domains.comments.threads import _comment_read
 
             with _comment_read() as conn:
-                for path, _author in pages:
-                    stored[path] = _read_stored_owner(conn, path)
+                for start in range(0, len(pages), 500):
+                    paths = [path for path, _ in pages[start:start + 500]]
+                    marks = ",".join("?" for _ in paths)
+                    for row in conn.execute(
+                        f"""SELECT path, owner_kind, owner_id, owner_label, project_id,
+                                   recipient_kind, recipient_source, recipient_target_id
+                            FROM file_owners WHERE path IN ({marks})""",
+                        paths,
+                    ):
+                        stored[row[0]] = _stored_owner_row(row[1:])
         except Exception:
             stored = {}
     result: dict[str, tuple[str | None, str]] = {}
+    sidecars: dict[Path, str | None] = {}
     for path, author in pages:
         state, owner = stored.get(path, ("missing", None))
         if state == "stored" and owner is not None:
             result[path] = (owner.label or owner.id, "record")
             continue
         if state == "cleared":
+            if cleared is not None:
+                cleared.add(path)
             result[path] = (None, "none")
             continue
         handle = _normalize_handle(author)
         if handle is not None:
             result[path] = (_owner_from_handle(handle).label, "page_author")
             continue
-        migrated = _read_mockup_owner(path)
+        folder = Path(path).parent
+        if folder not in sidecars:
+            sidecars[folder] = _read_mockup_owner(path)
+        migrated = sidecars[folder]
         result[path] = ((_owner_from_handle(migrated).label, "mockup_owner") if migrated else (None, "none"))
     return result
 
@@ -729,10 +767,7 @@ async def comment_file_owner_set_impl(
 # All-unsent enumeration for a file
 # ---------------------------------------------------------------------------
 
-async def comment_file_unsent_list_impl(
-    body: CommentFileUnsentListArgs, app_handle: "AppHandle",
-) -> CommentFileUnsentListResult:
-    """wire: comments.file_unsent_list"""
+def _comment_file_unsent_list_sync(body: CommentFileUnsentListArgs) -> CommentFileUnsentListResult:
     from lens.domains.comments.threads import (
         _ENTRY_READ_COLUMNS,
         _THREAD_COLUMNS,
@@ -805,3 +840,12 @@ async def comment_file_unsent_list_impl(
 
         items.sort(key=lambda item: (item.entry.created_at, item.thread.ref, item.entry.number))
         return CommentFileUnsentListResult(path=path, items=items[:limit])
+
+
+async def comment_file_unsent_list_impl(
+    body: CommentFileUnsentListArgs, app_handle: "AppHandle",
+) -> CommentFileUnsentListResult:
+    """wire: comments.file_unsent_list"""
+    from lens.stores.blocking import run_blocking
+
+    return await run_blocking(_comment_file_unsent_list_sync, body)

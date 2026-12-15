@@ -5,7 +5,9 @@ from __future__ import annotations
 
 from typing import Any
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
+
+_SCHEMA_WIRE_CONFIG = ConfigDict(populate_by_name=True, serialize_by_alias=True)
 
 from lens.schemas.common import SessionMeta
 
@@ -37,7 +39,8 @@ class SystemControlBlock(BaseModel):
 
 
 class SessionToolsResult(BaseModel):
-    schema: str = "lens.session_tools.v1"
+    model_config = _SCHEMA_WIRE_CONFIG
+    schema_version: str = Field(default="lens.session_tools.v1", alias="schema")
     session_id: str
     tools: list[SessionToolInfo] = Field(default_factory=list)
     system_control: SystemControlBlock | None = None
@@ -63,7 +66,8 @@ class SessionArtifactGroup(BaseModel):
 
 
 class SessionArtifactsResult(BaseModel):
-    schema: str = "lens.session_artifacts.v1"
+    model_config = _SCHEMA_WIRE_CONFIG
+    schema_version: str = Field(default="lens.session_artifacts.v1", alias="schema")
     session_id: str
     total: int = 0
     groups: list[SessionArtifactGroup] = Field(default_factory=list)
@@ -90,7 +94,8 @@ class GetAguiHistoryArgs(BaseModel):
 
 
 class AguiHistoryResult(BaseModel):
-    schema: str = "lens.agui_history.v1"
+    model_config = _SCHEMA_WIRE_CONFIG
+    schema_version: str = Field(default="lens.agui_history.v1", alias="schema")
     session_id: str | None = None
     # AG-UI Message dicts (camelCase, MESSAGES_SNAPSHOT shape) for the CopilotKit
     # chat to setMessages() on session open, so past turns render before any send.
@@ -397,7 +402,8 @@ class FileVersionItem(BaseModel):
 
 
 class FileVersionsResult(BaseModel):
-    schema: str = "lens.file_versions.v1"
+    model_config = _SCHEMA_WIRE_CONFIG
+    schema_version: str = Field(default="lens.file_versions.v1", alias="schema")
     session_id: str
     agent_id: str | None = None
     scope_id: str | None = None
@@ -417,7 +423,8 @@ class ReadFileVersionArgs(BaseModel):
 
 
 class FileVersionReadResult(BaseModel):
-    schema: str = "lens.file_version_read.v1"
+    model_config = _SCHEMA_WIRE_CONFIG
+    schema_version: str = Field(default="lens.file_version_read.v1", alias="schema")
     session_id: str
     agent_id: str
     scope_id: str
@@ -438,7 +445,8 @@ class PrepareFileRestoreArgs(BaseModel):
 
 
 class PreparedFileRestoreResult(BaseModel):
-    schema: str = "lens.file_restore_candidate.v1"
+    model_config = _SCHEMA_WIRE_CONFIG
+    schema_version: str = Field(default="lens.file_restore_candidate.v1", alias="schema")
     session_id: str
     path: str
     candidate_id: str
@@ -454,7 +462,8 @@ class ApplyFileRestoreArgs(BaseModel):
 
 
 class AppliedFileRestoreResult(BaseModel):
-    schema: str = "lens.file_restore_applied.v1"
+    model_config = _SCHEMA_WIRE_CONFIG
+    schema_version: str = Field(default="lens.file_restore_applied.v1", alias="schema")
     session_id: str
     path: str
     checkpoint_id: str

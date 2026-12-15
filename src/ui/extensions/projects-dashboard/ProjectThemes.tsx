@@ -26,7 +26,7 @@ export const layoutNames = {
   comfortable: "Comfortable", compact: "Compact", cards: "Cards", conversation: "Conversation",
 };
 
-const tabNames = { control: "Control Center", nerve: "Nerve Center", jobs: "Jobs", threads: "Threads" };
+const tabNames = { control: "Control Center", nerve: "Nerve Center", board: "Action Board", jobs: "Jobs", threads: "Threads" };
 
 const layoutsByCode = {
   horizon: "h", spotlight: "b3", focus: "a1", desk: "a2", workbench: "a3", library: "b1",
@@ -170,7 +170,7 @@ export function ProjectThemes({ project, active, preview, change, navigate, onSa
       return <article key={key}>
         <button type="button" className="pc-preview-hit" aria-label={`Preview ${label}`}
           disabled={busy} onClick={() => choose("preview")}>
-          {active === "jobs" || active === "threads" ? <TabThumbnail tab={active} layout={key} /> :
+          {active !== "control" && active !== "nerve" ? <TabThumbnail tab={active} layout={key} /> :
             <img alt="" loading="lazy" src={thumbnails[`./theme-previews/${active}-${layoutsByCode[key as keyof typeof layoutsByCode]}.jpg`]} />}
           <span><Eye size={16} /> Preview</span>
         </button>
@@ -276,7 +276,7 @@ export function ProjectThemes({ project, active, preview, change, navigate, onSa
 
 // Token-based miniature layouts contain no project data. Preview itself opens
 // the live tab with the candidate settings, including the Board's own view.
-function TabThumbnail({ tab, layout }: { tab: "jobs" | "threads"; layout: keyof typeof layoutNames }) {
+function TabThumbnail({ tab, layout }: { tab: "board" | "jobs" | "threads"; layout: keyof typeof layoutNames }) {
   const compact = layout === "compact";
   const focus = layout === "focus";
   const cards = layout === "cards";
@@ -287,11 +287,13 @@ function TabThumbnail({ tab, layout }: { tab: "jobs" | "threads"; layout: keyof 
     <rect x="15" y="15" width="63" height="9" rx="4" />
     <rect x="256" y="13" width="45" height="14" rx="5" />
     <rect x="15" y="32" width="92" height="3" rx="1.5" opacity=".35" />
-    {tab === "jobs" ? Array.from({ length: count }, (_, index) =>
+    {tab !== "threads" ? Array.from({ length: count }, (_, index) =>
       <g key={index} transform={`translate(15 ${45 + pitch * index})`}>
         {cards ? <rect width="286" height="25" rx="6" opacity=".08" /> :
           <path d="M0 0h286" stroke="currentColor" opacity=".12" />}
-        <circle cx="11" cy={pitch / 2 - 1} r="3" fill={accents[index % 3]} />
+        {tab === "jobs" ? <g transform={`translate(11 ${pitch / 2 - 1})`} fill="none" stroke={accents[index % 3]}>
+          <circle r="5" /><path d="M0 -3V0L2 1" />
+        </g> : <circle cx="11" cy={pitch / 2 - 1} r="3" fill={accents[index % 3]} />}
         <rect x="21" y={pitch / 2 - 3} width={94 + index % 3 * 21} height="4" rx="2" opacity=".78" />
         <rect x="190" y={pitch / 2 - 7} width="43" height="11" rx="4" opacity=".42" fill={accents[index % 3]} />
         <rect x="248" y={pitch / 2 - 3} width="28" height="4" rx="2" opacity=".34" />

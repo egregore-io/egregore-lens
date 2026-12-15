@@ -3,6 +3,7 @@ import type {
   CommentsPort,
   DecisionDiscussionSummary,
   ProjectTaskCommentThread,
+  ProjectSurfaceThread,
 } from "@/ports/comments/CommentsPort";
 import { useRuntimeCommentsPort } from "@/ports/comments/runtimeCommentsPort";
 
@@ -168,4 +169,54 @@ export function useProjectDecisionDiscussions(projectId: string | null): Project
   }
   if (page?.owner !== owner) return { rows: null, more: false, failed: false, retry };
   return { rows: page.rows, more: page.more, failed: page.failed, retry };
+}
+
+
+const NO_SURFACES: readonly ProjectSurfaceThread[] = [];
+
+/** A single project read, coalescing external appends while pagination is in flight. */
+export function useProjectSurfaceThreads(projectId: string | null) {
+  const port = useRuntimeCommentsPort();
+  const [attempt, setAttempt] = useState(0);
+  const retry = useCallback(() => setAttempt(value => value + 1), []);
+  const owner = useMemo(() => ({ port, projectId, attempt }), [port, projectId, attempt]);
+  const [page, setPage] = useState<{ owner: typeof owner; rows: readonly ProjectSurfaceThread[] | null; failed: boolean }>();
+  useEffect(() => {
+    const { port: current, projectId: id } = owner;
+    const read = current?.listProjectSurfaceThreads;
+    if (!current || !id || !read) return;
+    let live = true;
+    let busy = false;
+    let pending = false;
+    const refresh = async () => {
+      if (busy) { pending = true; return; }
+      busy = true;
+      do {
+        pending = false;
+        try {
+          const rows = await read(id);
+          if (live) setPage({ owner, rows, failed: false });
+        } catch {
+          if (live) setPage({ owner, rows: null, failed: true });
+        }
+      } while (live && pending);
+      busy = false;
+    };
+    let unsubscribe: (() => void) | undefined;
+    try {
+      unsubscribe = current.subscribe(({ subjectKind, change }) => {
+        if (!live || (subjectKind && !["file", "file_range", "file_mark"].includes(subjectKind))) return;
+        if (change && ["receipt", "addressed", "recipient_added", "recipient_removed"].includes(change)) return;
+        void refresh();
+      });
+    } catch { /* A snapshot can still be readable. */ }
+    void refresh();
+    return () => {
+      live = false;
+      try { unsubscribe?.(); } catch { /* The event stream disconnected. */ }
+    };
+  }, [owner]);
+  if (!projectId || !port?.listProjectSurfaceThreads) return { rows: NO_SURFACES, failed: false, retry };
+  if (page?.owner !== owner) return { rows: null, failed: false, retry };
+  return { rows: page.rows, failed: page.failed, retry };
 }

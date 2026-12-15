@@ -1,0 +1,86 @@
+import { BookOpen, Check, ChevronDown, CodeXml, LayoutGrid, Layers, GitFork, Quote, Search, Ticket, X } from "lucide-react";
+import { useRef, useState } from "react";
+import { ThreadSourceArt } from "./ThreadSourceArt";
+
+export const sources = {
+  task: { name: "Tickets", Icon: Ticket },
+  decision: { name: "Decisions", Icon: GitFork },
+  page: { name: "Pages", Icon: BookOpen },
+  file: { name: "Files", Icon: CodeXml },
+  file_range: { name: "Quotes", Icon: Quote },
+  file_mark: { name: "Reviews", Icon: LayoutGrid },
+};
+export type Source = keyof typeof sources;
+type Collection = { kind: Source; activityAt: number; total: number; open: number };
+
+export function threadCollections(entries: readonly { kind: Source; activityAt: number; state: string }[]) {
+  const groups = new Map<Source, Collection>();
+  for (const { kind, activityAt, state } of entries) {
+    const item = groups.get(kind) ?? { kind, activityAt, total: 0, open: 0 };
+    item.total++;
+    if (state === "open") item.open++;
+    item.activityAt = Math.max(item.activityAt, activityAt);
+    groups.set(kind, item);
+  }
+  return [...groups.values()].sort((a,b) => b.activityAt - a.activityAt || a.kind.localeCompare(b.kind));
+}
+
+export function ThreadCollections({ groups, source, onSource, moreDecisions }: {
+  groups: Collection[];
+  source: Source | null;
+  onSource(value: Source | null): void;
+  moreDecisions?: boolean;
+}) {
+  const picker = useRef<HTMLDialogElement>(null);
+  const [query, setQuery] = useState("");
+  const shown = groups.filter(item => sources[item.kind].name.toLowerCase().includes(query.trim().toLowerCase()));
+  const total = (item: Collection) => item.total.toLocaleString() + (item.kind === "decision" && moreDecisions ? "+" : "");
+  function pick(kind: Source | null) {
+    picker.current?.close();
+    onSource(kind);
+  }
+  if (!groups.length && !source) return null;
+  return <>
+    <div className="pc-collections" aria-label="Recently active sources" role="group">
+      {groups.slice(0,3).map(item => (
+        <button type="button" key={item.kind} aria-pressed={source === item.kind}
+          aria-label={[sources[item.kind].name, item.open ? item.open + " open · " + total(item) + " total" : total(item) + " closed"].join(" ")}
+          onClick={() => onSource(item.kind === source ? null : item.kind)}>
+          <ThreadSourceArt kind={item.kind === "file_range" ? "range" : item.kind} />
+          <strong>{sources[item.kind].name}</strong>
+          <span>{item.open ? <><span>{item.open.toLocaleString()} open · </span>{total(item)} total</> : total(item) + " closed"}</span>
+        </button>
+      ))}
+    </div>
+    <div className="pc-sources">
+      <button type="button" aria-label={source ? sources[source].name : "All sources"} aria-haspopup="dialog" onClick={() => {
+        setQuery("");
+        picker.current?.showModal();
+        picker.current?.querySelector("input")?.focus();
+      }}>
+        <Layers />{source ? sources[source].name : "All sources"}
+        {!source && <small>{groups.length}</small>}<ChevronDown />
+      </button>
+      {source && <button type="button" aria-label="Clear source" onClick={() => onSource(null)}><X /></button>}
+      <dialog ref={picker} aria-label="Thread sources" onClick={event => {
+        if (event.target === event.currentTarget) picker.current?.close();
+      }}>
+        <div>
+          <header><strong>Sources</strong><button type="button" aria-label="Close sources" onClick={() => picker.current?.close()}><X /></button></header>
+          <label><Search /><input aria-label="Find a source" placeholder="Find a source" type="search" value={query}
+            onChange={event => setQuery(event.target.value)} /></label>
+          <div className="pc-source-options">
+            {!query.trim() && <button type="button" onClick={() => pick(null)} aria-pressed={!source}><Layers />All sources{!source && <Check />}</button>}
+            {shown.map(item => {
+              const { Icon, name } = sources[item.kind];
+              return <button type="button" key={item.kind} aria-pressed={source === item.kind} onClick={() => pick(item.kind)}>
+                <Icon />{name}<span>{total(item)}</span>{source === item.kind && <Check />}
+              </button>;
+            })}
+            {!shown.length && <p role="status">No matching sources.</p>}
+          </div>
+        </div>
+      </dialog>
+    </div>
+  </>;
+}

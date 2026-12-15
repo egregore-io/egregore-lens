@@ -1,5 +1,6 @@
 // T-631: Pure formatting, deduplication, and dismiss-key helpers for Nexus
 // conversation error and recording banners.
+import { humanErrorMessage } from "@/lib/humanErrors";
 
 export const RECORDING_PAUSED_PREFIX =
   "Recording paused — saved history remains available.";
@@ -70,15 +71,13 @@ export function formatLoadErrorBanner(
 }
 
 export function formatQueueAuthorityBanner(
-  phase: string | null | undefined,
+  _phase: string | null | undefined,
   error: string | null | undefined,
 ): string {
-  const trimmedPhase = phase?.trim() ?? "";
-  const trimmedError = error?.trim() ?? "";
+  const cleanedError = error ? humanErrorMessage(error, "").trim() : "";
   return (
     "Live queue state unavailable" +
-    (trimmedPhase ? ` (${trimmedPhase})` : "") +
-    (trimmedError ? `: ${trimmedError}` : "") +
+    (cleanedError ? `: ${cleanedError}` : "") +
     " — queued sends may be stale; reconnecting."
   );
 }
@@ -87,11 +86,12 @@ export function formatModelRetryBanner(
   errorMessage: string,
   retryError: string | null | undefined,
 ): string {
-  const base = `Model application failed: ${errorMessage}`;
-  const trimmedRetry = retryError?.trim() ?? "";
+  const cleanedError = humanErrorMessage(errorMessage, "Model application failed.");
+  const base = `Model application failed: ${cleanedError}`;
+  const trimmedRetry = retryError ? humanErrorMessage(retryError, "").trim() : "";
   if (
     !trimmedRetry ||
-    normalizeBannerText(trimmedRetry) === normalizeBannerText(errorMessage) ||
+    normalizeBannerText(trimmedRetry) === normalizeBannerText(cleanedError) ||
     normalizeBannerText(trimmedRetry) === normalizeBannerText(base)
   ) {
     return base;

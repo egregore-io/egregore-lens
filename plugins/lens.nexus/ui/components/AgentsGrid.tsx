@@ -208,21 +208,17 @@ export function AgentsGrid({ ui }: { ui: NexusUi }) {
             ) : null}
             {!offline && <div className="nx-agent-work">
               {member.currentWork ??
-                (member.presence === "busy" ? "busy" : "idle")}
+                (member.presence === "busy" ? "Working" : "Idle")}
             </div>}
-            <div className="nx-agent-runtime">
-              <code>{shortSession(member.sessionId)}</code>
-              {runtime ? (
-                <span className="nx-lane-tag">{runtime.transport}</span>
-              ) : null}
-              {subagents.length > 0 ? (
+            {subagents.length > 0 ? (
+              <div className="nx-agent-runtime">
                 <SubagentListPopover
                   items={subagents}
                   triggerVariant="badge"
                   testId={`nexus-agent-card-subagents-${member.name}`}
                 />
-              ) : null}
-            </div>
+              </div>
+            ) : null}
             <div className="nx-agent-foot">
               <button
                 type="button"
@@ -240,11 +236,20 @@ export function AgentsGrid({ ui }: { ui: NexusUi }) {
                   ? "Open session"
                   : "Open DM"}
               </button>
-              {!offline && <span className="nx-caps">
-                {runtime
-                  ? runtimeCapabilities(runtime).join(" · ")
-                  : "prompt · observe"}
-              </span>}
+              <details className="nx-agent-tech">
+                <summary>Details</summary>
+                <div className="nx-agent-runtime">
+                  <code>{shortSession(member.sessionId)}</code>
+                  {runtime ? (
+                    <span className="nx-lane-tag">{runtime.transport}</span>
+                  ) : null}
+                  {!offline && <span className="nx-caps">
+                    {runtime
+                      ? runtimeCapabilities(runtime).join(" · ")
+                      : "prompt · observe"}
+                  </span>}
+                </div>
+              </details>
             </div>
           </div>
         );

@@ -53,6 +53,7 @@ import { makeFramedConversation } from "./laneHeader";
 import { makeArchivedThreadsPage } from "./components/ArchivedThreadsPage";
 import { makeConversationHeader } from "./conversationHeader";
 import { makeDashboard } from "./components/Dashboard";
+import { makeNexusUsageStrip } from "./components/NexusUsageStrip";
 import { makeNexusPane } from "./components/NexusPane";
 import { makeNexusContextPane } from "./components/NexusContextPane";
 import { makeRailSection } from "./components/RailSection";
@@ -357,8 +358,12 @@ const plugin: LensPlugin = {
     ctx.surfaces.bind("nexus-pane", makeNexusPane(ui));
     ctx.surfaces.bind("nexus-context", makeNexusContextPane(ui));
     ctx.rail.bind("nexus-section", makeRailSection(ui));
+    ctx.rail.bind("nexus-usage-strip", makeNexusUsageStrip(ui));
     ctx.commands.bind("open-dashboard", () => ctx.nav.openSurface("nexus"));
     ctx.commands.bind("open-links", () => ctx.nav.openSurface("nexus", { view: "links" }));
+    ctx.commands.bind("open-manager", () =>
+      ctx.nav.openSurface("nexus", { view: "manager", section: "accounts" }),
+    );
     ctx.projectIntegrations.bind(
       "nexus",
       createProjectNexusIntegrationBinding(ui),

@@ -251,6 +251,40 @@ _DECISION_OBJECTS: tuple[tuple[str, str, str], ...] = (
         END
         """,
     ),
+    (
+        "table",
+        "action_decision_outcomes",
+        """CREATE TABLE IF NOT EXISTS action_decision_outcomes (
+            id TEXT PRIMARY KEY, decision_id TEXT NOT NULL, answer_id TEXT NOT NULL UNIQUE,
+            recipient_json TEXT NOT NULL, body TEXT NOT NULL,
+            status TEXT NOT NULL CHECK(status IN ('pending','accepted_by_bus','failed','unknown')),
+            provider_id TEXT, message_id TEXT, detail TEXT NOT NULL DEFAULT '')""",
+    ),
+    (
+        "column",
+        "action_decision_outcomes.link_row_id",
+        "ALTER TABLE action_decision_outcomes ADD COLUMN link_row_id TEXT",
+    ),
+    (
+        "column",
+        "action_decision_outcomes.asking_identity_json",
+        "ALTER TABLE action_decision_outcomes ADD COLUMN asking_identity_json TEXT",
+    ),
+    (
+        "column",
+        "action_decisions.asker_json",
+        "ALTER TABLE action_decisions ADD COLUMN asker_json TEXT",
+    ),
+    (
+        "column",
+        "action_decisions.linked_ticket_id",
+        "ALTER TABLE action_decisions ADD COLUMN linked_ticket_id TEXT",
+    ),
+    (
+        "column",
+        "action_decisions.last_seq",
+        "ALTER TABLE action_decisions ADD COLUMN last_seq INTEGER",
+    ),
 )
 
 # User-defined columns (C37 "Columns"): project data keyed by
@@ -423,6 +457,18 @@ _ACTION_BOARD_OBJECTS = (
     *_COLUMN_OBJECTS,
     *_UPDATE_OBJECTS,
     *_ASSOCIATION_OBJECTS,
+    # T-1170 B3: the seq of the last lens.action-board/items event that changed the row.
+    *(
+        ("column", f"{table}.last_seq", f"ALTER TABLE {table} ADD COLUMN last_seq INTEGER")
+        for table in (
+            "action_items",
+            "action_tracks",
+            "action_columns",
+            "action_item_documents",
+            "action_item_links",
+            "action_item_updates",
+        )
+    ),
     # Decision steps stay last: they follow the shared counter table.
     *_DECISION_OBJECTS,
 )
@@ -435,20 +481,7 @@ def ensure_action_board_schema(conn: Any) -> None:
     work runs inside ``BEGIN IMMEDIATE`` and re-checks under that lock. Any
     error rolls the whole step set back and propagates.
     """
-    ensure_steps(conn, _ACTION_BOARD_OBJECTS + (
-        ("table", "action_decision_outcomes", """CREATE TABLE IF NOT EXISTS action_decision_outcomes (
-            id TEXT PRIMARY KEY, decision_id TEXT NOT NULL, answer_id TEXT NOT NULL UNIQUE,
-            recipient_json TEXT NOT NULL, body TEXT NOT NULL,
-            status TEXT NOT NULL CHECK(status IN ('pending','accepted_by_bus','failed','unknown')),
-            provider_id TEXT, message_id TEXT, detail TEXT NOT NULL DEFAULT '')"""),
-        ("column", "action_decision_outcomes.link_row_id", "ALTER TABLE action_decision_outcomes ADD COLUMN link_row_id TEXT"),
-        ("column", "action_decision_outcomes.asking_identity_json", "ALTER TABLE action_decision_outcomes ADD COLUMN asking_identity_json TEXT"),
-        ("column", "action_decisions.asker_json", "ALTER TABLE action_decisions ADD COLUMN asker_json TEXT"),
-        ("column", "action_decisions.linked_ticket_id", "ALTER TABLE action_decisions ADD COLUMN linked_ticket_id TEXT"),
-        # T-1170 B3: the seq of the last lens.action-board/items event that changed the row.
-        *(("column", f"{table}.last_seq", f"ALTER TABLE {table} ADD COLUMN last_seq INTEGER")
-          for table in ("action_items", "action_tracks", "action_columns", "action_decisions",
-                        "action_item_documents", "action_item_links", "action_item_updates")),
-    ))
-    from lens.stores.board_schema import ensure_board_v2_schema
-    ensure_board_v2_schema(conn)
+    ensure_steps(conn, _ACTION_BOARD_OBJECTS)
+    if _ACTION_BOARD_OBJECTS:
+        from lens.stores.board_schema import ensure_board_v2_schema
+        ensure_board_v2_schema(conn)

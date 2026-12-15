@@ -25,6 +25,7 @@ import {
   FormField,
 } from "@/ui/design/patterns";
 import { useSubscribe } from "@/lib/useSubscribe";
+import { humanErrorMessage } from "@/lib/humanErrors";
 import { useAppPageNavigation } from "./appPageNavigation";
 import type {
   AgentDefinition,
@@ -73,7 +74,7 @@ export function AgentsPage() {
       setAgents(agentResult.agents);
       setProfiles(profileResult.profiles);
     } catch (e) {
-      setError(String(e));
+      setError(humanErrorMessage(e, "Could not load agents."));
     } finally {
       hasLoadedRef.current = true;
       setLoading(false);
@@ -337,7 +338,7 @@ function AgentBuilder({
           }
         }
       } catch (e) {
-        if (!cancelled) setError(String(e));
+        if (!cancelled) setError(humanErrorMessage(e, "Could not load agent."));
       } finally {
         if (!cancelled) setLoading(false);
       }
@@ -367,7 +368,7 @@ function AgentBuilder({
           if (!cancelled) setResolved(next);
         })
         .catch((e) => {
-          if (!cancelled) setError(String(e));
+          if (!cancelled) setError(humanErrorMessage(e, "Could not resolve agent configuration."));
         });
     }, 180);
     return () => {
@@ -412,7 +413,7 @@ function AgentBuilder({
       setStatus("Saved");
       return saved;
     } catch (e) {
-      setError(String(e));
+      setError(humanErrorMessage(e, "Could not save agent."));
       return null;
     } finally {
       setSaving(false);
@@ -430,7 +431,7 @@ function AgentBuilder({
       await agentsPort.deleteAgent(draft.id);
       onBack();
     } catch (e) {
-      setError(String(e));
+      setError(humanErrorMessage(e, "Could not delete agent."));
     } finally {
       setSaving(false);
     }

@@ -6,12 +6,19 @@ import json
 import os
 import re
 import shlex
+import shutil
 import stat
 import subprocess
 from datetime import datetime, timezone
 from pathlib import Path
 
 from .nexus_loops_runner import bus_context, operator_environment
+from .nexus_sdk_jobs import (
+    canonical_target,
+    format_plain_schedule,
+    humanize_unit_name,
+    resolve_owner,
+)
 
 UNIT = re.compile(r"[A-Za-z0-9_@.:-]+\.(?:timer|service)\Z")
 PROPERTIES = ("Id,LoadState,ActiveState,UnitFileState,ExecMainStartTimestamp,"
@@ -113,9 +120,62 @@ def _nexus_job(command, working_dir=""):
                     r"^TARGET\s*=\s*[\"']" + label):
         match = re.search(pattern, corpus, re.M)
         if match:
-            target = match[1]
+            target = canonical_target(match[1])
             break
     return True, target, bool(re.search(r"(?:^|/)nexus\s+notify\b", command))
+
+
+def _extract_reminder_message(command: str) -> str | None:
+    """Extract the plain reminder text from a `nexus notify ... <message>` ExecStart line."""
+    try:
+        words = shlex.split(command)
+    except ValueError:
+        return None
+    if len(words) < 3 or Path(words[0]).name != "nexus" or words[1] != "notify":
+        return None
+    value_flags = {"--target", "--to", "--source", "--summary", "--priority", "--project", "-t", "-s"}
+    bool_flags = {"--stdin", "--json", "--quiet", "--wake"}
+    positional: list[str] = []
+    idx = 2
+    while idx < len(words):
+        tok = words[idx]
+        if tok == "--":
+            positional.extend(words[idx + 1:])
+            break
+        if tok in bool_flags:
+            if tok == "--stdin":
+                return None
+            idx += 1
+            continue
+        if any(tok.startswith(f + "=") for f in value_flags):
+            idx += 1
+            continue
+        if tok in value_flags:
+            idx += 2
+            continue
+        if tok.startswith("-"):
+            idx += 1
+            continue
+        positional.append(tok)
+        idx += 1
+    text = " ".join(positional).strip()
+    return text or None
+
+
+def _expand_systemd_home(value: str) -> str:
+    return value.replace("%h", str(Path.home())).strip()
+
+
+def _timer_schedule(timer_body: str) -> str | None:
+    if not timer_body:
+        return None
+    on_cal = _setting(timer_body, "OnCalendar")
+    if on_cal:
+        return on_cal
+    for line in timer_body.splitlines():
+        if re.match(r"On(?:Unit)?ActiveSec=", line):
+            return line
+    return next((line for line in timer_body.splitlines() if re.match(r"On\w+Sec=", line)), None)
 
 
 class SystemdAdapter:
@@ -187,11 +247,12 @@ class SystemdAdapter:
             if not matched:
                 continue
             for activation, timer in services.get(path.name, [(path.name, "")]):
-                schedule = _setting(timer, "OnCalendar") or next(
-                    (line for line in timer.splitlines() if re.match(r"On\w+Sec=", line)), None)
+                schedule = _timer_schedule(timer)
                 kind = "reminder" if reminder else "script" if timer else "watcher"
+                owner_kind, owner_id = resolve_owner(None, None, target)
                 found.append(dict(id="systemd:" + activation, name=path.stem, origin="systemd",
                                   kind=kind, target=target, unit=activation, schedule=schedule,
+                                  owner_kind=owner_kind, owner_id=owner_id,
                                   _service=path.name))
         cron = self.runner(["crontab", "-l"])
         for line in dict.fromkeys(cron.stdout.splitlines() if cron.returncode == 0 else []):
@@ -208,10 +269,233 @@ class SystemdAdapter:
                 words = shlex.split(command)
                 script = next((Path(w).name for w in words if re.fullmatch(
                     r"[\w/.-]+\.(?:sh|py|js)", w)), None)
+                owner_kind, owner_id = resolve_owner(None, None, target)
                 found.append(dict(id="cron:" + digest, name=script or "Nexus cron job", origin="cron",
                                   kind="reminder" if reminder else "script", unit=None,
-                                  target=target, schedule=" ".join(parts[:-1]), _service=None))
+                                  target=target, schedule=" ".join(parts[:-1]),
+                                  owner_kind=owner_kind, owner_id=owner_id,
+                                  _service=None))
         return found
+
+    def latest_journal_states(self, services):
+        """Return latest terminal journald service-manager state for reloaded oneshot units."""
+        out = {}
+        for service in sorted(set(s for s in services if s)):
+            result = self.runner([
+                "journalctl", "--user", "-u", service, "--no-pager", "-r",
+                "-n", "10", "-o", "json",
+                "--output-fields=MESSAGE_ID,__REALTIME_TIMESTAMP,USER_UNIT",
+                "MESSAGE_ID=39f53479d3a045ac8e11786248231fbf",
+                "MESSAGE_ID=be02cf6855d2428ba40df7e9d022f03d",
+            ])
+            if result.returncode:
+                continue
+            for line in result.stdout.splitlines():
+                try:
+                    record = json.loads(line)
+                    event = JOURNAL_EVENTS.get(str(record.get("MESSAGE_ID", "")).lower())
+                    if not event or record.get("USER_UNIT", service) != service:
+                        continue
+                    at = datetime.fromtimestamp(int(record["__REALTIME_TIMESTAMP"]) / 1e6, timezone.utc)
+                    out[service] = {"result": event[0], "at": at.isoformat()}
+                    break
+                except (ValueError, TypeError, AttributeError, KeyError, OverflowError, OSError):
+                    continue
+        return out
+
+    def inspect_discovered(self, candidate_id: str, *, project: str | None = None):
+        """Build an SDK job adoption plan for a discovered systemd or cron job."""
+        if candidate_id.startswith("systemd:"):
+            activation = candidate_id[len("systemd:"):]
+            if not UNIT.fullmatch(activation):
+                raise ValueError("Invalid discovered unit identifier.")
+            roots = self._roots()
+            units = {}
+            for root in roots:
+                for path in root.glob("*"):
+                    if UNIT.fullmatch(path.name):
+                        units.setdefault(path.name, path)
+            act_path = units.get(activation)
+            if act_path is None:
+                raise ValueError("Discovered unit is no longer present on this machine.")
+
+            def effective_unit(path):
+                base = _small_text(path, 65536)
+                if not base:
+                    return ""
+                overrides = {}
+                for root in roots:
+                    for part in (root / (path.name + ".d")).glob("*.conf"):
+                        overrides.setdefault(part.name, part)
+                return "\n".join([base, *(_small_text(overrides[k], 65536) for k in sorted(overrides))])
+
+            timer_body = ""
+            if activation.endswith(".timer"):
+                timer_body = effective_unit(act_path)
+                svc_name = _setting(timer_body, "Unit") or act_path.with_suffix(".service").name
+                svc_path = units.get(svc_name)
+                if svc_path is None:
+                    raise ValueError("Backing service unit could not be found.")
+            else:
+                svc_name = activation
+                svc_path = act_path
+
+            svc_body = effective_unit(svc_path)
+            if not svc_body or svc_body.startswith("# Lens Nexus loop "):
+                raise ValueError("This unit cannot be adopted.")
+            raw_command = _setting(svc_body, "ExecStart")
+            raw_workdir = _setting(svc_body, "WorkingDirectory")
+            matched, target, is_reminder = _nexus_job(raw_command, raw_workdir)
+            if not matched:
+                raise ValueError("This unit is not a recognized Nexus job.")
+            raw_schedule = _timer_schedule(timer_body) if timer_body else None
+            plain_schedule = format_plain_schedule(raw_schedule) if raw_schedule else None
+            reminder_text = _extract_reminder_message(raw_command) if is_reminder else None
+            if reminder_text and plain_schedule:
+                kind = "reminder"
+                command = reminder_text
+                delivery = "wake" if target else "quiet"
+            elif plain_schedule:
+                kind = "script"
+                command = _expand_systemd_home(raw_command)
+                delivery = "quiet"
+            else:
+                kind = "watcher"
+                command = _expand_systemd_home(raw_command)
+                delivery = "quiet"
+            working_dir = _expand_systemd_home(raw_workdir) if raw_workdir else None
+            owner_kind, owner_id = resolve_owner(None, None, target)
+            states = self.states([activation, svc_name])
+            act_state = states.get(activation, {})
+            enabled = True
+            if act_state:
+                enabled = act_state.get("ActiveState") in ("active", "activating", "reloading") or (
+                    act_state.get("UnitFileState") in ("enabled", "enabled-runtime")
+                )
+            unit_paths = []
+            resolved_dir = self.unit_dir.resolve()
+            for candidate_path in (act_path, svc_path):
+                if candidate_path not in unit_paths and not candidate_path.is_symlink():
+                    try:
+                        if candidate_path.resolve().is_relative_to(resolved_dir):
+                            unit_paths.append(candidate_path)
+                    except OSError:
+                        pass
+            draft = {
+                "name": humanize_unit_name(svc_path.stem, target),
+                "kind": kind,
+                "target": target,
+                "delivery": delivery,
+                "schedule": plain_schedule,
+                "command": command,
+                "project": project,
+                "owner_kind": owner_kind,
+                "owner_id": owner_id,
+                "allowed_actors": [],
+                "working_dir": working_dir,
+                "adopted_from": candidate_id,
+            }
+            return {
+                "origin": "systemd",
+                "candidate_id": candidate_id,
+                "activation": activation,
+                "service": svc_name,
+                "stem": svc_path.stem,
+                "unit_paths": unit_paths,
+                "enabled": enabled,
+                "draft": draft,
+            }
+
+        if candidate_id.startswith("cron:"):
+            digest = candidate_id[len("cron:"):]
+            cron = self.runner(["crontab", "-l"])
+            if cron.returncode != 0:
+                raise ValueError("Could not read crontab entries.")
+            raw_lines = cron.stdout.splitlines()
+            for idx, raw_line in enumerate(raw_lines):
+                value = raw_line.strip()
+                if not value or value.startswith("#"):
+                    continue
+                if hashlib.sha256(value.encode()).hexdigest()[:24] != digest:
+                    continue
+                parts = value.split(None, 1 if value.startswith("@") else 5)
+                if len(parts) != (2 if value.startswith("@") else 6):
+                    break
+                command = parts[-1]
+                matched, target, is_reminder = _nexus_job(command)
+                if not matched:
+                    break
+                plain_schedule = format_plain_schedule(" ".join(parts[:-1]))
+                reminder_text = _extract_reminder_message(command) if is_reminder else None
+                words = shlex.split(command)
+                script = next((Path(w).stem for w in words if re.fullmatch(r"[\w/.-]+\.(?:sh|py|js)", w)), None)
+                owner_kind, owner_id = resolve_owner(None, None, target)
+                draft = {
+                    "name": humanize_unit_name(script or "nexus-cron-job", target),
+                    "kind": "reminder" if reminder_text else "script",
+                    "target": target,
+                    "delivery": "wake" if (reminder_text and target) else "quiet",
+                    "schedule": plain_schedule,
+                    "command": reminder_text or command,
+                    "project": project,
+                    "owner_kind": owner_kind,
+                    "owner_id": owner_id,
+                    "allowed_actors": [],
+                    "working_dir": None,
+                    "adopted_from": candidate_id,
+                }
+                return {
+                    "origin": "cron",
+                    "candidate_id": candidate_id,
+                    "stem": script or digest,
+                    "cron_lines": raw_lines,
+                    "cron_index": idx,
+                    "enabled": True,
+                    "draft": draft,
+                }
+            raise ValueError("Discovered cron job is no longer present on this machine.")
+
+        raise ValueError("Only discovered systemd or cron jobs can be adopted.")
+
+    def retire_discovered(self, plan: dict, backup_dir: Path) -> Path:
+        """Back up and retire an adopted systemd unit or cron line cleanly."""
+        backup_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+        if plan["origin"] == "systemd":
+            backed_up: list[tuple[Path, Path]] = []
+            for src in plan["unit_paths"]:
+                dst = backup_dir / src.name
+                shutil.copy2(src, dst)
+                backed_up.append((src, dst))
+            try:
+                disabled = self.runner(["systemctl", "--user", "disable", "--now", "--", plan["activation"]])
+                if disabled.returncode != 0 and plan.get("enabled"):
+                    raise ValueError("Could not disable the old systemd unit.")
+                if plan["activation"] != plan["service"]:
+                    self.runner(["systemctl", "--user", "stop", "--", plan["service"]])
+                for src, _ in backed_up:
+                    src.unlink(missing_ok=True)
+                self.control("daemon-reload")
+            except Exception:
+                for src, dst in backed_up:
+                    if dst.exists() and not src.exists():
+                        shutil.copy2(dst, src)
+                self.runner(["systemctl", "--user", "daemon-reload"])
+                if plan.get("enabled"):
+                    self.runner(["systemctl", "--user", "enable", "--now", "--", plan["activation"]])
+                raise
+            return backup_dir
+
+        if plan["origin"] == "cron":
+            original = "\n".join(plan["cron_lines"]) + ("\n" if plan["cron_lines"] else "")
+            (backup_dir / "crontab.bak").write_text(original, encoding="utf-8")
+            remaining = [line for i, line in enumerate(plan["cron_lines"]) if i != plan["cron_index"]]
+            updated = "\n".join(remaining) + ("\n" if remaining else "")
+            res = self.runner(["crontab", "-"], input=updated)
+            if res.returncode != 0:
+                raise ValueError("Could not update crontab while retiring adopted job.")
+            return backup_dir
+
+        raise ValueError("Unsupported discovered job origin.")
 
     def history(self, service):
         # MESSAGE can contain arbitrary child stdout, command lines, and secrets.
@@ -236,7 +520,7 @@ class SystemdAdapter:
         return entries[:20]
 
 
-def status(row, states):
+def status(row, states, journal_state=None):
     if row["origin"] == "cron":
         return dict(enabled=True, last_run=None, next_run=None, result=None, attention=None)
     activation = states.get(row["unit"], {})
@@ -251,6 +535,10 @@ def status(row, states):
     outcome = service.get("Result")
     if outcome == "success" and not started:
         outcome = None
+    if outcome is None and service.get("ActiveState") != "failed" and isinstance(journal_state, dict):
+        if journal_state.get("result") == "failed":
+            outcome = "failed"
+            last = last or journal_state.get("at")
     if service.get("ActiveState") == "failed" or outcome not in (None, "success"):
         attention = "Last run failed"
     elif enabled and following and datetime.fromisoformat(following).timestamp() < datetime.now().timestamp() - 60:

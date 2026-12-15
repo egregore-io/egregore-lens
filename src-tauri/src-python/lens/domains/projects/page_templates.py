@@ -36,7 +36,12 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from lens.bridge_events import emit_change
-from lens.project_document_rules import TEMPLATE_ID as _ID_RE, TEMPLATE_MAX_BYTES as _TEMPLATE_MAX_BYTES
+from lens.project_document_rules import (
+    local_template_lines,
+    slug_from_title,
+    TEMPLATE_ID as _ID_RE,
+    TEMPLATE_MAX_BYTES as _TEMPLATE_MAX_BYTES,
+)
 from lens.stores.additive_schema import ensure_steps
 from lens.stores.scaffold_cache import _connect_ui_cache_db
 from lens.domains.projects._helpers import (
@@ -460,9 +465,14 @@ def update_section(body: ProjectSectionUpdateArgs) -> ProjectSectionsResult:
 
 
 def _fill(text: str, values: dict[str, str]) -> str:
-    for key, value in values.items():
-        text = text.replace("{{" + key + "}}", value)
-    return text
+    lines = text.splitlines(keepends=True)
+    protected = local_template_lines(lines)
+    for index, line in enumerate(lines):
+        if index not in protected:
+            for key, value in values.items():
+                line = line.replace("{{" + key + "}}", value)
+            lines[index] = line
+    return "".join(lines)
 
 
 def _set_header_keys(text: str, keys: dict[str, str]) -> str:
@@ -519,8 +529,9 @@ def _fill_fields(text: str, fields: dict[str, str]) -> str:
     if lines and lines[0].strip() == "---":
         end = next((i for i in range(1, len(lines)) if lines[i].strip() == "---"), None)
     out: list[str] = []
+    protected = local_template_lines(lines)
     for index, line in enumerate(lines):
-        if not _PLACEHOLDER_RE.search(line):
+        if index in protected or not _PLACEHOLDER_RE.search(line):
             out.append(line)
             continue
         filled = fill(line)
@@ -618,8 +629,10 @@ def create_project_page(
         template_id = _require_template(project_id, template_id)
     when = (now or datetime.now()).astimezone()
     text = _page_text(project_id, template_id, section_id, clean_title, when, clean_fields)
+    header_patch: dict[str, str] = {"title": clean_title}
     if created_by and _clean_label(created_by):
-        text = _set_header_keys(text, {"author": _clean_label(created_by)})
+        header_patch["author"] = _clean_label(created_by)
+    text = _set_header_keys(text, header_patch)
 
     # Destination check: the section's folder must be a page folder inside this
     # project's home (not a link out of it).
@@ -630,11 +643,8 @@ def create_project_page(
     folder = _project_doc_dir(project_id, kind)
     if not _path_is_relative_to(folder.resolve(strict=False), home) or folder.resolve(strict=False) != home / kind:
         raise ProjectPageRefused("destination_refused", "This section's folder is outside the project.", section=section_id)
-    try:
-        base_slug = _slugify_project_doc_slug(clean_title)
-    except RuntimeError:
-        base_slug = section_id
-    _validate_page_text(project_id, text)
+    base_slug = slug_from_title(clean_title) or section_id
+    _validate_page_text(project_id, text, kind=kind)
     path = _create_exclusive(folder, base_slug, text, created_by)
 
     _write_project_doc_indexes(project_id)

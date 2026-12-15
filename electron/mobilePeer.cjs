@@ -12,6 +12,72 @@ const tracedCommands = new Set(admission.sendCommands);
 const MAX_FRAME = 32 * 1024 * 1024;
 const validName = value => typeof value === "string" && value.length > 0 && value.length <= 256;
 
+const BUSY_MESSAGE = "Your computer is busy right now. Please try again in a moment.";
+const SEND_LIMIT_MESSAGE = "Too many messages sending at once. Not sent — please wait a moment and try again.";
+const READ_TIMEOUT_MESSAGE = "Loading took too long. Please try again.";
+const GENERIC_ERROR_MESSAGE = "Something went wrong. Please try again.";
+const CHANNEL_ERROR_MESSAGE = "Couldn't subscribe to live updates. Reconnecting will restore it.";
+
+function sanitizeMobileErrorMessage(raw) {
+  if (typeof raw !== "string") return GENERIC_ERROR_MESSAGE;
+  let text = raw.replace(/\s+/g, " ").trim();
+  if (!text) return GENERIC_ERROR_MESSAGE;
+
+  // Strip Electron IPC wrappers, Python exception classes, and `<wire.command>:` prefixes.
+  let previous = "";
+  while (text && text !== previous) {
+    previous = text;
+    text = text
+      .replace(/^Error invoking remote method '[^']+':\s*/i, "")
+      .replace(/^(?:IPC|Bridge)\s+error:\s*/i, "")
+      .replace(/^(?:Error|RuntimeError|ValueError|KeyError|TypeError|PermissionError|FileNotFoundError|OSError|TimeoutError|LookupError|PluginCommandError|Exception):\s*/i, "")
+      .replace(/^[\w-]+\.\w+:\s*/, "")
+      .trim();
+  }
+
+  if (!text || /^Python bridge error$/i.test(text)) {
+    return "Couldn't reach your computer. Please try again.";
+  }
+
+  // Extract human message from leaked HTTP status + URL + JSON body strings.
+  const httpMatch = text.match(/^HTTP\s+\d{3}\b(?:\s+\S+)?:\s*(.+)$/i);
+  if (httpMatch) {
+    const body = httpMatch[1].trim();
+    try {
+      const parsed = JSON.parse(body);
+      const extracted =
+        (typeof parsed?.detail?.message === "string" && parsed.detail.message) ||
+        (typeof parsed?.detail === "string" && parsed.detail) ||
+        (typeof parsed?.message === "string" && parsed.message) ||
+        (typeof parsed?.error === "string" && parsed.error);
+      if (extracted) return sanitizeMobileErrorMessage(extracted);
+    } catch {
+      // Fall through to calm default if the HTTP payload is raw HTML/JSON fragments.
+    }
+    return "Couldn't reach your computer. Please try again.";
+  }
+
+  if (/^Mobile bridge is busy\.?$/i.test(text)) return BUSY_MESSAGE;
+  if (/^Mobile send limit reached\b/i.test(text)) return SEND_LIMIT_MESSAGE;
+  if (/^Mobile read timed out\b/i.test(text)) return READ_TIMEOUT_MESSAGE;
+  if (/^Invalid Lens channel\.?$/i.test(text) || /^Expected one active listener per Lens channel\.?$/i.test(text)) {
+    return CHANNEL_ERROR_MESSAGE;
+  }
+  if (/^(?:[\w-]+\.\w+|Python bridge invoke)\s+timed out\b/i.test(text)) {
+    return "That request timed out. Please try again.";
+  }
+  if (/^(?:[\w-]+\.\w+|Python bridge invoke)\s+was not admitted\b/i.test(text)) {
+    return "Your computer couldn't accept that right now. Please try again.";
+  }
+  if (/^Lens request failed\.?$/i.test(text)) return GENERIC_ERROR_MESSAGE;
+  return text;
+}
+
+function sanitizeEnvelope(envelope) {
+  if (!envelope || envelope.__lensInvokeResult !== false) return envelope;
+  return { ...envelope, message: sanitizeMobileErrorMessage(envelope.message) };
+}
+
 // Trace metadata is untrusted and observational only. Keep the device clock
 // separate from local elapsed times. Never log the correlation key itself.
 function readTrace({ command, traceId, tapAt, socketAt, args }) {
@@ -134,11 +200,11 @@ function createMobilePeer(ws, options, budget) {
   }
 
   async function channelCommand(domain, verb, args) {
-    if (!validName(args.channel_id)) throw new Error("Invalid Lens channel.");
+    if (!validName(args.channel_id)) throw new Error(CHANNEL_ERROR_MESSAGE);
     const event = domain + ":" + args.channel_id;
     if (verb === "unsubscribe") return release(event);
     if (!subscriptions.has(event) || channels.has(event)) {
-      throw new Error("Expected one active listener per Lens channel.");
+      throw new Error(CHANNEL_ERROR_MESSAGE);
     }
     const id = "mobile-" + randomUUID();
     const backend = domain + ":" + id;
@@ -220,9 +286,9 @@ function createMobilePeer(ws, options, budget) {
         pool.bytes + bytes > (sending ? MAX_FRAME : 2 * MAX_FRAME)) {
       if (sending) return result({
         __lensInvokeResult: false, code: "NOT_ADMITTED", label: command,
-        message: "Mobile send limit reached. Not sent; try again.",
+        message: SEND_LIMIT_MESSAGE,
       });
-      return result({ __lensInvokeResult: false, message: "Mobile bridge is busy." });
+      return result({ __lensInvokeResult: false, message: BUSY_MESSAGE });
     }
     pending.set(id, trace);
     const read = safeRead ? new AbortController() : null;
@@ -239,15 +305,15 @@ function createMobilePeer(ws, options, budget) {
           const resume = () => { clearTimeout(timer); resolve(); };
           const timer = setTimeout(() => {
             waitingReads.splice(waitingReads.indexOf(resume), 1);
-            reject(new Error("Mobile read timed out before dispatch."));
-          }, 20_000);
+            reject(new Error(READ_TIMEOUT_MESSAGE));
+          }, 45_000);
           waitingReads.push(resume);
         });
         if (closed) return;
       }
       if (!sending) {
         if (budget.count >= admission.globalRequests) {
-          return result({ __lensInvokeResult: false, message: "Mobile bridge is busy." });
+          return result({ __lensInvokeResult: false, message: BUSY_MESSAGE });
         }
         budget.count++;
         admitted = true;
@@ -255,9 +321,9 @@ function createMobilePeer(ws, options, budget) {
       if (read) inFlightReads.add(read);
       if (trace) peerLog(trace, "peer.invoke");
       const run = type === "desktop" ? desktop.invoke : (name, input) => invoke(name, input, read?.signal);
-      result(await answerInvoke(run, command, args, options.timeoutMs));
+      result(sanitizeEnvelope(await answerInvoke(run, command, args, options.timeoutMs)));
     } catch (error) {
-      result({ __lensInvokeResult: false, message: error?.message || "Lens request failed." });
+      result({ __lensInvokeResult: false, message: sanitizeMobileErrorMessage(error?.message) });
     } finally {
       pending.delete(id);
       if (read && inFlightReads.delete(read)) waitingReads.shift()?.();
@@ -329,4 +395,4 @@ function createMobilePeer(ws, options, budget) {
   return { publish, close };
 }
 
-module.exports = { createMobilePeer, MAX_FRAME };
+module.exports = { createMobilePeer, MAX_FRAME, sanitizeMobileErrorMessage };

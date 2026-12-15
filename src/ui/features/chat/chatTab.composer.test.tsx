@@ -323,8 +323,9 @@ describe("a native chat tab with the real useEgregoreSessionChatPane", () => {
     );
   });
 
-  // T-969: one Stop, beside Send (T-963); the working strip no longer has its own.
-  it("guards the one Stop beside Send so repeated clicks dispatch once, keeps it with a draft, and reports rejection", async () => {
+  // T-1277: single Stop/Send button in the send slot (Stop when empty, Send with a draft);
+  // the working strip has no second Stop (T-969).
+  it("guards the one Stop button so repeated clicks dispatch once, switches with a draft, and reports rejection", async () => {
     let resolveStop: (() => void) | null = null;
     mockState.runtime.chat.stopSend.mockImplementationOnce(
       () =>
@@ -361,17 +362,20 @@ describe("a native chat tab with the real useEgregoreSessionChatPane", () => {
       ).toBe(false);
     });
 
-    // A typed draft keeps the draft and keeps Stop beside the busy Send.
+    // A typed draft keeps the draft and switches the single slot from Stop to busy Send (T-1277).
     const textarea = document.querySelector("textarea") as HTMLTextAreaElement;
     fireEvent.change(textarea, { target: { value: "follow up note" } });
-    const remainingStopButtons = screen.getAllByRole("button", { name: "Stop" });
-    expect(remainingStopButtons).toHaveLength(1);
+    expect(screen.queryByRole("button", { name: "Stop" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Wait for current turn to finish" })).toBeTruthy();
     expect(textarea.value).toBe("follow up note");
 
-    // A rejected stop must report the error rather than failing silently.
+    // Clearing the draft restores Stop; a rejected stop reports the error rather than failing silently.
+    fireEvent.change(textarea, { target: { value: "" } });
+    const restoredStopButtons = screen.getAllByRole("button", { name: "Stop" });
+    expect(restoredStopButtons).toHaveLength(1);
     const stopError = new Error("stop transport down");
     mockState.runtime.chat.stopSend.mockRejectedValueOnce(stopError);
-    fireEvent.click(remainingStopButtons[0]!);
+    fireEvent.click(restoredStopButtons[0]!);
 
     await waitFor(() => {
       expect(mockState.surfaceUserActionError).toHaveBeenCalledWith(
@@ -410,9 +414,11 @@ describe("a native chat tab with the real useEgregoreSessionChatPane", () => {
     expect(mockState.runtime.chat.sendMessage).not.toHaveBeenCalled();
     expect(textarea.value).toBe("draft while busy");
 
-    // Working row and the one Stop beside Send remain intact and functional
-    // (T-969: the working strip has no second Stop).
+    // Working row stays intact with no second Stop while draft text occupies the slot (T-1277);
+    // clearing the draft restores the single Stop in the send slot and dispatches stopSend.
     expect(screen.getByText(/Working for /)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Stop" })).toBeNull();
+    fireEvent.change(textarea, { target: { value: "" } });
     const stopButtons = screen.getAllByRole("button", { name: "Stop" });
     expect(stopButtons).toHaveLength(1);
     fireEvent.click(stopButtons[0]!);

@@ -28,6 +28,42 @@ export function VoiceSettings({ ui }: { ui: NexusUi }) {
   return <DesktopVoiceSettings ui={ui} />;
 }
 
+const VOICE_MODEL_TYPE_LABELS: Record<string, string> = {
+  "speech-to-text": "Speech to text",
+  "text-to-speech": "Text to speech",
+};
+
+const VOICE_MODEL_LOCATION_LABELS: Record<string, string> = {
+  local: "On this computer",
+  colab: "Managed",
+  custom: "Custom endpoint",
+  kokoro: "Kokoro",
+  remote: "Remote",
+  cloud: "Cloud",
+  phone: "On this phone",
+  device: "On this phone",
+};
+
+function humanizeVoiceWord(value: string): string {
+  const cleaned = value.trim().replace(/[-_]+/g, " ");
+  if (!cleaned) return "";
+  return cleaned[0]!.toUpperCase() + cleaned.slice(1);
+}
+
+export function humanVoiceModelType(type: string): string {
+  const key = type.trim().toLowerCase();
+  return VOICE_MODEL_TYPE_LABELS[key] ?? humanizeVoiceWord(type);
+}
+
+export function humanVoiceModelLocation(location: string): string {
+  const trimmed = location.trim();
+  if (!trimmed) return "";
+  const key = trimmed.toLowerCase();
+  if (VOICE_MODEL_LOCATION_LABELS[key]) return VOICE_MODEL_LOCATION_LABELS[key];
+  if (trimmed[0] && trimmed[0] === trimmed[0].toUpperCase() && !/[-_]/.test(trimmed)) return trimmed;
+  return humanizeVoiceWord(trimmed);
+}
+
 function PhoneVoiceSettings({ ui }: { ui: NexusUi }) {
   const source = useDictationSource();
   const [registry, setRegistry] = useState<ModelRegistry>({ models: [] });
@@ -42,11 +78,13 @@ function PhoneVoiceSettings({ ui }: { ui: NexusUi }) {
     </label>
     <p className="nx-settings-note">Phone recognition may use your device’s online speech service.
       Only Whisper streams audio to Lens. Nexus handles text cleanup when you send.</p>
-    {registry.models.map(({ name, type, location }, index) =>
-      <section className="nx-settings-panel" key={index}>
+    {registry.models.map(({ name, type, location }, index) => {
+      const details = [humanVoiceModelType(type), humanVoiceModelLocation(location)].filter(Boolean).join(" · ");
+      return <section className="nx-settings-panel" key={index}>
         <strong>{name}</strong>
-        <p className="nx-settings-note">{type} · {location}</p>
-      </section>)}
+        {details && <p className="nx-settings-note">{details}</p>}
+      </section>;
+    })}
   </div>;
 }
 

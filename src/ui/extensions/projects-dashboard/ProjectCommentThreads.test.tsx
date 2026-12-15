@@ -23,9 +23,11 @@ import {
 } from "@/runtime/agui/__tests__/fakeActionItemsBackend";
 import { ProjectCommentThreads, type CommentThreadRow, type ProjectDecisionThreads } from "./ProjectCommentThreads";
 
-const host = vi.hoisted(() => ({ delivery: null as unknown, calls: [] as unknown[] }));
+const host = vi.hoisted(() => ({ delivery: null as unknown, calls: [] as unknown[], operator: "" }));
 vi.mock("@/ui/extensions/host", async (importOriginal) => ({
   ...await importOriginal<typeof import("@/ui/extensions/host")>(),
+  useOperatorIdentity: ({ projectId }: { projectId: string | null }) =>
+    projectId === "p1" && host.operator ? { name: host.operator } : null,
   useProjectCommentDelivery: (args: unknown) => {
     host.calls.push(args);
     return host.delivery;
@@ -81,6 +83,7 @@ beforeEach(() => {
   backend.table.set(SHIP.id, SHIP);
   host.delivery = null;
   host.calls = [];
+  host.operator = "";
 });
 
 afterEach(async () => {
@@ -92,6 +95,22 @@ afterEach(async () => {
 });
 
 describe("Threads tab: reply in place", () => {
+  it("uses the project operator only for placeholder local message headers", async () => {
+    host.operator = "Alpha";
+    const row = await threadOn(SHIP, "Ready?", 1);
+    backend.comments.storeEntry(row.threadId, {
+      body: "Earlier note", author: { type: "user", id: "user", label: "Lee" },
+    });
+    backend.comments.replyDoorEntry(row.threadId, {
+      body: "Checked", author: { type: "agent", id: "a_triage", label: "Triage" },
+    });
+    render(<ProjectCommentThreads projectId="p1" rows={[row]} unavailable={false} onOpen={vi.fn()} />);
+    fireEvent.click(toggle("T-113 Ship it"));
+    const article = await screen.findByRole("article", { name: "Comment thread TH-1" });
+    const authors = Array.from(article.querySelectorAll(".lens-comments-entry-head .lens-comments-author"));
+    expect(authors.map(author => author.textContent)).toEqual(["Alpha", "Lee", "Triage"]);
+  });
+
   it("renders the Builder verification table and referenced follow-up when its Threads row is opened", async () => {
     const row = await threadOn(SHIP, discussionVerification, 1);
     await appendComment(row.threadId, { kind: "note", body: markdownFollowup });
@@ -223,6 +242,7 @@ describe("Threads tab: reply in place", () => {
     fireEvent.click(toggle(`${decision.ref} Pick a database`));
     const panel = screen.getByRole("region", { name: `${decision.ref} Pick a database` });
     expect(await within(panel).findByRole("article", { name: `Comment thread ${thread.ref}` })).toBeTruthy();
+    expect(panel.querySelector(".lens-comments-entry-head .lens-comments-author")?.textContent).toBe("You");
     expect(within(panel).getByRole("textbox", { name: `Comment on ${thread.ref}` })).toBeTruthy();
     expect(host.calls).toContainEqual({ projectId: "p1" });
     // Its open threads count as open; closed-only decisions are under Closed.
@@ -306,4 +326,57 @@ it("finds an earlier recorded mention across comment pages and ignores other pro
     initialSearch="timber" decisions={noDecisions()} onOpen={vi.fn()} />);
   await waitFor(() => expect(screen.getAllByRole("listitem")).toHaveLength(1));
   expect(toggle("T-113 Ship it")).toBeTruthy();
+});
+
+it("ranks distinct collections before filtering, including the latest reply on closed decisions", async () => {
+  const ticket = await threadOn(SHIP, "Board", 7);
+  const decision = { decisionId: "d1", decisionRef: "D-7", title: "Choose", state: "closed" as const,
+    count: 1, openThreads: 0, latest: { ...ticket.latest!, createdAt: 8 } };
+  const surfaces = {
+    rows: (["page", "file", "file_mark"] as const).map((source, index) => ({
+      source, title: source, path: "/test", location: "Section 2", threadId: source, projectId: "p1",
+      alias: "TH-" + (index + 3), state: "open" as const, createdAt: 1, count: 1,
+      latest: { ...ticket.latest!, createdAt: 6 - index }, subject: null,
+      thread: { id: source, alias: "TH-" + (index + 3), state: "open" as const, title: null, subjectAlias: null,
+        projectId: "p1", createdAt: 1, closedAt: null, entryCount: 1 },
+    })),
+    failed: false, retry: vi.fn(),
+  };
+  const props = { projectId: "p1", rows: [ticket], decisions: noDecisions({ rows: [decision] }),
+    unavailable: false, onOpen: vi.fn(), surfaces };
+  const view = render(<ProjectCommentThreads {...props} />);
+  const labels = () => Array.from(view.container.querySelectorAll(".pc-collections strong"), el => el.textContent);
+  expect(labels()).toEqual(["Decisions", "Tickets", "Pages"]);
+  fireEvent.change(screen.getByRole("searchbox", { name: "Find threads" }), {target: {value:"Board"}});
+  expect(labels()).toEqual(["Decisions", "Tickets", "Pages"]);
+  fireEvent.change(screen.getByRole("searchbox", { name: "Find threads" }), {target: {value:""}});
+  fireEvent.click(screen.getByRole("button", {name:/Decisions 1 closed/}));
+  expect(toggle("D-7 Choose")).toBeTruthy();
+  const dialog = view.container.querySelector("dialog")!;
+  dialog.showModal = () => dialog.setAttribute("open", "");
+  dialog.close = () => dialog.removeAttribute("open");
+  fireEvent.click(view.container.querySelector("button[aria-haspopup=dialog]")!);
+  fireEvent.change(within(dialog).getByRole("searchbox"), {target: {value:"Files"}});
+  fireEvent.click(within(dialog).getByRole("button", {name:/Files/}));
+  expect(screen.getAllByRole("listitem")).toHaveLength(1);
+  expect(toggle("TH-4 file")).toBeTruthy();
+  const rows = surfaces.rows.map(r => r.source === "file" ? {...r, latest:{...r.latest,createdAt:10}} : r);
+  view.rerender(<ProjectCommentThreads {...props} surfaces={{...surfaces, rows}}/>);
+  expect(labels()).toEqual(["Files", "Decisions", "Tickets"]);
+  expect(toggle("TH-4 file")).toBeTruthy();
+});
+
+it("searches beyond the first page and keeps the selected conversation when loading more", async () => {
+  const ticket = await threadOn(SHIP, "Board", 1);
+  const rows = Array.from({length: 36}, (_, i) => ({...ticket, threadId: String(i), activityAt: i,
+    task: {...ticket.task, title: "Item " + i} }));
+  render(<ProjectCommentThreads projectId="p1" rows={rows} unavailable={false} onOpen={vi.fn()} />);
+  expect(screen.getAllByRole("listitem")).toHaveLength(30);
+  fireEvent.click(toggle("T-113 Item 35"));
+  fireEvent.click(screen.getByRole("button",{name:/Show more/}));
+  expect(screen.getAllByRole("listitem")).toHaveLength(36);
+  expect(toggle("T-113 Item 35").getAttribute("aria-expanded")).toBe("true");
+  fireEvent.change(screen.getByRole("searchbox",{name:"Find threads"}), {target:{value:"Item 0"}});
+  expect(screen.getAllByRole("listitem")).toHaveLength(1);
+  expect(toggle("T-113 Item 0")).toBeTruthy();
 });

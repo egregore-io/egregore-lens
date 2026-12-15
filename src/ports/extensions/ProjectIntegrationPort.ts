@@ -11,11 +11,12 @@ import type {
 import type { ChatPaneBinding } from "@/ui/workbench/protocol/chatPaneBinding";
 import type { ExtensionCapabilityRegistry } from "./ExtensionPort";
 
-export type ProjectIntegrationId = "action-board" | "nexus";
+export type ProjectIntegrationId = "action-board" | "nexus" | "video";
 
 export type ProjectIntegrationContractId =
   | "lens.project-action-board"
-  | "lens.project-nexus";
+  | "lens.project-nexus"
+  | "lens.project-video";
 
 export type ProjectIntegrationRuntimeLink = Readonly<ProjectRuntimeLink>;
 
@@ -352,6 +353,7 @@ export type ProjectIntegrationRenderProps = {
   agentLaunch?: Readonly<{
     projectName: string;
     folders: readonly { id: string; label: string; path: string }[];
+    dialogOnly?: boolean;
     request?: { id: string; action: "launch" | "link"; initialPrompt: string };
     onConsumed?(id: string): void;
     onThreads?(name: string): void;
@@ -359,6 +361,7 @@ export type ProjectIntegrationRenderProps = {
   }>;
   mode: "summary" | "expanded";
   projectId: string;
+  projectName?: string;
   runtimeLinks: readonly ProjectIntegrationRuntimeLink[];
   selectedId: string | null;
   onSelect(id: string): void;
@@ -522,6 +525,8 @@ export type ProjectIntegrationContribution = {
   runtimeLinkWrite?: ProjectRuntimeLinkWriteCapability;
   /** Fleet link kinds and label; from the manifest for manifest plugins. */
   fleetDeclaration?: ProjectFleetDeclaration;
+  /** Host-only names for page views of the declared Fleet snapshot. */
+  readonly pageComponents?: readonly Readonly<{ id: string; version: 1; source: "fleet" }>[];
   /** Host-owned eligibility and currency check for an explicit project manager choice. */
   projectManagerDeclaration?: Readonly<{
     kinds: readonly string[];
@@ -563,6 +568,7 @@ export type ProjectIntegrationBinding = Omit<
   | "TrackData"
   | "runtimeLinkWrite"
   | "fleetDeclaration"
+  | "pageComponents"
   | "projectManagerDeclaration"
   | "decisions"
   | "taskDiscussionSurfaceId"

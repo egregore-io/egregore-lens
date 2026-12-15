@@ -1,12 +1,16 @@
 """Standalone user-service entrypoint, installed beside the private loop manifests."""
+import asyncio
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import signal
 import subprocess
 import sys
 import threading
+
+_DURABLE_AGENT_ID_RE = re.compile(r"^(?:a_s_|a_|agt_)[A-Za-z0-9_-]{4,}$")
 
 
 def bus_context(manifest=None):
@@ -36,13 +40,48 @@ def operator_environment(manifest=None):
     return env
 
 
+def _deliver_via_sdk(manifest, message):
+    gateway_url = os.environ.get("NEXUS_GATEWAY_URL", "").strip()
+    rest_token = os.environ.get("NEXUS_REST_TOKEN", "").strip()
+    if not gateway_url or not rest_token:
+        return False
+    try:
+        from egregore.nexus import Nexus
+    except ImportError:
+        return False
+
+    source = manifest["source"]
+    name = manifest["name"]
+    delivery = manifest["delivery"]
+    target = manifest.get("target")
+
+    async def _send():
+        async with Nexus(url=gateway_url, token=rest_token) as client:
+            await client.messaging.publish(source, message, summary=name)
+            if delivery == "wake" and target:
+                raw = str(target).strip()
+                if raw.lower().startswith("thread:"):
+                    await client.messaging.post(raw[7:].strip(), message, summary=name)
+                else:
+                    ident = raw[6:].strip() if raw.lower().startswith("agent:") else raw
+                    if _DURABLE_AGENT_ID_RE.fullmatch(ident):
+                        await client.messaging.dm_by_id(ident, message, summary=name)
+                    else:
+                        await client.messaging.dm(ident, message, summary=name)
+
+    asyncio.run(_send())
+    return True
+
+
 def deliver(manifest, message):
+    if _deliver_via_sdk(manifest, message):
+        return
     source = manifest["source"]
     # A local CLI push uses the operator's Nexus socket. The webhook signing
     # token is only for remote sources and never belongs in a unit or manifest.
     payload = json.dumps({"body": message, "summary": manifest["name"]})
     _nexus(manifest, ["push", source, "--json"], payload)
-    if manifest["delivery"] == "wake":
+    if manifest["delivery"] == "wake" and manifest.get("target"):
         _nexus(manifest, ["notify", "--target", manifest["target"], "--source", source, "--stdin"], message)
 
 
@@ -52,20 +91,47 @@ def _nexus(manifest, args, data):
                    timeout=30, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
+def _resolve_working_dir(manifest):
+    raw = manifest.get("working_dir")
+    if isinstance(raw, str) and raw.strip():
+        candidate = Path(raw.strip()).expanduser()
+        if candidate.is_dir():
+            return candidate
+    return Path.home()
+
+
 def execute(manifest):
     if manifest["kind"] == "reminder":
         deliver(manifest, manifest["command"])
         return 0
     shell = [os.environ.get("COMSPEC", "cmd.exe"), "/d", "/s", "/c"] if os.name == "nt" else ["/bin/sh", "-c"]
+    cwd = _resolve_working_dir(manifest)
     if manifest["kind"] == "script":
         result = subprocess.run([*shell, manifest["command"]], stdin=subprocess.DEVNULL,
-                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False, env=operator_environment(manifest))
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False,
+                                cwd=cwd, env=operator_environment(manifest))
         outcome = "completed" if result.returncode == 0 else "failed"
-        deliver(manifest, f"{manifest['name']} {outcome}.")
+        try:
+            deliver(manifest, f"{manifest['name']} {outcome}.")
+        except Exception:
+            if result.returncode == 0:
+                raise
         return 0 if result.returncode == 0 else 1
+    # Adopted quiet always-on services (e.g. local board servers) run without
+    # emitting a bus notification for every stdout log line.
+    if manifest.get("adopted_from") and manifest.get("delivery") == "quiet":
+        with subprocess.Popen([*shell, manifest["command"]], stdin=subprocess.DEVNULL,
+                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                              cwd=cwd, env=operator_environment(manifest)) as child:
+            try:
+                return child.wait()
+            except BaseException:
+                child.kill()
+                raise
     # Stdout marks an event boundary. The contents may be sensitive.
     with subprocess.Popen([*shell, manifest["command"]], stdin=subprocess.DEVNULL,
-                          stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=operator_environment(manifest)) as child:
+                          stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                          cwd=cwd, env=operator_environment(manifest)) as child:
         try:
             while chunk := child.stdout.readline(8192):
                 if chunk.endswith(b"\n"):
@@ -92,9 +158,10 @@ if __name__ == "__main__":
     try:
         if sys.argv[2:] == ["--parent-pipe"]:
             threading.Thread(target=stop_on_parent_exit, daemon=True).start()
-        os.chdir(Path.home())
         with open(sys.argv[1], encoding="utf-8") as handle:
-            code = execute(json.load(handle))
+            manifest = json.load(handle)
+        os.chdir(_resolve_working_dir(manifest))
+        code = execute(manifest)
     except Exception:
         code = 1
     sys.exit(code)

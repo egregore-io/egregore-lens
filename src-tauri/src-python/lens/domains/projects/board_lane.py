@@ -164,3 +164,307 @@ def changes_since(after_seq: int) -> dict[str, Any]:
         deleted = bus.tombstones_since(LANE, after_seq)
         tombstones, full_reload = deleted["items"], bool(deleted["fullReload"])
     return {"headSeq": head, "changed": changed, "tombstones": tombstones, "fullReload": full_reload}
+
+
+def ensure_out_of_process_schema(conn: Any) -> None:
+    """Ensure the transient bus queue tables exist before an out-of-process CLI
+    begins its write transaction (never opens a second connection)."""
+    from lens.bus import queue as bus_queue
+
+    bus_queue.ensure_schema(conn)
+
+
+def stage_out_of_process(
+    conn: Any,
+    kind: str,
+    record_id: str,
+    payload: dict[str, Any],
+    *,
+    event_type: str = BOARD_CHANGED,
+    deleted: bool = False,
+    row_id: str | None = None,
+) -> int | None:
+    """Stage a ``lens.action-board/items`` event from an out-of-process CLI
+    writer inside its open ``BEGIN IMMEDIATE`` transaction.
+
+    Writes directly to ``lens_bus_queue`` / ``lens_bus_lane_heads`` on the
+    caller's connection so data + event commit atomically with zero lock
+    contention, then stamps ``last_seq`` on the mutated board row. Call
+    :func:`nudge_out_of_process` after ``COMMIT`` so the running Lens pumps
+    and delivers the event immediately without polling.
+    """
+    import time
+    from lens.bus import queue as bus_queue
+    from lens.bus.envelope import Envelope, Hlc, new_event_id, utc_now_iso
+
+    try:
+        has_queue = (
+            conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'lens_bus_queue'"
+            ).fetchone()
+            is not None
+        )
+        if not has_queue:
+            return None
+        _epoch, seq = bus_queue.next_seq(conn, LANE)
+        now_ms = int(time.time() * 1000)
+        key = f"{kind}:{record_id}"
+        env = Envelope(
+            id=new_event_id(),
+            lane=LANE,
+            type=event_type,
+            seq=seq,
+            origin={
+                "device": "cli",
+                "seq": seq,
+                "plugin": PUBLISHER,
+                "actor": {"kind": "plugin", "id": PUBLISHER},
+            },
+            hlc=Hlc("cli").now(),
+            at=utc_now_iso(),
+            payload=payload,
+            key=key,
+        )
+        bus_queue.insert(conn, env, now_ms)
+        if deleted:
+            bus_queue.record_tombstone(conn, LANE, key, seq, now_ms)
+        table = SEQ_TABLES.get(kind)
+        if table is not None and not deleted:
+            target = row_id or record_id
+            if kind == "column" and "|" in target:
+                scope, column_id = target.split("|", 1)
+                conn.execute(
+                    "UPDATE action_columns SET last_seq = ? WHERE project_scope = ? AND id = ?",
+                    (seq, scope, column_id),
+                )
+            else:
+                conn.execute(f"UPDATE {table} SET last_seq = ? WHERE id = ?", (seq, target))
+        return seq
+    except Exception:
+        logger.exception("out-of-process board lane staging failed; write commits without event")
+        return None
+
+
+def nudge_out_of_process(home: Path) -> bool:
+    """Wake the running Lens bus after an out-of-process CLI commits to SQLite."""
+    from lens.bus.nudge import nudge
+
+    try:
+        return nudge(home)
+    except Exception:
+        return False
+
+
+def hydrated_changes_since(after_seq: int) -> dict[str, Any]:
+    """Compact delta fetch for Action Board UI refreshes.
+
+    Reads the lane head, changed rows across ``SEQ_TABLES``, tombstones, and
+    hydrates ONLY the changed/affected items, tracks, column scopes, and
+    decisions inside one SQLite snapshot so the UI never re-fetches the whole
+    board on a single-ticket mutation.
+    """
+    from lens.bus import queue as bus_queue
+    from lens.domains.board.store import batch_project_active_reviews_conn
+    from lens.domains.projects.action_column_rules import ColumnsCache, read_scope_columns
+    from lens.domains.projects.action_columns import _result as column_scope_result
+    from lens.domains.projects.action_decisions import _decision_from_row, _read_row as read_decision_row
+    from lens.domains.projects.action_item_associations import attach_item_association_summaries
+    from lens.domains.projects.action_item_updates import batch_update_summaries
+    from lens.domains.projects.action_items import _action_item_from_row, served_item
+    from lens.domains.projects.action_tracks import _read_track
+    from lens.stores.scaffold_cache import _connect_ui_cache_db
+
+    conn = _connect_ui_cache_db()
+    try:
+        conn.execute("BEGIN")
+        try:
+            head_row = conn.execute(
+                "SELECT head_seq FROM lens_bus_lane_heads WHERE lane = ?", (LANE,)
+            ).fetchone()
+        except Exception:
+            head_row = None
+        head = int(head_row[0]) if head_row else 0
+
+        if after_seq <= 0 or after_seq > head:
+            conn.execute("ROLLBACK")
+            return {
+                "headSeq": head,
+                "fullReload": True,
+                "items": [],
+                "deletedItemIds": [],
+                "tracks": [],
+                "deletedTrackIds": [],
+                "columnScopes": [],
+                "decisions": [],
+                "deletedDecisionIds": [],
+                "updatedItemIds": [],
+                "associatedItemIds": [],
+                "tombstones": [],
+            }
+
+        changed_by_kind: dict[str, list[str]] = {k: [] for k in SEQ_TABLES}
+        for kind, table in SEQ_TABLES.items():
+            ident = "project_scope || '|' || id" if kind == "column" else "id"
+            try:
+                rows = conn.execute(
+                    f"SELECT {ident} FROM {table} WHERE last_seq > ? ORDER BY last_seq",
+                    (after_seq,),
+                ).fetchall()
+            except Exception:
+                continue
+            changed_by_kind[kind] = [str(r[0]) for r in rows]
+
+        try:
+            floor = bus_queue.tombstone_floor(conn, LANE)
+            raw_tombstones = bus_queue.tombstones_after(conn, LANE, after_seq)
+            full_reload = after_seq < floor
+        except Exception:
+            raw_tombstones = []
+            full_reload = False
+
+        tombstones = [
+            {"key": k, "lastSeq": seq, "deletedAt": at}
+            for (k, seq, at) in raw_tombstones
+        ]
+
+        deleted_item_ids: list[str] = []
+        deleted_track_ids: list[str] = []
+        deleted_decision_ids: list[str] = []
+        affected_column_scopes: set[str] = set()
+        for t in tombstones:
+            key = str(t["key"])
+            if ":" not in key:
+                continue
+            tkind, tid = key.split(":", 1)
+            if tkind == "item":
+                deleted_item_ids.append(tid)
+            elif tkind == "track":
+                deleted_track_ids.append(tid)
+            elif tkind == "decision":
+                deleted_decision_ids.append(tid)
+            elif tkind == "column" and "|" in tid:
+                affected_column_scopes.add(tid.split("|", 1)[0])
+            elif tkind in ("document", "link", "update"):
+                # Deleted association/update rows no longer carry item_id in SQL;
+                # fall back to a full reload for these rare deletes.
+                full_reload = True
+
+        # Collect all affected item IDs (direct item writes + board_items + updates + docs + links).
+        item_ids: set[str] = set(changed_by_kind["item"])
+        try:
+            for (bid,) in conn.execute(
+                "SELECT id FROM board_items WHERE last_seq > ?",
+                (after_seq,),
+            ).fetchall():
+                if bid:
+                    item_ids.add(str(bid))
+        except Exception:
+            pass
+        updated_item_ids: set[str] = set()
+        associated_item_ids: set[str] = set()
+
+        if changed_by_kind["update"]:
+            placeholders = ",".join("?" for _ in changed_by_kind["update"])
+            for (iid,) in conn.execute(
+                f"SELECT DISTINCT item_id FROM action_item_updates WHERE id IN ({placeholders})",
+                changed_by_kind["update"],
+            ).fetchall():
+                if iid:
+                    updated_item_ids.add(str(iid))
+                    item_ids.add(str(iid))
+
+        if changed_by_kind["document"]:
+            placeholders = ",".join("?" for _ in changed_by_kind["document"])
+            for (iid,) in conn.execute(
+                f"SELECT DISTINCT item_id FROM action_item_documents WHERE id IN ({placeholders})",
+                changed_by_kind["document"],
+            ).fetchall():
+                if iid:
+                    associated_item_ids.add(str(iid))
+                    item_ids.add(str(iid))
+
+        if changed_by_kind["link"]:
+            placeholders = ",".join("?" for _ in changed_by_kind["link"])
+            for src_id, tgt_id in conn.execute(
+                f"SELECT source_item_id, target_item_id FROM action_item_links WHERE id IN ({placeholders})",
+                changed_by_kind["link"],
+            ).fetchall():
+                for iid in (src_id, tgt_id):
+                    if iid:
+                        associated_item_ids.add(str(iid))
+                        item_ids.add(str(iid))
+
+        # Hydrate changed items with the exact same projection as board.items_list.
+        hydrated_items: list[dict[str, Any]] = []
+        if item_ids and not full_reload:
+            from lens.domains.board.service import _project_lens_items_subset
+
+            ordered_ids = sorted(item_ids)
+            placeholders = ",".join("?" for _ in ordered_ids)
+            item_rows = conn.execute(
+                f"SELECT item_json, ref_number FROM action_items WHERE id IN ({placeholders})",
+                ordered_ids,
+            ).fetchall()
+            columns = ColumnsCache(conn)
+            summaries = batch_update_summaries(conn)
+            active_reviews = batch_project_active_reviews_conn(conn)
+            item_models: list[Any] = []
+            for row in item_rows:
+                served = served_item(columns, _action_item_from_row(row))
+                latest, count = summaries.get(served.id, (None, 0))
+                active_review = active_reviews.get(served.id)
+                item_models.append(
+                    served.model_copy(
+                        update={
+                            "latestUpdate": latest,
+                            "updateCount": count,
+                            "activeReview": active_review,
+                        }
+                    )
+                )
+            item_models = attach_item_association_summaries(conn, columns, item_models)
+            hydrated_items = _project_lens_items_subset(conn, item_models, item_ids)
+
+        # Hydrate changed tracks.
+        hydrated_tracks: list[Any] = []
+        if not full_reload:
+            for track_id in changed_by_kind["track"]:
+                track = _read_track(conn, track_id)
+                if track is not None:
+                    hydrated_tracks.append(track)
+
+        # Hydrate changed column scopes.
+        for col_ident in changed_by_kind["column"]:
+            if "|" in col_ident:
+                affected_column_scopes.add(col_ident.split("|", 1)[0])
+        hydrated_column_scopes: list[Any] = []
+        if not full_reload:
+            for scope in sorted(affected_column_scopes):
+                hydrated_column_scopes.append(column_scope_result(read_scope_columns(conn, scope)))
+
+        # Hydrate changed decisions.
+        hydrated_decisions: list[Any] = []
+        if not full_reload:
+            for dec_id in changed_by_kind["decision"]:
+                drow = read_decision_row(conn, dec_id)
+                if drow is not None:
+                    hydrated_decisions.append(_decision_from_row(drow))
+
+        conn.execute("ROLLBACK")
+    finally:
+        conn.close()
+
+    return {
+        "headSeq": head,
+        "fullReload": full_reload,
+        "items": hydrated_items,
+        "deletedItemIds": deleted_item_ids,
+        "tracks": hydrated_tracks,
+        "deletedTrackIds": deleted_track_ids,
+        "columnScopes": hydrated_column_scopes,
+        "decisions": hydrated_decisions,
+        "deletedDecisionIds": deleted_decision_ids,
+        "updatedItemIds": sorted(updated_item_ids),
+        "associatedItemIds": sorted(associated_item_ids),
+        "tombstones": tombstones,
+    }

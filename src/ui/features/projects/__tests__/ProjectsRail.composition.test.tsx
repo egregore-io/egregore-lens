@@ -1,14 +1,19 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, cleanup, fireEvent, render, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import type { WaitingAgentRequest } from "@/ports/attention";
 import { registerWaitingAgentSource } from "@/stores/attention";
 import { usePublishProjectsHomeCounts } from "@/ui/extensions/projects-dashboard/projectsHomeCounts";
 import { Blocks } from "lucide-react";
 import { ProjectsRail } from "../ProjectsRail";
-import type { ProjectRailSlotContribution } from "../projectRailSlots";
+import { buildRailContract, createUnavailableCapabilities, DEFAULT_HEADER_CHROME } from "@/ui/workbench/contracts";
+import * as extensions from "@/stores/extensions";
 import type { WorkbenchLayoutState } from "@/ui/workbench/protocol";
 import { resetRailShellForTests } from "@/stores/workbench/railShell";
+
+vi.mock("@/plugin/workspaceTicketsDoor", () => ({
+  WorkspaceTicketsSlot: () => <div>Workspace ticket list</div>,
+}));
 
 const railModel = vi.hoisted(() => ({ current: null as any }));
 const inlineSections = vi.hoisted(() => ({ current: [] as any[] }));
@@ -47,56 +52,74 @@ beforeEach(() => {
   footerSections.current = [footerSection("usage-strip")];
   layoutPort.current = makeLayoutPort();
   window.localStorage.removeItem("lens.rail.editor-pinned");
+  window.localStorage.removeItem("lens.workspace-rail.v1");
+  vi.spyOn(extensions, "listExtensionRailContributions").mockReturnValue([{
+    extension: {
+      id: "lens.action-board", name: "Action Board", description: "Action Board",
+      Icon: Blocks, status: "installed", chips: [], commands: [], dashboardWidgets: [],
+      dockItems: [], modals: [], projectIntegrations: [], rail: [], surfaces: [],
+      toasts: [], views: [], dispose: async () => {},
+    },
+    rail: {
+      id: "board-rail", surfaceId: "action-board", label: "Action Board",
+      Render: () => <div>Action Board rail</div>,
+    },
+  }]);
   navigate.mockClear();
   resetRailShellForTests();
 });
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+});
 
-// v27 merged left rail + 48px collapsed spine contract (Iteration 5, B-007..B-070):
-// - Expanded: ONE merged sidebar column (no spine alongside it), with project
-//   switcher + search + collapse header, 4 primary destinations, inline plugin
-//   sections + folded Agent sessions + Workspace doors, and sticky footer with
-//   the generic footer plugin seat + Settings.
-// - Collapsed: 48px icon spine with v27's ordered controls and expand button.
-describe("ProjectsRail v27 merged rail and 48px spine contract", () => {
-  it("renders ONE merged column when expanded (no spine alongside it) with inline sections, Agent sessions, Workspace, and footer seat", () => {
-    const { container, getByTestId, queryByTestId, getByRole, getByText } =
-      render(<ProjectsRail />);
+function launcher() {
+  fireEvent.click(screen.getByRole("button", { name: "Open a tab" }));
+  return within(screen.getByRole("dialog", { name: "Open a tab" }));
+}
 
+function dock() {
+  return within(screen.getByRole("toolbar", { name: "Rail tabs" }));
+}
+
+describe("ProjectsRail Workspace and collapsed spine", () => {
+  it("keeps Workspace, plugin sections and the footer visible without a project switcher", () => {
+    railModel.current.surfaces = [{ ownerId: "lens.action-board", surfaceId: "action-board" }];
+    const { container, getByTestId, queryByTestId, getByRole, getByText } = render(<ProjectsRail />);
     expect(getByTestId("merged-rail")).toBeTruthy();
     expect(queryByTestId("rail-spine")).toBeNull();
-    expect(getByRole("navigation", { name: "Primary" })).toBeTruthy();
-    expect(getByRole("button", { name: "Switch project" })).toBeTruthy();
+    expect(dock().getByRole("button", { name: "Workspace", pressed: true })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Switch project" })).toBeNull();
     expect(getByRole("button", { name: "Search" })).toBeTruthy();
     expect(getByRole("button", { name: "Collapse rail" })).toBeTruthy();
-    expect(getByText("Nexus section")).toBeTruthy();
-    expect(getByText("Agent sessions")).toBeTruthy();
-    expect(getByRole("region", { name: "Workspace" })).toBeTruthy();
-    expect(getByRole("button", { name: "Nerve Center" })).toBeTruthy();
-    expect(getByRole("button", { name: "Files" })).toBeTruthy();
-    expect(getByRole("button", { name: "Files in center" })).toBeTruthy();
-    expect(getByRole("button", { name: "Browser" })).toBeTruthy();
+    expect(getByText("Nexus agents")).toBeTruthy();
+    expect(getByText("Workspace ticket list")).toBeTruthy();
     expect(getByRole("button", { name: "Settings" })).toBeTruthy();
-    expect(
-      container.querySelector('[data-rail-footer-plugin="lens.cli-manager"]'),
-    ).not.toBeNull();
+    expect(container.querySelector('[data-rail-footer-plugin="lens.nexus"]')).not.toBeNull();
     expect(getByText("Usage strip")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Files in center" })).toBeNull();
+    const menu = launcher();
+    expect(menu.getByRole("navigation", { name: "Primary" })).toBeTruthy();
+    for (const name of ["Nerve Center", "Files", "Files in center", "Browser"]) {
+      expect(menu.getByRole("button", { name })).toBeTruthy();
+    }
   });
 
-  it("opens Files in center from primary navigation and the default-pinned spine, even in Projects Center", () => {
+  it("opens Files in center through the launcher without implicitly pinning it", () => {
     railModel.current = makeRailModel({ projectsHomeActive: true });
     const view = render(<ProjectsRail />);
-    expect(view.queryByRole("region", { name: "Workspace" })).toBeNull();
-    fireEvent.click(view.getByRole("button", { name: "Files in center" }));
+    fireEvent.click(launcher().getByRole("button", { name: "Files in center" }));
+    expect(navigate.mock.calls).toEqual([[{ kind: "files" }]]);
     fireEvent.click(view.getByRole("button", { name: "Collapse rail" }));
-    fireEvent.click(view.getByRole("button", { name: "Files in center" }));
-    expect(navigate.mock.calls).toEqual([[{ kind: "files" }], [{ kind: "files" }]]);
+    expect(view.queryByRole("button", { name: "Files in center" })).toBeNull();
   });
 
   it("Nexus keeps its rail, without native chat in the expanded rail or spine", () => {
     build.egregoreChatEnabled = false;
     const view = render(<ProjectsRail />);
+    expect(view.getByText("Nexus agents")).toBeTruthy();
+    fireEvent.click(dock().getByRole("button", { name: "Nexus" }));
     expect(view.getByText("Nexus section")).toBeTruthy();
     expect(view.queryByText("Chat")).toBeNull();
     expect(view.queryByText("Agent sessions")).toBeNull();
@@ -130,8 +153,10 @@ describe("ProjectsRail v27 merged rail and 48px spine contract", () => {
       expect(railModel.current.openRailSurface).toHaveBeenCalledWith(
         "lens.projects", "projects-dashboard", {}, expect.objectContaining({ slot: "main" }));
       fireEvent.click(within(nav).getByRole("button", { name: "More" }));
-      expect(view.getByRole("button", { name: "Mock-ups" })).toBeTruthy();
-      const button = view.getByRole("button", { name: "Files" });
+      const menu = launcher();
+      expect(menu.getByRole("button", { name: "Mock-ups" })).toBeTruthy();
+      expect(menu.queryByRole("button", { name: "Files in center" })).toBeNull();
+      const button = menu.getByRole("button", { name: "Files" });
       fireEvent.click(button);
       expect(navigate).not.toHaveBeenCalled();
       expect(layout.focusSurface).toHaveBeenCalledExactlyOnceWith(id);
@@ -143,18 +168,50 @@ describe("ProjectsRail v27 merged rail and 48px spine contract", () => {
     }
   });
 
+  it("opens both pinned and unpinned phone plugins without desktop spine controls", () => {
+    build.egregoreChatEnabled = false;
+    const pin = { Icon: Blocks, label: "Notebook", id: "notes:pad", ownerId: "notes", surfaceId: "pad" };
+    railModel.current.pinnedSurfaces = [pin];
+    railModel.current.groupedSurfaces = [{ ...pin, id: "notes:index", label: "Index", surfaceId: "index" }];
+    document.documentElement.dataset.lensMobile = "1";
+    vi.stubGlobal("matchMedia", () => ({ matches: true, addEventListener() {}, removeEventListener() {} }));
+    resetRailShellForTests({ narrow: true, peek: true });
+    try {
+      const view = render(<ProjectsRail />);
+      const click = (name:string) => fireEvent.click(screen.getByRole("button", { name }));
+      const more = () => fireEvent.click(dock().getByRole("button", { name: /^More tabs/ }));
+      more();
+      expect(screen.queryByText("Show spine")).toBeNull();
+      click("Plugins");
+      expect(view.queryByText("Coming soon")).toBeNull();
+      expect(view.queryByText("Pinned — on the spine")).toBeNull();
+      expect(screen.queryByLabelText(/pin extension/i)).toBeNull();
+      expect(screen.getByRole("button", { name: "Index" })).toBeTruthy();
+      click("Notebook");
+      expect(railModel.current.openRailSurface).toHaveBeenCalledWith("notes", "pad");
+      expect(view.container.querySelector("[data-phone-more-drawer]")).toBeNull();
+      click("More");
+      expect(view.getByRole("navigation", { name: "Installed plugins" })).toBeTruthy();
+    } finally {
+      vi.unstubAllGlobals();
+      delete document.documentElement.dataset.lensMobile;
+    }
+  });
+
   it("unpins and repins Files in center in the spine without hiding the expanded entry", () => {
+    window.localStorage.setItem("lens.rail.editor-pinned", "true");
     const view = render(<ProjectsRail />);
-    fireEvent.contextMenu(view.getByRole("button", { name: "Files in center" }));
+    fireEvent.contextMenu(launcher().getByRole("button", { name: "Files in center" }));
     fireEvent.click(view.getByRole("menuitem", { name: "Unpin from collapsed rail" }));
     expect(window.localStorage.getItem("lens.rail.editor-pinned")).toBe("false");
     fireEvent.click(view.getByRole("button", { name: "Collapse rail" }));
     expect(view.queryByRole("button", { name: "Files in center" })).toBeNull();
     fireEvent.click(view.getByRole("button", { name: "Expand rail" }));
-    fireEvent.contextMenu(view.getByRole("button", { name: "Files in center" }));
+    fireEvent.contextMenu(launcher().getByRole("button", { name: "Files in center" }));
     fireEvent.click(view.getByRole("menuitem", { name: "Pin to collapsed rail" }));
     fireEvent.click(view.getByRole("button", { name: "Collapse rail" }));
-    expect(view.getByRole("button", { name: "Files in center" })).toBeTruthy();
+    fireEvent.click(view.getByRole("button", { name: "Files in center" }));
+    expect(navigate.mock.calls).toEqual([[{ kind: "files" }]]);
   });
 
   it("leaves the footer plugin seat cleanly empty when no footer plugin is active", () => {
@@ -205,6 +262,8 @@ describe("ProjectsRail v27 merged rail and 48px spine contract", () => {
     });
     const { container } = render(<ProjectsRail />);
 
+    fireEvent.click(dock().getByRole("button", { name: "More tabs" }));
+    fireEvent.click(screen.getByRole("button", { name: "Sessions" }));
     expect(container.textContent).toContain("Recent 5 · 12 total");
     expect(container.textContent).toContain("1 live");
   });
@@ -244,6 +303,7 @@ describe("ProjectsRail v27 merged rail and 48px spine contract", () => {
       <ProjectsRail />,
     );
 
+    fireEvent.click(dock().getByRole("button", { name: "Projects" }));
     const projectSearch = getByRole("searchbox", { name: "Search projects" });
     expect(projectSearch).toBeTruthy();
     expect(getByText("Egregore")).toBeTruthy();
@@ -306,22 +366,15 @@ describe("ProjectsRail v27 merged rail and 48px spine contract", () => {
       },
     });
     try {
-      const { getByRole, rerender } = render(
+      const { rerender } = render(
         <>
           <Counts count={3} />
           <ProjectsRail />
         </>,
       );
-      const projectsBtn = getByRole("button", { name: "Projects" });
+      const projectsBtn = launcher().getByRole("button", { name: "Projects" });
       expect(projectsBtn.getAttribute("aria-description")).toBe("4 need you");
       expect(projectsBtn.querySelector(".lens-rl-hot")?.textContent).toBe("4");
-      fireEvent.click(projectsBtn);
-      expect(railModel.current.openRailSurface).toHaveBeenCalledWith(
-        "lens.projects",
-        "projects-dashboard",
-        {},
-        { chrome: "main", slot: "main", title: "Projects Center" },
-      );
       act(() => {
         pending = [];
         notify();
@@ -334,6 +387,13 @@ describe("ProjectsRail v27 merged rail and 48px spine contract", () => {
         </>,
       );
       expect(projectsBtn.querySelector(".lens-rl-hot")).toBeNull();
+      fireEvent.click(projectsBtn);
+      expect(railModel.current.openRailSurface).toHaveBeenCalledWith(
+        "lens.projects",
+        "projects-dashboard",
+        {},
+        { chrome: "main", slot: "main", title: "Projects Center" },
+      );
     } finally {
       act(stop);
     }
@@ -345,106 +405,56 @@ describe("ProjectsRail v27 merged rail and 48px spine contract", () => {
     fireEvent.click(getByRole("button", { name: "Search" }));
     expect(railModel.current.openCommandPalette).toHaveBeenCalled();
 
-    fireEvent.click(getByRole("button", { name: "Files" }));
+    fireEvent.click(launcher().getByRole("button", { name: "Files" }));
     expect(railModel.current.openFilesSurface).toHaveBeenCalled();
 
-    fireEvent.click(getByRole("button", { name: "Browser" }));
+    fireEvent.click(launcher().getByRole("button", { name: "Browser" }));
     expect(railModel.current.openBrowserSurface).toHaveBeenCalled();
 
-    fireEvent.click(getByRole("button", { name: "Plugins" }));
+    fireEvent.click(launcher().getByRole("button", { name: "Plugins" }));
     expect(railModel.current.openAppPane).toHaveBeenCalledWith("extensions");
 
-    fireEvent.click(getByRole("button", { name: "Libraries" }));
+    fireEvent.click(launcher().getByRole("button", { name: "Libraries" }));
     expect(railModel.current.openAppPane).toHaveBeenCalledWith("agents");
   });
 
-  it("renders Chat in the merged primary nav and navigates back to chat when an extension rail like Action Board takes over", () => {
-    const extensionSlot = {
-      activePane: {
-        active: true,
-        chrome: "main",
-        extensionId: "lens.action-board",
-        extensionSurfaceId: "action-board",
-        id: "extension:lens.action-board:action-board",
-        kind: "extension",
-        slot: "main",
-        surfaceId: "action-board",
-        title: "Action Board",
-      },
-      id: "extension:lens.action-board:action-board-rail",
-      label: "Action Board",
-      ownerId: "lens.action-board",
-      ownerKind: "extension",
-      Render: () => <div data-testid="action-board-takeover">Action Board rail</div>,
-    } as ProjectRailSlotContribution;
-
-    railModel.current = makeRailModel({
-      activeRailRender: extensionSlot.Render,
-      activeRailSlot: extensionSlot,
-    });
+  it("offers Action Board as a rail tab without replacing Workspace or disrupting chat navigation", () => {
     layoutPort.current = makeLayoutPort({
-      id: "extension:lens.action-board:action-board:main",
-      kind: "extension",
-      extensionId: "lens.action-board",
-      extensionSurfaceId: "action-board",
-      regionAffinity: "main",
-      title: "Action Board",
+      id: "board-main", kind: "extension", extensionId: "lens.action-board",
+      extensionSurfaceId: "action-board", regionAffinity: "main", title: "Action Board",
     });
-
-    const { getByRole, getByTestId, queryByText, rerender } = render(<ProjectsRail />);
-
-    expect(getByTestId("action-board-takeover")).toBeTruthy();
-    expect(queryByText("Agent sessions")).toBeNull();
-
-    const primaryNav = getByRole("navigation", { name: "Primary" });
-    const navLabels = Array.from(primaryNav.querySelectorAll("button")).map((btn) =>
-      btn.textContent?.trim(),
-    );
-    expect(navLabels.slice(0, 2)).toEqual(["Projects", "Chat"]);
-    expect(navLabels[navLabels.length - 1]).toBe("Plugins");
-
-    const chatBtn = getByRole("button", { name: "Chat" });
-    expect(chatBtn.getAttribute("aria-current")).toBeNull();
-    fireEvent.click(chatBtn);
+    const railContract = buildRailContract({
+      id: "left", label: "Workspace",
+      composition: {
+        kind: "single", pane: { surfaceId: "projects", paneId: "projects", params: {} },
+        paneChrome: "none", backdrop: "full-rail",
+      },
+      header: DEFAULT_HEADER_CHROME,
+      capabilities: createUnavailableCapabilities("test"),
+    });
+    const view = render(<ProjectsRail railContract={railContract} />);
+    expect(dock().getByRole("button", { name: "Workspace", pressed: true })).toBeTruthy();
+    expect(view.queryByText("Action Board rail")).toBeNull();
+    fireEvent.click(dock().getByRole("button", { name: "Action Board" }));
+    expect(view.getByText("Action Board rail")).toBeTruthy();
+    expect(view.getByRole("button", { name: "Settings" })).toBeTruthy();
+    expect(layoutPort.current.openSurface).not.toHaveBeenCalled();
+    const chat = launcher().getByRole("button", { name: "Chat" });
+    expect(chat.getAttribute("aria-current")).toBeNull();
+    fireEvent.click(chat);
     expect(railModel.current.focusActiveOrLatestChat).toHaveBeenCalledTimes(1);
-
-    railModel.current = makeRailModel();
     layoutPort.current = makeLayoutPort();
-    rerender(<ProjectsRail />);
-
-    const activeChatBtn = getByRole("button", { name: "Chat" });
-    expect(activeChatBtn.getAttribute("aria-current")).toBe("page");
-    expect(activeChatBtn.classList.contains("is-active")).toBe(true);
+    view.rerender(<ProjectsRail railContract={railContract} />);
+    expect(dock().getByRole("button", { name: "Action Board", pressed: true })).toBeTruthy();
+    expect(launcher().getByRole("button", { name: "Chat", current: "page" })).toBeTruthy();
   });
 
-  it("seats a contextual takeover rail inside the merged rail while keeping primary nav and sticky footer", () => {
-    railModel.current = makeRailModel({
-      activeRailRender: () => <div data-testid="takeover-slot">Slot</div>,
-      activeRailSlot: {
-        activePane: {
-          active: true,
-          chrome: "main",
-          extensionId: "lens.cli-manager",
-          extensionSurfaceId: "cli-manager",
-          id: "pane",
-          kind: "extension",
-          slot: "main",
-          surfaceId: "cli-manager",
-          title: "CLI Manager",
-        },
-        id: "extension:lens.cli-manager:cli-manager-nav",
-        label: "CLI Manager",
-        ownerId: "lens.cli-manager",
-        ownerKind: "extension",
-        Render: () => <div data-testid="takeover-slot">Slot</div>,
-      } as ProjectRailSlotContribution,
-    });
-
-    const { getByTestId, getByRole } = render(<ProjectsRail />);
-
-    expect(getByTestId("takeover-slot")).toBeTruthy();
-    expect(getByRole("navigation", { name: "Primary" })).toBeTruthy();
-    expect(getByRole("button", { name: "Settings" })).toBeTruthy();
+  it("omits the optional board when the plugin has no contribution", () => {
+    vi.mocked(extensions.listExtensionRailContributions).mockReturnValue([]);
+    render(<ProjectsRail />);
+    expect(dock().queryByRole("button", { name: "Action Board" })).toBeNull();
+    expect(screen.queryByText("Workspace ticket list")).toBeNull();
+    expect(screen.getByText("Nexus agents")).toBeTruthy();
   });
 });
 
@@ -463,7 +473,9 @@ function inlineSection(id: string) {
       label: "Nexus",
       placement: "section" as const,
       surfaceId: "nexus",
-      Render: () => <div>Nexus section</div>,
+      Render: ({ activePane }: { activePane?: { params?: { workspaceSection?: string } } }) => (
+        <div>Nexus {activePane?.params?.workspaceSection ?? "section"}</div>
+      ),
     },
   };
 }
@@ -472,9 +484,9 @@ function footerSection(id: string) {
   return {
     extension: {
       Icon: Blocks,
-      id: "lens.cli-manager",
-      name: "CLI Manager",
-      description: "CLI Manager",
+      id: "lens.nexus",
+      name: "Nexus",
+      description: "Nexus",
       status: "installed",
       surfaces: [],
     },
@@ -482,7 +494,7 @@ function footerSection(id: string) {
       id,
       label: "Usage",
       placement: "footer" as const,
-      surfaceId: "cli-manager",
+      surfaceId: "nexus",
       Render: () => <div>Usage strip</div>,
     },
   };

@@ -206,7 +206,7 @@ export function nerveSectionOfDoc(doc: ProjectDocSummary): string {
  */
 export function nerveDocOwner(doc: ProjectDocSummary): string | null {
   if (doc.page_owner_source) return doc.page_owner?.trim() || null;
-  const owner = doc.owner?.trim();
+  const owner = personName(doc, doc.owner);
   if (owner) return owner;
   return headerText(doc, "author") || null;
 }
@@ -250,20 +250,31 @@ export function filterNerveDocs(
   return section === "all" ? [...docs] : docs.filter((doc) => nerveSectionOfDoc(doc) === section);
 }
 
-/** Owners and authors of the pages, most recently active first. Past writers need history (Part B). */
+// Older bridges also put the report generator in the owner field.
+function personName(doc: ProjectDocSummary, value?: string | null): string | null {
+  const name = value?.trim();
+  if (!name || /^(unknown|unassigned)$/i.test(name)) return null;
+  const source = doc.metadata?.source;
+  return typeof source === "string" && source.toLowerCase() === name.toLowerCase() ? null : name;
+}
+
+export function nerveByline(doc: ProjectDocSummary): string | null {
+  if (doc.last_author !== undefined) return personName(doc, doc.last_author);
+  return personName(doc, nerveDocOwner(doc));
+}
+
+/** Page writers and owners in recent page order. Ownership never overrides a recorded writer. */
 export function nerveContributors(docs: readonly ProjectDocSummary[]): string[] {
-  const seen = new Set<string>();
-  const names: string[] = [];
+  const people = new Map<string, string>();
   for (const doc of [...docs].sort((left, right) => right.updated_at - left.updated_at)) {
-    for (const name of [nerveDocOwner(doc), ...(doc.contributors ?? [])]) {
-    if (!name) continue;
-    const key = name.toLocaleLowerCase();
-    if (seen.has(key)) continue;
-    seen.add(key);
-    names.push(name);
+    for (const value of [nerveByline(doc), ...(doc.contributors ?? [])]) {
+      const name = personName(doc, value);
+      if (!name) continue;
+      const key = name.toLowerCase();
+      if (!people.has(key)) people.set(key, name);
     }
   }
-  return names;
+  return [...people.values()];
 }
 
 /** "triage writes here", "triage and Plank write here", "triage, Plank and 3 others write here". */

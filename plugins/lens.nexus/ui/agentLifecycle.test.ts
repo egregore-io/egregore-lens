@@ -260,7 +260,7 @@ describe("operator lifecycle authority & availability", () => {
       error: null,
       updatedAt: 5,
     });
-    expect(resumed?.shortLabel).toBe("Restarted — awaiting runtime");
+    expect(resumed?.shortLabel).toBe("Restarted · reconnecting…");
     expect(resumed?.detailLabel).not.toMatch(/\bReady\b|memory freed|RSS/i);
 
     const resumedWithMemory = formatAgentLifecycleStatus({
@@ -307,7 +307,7 @@ describe("operator lifecycle authority & availability", () => {
       error: null,
       updatedAt: 6,
     });
-    expect(resumedUnavailable?.shortLabel).toBe("Restarted — awaiting runtime");
+    expect(resumedUnavailable?.shortLabel).toBe("Restarted · reconnecting…");
     expect(resumedUnavailable?.detailLabel).not.toMatch(/0 B|freed/i);
   });
 

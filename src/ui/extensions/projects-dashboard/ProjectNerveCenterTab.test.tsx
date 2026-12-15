@@ -83,12 +83,14 @@ const DOCS: Record<string, ProjectDocSummary[]> = {
 };
 
 function Harness({
+  layout,
   initialTarget = {},
   api,
   onPageSpy,
   onTargetSpy,
   nerveRoot = ROOT,
 }: {
+  layout?: React.ComponentProps<typeof ProjectNerveCenterTab>["layout"];
   initialTarget?: NerveCenterTarget;
   api?: NerveHomeApi;
   onPageSpy?: (page: NerveCenterPage | null) => void;
@@ -99,6 +101,7 @@ function Harness({
   const [page, setPage] = useState<NerveCenterPage | null>(null);
   const tab = (
     <ProjectNerveCenterTab
+      layout={layout}
       projectId="p1"
       projectName="Lens"
       nerveRoot={nerveRoot}
@@ -123,7 +126,7 @@ function Harness({
 async function renderHome(props: React.ComponentProps<typeof Harness> = {}) {
   const view = render(<Harness {...props} />);
   // Wait for the pages: the home's list, or a section's count.
-  if (props.initialTarget?.section) await screen.findByText(/^\d+ pages? · /);
+  if (props.initialTarget?.section) await screen.findByText(/^\d+ pages?(?: · |$)/);
   else await screen.findByRole("list", { name: "All pages" });
   return view;
 }
@@ -182,7 +185,7 @@ describe("Nerve Center home widgets (C-029 to C-036)", () => {
     expect(screen.queryByRole("region", { name: "Recently updated" })).toBeNull();
     const pills = within(screen.getByRole("group", { name: "Filter pages by section" }));
     await waitFor(() => expect(pills.getByRole("button", { name: /^All/ }).textContent).toBe("All 1"));
-    expect(searchProjectDocsMock).toHaveBeenCalledWith("p1", "brief", { limit: 50 });
+    expect(searchProjectDocsMock).toHaveBeenCalledWith("p1", "brief", { limit: 50, mode: "passages", ranking: "bm25" });
     expect(within(screen.getByRole("list", { name: "All pages" })).getByText("Close brief · Lens r8h.3")).toBeTruthy();
     fireEvent.click(pills.getByRole("button", { name: /Plans/ }));
     expect(screen.getByText("No pages match “brief”")).toBeTruthy();
@@ -233,10 +236,19 @@ describe("Nerve Center home widgets (C-029 to C-036)", () => {
     expect(onPageSpy).toHaveBeenLastCalledWith({ kind: "docs", slug: "glass", title: "Smoked glass token spec" });
   });
 
+  it("opens Horizon by default and links the landscape to the featured plan", async () => {
+    const onPageSpy = vi.fn();
+    const { container } = await renderHome({ onPageSpy });
+    expect(container.querySelector('[data-style="horizon"] .lens-nerve-feature svg.sky')).toBeTruthy();
+    expect(screen.getByText(/Reports show audit indexes/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "View details" }));
+    expect(onPageSpy).toHaveBeenLastCalledWith({ kind: "plans", slug: "v7-plan", title: "Nerve Center v7 build plan" });
+  });
+
   it("has a tile for each section with its count; the spotlight opens the latest page", async () => {
     const onPageSpy = vi.fn();
     const onTargetSpy = vi.fn();
-    await renderHome({ onPageSpy, onTargetSpy });
+    await renderHome({ layout: "spotlight", onPageSpy, onTargetSpy });
     const tiles = within(screen.getByRole("region", { name: "Page collections" }));
     for (const name of ["Open Briefs, 1 page", "Open Reports, 1 page", "Open Plans, 1 page", "Open Specs, 1 page", "Open Decisions, 0 pages", "Open Documents, 1 page", "Open RCAs, 0 pages"]) {
       expect(tiles.getByRole("button", { name })).toBeTruthy();
@@ -248,12 +260,73 @@ describe("Nerve Center home widgets (C-029 to C-036)", () => {
 });
 
 describe("Section landing (C-038) and the narrow section strip", () => {
-  it("opens a section from its tile: template, origin, storage, count, New, pages with owner and age", async () => {
+  it("opens a section tile as a Directory, then restores scroll, filters, sort and focus from the reader", async () => {
     const onPageSpy = vi.fn();
-    await renderHome({ onPageSpy });
+    const { container } = await renderHome({ onPageSpy });
+    container.style.overflowY = "auto";
     fireEvent.click(screen.getByRole("button", { name: "Open Briefs, 1 page" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.queryByRole("region", { name: "Page collections" })).toBeNull();
+    fireEvent.change(screen.getByRole("searchbox"), { target: { value: "close" } });
+    fireEvent.change(screen.getByLabelText("Author"), { target: { value: "Plank" } });
+    fireEvent.change(screen.getByLabelText("Sort pages"), { target: { value: "Title A–Z" } });
+    container.scrollTop = 75;
+    fireEvent.click(screen.getByRole("button", { name: /Close brief/ }));
+    expect(onPageSpy).toHaveBeenCalledWith({ kind: "docs", slug: "close-brief", title: "Close brief · Lens r8h.3" });
+    container.scrollTop = 0;
+    fireEvent.click(screen.getByRole("button", { name: "Back to Briefs" }));
+    const restored = await screen.findByRole("button", { name: /Close brief/ });
+    expect(container.scrollTop).toBe(75);
+    expect(document.activeElement).toBe(restored);
+    expect((screen.getByRole("searchbox") as HTMLInputElement).value).toBe("close");
+    expect((screen.getByLabelText("Author") as HTMLSelectElement).value).toBe("Plank");
+    expect((screen.getByLabelText("Sort pages") as HTMLSelectElement).value).toBe("Title A–Z");
+    fireEvent.click(screen.getByRole("button", { name: "Nerve Center" }));
+    expect(screen.getByRole("region", { name: "Page collections" })).toBeTruthy();
+  });
+
+  it("lists all six collections, keeping Decisions separate and offering the empty RCA template", async () => {
+    await renderHome({ initialTarget: { section: "plans" } });
+    const choices = screen.getByLabelText("Section") as HTMLSelectElement;
+    expect(Array.from(choices.options, option => option.value)).toEqual(["plans", "specs", "briefs", "reports", "documents", "rcas"]);
+    for (const option of Array.from(choices.options)) {
+      fireEvent.change(screen.getByLabelText("Section"), { target: { value: option.value } });
+      expect(screen.getByRole("heading", { level: 1, name: option.text })).toBeTruthy();
+    }
+    expect(screen.getByText("No RCAs yet")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: /Use RCA template/ }));
+    expect(await screen.findByRole("dialog")).toBeTruthy();
+  });
+
+  it("searches across ticket, author and cause, resets misses, sorts and pages in 24-row batches", async () => {
+    const reports = Array.from({ length: 26 }, (_, idx) => doc({
+      kind: "reports", section: "rcas", slug: String(idx), title: `Report ${String(idx).padStart(2, "0")}`,
+      updated_at: NOW + idx, header: { author: idx % 2 ? "Tess" : "Milo", ticket: "T-" + (idx + 100), cause: "bad timing" },
+    }));
+    listProjectDocsMock.mockImplementation(async (_p: string, kind: string) => ({ docs: kind === "reports" ? reports : [] }));
+    await renderHome({ initialTarget: { section: "rcas" } });
+    const rows = () => within(screen.getByRole("list", { name: "RCAs pages" })).getAllByRole("button");
+    expect(rows()).toHaveLength(24);
+    fireEvent.click(screen.getByRole("button", { name: /Show more/ }));
+    expect(rows()).toHaveLength(26);
+    fireEvent.change(screen.getByLabelText("Sort pages"), { target: { value: "Oldest first" } });
+    expect(rows()[0].textContent).toContain("Report 00");
+    fireEvent.change(screen.getByLabelText("Author"), { target: { value: "Tess" } });
+    expect(rows()).toHaveLength(13);
+    fireEvent.change(screen.getByRole("searchbox"), { target: { value: "T-107 timing tess" } });
+    expect(rows()).toHaveLength(1);
+    expect(rows()[0].textContent).toContain("Report 07");
+    fireEvent.change(screen.getByRole("searchbox"), { target: { value: "absent" } });
+    fireEvent.click(screen.getByRole("button", { name: "Clear filters" }));
+    expect(rows()).toHaveLength(24);
+    expect(rows()[0].textContent).toContain("Report 25");
+  });
+
+  it("preserves the section landing for deep links", async () => {
+    const onPageSpy = vi.fn();
+    await renderHome({ onPageSpy, initialTarget: { section: "briefs" } });
     expect(screen.getByRole("heading", { level: 1, name: "Briefs" })).toBeTruthy();
-    expect(screen.getByText("1 page · Brief template · ships with Lens · kept in the Nerve Center")).toBeTruthy();
+    expect(screen.getByText("1 page")).toBeTruthy();
     const rows = within(screen.getByRole("list", { name: "Briefs pages" })).getAllByRole("button");
     expect(rows[0].textContent).toContain("Close brief · Lens r8h.3");
     expect(rows[0].textContent).toContain("Plank");
@@ -270,7 +343,7 @@ describe("Section landing (C-038) and the narrow section strip", () => {
     const strip = within(screen.getByRole("navigation", { name: "Nerve Center sections" }));
     expect(strip.getByRole("button", { name: /Decisions/ }).getAttribute("aria-current")).toBe("page");
     fireEvent.click(strip.getByRole("button", { name: /Documents/ }));
-    expect(screen.getByText("1 page · Document template · ships with Lens · kept in the Nerve Center")).toBeTruthy();
+    expect(screen.getByRole("heading", { level: 1, name: "Documents" })).toBeTruthy();
     fireEvent.click(within(screen.getByRole("navigation", { name: "Breadcrumb" })).getByRole("button", { name: "Nerve Center" }));
     expect(screen.getByRole("heading", { level: 1, name: "Nerve Center" })).toBeTruthy();
     expect(screen.getByRole("region", { name: "Page collections" })).toBeTruthy();
@@ -400,6 +473,7 @@ describe("Create a page (C-040, C-041)", () => {
   });
 
   it("New from a section starts on that section's template", async () => {
+    listProjectDocsMock.mockResolvedValue({ docs: [] });
     await renderHome({ initialTarget: { section: "specs" } });
     fireEvent.click(screen.getAllByRole("button", { name: "New design" })[0]);
     const dialog = within(screen.getByRole("dialog"));

@@ -22,11 +22,34 @@ function setup(mode: string | null = null) {
       cursors: {}, has_before: false, has_after: false, recording_warning: null };
     return {};
   });
-  const ctx = { backend: { invoke }, events: { on: () => () => {} },
-    storage: { get: (_key: string, fallback: unknown) => fallback, set: async () => {} }, fail: vi.fn() } as unknown as PluginContext;
+  const listeners = new Map<string, (payload: unknown) => void>();
+  const ctx = {
+    backend: { invoke },
+    events: {
+      on: (stream: string, listener: (payload: unknown) => void) => {
+        listeners.set(stream, listener);
+        return () => { listeners.delete(stream); };
+      },
+    },
+    storage: { get: (_key: string, fallback: unknown) => fallback, set: async () => {} },
+    fail: vi.fn(),
+  } as unknown as PluginContext;
   const ui = new NexusUi(ctx);
   instances.push(ui);
-  return { ui, invoke, setMode: (value: string | null) => { mode = value; },
+  let pushSeq = 0;
+  const pushTranscript = async () => {
+    listeners.get("session-stream")?.({
+      session: "one",
+      gateway,
+      agentId: authority.agentId,
+      runtimeSessionId: authority.sessionId,
+      op: "transcript_updated",
+      latestSeq: ++pushSeq,
+    });
+    await vi.advanceTimersByTimeAsync(16);
+    for (let i = 0; i < 8; i += 1) await Promise.resolve();
+  };
+  return { ui, invoke, pushTranscript, setMode: (value: string | null) => { mode = value; },
     setMembers: (value: typeof members) => { members = value; },
     setGateway: (value: string) => { gateway = value; } };
 }
@@ -45,9 +68,9 @@ it.each(["removed", "replaced"])("rejects an exact lane %s by capability refresh
   expect(sessionReads).toEqual([["queue_snapshot", { name: "one", ...authority }, { read: true }]]);
 });
 
-it.each([null, "local"])("explicit retry refreshes stale capability %s and resumes mounted history polling", async mode => {
+it.each([null, "local"])("explicit retry refreshes stale capability %s and resumes mounted push-driven history catch-up", async mode => {
   vi.useFakeTimers();
-  const { ui, invoke, setMode } = setup(mode);
+  const { ui, invoke, pushTranscript, setMode } = setup(mode);
   await ui.store.refresh();
   const key = ui.sessionLaneKey("one", authority);
   const errors: Array<string | null> = [];
@@ -62,9 +85,9 @@ it.each([null, "local"])("explicit retry refreshes stale capability %s and resum
   expect(errors.at(-1)).toBeNull();
   expect(invoke).toHaveBeenCalledWith("session_transcript", expect.objectContaining({ ...authority, expectedGatewayUrl: initialGateway }), { read: true });
   const before = invoke.mock.calls.filter(([verb]) => verb === "session_transcript").length;
-  await vi.advanceTimersByTimeAsync(2100);
+  await pushTranscript();
   expect(invoke.mock.calls.filter(([verb]) => verb === "session_transcript").length).toBeGreaterThan(before);
-  // The timer refreshes bounded history/live data, not the whole roster/status.
+  // Push-driven catch-up refreshes bounded history/live data, not the whole roster/status.
   expect(invoke.mock.calls.filter(([verb]) => verb === "status")).toHaveLength(1);
   release();
 });

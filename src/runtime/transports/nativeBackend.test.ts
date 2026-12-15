@@ -138,7 +138,7 @@ describe("invokeBackendWithDevFallback", () => {
         fallbackPolicy: "onlyWithoutBackend",
         isDevRuntime: () => false,
       }),
-    ).rejects.toThrow("Lens backend bridge is not available");
+    ).rejects.toThrow("The app backend is unavailable right now.");
     expect(fallback).not.toHaveBeenCalled();
   });
 
@@ -190,7 +190,7 @@ describe("invokeBackendWithDevFallback", () => {
       const sessionsPromise = listSessions().catch((err) => err);
       const timelinePromise = listSessionToolTimelineEvents("s1").catch((err) => err);
 
-      await vi.advanceTimersByTimeAsync(3100);
+      await vi.advanceTimersByTimeAsync(10100);
 
       const [projectsErr, sessionsErr, timelineErr] = await Promise.all([
         projectsPromise,

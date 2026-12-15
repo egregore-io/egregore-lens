@@ -277,3 +277,30 @@
 @container loop-dialog (max-width: 26rem) {
   .nxl-field-pair, .nxl-delivery-options { grid-template-columns: minmax(0, 1fr); }
 }
+
+.nxl-tech-details {
+  margin-top: 14px;
+  padding-top: 10px;
+  border-top: 1px solid var(--lens-border-default);
+}
+.nxl-tech-details summary {
+  cursor: pointer;
+  font-size: 12px;
+  color: var(--lens-text-muted);
+  user-select: none;
+}
+.nxl-tech-details[open] summary {
+  margin-bottom: 8px;
+}
+.nxl-access-check {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--lens-space-2);
+  font-size: var(--lens-font-size-sm, 13px);
+  color: var(--lens-text-primary);
+  cursor: pointer;
+}
+.nxl-access-check input[type="checkbox"] {
+  width: auto;
+  margin: 0;
+}

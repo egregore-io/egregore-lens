@@ -3,6 +3,18 @@
 // rewrite that links bare paths. The references registry and the link
 // renderer both read these.
 import { markdownCodeRanges } from "@/ui/features/references/markdownCodeRanges";
+import {
+  parseProjectPageLink,
+  projectPageRefHref,
+} from "@/ui/features/projects/projectPageUri";
+import {
+  commitRefHref,
+  parseCommitLink,
+} from "@/ui/features/projects/commitUri";
+import {
+  parseSymbolLink,
+  symbolRefHref,
+} from "@/ui/features/projects/symbolUri";
 
 export interface LocalFileLinkTarget {
   anchor?: string;
@@ -242,7 +254,7 @@ const MARKDOWN_PROTECTED_SPAN_RE = new RegExp(
   "g",
 );
 const BARE_LOCAL_PATH_RE =
-  /(^|[\s([<{'"\u201c\u2018])(\/[^\s`<>"'\u201c\u2018\u201d\u2019\u00bb]+(?:[>"'\u201d\u2019\u00bb]+[),.;:!?\]}]*)?)/g;
+  /(^|[\s([<{'"\u201c\u2018])((?:file:\/\/(?:localhost)?)?\/[^\s`<>"'\u201c\u2018\u201d\u2019\u00bb]+(?:[>"'\u201d\u2019\u00bb]+[),.;:!?\]}]*)?)/gi;
 
 /**
  * On the Markdown SOURCE a `*`, `_`, `~` or `|` touching a path may be a
@@ -270,7 +282,7 @@ export interface BareLocalFilePathMatch {
 }
 
 export function localizeMarkdownFileUrls(content: string): string {
-  if (!/file:\/\//i.test(content)) return content;
+  if (!/(?:file:\/\/|lens:\/\/project\/)/i.test(content)) return content;
   return transformMarkdownContent(content, false, false);
 }
 
@@ -357,13 +369,15 @@ export function scanBareLocalFilePaths(text: string): BareLocalFilePathMatch[] {
     const token = match[2] ?? "";
     const [candidate, rawTrailing] = splitTrailingPathPunctuation(token);
     // Parsed text: delimiters are already gone, so what is left is spelled.
-    if (parsedPathUnlinkable(token) || !shouldLinkifyBareLocalPath(candidate)) continue;
+    if (parsedPathUnlinkable(token)) continue;
+    const localized = localizedBareLocalCandidate(candidate);
+    if (!localized) continue;
     const trailingPunct = sanitizeTrailingPathPunctuation(rawTrailing.slice(0, 16)) ?? "";
     const start = fullStart + prefix.length;
     matches.push({
       start,
       end: start + candidate.length + trailingPunct.length,
-      path: candidate,
+      path: localized,
       trailingPunct,
       tokenEnd: start + token.length,
     });
@@ -397,19 +411,44 @@ function localizeMarkdownLink(span: string): string {
   const [, open, rawDestination, close] = match;
   const angled = rawDestination.startsWith("<") && rawDestination.endsWith(">");
   const destination = angled ? rawDestination.slice(1, -1) : rawDestination;
+  const projectPage = parseProjectPageLink(destination);
+  if (projectPage) {
+    return `${open}${projectPageRefHref(projectPage)}${close}`;
+  }
+  const commit = parseCommitLink(destination);
+  if (commit) {
+    return `${open}${commitRefHref(commit)}${close}`;
+  }
+  const symbol = parseSymbolLink(destination);
+  if (symbol) {
+    return `${open}${symbolRefHref(symbol)}${close}`;
+  }
   if (!/^file:\/\//i.test(destination)) return span;
   const target = parseLocalFileUrl(destination);
   if (!target) return span;
-  const located = `${target.path}${
+  const located = formatLocalizedTarget(target);
+  // Spaces and brackets survive only in the angle form of a destination.
+  const written = /[\s()<>]/.test(located) ? `<${located}>` : located;
+  return `${open}${written}${close}`;
+}
+
+function formatLocalizedTarget(target: LocalFileLinkTarget): string {
+  return `${target.path}${
     target.line
       ? `:${target.line}${target.column ? `:${target.column}` : ""}`
       : target.anchor
         ? `#${target.anchor}`
         : ""
   }`;
-  // Spaces and brackets survive only in the angle form of a destination.
-  const written = /[\s()<>]/.test(located) ? `<${located}>` : located;
-  return `${open}${written}${close}`;
+}
+
+function localizedBareLocalCandidate(candidate: string): string | null {
+  if (/^file:\/\//i.test(candidate)) {
+    const target = parseLocalFileUrl(candidate);
+    if (!target || !shouldLinkifyBareLocalPath(target.path)) return null;
+    return formatLocalizedTarget(target);
+  }
+  return shouldLinkifyBareLocalPath(candidate) ? candidate : null;
 }
 
 /** A file URL on this machine (no host, or localhost); never a remote file share. */
@@ -427,9 +466,11 @@ function linkifyPlainTextLocalPaths(text: string, provenance: boolean): string {
   BARE_LOCAL_PATH_RE.lastIndex = 0;
   return text.replace(BARE_LOCAL_PATH_RE, (full, prefix: string, token: string) => {
     const [candidate, suffix] = splitTrailingPathPunctuation(token);
-    if (sourceDelimiterAmbiguous(candidate) || !shouldLinkifyBareLocalPath(candidate)) return full;
+    if (sourceDelimiterAmbiguous(candidate)) return full;
+    const localized = localizedBareLocalCandidate(candidate);
+    if (!localized) return full;
     const title = provenance ? ` "${BARE_PATH_TITLE_PREFIX}"` : "";
-    return `${prefix}[${escapeMarkdownLinkText(candidate)}](${escapeMarkdownLinkDestination(candidate)}${title})${suffix}`;
+    return `${prefix}[${escapeMarkdownLinkText(candidate)}](${escapeMarkdownLinkDestination(localized)}${title})${suffix}`;
   });
 }
 

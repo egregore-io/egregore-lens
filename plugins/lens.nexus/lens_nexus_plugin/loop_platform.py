@@ -1,9 +1,12 @@
-"""Choose a scheduler for new loops. Existing manifests keep their scheduler."""
+"""Choose a scheduler for loops. Per D-104, new and adopted jobs use the portable SDK scheduler."""
+from datetime import datetime, timezone
 import sys
 
 from .nexus_loops import LoopService
 from .nexus_loops_fallback import FallbackLoopService
+from .nexus_loops_systemd import run_quietly
 from .loop_companion import companion_ready
+from .nexus_sdk_jobs import require_manage_job
 
 
 class LaunchdLoopService:
@@ -23,30 +26,27 @@ class WindowsTaskLoopService:
 class PlatformLoops:
     def __init__(self, state_dir=None, systemd=None, platform=None):
         self.linux = LoopService(state_dir=state_dir, adapter=systemd)
-        self.fallback = FallbackLoopService(self.linux.state_dir / "in-process")
+        runner = systemd.runner if systemd is not None else run_quietly
+        self.fallback = FallbackLoopService(self.linux.state_dir / "in-process", runner=runner)
         self.platform = platform or sys.platform
 
     def _native(self):
-        if self.platform.startswith("linux"):
-            # The manager may be degraded and still accept user units.
-            probe = self.linux.adapter.runner(["systemctl", "--user", "show", "--property=Version", "--value"])
-            return self.linux if probe.returncode == 0 and probe.stdout.strip() else None
-        backend = {"darwin": LaunchdLoopService, "win32": WindowsTaskLoopService}.get(self.platform)
-        return backend() if backend and backend.available() else None
+        # D-104: new and adopted jobs run on the portable Nexus SDK scheduler
+        # (FallbackLoopService + daemon companion) rather than per-job systemd timers.
+        return None
 
-    def snapshot(self, project=None, targets=()):
-        native = self._native()
-        data = self.fallback.snapshot(project, targets)
+    def snapshot(self, project=None, targets=(), *, actor=None):
+        data = self.fallback.snapshot(project, targets, actor=actor)
         ready = companion_ready(self.fallback.state_dir)
         for row in data["loops"]:
             if row["enabled"] and not ready and not row["attention"]:
                 row["attention"] = "Nexus loops companion is offline"
         if self.platform.startswith("linux"):
-            # Discovery and old manifests remain visible during a manager outage.
-            linux = self.linux.snapshot(project, targets)
+            # Legacy managed systemd manifests and unadopted machine units remain visible.
+            linux = self.linux.snapshot(project, targets, actor=actor)
             data["loops"].extend(linux["loops"])
             data["candidates"] = linux["candidates"]
-        data["scheduler"] = "systemd" if native else "in-process"
+        data["scheduler"] = "in-process"
         data["companion_ready"] = ready
         return data
 
@@ -57,21 +57,44 @@ class PlatformLoops:
             return self.linux
         raise ValueError("Only a loop created here can be changed.")
 
-    def save(self, draft, loop_id=None):
-        owner = self._owner(loop_id) if loop_id is not None else self._native() or self.fallback
-        return owner.save(draft, loop_id)
+    def save(self, draft, loop_id=None, *, actor=None):
+        owner = self._owner(loop_id) if loop_id is not None else self.fallback
+        return owner.save(draft, loop_id, actor=actor)
 
-    def set_enabled(self, loop_id, enabled):
-        return self._owner(loop_id).set_enabled(loop_id, enabled)
+    def set_enabled(self, loop_id, enabled, *, actor=None):
+        return self._owner(loop_id).set_enabled(loop_id, enabled, actor=actor)
 
-    def run_now(self, loop_id):
+    def run_now(self, loop_id, *, actor=None):
         owner = self._owner(loop_id)
         if owner is self.fallback and not companion_ready(owner.state_dir):
             raise ValueError("The Nexus loops companion must be running to run this loop.")
-        return owner.run_now(loop_id)
+        return owner.run_now(loop_id, actor=actor)
 
-    def delete(self, loop_id):
-        return self._owner(loop_id).delete(loop_id)
+    def delete(self, loop_id, *, actor=None):
+        return self._owner(loop_id).delete(loop_id, actor=actor)
+
+    def adopt(self, candidate_id, *, project=None, actor=None):
+        if not self.platform.startswith("linux"):
+            raise ValueError("Adopting discovered machine units is only supported on Linux.")
+        plan = self.linux.adapter.inspect_discovered(candidate_id, project=project)
+        require_manage_job(plan["draft"], actor)
+        # Keep the new SDK job disabled until the old systemd unit/cron entry is
+        # retired so always-on services never collide on TCP ports and timers never double-fire.
+        created = self.fallback.save(plan["draft"], actor=actor, initial_enabled=False)
+        stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+        safe_stem = "".join(c if c.isalnum() or c in "-_" else "_" for c in str(plan.get("stem") or "unit"))[:80]
+        backup_dir = self.fallback.state_dir / "retired-units" / f"{stamp}-{safe_stem}-{created['id'][:8]}"
+        try:
+            self.linux.adapter.retire_discovered(plan, backup_dir)
+        except Exception:
+            try:
+                self.fallback.delete(created["id"])
+            except Exception:
+                pass
+            raise
+        if plan["enabled"]:
+            self.fallback.set_enabled(created["id"], True, actor=actor)
+        return {"id": created["id"], "adopted_from": candidate_id}
 
     def history(self, loop_id):
         if self.platform.startswith("linux") and loop_id.startswith(("cron:", "systemd:")):

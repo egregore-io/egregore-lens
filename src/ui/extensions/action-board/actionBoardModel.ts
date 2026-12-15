@@ -1,6 +1,21 @@
 import type { ProjectMeta } from "@/ui/extensions/host";
-import { ticketOwnerDisplay, type TicketOwnerChoice, type TicketOwnerDisplay } from "@/lib/ticketOwnerDisplay";
-export { ticketOwnerDisplay, type TicketOwnerChoice, type TicketOwnerDisplay };
+import {
+  formatActorDisplay,
+  linkedTicketOwners,
+  ticketOwnerDisplay,
+  type TicketOwnerChoice,
+  type TicketOwnerDisplay,
+} from "@/lib/ticketOwnerDisplay";
+import { humanAuditKindLabel, humanAuditReasonLabel } from "@/lib/humanLabels";
+export {
+  formatActorDisplay,
+  humanAuditKindLabel,
+  humanAuditReasonLabel,
+  linkedTicketOwners,
+  ticketOwnerDisplay,
+  type TicketOwnerChoice,
+  type TicketOwnerDisplay,
+};
 import { descriptionPreviewText } from "./taskDescriptionText";
 import type { ActionItemLatestUpdate, ActionTrack, BuiltInActionStatus } from "@/runtime/types/projects";
 import type { PaneParams } from "@/ui/workbench/protocol";
@@ -391,25 +406,10 @@ export function normalizeActionStatus(value: unknown): ActionStatus {
 /** An agent a ticket can be given to: the id stored as its assignee and the name shown. */
 
 /**
- * The ticket Owner picker's choices: the project's linked agents, each stored by its EXACT
- * target id (T-981 r2), which is what the comment owner is resolved by (`ownerLinkId`:
- * exact target id; names never match, C40). An id that is not exactly one target's is not
- * offered, so whatever is picked resolves to exactly one agent.
+ * How a task's owner reads: the name shown inline and the hover text.
+ * `linkedTicketOwners` and `formatActorDisplay` live in `@/lib/ticketOwnerDisplay`
+ * and are re-exported above so Action Board callers keep a single import.
  */
-export function linkedTicketOwners(
-  targets: readonly { label: string; recipient: { targetId: string }; direct?: { agentId: string } | null }[],
-): TicketOwnerChoice[] {
-  const owners: TicketOwnerChoice[] = [];
-  for (const target of targets) {
-    const id = target.recipient.targetId;
-    if (!id || !target.label || owners.some((owner) => owner.id === id)) continue;
-    const holders = targets.filter((other) => other.recipient.targetId === id || other.direct?.agentId === id);
-    if (holders.length === 1) owners.push({ id, label: target.label });
-  }
-  return owners;
-}
-
-/** How a task's owner reads: the name shown inline and the hover text. */
 
 /**
  * An owner-change update's text ("Assigned to <stored id>", written by the store) as it reads:
@@ -427,12 +427,185 @@ export function ownerChangeText(
   return { text: `Assigned to ${owner.name}`, ...(owner.unknown ? { title: owner.title } : {}) };
 }
 
+const SHA40_RE = /^[0-9a-fA-F]{40}$/;
+
+/** Shorten a full 40-char git SHA to 8 chars; leave other text unchanged. */
+export function shortSha(value: string): string {
+  const trimmed = value.trim();
+  return SHA40_RE.test(trimmed) ? trimmed.slice(0, 8) : trimmed;
+}
+
+/** True for historical duplicate manual notes emitted by older CLI status/assign commands. */
+export function isLegacyCliDuplicateNote(update: {
+  kind?: string;
+  body?: string;
+  auto?: boolean;
+  source?: string;
+}): boolean {
+  if (update.auto || update.kind !== "note") return false;
+  const body = (update.body ?? "").trim();
+  if (!body) return false;
+  return /^Status\s+\S+\s*->\s*\S+$/i.test(body) || /^Assigned\s+\S+\s*->\s*\S+$/i.test(body);
+}
+
+function humanPriorityToken(raw: string): string {
+  const clean = raw.trim().toLowerCase();
+  if (!clean || clean === "none") return "";
+  return (PRIORITY_LABEL as Record<string, string>)[clean] ?? `${clean[0]!.toUpperCase()}${clean.slice(1)}`;
+}
+
+function humanStatusToken(raw: string, item?: { egregoreProjectId?: string | null }): string {
+  const clean = raw.trim();
+  if (!clean || clean.toLowerCase() === "none" || clean === "-") return "";
+  const resolved = statusLabel(clean, item);
+  if (resolved !== clean) return resolved;
+  if (/^[a-z0-9]+(?:[_-][a-z0-9]+)+$/i.test(clean)) {
+    return clean
+      .split(/[_-]+/)
+      .filter(Boolean)
+      .map((part) => `${part[0]!.toUpperCase()}${part.slice(1).toLowerCase()}`)
+      .join(" ");
+  }
+  return resolved;
+}
+
+/** Humanize a ticket update or activity line (status transitions, priorities, assignments, verdicts, SHAs). */
+export function formatUpdateSummary(
+  kind: string,
+  body: string,
+  display: (id: string) => TicketOwnerDisplay,
+  item?: { egregoreProjectId?: string | null },
+  resolveTicketRef?: (id: string) => string | null,
+): { text: string; title?: string } {
+  const trimmed = (body ?? "").trim();
+  if (!trimmed) return { text: "" };
+
+  if (kind === "assignee_change") {
+    const legacyArrow = /^Assigned\s+(\S+)\s*(?:->|→)\s*(.+)$/.exec(trimmed);
+    if (legacyArrow) {
+      const target = legacyArrow[2]!.trim();
+      if (!target || target === "-" || target.toLowerCase() === "unassigned") return { text: "Unassigned" };
+      const owner = formatActorDisplay(target, display);
+      return { text: `Assigned to ${owner.name}`, ...(owner.unknown ? { title: owner.title } : {}) };
+    }
+    const assigned = /^Assigned to (.+)$/.exec(trimmed);
+    if (assigned) {
+      const owner = formatActorDisplay(assigned[1]!, display);
+      return { text: `Assigned to ${owner.name}`, ...(owner.unknown ? { title: owner.title } : {}) };
+    }
+    return { text: trimmed };
+  }
+
+  if (kind === "status_change") {
+    const match = /^(?:Status:?\s+)?(.+?)\s*(?:->|→)\s*(.+)$/.exec(trimmed);
+    if (match) {
+      const before = humanStatusToken(match[1]!, item);
+      const after = humanStatusToken(match[2]!, item) || match[2]!.trim();
+      return { text: before ? `${before} → ${after}` : `Moved to ${after}` };
+    }
+    return { text: trimmed };
+  }
+
+  if (kind === "item.priority_changed") {
+    const match = /^(?:Priority:?\s+)?(.+?)\s*(?:->|→)\s*(.+)$/.exec(trimmed);
+    if (match) {
+      const before = humanPriorityToken(match[1]!);
+      const after = humanPriorityToken(match[2]!) || match[2]!.trim();
+      return { text: before ? `Priority: ${before} → ${after}` : `Priority: ${after}` };
+    }
+    return { text: trimmed };
+  }
+
+  if (kind === "review.started") {
+    const match = /^Review requested\s*·\s*(.+)$/.exec(trimmed);
+    if (match) {
+      const reviewer = formatActorDisplay(match[1]!, display);
+      return { text: `Review requested · ${reviewer.name}`, ...(reviewer.unknown ? { title: reviewer.title } : {}) };
+    }
+    return { text: trimmed };
+  }
+
+  if (kind === "review.verdict") {
+    const match = /^(PASS|HOLD)(?:\s*·\s*(.*))?$/i.exec(trimmed);
+    if (match) {
+      const verdict = match[1]!.toUpperCase() === "PASS" ? "Passed" : "Held";
+      const rest = (match[2] ?? "").trim();
+      return { text: rest ? `${verdict} · ${rest}` : verdict };
+    }
+    return { text: trimmed };
+  }
+
+  if (kind === "inbox.queued") {
+    const match = /^Assignment to (.+?)\s*·\s*(.+)$/.exec(trimmed);
+    if (match) {
+      const recipient = formatActorDisplay(match[1]!, display);
+      return {
+        text: `Assignment to ${recipient.name} · ${match[2]!.trim()}`,
+        ...(recipient.unknown ? { title: recipient.title } : {}),
+      };
+    }
+    return { text: trimmed };
+  }
+
+  if (kind === "link.added" || kind === "link.removed") {
+    const words = trimmed.split(/\s+/).map((token) => {
+      if (SHA40_RE.test(token)) return token.slice(0, 8);
+      if (token.startsWith("board-") && resolveTicketRef) {
+        return resolveTicketRef(token) || token;
+      }
+      return token;
+    });
+    return { text: words.join(" ") };
+  }
+
+  return { text: trimmed.replace(/\b[0-9a-fA-F]{40}\b/g, (sha) => sha.slice(0, 8)) };
+}
+
+const UI_PART_LABELS: Record<string, string> = {
+  ui: "UI",
+  both: "Both",
+  backend: "No UI",
+  none: "No UI",
+  no_ui: "No UI",
+};
+
+export function humanUiPartLabel(raw: unknown): string {
+  const clean = typeof raw === "string" ? raw.trim() : "";
+  if (!clean) return "—";
+  return UI_PART_LABELS[clean.toLowerCase()] ?? `${clean[0]!.toUpperCase()}${clean.slice(1)}`;
+}
+
+const ATTRIBUTION_RULE_LABELS: Record<string, string> = {
+  branch_name: "branch name",
+  worktree_name: "worktree name",
+  git_work_attribution: "git activity",
+  front_matter: "page header",
+  commit_message: "commit message",
+  active_ticket: "active ticket",
+  pact_backfill: "session history",
+  manual: "manual link",
+};
+
+export function humanAttributionRuleLabel(rule: unknown): string {
+  const clean = typeof rule === "string" ? rule.trim() : "";
+  if (!clean) return "Auto-linked";
+  const mapped =
+    ATTRIBUTION_RULE_LABELS[clean.toLowerCase()] ??
+    clean.replaceAll(/[_-]+/g, " ").trim();
+  return `Auto-linked from ${mapped}`;
+}
+
 export function normalizeAssignee(value: unknown): ActionAssignee {
   if (typeof value === "string") return { type: "user", id: value };
   if (!value || typeof value !== "object" || Array.isArray(value)) {
     return { type: "user", id: "" };
   }
-  const record = value as Partial<ActionAssignee>;
+  const record = value as Partial<ActionAssignee> & { name?: string };
+  // board.items_list projects the empty owner as an untyped id/name pair.
+  // A typed identity or a picker value with the same spelling is still real.
+  if (record.type == null && record.id === "unassigned" && record.name === "unassigned") {
+    return { type: "user", id: "" };
+  }
   return {
     type: normalizeEnum(record.type, ["user", "profile", "squad"], "user"),
     id: String(record.id || ""),

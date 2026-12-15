@@ -451,3 +451,242 @@ test("shared invoke envelopes, exact subscriptions, scoped desktop verbs and mal
   ws.send("{");
   assert.equal((await once(ws, "close"))[0], 1008);
 });
+
+test("recovers a stale owned Unix socket left after a hard kill and serves updated assets", async t => {
+  const { spawn } = require("node:child_process");
+  const { options, socketPath } = fixture(t);
+  fs.mkdirSync(path.dirname(socketPath), { recursive: true, mode: 0o700 });
+
+  // Spawn a child listener and SIGKILL it so the kernel leaves a real stale socket inode.
+  const child = spawn(
+    process.execPath,
+    [
+      "-e",
+      `const net = require("node:net"); const s = net.createServer(); s.listen(${JSON.stringify(socketPath)}, () => process.stdout.write("READY\\n"));`,
+    ],
+    { stdio: ["ignore", "pipe", "pipe"] },
+  );
+  await new Promise((resolve, reject) => {
+    child.stdout.once("data", resolve);
+    child.once("error", reject);
+    child.once("exit", (code) => reject(new Error(`helper exited early: ${code}`)));
+  });
+  child.kill("SIGKILL");
+  await once(child, "exit");
+
+  // Confirm the leftover socket exists and refuses connections (the exact T-1437 failure mode).
+  assert.equal(fs.lstatSync(socketPath).isSocket(), true);
+  await assert.rejects(
+    new Promise((resolve, reject) => {
+      const s = net.createConnection({ path: socketPath }, resolve);
+      s.once("error", reject);
+    }),
+    { code: "ECONNREFUSED" },
+  );
+
+  // Starting mobile server recovers the stale socket cleanly and serves the build.
+  fs.writeFileSync(path.join(options.dist, "index.html"), "updated release");
+  const server = await startMobileServer(options);
+  t.after(() => server.close());
+  assert.equal(fs.statSync(socketPath).mode & 0o777, 0o600);
+  assert.equal((await get(socketPath, "/lens/")).body, "updated release");
+});
+
+test("never displaces an active socket, symlink to stale socket, or probe-timeout socket", async t => {
+  const { dir, options, socketPath } = fixture(t);
+  fs.mkdirSync(path.dirname(socketPath), { recursive: true, mode: 0o700 });
+
+  // 1. Symlink pointing to a stale socket must be rejected without unlinking either path.
+  const staleTarget = path.join(dir, "stale-target.sock");
+  const holder = net.createServer();
+  await new Promise((resolve) => holder.listen(staleTarget, resolve));
+  // Create a symlink at socketPath pointing to staleTarget, then close holder (Wait: close unlinks staleTarget,
+  // so verify symlink rejection directly regardless of target).
+  fs.symlinkSync(staleTarget, socketPath);
+  await assert.rejects(startMobileServer(options), { code: "EADDRINUSE" });
+  assert.equal(fs.lstatSync(socketPath).isSymbolicLink(), true);
+  holder.close();
+  fs.unlinkSync(socketPath);
+
+  // 2. Active listener is never displaced (even with stale-recovery enabled).
+  const active = await startMobileServer(options);
+  t.after(() => active.close());
+  await assert.rejects(startMobileServer(options), { code: "EADDRINUSE" });
+  assert.equal((await get(socketPath, "/lens/")).body, "workbench");
+
+  // 3. Probe timeout fails closed and never unlinks the existing socket.
+  await assert.rejects(
+    startMobileServer({ ...options, _probeUnixSocket: async () => "timeout" }),
+    { code: "EADDRINUSE" },
+  );
+  assert.equal((await get(socketPath, "/lens/")).body, "workbench");
+
+  // 4. TOCTOU guard: if the socket inode changes during probe, fail closed without unlinking the new socket.
+  let replacement;
+  t.after(() => replacement?.close());
+  await assert.rejects(
+    startMobileServer({
+      ...options,
+      _probeUnixSocket: async () => {
+        // Simulate another process replacing socketPath while our probe was in flight.
+        active.close();
+        replacement = net.createServer();
+        await new Promise((resolve) => replacement.listen(socketPath, resolve));
+        return "stale";
+      },
+    }),
+    { code: "EADDRINUSE" },
+  );
+  assert.equal(fs.lstatSync(socketPath).isSocket(), true);
+});
+
+test("concurrent recovery against a stale socket yields exactly one winner and never displaces it", async t => {
+  const { spawn } = require("node:child_process");
+  const { options, socketPath } = fixture(t);
+  fs.mkdirSync(path.dirname(socketPath), { recursive: true, mode: 0o700 });
+
+  const child = spawn(
+    process.execPath,
+    [
+      "-e",
+      `const net = require("node:net"); const s = net.createServer(); s.listen(${JSON.stringify(socketPath)}, () => process.stdout.write("READY\\n"));`,
+    ],
+    { stdio: ["ignore", "pipe", "pipe"] },
+  );
+  await new Promise((resolve, reject) => {
+    child.stdout.once("data", resolve);
+    child.once("error", reject);
+    child.once("exit", (code) => reject(new Error(`helper exited early: ${code}`)));
+  });
+  child.kill("SIGKILL");
+  await once(child, "exit");
+
+  const results = await Promise.allSettled([
+    startMobileServer(options),
+    startMobileServer(options),
+  ]);
+  const winners = results.filter((r) => r.status === "fulfilled").map((r) => r.value);
+  const losers = results.filter((r) => r.status === "rejected");
+  for (const w of winners) t.after(() => w.close());
+
+  assert.equal(winners.length, 1);
+  assert.equal(losers.length, 1);
+  assert.equal(losers[0].reason.code, "EADDRINUSE");
+  assert.equal((await get(socketPath, "/lens/")).body, "workbench");
+});
+
+test("clears a dead-PID recovery lockfile, rejects a symlinked lockfile, and cleans up on SIGTERM", async t => {
+  const { spawn } = require("node:child_process");
+  const { dir, options, socketPath } = fixture(t);
+  fs.mkdirSync(path.dirname(socketPath), { recursive: true, mode: 0o700 });
+
+  // Leave a real stale socket from a killed helper process.
+  const child = spawn(
+    process.execPath,
+    [
+      "-e",
+      `const net = require("node:net"); const s = net.createServer(); s.listen(${JSON.stringify(socketPath)}, () => process.stdout.write("READY\\n"));`,
+    ],
+    { stdio: ["ignore", "pipe", "pipe"] },
+  );
+  await new Promise((resolve, reject) => {
+    child.stdout.once("data", resolve);
+    child.once("error", reject);
+    child.once("exit", (code) => reject(new Error(`helper exited early: ${code}`)));
+  });
+  const deadPid = child.pid;
+  child.kill("SIGKILL");
+  await once(child, "exit");
+
+  // 1. A symlink at lens.sock.lock must fail closed without unlinking either target or symlink.
+  const lockPath = socketPath + ".lock";
+  const decoy = path.join(dir, "decoy.txt");
+  fs.writeFileSync(decoy, "keep-decoy", { mode: 0o600 });
+  fs.symlinkSync(decoy, lockPath);
+  await assert.rejects(startMobileServer(options), { code: "EADDRINUSE" });
+  assert.equal(fs.lstatSync(lockPath).isSymbolicLink(), true);
+  assert.equal(fs.readFileSync(decoy, "utf8"), "keep-decoy");
+  fs.unlinkSync(lockPath);
+
+  // 2. A regular owned lockfile holding a dead PID is cleared and stale lens.sock recovers cleanly.
+  fs.writeFileSync(lockPath, JSON.stringify({ pid: deadPid, at: Date.now() }) + "\n", { mode: 0o600 });
+  const server = await startMobileServer(options);
+  t.after(() => server.close());
+  assert.equal(fs.existsSync(lockPath), false);
+  assert.equal((await get(socketPath, "/lens/")).body, "workbench");
+
+  // 3. electron/main.cjs registers SIGTERM/SIGINT handlers that close mobileServer and call app.quit() once.
+  const vm = require("node:vm");
+  const { EventEmitter } = require("node:events");
+  const proc = new EventEmitter();
+  Object.assign(proc, {
+    env: { NODE_ENV: "development", LENS_MOBILE_ENABLED: "1" },
+    argv: [],
+    platform: process.platform,
+    stdout: { write() {} },
+    stderr: { write() {} },
+  });
+  let readyCallback = null;
+  let quitCalls = 0;
+  let closedCalls = 0;
+  const electronStub = {
+    app: {
+      isPackaged: false,
+      getPath: () => dir,
+      whenReady: () => ({ then: (fn) => { readyCallback = fn; } }),
+      on() {},
+      quit() { quitCalls += 1; },
+    },
+    BrowserWindow: Object.assign(function FakeWindow() {
+      this.webContents = { on() {}, setWindowOpenHandler() {}, send() {}, isDestroyed: () => false };
+      this.loadURL = () => Promise.resolve();
+      this.on = () => {};
+    }, { getAllWindows: () => [] }),
+    dialog: {},
+    ipcMain: { handle() {}, on() {} },
+    session: { fromPartition: () => ({}) },
+    shell: { openExternal() {} },
+  };
+  const inert = {
+    "./mobileServer.cjs": { startMobileServer: async () => ({ publish() {}, close() { closedCalls += 1; } }) },
+    "./artifactServer.cjs": { createArtifactServerRegistry: () => ({ stopAll() {} }) },
+    "./browserGuestHost.cjs": { createBrowserGuestHost: () => ({}) },
+    "./browserGuestSecurity.cjs": { installBrowserGuestSecurity() {} },
+    "./terminalPtyHost.cjs": { createTerminalPtyHost: () => ({}) },
+    "./exportSlidesPdf.cjs": { exportSlidesPdf: () => ({}) },
+    "./mockupHost.cjs": { installMockupHost: () => ({}) },
+    "./mockupPicker.cjs": { createMockupPicking: () => ({}) },
+    "node:child_process": {
+      spawn: () => Object.assign(new EventEmitter(), {
+        stdout: new EventEmitter(),
+        stderr: new EventEmitter(),
+        stdin: { end() {}, destroyed: false, writableEnded: false },
+        exitCode: null,
+        signalCode: null,
+        kill() {},
+      }),
+    },
+    "node:readline": { createInterface: () => new EventEmitter() },
+  };
+  vm.runInNewContext(
+    fs.readFileSync(path.join(__dirname, "main.cjs"), "utf8"),
+    {
+      require: (id) => (id === "electron" ? electronStub : inert[id] ?? require(id)),
+      __dirname,
+      URL,
+      URLSearchParams,
+      Buffer,
+      setTimeout,
+      clearTimeout,
+      console: { ...console, error() {} },
+      process: proc,
+    },
+    { filename: "electron/main.cjs" },
+  );
+  readyCallback();
+  await new Promise((resolve) => setImmediate(resolve));
+  proc.emit("SIGTERM");
+  proc.emit("SIGINT");
+  assert.equal(closedCalls, 1);
+  assert.equal(quitCalls, 1);
+});

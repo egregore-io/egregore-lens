@@ -10,9 +10,10 @@ from lens_nexus_plugin.recording_auth import (
 )
 
 
-# Launch and lifecycle use separate agent scopes. Keep admin:* out of this credential.
+# Launch, lifecycle, and accounts read use separate narrow scopes. Keep admin:* out of this credential.
 CONTROL_SCOPES = ("message:read", "message:send", "agent:read", "agent:configure",
-                  "agent:lifecycle", "agent:launch", "thread:read", "thread:write", "search:read")
+                  "agent:lifecycle", "agent:launch", "accounts:read",
+                  "thread:read", "thread:write", "search:read")
 _CONTROL_MINT_ATTEMPTS = deque()
 
 
@@ -26,6 +27,11 @@ class LocalOperatorAuth(ScopedAuth):
     def bearer(self, scope):
         credential = self._cache.get(scope)
         return (credential.access_token if credential and credential.expires_at > self._now_ms()
+                else None)
+
+    def expires_at(self, scope):
+        credential = self._cache.get(scope)
+        return (credential.expires_at if credential and credential.expires_at > self._now_ms()
                 else None)
 
     def identity(self, scope):

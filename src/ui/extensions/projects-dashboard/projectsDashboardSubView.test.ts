@@ -31,7 +31,7 @@ describe("Control Center sub-view (C-005)", () => {
   });
 });
 
-it("round-trips a Jobs ticket and discussion only on the Action Board route", () => {
+it("round-trips a ticket and discussion only on the Action Board route", () => {
   const place = { tab: "action-board", page: null, taskId: "a1", threadId: "t1" } as const;
   expect(dashboardPlaceFromSubView(dashboardSubView(place))).toEqual(place);
   expect(dashboardPlaceFromSubView({ tab: "threads", taskId: "a1" })).toEqual({ tab: "threads", page: null });

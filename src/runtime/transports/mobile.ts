@@ -53,6 +53,7 @@ let socket: WebSocket | undefined;
 // The browser can upgrade before Gateway finishes proving the owner and
 // connecting to Electron. Only a pong from that peer opens the RPC gate.
 let peer: WebSocket | undefined;
+let hasConnectedBefore = false;
 let ready: Promise<void> | undefined;
 let connected: () => void;
 let retry: ReturnType<typeof setTimeout> | undefined;
@@ -102,11 +103,35 @@ function publish(next: MobileConnectionStatus) {
   for (const listener of observers) listener();
 }
 
+const SOCKET_BACKED_UP_MESSAGE = "Connection is backed up. Please wait a moment and try again.";
+const COMPUTER_BUSY_MESSAGE = "Your computer is busy right now. Please try again in a moment.";
+const SEND_LIMIT_MESSAGE = "Too many messages sending at once. Not sent — please wait a moment and try again.";
+const UNREADABLE_REPLY_MESSAGE = "Received an unreadable response from your computer. Please try again.";
+
+function cleanPeerReplyMessage(raw: string): string {
+  let text = raw.replace(/\s+/g, " ").trim();
+  let previous = "";
+  while (text && text !== previous) {
+    previous = text;
+    text = text
+      .replace(/^Error invoking remote method '[^']+':\s*/i, "")
+      .replace(/^(?:IPC|Bridge)\s+error:\s*/i, "")
+      .replace(/^(?:Error|RuntimeError|ValueError|KeyError|TypeError|PermissionError|FileNotFoundError|OSError|TimeoutError|LookupError|PluginCommandError|Exception):\s*/i, "")
+      .replace(/^[\w-]+\.\w+:\s*/, "")
+      .trim();
+  }
+  if (!text) return UNREADABLE_REPLY_MESSAGE;
+  if (/^Mobile bridge is busy\.?$/i.test(text)) return COMPUTER_BUSY_MESSAGE;
+  if (/^Mobile send limit reached\b/i.test(text)) return SEND_LIMIT_MESSAGE;
+  if (/^Mobile read timed out\b/i.test(text)) return "Loading took too long. Please try again.";
+  return text;
+}
+
 function send(frame: object) {
   if (!peer || peer !== socket || peer.readyState !== WebSocket.OPEN) throw new MobileDisconnect();
   const data = JSON.stringify(frame);
   if (data.length > FRAME_LIMIT || new TextEncoder().encode(data).length + socket.bufferedAmount > FRAME_LIMIT) {
-    throw new Error("Lens socket buffer limit reached.");
+    throw new Error(SOCKET_BACKED_UP_MESSAGE);
   }
   peer.send(data);
 }
@@ -131,7 +156,7 @@ async function request<T>(type: "invoke" | "desktop", command: string, args: Rec
 
 async function wireRequest<T>(type: "invoke" | "desktop", command: string, args: Record<string, unknown>, replica?: ReplicaRequest) {
   if (type === "invoke" && (command.length > 256 || !/^[\w-]+\.\w+$/.test(command))) {
-    throw new Error("Invalid Lens command.");
+    throw new Error("This action isn't supported here.");
   }
   const sending = sendCommands.has(command);
   let trace: SendTrace | undefined;
@@ -147,7 +172,7 @@ async function wireRequest<T>(type: "invoke" | "desktop", command: string, args:
   const ticketSlot = !sending && type === "invoke" && calls.size >= admission.maxRequests &&
     admission.ticketReads.includes(command) && !ticketSlots.has(command) ? command : undefined;
   if (!ticketSlot && calls.size >= (sending ? admission.maxSends : admission.maxRequests)) {
-    if (type === "invoke" && !sending && safeReads.has(command) && deferredReads.size < admission.maxRequests * 2) {
+    if (type === "invoke" && !sending && safeReads.has(command) && deferredReads.size < admission.maxRequests * 4) {
       const owner = peer;
       return new Promise<LensInvokeEnvelope<T>>((resolve, reject) => {
         const resume = () => {
@@ -164,10 +189,10 @@ async function wireRequest<T>(type: "invoke" | "desktop", command: string, args:
       });
     }
     if (trace) socketLog(trace, "socket.rejected");
-    if (!sending) throw new Error("Mobile bridge is busy.");
+    if (!sending) throw new Error(COMPUTER_BUSY_MESSAGE);
     return {
       __lensInvokeResult: false, code: "NOT_ADMITTED", label: command,
-      message: "Mobile send limit reached. Not sent; try again.",
+      message: SEND_LIMIT_MESSAGE,
     } satisfies LensInvokeEnvelope<T>;
   }
   const id = String(++sequence);
@@ -253,9 +278,9 @@ async function backend<T>(command: string, args: Record<string, unknown>) {
   if ((command === "bus.subscribe" || command === "lanes.subscribe") && subscriptions.has(event)) {
     // Only these two kernel registrations can be re-issued. Remember their
     // bounded subscription descriptors, never other invokes or payloads.
-    if (JSON.stringify(args).length > 4096) throw new Error("Lens channel descriptor too large.");
+    if (JSON.stringify(args).length > 4096) throw new Error("Live updates couldn't start for this view. Reconnecting may help.");
     const channel: Channel = { command, args: { ...args } };
-    if (channels.has(event)) throw new Error("Lens channel already registered.");
+    if (channels.has(event)) throw new Error("Live updates are already active for this view.");
     return new Promise<LensInvokeEnvelope>((resolve, reject) => {
       channel.opening = { resolve, reject };
       channels.set(event, channel);
@@ -285,7 +310,7 @@ async function registerChannel(owner: WebSocket, event: string, channel: Channel
     if (peer !== owner || channels.get(event) !== channel || error instanceof MobileDisconnect) return;
     if (channel.opening) {
       channels.delete(event);
-      channel.opening.reject(error instanceof Error ? error : new Error("Lens channel unavailable"));
+      channel.opening.reject(error instanceof Error ? error : new Error("Live updates are temporarily unavailable."));
     } else {
       owner.close(4001, "Lens channel unavailable");
     }
@@ -293,6 +318,8 @@ async function registerChannel(owner: WebSocket, event: string, channel: Channel
 }
 
 async function activate(current: WebSocket) {
+  const reconnected = hasConnectedBefore;
+  hasConnectedBefore = true;
   peer = current;
   const resets = new Map<string, Channel>();
   for (const event of subscriptions.keys()) send({ type: "subscribe", event });
@@ -321,13 +348,16 @@ async function activate(current: WebSocket) {
       emit(event, { type: "CUSTOM", name: "lane", value: { t: "gap", reason: "reset" } });
     }
   }
+  if (reconnected && peer === current && subscriptions.has("agui")) {
+    emit("agui", 'data: {"type":"CUSTOM","name":"projects_changed","value":{"resync":true,"reason":"reset"}}\n\n');
+  }
 }
 
 function listen<T>(event: string, handler: (payload: T) => void) {
-  if (!event || typeof event !== "string" || event.length > 256) throw new Error("Invalid Lens event.");
+  if (!event || typeof event !== "string" || event.length > 256) throw new Error("Live updates aren't available for this view.");
   let listeners = subscriptions.get(event);
   if (!listeners) {
-    if (subscriptions.size >= 128) throw new Error("Too many Lens event subscriptions.");
+    if (subscriptions.size >= 128) throw new Error("Too many views are listening for live updates. Close a tab and try again.");
     if (peer?.readyState === WebSocket.OPEN) send({ type: "subscribe", event });
     listeners = new Set();
     subscriptions.set(event, listeners);
@@ -350,7 +380,9 @@ function emit(event: string, payload: unknown) {
 }
 
 function receive(data: unknown) {
-  if (typeof data !== "string" || data.length > FRAME_LIMIT) throw new Error("Invalid Lens frame.");
+  if (typeof data !== "string" || data.length > FRAME_LIMIT) {
+    throw new Error("Received an unreadable response from your computer. Reconnecting…");
+  }
   const frame = JSON.parse(data);
   if (frame?.type === "pong") {
     clearTimeout(probe);
@@ -360,7 +392,7 @@ function receive(data: unknown) {
     emit(frame.event, frame.payload);
     return;
   }
-  if (frame?.type !== "result" || typeof frame.id !== "string") throw new Error("Invalid Lens reply.");
+  if (frame?.type !== "result" || typeof frame.id !== "string") throw new Error(UNREADABLE_REPLY_MESSAGE);
   const calls = pendingSends.has(frame.id) ? pendingSends : pending;
   const entry = calls.get(frame.id);
   if (!entry) return; // A late response after timeout is never reassigned.
@@ -372,9 +404,12 @@ function receive(data: unknown) {
   if (entry.trace) socketLog(entry.trace, reply?.__lensInvokeResult === true ? "socket.reply" : "socket.rejected");
   if (reply?.__lensInvokeResult === true || (reply?.__lensInvokeResult === false &&
       (reply.code === "BACKEND_TIMEOUT" || reply.code === "NOT_ADMITTED"))) {
-    entry.resolve(frame.replica ? { ...reply, replica: frame.replica } : reply);
+    const normalized = reply.__lensInvokeResult === false && typeof reply.message === "string"
+      ? { ...reply, message: cleanPeerReplyMessage(reply.message) }
+      : reply;
+    entry.resolve(frame.replica ? { ...normalized, replica: frame.replica } : normalized);
   } else {
-    entry.reject(new Error(typeof reply?.message === "string" ? reply.message : "Invalid Lens reply."));
+    entry.reject(new Error(typeof reply?.message === "string" ? cleanPeerReplyMessage(reply.message) : UNREADABLE_REPLY_MESSAGE));
   }
 }
 
@@ -499,7 +534,7 @@ export function installMobileTransport(): Promise<void> {
   if (window.lensElectron || isTauriRuntime()) return Promise.resolve();
   const { pathname, protocol } = window.location;
   if (!pathname.startsWith("/lens/") || !["https:", "http:"].includes(protocol)) {
-    return Promise.reject(new Error("Mobile Lens requires the Gateway /lens/ route."));
+    return Promise.reject(new Error("Open Lens from your computer's remote link to connect."));
   }
   window.lensElectron = {
     ...mobileDesktop(async <T>(command: DesktopCommand, args: Record<string, unknown>) =>

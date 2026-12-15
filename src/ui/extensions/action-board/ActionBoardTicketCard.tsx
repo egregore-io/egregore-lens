@@ -12,9 +12,10 @@ import { ActionItemCardBlockedMark } from "./ActionBoardBlockedMark";
 import { BoardMarks, BoardProgress } from "./BoardProgress";
 
 export function BoardTicketCard({
-  item, parent, subtasks, signals, discussion, now, selected, dragProps, onOpen,
+  item, library, parent, subtasks, signals, discussion, now, selected, dragProps, onOpen,
 }: {
   item: ActionItem;
+  library?: boolean;
   parent?: ActionItem;
   subtasks: readonly ActionItem[];
   signals: ListSignals;
@@ -81,7 +82,8 @@ export function BoardTicketCard({
         {item.priority !== "none" ? (
           <span className="lens-abl-prio" data-dim={item.priority === "medium" || item.priority === "low" || undefined}
             role="img" title={`${PRIORITY_LABEL[item.priority]} priority`} aria-label={`${PRIORITY_LABEL[item.priority]} priority`}>
-            <PriorityGlyph quiet priority={item.priority} />
+            <PriorityGlyph priority={item.priority} />
+            {library && PRIORITY_LABEL[item.priority]}
           </span>
         ) : null}
         <TicketTags item={item} />
@@ -91,8 +93,8 @@ export function BoardTicketCard({
           </span></span>
         ) : null}
         {discussion?.open ? <span className="lens-abl-talk"><Talk taskId={item.id} discussion={discussion} /></span> : null}
-        <Owner item={item} reviewing={kind === "review"} />
-        {item.project && <span className="lens-board-card-project">· {item.project}</span>}
+        <Owner item={item} reviewing={kind === "review"} library={library} />
+        {!library && item.project && <span className="lens-board-card-project">· {item.project}</span>}
       </div>
     </div>
   );

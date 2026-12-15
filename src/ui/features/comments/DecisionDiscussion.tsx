@@ -5,7 +5,7 @@
 // port; the host supplies where comments can be sent.
 import "./comment-threads.css";
 import { useEffect, useId, useMemo, useState } from "react";
-import { CircleCheck, MessageCircle } from "lucide-react";
+import { ChevronDown, CircleCheck, MessageCircle } from "lucide-react";
 import { Button } from "@/ui/design/primitives";
 import type {
   CommentSubjectInput,
@@ -41,6 +41,8 @@ export type DecisionDiscussionProps = {
    * read is not "none": the control is shown.
    */
   onlyWhenDiscussed?: boolean;
+  /** A page embeds one disclosure and the compact thread with its own reply row. */
+  embedded?: boolean;
 };
 
 /** What the control knows of the decision's threads. `unknown` is a failed read, never "none". */
@@ -122,6 +124,7 @@ export function DecisionDiscussion({
   projectId,
   delivery = null,
   onlyWhenDiscussed = false,
+  embedded = false,
 }: DecisionDiscussionProps) {
   const port = useRuntimeCommentsPort();
   const read = useDecisionSummary(port, decisionId);
@@ -144,14 +147,18 @@ export function DecisionDiscussion({
         className="lens-comments-decision-toggle"
         aria-expanded={open}
         aria-controls={mounted ? panelId : undefined}
-        aria-label={`Discuss ${decisionRef}, ${threadsText(read)}`}
+        aria-label={embedded && summary
+          ? `Discussion for ${decisionRef}, ${summary.count} ${summary.count === 1 ? "comment" : "comments"}`
+          : `Discuss ${decisionRef}, ${threadsText(read)}`}
         aria-busy={read.phase === "reading" || undefined}
         title={latest?.preview}
         onClick={() => setShown({ decisionId, open: !open })}
       >
         <MessageCircle aria-hidden="true" className="lens-comments-mark-icon" />
-        Discuss
-        {read.phase === "unknown" ? (
+        {embedded ? "Discussion" : "Discuss"}
+        {embedded && summary?.count ? (
+          <span className="lens-comments-decision-count">{summary.count}</span>
+        ) : read.phase === "unknown" ? (
           <span className="lens-comments-decision-count" data-state="unknown" aria-hidden="true">?</span>
         ) : summary && summary.openThreads > 0 ? (
           <span className="lens-comments-decision-count" aria-hidden="true">{summary.openThreads}</span>
@@ -159,13 +166,14 @@ export function DecisionDiscussion({
           <CircleCheck aria-hidden="true" className="lens-comments-mark-icon" data-state="closed" />
         ) : null}
         {latest ? <CommentAuthorAvatar author={latest.author} /> : null}
+        {embedded && <ChevronDown aria-hidden="true" className="lens-comments-mark-icon" />}
       </Button>
       {mounted ? (
         <div id={panelId} className="lens-comments-decision-panel" hidden={!open}>
-          <p className="lens-comments-decision-open-cue">Discussing keeps {decisionRef} open.</p>
+          {!embedded && <p className="lens-comments-decision-open-cue">Discussing keeps {decisionRef} open.</p>}
           <CommentThreads
             subject={subject}
-            presentation="discussion"
+            presentation={embedded ? "card" : "discussion"}
             label={`Comments on ${decisionRef}`}
             delivery={delivery}
           />

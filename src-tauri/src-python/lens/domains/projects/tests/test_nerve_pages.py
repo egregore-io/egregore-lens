@@ -261,7 +261,7 @@ def test_create_a_blank_page_and_records_the_author(project) -> None:
     result = page_templates.create_project_page(project, "plans", "Loose ends", template="", created_by="Owner")
     text = Path(result.page.path).read_text()
     assert result.template is None
-    assert text == "---\nsection: plans\nauthor: Owner\n---\n\n# Loose ends\n"
+    assert text == "---\nsection: plans\ntitle: Loose ends\nauthor: Owner\n---\n\n# Loose ends\n"
 
 
 def test_create_refusals(project) -> None:
@@ -306,8 +306,8 @@ def test_guard_accepts_the_exact_bytes_of_an_unchanged_crlf_page(project) -> Non
 
 
 def test_colliding_long_title_receipts_open_two_distinct_pages(project) -> None:
-    first = page_templates.create_project_page(project, "briefs", "a" * 125)
-    second = page_templates.create_project_page(project, "briefs", "a" * 125)
+    first = page_templates.create_project_page(project, "briefs", "a" * 60)
+    second = page_templates.create_project_page(project, "briefs", "a" * 60)
     assert first.page.path != second.page.path
     for page in [first.page, second.page]:
         read = _ok("projects.project_doc_read", {

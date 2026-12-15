@@ -107,12 +107,35 @@ def project_document_reason(canonical: str, selected: str | None = None) -> tupl
     return True, None
 
 
+def project_document_target(canonical: str) -> tuple[str, str, str] | None:
+    """Return ``(project_id, kind, slug)`` when ``canonical`` is an admitted
+    project page inside ``LENS_DATA_HOME/projects``; otherwise ``None``."""
+    from pathlib import Path
+
+    try:
+        in_projects, reason = project_document_reason(canonical)
+    except PolicyUnavailable:
+        return None
+    if not in_projects or reason is not None:
+        return None
+    root = projects_root()
+    prefix = root.rstrip(os.sep) + os.sep
+    if not canonical.startswith(prefix):
+        return None
+    parts = canonical[len(prefix):].split(os.sep)
+    if len(parts) != 3:
+        return None
+    project_id, kind, name = parts
+    return project_id, kind, Path(name).stem
+
+
 def _has_matching_internal_record(project_id: str, home: str) -> bool:
+    from contextlib import closing
     from lens.domains.projects._helpers import _json_object
     from lens.stores import scaffold_cache
 
     try:
-        with scaffold_cache._connect_ui_cache_db() as conn:
+        with closing(scaffold_cache._connect_ui_cache_db()) as conn, conn:
             rows = conn.execute(
                 """
                 SELECT path, trust_level, metadata_json

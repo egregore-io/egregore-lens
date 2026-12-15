@@ -41,10 +41,33 @@ function setup() {
       cursors: { after: { row_id: changed ? "cursor-2" : "cursor-1" } } };
     return {};
   });
-  const ui = new NexusUi({ backend: { invoke }, storage: { get: (_key: string, fallback: unknown) => fallback },
-    events: { on: () => () => {} }, fail: vi.fn() } as unknown as PluginContext);
+  const listeners = new Map<string, (payload: unknown) => void>();
+  const ui = new NexusUi({
+    backend: { invoke },
+    storage: { get: (_key: string, fallback: unknown) => fallback },
+    events: {
+      on: (stream: string, listener: (payload: unknown) => void) => {
+        listeners.set(stream, listener);
+        return () => { listeners.delete(stream); };
+      },
+    },
+    fail: vi.fn(),
+  } as unknown as PluginContext);
   instances.push(ui);
-  return { ui, invoke, status: (value: NexusStatus) => { status = value; }, queue: (value: Error | null) => { queueError = value; },
+  let pushSeq = 0;
+  const pushTranscript = async () => {
+    listeners.get("session-stream")?.({
+      session: "one",
+      gateway,
+      agentId: lane.agentId,
+      runtimeSessionId: lane.sessionId,
+      op: "transcript_updated",
+      latestSeq: ++pushSeq,
+    });
+    await vi.advanceTimersByTimeAsync(16);
+    for (let i = 0; i < 8; i += 1) await Promise.resolve();
+  };
+  return { ui, invoke, pushTranscript, status: (value: NexusStatus) => { status = value; }, queue: (value: Error | null) => { queueError = value; },
     history: (value: Error | null) => { historyError = value; },
     stall: (verb: string, reply: Promise<unknown>) => { stalledRead = { verb, reply }; },
     roster: (value: Promise<unknown>) => { members = value; }, advance: () => { changed = true; } };
@@ -178,10 +201,11 @@ it("a mounted lane's first saved-history SDK transport failure confirms the outa
   await h.ui.store.refresh();
   const release = h.ui.retainSessionObserver("one", lane.sessionId, lane);
   await h.ui.bootstrapSession("one", lane.sessionId, true, lane);
+  await vi.advanceTimersByTimeAsync(0);
   const statusReads = h.invoke.mock.calls.filter(([verb]) => verb === "status").length;
   h.history(new Error("Error invoking remote method 'lens:invoke': Error: nexus.session_transcript: Gateway saved history unavailable: TransportError"));
   h.status({ configured: false, connected: false, offlineGatewayUrl: gateway });
-  await vi.advanceTimersByTimeAsync(2_000);
+  await h.pushTranscript();
   expect(h.ui.store.getSnapshot().gatewayOffline).toBe(true);
   expect(h.invoke.mock.calls.filter(([verb]) => verb === "status")).toHaveLength(statusReads + 1);
   expect(h.ui.sessionConversationRows("one", "owner", lane).map(r => r.body)).toEqual(["old"]);

@@ -758,6 +758,7 @@ def test_fresh_store_creates_the_decision_tables(db_path: Path) -> None:
         "id", "ref_number", "project_id", "track_id", "title", "context", "area", "options_json",
         "recommended_key", "recommendation", "state", "origin", "origin_ref", "asked_by_json",
         "current_answer_id", "revision", "created_at", "updated_at", "decided_at",
+        "asker_json", "linked_ticket_id", "last_seq",
     ]
     assert [row[1] for row in _columns(db_path, "action_decision_events")] == [
         "id", "decision_id", "number", "action", "option_key", "option_label", "text", "note",

@@ -215,7 +215,12 @@ derived from the subject at creation that never changes afterwards.
     (leaving already-`drifted` anchors detached unless the exact original
     revision returns or, with prior baseline bytes, a unique in-place
     restoration occurs under the same heading). Text matching is used only as
-    a fallback for live anchors when no prior baseline exists. It records ONE `file_change_log` entry (`FC-<n>`: the file's
+    a fallback for live anchors when no prior baseline exists.
+    For C45 pages, moving an already anchored selection or block requires
+    unique evidence. A duplicate or missing passage leaves the original
+    subject intact and marks the anchor drifted. Exact revision and unique
+    same-heading restoration still apply, as do explicit list ordinals.
+    It records ONE `file_change_log` entry (`FC-<n>`: the file's
     modification time, a bounded unified diff of the affected lines,
     added/removed counts, the comments it moved; `author` only when actually
     known, never guessed), links each edited or drifted comment to it
@@ -636,7 +641,7 @@ and a capability never answers another thread (`invalid_capability`).
 | `comments.task_summaries` | `{task_ids}`, 1–200 stable task IDs | `{summaries: [{task_id, count, state, only_thread, latest}]}` for tasks with at least one thread |
 | `comments.decision_summaries` | `{decision_ids}`, 1–200 stable decision IDs | `{summaries: [{decision_id, count, open_threads, state, only_thread, latest}]}` for decisions with at least one thread |
 | `comments.reply_status` | `{}` | `{available: boolean, reason: string}` for the current listener |
-| `comments.threads_list` | `{subject? (key fields), project_id?, entry_limit? (1-100), thread_limit? (1-50), threads_before?}`, at least one filter | `{threads: [{thread, entries, entries_before}], threads_before, last_sent, subject_closed}`, newest first; `last_sent`: the agent of the newest accepted comment send, any thread (`{recipient, label, sent_at}` or null), a suggestion only; `subject_closed`: by a terminal task or decision subject, why no thread may start (see Discussion lifecycle), else null |
+| `comments.threads_list` | `{subject? (key fields), project_id?, surface_previews?, entry_limit? (1-100), thread_limit? (1-50), threads_before?}`, at least one filter | `{threads: [{thread, entries, entries_before}], threads_before, last_sent, subject_closed}`, newest first; `last_sent`: the agent of the newest accepted comment send, any thread (`{recipient, label, sent_at}` or null), a suggestion only; `subject_closed`: by a terminal task or decision subject, why no thread may start (see Discussion lifecycle), else null |
 | `comments.entries_list` | `{thread_id, before?, limit? (1-200)}` | `{thread_id, entries, before}` |
 | `comments.thread_open` | `{subject, title?, recipients?, expect_project_id?}` | `CommentThread` |
 | `comments.entry_append` | `{thread_id, kind, body, author?, metadata?}` | `CommentEntry` |
@@ -749,6 +754,9 @@ The `comments.review_open`, `review_content`, `review_note`, `review_edit`,
 `review_keep`, `review_remove`, `review_send_entry`, `review_record_save`,
 `review_suggestion_create`, `review_suggestion_set_status`, and
 `review_restore_version` verbs are exposed under `runtime.comments.review`.
+For the C47 mock-up hosts, `review_content` accepts `source_only: true` to
+resolve an existing file and version to its `source_hash` with an empty
+`data_url`. No HTML bytes cross the bridge. The default still returns content.
 Lens keeps the review in the profile database, stores immutable source bytes
 by hash (up to 50 MiB via streaming hash for `review_record_save`, 16 MiB for
 base64 IPC `review_content` / inline `review_restore_version` with a bounded
@@ -845,3 +853,11 @@ precedence. An explicit clear suppresses fallback. Otherwise a project
 page may contribute a header author as `page_author` before the existing
 mock-up fallback. The header is a suggested destination only. It never
 grants access. A Git writer label has no effect on comment routing.
+
+## Project surface previews
+
+With `surface_previews: true`, `comments.threads_list` requires a project ID and refuses a subject filter.
+It pages only that project's file, captured range and visual mark threads in existing cursor order.
+Each page item includes the thread, an empty entries list, the latest comment preview (at most 160 characters or null)
+and `is_project_page`, derived from the project's internal workspace and tracked Markdown path rules.
+No delivery records are fetched. Current ticket membership and decision groups continue through their own summary reads.

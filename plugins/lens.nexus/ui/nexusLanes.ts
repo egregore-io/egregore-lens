@@ -8,6 +8,81 @@ import type { PluginLanes } from "@/plugin/runtime/pluginLanes";
 export const NEXUS_FLEET_LANES = ["lens.nexus/agents", "lens.nexus/messages", "lens.nexus/link"] as const;
 export const NEXUS_TRANSCRIPTS_LANE = "lens.nexus/transcripts";
 
+export interface CompactSettledEvent {
+  clientCommandId: string;
+  ok?: boolean;
+  status: "done" | "refused" | "uncertain";
+  state?: string;
+  sessionId?: string;
+  agentId?: string;
+  error?: string;
+}
+
+const COMPACT_SETTLED_CACHE_MAX = 64;
+const compactSettledListeners = new Map<string, Set<(event: CompactSettledEvent) => void>>();
+const compactSettledRecent = new Map<string, CompactSettledEvent>();
+let activeAgentsLaneSubscriptions = 0;
+
+/** True when the renderer has an active acked subscription to `lens.nexus/agents`
+ * so compact settlement arrives by push instead of 250 ms polling. */
+export function isCompactPushLive(): boolean {
+  return activeAgentsLaneSubscriptions > 0;
+}
+
+export function emitCompactSettled(payload: unknown): boolean {
+  if (!payload || typeof payload !== "object") return false;
+  const rec = payload as Record<string, unknown>;
+  const cid = typeof rec.clientCommandId === "string" ? rec.clientCommandId.trim() : "";
+  const status = rec.status;
+  if (!cid || (status !== "done" && status !== "refused" && status !== "uncertain")) {
+    return false;
+  }
+  const event: CompactSettledEvent = {
+    clientCommandId: cid,
+    ok: rec.ok === true,
+    status,
+    ...(typeof rec.state === "string" ? { state: rec.state } : {}),
+    ...(typeof rec.sessionId === "string" ? { sessionId: rec.sessionId } : {}),
+    ...(typeof rec.agentId === "string" ? { agentId: rec.agentId } : {}),
+    ...(typeof rec.error === "string" ? { error: rec.error } : {}),
+  };
+  compactSettledRecent.delete(cid);
+  compactSettledRecent.set(cid, event);
+  while (compactSettledRecent.size > COMPACT_SETTLED_CACHE_MAX) {
+    const oldest = compactSettledRecent.keys().next().value;
+    if (oldest !== undefined) compactSettledRecent.delete(oldest);
+    else break;
+  }
+  const listeners = compactSettledListeners.get(cid);
+  if (listeners) {
+    for (const listener of [...listeners]) listener(event);
+  }
+  return true;
+}
+
+export function onCompactSettled(
+  clientCommandId: string,
+  listener: (event: CompactSettledEvent) => void,
+): () => void {
+  const cached = compactSettledRecent.get(clientCommandId);
+  if (cached) {
+    queueMicrotask(() => listener(cached));
+    return () => {};
+  }
+  let set = compactSettledListeners.get(clientCommandId);
+  if (!set) {
+    set = new Set();
+    compactSettledListeners.set(clientCommandId, set);
+  }
+  set.add(listener);
+  return () => {
+    const current = compactSettledListeners.get(clientCommandId);
+    if (!current) return;
+    current.delete(listener);
+    if (current.size === 0) compactSettledListeners.delete(clientCommandId);
+  };
+}
+
 export interface NexusLaneHandlers {
   /** The same event object the old `fleet` stream carried. */
   onFleet(event: unknown): void;
@@ -20,6 +95,7 @@ export interface NexusLaneHandlers {
 
 export function subscribeNexusLanes(lanes: PluginLanes, handlers: NexusLaneHandlers): () => void {
   let closed = false;
+  let countedAgentsLane = false;
   const subscriptions: { close(): void }[] = [];
   const attach = (lane: string, deliver: (payload: unknown) => void) => {
     lanes
@@ -29,13 +105,24 @@ export function subscribeNexusLanes(lanes: PluginLanes, handlers: NexusLaneHandl
           // T-1170 B2: the 64-watch capacity value lives on the link lane for the
           // debug view; it is not a fleet event.
           if (event.type === "hook-watch.capacity") return;
+          if (lane === "lens.nexus/agents" && event.type === "compact.settled") {
+            emitCompactSettled(event.payload);
+            return;
+          }
           deliver(event.payload);
         },
         { onGap: (reason) => handlers.onGap(lane, reason) },
       )
       .then((subscription) => {
-        if (closed) subscription.close();
-        else subscriptions.push(subscription);
+        if (closed) {
+          subscription.close();
+          return;
+        }
+        subscriptions.push(subscription);
+        if (lane === "lens.nexus/agents" && subscription.ack?.ok) {
+          countedAgentsLane = true;
+          activeAgentsLaneSubscriptions += 1;
+        }
         if (!subscription.ack?.ok) handlers.onError?.(lane, new Error(subscription.ack?.detail ?? `lane ${lane} refused`));
       })
       .catch((error: unknown) => handlers.onError?.(lane, error));
@@ -44,6 +131,10 @@ export function subscribeNexusLanes(lanes: PluginLanes, handlers: NexusLaneHandl
   attach(NEXUS_TRANSCRIPTS_LANE, handlers.onTranscript);
   return () => {
     closed = true;
+    if (countedAgentsLane) {
+      countedAgentsLane = false;
+      activeAgentsLaneSubscriptions = Math.max(0, activeAgentsLaneSubscriptions - 1);
+    }
     for (const subscription of subscriptions.splice(0)) subscription.close();
   };
 }

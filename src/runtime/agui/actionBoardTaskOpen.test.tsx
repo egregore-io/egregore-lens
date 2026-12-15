@@ -131,16 +131,17 @@ describe("the open task card", () => {
     });
   });
 
-  it("shows status and type below the title and priority, owner, age and Edit in the ticket frame", async () => {
+  it("shows status in the ticket header, type in Ticket details, and priority, owner, age and Edit in the ticket frame", async () => {
     const region = await openInPanel(TITLE);
     // The row stays a row, outlined as the open one; the whole title heads the ticket.
     expect(screen.getByRole("button", { name: opener(TITLE) }).getAttribute("data-selected")).toBe("true");
     expect(region.querySelector(".lens-board-detail-title")!.textContent).toBe(TITLE);
-    const meta = within(within(region).getAllByRole("group", { name: "Task details" })[0]);
-    expect(meta.getByRole("button", { name: "Change status: Todo" })).toBeTruthy();
-    expect(meta.getByTitle("Type: Feature").textContent).toContain("Feature");
+    const titleRow = within(region.querySelector<HTMLElement>(".lens-board-detail-header-row")!);
+    expect(titleRow.getByRole("button", { name: "Change status: Todo" })).toBeTruthy();
+    const details = within(within(region).getByRole("complementary", { name: "Ticket details" }));
+    expect(details.getByText(/Feature/)).toBeTruthy();
     const header = within(region.querySelector<HTMLElement>("[data-surface-frame-row]")!);
-    expect(header.getByTitle("high")).toBeTruthy();
+    expect(header.getByTitle("High")).toBeTruthy();
     expect(header.getByTitle("Owner: nimbus").textContent).toContain("nimbus");
     expect(header.getByTitle(/^Updated /)).toBeTruthy();
     expect(header.getByRole("button", { name: "Edit ticket" })).toBeTruthy();
@@ -330,6 +331,7 @@ describe("Move to Ideas from the ticket's own status menu", () => {
     globalActionBoardSelection.write("bare");
     companion();
     await flush();
+    fireEvent.click(screen.getByRole("button", { name: "Activity" }));
     fireEvent.click(screen.getByRole("button", { name: "update" }));
     const update = await screen.findByRole("textbox", { name: "Write an update" }) as HTMLInputElement;
     fireEvent.change(update, { target: { value: "Keep my progress update" } });
@@ -337,15 +339,57 @@ describe("Move to Ideas from the ticket's own status menu", () => {
     fireEvent.keyDown(screen.getByRole("button", { name: "Change status: Todo" }), { key: "Enter" });
     fireEvent.click(await screen.findByRole("menuitem", { name: "Move to Ideas" }));
     await flush();
+    // Move to Ideas refuses while an unsent Updates draft exists and preserves the typed text.
+    expect(screen.getByRole("alert").textContent).toContain("Not moved to Ideas");
     if (!globalActionBoardSelection.read()) {
       await act(async () => { globalActionBoardSelection.write("bare"); });
       await flush();
     }
     if (!screen.queryByRole("textbox", { name: "Write an update" })) {
-      fireEvent.click(screen.getByRole("button", { name: "update" }));
+      fireEvent.click(screen.getByRole("button", { name: "Activity" }));
+      if (!screen.queryByRole("textbox", { name: "Write an update" })) {
+        fireEvent.click(screen.getByRole("button", { name: "update" }));
+      }
     }
     const reopened = await screen.findByRole("textbox", { name: "Write an update" }) as HTMLInputElement;
     expect(reopened.value).toBe("Keep my progress update");
+  });
+
+  it("does not discard a hidden Activity Updates draft when moving to Ideas from Brief", async () => {
+    globalActionBoardSelection.write("bare");
+    companion();
+    await flush();
+    fireEvent.click(screen.getByRole("button", { name: "Activity" }));
+    fireEvent.click(screen.getByRole("button", { name: "update" }));
+    const update = await screen.findByRole("textbox", { name: "Write an update" }) as HTMLInputElement;
+    fireEvent.change(update, { target: { value: "Keep hidden tab draft" } });
+    // Switch back to Brief before triggering Move to Ideas from the status menu.
+    fireEvent.click(screen.getByRole("button", { name: "Brief" }));
+    fireEvent.keyDown(screen.getByRole("button", { name: "Change status: Todo" }), { key: "Enter" });
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Move to Ideas" }));
+    await flush();
+    expect(screen.getByRole("alert").textContent).toContain("Not moved to Ideas");
+    fireEvent.click(screen.getByRole("button", { name: "Activity" }));
+    const reopened = await screen.findByRole("textbox", { name: "Write an update" }) as HTMLInputElement;
+    expect(reopened.value).toBe("Keep hidden tab draft");
+  });
+
+  it("does not discard an unsent Held findings draft when moving to Ideas", async () => {
+    globalActionBoardSelection.write("bare");
+    companion();
+    await flush();
+    fireEvent.click(screen.getByRole("button", { name: "Activity" }));
+    fireEvent.click(screen.getByRole("button", { name: "update" }));
+    fireEvent.keyDown(screen.getByRole("button", { name: /^Update kind:/ }), { key: "Enter" });
+    fireEvent.click(await screen.findByRole("menuitem", { name: /Held/ }));
+    const findings = await screen.findByRole("textbox", { name: "Held findings" }) as HTMLInputElement;
+    fireEvent.change(findings, { target: { value: "Blocking selector bug" } });
+    fireEvent.keyDown(screen.getByRole("button", { name: "Change status: Todo" }), { key: "Enter" });
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Move to Ideas" }));
+    await flush();
+    expect(screen.getByRole("alert").textContent).toContain("Not moved to Ideas");
+    const reopened = await screen.findByRole("textbox", { name: "Held findings" }) as HTMLInputElement;
+    expect(reopened.value).toBe("Blocking selector bug");
   });
 
   it("does not discard an old Discussion reply hidden by a blank new-thread composer", async () => {
@@ -771,10 +815,12 @@ describe("the rest of the design", () => {
     expect(mark.textContent).toBe("1/2");
   });
 
-  it("draws the status as its ring on the meta line", async () => {
+  it("draws the status ring in the ticket identity beside the status chip", async () => {
     const region = await openInPanel(TITLE);
+    const identity = region.querySelector(".ticket-identity");
+    expect(identity?.querySelector("svg.lens-board-status-ring")).toBeTruthy();
     const chip = within(region).getByRole("button", { name: "Change status: Todo" });
-    expect(chip.querySelector("svg.lens-board-status-ring")).toBeTruthy();
+    expect(chip.querySelector(".lens-project-action-dot")).toBeTruthy();
   });
 
   it("on its own, shows the story first, with its subtasks done out of total", async () => {

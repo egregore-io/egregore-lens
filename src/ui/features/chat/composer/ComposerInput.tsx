@@ -3305,6 +3305,15 @@ function TelemetryUsageRing() {
                 ) : null}
               </div>
             ) : null}
+            {compactAction?.disabledReason ? (
+              <div
+                className="lens-composer-usage-note"
+                role="note"
+                data-testid="composer-context-compact-reason"
+              >
+                {compactAction.disabledReason}
+              </div>
+            ) : null}
           </div>
         </TooltipProvider>
       </PopoverContent>
@@ -3368,10 +3377,8 @@ function SubscriptionUsageRing() {
       }
     };
     refresh();
-    const id = window.setInterval(refresh, 60_000);
     return () => {
       cancelled = true;
-      window.clearInterval(id);
     };
   }, [episode, providerId, providerPort]);
 

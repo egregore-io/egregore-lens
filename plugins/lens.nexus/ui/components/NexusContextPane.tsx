@@ -7,7 +7,6 @@ import {
   isLivePresence,
   isRemoteMember,
   remoteNodeOf,
-  shortSession,
   visibleMembers,
 } from "../model";
 import type { SurfaceRenderProps } from "../plugin-api";
@@ -241,7 +240,6 @@ export function makeNexusContextPane(ui: NexusUi) {
                         {agentActivityLine(member)}
                       </span>}
                       <span className="nx-chat-choice-meta">
-                        <code>{shortSession(member.sessionId)}</code>
                         <HarnessBadge kind={member.agent} />
                       </span>
                     </span>

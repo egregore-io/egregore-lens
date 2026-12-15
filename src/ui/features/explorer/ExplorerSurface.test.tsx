@@ -120,7 +120,6 @@ vi.mock("@/stores/workbench/explorer", () => ({
       fileError: null,
       syncedPaths: new Set<string>(),
       readingPaths: new Set<string>(),
-      syncFileToContext: vi.fn(),
       removeFileFromContext: vi.fn(),
       openFile,
       selectOpenFile,

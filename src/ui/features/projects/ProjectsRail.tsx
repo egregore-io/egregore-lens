@@ -1,6 +1,17 @@
+import { WorkspaceRail } from "./rail/WorkspaceRail";
+import {
+  type ProjectRailSlotContribution,
+  paneFromLayoutSurface,
+  resolveExtensionRailSlot,
+} from "./projectRailSlots";
+import { listExtensionRailContributions } from "@/stores/extensions";
+import type { WorkbenchPane } from "@/ui/workbench/protocol";
 import { egregoreChatEnabled } from "@/lib/buildFeatures";
 import { usePhonePreview } from "@/lib/phoneHistory";
-import { MoreDrawerEdge, PhoneFilesGrip } from "@/ui/workbench/layout/PhoneFilesGrip";
+import {
+  MoreDrawerEdge,
+  PhoneFilesGrip,
+} from "@/ui/workbench/layout/PhoneFilesGrip";
 import {
   PROJECTS_CENTER_TITLE,
   projectsDashboardViewRef,
@@ -8,7 +19,13 @@ import {
 import type { DashboardPlace } from "@/ui/extensions/projects-dashboard/projectsDashboardSubView";
 import { useNavigationOptional } from "@/stores/workbench/navigation/NavigationProvider";
 import { ProjectsNeedsBadge } from "@/ui/extensions/projects-dashboard/ProjectsNeedsBadge";
-import { useEffect, useState, useSyncExternalStore } from "react";
+import {
+  useMemo,
+  type ReactNode,
+  useEffect,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import { createPortal } from "react-dom";
 import {
   listFooterRailSections,
@@ -20,18 +37,11 @@ import {
   ContextMenuContent,
   ContextMenuItem,
   ContextMenuTrigger,
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuSeparator,
-  DropdownMenuTrigger,
   Separator,
 } from "@/ui/design/primitives";
 import {
   BookOpen,
   Bot,
-  Check,
-  ChevronDown,
   ClipboardList,
   LayoutGrid,
   FilePenLine,
@@ -51,7 +61,10 @@ import {
 import { PromptDialog } from "@/ui/design/patterns";
 import { usePhoneLayout } from "@/ui/design/utils/phonePeek";
 import { useLayoutPort } from "@/stores/workbench/layout";
-import { requestNarrowRightRailHide, useNarrowRightRailStashed } from "@/stores/workbench/layout/narrowRightRail";
+import {
+  requestNarrowRightRailHide,
+  useNarrowRightRailStashed,
+} from "@/stores/workbench/layout/narrowRightRail";
 import { revealPhoneFiles } from "@/ui/workbench/routing/openWorkspaceFilesPane";
 import { openMockupInPane } from "@/ui/workbench/routing/openMockup";
 import { FILES_IN_CENTER_TITLE } from "@/ui/features/files/filesSurface";
@@ -69,7 +82,6 @@ import {
 import type { SurfaceInstance } from "@/ui/workbench/protocol/tiling";
 import {
   closeRailPeek,
-  getRailShellState,
   setRailDomain,
   setRailShellMode,
   useRailShell,
@@ -81,12 +93,9 @@ import {
   SessionProjectLinksProvider,
   useProjectLinkIndex,
 } from "./rail/projectLinkIndex";
-import { projectAccentStyle, projectIconForValue } from "./projectRailData";
+
 import { RailSpine } from "./RailSpine";
-import {
-  AgentsDomainPanel,
-  ExtensionsDomainPanel,
-} from "./RailDomainPanels";
+import { AgentsDomainPanel, ExtensionsDomainPanel } from "./RailDomainPanels";
 import type { PaneContributionRenderProps } from "@/ui/workbench/protocol";
 import type { LayoutPort } from "@/ports";
 import "./projects-rail.css";
@@ -101,9 +110,9 @@ const EDITOR_RAIL_PIN_KEY = "lens.rail.editor-pinned";
 
 function readEditorRailPin(): boolean {
   try {
-    return window.localStorage.getItem(EDITOR_RAIL_PIN_KEY) !== "false";
+    return window.localStorage.getItem(EDITOR_RAIL_PIN_KEY) === "true";
   } catch {
-    return true;
+    return false;
   }
 }
 
@@ -185,15 +194,15 @@ export function ProjectsRail({
   }, [shell.peek]);
   // Subscribe to extension registry mutations so enabling/disabling a plugin
   // (e.g. lens.cli-manager or lens.nexus) updates destinations & footer live.
-  useSyncExternalStore(
+  const registryRevision = useSyncExternalStore(
     subscribeRegisteredExtensions,
     registeredExtensionsRevision,
     registeredExtensionsRevision,
   );
-  const ActiveRailRender = rail.activeRailRender;
+  const [manual, select] = useState("workspace");
   const inlineRailSections = listInlineRailSections();
   const footerRailSections = listFooterRailSections();
-  const activeOwnerId = rail.activeRailSlot?.ownerId ?? null;
+
   const activeMainSurfaceId = layout.state.regions.main.activeSurfaceId;
   const activeMainSurface = activeMainSurfaceId
     ? layout.state.surfaces[activeMainSurfaceId]
@@ -214,21 +223,29 @@ export function ProjectsRail({
   const actionBoardActive =
     activeMainSurface?.kind === "extension" &&
     activeMainSurface.extensionId === "lens.action-board";
-  const cliManagerActive =
+  const nexusManagerActive =
     activeMainSurface?.kind === "extension" &&
-    activeMainSurface.extensionId === "lens.cli-manager";
-  const pluginsActive =
-    rail.activePaneContributionId === "extensions";
+    activeMainSurface.extensionId === "lens.nexus" &&
+    activeMainSurface.extensionSurfaceId === "nexus" &&
+    activeMainSurface.params?.view === "manager";
+  const pluginsActive = rail.activePaneContributionId === "extensions";
   const chatActive =
-    (egregoreChatEnabled && activeMainSurface?.kind === "chat") || nexusConversationActive;
+    (egregoreChatEnabled && activeMainSurface?.kind === "chat") ||
+    nexusConversationActive;
   // One Files pane (T-1019 files-v5a): the center shortcut is active whenever
   // that pane is the main surface, whichever sub-tab it shows.
   const editorActive = activeMainSurface?.kind === "files";
   const rightStashed = useNarrowRightRailStashed();
   const right = layout.state.regions.right;
-  const phoneSurfaceId = layout.state.floating?.find(o => o.ref.surfaceId === layout.state.activeSurfaceId)?.ref.surfaceId
-    ?? (!rightStashed && right?.mode === "open" && right.tree ? right.activeSurfaceId : activeMainSurfaceId);
-  const phoneFilesActive = !!phoneSurfaceId && layout.state.surfaces[phoneSurfaceId]?.kind === "files";
+  const phoneSurfaceId =
+    layout.state.floating?.find(
+      (o) => o.ref.surfaceId === layout.state.activeSurfaceId,
+    )?.ref.surfaceId ??
+    (!rightStashed && right?.mode === "open" && right.tree
+      ? right.activeSurfaceId
+      : activeMainSurfaceId);
+  const phoneFilesActive =
+    !!phoneSurfaceId && layout.state.surfaces[phoneSurfaceId]?.kind === "files";
 
   const projectsShortcut = rail.surfaces.find(
     (entry) =>
@@ -236,17 +253,13 @@ export function ProjectsRail({
       entry.surfaceId === "projects-dashboard",
   );
   const nexusShortcut = rail.surfaces.find(
-    (entry) =>
-      entry.ownerId === "lens.nexus" && entry.surfaceId === "nexus",
+    (entry) => entry.ownerId === "lens.nexus" && entry.surfaceId === "nexus",
   );
   const actionBoardShortcut = rail.surfaces.find(
     (entry) =>
       entry.ownerId === "lens.action-board" &&
       entry.surfaceId === "action-board",
   );
-  const cliManagerAvailable =
-    !registeredExtensionIsDisabled("lens.cli-manager") &&
-    Boolean(getExtensionSurface("lens.cli-manager", "cli-manager"));
   const nexusAvailable =
     !registeredExtensionIsDisabled("lens.nexus") &&
     Boolean(nexusShortcut || getExtensionSurface("lens.nexus", "nexus"));
@@ -254,19 +267,8 @@ export function ProjectsRail({
     !registeredExtensionIsDisabled("lens.action-board") &&
     Boolean(
       actionBoardShortcut ||
-        getExtensionSurface("lens.action-board", "action-board"),
+      getExtensionSurface("lens.action-board", "action-board"),
     );
-
-  // Keep domain synced with extension takeovers while preserving sessions default.
-  useEffect(() => {
-    if (projectsConsoleActive) {
-      setRailDomain("sessions");
-    } else if (activeOwnerId) {
-      setRailDomain(`ext:${activeOwnerId}`);
-    } else if (getRailShellState().domain.startsWith("ext:")) {
-      setRailDomain("sessions");
-    }
-  }, [activeOwnerId, projectsConsoleActive]);
 
   const collapseStep = () => {
     setRailShellMode(shell.mode === "expanded" ? "spine" : "expanded");
@@ -307,20 +309,25 @@ export function ProjectsRail({
 
   const openActionBoard = () => {
     finishNarrowNav();
-    rail.openRailSurface("lens.action-board", "action-board", {}, {
-      chrome: "main",
-      slot: "main",
-      title: "Action Board",
-    });
+    rail.openRailSurface(
+      "lens.action-board",
+      "action-board",
+      {},
+      {
+        chrome: "main",
+        slot: "main",
+        title: "Action Board",
+      },
+    );
   };
 
-  const openCliManager = () => {
+  const openNexusManager = () => {
     finishNarrowNav();
     rail.openRailSurface(
-      "lens.cli-manager",
-      "cli-manager",
-      { section: "accounts" },
-      { chrome: "main", slot: "main", title: "CLI Manager" },
+      "lens.nexus",
+      "nexus",
+      { view: "manager", section: "accounts" },
+      { chrome: "main", slot: "main", title: "Nexus Manager" },
     );
   };
 
@@ -358,9 +365,9 @@ export function ProjectsRail({
   const activeProject =
     rail.activeProjectRailScope?.project ??
     (projectsConsoleActive
-      ? rail.projects.find(
+      ? (rail.projects.find(
           (p) => p.id === projectDashboardProjectId(activeMainSurface),
-        ) ?? null
+        ) ?? null)
       : null);
 
   const activeSpineDestination = projectsConsoleActive
@@ -375,7 +382,7 @@ export function ProjectsRail({
             ? "chat"
             : "other";
 
-  const renderProjectsSections = () => (
+  const renderProjectsSections = (home = false, sessions = false) => (
     <ProjectsRailSections
       bands={["sessions"]}
       homePaneId={activeMainSurfaceId}
@@ -417,7 +424,7 @@ export function ProjectsRail({
       onTogglePin={rail.togglePin}
       pinnedOpen={rail.pinnedOpen}
       pinnedSessions={rail.pinnedSessions}
-      projectRailScope={rail.activeProjectRailScope}
+      projectRailScope={sessions ? null : rail.activeProjectRailScope}
       profileGroups={rail.profileGroups}
       projectGroups={rail.projectGroups}
       projectNameById={rail.projectNameById}
@@ -425,7 +432,7 @@ export function ProjectsRail({
       projectsError={rail.projectsError}
       projectsLoading={rail.projectsLoading}
       projectsOpen={rail.projectsOpen}
-      projectsHomeActive={rail.projectsHomeActive}
+      projectsHomeActive={!sessions && (home || rail.projectsHomeActive)}
       runningOpen={rail.runningOpen}
       runningSessions={rail.runningSessions}
       sessionSectionSessions={rail.sessionSectionSessions}
@@ -445,7 +452,10 @@ export function ProjectsRail({
     />
   );
 
-  const renderPeekDomain = (domain: typeof shell.domain) => {
+  const renderPeekDomain = (
+    domain: typeof shell.domain,
+    workspaceSection?: string,
+  ) => {
     if (domain === "agents") {
       return (
         <AgentsDomainPanel
@@ -460,12 +470,14 @@ export function ProjectsRail({
     if (domain === "extensions") {
       return (
         <ExtensionsDomainPanel
+          phone={phone}
           pinnedSurfaces={rail.pinnedSurfaces}
           groupedSurfaces={rail.groupedSurfaces}
           activeSurfaceKey={rail.activeSurfaceKey}
-          onOpenSurface={(ownerId, surfaceId) =>
-            rail.openRailSurface(ownerId, surfaceId)
-          }
+          onOpenSurface={(ownerId, surfaceId) => {
+            if (phone) finishNarrowNav();
+            rail.openRailSurface(ownerId, surfaceId);
+          }}
           onTogglePin={rail.toggleExtensionPin}
           onOpenCatalog={openPluginsCatalog}
         />
@@ -491,7 +503,21 @@ export function ProjectsRail({
                   data-rail-inline-section={contribution.id}
                 >
                   <SectionRender
-                    activePane={null as never}
+                    activePane={
+                      workspaceSection
+                        ? ({
+                            id: contribution.id,
+                            slot: "main",
+                            chrome: "main",
+                            active: false,
+                            title: contribution.label,
+                            kind: "extension",
+                            extensionId: extension.id,
+                            surfaceId: contribution.surfaceId,
+                            params: { workspaceSection },
+                          } as WorkbenchPane)
+                        : (null as never)
+                    }
                     contribution={contribution}
                     contract={null as never}
                     extension={extension}
@@ -503,7 +529,8 @@ export function ProjectsRail({
         );
       }
     }
-    if (domain === "ext:lens.nexus") return <div className="lens-rail-meta">Nexus unavailable</div>;
+    if (domain === "ext:lens.nexus")
+      return <div className="lens-rail-meta">Nexus unavailable</div>;
     return (
       <div className="lens-rail-domain-panel" data-rail-domain="sessions">
         {renderProjectsSections()}
@@ -514,7 +541,9 @@ export function ProjectsRail({
   const renderWorkspaceDoors = () => {
     const nerveTargetProjectId =
       activeProject?.id ?? rail.projects[0]?.id ?? null;
-    const filesActive = phone ? phoneFilesActive : activeMainSurface?.kind === "files" && !editorActive;
+    const filesActive = phone
+      ? phoneFilesActive
+      : activeMainSurface?.kind === "files" && !editorActive;
     const browserActive = activeMainSurface?.kind === "browser";
     const jobsActive =
       nexusActive && activeMainSurface?.params?.view === "loops";
@@ -525,7 +554,7 @@ export function ProjectsRail({
         aria-label="Workspace"
         data-rail-band="workspace"
       >
-        <div className="lens-rl-section-label">Workspace</div>
+        {!phone && <div className="lens-rl-section-label">Workspace</div>}
         <button
           type="button"
           className="lens-rl-row"
@@ -548,10 +577,14 @@ export function ProjectsRail({
           <span className="lens-rl-row-txt">Files</span>
         </button>
         {phone && (
-          <button type="button" className="lens-rl-row" onClick={() => {
-            finishNarrowNav();
-            openMockupInPane(null);
-          }}>
+          <button
+            type="button"
+            className="lens-rl-row"
+            onClick={() => {
+              finishNarrowNav();
+              openMockupInPane(null);
+            }}
+          >
             <LayoutGrid className="lens-rail-icon-sm" aria-hidden="true" />
             <span className="lens-rl-row-txt">Mock-ups</span>
           </button>
@@ -579,15 +612,15 @@ export function ProjectsRail({
             <span className="lens-rl-row-txt">Jobs</span>
           </button>
         ) : null}
-        {cliManagerAvailable ? (
+        {nexusAvailable ? (
           <button
             type="button"
-            className={`lens-rl-row${cliManagerActive ? " is-active" : ""}`}
-            aria-current={cliManagerActive ? "page" : undefined}
-            onClick={openCliManager}
+            className={`lens-rl-row${nexusManagerActive ? " is-active" : ""}`}
+            aria-current={nexusManagerActive ? "page" : undefined}
+            onClick={openNexusManager}
           >
             <Terminal className="lens-rail-icon-sm" aria-hidden="true" />
-            <span className="lens-rl-row-txt">CLI Manager</span>
+            <span className="lens-rl-row-txt">Nexus Manager</span>
           </button>
         ) : null}
         <button
@@ -611,25 +644,7 @@ export function ProjectsRail({
     );
   };
 
-  const renderMergedMiddle = () => {
-    if (rail.activeRailSlot && ActiveRailRender) {
-      return (
-        <div
-          className="lens-rail-domain-panel"
-          data-rail-takeover-slot={rail.activeRailSlot.id}
-        >
-          <ActiveRailRender
-            addProjectFolder={rail.addRailProjectFolder}
-            contract={railContract}
-            createProject={rail.handleOpenCreateProject}
-            newChatInProject={rail.startNewRailProjectChat}
-            openSurface={rail.openRailSurface}
-            projects={rail.projects}
-          />
-        </div>
-      );
-    }
-
+  const projectTab = () => {
     if (rail.activeProjectRailScope) {
       return (
         <div className="lens-rail-domain-panel" data-rail-domain="sessions">
@@ -659,48 +674,74 @@ export function ProjectsRail({
       );
     }
 
-    if (rail.projectsHomeActive) {
-      return (
-        <div className="lens-rail-domain-panel" data-rail-domain="sessions">
-          {renderProjectsSections()}
-        </div>
-      );
-    }
-
-    return (
-      <div
-        className="lens-rail-domain-panel lens-rl-default-body"
-        data-rail-domain="sessions"
-      >
-        {inlineRailSections.length > 0 ? (
-          <div
-            className="lens-rl-inline-sections"
-            data-rail-band="inline-extension-sections"
-          >
-            {inlineRailSections.map(({ extension, rail: contribution }) => {
-              const SectionRender = contribution.Render;
-              return (
-                <div
-                  key={`inline:${extension.id}:${contribution.id}`}
-                  className="lens-rail-inline-host"
-                  data-rail-inline-section={contribution.id}
-                >
-                  <SectionRender
-                    activePane={null as never}
-                    contribution={contribution}
-                    contract={null as never}
-                    extension={extension}
-                  />
-                </div>
-              );
-            })}
-          </div>
-        ) : null}
-        {renderProjectsSections()}
-        {!phone && renderWorkspaceDoors()}
-      </div>
-    );
+    return renderProjectsSections(true);
   };
+  const slots = useMemo(() => {
+    const entries = listExtensionRailContributions();
+    const main = paneFromLayoutSurface(activeMainSurface);
+    const result = new Map<string, ProjectRailSlotContribution>();
+    for (const { extension, rail: entry } of entries) {
+      if (entry.placement === "section" || entry.placement === "footer")
+        continue;
+      const pane =
+        main?.extensionId === extension.id
+          ? main
+          : ({
+              id: entry.id,
+              kind: "extension",
+              extensionId: extension.id,
+              surfaceId: entry.surfaceId,
+              params: {},
+            } as WorkbenchPane);
+      const slot = resolveExtensionRailSlot(pane, entries);
+      if (slot) result.set(extension.id, slot);
+    }
+    return result;
+  }, [activeMainSurface, registryRevision]);
+  const plugins = new Map<string, { label: string; content: ReactNode }>();
+  if (nexusAvailable)
+    plugins.set("lens.nexus", {
+      label: "Nexus",
+      content: renderPeekDomain("ext:lens.nexus"),
+    });
+  for (const [id, slot] of slots) {
+    const Render = slot.Render;
+    plugins.set(id, {
+      label: slot.label,
+      content: (
+        <div
+          className="lens-rail-domain-panel"
+          data-rail-takeover-slot={slot.id}
+        >
+          <Render
+            addProjectFolder={rail.addRailProjectFolder}
+            contract={railContract}
+            createProject={rail.handleOpenCreateProject}
+            newChatInProject={rail.startNewRailProjectChat}
+            openSurface={rail.openRailSurface}
+            projects={rail.projects}
+          />
+        </div>
+      ),
+    });
+  }
+  plugins.set("lens.projects", { label: "Projects", content: projectTab() });
+  for (const { extension, rail: section } of inlineRailSections) {
+    if (!plugins.has(extension.id))
+      plugins.set(extension.id, {
+        label: section.label,
+        content: renderPeekDomain(`ext:${extension.id}`),
+      });
+  }
+  if (egregoreChatEnabled)
+    plugins.set("chat", {
+      label: "Sessions",
+      content: renderProjectsSections(false, true),
+    });
+  plugins.set("plugins", {
+    label: "Plugins",
+    content: renderPeekDomain("extensions"),
+  });
 
   return (
     <SessionProjectLinksProvider
@@ -710,397 +751,473 @@ export function ProjectsRail({
         currentProjectId: rail.activeProjectRailScope?.project.id ?? null,
       }}
     >
-    {document.documentElement.dataset.lensMobile && createPortal(
-      <nav className="lens-phone-nav" aria-label="Workspace" data-narrow-rail-control="">
-        <button aria-current={(shell.peek ? phoneChats : !phoneFilesActive && (chatActive || nexusActive)) ? "page" : undefined}
-          onClick={() => {
-            if (leftDrawer && phoneChats) return closeRailPeek();
-            setPhoneChats(true);
-            setRailShellMode("expanded");
-          }}>
-          <MessageSquare />Chats
-        </button>
-        {actionBoardAvailable && <button aria-current={!shell.peek && !phoneFilesActive && actionBoardActive ? "page" : undefined}
-          onClick={() => { requestNarrowRightRailHide(); openActionBoard(); }}>
-          <ClipboardList />Board
-        </button>}
-        <button aria-current={!shell.peek && !phoneFilesActive && projectsConsoleActive ? "page" : undefined}
-          onClick={() => { requestNarrowRightRailHide(); openProjectsCenter(null); }}>
-          <FolderKanban />Projects
-        </button>
-        <button aria-expanded={!!leftDrawer && !phoneChats} onClick={leftDrawer && !phoneChats ? closeRailPeek : showMore}><LayoutGrid />More</button>
-      </nav>, document.body)}
-    {phone && !shell.peek && createPortal(<MoreDrawerEdge open={showMore} />, document.body)}
-    {leftDrawer && createPortal(<div className="lens-more-scrim" data-narrow-rail-control="" onClick={closeRailPeek} />, document.body)}
-    <div
-      className="lens-projects-rail lens-rail-root lens-rail-shell"
-      data-phone-more-drawer={leftDrawer || undefined}
-      data-rail-mode={shell.mode}
-    >
-      {leftDrawer && <PhoneFilesGrip title={phoneChats ? "Workspace" : "More"} onClose={closeRailPeek} />}
-      {shell.mode === "spine" ? (
-        <RailSpine
-          shell={shell}
-          pinned={rail.pinnedSurfaces}
-          activeDestination={activeSpineDestination}
-          editor={!phone && editorPinned ? { active: editorActive, open: openEditor } : undefined}
-          ready={rail.ready}
-          projects={{
-            entry: projectsShortcut,
-            active: projectsConsoleActive,
-            renderCount: (render) => (
-              <ProjectsNeedsBadge
-                homePaneId={rail.projectsHomeActive ? activeMainSurfaceId : null}
-                projects={rail.projects}
-                projectsInventoryWitness={rail.projectsInventoryWitness}
-                sessions={
-                  rail.sessionsLoading || rail.sessionsError
-                    ? null
-                    : rail.sessions
-                }
-              >
-                {render}
-              </ProjectsNeedsBadge>
-            ),
-            open: () => openProjectsCenter(null),
-          }}
-          nexus={
-            nexusAvailable
-              ? {
-                  entry: nexusShortcut ?? {
-                    Icon: Network,
-                    id: "extension:lens.nexus:nexus",
-                    label: "Nexus",
-                    ownerId: "lens.nexus",
-                    ownerKind: "extension",
-                    surfaceId: "nexus",
-                  },
-                  active: nexusActive,
-                  open: () => openNexusDashboard(),
-                }
-              : undefined
-          }
-          actionBoard={
-            actionBoardAvailable
-              ? {
-                  entry: actionBoardShortcut ?? {
-                    Icon: ClipboardList,
-                    id: "extension:lens.action-board:action-board",
-                    label: "Action Board",
-                    ownerId: "lens.action-board",
-                    ownerKind: "extension",
-                    surfaceId: "action-board",
-                  },
-                  active: actionBoardActive,
-                  open: openActionBoard,
-                }
-              : undefined
-          }
-          renderPeek={(domain) => (
-            <div className="lens-rail-peek">{renderPeekDomain(domain)}</div>
-          )}
-          onOpenChat={openChat}
-          onNewChat={() => {
-            finishNarrowNav();
-            rail.startNewChat(null);
-          }}
-          onOpenPlugins={openPluginsCatalog}
-          onOpenPinned={(entry) => {
-            finishNarrowNav();
-            setRailDomain(`ext:${entry.ownerId}`);
-            setRailShellMode("expanded");
-            rail.openRailSurface(entry.ownerId, entry.surfaceId);
-          }}
-          onOpenSettings={() => {
-            finishNarrowNav();
-            rail.openSettingsPage();
-          }}
-          onExpand={collapseStep}
-        />
-      ) : (
-        <aside className="lens-rail-merged" data-testid="merged-rail" data-phone-chats={phoneChats || undefined}>
-          {/* Header: Project switcher + Search (Ctrl+K) + Collapse (Ctrl+B) */}
-          <div className="lens-rl-head">
-            <DropdownMenu>
-              <DropdownMenuTrigger asChild>
-                <button
-                  type="button"
-                  className="lens-rl-proj"
-                  title="Switch project"
-                  aria-label="Switch project"
-                >
-                  <span className="lens-rl-sigil" aria-hidden="true" />
-                  <span className="lens-rl-proj-name">
-                    {activeProject?.name ??
-                      rail.projects[0]?.name ??
-                      "Projects"}
-                  </span>
-                  <ChevronDown
-                    className="lens-rail-icon-xs lens-rl-proj-chev"
-                    aria-hidden="true"
-                  />
-                </button>
-              </DropdownMenuTrigger>
-              <DropdownMenuContent
-                align="start"
-                className="lens-rl-proj-menu"
-              >
-                {rail.projects.map((project) => {
-                  const Icon = projectIconForValue(project.icon);
-                  const isCurrent = activeProject?.id === project.id;
-                  return (
-                    <DropdownMenuItem
-                      key={project.id}
-                      onSelect={() => openProjectsCenter(project.id)}
-                    >
-                      <Icon
-                        className="lens-rail-icon-sm"
-                        style={projectAccentStyle(project)}
-                        aria-hidden="true"
-                      />
-                      <span className="lens-rl-row-txt">{project.name}</span>
-                      {isCurrent ? (
-                        <Check
-                          className="lens-rail-icon-xs"
-                          aria-hidden="true"
-                        />
-                      ) : null}
-                    </DropdownMenuItem>
-                  );
-                })}
-                {rail.projects.length > 0 ? <DropdownMenuSeparator /> : null}
-                <DropdownMenuItem onSelect={() => openProjectsCenter(null)}>
-                  <FolderKanban
-                    className="lens-rail-icon-sm"
-                    aria-hidden="true"
-                  />
-                  <span>All projects</span>
-                </DropdownMenuItem>
-                <DropdownMenuItem onSelect={rail.handleOpenCreateProject}>
-                  <Plus className="lens-rail-icon-sm" aria-hidden="true" />
-                  <span>New project…</span>
-                </DropdownMenuItem>
-              </DropdownMenuContent>
-            </DropdownMenu>
+      {document.documentElement.dataset.lensMobile &&
+        createPortal(
+          <nav
+            className="lens-phone-nav"
+            aria-label="Workspace"
+            data-narrow-rail-control=""
+          >
             <button
-              type="button"
-              className="lens-rl-ib"
-              title="Search (Ctrl+K)"
-              aria-label="Search"
-              onClick={rail.openCommandPalette}
-            >
-              <Search className="lens-rail-icon-sm" aria-hidden="true" />
-            </button>
-            <button
-              type="button"
-              className="lens-rl-ib"
-              title="Collapse to icons (Ctrl+B)"
-              aria-label="Collapse rail"
-              onClick={collapseStep}
-            >
-              <PanelLeftClose
-                className="lens-rail-icon-sm"
-                aria-hidden="true"
-              />
-            </button>
-          </div>
-
-          {/* Editor is a primary door even when project context replaces the Workspace band. */}
-          <nav className="lens-rl-nav" aria-label="Primary">
-            <ProjectsNeedsBadge
-              homePaneId={rail.projectsHomeActive ? activeMainSurfaceId : null}
-              projects={rail.projects}
-              projectsInventoryWitness={rail.projectsInventoryWitness}
-              sessions={
-                rail.sessionsLoading || rail.sessionsError
-                  ? null
-                  : rail.sessions
+              aria-current={
+                (
+                  shell.peek
+                    ? phoneChats
+                    : !phoneFilesActive && (chatActive || nexusActive)
+                )
+                  ? "page"
+                  : undefined
               }
+              onClick={() => {
+                if (leftDrawer && phoneChats) return closeRailPeek();
+                setPhoneChats(true);
+                setRailShellMode("expanded");
+              }}
             >
-              {(count) => (
-                <button
-                  type="button"
-                  className={`lens-rl-row lens-rl-nav-row${
-                    projectsConsoleActive ? " is-active" : ""
-                  }`}
-                  aria-current={projectsConsoleActive ? "page" : undefined}
-                  aria-description={
-                    count
-                      ? `${count} need${count === 1 ? "s" : ""} you`
-                      : undefined
-                  }
-                  onClick={() => openProjectsCenter(null)}
-                >
-                  <FolderKanban
-                    className="lens-rail-icon-sm"
-                    aria-hidden="true"
-                  />
-                  <span className="lens-rl-row-txt">Projects</span>
-                  {count > 0 ? (
-                    <span className="lens-rl-hot" aria-hidden="true">
-                      {count}
-                    </span>
-                  ) : null}
-                </button>
-              )}
-            </ProjectsNeedsBadge>
-            {egregoreChatEnabled && <button
-              type="button"
-              className={`lens-rl-row lens-rl-nav-row${
-                chatActive ? " is-active" : ""
-              }`}
-              aria-current={chatActive ? "page" : undefined}
-              onClick={openChat}
-            >
-              <MessageSquare
-                className="lens-rail-icon-sm"
-                aria-hidden="true"
-              />
-              <span className="lens-rl-row-txt">Chat</span>
-            </button>}
-            {!phone && <ContextMenu>
-              <ContextMenuTrigger asChild>
-                <button
-                  type="button"
-                  className={`lens-rl-row lens-rl-nav-row${editorActive ? " is-active" : ""}`}
-                  aria-current={editorActive ? "page" : undefined}
-                  onClick={openEditor}
-                >
-                  <FilePenLine className="lens-rail-icon-sm" aria-hidden="true" />
-                  <span className="lens-rl-row-txt">{FILES_IN_CENTER_TITLE}</span>
-                </button>
-              </ContextMenuTrigger>
-              <ContextMenuContent>
-                <ContextMenuItem onSelect={toggleEditorPin}>
-                  {editorPinned ? "Unpin from collapsed rail" : "Pin to collapsed rail"}
-                </ContextMenuItem>
-              </ContextMenuContent>
-            </ContextMenu>}
-            {nexusAvailable ? (
-              <button
-                type="button"
-                className={`lens-rl-row lens-rl-nav-row${
-                  nexusActive ? " is-active" : ""
-                }`}
-                aria-current={nexusActive ? "page" : undefined}
-                onClick={() => openNexusDashboard()}
-              >
-                <Network className="lens-rail-icon-sm" aria-hidden="true" />
-                <span className="lens-rl-row-txt">Nexus</span>
-              </button>
-            ) : null}
-            {actionBoardAvailable ? (
-              <button
-                type="button"
-                className={`lens-rl-row lens-rl-nav-row${
-                  actionBoardActive ? " is-active" : ""
-                }`}
-                aria-current={actionBoardActive ? "page" : undefined}
-                onClick={openActionBoard}
-              >
-                <ClipboardList
-                  className="lens-rail-icon-sm"
-                  aria-hidden="true"
-                />
-                <span className="lens-rl-row-txt">Action Board</span>
-              </button>
-            ) : null}
-            <button
-              type="button"
-              className={`lens-rl-row lens-rl-nav-row${
-                pluginsActive ? " is-active" : ""
-              }`}
-              aria-current={pluginsActive ? "page" : undefined}
-              onClick={openPluginsCatalog}
-            >
-              <Puzzle className="lens-rail-icon-sm" aria-hidden="true" />
-              <span className="lens-rl-row-txt">Plugins</span>
+              <MessageSquare />
+              Chats
             </button>
-          </nav>
-
-          {/* Middle scrollable region */}
-          <div className="lens-rl-body">
-            {phoneChats ? renderPeekDomain("ext:lens.nexus") : (
-              <>
-                {phone && renderWorkspaceDoors()}
-                {renderMergedMiddle()}
-              </>
-            )}
-          </div>
-
-          {/* Sticky footer: generic footer plugin seat + Settings row */}
-          <div className="lens-rl-foot" data-rail-band="footer">
-            {footerRailSections.length > 0 ? (
-              <div
-                className="lens-rl-footer-plugins"
-                data-rail-footer-seat="true"
-              >
-                {footerRailSections.map(({ extension, rail: contribution }) => {
-                  const FooterRender = contribution.Render;
-                  return (
-                    <div
-                      key={`footer:${extension.id}:${contribution.id}`}
-                      data-rail-footer-plugin={extension.id}
-                      data-rail-footer-id={contribution.id}
-                    >
-                      <FooterRender
-                        activePane={null as never}
-                        contribution={contribution}
-                        contract={null as never}
-                        extension={extension}
-                      />
-                    </div>
-                  );
-                })}
-              </div>
-            ) : null}
-            <div className="lens-rl-foot-row">
+            {actionBoardAvailable && (
               <button
-                type="button"
-                className="lens-rl-row lens-rl-nav-row"
-                title="Settings (Ctrl+,)"
+                aria-current={
+                  !shell.peek && !phoneFilesActive && actionBoardActive
+                    ? "page"
+                    : undefined
+                }
                 onClick={() => {
-                  finishNarrowNav();
-                  rail.openSettingsPage();
+                  requestNarrowRightRailHide();
+                  openActionBoard();
                 }}
               >
-                <Settings className="lens-rail-icon-sm" aria-hidden="true" />
-                <span className="lens-rl-row-txt">Settings</span>
-                <kbd className="lens-rl-kbd" aria-hidden="true">Ctrl+,</kbd>
+                <ClipboardList />
+                Board
               </button>
-            </div>
-          </div>
-        </aside>
-      )}
+            )}
+            <button
+              aria-current={
+                !shell.peek && !phoneFilesActive && projectsConsoleActive
+                  ? "page"
+                  : undefined
+              }
+              onClick={() => {
+                requestNarrowRightRailHide();
+                openProjectsCenter(null);
+              }}
+            >
+              <FolderKanban />
+              Projects
+            </button>
+            <button
+              aria-expanded={!!leftDrawer && !phoneChats}
+              onClick={leftDrawer && !phoneChats ? closeRailPeek : showMore}
+            >
+              <LayoutGrid />
+              More
+            </button>
+          </nav>,
+          document.body,
+        )}
+      {phone &&
+        !shell.peek &&
+        createPortal(<MoreDrawerEdge open={showMore} />, document.body)}
+      {leftDrawer &&
+        createPortal(
+          <div
+            className="lens-more-scrim"
+            data-narrow-rail-control=""
+            onClick={closeRailPeek}
+          />,
+          document.body,
+        )}
+      <div
+        className="lens-projects-rail lens-rail-root lens-rail-shell"
+        data-phone-more-drawer={leftDrawer || undefined}
+        data-rail-mode={shell.mode}
+      >
+        {shell.mode === "spine" ? (
+          <RailSpine
+            shell={shell}
+            pinned={rail.pinnedSurfaces}
+            activeDestination={activeSpineDestination}
+            editor={
+              !phone && editorPinned
+                ? { active: editorActive, open: openEditor }
+                : undefined
+            }
+            ready={rail.ready}
+            projects={{
+              entry: projectsShortcut,
+              active: projectsConsoleActive,
+              renderCount: (render) => (
+                <ProjectsNeedsBadge
+                  homePaneId={
+                    rail.projectsHomeActive ? activeMainSurfaceId : null
+                  }
+                  projects={rail.projects}
+                  projectsInventoryWitness={rail.projectsInventoryWitness}
+                  sessions={
+                    rail.sessionsLoading || rail.sessionsError
+                      ? null
+                      : rail.sessions
+                  }
+                >
+                  {render}
+                </ProjectsNeedsBadge>
+              ),
+              open: () => openProjectsCenter(null),
+            }}
+            nexus={
+              nexusAvailable
+                ? {
+                    entry: nexusShortcut ?? {
+                      Icon: Network,
+                      id: "extension:lens.nexus:nexus",
+                      label: "Nexus",
+                      ownerId: "lens.nexus",
+                      ownerKind: "extension",
+                      surfaceId: "nexus",
+                    },
+                    active: nexusActive,
+                    open: () => openNexusDashboard(),
+                  }
+                : undefined
+            }
+            actionBoard={
+              actionBoardAvailable
+                ? {
+                    entry: actionBoardShortcut ?? {
+                      Icon: ClipboardList,
+                      id: "extension:lens.action-board:action-board",
+                      label: "Action Board",
+                      ownerId: "lens.action-board",
+                      ownerKind: "extension",
+                      surfaceId: "action-board",
+                    },
+                    active: actionBoardActive,
+                    open: openActionBoard,
+                  }
+                : undefined
+            }
+            renderPeek={(domain) => (
+              <div className="lens-rail-peek">{renderPeekDomain(domain)}</div>
+            )}
+            onOpenChat={openChat}
+            onNewChat={() => {
+              finishNarrowNav();
+              rail.startNewChat(null);
+            }}
+            onOpenPlugins={openPluginsCatalog}
+            onOpenPinned={(entry) => {
+              finishNarrowNav();
+              setRailDomain(`ext:${entry.ownerId}`);
+              select(entry.ownerId);
+              setRailShellMode("expanded");
+              rail.openRailSurface(entry.ownerId, entry.surfaceId);
+            }}
+            onOpenSettings={() => {
+              finishNarrowNav();
+              rail.openSettingsPage();
+            }}
+            onExpand={collapseStep}
+          />
+        ) : phoneChats ? (
+          <>
+            {leftDrawer && (
+              <PhoneFilesGrip title="Chats" onClose={closeRailPeek} />
+            )}
+            <aside
+              className="lens-rail-merged"
+              data-testid="merged-rail"
+              data-phone-chats
+            >
+              <div className="lens-ws-body">
+                {renderPeekDomain("ext:lens.nexus")}
+              </div>
+            </aside>
+          </>
+        ) : (
+          <WorkspaceRail
+            drawer={
+              leftDrawer
+                ? {
+                    close: closeRailPeek,
+                    search: () => {
+                      finishNarrowNav();
+                      rail.openCommandPalette();
+                    },
+                    settings: () => {
+                      finishNarrowNav();
+                      rail.openSettingsPage();
+                    },
+                  }
+                : undefined
+            }
+            desktopHead={
+              <div className="lens-rl-head">
+                <span className="lens-rl-sigil" aria-hidden="true" />
+                <strong>Lens</strong>
+                <button
+                  type="button"
+                  className="lens-rl-ib"
+                  title="Search (Ctrl+K)"
+                  aria-label="Search"
+                  onClick={rail.openCommandPalette}
+                >
+                  <Search className="lens-rail-icon-sm" aria-hidden="true" />
+                </button>
+                <button
+                  type="button"
+                  className="lens-rl-ib"
+                  title="Collapse to icons (Ctrl+B)"
+                  aria-label="Collapse rail"
+                  onClick={collapseStep}
+                >
+                  <PanelLeftClose
+                    className="lens-rail-icon-sm"
+                    aria-hidden="true"
+                  />
+                </button>
+              </div>
+            }
+            manual={manual}
+            select={select}
+            layout={layout}
+            plugins={plugins}
+            board={actionBoardAvailable}
+            finish={finishNarrowNav}
+            compact={
+              inlineRailSections.some((e) => e.extension.id === "lens.nexus")
+                ? (section) => renderPeekDomain("ext:lens.nexus", section)
+                : undefined
+            }
+            launcher={
+              <>
+                <nav className={phone ? "lens-ws-destinations" : "lens-rl-nav"} aria-label="Primary">
+                  <ProjectsNeedsBadge
+                    homePaneId={
+                      rail.projectsHomeActive ? activeMainSurfaceId : null
+                    }
+                    projects={rail.projects}
+                    projectsInventoryWitness={rail.projectsInventoryWitness}
+                    sessions={
+                      rail.sessionsLoading || rail.sessionsError
+                        ? null
+                        : rail.sessions
+                    }
+                  >
+                    {(count) => (
+                      <button
+                        type="button"
+                        className={`lens-rl-row lens-rl-nav-row${
+                          projectsConsoleActive ? " is-active" : ""
+                        }`}
+                        aria-current={
+                          projectsConsoleActive ? "page" : undefined
+                        }
+                        aria-description={
+                          count
+                            ? `${count} need${count === 1 ? "s" : ""} you`
+                            : undefined
+                        }
+                        onClick={() => openProjectsCenter(null)}
+                      >
+                        <FolderKanban
+                          className="lens-rail-icon-sm"
+                          aria-hidden="true"
+                        />
+                        <span className="lens-rl-row-txt">Projects</span>
+                        {count > 0 ? (
+                          <span className="lens-rl-hot" aria-hidden="true">
+                            {count}
+                          </span>
+                        ) : null}
+                      </button>
+                    )}
+                  </ProjectsNeedsBadge>
+                  {egregoreChatEnabled && (
+                    <button
+                      type="button"
+                      className={`lens-rl-row lens-rl-nav-row${
+                        chatActive ? " is-active" : ""
+                      }`}
+                      aria-current={chatActive ? "page" : undefined}
+                      onClick={openChat}
+                    >
+                      <MessageSquare
+                        className="lens-rail-icon-sm"
+                        aria-hidden="true"
+                      />
+                      <span className="lens-rl-row-txt">Chat</span>
+                    </button>
+                  )}
+                  {!phone && (
+                    <ContextMenu>
+                      <ContextMenuTrigger asChild>
+                        <button
+                          type="button"
+                          className={`lens-rl-row lens-rl-nav-row${editorActive ? " is-active" : ""}`}
+                          aria-current={editorActive ? "page" : undefined}
+                          onClick={openEditor}
+                        >
+                          <FilePenLine
+                            className="lens-rail-icon-sm"
+                            aria-hidden="true"
+                          />
+                          <span className="lens-rl-row-txt">
+                            {FILES_IN_CENTER_TITLE}
+                          </span>
+                        </button>
+                      </ContextMenuTrigger>
+                      <ContextMenuContent>
+                        <ContextMenuItem onSelect={toggleEditorPin}>
+                          {editorPinned
+                            ? "Unpin from collapsed rail"
+                            : "Pin to collapsed rail"}
+                        </ContextMenuItem>
+                      </ContextMenuContent>
+                    </ContextMenu>
+                  )}
+                  {nexusAvailable ? (
+                    <button
+                      type="button"
+                      className={`lens-rl-row lens-rl-nav-row${
+                        nexusActive ? " is-active" : ""
+                      }`}
+                      aria-current={nexusActive ? "page" : undefined}
+                      onClick={() => openNexusDashboard()}
+                    >
+                      <Network
+                        className="lens-rail-icon-sm"
+                        aria-hidden="true"
+                      />
+                      <span className="lens-rl-row-txt">Nexus</span>
+                    </button>
+                  ) : null}
+                  {actionBoardAvailable ? (
+                    <button
+                      type="button"
+                      className={`lens-rl-row lens-rl-nav-row${
+                        actionBoardActive ? " is-active" : ""
+                      }`}
+                      aria-current={actionBoardActive ? "page" : undefined}
+                      onClick={openActionBoard}
+                    >
+                      <ClipboardList
+                        className="lens-rail-icon-sm"
+                        aria-hidden="true"
+                      />
+                      <span className="lens-rl-row-txt">Action Board</span>
+                    </button>
+                  ) : null}
+                  <button
+                    type="button"
+                    className={`lens-rl-row lens-rl-nav-row${
+                      pluginsActive ? " is-active" : ""
+                    }`}
+                    aria-current={pluginsActive ? "page" : undefined}
+                    onClick={openPluginsCatalog}
+                  >
+                    <Puzzle className="lens-rail-icon-sm" aria-hidden="true" />
+                    <span className="lens-rl-row-txt">Plugins</span>
+                  </button>
+                </nav>
 
-      <PromptDialog
-        open={rail.sessionPrompt !== null}
-        title={
-          rail.sessionPrompt?.kind === "session-project"
-            ? "Add to project"
-            : "Rename session"
-        }
-        label={
-          rail.sessionPrompt?.kind === "session-project"
-            ? "Project name"
-            : "Session title"
-        }
-        initialValue={
-          rail.sessionPrompt?.kind === "session-project"
-            ? rail.sessionPrompt.session.project_id
-              ? rail.projectNameById.get(
-                  rail.sessionPrompt.session.project_id,
-                ) ?? ""
-              : ""
-            : rail.sessionPrompt?.session.title ?? ""
-        }
-        confirmLabel={
-          rail.sessionPrompt?.kind === "session-project" ? "Add" : "Rename"
-        }
-        onSubmit={rail.submitSessionPrompt}
-        onCancel={rail.cancelSessionPrompt}
-      />
-    </div>
+                {renderWorkspaceDoors()}
+                <button
+                  className="lens-rl-row"
+                  onClick={rail.handleOpenCreateProject}
+                >
+                  {phone && <Plus className="lens-rail-icon-sm" aria-hidden="true" />}
+                  New project…
+                </button>
+              </>
+            }
+            footer={
+              (!leftDrawer || footerRailSections.length > 0) && (
+                <div className="lens-rl-foot" data-rail-band="footer">
+                  {footerRailSections.length > 0 ? (
+                    <div
+                      className="lens-rl-footer-plugins"
+                      data-rail-footer-seat="true"
+                    >
+                      {footerRailSections.map(
+                        ({ extension, rail: contribution }) => {
+                          const FooterRender = contribution.Render;
+                          return (
+                            <div
+                              key={`footer:${extension.id}:${contribution.id}`}
+                              data-rail-footer-plugin={extension.id}
+                              data-rail-footer-id={contribution.id}
+                            >
+                              <FooterRender
+                                activePane={null as never}
+                                contribution={contribution}
+                                contract={null as never}
+                                extension={extension}
+                              />
+                            </div>
+                          );
+                        },
+                      )}
+                    </div>
+                  ) : null}
+                  {!leftDrawer && (
+                    <div className="lens-rl-foot-row">
+                      <button
+                        type="button"
+                        className="lens-rl-row lens-rl-nav-row"
+                        aria-label="Settings"
+                        title="Settings (Ctrl+,)"
+                        onClick={() => {
+                          finishNarrowNav();
+                          rail.openSettingsPage();
+                        }}
+                      >
+                        <Settings
+                          className="lens-rail-icon-sm"
+                          aria-hidden="true"
+                        />
+                        <span className="lens-rl-row-txt">Settings</span>
+                        <kbd className="lens-rl-kbd" aria-hidden="true">
+                          Ctrl+,
+                        </kbd>
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )
+            }
+          />
+        )}
+
+        <PromptDialog
+          open={rail.sessionPrompt !== null}
+          title={
+            rail.sessionPrompt?.kind === "session-project"
+              ? "Add to project"
+              : "Rename session"
+          }
+          label={
+            rail.sessionPrompt?.kind === "session-project"
+              ? "Project name"
+              : "Session title"
+          }
+          initialValue={
+            rail.sessionPrompt?.kind === "session-project"
+              ? rail.sessionPrompt.session.project_id
+                ? (rail.projectNameById.get(
+                    rail.sessionPrompt.session.project_id,
+                  ) ?? "")
+                : ""
+              : (rail.sessionPrompt?.session.title ?? "")
+          }
+          confirmLabel={
+            rail.sessionPrompt?.kind === "session-project" ? "Add" : "Rename"
+          }
+          onSubmit={rail.submitSessionPrompt}
+          onCancel={rail.cancelSessionPrompt}
+        />
+      </div>
     </SessionProjectLinksProvider>
   );
 }

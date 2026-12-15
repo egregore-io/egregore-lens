@@ -1013,8 +1013,11 @@ def test_deleting_a_task_with_the_flag_removes_only_its_threads(tmp_path, events
     )
     bare = _task("No threads")
     assert _delete_task(bare.id) is True
-    # T-1170 B3: the delete's change is the board lane's, not a notice.
-    assert lane[-1][:2] == ("board.changed", {"id": bare.id, "deleted": True})
+    # T-1170 B3 + Board v2: delete commits board.changed followed by canonical item.deleted on the board lane.
+    assert [entry[:2] for entry in lane[-2:]] == [
+        ("board.changed", {"id": bare.id, "deleted": True}),
+        ("item.deleted", {"itemId": bare.id, "actor": "user"}),
+    ]
 
 
 def test_moving_a_task_never_changes_its_threads(tmp_path, events):
@@ -1150,8 +1153,9 @@ def test_writes_queue_thread_changed_on_the_board_lane_after_commit(tmp_path, ev
     assert len(lane) == emitted
 
     _delete_task(task.id, delete_threads=True)
-    assert lane[-2:] == [
+    assert lane[-3:] == [
         ("board.changed", {"id": task.id, "deleted": True, "threadsDeleted": 1}, 0),
+        ("item.deleted", {"itemId": task.id, "actor": "user"}, 0),
         (
             "thread.changed",
             {"threadId": None, "subjectKind": "task", "subjectKey": task.id, "change": "subject_deleted", "threadCount": 1},
@@ -1224,3 +1228,30 @@ def test_batched_threads_list_inlines_recipients_repliers_and_skips_last_sent_on
     # Probe-sized read (entry_limit == 1) leaves inline recipient context omitted (None).
     assert older.threads[0].recipients is None
     assert older.threads[0].repliers is None
+
+
+def test_project_surface_previews_are_bounded_scoped_and_pageable(tmp_path, events):
+    project = _project().id
+    captured = _open(_file_subject(projectId=project))
+    _append(captured.id, body="Earlier")
+    path = tmp_path / "projects" / project / "plans" / "release.md"
+    page = _open({"kind": "file", "v": 1, "path": str(path), "startLine": 2,
+                  "endLine": 2, "block": "paragraph", "anchor": "Review"})
+    _open(_file_subject(projectId=_project("Other").id))
+    _open(_file_subject())
+    _open_task(_task(egregoreProjectId=project).id)
+    reply = _append(captured.id, body="🎯" * 200)
+    first = _list(project_id=project, surface_previews=True, thread_limit=1)
+    assert len(first.threads) == 1
+    assert first.threads[0].thread.id == page.id and first.threads[0].is_project_page
+    assert first.threads[0].latest is None and first.threads_before
+    last = _list(project_id=project, surface_previews=True, threads_before=first.threads_before)
+    assert last.threads_before is None
+    (result,) = last.threads
+    assert not result.is_project_page and result.thread.id == captured.id
+    assert result.thread.entry_count == 2 and result.entries == []
+    assert result.latest.id == reply.id and result.latest.preview == "🎯" * 160
+    assert result.latest.author.label == "User" and result.latest.created_at == reply.created_at
+    assert _entries(captured.id).entries[-1].body == "🎯" * 200
+    with pytest.raises(RuntimeError, match="require a project filter"):
+        _list(surface_previews=True, subject={"kind": "file", "path": str(path)})

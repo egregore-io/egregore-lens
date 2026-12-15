@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { humanErrorMessage } from "@/lib/humanErrors";
 import { useLensRuntimeOptional } from "@/runtime";
 import type {
   ReviewFile,
@@ -182,7 +183,7 @@ function FileReviewVisit({
       if (mine === generation.current) publish(next);
     } catch (error) {
       if (mine === generation.current)
-        setReadError(error instanceof Error ? error.message : String(error));
+        setReadError(humanErrorMessage(error, "Could not open file review."));
     } finally {
       reading.current--;
     }
@@ -235,7 +236,7 @@ function FileReviewVisit({
           setBytes({
             hash: sourceHash,
             data: "",
-            error: error instanceof Error ? error.message : String(error),
+            error: humanErrorMessage(error, "Could not load file contents."),
           });
       },
     );

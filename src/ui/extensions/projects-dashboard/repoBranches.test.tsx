@@ -25,7 +25,10 @@ const h = vi.hoisted(() => ({
 
 vi.mock("./ProjectSettings", () => ({ buildProfile: () => ({}) }));
 vi.mock("@/runtime", () => ({ useLensRuntimeOptional: () => h.runtime }));
-vi.mock("@/ui/extensions/host", () => ({ listRegisteredProjectIntegrations: () => h.integrations }));
+vi.mock("@/ui/extensions/host", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/ui/extensions/host")>()),
+  listRegisteredProjectIntegrations: () => h.integrations,
+}));
 vi.mock("./useProjectLinkedFleet", () => ({
   useProjectRuntimeLinks: (projectId: string | null) => (projectId ? h.links : []),
   useProjectLinkedFleet: ({ projectId }: { projectId: string | null }) => {

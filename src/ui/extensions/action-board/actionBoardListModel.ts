@@ -16,6 +16,7 @@ import {
   PRIORITY_LABEL,
   actionDisplayTitle,
   byTriageOrder,
+  isLegacyCliDuplicateNote,
   subtasksByStory,
   statusLabel,
   statusSince,
@@ -150,7 +151,7 @@ function plainLine(raw: string): string {
  */
 export function updateLine(item: Pick<ActionItem, "latestUpdate">): string | null {
   const latest = item.latestUpdate;
-  if (!latest || latest.auto) return null;
+  if (!latest || latest.auto || isLegacyCliDuplicateNote(latest)) return null;
   const text = latest.body.split(/\r?\n/).map(plainLine).filter(Boolean).join(" · ");
   return text || null;
 }
@@ -320,22 +321,22 @@ export function mockupProgress(item: ActionItem): "approved" | "mockupready" | "
       ? "approved" : "mockupready";
   }
   if (item.boardLinks !== undefined) return "";
-  const { mockup_approved_path: path, mockup_approved_version: version } = item.metadata;
+  const { mockup_approved_path: path, mockup_approved_version: version } = item.metadata ?? {};
   return typeof path === "string" && path.trim() && typeof version === "string" && version.trim() ? "approved" : "";
 }
 
 export function needsMockup(item: ActionItem) {
-  if (!/^(ui|both)$/i.test(String(item.metadata.ui_part))) return false;
+  if (!/^(ui|both)$/i.test(String(item.metadata?.ui_part ?? ""))) return false;
   if (item.idea || !["todo", "backlog"].includes(item.status)) return false;
   return mockupProgress(item) !== "approved";
 }
 
 export const possiblyStuck = (item: ActionItem) =>
-  (item.activeReview?.round ?? 0) >= 3 || Number(item.metadata.ignored_nudges) >= 2;
+  (item.activeReview?.round ?? 0) >= 3 || Number(item.metadata?.ignored_nudges) >= 2;
 const facetValues = {
   Status: (item: ActionItem) => statusLabel(item.status, item),
   Reviewer: (item: ActionItem) => item.activeReview?.reviewerId || "",
-  "UI part": (item: ActionItem) => String(item.metadata.ui_part || ""),
+  "UI part": (item: ActionItem) => String(item.metadata?.ui_part || ""),
   Project: (item: ActionItem) => item.project,
   Mine: (item: ActionItem) => isPersonAssignee(item.assignee.id) ? "Yes" : "No",
   "Has HOLD": (item: ActionItem) => hasHold(item) ? "Yes" : "No",

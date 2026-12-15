@@ -1,8 +1,11 @@
 // @vitest-environment jsdom
-import { act, renderHook } from "@testing-library/react";
-import { expect, it } from "vitest";
-import { useSavedFilters, restoreFilters } from "./SavedFilters";
+import { act, cleanup, render, renderHook, screen } from "@testing-library/react";
+import { afterEach, expect, it } from "vitest";
+import { FilterChips, useSavedFilters, restoreFilters } from "./SavedFilters";
 import { EMPTY_LIST_FILTER, listFilterActive } from "./actionBoardListModel";
+import { publishTicketOwnerNames } from "@/lib/ticketOwnerNamesCache";
+
+afterEach(cleanup);
 
 it("saves a filter per project and view and forgets a removed filter", () => {
   const open = () => renderHook(({scope,view}) => useSavedFilters(scope,view),
@@ -25,4 +28,24 @@ it("saves a filter per project and view and forgets a removed filter", () => {
 it("discards malformed persisted filters", () => {
   expect([...restoreFilters({types:["Story","epic","bug"]}).types]).toEqual(["bug"]);
   expect(listFilterActive(restoreFilters({tags:3,summary:"unknown",priorities:[null,"maybe"]}))).toBe(false);
+});
+it("resolves owner and reviewer ids across loaded projects and humanizes priority, type, and UI part chips", () => {
+  publishTicketOwnerNames("proj-alpha", [{ id: "a_vector", label: "Vector" }, { id: "a_runner", label: "Runner" }]);
+  render(
+    <FilterChips
+      filter={{
+        ...EMPTY_LIST_FILTER,
+        priorities: new Set(["urgent"]),
+        types: new Set(["bug"]),
+        assignees: new Set(["a_vector"]),
+        facets: { Reviewer: new Set(["a_runner"]), "UI part": new Set(["ui"]) },
+      }}
+      change={() => {}}
+    />,
+  );
+  expect(screen.getByRole("button", { name: "Remove Priority: Urgent" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Remove Type: Bug" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Remove Owner: Vector" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Remove Reviewer: Runner" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Remove UI part: UI" })).toBeTruthy();
 });

@@ -18,7 +18,13 @@ from typing import TYPE_CHECKING, Any
 from lens.json_safety import count_transport_truncation_markers
 from lens.appspace import SESSIONS_ROOT
 from lens.bridge_events import emit_change
-from lens.project_document_rules import _document_header, check_page, source_roots
+from lens.project_document_rules import (
+    _document_header,
+    check_page,
+    slug_from_title,
+    source_roots,
+)
+from lens.domains.projects.page_history import page_authors, add_page_credit
 from lens.domains.projects._helpers import (
     _ensure_project_internal_workspace,
     _json_object,
@@ -38,6 +44,7 @@ from lens.schemas import (
     ProjectDocsSearchResult,
     ProjectDocPromoteArgs,
     ProjectDocReadArgs,
+    ProjectDocRenameArgs,
     ProjectDocSummary,
     ProjectDocWriteArgs,
     ProjectDocsListArgs,
@@ -143,7 +150,7 @@ def _slugify_project_doc_slug(value: str) -> str:
     return slug
 
 
-_PROJECT_DOC_SLUG_MAX = 120
+_PROJECT_DOC_SLUG_MAX = 60
 
 
 def _suffixed_project_doc_slug(base_slug: str, index: int) -> str:
@@ -279,14 +286,259 @@ def _header_list(header: dict[str, str | list[str]], key: str) -> list[str]:
     return [value] if value else []
 
 
-def _project_doc_title(body: str, slug: str) -> str:
+def _extract_page_title(content: str) -> str:
+    """Return front matter title or first `# ` heading, or empty string if absent."""
+    header = _document_header(content)
+    raw_title = header.get("title")
+    if isinstance(raw_title, str) and raw_title.strip():
+        return raw_title.strip()
+    _, body = _split_frontmatter(content)
+    in_fence = False
     for line in str(body or "").splitlines():
+        if _FENCE_RE.match(line):
+            in_fence = not in_fence
+            continue
+        if in_fence:
+            continue
         stripped = line.strip()
         if stripped.startswith("# "):
             title = stripped[2:].strip()
             if title:
                 return title
-    return " ".join(part.capitalize() for part in slug.split("-")) or slug
+    return ""
+
+
+def _project_doc_title(body: str, slug: str, header: dict[str, Any] | None = None) -> str:
+    """Parse displayed title from front matter (or leading `# ` heading), never from the file name."""
+    if isinstance(header, dict):
+        raw_title = header.get("title")
+        if isinstance(raw_title, str) and raw_title.strip():
+            return raw_title.strip()
+    in_fence = False
+    for line in str(body or "").splitlines():
+        if _FENCE_RE.match(line):
+            in_fence = not in_fence
+            continue
+        if in_fence:
+            continue
+        stripped = line.strip()
+        if stripped.startswith("# "):
+            title = stripped[2:].strip()
+            if title:
+                return title
+    return "Untitled page"
+
+
+def _allocate_unique_slug(project_id: str, kind: str, base_slug: str, *, allow_existing: str | None = None) -> str:
+    """Pick ``base_slug`` or ``base_slug-2``, ``base_slug-3``, ... avoiding collisions and ``index.md``."""
+    clean_base = _slugify_project_doc_slug(base_slug)
+    for index in range(1, 1000):
+        candidate = _suffixed_project_doc_slug(clean_base, index)
+        if candidate == "index":
+            continue
+        if allow_existing is not None and candidate == allow_existing:
+            return candidate
+        if not _project_doc_path(project_id, kind, candidate).exists():
+            return candidate
+    raise ProjectPageRefused("destination_refused", "There is no free file name for this title; choose another title.")
+
+
+_REDIRECTS_FILENAME = ".redirects.json"
+_REDIRECTS_SCHEMA = "lens.project_doc_redirects.v1"
+_MAX_REDIRECT_HOPS = 8
+
+
+def _redirects_file(project_id: str) -> Path:
+    project_id = _validate_project_id(project_id)
+    project = _read_project(project_id)
+    if project is None:
+        raise RuntimeError(f"project not found: {project_id}")
+    home = _project_internal_workspace_dir(project.id)
+    if home.is_symlink():
+        raise ProjectPageRefused("destination_refused", "Select a folder inside this project.")
+    path = home / _REDIRECTS_FILENAME
+    if path.is_symlink() or (path.exists() and not path.is_file()):
+        raise ProjectPageRefused("destination_refused", "Keep redirect metadata within this project.")
+    return path
+
+
+def _load_project_doc_redirects(project_id: str) -> dict[str, dict[str, Any]]:
+    path = _redirects_file(project_id)
+    if not path.exists():
+        return {}
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    entries = raw.get("redirects") if isinstance(raw, dict) else None
+    if not isinstance(entries, dict):
+        return {}
+    out: dict[str, dict[str, Any]] = {}
+    for key, value in entries.items():
+        if not isinstance(key, str) or not isinstance(value, dict):
+            continue
+        target_kind = value.get("kind")
+        target_slug = value.get("slug")
+        if isinstance(target_kind, str) and isinstance(target_slug, str) and target_kind in _PROJECT_DOC_KINDS:
+            try:
+                clean_slug = _slugify_project_doc_slug(target_slug)
+            except RuntimeError:
+                continue
+            out[key] = {"kind": target_kind, "slug": clean_slug, "updated_at": int(value.get("updated_at") or 0)}
+    return out
+
+
+def _save_project_doc_redirects(project_id: str, redirects: dict[str, dict[str, Any]]) -> None:
+    path = _redirects_file(project_id)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    payload = {
+        "schema": _REDIRECTS_SCHEMA,
+        "project_id": _validate_project_id(project_id),
+        "redirects": redirects,
+    }
+    data = (json.dumps(payload, indent=2, sort_keys=True) + "\n").encode("utf-8")
+    with tempfile.NamedTemporaryFile(mode="wb", dir=path.parent, delete=False) as tmp:
+        temporary = Path(tmp.name)
+        try:
+            tmp.write(data)
+            tmp.flush()
+            tmp.close()
+            os.replace(temporary, path)
+        finally:
+            temporary.unlink(missing_ok=True)
+
+
+def _record_project_doc_redirect(
+    project_id: str,
+    old_kind: str,
+    old_slug: str,
+    new_kind: str,
+    new_slug: str,
+) -> None:
+    old_key = f"{old_kind}/{old_slug}"
+    new_key = f"{new_kind}/{new_slug}"
+    if old_key == new_key:
+        return
+    redirects = _load_project_doc_redirects(project_id)
+    now_ms = int(time.time() * 1000)
+    # Collapse chains so any prior redirect pointing at old_key now points straight to new_key.
+    for src, target in list(redirects.items()):
+        if f"{target['kind']}/{target['slug']}" == old_key:
+            if src == new_key:
+                redirects.pop(src, None)
+            else:
+                redirects[src] = {"kind": new_kind, "slug": new_slug, "updated_at": now_ms}
+    redirects.pop(new_key, None)
+    redirects[old_key] = {"kind": new_kind, "slug": new_slug, "updated_at": now_ms}
+    _save_project_doc_redirects(project_id, redirects)
+
+
+def _sync_frontmatter_redirects(
+    project_id: str,
+    kind: str,
+    slug: str,
+    header: dict[str, Any],
+) -> None:
+    redirects = _load_project_doc_redirects(project_id)
+    current_key = f"{kind}/{slug}"
+    dirty = False
+    if current_key in redirects:
+        redirects.pop(current_key, None)
+        dirty = True
+    declared = _header_list(header, "redirects")
+    if declared:
+        now_ms = int(time.time() * 1000)
+        for item in declared:
+            raw = str(item or "").strip()
+            if not raw:
+                continue
+            if "/" in raw:
+                src_kind, src_raw_slug = raw.split("/", 1)
+                if src_kind not in _PROJECT_DOC_KINDS:
+                    continue
+            else:
+                src_kind, src_raw_slug = kind, raw
+            try:
+                src_slug = _slugify_project_doc_slug(src_raw_slug)
+            except RuntimeError:
+                continue
+            src_key = f"{src_kind}/{src_slug}"
+            if src_key == current_key:
+                continue
+            # Never shadow an active file on disk.
+            if _project_doc_path(project_id, src_kind, src_slug).exists():
+                continue
+            existing = redirects.get(src_key)
+            if not existing or existing.get("kind") != kind or existing.get("slug") != slug:
+                redirects[src_key] = {"kind": kind, "slug": slug, "updated_at": now_ms}
+                dirty = True
+    if dirty:
+        _save_project_doc_redirects(project_id, redirects)
+
+
+def _resolve_project_doc_redirect(
+    project_id: str,
+    kind: str,
+    slug: str,
+) -> tuple[str, str] | None:
+    redirects = _load_project_doc_redirects(project_id)
+    if not redirects:
+        return None
+    cur_kind, cur_slug = kind, slug
+    visited = {f"{cur_kind}/{cur_slug}"}
+    for _ in range(_MAX_REDIRECT_HOPS):
+        entry = redirects.get(f"{cur_kind}/{cur_slug}")
+        if not entry:
+            break
+        next_kind = str(entry.get("kind") or "")
+        next_slug = str(entry.get("slug") or "")
+        key = f"{next_kind}/{next_slug}"
+        if not next_kind or not next_slug or key in visited:
+            return None
+        visited.add(key)
+        cur_kind, cur_slug = next_kind, next_slug
+        if _project_doc_path(project_id, cur_kind, cur_slug).exists():
+            return cur_kind, cur_slug
+    return None
+
+
+def _update_title_in_source(content: str, new_title: str) -> str:
+    """Update front matter ``title:`` (adding front matter if needed) and keep any
+    leading ``# `` heading in sync so one source of truth holds."""
+    clean = " ".join(str(new_title or "").split()).strip()
+    if not clean:
+        raise ProjectPageRefused("bad_field", "Give the page a non-empty title.")
+    escaped = clean.replace("\\", "\\\\").replace('"', '\\"')
+    title_line = f'title: "{escaped}"'
+    line_break = "\r\n" if "\r\n" in content else "\n"
+    lines = content.splitlines()
+    if lines and lines[0].strip() == "---":
+        close = next((idx for idx in range(1, len(lines)) if lines[idx].strip() == "---"), -1)
+    else:
+        close = -1
+    if close > 0:
+        title_idx = next(
+            (idx for idx in range(1, close) if re.match(r"^\s*title\s*:", lines[idx], re.I)),
+            -1,
+        )
+        if title_idx >= 0:
+            lines[title_idx] = title_line
+        else:
+            lines.insert(1, title_line)
+            close += 1
+        body_start = close + 1
+    else:
+        lines = ["---", title_line, "---", "", *lines]
+        body_start = 4
+    # Sync the leading `# ` heading if present so title: and `# ` never disagree.
+    for idx in range(body_start, len(lines)):
+        stripped = lines[idx].strip()
+        if not stripped:
+            continue
+        if stripped.startswith("# "):
+            lines[idx] = f"# {clean}"
+        break
+    return line_break.join(lines) + (line_break if content.endswith(("\n", "\r")) else "")
 
 
 def _project_doc_wikilinks(content: str) -> list[str]:
@@ -318,7 +570,7 @@ def _project_doc_summary(project_id: str, kind: str, path: Path, raw: bytes | No
         project_id=project_id,
         kind=kind,
         slug=slug,
-        title=_project_doc_title(body, slug),
+        title=_project_doc_title(body, slug, header),
         status=metadata.get("status") or "active",
         importance=metadata.get("importance") or "normal",
         category=metadata.get("category") or None,
@@ -332,6 +584,7 @@ def _project_doc_summary(project_id: str, kind: str, path: Path, raw: bytes | No
         depends_on=_header_list(header, "depends_on"),
         related=_header_list(header, "related"),
         header=header,
+        contributors=page_authors(header, body),
         checklist_done=done,
         checklist_total=total,
         section=_page_section(kind, header, slug),
@@ -349,11 +602,20 @@ def _with_page_owners(docs: list[ProjectDocSummary]) -> list[ProjectDocSummary]:
         value = doc.header.get("author")
         return value if isinstance(value, str) and value else None
 
-    owners = page_owners([(doc.path, author_of(doc)) for doc in docs])
+    cleared: set[str] = set()
+    owners = page_owners([(doc.path, author_of(doc)) for doc in docs], cleared=cleared)
     out: list[ProjectDocSummary] = []
     for doc in docs:
         owner, source = owners.get(doc.path, (None, "none"))
-        out.append(doc.model_copy(update={"page_owner": owner, "page_owner_source": source}))
+        page = doc.model_copy(update={"page_owner": owner, "page_owner_source": source,
+                                      "contributors": list(doc.contributors)})
+        # Legacy plan ownership is display evidence only. Never resurrect an
+        # owner after a clear or replace the file's actual comment recipient.
+        if source == "record":
+            add_page_credit(page, owner)
+        elif doc.kind == "plans" and doc.path not in cleared:
+            add_page_credit(page, doc.owner)
+        out.append(page)
     return out
 
 
@@ -445,17 +707,19 @@ def _impeccable_critique_summary(project_id: str, path: Path, raw: bytes | None 
     metadata = _frontmatter_values(content)
     _allowed_metadata, body = _split_frontmatter(content)
     stat = path.stat()
+    header = _document_header(content)
     p1_count = _metadata_int(metadata, "p1_count")
     return ProjectDocSummary(
         project_id=project_id,
         kind="reports",
         slug=_impeccable_critique_slug(path),
-        title=_project_doc_title(body, path.stem),
+        title=_project_doc_title(body, path.stem, header),
         status="critique",
         importance="high" if p1_count > 0 else "normal",
         category="impeccable",
         repo=metadata.get("target") or None,
-        owner="impeccable",
+        header=header,
+        contributors=page_authors(header, body),
         updated_at=int(stat.st_mtime * 1000),
         path=str(path.resolve(strict=False)),
         wikilinks=_project_doc_wikilinks(content),
@@ -517,7 +781,6 @@ def _project_doc_summaries(project_id: str, kind: str) -> list[ProjectDocSummary
             docs.append(_project_doc_summary(project_id, kind, path))
         except Exception:
             logger.exception("[projects] failed to read project doc %s", path)
-    docs = _with_page_owners(docs)
     if kind == "reports":
         for path in _impeccable_critique_paths(project_id):
             try:
@@ -525,7 +788,7 @@ def _project_doc_summaries(project_id: str, kind: str) -> list[ProjectDocSummary
             except Exception:
                 logger.exception("[projects] failed to read impeccable critique %s", path)
     docs.sort(key=lambda item: item.updated_at, reverse=True)
-    return docs
+    return _with_page_owners(docs)
 
 
 def _importance_rank(value: str) -> int:
@@ -809,21 +1072,53 @@ async def project_doc_read_impl(
     app_handle: "AppHandle",
 ) -> ProjectDoc:
     kind = _validate_project_doc_kind(body.kind)
+    project_id = _validate_project_id(body.project_id)
     if kind == "reports":
-        critique_path = _impeccable_critique_path_for_slug(body.project_id, body.slug)
+        critique_path = _impeccable_critique_path_for_slug(project_id, body.slug)
         if critique_path is not None:
-            return _impeccable_critique_doc(_validate_project_id(body.project_id), critique_path)
-    path = _project_doc_path(body.project_id, kind, body.slug)
-    if not path.exists():
-        raise RuntimeError(f"project document not found: {kind}/{_slugify_project_doc_slug(body.slug)}")
-    return _project_doc_from_path(_validate_project_id(body.project_id), kind, path)
+            return _impeccable_critique_doc(project_id, critique_path)
+    requested_slug = _slugify_project_doc_slug(body.slug)
+    path = _project_doc_path(project_id, kind, requested_slug)
+    if path.exists():
+        return _project_doc_from_path(project_id, kind, path)
+    redirected = _resolve_project_doc_redirect(project_id, kind, requested_slug)
+    if redirected is not None:
+        target_kind, target_slug = redirected
+        target_path = _project_doc_path(project_id, target_kind, target_slug)
+        if target_path.exists():
+            doc = _project_doc_from_path(project_id, target_kind, target_path)
+            return doc.model_copy(update={"redirected_from": requested_slug})
+    raise RuntimeError(f"project document not found: {kind}/{requested_slug}")
 
 
-def _validate_page_text(project_id: str, content: str, *, starter_id: str | None = None) -> None:
+def _page_or_redirect_exists(project_id: str, kind: str, slug: str) -> bool:
+    try:
+        clean_pid = _validate_project_id(project_id)
+        clean_kind = _validate_project_doc_kind(kind)
+        clean_slug = _slugify_project_doc_slug(slug)
+    except (RuntimeError, ValueError):
+        return False
+    if _read_project(clean_pid) is None:
+        return False
+    if _project_doc_path(clean_pid, clean_kind, clean_slug).exists():
+        return True
+    return _resolve_project_doc_redirect(clean_pid, clean_kind, clean_slug) is not None
+
+
+def _validate_page_text(
+    project_id: str,
+    content: str,
+    *,
+    starter_id: str | None = None,
+    kind: str | None = None,
+    slug: str | None = None,
+    enforce_slug: bool = False,
+) -> None:
     # Load project context only for documents that cite real resources.
     from lens.domains.projects.action_items import _read_connection
 
-    sources = source_roots(_project_attached_repo_paths(project_id)) if "<CodeTrace" in content else {}
+    needs_sources = "<CodeTrace" in content or "](" in content
+    sources = source_roots(_project_attached_repo_paths(project_id)) if needs_sources else {}
     refs = set(re.findall(r"\b[DT]-[1-9][0-9]{0,15}\b", content))
     found = set()
     if refs and ("<Ticket" in content or "<Decision" in content):
@@ -837,27 +1132,164 @@ def _validate_page_text(project_id: str, content: str, *, starter_id: str | None
                         f"SELECT ref_number FROM {table} WHERE project_id = ? AND ref_number IN ({placeholders})",
                         (project_id, *part),
                     ))
-    problems = check_page(content, sources=sources, resolve_ref=found.__contains__, starter_id=starter_id)
-    if problems:
-        raise ProjectPageRefused("bad_field", "\n".join(str(issue) for issue in problems[:10]))
+    resolve_page = _page_or_redirect_exists if "lens://project/" in content else None
+    commit_cache: dict[tuple[str, str, str | None], bool] = {}
+
+    def _resolve_commit(target_project_id: str | None, sha: str, repo: str | None) -> bool:
+        pid = target_project_id or project_id
+        key = (pid, sha.lower(), repo.lower() if repo else None)
+        if key not in commit_cache:
+            from lens.domains.projects.repo_commits import resolve_commit_exists
+
+            commit_cache[key] = resolve_commit_exists(pid, sha, repo)
+        return commit_cache[key]
+
+    symbol_cache: dict[tuple[str, str, str | None, str | None], bool] = {}
+
+    def _resolve_symbol(
+        target_project_id: str | None,
+        name: str,
+        repo: str | None,
+        rel_path: str | None,
+    ) -> bool:
+        pid = target_project_id or project_id
+        key = (pid, name, repo.lower() if repo else None, rel_path.lower() if rel_path else None)
+        if key not in symbol_cache:
+            from lens.domains.projects.repo_symbols import resolve_symbol_exists
+
+            symbol_cache[key] = resolve_symbol_exists(pid, name, repo=repo, path=rel_path)
+        return symbol_cache[key]
+    problems = check_page(
+        content,
+        sources=sources,
+        resolve_ref=found.__contains__,
+        resolve_page=resolve_page,
+        resolve_commit=_resolve_commit,
+        resolve_symbol=_resolve_symbol,
+        starter_id=starter_id,
+        slug=slug if (enforce_slug and starter_id is None and kind in _PROJECT_DOC_INDEX_KINDS) else None,
+        page_kind=kind if kind in _PROJECT_DOC_INDEX_KINDS else None,
+    )
+    errors = [issue for issue in problems if issue.level == "error"]
+    if errors:
+        raise ProjectPageRefused("bad_field", "\n".join(str(issue) for issue in errors[:10]))
+
+
+async def _notify_agent_auto_rename(
+    app_handle: "AppHandle",
+    *,
+    project_id: str,
+    author: str,
+    kind: str,
+    old_slug: str,
+    new_slug: str,
+    title: str,
+    sha256: str,
+) -> None:
+    """D-92: notify the agent via Nexus when Lens had to auto-rename a mismatched slug on save."""
+    recipient = str(author or "").strip()
+    if not recipient or recipient.lower() in {"user", "local", "human", "you"}:
+        return
+    try:
+        from lens.domains.board import delivery as board_delivery
+
+        key = hashlib.sha256(
+            f"t1419-autorename|{project_id}|{kind}|{old_slug}|{new_slug}|{sha256}".encode("utf-8")
+        ).hexdigest()[:32]
+        message = (
+            f'Nerve Center auto-renamed "{kind}/{old_slug}" to "{kind}/{new_slug}" to match title "{title}" '
+            f"(redirect kept from {kind}/{old_slug}). Stop drifting page file names: use projects page rename "
+            f"or let Lens generate the file name from the title."
+        )
+        await board_delivery.deliver_via_lens_nexus_async(
+            app_handle,
+            recipient,
+            message,
+            priority="normal",
+            idempotency_key=key,
+        )
+    except Exception as exc:  # noqa: BLE001 - best-effort notice, never fails the saved page
+        logger.debug("T-1419 auto-rename Nexus notice skipped for %s: %s", recipient, exc)
+
+
+async def _resolve_doc_author(
+    author: str | None,
+    project_id: str,
+    app_handle: "AppHandle",
+) -> str | None:
+    if not author:
+        return author
+    from lens.domains.projects._agent_identity import (
+        fetch_live_nexus_agents,
+        is_durable_agent_id,
+        resolve_agent_display_name,
+    )
+
+    if not is_durable_agent_id(author):
+        return author
+    live_snapshot = await fetch_live_nexus_agents(app_handle)
+    conn = None
+    try:
+        from lens.stores.scaffold_cache import _connect_ui_cache_db
+
+        conn = _connect_ui_cache_db()
+    except Exception:  # noqa: BLE001
+        conn = None
+    try:
+        return resolve_agent_display_name(
+            conn,
+            author,
+            project_id=project_id or None,
+            snapshot=live_snapshot,
+        )
+    finally:
+        if conn is not None:
+            conn.close()
 
 
 async def project_doc_write_impl(
     body: ProjectDocWriteArgs,
     app_handle: "AppHandle",
 ) -> ProjectDoc:
-    return await asyncio.to_thread(_write_document, body, app_handle)
+    resolved_author = await _resolve_doc_author(body.author, body.project_id, app_handle)
+    if resolved_author != body.author:
+        body = body.model_copy(update={"author": resolved_author})
+    saved = await asyncio.to_thread(_write_document, body, app_handle)
+    if saved.redirected_from and body.author:
+        await _notify_agent_auto_rename(
+            app_handle,
+            project_id=saved.project_id,
+            author=body.author,
+            kind=saved.kind,
+            old_slug=saved.redirected_from,
+            new_slug=saved.slug,
+            title=saved.title,
+            sha256=saved.sha256,
+        )
+    return saved
 
 
 def _write_document(body: ProjectDocWriteArgs, app_handle: "AppHandle") -> ProjectDoc:
     project_id = _validate_project_id(body.project_id)
     kind = _validate_project_doc_kind(body.kind)
-    slug = _slugify_project_doc_slug(body.slug)
-    if kind == "reports" and slug.startswith(_IMPECCABLE_CRITIQUE_SLUG_PREFIX):
-        raise ProjectPageRefused("destination_refused", "Linked reports are read-only. Open their source to edit.")
-    path = _project_doc_path(project_id, kind, slug)
     next_content = str(body.content or "")
+    raw_slug = str(body.slug or "").strip()
     with _PAGE_WRITE_LOCK:
+        if not raw_slug:
+            if kind not in _PROJECT_DOC_INDEX_KINDS:
+                raise RuntimeError("project document slug cannot be empty")
+            title = _extract_page_title(next_content)
+            generated = slug_from_title(title)
+            if not generated:
+                raise ProjectPageRefused("bad_field", "Give the page a title so Lens can generate its file name.")
+            slug = _allocate_unique_slug(project_id, kind, generated)
+        else:
+            if kind == "templates" and len(raw_slug) > 64:
+                raise ProjectPageRefused("bad_field", "Template identifier must be 64 characters or fewer.")
+            slug = _slugify_project_doc_slug(raw_slug)
+        if kind == "reports" and slug.startswith(_IMPECCABLE_CRITIQUE_SLUG_PREFIX):
+            raise ProjectPageRefused("destination_refused", "Linked reports are read-only. Open their source to edit.")
+        path = _project_doc_path(project_id, kind, slug)
         _check_expected_sha256(path, body.expected_sha256)
         return _project_doc_write_locked(body, app_handle, project_id, kind, slug, path, next_content)
 
@@ -922,12 +1354,53 @@ def _project_doc_write_locked(
                 open_count=_project_plan_open_comment_count(project_id, slug),
             )
             raise RuntimeError(block_reason)
+    next_header = _document_header(next_content)
+    is_managed_guide = (
+        kind == "docs"
+        and isinstance(next_header.get("guide"), str)
+        and next_header.get("guide") == slug
+        and next_header.get("ownership") in ("generated", "collaborative")
+    )
+    # D-92: when an existing managed page's title changes on save and its file slug
+    # no longer matches the new title, auto-rename the slug and keep a redirect.
+    auto_rename_from: str | None = None
+    target_slug = slug
+    target_path = path
+    if (
+        previous_content is not None
+        and not body.create_only
+        and not is_managed_guide
+        and kind in _PROJECT_DOC_INDEX_KINDS
+    ):
+        prev_title = _extract_page_title(previous_content)
+        next_title = _extract_page_title(next_content)
+        if next_title and next_title != prev_title:
+            expected_slug = slug_from_title(next_title)
+            if expected_slug and expected_slug != slug:
+                from lens.project_document_rules import check_slug
+
+                if check_slug(slug, next_title):
+                    target_slug = _allocate_unique_slug(project_id, kind, expected_slug, allow_existing=slug)
+                    if target_slug != slug:
+                        auto_rename_from = slug
+                        target_path = _project_doc_path(project_id, kind, target_slug)
     if kind in PROJECT_PAGE_KINDS or kind == "templates":
-        _validate_page_text(project_id, next_content, starter_id=slug if kind == "templates" else None)
+        _validate_page_text(
+            project_id,
+            next_content,
+            starter_id=target_slug if kind == "templates" else None,
+            kind=kind,
+            slug=target_slug,
+            enforce_slug=bool(
+                (body.create_only or auto_rename_from is not None)
+                and not is_managed_guide
+                and kind in _PROJECT_DOC_INDEX_KINDS
+            ),
+        )
     from lens.domains.projects.page_history import saving
     data = next_content.encode("utf-8")
-    with saving(path, data, body.author):
-        with tempfile.NamedTemporaryFile(mode="wb", dir=path.parent, delete=False) as tmp:
+    with saving(target_path, data, body.author):
+        with tempfile.NamedTemporaryFile(mode="wb", dir=target_path.parent, delete=False) as tmp:
             temporary = Path(tmp.name)
             try:
                 tmp.write(data)
@@ -936,47 +1409,165 @@ def _project_doc_write_locked(
                     temporary.chmod(path.stat().st_mode & 0o777)
                 _check_expected_sha256(path, body.expected_sha256)
                 tmp.close()
-                if body.create_only:
+                if auto_rename_from is not None:
                     try:
-                        os.link(temporary, path)
+                        os.link(temporary, target_path)
+                    except FileExistsError:
+                        raise ProjectPageRefused("page_changed", "A file with this name already exists.") from None
+                    path.unlink()
+                elif body.create_only:
+                    try:
+                        os.link(temporary, target_path)
                     except FileExistsError:
                         raise ProjectPageRefused("page_changed", "A file with this name already exists.") from None
                 else:
-                    os.replace(temporary, path)
+                    os.replace(temporary, target_path)
             finally:
                 temporary.unlink(missing_ok=True)
+    if auto_rename_from is not None:
+        _record_project_doc_redirect(project_id, kind, auto_rename_from, kind, target_slug)
     if kind in _PROJECT_COMMENT_KINDS:
         # Quote comments exist only on plans; for any other kind the comment
         # store refuses the kind, which used to fail a write already on disk.
         _stamp_project_plan_comment_round(
             project_id=project_id,
             kind=kind,
-            slug=slug,
+            slug=target_slug,
             content=next_content,
             author=body.author,
             profile_id=body.profile_id,
         )
-        _reanchor_project_plan_comments(project_id, kind, slug, next_content)
+        _reanchor_project_plan_comments(project_id, kind, target_slug, next_content)
     if kind in _PROJECT_DOC_INDEX_KINDS:
         _write_project_doc_indexes(project_id)
-    event_kind = "artifact.created" if kind in {"inbox", "artifacts"} else (
-        "plan.updated" if kind == "plans" else "doc.updated"
+    event_kind = "doc.renamed" if auto_rename_from is not None else (
+        "artifact.created" if kind in {"inbox", "artifacts"} else (
+            "plan.updated" if kind == "plans" else "doc.updated"
+        )
     )
     _emit_project_doc_bus_fact(
         kind=event_kind,
         project_id=project_id,
         doc_kind=kind,
-        slug=slug,
+        slug=target_slug,
         author=body.author,
         session_id=body.session_id,
         profile_id=body.profile_id,
+        **({"renamed_from": auto_rename_from} if auto_rename_from is not None else {}),
     )
+    saved = _project_doc_from_path(project_id, kind, target_path)
+    _sync_frontmatter_redirects(project_id, kind, target_slug, saved.header)
     emit_change(app_handle, "projects_changed", {
         "id": project_id,
         "doc_kind": kind,
-        "slug": slug,
+        "slug": target_slug,
+        **({"renamed_from": auto_rename_from} if auto_rename_from is not None else {}),
+        "sha256": saved.sha256,
+        "section": saved.section,
+        "page_saved": True,
+        **({"author": body.author} if body.author else {}),
     })
-    return _project_doc_from_path(project_id, kind, path)
+    return saved.model_copy(update={"redirected_from": auto_rename_from}) if auto_rename_from is not None else saved
+
+
+async def project_doc_rename_impl(
+    body: ProjectDocRenameArgs,
+    app_handle: "AppHandle",
+) -> ProjectDoc:
+    resolved_author = await _resolve_doc_author(body.author, body.project_id, app_handle)
+    if resolved_author != body.author:
+        body = body.model_copy(update={"author": resolved_author})
+    return await asyncio.to_thread(_rename_document, body, app_handle)
+
+
+def _rename_document(body: ProjectDocRenameArgs, app_handle: "AppHandle") -> ProjectDoc:
+    project_id = _validate_project_id(body.project_id)
+    kind = _validate_project_doc_kind(body.kind)
+    old_slug = _slugify_project_doc_slug(body.slug)
+    raw_new_slug = str(body.new_slug or "").strip()
+    if kind == "reports" and (
+        old_slug.startswith(_IMPECCABLE_CRITIQUE_SLUG_PREFIX)
+        or raw_new_slug.startswith(_IMPECCABLE_CRITIQUE_SLUG_PREFIX)
+    ):
+        raise ProjectPageRefused("destination_refused", "Linked reports are read-only and cannot be renamed.")
+    with _PAGE_WRITE_LOCK:
+        old_path = _project_doc_path(project_id, kind, old_slug)
+        if not old_path.exists():
+            raise ProjectPageRefused(
+                "page_missing",
+                "This page was moved or deleted since you opened it, so it could not be renamed.",
+            )
+        _check_expected_sha256(old_path, body.expected_sha256)
+        content = old_path.read_text(encoding="utf-8")
+        next_content = _update_title_in_source(content, body.new_title) if body.new_title is not None else content
+        if not raw_new_slug:
+            target_title = body.new_title or _extract_page_title(next_content)
+            generated = slug_from_title(target_title)
+            if not generated:
+                raise ProjectPageRefused("bad_field", "Provide a new title so Lens can generate the new file name.")
+            new_slug = _allocate_unique_slug(project_id, kind, generated, allow_existing=old_slug)
+        else:
+            new_slug = _slugify_project_doc_slug(raw_new_slug)
+        if kind == "reports" and new_slug.startswith(_IMPECCABLE_CRITIQUE_SLUG_PREFIX):
+            raise ProjectPageRefused("destination_refused", "Linked reports are read-only and cannot be renamed.")
+        new_path = _project_doc_path(project_id, kind, new_slug)
+        if new_slug != old_slug and new_path.exists():
+            raise ProjectPageRefused("page_changed", "A page with this name already exists.")
+        if kind in PROJECT_PAGE_KINDS or kind == "templates":
+            _validate_page_text(
+                project_id,
+                next_content,
+                starter_id=new_slug if kind == "templates" else None,
+                kind=kind,
+                slug=new_slug,
+                enforce_slug=bool(body.new_title is not None and kind in _PROJECT_DOC_INDEX_KINDS),
+            )
+        from lens.domains.projects.page_history import saving
+        data = next_content.encode("utf-8")
+        with saving(new_path, data, body.author):
+            with tempfile.NamedTemporaryFile(mode="wb", dir=new_path.parent, delete=False) as tmp:
+                temporary = Path(tmp.name)
+                try:
+                    tmp.write(data)
+                    tmp.flush()
+                    temporary.chmod(old_path.stat().st_mode & 0o777)
+                    _check_expected_sha256(old_path, body.expected_sha256)
+                    tmp.close()
+                    if new_slug != old_slug:
+                        try:
+                            os.link(temporary, new_path)
+                        except FileExistsError:
+                            raise ProjectPageRefused("page_changed", "A page with this name already exists.") from None
+                        old_path.unlink()
+                    else:
+                        os.replace(temporary, new_path)
+                finally:
+                    temporary.unlink(missing_ok=True)
+        if new_slug != old_slug:
+            _record_project_doc_redirect(project_id, kind, old_slug, kind, new_slug)
+        if kind in _PROJECT_DOC_INDEX_KINDS:
+            _write_project_doc_indexes(project_id)
+        saved = _project_doc_from_path(project_id, kind, new_path)
+        _sync_frontmatter_redirects(project_id, kind, new_slug, saved.header)
+        _emit_project_doc_bus_fact(
+            kind="doc.renamed",
+            project_id=project_id,
+            doc_kind=kind,
+            slug=new_slug,
+            author=body.author,
+            renamed_from=old_slug,
+        )
+        emit_change(app_handle, "projects_changed", {
+            "id": project_id,
+            "doc_kind": kind,
+            "slug": new_slug,
+            "renamed_from": old_slug,
+            "sha256": saved.sha256,
+            "section": saved.section,
+            "page_saved": True,
+            **({"author": body.author} if body.author else {}),
+        })
+        return saved.model_copy(update={"redirected_from": old_slug if new_slug != old_slug else None})
 
 
 def search_project_docs(
@@ -1028,11 +1619,11 @@ def search_project_docs(
         _metadata, body = _split_frontmatter(content)
         if kind == "critique":
             doc_kind, slug = "reports", _impeccable_critique_slug(path)
-            title = _project_doc_title(body, path.stem)
+            title = _project_doc_title(body, path.stem, header)
             section: str | None = "reports"
         else:
             doc_kind, slug = kind, path.stem
-            title = _project_doc_title(body, slug)
+            title = _project_doc_title(body, slug, header)
             section = _page_section(kind, header, slug)
         common = dict(
             project_id=project_id,
@@ -1111,6 +1702,9 @@ async def project_docs_search_impl(
     body: ProjectDocsSearchArgs,
     app_handle: "AppHandle",
 ) -> ProjectDocsSearchResult:
+    if body.mode == "passages":
+        from lens.domains.projects.passage_search import search_passages
+        return await asyncio.to_thread(search_passages, body, app_handle)
     return search_project_docs(body.project_id, body.query, body.limit)
 
 

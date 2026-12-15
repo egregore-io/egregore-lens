@@ -7,7 +7,7 @@ import type { OwnedProjectIntegration } from "./projectDependencyState";
  * projectId), so every project switch or remount starts at Overview.
  */
 export const PROJECT_DASHBOARD_TABS = Object.freeze([
-  "overview", "action-board", "decisions", "needs-you", "nerve-center", "coding-files", "roles", "threads",
+  "overview", "action-board", "jobs", "decisions", "needs-you", "nerve-center", "coding-files", "roles", "threads",
 ] as const);
 
 /** Integration tabs (Nexus and the like) sit after this built-in tab. */
@@ -30,7 +30,8 @@ const LABELS: Record<ProjectDashboardTab, string> = {
   overview: "Overview",
   statistics: "Project statistics",
   reports: "Recent reports",
-  "action-board": "Jobs",
+  "action-board": "Action Board",
+  jobs: "Jobs",
   "needs-you": "Needs you",
   "coding-files": "Coding/Files",
   "nerve-center": "Nerve Center",

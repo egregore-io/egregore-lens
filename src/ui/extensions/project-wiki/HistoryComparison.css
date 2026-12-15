@@ -1,0 +1,58 @@
+@layer lens-features {
+  .lens-page-history.lens-nerve-dialog:has(.lens-history-comparison) {
+    width: min(86rem, calc(100vw - 2 * var(--lens-space-4)));
+    max-width: 100%;
+    & .lens-nerve-dialog-body { grid-template-columns: minmax(0, 1fr); }
+    & .lens-nerve-dialog-body > button { justify-self: start; }
+    & .lens-page-versions { grid-template-columns: minmax(12rem, 21%) minmax(0, 1fr); }
+    & .lens-page-versions > div { max-height: 26vh; overflow: auto; }
+    & .lens-page-versions > div > button { gap: var(--lens-space-1); }
+    & .lens-page-versions > div > button[aria-pressed="true"] { color: var(--lens-accent); }
+    @media (max-width: 800px) {
+      & .lens-page-versions { grid-template-columns: minmax(0, 1fr); }
+      & .lens-page-versions > div { max-height: 18vh; }
+    }
+  }
+  .lens-history-choices {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--lens-space-2);
+    margin-bottom: var(--lens-space-3);
+  }
+  .lens-history-version { min-width: 0; container: page-history / inline-size; }
+  .lens-history-comparison {
+    display: grid;
+    gap: var(--lens-space-2);
+    grid-template-columns: minmax(0, 1fr);
+    & h3 { margin: .75em 0 0; font-size: 1em; }
+    & small { color: var(--lens-text-muted); }
+    & pre { max-height: 30vh; overflow: auto; margin: 0; }
+  }
+  .lens-history-pair {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 1.25em;
+    --source-height: clamp(14em, 37vh, 30em);
+    & > div:first-child { --change: var(--lens-danger); }
+    & > div:last-child { --change: var(--lens-good); }
+    & .lens-source-label { font-weight: 580; }
+    & .lens-page-preview-body {
+      height: auto;
+      max-height: var(--source-height);
+      margin-bottom: .75em;
+      padding: 1em;
+      font-size: var(--lens-text-sm);
+      & h1 { font-size: 1.3em; }
+      & h2 { font-size: 1.15em; }
+    }
+    & .lens-history-change {
+      border-inline-start: 2px solid var(--change);
+      padding-inline: .7em;
+      background: color-mix(in srgb, var(--change) 8%, transparent);
+    }
+  }
+  @container page-history (max-width: 600px) {
+    .lens-history-pair { grid-template-columns: minmax(0, 1fr); gap: 1em; --source-height: 19em; }
+  }
+}

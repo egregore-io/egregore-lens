@@ -57,6 +57,7 @@
   .project-statistics .pair i:last-child { background: linear-gradient(0deg,color-mix(in srgb,var(--cyan) 74%,var(--layer)),var(--cyan)) }
   .project-statistics .chart small { color: var(--dim); font-size: .85em }
   .project-statistics .series { font-size: .92em; gap: .5em; flex-wrap: wrap }
+  .project-statistics .link > svg { display: inline-block; vertical-align: -.17em; }
   .project-statistics .link { color: var(--a); font-weight: 510 }
   .project-statistics .ring { width: min(12em,80%); aspect-ratio: 1; margin: 1.5em auto; display: grid; place-items: center; border-radius: 50%; background: conic-gradient(var(--cyan) var(--p),var(--sun) var(--p)) }
   .project-statistics .ring div { width: 83%; height: 83%; border-radius: 50%; background: var(--layer); display: flex; align-items: center; justify-content: center; flex-direction: column }

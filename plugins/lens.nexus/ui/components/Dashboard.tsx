@@ -17,7 +17,11 @@ import {
   type RunningSubagentItem,
 } from "../model";
 import { SubagentListPopover } from "@/ui/features/subagents";
-import { HARNESS_DESCRIPTORS, type HarnessDescriptor } from "../harnesses";
+import {
+  HARNESS_DESCRIPTORS,
+  harnessControlSupport,
+  type HarnessDescriptor,
+} from "../harnesses";
 import { LoopsPage } from "../LoopsPage";
 import { Toggle } from "../LoopInspector";
 import "../loops.css";
@@ -36,6 +40,10 @@ import {
   NexusSettingsView,
   normalizeNexusSettingsSection,
 } from "./NexusSettingsView";
+import {
+  NexusManagerView,
+  normalizeNexusManagerSection,
+} from "./NexusManagerView";
 import { openAgentTerminal } from "../agentBrief";
 import { GatewayOfflineMark, StatusBanner } from "./StatusBanner";
 import { Wizard } from "./Wizard";
@@ -111,6 +119,23 @@ export function makeDashboard(ui: NexusUi) {
           ui={ui}
           onBack={() => openDashboardView({})}
           onOpenPeerLinks={() => openDashboardView({ view: "links" })}
+        />
+      );
+    }
+    if (view === "manager") {
+      const availableIdentities = members
+        .filter((m) => Boolean(m.agentId))
+        .map((m) => ({
+          agentId: m.agentId ?? m.name,
+          name: m.name,
+          harness: harnessKind(m.agent),
+        }));
+      return (
+        <NexusManagerView
+          backend={ui.ctx.backend}
+          initialSection={normalizeNexusManagerSection(params.section)}
+          availableIdentities={availableIdentities}
+          onBack={() => openDashboardView({ view: "dashboard" })}
         />
       );
     }
@@ -653,6 +678,34 @@ function HarnessStatusView({
           <span className="nx-soon">pending</span>
         </div>
       </div>
+      {(() => {
+        const controls = harnessControlSupport(descriptor.id);
+        if (!controls) return null;
+        const rows = [
+          { id: "model-headed", title: "Model switch · headed", entry: controls.modelSwitch.headed },
+          { id: "model-headless", title: "Model switch · headless", entry: controls.modelSwitch.headless },
+          { id: "compact-headed", title: "Compact · headed", entry: controls.compact.headed },
+          { id: "compact-headless", title: "Compact · headless", entry: controls.compact.headless },
+        ];
+        return (
+          <div className="nx-dash-sect" data-testid="nexus-harness-controls">
+            <h3>Chat controls</h3>
+            {rows.map(({ id, title, entry }) => (
+              <div
+                className="nx-admin-row"
+                key={id}
+                data-testid={`nexus-harness-control-${id}`}
+                data-support={entry.level}
+                title={entry.detail}
+              >
+                <span>{title}</span>
+                <span className="nx-admin-spacer" />
+                <span className="nx-soon">{entry.label}</span>
+              </div>
+            ))}
+          </div>
+        );
+      })()}
       <div className="nx-dash-sect">
         <h3>Agents on {descriptor.name}</h3>
         {members.length ? (

@@ -1,0 +1,35 @@
+{
+  "name": "valid-project-page-component-fleet",
+  "folder": "lens.pageprovider",
+  "valid": true,
+  "raw": {
+    "id": "lens.pageprovider",
+    "name": "Page provider",
+    "version": "1.0.0",
+    "capabilities": [],
+    "contributes": {
+      "projectIntegrations": [
+        {
+          "id": "nexus",
+          "contract": "lens.project-nexus",
+          "version": 1,
+          "title": "Agents",
+          "goToLabel": "Open",
+          "pageComponents": [
+            {
+              "id": "agent-activity",
+              "version": 1,
+              "source": "fleet"
+            }
+          ],
+          "fleet": {
+            "kinds": [
+              "agent"
+            ],
+            "label": "Agent"
+          }
+        }
+      ]
+    }
+  }
+}

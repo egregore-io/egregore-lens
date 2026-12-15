@@ -1010,7 +1010,15 @@ def test_regenerated_source_message_ids_have_stable_recording_identity(text):
     first = original.batches[0][1][0]
     second = replay.batches[0][1][0]
     if text == "same finalized answer":
-        assert first == second
+        # Raw producer messageId/mid are preserved (4ea46631b), while recording
+        # identity (id, occurrenceId) and all other fields stay identical.
+        assert first["id"] == second["id"]
+        assert first["occurrenceId"] == second["occurrenceId"]
+        assert {k: v for k, v in first.items() if k not in ("messageId", "mid")} == {
+            k: v for k, v in second.items() if k not in ("messageId", "mid")
+        }
+        assert first["messageId"] == first["mid"] == "s_osprey:stream:41:msg:1"
+        assert second["messageId"] == second["mid"] == "s_osprey:stream:41:msg:8"
     else:
         # Identity is source-owned; changed payload is not a fresh occurrence.
         # Native immutable-batch validation, not text hashing, rejects drift.
@@ -1424,7 +1432,7 @@ async def test_recording_capacity_wait_has_bounded_disposal_and_surfaces_failure
 
 def test_live_control_socket_does_not_stage_recording_or_steal_recording_checkpoint(monkeypatch):
     monkeypatch.setattr(threading.Thread, "start", lambda self: None)
-    recorder = FakeRecorder(cursor=_opaque_cursor("boot-A", 4))
+    recorder = FakeRecorder(cursor=_opaque_cursor("boot-A", 99))
     reader = ObserveReader("http://localhost:19999", {}, "osprey", recorder=recorder,
                            expected_agent_id="agent-exact", expected_session_id="session-exact")
     for frame in _recording_burst_frames(2):
@@ -1435,8 +1443,10 @@ def test_live_control_socket_does_not_stage_recording_or_steal_recording_checkpo
     display_url = getattr(reader, "_display_ws_url", None)
     assert callable(display_url), "display and recording URL state must be separate"
     query = parse_qs(urlsplit(display_url()).query)
-    assert query["afterId"] == ["3"]
-    assert "after" not in query
+    # Opaque display frames resume via their own opaque cursor (7351cf060),
+    # never falling back to bare afterId and never stealing the recorder's checkpoint (99).
+    assert query["after"] == [_opaque_cursor("boot-A", 4)]
+    assert "afterId" not in query
 
 
 @pytest.mark.asyncio

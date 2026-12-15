@@ -61,10 +61,13 @@
   .pc-horizon .second b { min-width: 0; }
   .pc-horizon .second small { flex: none; }
   .pc-horizon .member small { margin-left: auto; text-align: end; }
-  .pc-horizon .log > span { flex: 1; }
+  .pc-horizon .log > span { flex: 1; min-width: 0; display: grid; grid-template-columns: minmax(0,1fr) auto; column-gap: .65em; align-items: center; }
+  .pc-horizon .log .person { justify-self: start; max-width: 100%; }
+  .pc-horizon .log .person + .summary { grid-column: 1/-1; }
+  .pc-workspace .log .summary { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .pc-horizon .log .summary { display: block; margin-top: .25em; font-size: .96em; line-height: 1.4; color: var(--lens-text-readable); }
   .pc-horizon .member:disabled { cursor: default; }
-  .pc-horizon .moreRows { color: var(--blue); font-size: .9em; font-weight: 550; margin-top: .9em; padding: .28em 0; }
+  .pc-horizon .moreRows { display: inline-flex; align-items: center; gap: .45em; color: var(--blue); font-size: .9em; font-weight: 550; margin-top: .9em; padding: .28em 0; }
   .pc-horizon .progress h2 { flex-wrap: wrap; }
   .pc-under { display: flex; margin-block: var(--g); gap: var(--g); align-items: start; }
   .pc-under > details, .pc-workspace > details { min-width: 0; flex: 1; border-radius: calc(var(--lens-radius-xl) * 1.5); background: var(--base); }
@@ -74,8 +77,7 @@
   .pc-under > details > :is(section,p), .pc-workspace > details > div { padding: 0 var(--p) var(--p); }
   .pc-under > details > summary::marker, .pc-workspace > details > summary::marker { color: var(--m); }
   .pc-workspace > .lens-glance-page { margin-top: var(--g); }
-  .pc-workspace > details.pc-project-details { background: transparent; }
-  .pc-workspace > details.pc-project-details > summary {
+  .pc-workspace > footer.pc-project-details {
     padding: .6em 0; color: var(--m); font-size: .84em; list-style: none;
     display: flex; flex-wrap: wrap; align-items: center; gap: .6em 1.2em;
   }
@@ -112,11 +114,11 @@
   .pc-horizon i { width: .55em; height: .55em; border-radius: 50%; background: var(--tone); display: inline-block; flex-shrink: 0; }
   .pc-horizon .legend { padding: .38em 0; width: 100%; font-size: .95em; }
   .pc-horizon .meter+.legend { margin-top: 1em; }
-  .pc-horizon .legend b,.pc-horizon .log small { margin-left: auto; }
+  .pc-horizon .legend b,.pc-horizon .log .pc-log-time { margin-left: auto; }
   .pc-horizon .active { grid-area: active; }
   .pc-horizon .people { grid-area: people; }
   .pc-horizon .updates { grid-area: feed; }
-  .pc-horizon >section:not(.vista):not(.progress) { display: grid; grid-template-rows: auto repeat(4,1fr) auto; }
+  .pc-horizon >section:not(.vista):not(.progress) { display: grid; grid-auto-rows: auto; align-content: start; grid-template-columns: minmax(0,1fr); }
   .pc-horizon .task,.pc-horizon .member,.pc-horizon .log { width: 100%; padding: .52em 0; gap: .9em; }
   .pc-horizon .task { display: grid; grid-template-columns: auto 1fr 6em minmax(5em,auto); }
   .pc-horizon .glyph { padding: .72em; display: grid; color: var(--blue); background: color-mix(in srgb,var(--blue) 11%,transparent); border-radius: calc(var(--lens-radius-xl) + 1px); }
@@ -127,11 +129,12 @@
   .pc-horizon .state { display: flex; align-items: center; gap: .45em; color: var(--tone); font-size: .84em; }
   .pc-horizon .task .person { justify-self: end; }
   .pc-horizon .log { align-items: center; font-size: .93em; position: relative; }
-  .pc-horizon .log small { float: right; }
+  .pc-horizon .log .pc-log-time { grid-column: 2; grid-row: 1; }
   .pc-horizon .log:not(:last-child):after { content: ''; position: absolute; left: .23em; top: 62%; bottom: -40%; width: 1px; background: var(--lens-border-subtle); }
   .pc-horizon .member { gap: 1em; }
   .pc-horizon .member i { box-shadow: 0 0 0 4px color-mix(in srgb,var(--tone) 9%,transparent); }
   @container project-glance (max-width:1500px){
+    .pc-horizon > section:not(.vista):not(.progress) { align-self: start; }
     .pc-horizon { grid-template-columns: 1.42fr 1fr 1fr; }
     .pc-horizon .task { grid-template-columns: auto 1fr 6em; gap: 0 10px; }
     .pc-horizon .task .person { grid-column: 3; grid-row: 1/3; }
@@ -188,10 +191,9 @@
     .pc-horizon .member { padding: .65em 0; }
   }
   .pc-horizon .state-waiting { --tone: var(--lens-md-code); }
-  .pc-horizon .moreRows { grid-row: 6; align-self: end; }
   .pc-horizon .progress .meter { grid-row: 2 / 5; }
-  .pc-horizon .progress .legend { overflow-wrap: anywhere; }
-  .pc-horizon .progress .legend b { white-space: nowrap; }
+  .pc-horizon .progress .legend > span { min-width: 0; overflow-wrap: anywhere; }
+  .pc-horizon .progress .legend :is(b, small) { white-space: nowrap; flex-shrink: 0; }
   .pc-horizon .task > :last-child { max-width: 8em; justify-self: end; }
   @container projects-dashboard (max-width: 730px) {
     .pc-workspace { padding-inline: 14px; }
@@ -202,7 +204,6 @@
   }
   @container project-glance (max-width: 620px) {
     .pc-horizon >section:not(.vista):not(.progress) { grid-template-rows: auto; }
-    .pc-horizon .moreRows { grid-row: auto; }
     .pc-horizon .task { grid-template-columns: 1fr minmax(0,auto); padding: .72em 0; }
     .pc-horizon .task > :last-child { grid-column: 2; max-width: 7em; }
     .pc-horizon .glyph { display: none; }

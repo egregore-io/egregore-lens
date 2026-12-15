@@ -1,13 +1,16 @@
 import { DecisionNotificationMark } from "./DecisionNotificationMark";
-import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import { LENS_PROJECTS_REFRESH_EVENT } from "@/lib/protocol";
-import { History, RotateCw, Star, TriangleAlert, Undo2 } from "lucide-react";
+import { CircleCheck, History, RotateCw, Star, TriangleAlert, Undo2 } from "lucide-react";
 import { LoadingPlaceholder, StatusBadge } from "@/ui/design/patterns";
 import { Button, Disclosure, Tooltip, TooltipProvider } from "@/ui/design/primitives";
 import {
   DecisionChip,
+  humanDecisionAskerLabel,
   indexProjectDocs,
   NeedsYouGroupHeading,
+  ReferenceText,
+  useTicketOwnerDisplay,
   WaitingAgentGroup,
   type ProjectDetail,
 } from "@/ui/extensions/host";
@@ -28,7 +31,7 @@ import {
   type UseDecisionNoteSender,
 } from "./projectDecisions";
 import { useProjectOpenDecisions, type ProjectOpenDecisions } from "./useProjectOpenDecisions";
-import { renderDecisionDiscuss, useDecisionCardSender } from "./DecisionDiscussSlot";
+import { DecisionDiscussSlot, renderDecisionDiscuss, useDecisionCardSender } from "./DecisionDiscussSlot";
 import { useProjectWaitingRequests, type ProjectDetailWitness } from "./projectWaitingRequests";
 
 /** Bravo's honest-empty ruling: nothing can create a decision for the user yet. */
@@ -384,12 +387,16 @@ function DecidedBody({
 }
 
 export function DecidedCard({
+  embedded,
+  discussion,
   decision,
   baseId,
   reopen,
   origins,
   onOpenOrigin,
 }: {
+  embedded?: boolean;
+  discussion?: ReactNode;
   decision: DecidedDecision;
   baseId: string;
   reopen: ProjectOpenDecisions["reopen"];
@@ -424,13 +431,20 @@ export function DecidedCard({
         dateTime={isoTime(decision.decidedAt)}
         title={`Decided ${fullTime(decision.decidedAt)}`}
       >
+        {embedded && <span className="lens-page-ruled"><CircleCheck aria-hidden="true" /><span>Decided</span></span>}
         {formatRelativeTime(decision.decidedAt)}
       </time>
       <p className="lens-projects-decision-answer" title={decision.answer}>
-        <span className="lens-projects-decision-answer-label">Answer</span> {decision.answer}
-        {decision.note ? <span className="lens-projects-decision-answer-note"> · {decision.note}</span> : null}
+        {!embedded && <span className="lens-projects-decision-answer-label">Answer </span>}
+        {embedded && decision.selectedOption ? <span className="lens-page-choice">
+          <b>{decision.selectedOption.key.toUpperCase()}</b>{decision.selectedOption.label}
+        </span> : decision.answer}
+        {decision.note && <span className="lens-projects-decision-answer-note">
+          {embedded ? <strong>Note · </strong> : " · "}{decision.note}
+        </span>}
       </p>
       <DecisionOrigins origins={origins} onOpen={onOpenOrigin} />
+      {discussion}
       {reopen ? (
         <div className="lens-projects-decision-actions">
           <Button variant="ghost" size="xs" disabled={busy} onClick={onReopen} aria-label={`Reopen ${decision.ref}`}>
@@ -616,6 +630,7 @@ function MoreLine({ count }: { count: number }) {
 
 /** An open decision in a window that can write: the original board's card. */
 function ActionableDecision({
+  embedded,
   decision,
   baseId,
   answer,
@@ -628,6 +643,7 @@ function ActionableDecision({
 }: {
   decision: AdmittedDecision;
   baseId: string;
+  embedded?: boolean;
   answer: NonNullable<ProjectOpenDecisions["answer"]>;
   discuss?: DecisionDiscussRender;
   useNoteSender: UseDecisionNoteSender;
@@ -644,6 +660,7 @@ function ActionableDecision({
       baseId={baseId}
       answer={answer}
       sender={sender}
+      embedded={embedded}
       thread={discuss ? discuss(decision) : undefined}
       onRecorded={onRecorded}
       remove={remove ?? undefined}
@@ -672,6 +689,8 @@ function DecisionCard({
     decision.options.length === 0
       ? "no options"
       : `${decision.options.length} ${decision.options.length === 1 ? "option" : "options"}`;
+  const ownerDisplay = useTicketOwnerDisplay();
+  const askerLabel = humanDecisionAskerLabel(decision, (id) => ownerDisplay(decision.projectId, id)).label;
   return (
     <article className="lens-projects-decision" aria-labelledby={`${refId} ${titleId}`}>
       <span id={refId} className="lens-projects-decision-ref">
@@ -720,10 +739,14 @@ function DecisionCard({
           tabIndex={0}
         >
           <p className="lens-projects-decision-asked">
-            Asked by {decision.askedBy.label} ·{" "}
+            Asked by {askerLabel} ·{" "}
             <time dateTime={isoTime(decision.createdAt)}>{fullTime(decision.createdAt)}</time>
           </p>
-          {decision.context ? <p className="lens-projects-decision-context">{decision.context}</p> : null}
+          {decision.context ? (
+            <p className="lens-projects-decision-context">
+              <ReferenceText text={decision.context} projectId={decision.projectId} />
+            </p>
+          ) : null}
           {decision.options.length > 0 ? (
             <ul className="lens-projects-decision-option-details">
               {decision.options.map((option) => (
@@ -736,14 +759,18 @@ function DecisionCard({
                     {option.recommended ? " · recommended" : ""}
                   </strong>
                   {option.description ? (
-                    <p className="lens-projects-decision-context">{option.description}</p>
+                    <p className="lens-projects-decision-context">
+                      <ReferenceText text={option.description} projectId={decision.projectId} />
+                    </p>
                   ) : null}
                 </li>
               ))}
             </ul>
           ) : null}
           {decision.recommendation ? (
-            <p className="lens-projects-decision-context">Why: {decision.recommendation}</p>
+            <p className="lens-projects-decision-context">
+              Why: <ReferenceText text={decision.recommendation} projectId={decision.projectId} />
+            </p>
           ) : null}
         </div>
       </Disclosure>
@@ -793,6 +820,7 @@ export function DecisionOverlayCard({ decisionRef, projectId }: { decisionRef: s
  * the Decisions tab, its count and every chip read the new state.
  */
 export function DecisionRecordView({
+  projectId,
   decisionRef,
   decisions,
   baseId,
@@ -801,6 +829,7 @@ export function DecisionRecordView({
   origins,
   onOpenOrigin,
 }: {
+  projectId?: string | null;
   decisionRef: string;
   decisions: ProjectOpenDecisions;
   baseId: string;
@@ -823,6 +852,7 @@ export function DecisionRecordView({
         {notice}
         {decisions.answer ? (
           <ActionableDecision
+            embedded
             decision={open}
             baseId={baseId}
             answer={decisions.answer}
@@ -842,8 +872,16 @@ export function DecisionRecordView({
   if (ruled) {
     return (
       <>
+        <DecidedCard
+          embedded
+          decision={ruled}
+          baseId={baseId}
+          reopen={decisions.reopen}
+          origins={origins}
+          onOpenOrigin={onOpenOrigin}
+          discussion={projectId && <DecisionDiscussSlot decision={{ ...ruled, projectId }} embedded />}
+        />
         {notice}
-        <DecidedCard decision={ruled} baseId={baseId} reopen={decisions.reopen} origins={origins} onOpenOrigin={onOpenOrigin} />
       </>
     );
   }
@@ -881,6 +919,34 @@ export function DecisionRecordView({
   );
 }
 
+type SharedProjectDecisions = Readonly<{
+  projectId: string;
+  decisions: ProjectOpenDecisions;
+}>;
+
+const SharedProjectDecisionsContext = createContext<SharedProjectDecisions | null>(null);
+
+/**
+ * Shares one `useProjectOpenDecisions(scope, true)` subscription across all
+ * `<DecisionRecordCard>` instances on the same Nerve Center page so N embedded
+ * Decision cards issue one open + one decided read instead of 2N duplicate reads.
+ */
+export function ProjectDecisionsProvider({
+  projectId,
+  children,
+}: {
+  projectId: string | null;
+  children: ReactNode;
+}) {
+  const scope = useMemo(() => (projectId ? { kind: "project" as const, projectId } : null), [projectId]);
+  const decisions = useProjectOpenDecisions(scope, true);
+  const value = useMemo<SharedProjectDecisions | null>(
+    () => (projectId ? { projectId, decisions } : null),
+    [decisions, projectId],
+  );
+  return <SharedProjectDecisionsContext.Provider value={value}>{children}</SharedProjectDecisionsContext.Provider>;
+}
+
 /** {@link DecisionRecordView} for one project's decisions, read and written like the Decisions tab. */
 export function DecisionRecordCard({
   decisionRef,
@@ -893,17 +959,24 @@ export function DecisionRecordCard({
   origins?: readonly DecisionOrigin[];
   onOpenOrigin?: (origin: DecisionOrigin) => void;
 }) {
+  const shared = useContext(SharedProjectDecisionsContext);
+  const useShared = Boolean(shared && projectId && shared.projectId === projectId);
   const baseId = useId();
-  const scope = useMemo(() => (projectId ? { kind: "project" as const, projectId } : null), [projectId]);
+  const scope = useMemo(
+    () => (!useShared && projectId ? { kind: "project" as const, projectId } : null),
+    [projectId, useShared],
+  );
   // Every page of open decisions: a cited decision may be past the tab's first five.
-  const decisions = useProjectOpenDecisions(scope, true);
+  const own = useProjectOpenDecisions(scope, true);
+  const decisions = useShared ? shared!.decisions : own;
   return (
     <TooltipProvider>
       <DecisionRecordView
+        projectId={projectId}
         decisionRef={decisionRef}
         decisions={decisions}
         baseId={baseId}
-        discuss={renderDecisionDiscuss}
+        discuss={decision => <DecisionDiscussSlot decision={decision} embedded />}
         useNoteSender={useDecisionCardSender}
         origins={origins}
         onOpenOrigin={onOpenOrigin}

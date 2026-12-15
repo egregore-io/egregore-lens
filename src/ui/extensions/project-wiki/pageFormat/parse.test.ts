@@ -168,4 +168,18 @@ describe("parsePage", () => {
     expect(page.frontmatter.plugins).toEqual(["nexus"]);
     expect(page.nodes[0].range).toEqual({ startLine: 4, endLine: 4 });
   });
+
+  it("flags title-invalid and heading-invalid writing-standard violations", () => {
+    const bad = parsePage(
+      "---\ntitle: T-1419 — Writing & Standards\n---\n\n## Details for `docs.py`\n\n```md\n## Ignored `code` in fence\n```\n",
+    );
+    expect(bad.errors.map((error) => error.code)).toEqual(["title-invalid", "heading-invalid"]);
+    expect(bad.errors[0].range).toEqual({ startLine: 2, endLine: 2 });
+    expect(bad.errors[1].range).toEqual({ startLine: 5, endLine: 5 });
+
+    const clean = parsePage(
+      "---\ntitle: Nerve Center writing standards\n---\n\n## Details for saving pages\n\nBody text.\n",
+    );
+    expect(clean.errors).toEqual([]);
+  });
 });

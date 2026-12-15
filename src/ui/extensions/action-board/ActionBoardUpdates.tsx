@@ -6,6 +6,7 @@ import {
   ChevronRight,
   Cog,
   Plus,
+  ShieldCheck,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import {
@@ -17,22 +18,26 @@ import {
 } from "@/ui/design/primitives";
 import { isImeComposing } from "@/ui/design/utils/composerKeys";
 import { formatRelativeTime } from "@/ui/design/utils/relativeTime";
-import { CommentThreads, PeekFor, type CommentThreadsProps } from "@/ui/extensions/host";
+import { CommentThreads, FileChip, MarkdownPathLink, PersonChip, PeekFor, ReferenceText, type CommentThreadsProps } from "@/ui/extensions/host";
 import type { ActionItemManualUpdateKind, ActionItemUpdate } from "@/runtime/types/projects";
-import { useActionItemUpdates } from "./actionBoardStore";
+import { backendRefusalText, useActionItemUpdates } from "./actionBoardStore";
 import { MANUAL_UPDATE_KINDS, updateKindSpec } from "./ActionBoardLatestUpdateMark";
 import { usePhoneBoard } from "./usePhoneBoard";
 import { TicketOwnerNamesSource, useTicketOwnerDisplay } from "./ticketOwnerNames";
-import { ownerChangeText, type ActionItem } from "./actionBoardModel";
+import { formatActorDisplay, formatUpdateSummary, isLegacyCliDuplicateNote, type ActionItem } from "./actionBoardModel";
 
 const DEFAULT_VISIBLE_UPDATES = 3;
 
-const IPC_PREFIX_RE = /^(?:Error invoking remote method '[^']+':\s*|IPC error:\s*|Bridge error:\s*|Error:\s*|ValueError:\s*|RuntimeError:\s*)+/i;
+const EXTRA_TRANSPORT_PREFIX_RE = /^(?:IPC error:\s*|Bridge error:\s*)+/i;
 
 export function cleanUpdateError(raw: unknown): string {
-  const text = raw instanceof Error ? raw.message : String(raw ?? "");
-  const cleaned = text.replace(IPC_PREFIX_RE, "").trim();
-  return cleaned || "Could not load updates.";
+  let cleaned = backendRefusalText(raw).trim();
+  for (let i = 0; i < 3; i += 1) {
+    const next = backendRefusalText(cleaned.replace(EXTRA_TRANSPORT_PREFIX_RE, "")).trim();
+    if (next === cleaned) break;
+    cleaned = next;
+  }
+  return cleaned && cleaned !== "unknown error" ? cleaned : "Could not load updates.";
 }
 
 export function formatExactTimestamp(ms: number): string {
@@ -80,7 +85,13 @@ function UpdateEntryRow({
   const findingCount = entry.findings.length;
   // T-981 r3 (real-app D): an owner change names the owner, never the stored id.
   const ownerDisplay = useTicketOwnerDisplay();
-  const line = ownerChangeText(entry.kind, entry.body, (id) => ownerDisplay(projectId, id));
+  const line = formatUpdateSummary(
+    entry.kind,
+    entry.body,
+    (id) => ownerDisplay(projectId, id),
+    { egregoreProjectId: projectId ?? "" },
+  );
+  const actor = formatActorDisplay(entry.author, (id) => ownerDisplay(projectId, id));
 
   return (
     <li
@@ -96,9 +107,11 @@ function UpdateEntryRow({
         <Icon aria-hidden="true" className="lens-upd-icon" />
       </span>
       <div className="lens-upd-body">
-        {phone && entry.author && <strong className="lens-board-mobile-author">{entry.author}</strong>}
+        {phone && actor.name && <strong className="lens-board-mobile-author" title={actor.title}>{actor.name}</strong>}
         <div className="lens-upd-line">
-          <span title={line.title}>{line.text}</span>
+          <span title={line.title}>
+            <ReferenceText text={line.text} code projectId={projectId} />
+          </span>
           {findingCount > 0 ? (
             <button
               type="button"
@@ -115,18 +128,20 @@ function UpdateEntryRow({
         {findingCount > 0 && findingsOpen ? (
           <ol className="lens-upd-flist" aria-label="Findings">
             {entry.findings.map((finding, idx) => (
-              <li key={idx}>{finding}</li>
+              <li key={idx}>
+                <ReferenceText text={finding} code projectId={projectId} />
+              </li>
             ))}
           </ol>
         ) : null}
       </div>
-      {isAuto || !entry.author ? (
-        <span className="lens-upd-sys-avatar" title={entry.author || "Automatic"}>
+      {isAuto || !actor.name ? (
+        <span className="lens-upd-sys-avatar" title={actor.name || "Automatic"}>
           <Cog aria-hidden="true" className="lens-upd-icon-xs" />
         </span>
       ) : (
-        <PeekFor openOnClick person={{ name: entry.author, role: "Update author", projectId }}>
-          <span className="lens-upd-avatar" title={entry.author}>
+        <PeekFor openOnClick person={{ name: actor.name, role: "Update author", projectId }}>
+          <span className="lens-upd-avatar" title={actor.title || actor.name}>
             <Identicon seed={entry.author} className="lens-upd-avatar-mark" />
           </span>
         </PeekFor>
@@ -143,7 +158,8 @@ export function ActionBoardUpdates({ item, composeOnly }: { composeOnly?: boolea
   const [showAll, setShowAll] = useState(false);
   const [expandedFindings, setExpandedFindings] = useState<Record<string, boolean>>({});
   const [composing, setComposing] = useState(false);
-  const { updates, loading, error, addUpdate } = useActionItemUpdates(composeOnly && !composing ? null : item.id);
+  const { updates: rawUpdates, loading, error, addUpdate } = useActionItemUpdates(composeOnly && !composing ? null : item.id);
+  const updates = rawUpdates.filter((entry) => !isLegacyCliDuplicateNote(entry));
   const [kind, setKind] = useState<ActionItemManualUpdateKind>("note");
   const [body, setBody] = useState("");
   const [findingsText, setFindingsText] = useState("");
@@ -393,13 +409,42 @@ function isDiscussionEmptyAndReady(container: HTMLElement | null): boolean {
   return true;
 }
 
+type RecordedReview = NonNullable<ActionItem["activeReview"]>;
+
+function reviewNote(review: RecordedReview | null | undefined) {
+  if (review?.verdict !== "PASS" && review?.verdict !== "HOLD") return null;
+  const { reviewerId, round, verdict, receipt } = review;
+  const badge = [verdict, round ? `R${round}` : "", reviewerId ? `@${reviewerId.replace(/^@/, "")}` : ""]
+    .filter(Boolean).join(" · ");
+  return (
+    <article className="ticket-review-note" aria-label="Review note">
+      <div className="lens-comments-card-entry-head">
+        {reviewerId && <PersonChip name={reviewerId} />}
+        <span className="lens-comments-card-kind">Review note</span>
+      </div>
+      <div>
+        {receipt && !/^https?:\/\//i.test(receipt) ? (
+          <FileChip path={receipt} written={receipt} documentKind="review" verdict={verdict}
+            reviewer={reviewerId ?? undefined} round={round} />
+        ) : (
+          <span className="ticket-review-badge">
+            <ShieldCheck aria-hidden="true" />
+            {receipt ? <MarkdownPathLink href={receipt}>{badge}</MarkdownPathLink> : badge}
+          </span>
+        )}
+      </div>
+    </article>
+  );
+}
+
 /**
  * The ticket's Discussion (v27, A-135 and A-136): a comment thread with its
  * composer always in view. With no comment yet, a one-line head says so
  * ("Discussion 0 · No comments yet") above the composer; nothing has to be
  * opened before writing.
  */
-export function ActionBoardDiscussion(props: CommentThreadsProps) {
+export function ActionBoardDiscussion({ review, ...props }: CommentThreadsProps & { review?: ActionItem["activeReview"] }) {
+  const note = props.label === "Ticket comments" ? reviewNote(review) : null;
   const subjectKey = props.subject.kind === "task" ? props.subject.taskId : props.subject.kind;
   const [emptyReady, setEmptyReady] = useState(false);
   const hostRef = useRef<HTMLDivElement>(null);
@@ -426,13 +471,13 @@ export function ActionBoardDiscussion(props: CommentThreadsProps) {
         <section className="lens-task-section lens-upd-disc-empty" aria-label="Discussion">
           <div className="lens-upd-disc-one">
             <span className="lens-task-section-label">{props.label === "Ticket comments" ? "Comments" : "Discussion"}</span>
-            <span className="lens-upd-disc-count" aria-label="No comments">0</span>
-            <span className="lens-upd-disc-faint">No comments yet.</span>
+            <span className="lens-upd-disc-count" aria-label={note ? "One review note" : "No comments"}>{note ? 1 : 0}</span>
+            {!note && <span className="lens-upd-disc-faint">No comments yet.</span>}
           </div>
         </section>
       ) : null}
       <div ref={hostRef}>
-        <CommentThreads {...props} />
+        <CommentThreads {...props} cardNote={note} />
       </div>
     </>
   );

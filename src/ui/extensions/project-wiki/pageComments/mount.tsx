@@ -54,8 +54,8 @@ function PageCommentsScope({ projectId, pagePath, source, blocks, enabled, onPag
   );
 }
 
-function PageCommentsOwnerChip({ projectId, pagePath }: PageOwnerSlotProps) {
-  return <PageOwnerChip projectId={projectId} pagePath={pagePath} />;
+function PageCommentsOwnerChip({ projectId, pagePath, fallbackOwner }: PageOwnerSlotProps) {
+  return <PageOwnerChip projectId={projectId} pagePath={pagePath} fallbackOwner={fallbackOwner} />;
 }
 
 function PageCommentsBody({ children }: PageCommentsBodySlotProps) {

@@ -3,19 +3,9 @@
 // a New button for its template, and its pages by title with owner, last
 // update and read or new.
 import { useCallback, useEffect, useState } from "react";
-import {
-  Activity,
-  BookOpen,
-  CheckCircle2,
-  ChevronRight,
-  Compass,
-  FileText,
-  Layers,
-  Plus,
-  Shield,
-  SquareTerminal,
-  type LucideIcon,
-} from "lucide-react";
+import { ChevronRight, Plus } from "lucide-react";
+import { nerveSectionIcon } from "./nerveSectionIcons";
+import { LENS_PROJECTS_REFRESH_EVENT } from "@/lib/protocol";
 import { Button, Identicon } from "@/ui/design/primitives";
 import { LoadingPlaceholder } from "@/ui/design/patterns";
 import { formatRelativeTime } from "@/ui/design/utils/relativeTime";
@@ -36,30 +26,7 @@ import { nerveDocOwner, type ProjectWikiKind } from "./projectWikiModel";
 import { errorMessage } from "./planCommentStore";
 import "./nerve-home.css";
 
-const SECTION_ICONS: Record<string, LucideIcon> = {
-  briefs: BookOpen,
-  reports: Activity,
-  plans: Compass,
-  specs: Layers,
-  runbooks: SquareTerminal,
-  contracts: Shield,
-};
-
-/** v27 icon names, as the backend stores them on a section or template. */
-const NAMED_ICONS: Record<string, LucideIcon> = {
-  bookOpen: BookOpen,
-  activity: Activity,
-  compass: Compass,
-  layers: Layers,
-  term: SquareTerminal,
-  shield: Shield,
-  check: CheckCircle2,
-};
-
-/** The icon of a section: its named icon, else its seeded one; a project's own section reads as a page. */
-export function nerveSectionIcon(id: string, icon?: string | null): LucideIcon {
-  return (icon ? NAMED_ICONS[icon] : undefined) ?? SECTION_ICONS[id] ?? FileText;
-}
+export { nerveSectionIcon } from "./nerveSectionIcons";
 
 /** Compact age of a page ("now", "12m", "3h", "2d", then the date). */
 export function nerveAge(updatedAt: number): string {
@@ -198,7 +165,7 @@ export function ProjectSectionPage({
 }
 
 /** Reports that arrived in the inbox: promote one into Reports and open it. */
-function InboxArrivals({ projectId, onOpenDocument }: { projectId: string; onOpenDocument(ref: NerveDocRef): void }) {
+export function InboxArrivals({ projectId, onOpenDocument }: { projectId: string; onOpenDocument(ref: NerveDocRef): void }) {
   const [state, setState] = useState<{ projectId: string; docs: readonly ProjectDocSummary[] } | null>(null);
   const [promoting, setPromoting] = useState("");
   const [error, setError] = useState("");
@@ -219,7 +186,23 @@ function InboxArrivals({ projectId, onOpenDocument }: { projectId: string; onOpe
       current = false;
     };
   }, [projectId]);
-  useEffect(() => read(), [read]);
+  useEffect(() => {
+    let stop = read();
+    const onChanged = (event: Event) => {
+      const detail = ((event as CustomEvent).detail ?? {}) as Record<string, unknown>;
+      const id = detail.id ?? detail.project_id;
+      if (typeof id === "string" && id && id !== projectId) return;
+      const inboxEvent = detail.doc_kind === "inbox" || detail.source_kind === "inbox" || Boolean(detail.resync);
+      if (!inboxEvent && Object.keys(detail).some(key => key !== "id" && key !== "project_id")) return;
+      stop();
+      stop = read();
+    };
+    window.addEventListener(LENS_PROJECTS_REFRESH_EVENT, onChanged);
+    return () => {
+      stop();
+      window.removeEventListener(LENS_PROJECTS_REFRESH_EVENT, onChanged);
+    };
+  }, [projectId, read]);
 
   const docs = state?.projectId === projectId ? state.docs : [];
   if (!docs.length && !error) return null;

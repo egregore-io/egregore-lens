@@ -1,0 +1,279 @@
+@layer lens-features {
+/* Limit the reading layout to cards embedded in a document. */
+.lens-page-decision {
+  container: document-decision / inline-size;
+  --decision-ink: color-mix(in srgb, var(--lens-accent) 65%, var(--lens-text-primary));
+  --decision-pad: clamp(.875rem, 3%, 1.375rem);
+  border: 1px solid var(--lens-border-default);
+  border-radius: var(--lens-plate-radius);
+  background: var(--lens-surface-panel);
+  padding: var(--decision-pad);
+  min-width: 0;
+  overflow-wrap: anywhere;
+  line-height: 1.5;
+
+  & :is(.lens-decision-card, .lens-projects-decision) {
+    padding: 0;
+    border: 0;
+    gap: var(--lens-space-3);
+    grid-template-columns: minmax(0, 1fr);
+  }
+  & .lens-decision-card-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--lens-space-2);
+  }
+  & .lens-projects-decision-ref {
+    color: var(--decision-ink);
+    background: var(--lens-accent-wash);
+    border-radius: var(--lens-radius-sm);
+    padding: .16em .55em;
+    font: 600 .8125rem/1.4 var(--lens-font-mono);
+    justify-self: start;
+  }
+  & .lens-decision-recipient {
+    min-width: 0;
+    color: var(--lens-text-secondary);
+    font-size: var(--lens-text-xs);
+  }
+  & .lens-decision-recipient-avatar { width: 1rem; height: 1rem; }
+  & .lens-projects-decision-age { margin-inline-start: auto; color: var(--lens-text-muted); }
+  & :is(.lens-decision-card-title, .lens-projects-decision-title) {
+    flex: 1 0 100%;
+    order: 1;
+    font-size: 1.125rem;
+    line-height: 1.35;
+    font-weight: 600;
+    letter-spacing: -.02em;
+    white-space: normal;
+    color: var(--lens-text-primary);
+  }
+  & .lens-decision-card-body { color: var(--lens-text-readable); }
+  & .lens-decision-card-rec {
+    padding: 0 0 0 var(--lens-space-3);
+    border-inline-start: 2px solid var(--decision-ink);
+    background: transparent;
+    border-radius: 0;
+    color: var(--lens-text-secondary);
+    white-space: normal;
+  }
+  & .lens-decision-card-rec b { display: block; font-size: var(--lens-text-xs); color: var(--decision-ink); }
+  & .lens-decision-tile {
+    align-items: center;
+    padding: .65rem .8rem;
+    border: 1px solid var(--lens-border-default);
+    gap: var(--lens-space-2);
+  }
+  & .lens-decision-tile[aria-pressed=true] {
+    background: var(--lens-accent-wash);
+    border-color: color-mix(in srgb, var(--lens-accent) 65%, transparent);
+  }
+  & .lens-decision-tile:hover:not(:disabled) { border-color: var(--decision-ink); }
+  & .lens-decision-reason {
+    color: var(--lens-text-secondary);
+    line-height: 1.5;
+    font-size: .875rem;
+  }
+  & .lens-decision-tile:has(.lens-decision-reason) {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+  }
+  & .lens-decision-tile:has(.lens-decision-reason) .lens-decision-tile-text { display: contents; }
+  & .lens-decision-tile-label { font-weight: 500; }
+  & .lens-decision-tile:has(.lens-decision-reason) :is(.lens-decision-reason,.lens-decision-tile-description) { grid-column: 2 / -1; }
+  & .lens-decision-tile:has(.lens-decision-reason) .lens-decision-tile-tag { grid-row: 1; grid-column: 3; }
+  & .lens-decision-tile-tag {
+    display: inline-flex;
+    align-items: center;
+    font-size: .75rem;
+    font-weight: 500;
+    color: var(--lens-good);
+    background: transparent;
+    padding: 0;
+  }
+  & .lens-decision-compose {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: var(--lens-space-2);
+  }
+  & .lens-decision-compose textarea {
+    order: -1;
+    flex: 0 0 100%;
+    border-radius: var(--lens-radius-md);
+    background: var(--lens-surface-raised);
+  }
+  & .lens-decision-tools { display: flex; flex-wrap: wrap; gap: var(--lens-space-1); }
+  & .lens-decision-tools:empty, & .lens-decision-status:empty { display: none; }
+  & .lens-decision-tools button, & .lens-comments-decision-toggle, & .lens-projects-decision-actions button {
+    color: var(--lens-text-secondary);
+    font-size: .875rem;
+    padding-inline: .5rem;
+  }
+  & .lens-decision-tools button:hover, & .lens-comments-decision-toggle:hover { background: var(--lens-surface-raised); }
+  & .lens-comments-decision-count { background: var(--lens-surface-raised); padding: 0 .45rem; border-radius: var(--lens-radius-full); }
+  & .lens-decision-compose button { min-height: 2.125rem; gap: var(--lens-space-2); }
+  & .lens-decision-compose svg { width: 1em; height: 1em; }
+  & .lens-decision-send-row { margin-inline-start: auto; }
+  & .lens-decision-send:not(:disabled), & .lens-comments-send:not(:disabled) {
+    background: var(--lens-accent);
+    color: var(--lens-text-on-accent);
+    border-color: transparent;
+  }
+  & .lens-decision-send:hover:not(:disabled) { background: var(--lens-accent-hover); }
+  & .lens-decision-send { padding-inline: var(--lens-space-4); border-radius: var(--lens-radius-md); }
+  & .lens-decision-status { flex-basis: 100%; }
+  & .lens-comments-decision {
+    border-top: 1px solid var(--lens-border-default);
+    padding-top: var(--lens-space-2);
+  }
+  & .lens-comments-decision-toggle { width: 100%; justify-content: start; min-height: 2rem; }
+  & .lens-comments-decision-toggle > svg:last-child { margin-inline-start: auto; }
+  & .lens-comments-decision-toggle[aria-expanded=true] > svg:last-child { transform: rotate(180deg); }
+  & .lens-comments-card-label { display: none; }
+  & .lens-comments-card-thread, & .lens-comments-card-entries { gap: var(--lens-space-3); padding: 0; }
+  & .lens-comments-card-entry-head { flex-wrap: wrap; }
+  & .lens-comments-card-text { font-size: var(--lens-text-sm); }
+  & .lens-comments-reply-row {
+    width: 100%;
+    box-sizing: border-box;
+    min-width: 0;
+    border: 1px solid var(--lens-border-default);
+    background: var(--lens-surface-raised);
+    border-radius: var(--lens-radius-md);
+    padding: var(--lens-space-2);
+  }
+  & .lens-comments-reply-row:focus-within { border-color: var(--decision-ink); }
+  & .lens-comments-mention-field { flex: 1 1 5rem; min-width: 0; }
+  & .lens-comments-reply-input { width: 100%; border: 0; background: transparent; box-shadow: none; }
+  & .lens-decision-notice { margin-block-start: var(--lens-space-2); }
+  & .lens-decision-notice[data-tone=done] { color: var(--lens-text-muted); }
+}
+@container document-decision (max-width: 26rem) {
+  .lens-page-decision .lens-decision-tile:has(.lens-decision-reason), .lens-page-decision .lens-decision-tile { display: grid; grid-template-columns: auto minmax(0,1fr); }
+  .lens-page-decision .lens-decision-tile-tag { grid-column: 2; }
+  .lens-page-decision .lens-decision-tile:has(.lens-decision-reason) .lens-decision-tile-tag { grid-column: 2; grid-row: 2; }
+  .lens-page-decision .lens-decision-tile:has(.lens-decision-reason) .lens-decision-reason { grid-column: 1/-1; }
+  .lens-page-decision .lens-decision-send-row, .lens-page-decision .lens-decision-send { width: 100%; }
+  .lens-page-decision .lens-decision-tools { justify-content: space-between; flex: 1; }
+  .lens-page-decision .lens-decision-compose button { min-height: 2.5rem; }
+}
+
+/* A recorded answer reads like the surrounding question list. The open form
+   keeps its own frame. Its discussion still opens across the full measure. */
+.lens-page-decision:has(> [data-decided=true]) {
+  padding: 1.25rem 0 .625rem;
+  background: transparent;
+  border: 0;
+  border-top: 1px solid var(--lens-border-default);
+  border-radius: 0;
+}
+.lens-page-decision > .lens-projects-decision[data-decided=true] {
+  --decision-muted: var(--soft, var(--lens-text-muted));
+  grid-template-columns: auto minmax(0, 1fr) auto auto;
+  grid-template-areas:
+    "title title title title"
+    "options options options options"
+    "ref meta discuss actions";
+  gap: .45rem .75rem;
+  align-items: center;
+  & .lens-projects-decision-title {
+    font: 600 1.19rem/1.36 var(--lens-font-display);
+    letter-spacing: -.023em;
+    text-wrap: pretty;
+    overflow: visible;
+  }
+  & .lens-projects-decision-answer {
+    grid-area: options;
+    margin: 0;
+    color: var(--lens-text-readable);
+    font: 400 1rem/1.58 var(--lens-font-ui);
+    white-space: pre-wrap;
+    overflow: visible;
+  }
+  & .lens-page-choice {
+    display: flex;
+    align-items: baseline;
+    gap: .55rem;
+  }
+  & .lens-page-choice b {
+    font: 500 .8125rem/1.5 var(--lens-font-mono);
+    color: var(--tint, var(--decision-ink));
+    background: var(--lens-accent-wash);
+    border-radius: var(--lens-radius-sm);
+    padding-inline: .42em;
+  }
+  & .lens-projects-decision-answer-note {
+    display: block;
+    margin-block-start: .4rem;
+    color: var(--decision-muted);
+    font-size: .9375rem;
+    line-height: 1.62;
+  }
+  & .lens-projects-decision-answer-note strong { font-weight: 500; }
+  & .lens-projects-decision-ref {
+    padding: 0;
+    color: var(--tint, var(--decision-ink));
+    font-weight: 500;
+    background: none;
+  }
+  & .lens-projects-decision-age, & .lens-page-ruled {
+    display: inline-flex;
+    align-items: center;
+    gap: .375rem;
+    color: var(--decision-muted);
+    font-size: .8125rem;
+    margin: 0;
+    justify-self: start;
+    flex-wrap: wrap;
+  }
+  & .lens-page-ruled svg { color: var(--lens-good); width: 1em; height: 1em; }
+  & .lens-projects-decision-actions { grid-area: actions; justify-self: end; }
+  & .lens-comments-decision { display: contents; }
+  & .lens-comments-decision-toggle { grid-area: discuss; }
+  & .lens-comments-decision-toggle, & .lens-projects-decision-actions button {
+    align-self: center;
+    gap: .375rem;
+    min-height: 2rem;
+    width: auto;
+    padding-inline: .375rem;
+    color: var(--decision-muted);
+    font-size: .8125rem;
+    font-weight: 450;
+  }
+  & button:is(:hover, :focus-visible, [aria-expanded=true]) { color: var(--lens-text-primary); }
+  & .lens-comments-decision-count { background: none; padding: 0; color: var(--tint, var(--decision-ink)); }
+  & .lens-comments-decision-panel, & .lens-projects-decision-problem, & .lens-decision-origins {
+    grid-column: 1 / -1;
+    min-width: 0;
+  }
+}
+@container document-decision (max-width: 26rem) {
+  .lens-page-decision > .lens-projects-decision[data-decided=true] {
+    column-gap: .375rem;
+    & .lens-projects-decision-title { font-size: 1.0625rem; padding-inline-end: 1.75rem; }
+    & .lens-comments-decision-toggle, & .lens-projects-decision-actions button { min-height: 2.5rem; }
+    & .lens-comments-decision-toggle > svg:last-child { display: none; }
+    & .lens-page-ruled span {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      overflow: hidden;
+      clip-path: inset(50%);
+      white-space: nowrap;
+    }
+  }
+}
+@container document-decision (max-width: 20rem) {
+  .lens-page-decision > .lens-projects-decision[data-decided=true] {
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    grid-template-areas:
+      "title title title"
+      "options options options"
+      "ref meta meta"
+      "discuss discuss actions";
+    & .lens-comments-decision-toggle { justify-self: start; padding-inline-start: 0; }
+  }
+}
+}

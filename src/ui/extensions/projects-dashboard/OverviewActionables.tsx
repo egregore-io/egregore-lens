@@ -229,7 +229,7 @@ function DecisionPopup({ decision, decisions, opener, onClose }: {
       returnFocusTo={opener} panelClassName="lens-actionables-popup">
         {answer ? (
           <DecisionAnswerCard decision={decision} baseId={baseId} answer={answer} sender={sender}
-            thread={<InlineSubjectDiscussion alias={decision.ref} subject={{ kind: "decision", decisionId: decision.id, alias: decision.ref, projectId: decision.projectId }} />}
+            thread={<InlineSubjectDiscussion decisionAsker={decision.asker} alias={decision.ref} subject={{ kind: "decision", decisionId: decision.id, alias: decision.ref, projectId: decision.projectId }} />}
             onRecorded={(notice) => { decisions.setNotice(notice); onClose(); }} {...(decisions.remove ? { remove: decisions.remove } : {})} />
         ) : (
           <p className="lens-actionables-popup-note">{decision.ref} {decision.title}: this window cannot record an answer.</p>

@@ -123,16 +123,40 @@ function laneUi(history: () => NexusStreamRow[]) {
     if (verb === "submission_recovery") return { sessionId: authority.sessionId, sourceGeneration: "g", entries: [], dismissed: [] };
     return {};
   });
-  const ctx = { backend: { invoke }, events: { on: () => () => {} },
-    storage: { get: (_key: string, fallback: unknown) => fallback, set: async () => {} }, fail: vi.fn() } as unknown as PluginContext;
-  return new NexusUi(ctx);
+  const listeners = new Map<string, (payload: unknown) => void>();
+  const ctx = {
+    backend: { invoke },
+    events: {
+      on: (stream: string, listener: (payload: unknown) => void) => {
+        listeners.set(stream, listener);
+        return () => { listeners.delete(stream); };
+      },
+    },
+    storage: { get: (_key: string, fallback: unknown) => fallback, set: async () => {} },
+    fail: vi.fn(),
+  } as unknown as PluginContext;
+  const ui = new NexusUi(ctx);
+  let pushSeq = 0;
+  const pushTranscript = async () => {
+    listeners.get("session-stream")?.({
+      session: "triage",
+      gateway,
+      agentId: authority.agentId,
+      runtimeSessionId: authority.sessionId,
+      op: "transcript_updated",
+      latestSeq: ++pushSeq,
+    });
+    await vi.advanceTimersByTimeAsync(16);
+    for (let i = 0; i < 8; i += 1) await Promise.resolve();
+  };
+  return { ui, pushTranscript };
 }
 
 describe("a lane reopened after its session moved on (tail-first load)", () => {
   it("lands on the newest page only with zero gap divider and loads older pages seamlessly on scroll-up", async () => {
     vi.useFakeTimers();
     let head = 30;
-    const ui = laneUi(() => rowsFor(1, head));
+    const { ui, pushTranscript } = laneUi(() => rowsFor(1, head));
     try {
       await ui.store.refresh();
       const key = ui.sessionLaneKey("triage", authority);
@@ -144,6 +168,7 @@ describe("a lane reopened after its session moved on (tail-first load)", () => {
       release = ui.retainSessionObserver("triage", authority.sessionId, authority);
       await ui.bootstrapSession("triage", authority.sessionId, true, authority);
       await vi.advanceTimersByTimeAsync(14_000);
+      await pushTranscript();
       expect(ui.sessionFollowingHistory(key)).toBe(true);
 
       const drawn = ui.sessionConversationRows("triage", "Owner", authority);

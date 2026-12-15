@@ -28,6 +28,7 @@ import {
   FileCommentPanel,
   FileOwnerChip,
   FileOwnershipBar,
+  useOperatorIdentity,
   type FileCommentFocus,
 } from "./commentsDoor";
 import { NoteComposer, ReviewTray, useReview } from "./PageNoteReview";
@@ -66,14 +67,15 @@ export function usePageCommentsContext(): PageCommentsController | null {
 // --- Owner chip (C-056) ----------------------------------------------------
 
 export type PageOwnerChipProps = {
+  fallbackOwner?: string;
   /** Standalone (no provider around it): the page file's path. */
   pagePath?: string | null;
   projectId?: string | null;
 };
 
-export function PageOwnerChip({ pagePath = null, projectId = null }: PageOwnerChipProps) {
+export function PageOwnerChip({ pagePath = null, projectId = null, fallbackOwner }: PageOwnerChipProps) {
   const context = useContext(PageCommentsContext);
-  if (context) return <OwnerChip context={context} />;
+  if (context) return <OwnerChip context={context} fallbackOwner={fallbackOwner} />;
   if (!pagePath) return null;
   return (
     <PageCommentsProvider
@@ -88,7 +90,7 @@ export function PageOwnerChip({ pagePath = null, projectId = null }: PageOwnerCh
   );
 }
 
-function OwnerChip({ context, counted = true }: { context: PageCommentsContextValue; counted?: boolean }) {
+function OwnerChip({ context, counted = true, fallbackOwner }: { context: PageCommentsContextValue; counted?: boolean; fallbackOwner?: string }) {
   const { controller, registerChip } = context;
   useEffect(() => (counted ? registerChip() : undefined), [counted, registerChip]);
   const { ownership, shownOwnership, delivery, port } = controller;
@@ -99,6 +101,7 @@ function OwnerChip({ context, counted = true }: { context: PageCommentsContextVa
       data-owner-source={controller.ownerFromAuthor ? "author" : shownOwnership?.source ?? "loading"}
     >
       <FileOwnerChip
+        pageOwnerLabel={fallbackOwner ?? ""}
         ownership={shownOwnership}
         targets={delivery?.targets ?? []}
         pmLinkId={delivery?.projectManagerLinkId ?? null}
@@ -275,6 +278,7 @@ function PagePanel({
   focus: FileCommentFocus | null;
   onFocus: (focus: FileCommentFocus) => void;
 }) {
+  const operator = useOperatorIdentity();
   const { pagePath, comments, port } = controller;
   if (!focus || !pagePath) return null;
   if (focus.kind === "place") {
@@ -290,6 +294,7 @@ function PagePanel({
         delivery={controller.panelDelivery}
         projectId={controller.subjectProjectId}
         contents={controller.source}
+        operatorName={operator?.name}
         onClose={controller.close}
         onFocus={onFocus}
       />

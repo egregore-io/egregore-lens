@@ -35,9 +35,9 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-function deferred() {
-  let resolve!: () => void;
-  const promise = new Promise<void>(done => { resolve = done; });
+function deferred<T = void>() {
+  let resolve!: (value?: T | PromiseLike<T>) => void;
+  const promise = new Promise<T>(done => { resolve = done as (value?: T | PromiseLike<T>) => void; });
   return { promise, resolve };
 }
 
@@ -301,7 +301,7 @@ it.each(["unchanged", "text", "add image", "remove image"])("a late refusal pres
 
 
 it("settles only the attachments of the pending send after the composer remounts", async () => {
-  const pending = deferred();
+  const pending = deferred<unknown>();
   const { server, surfaces, goOffline, invoke } = await workbench({ post: pending.promise, images: true });
   const channel = surfaces[0];
   const box = () => channel.dom.getByRole("textbox");
@@ -319,7 +319,7 @@ it("settles only the attachments of the pending send after the composer remounts
     fireEvent.paste(box(), { clipboardData: { files: [image] } });
     await vi.advanceTimersByTimeAsync(25);
     fireEvent.keyDown(box(), { key: "Enter" });
-    pending.resolve();
+    pending.resolve({ messageId: "m_settled" });
     await vi.advanceTimersByTimeAsync(25);
   });
   expect(box()).toHaveProperty("value", "next message");

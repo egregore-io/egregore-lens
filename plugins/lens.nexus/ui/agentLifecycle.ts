@@ -707,11 +707,11 @@ export function formatAgentLifecycleStatus(
           shortLabel:
             operation.action === "restart"
               ? `Restarted · ${mem.shortLabel}`
-              : `Rebound · ${mem.shortLabel}`,
+              : `Reconnected · ${mem.shortLabel}`,
           detailLabel:
             operation.action === "restart"
-              ? `Restarted — ${mem.detailLabel}; awaiting live runtime evidence`
-              : `Session rebound — ${mem.detailLabel}; awaiting live runtime evidence`,
+              ? `Restarted — ${mem.detailLabel}; reconnecting…`
+              : `Reconnected — ${mem.detailLabel}`,
           tone: "done",
           isActive: false,
         };
@@ -719,12 +719,12 @@ export function formatAgentLifecycleStatus(
       return {
         shortLabel:
           operation.action === "restart"
-            ? "Restarted — awaiting runtime"
-            : "Rebound — awaiting runtime",
+            ? "Restarted · reconnecting…"
+            : "Reconnecting…",
         detailLabel:
           operation.action === "restart"
-            ? "Restarted — awaiting live runtime evidence"
-            : "Session rebound — awaiting live runtime evidence",
+            ? "Restarted — waiting for the agent to reconnect"
+            : "Waiting for the agent to reconnect",
         tone: "done",
         isActive: false,
       };

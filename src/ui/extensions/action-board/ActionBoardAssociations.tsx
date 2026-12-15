@@ -26,8 +26,9 @@ import {
   X,
 } from "lucide-react";
 import { IconButton } from "@/ui/design/primitives";
+import { humanErrorMessage } from "@/lib/humanErrors";
 import {
-  MarkdownPathLink, FileChip, TicketChip,
+  MarkdownPathLink, FileChip, TicketChip, PersonChip,
   currentActionItemsVisit,
   openFileInApp,
   parseLocalFileLink,
@@ -90,16 +91,7 @@ const LINK_KINDS: ReadonlyArray<{
 ];
 
 export function formatAssociationError(error: unknown): string {
-  const raw =
-    error instanceof Error && error.message
-      ? error.message
-      : String(error || "Something went wrong.");
-  const cleaned = raw
-    .replace(/^(?:Error:\s*)?Error invoking remote method '[^']*':\s*(?:[A-Za-z]*Error:\s*)?/, "")
-    .replace(/^[A-Za-z]*Error:\s*/, "")
-    .replace(/^[a-z_]+\.[a-z_]+:\s*/, "")
-    .trim();
-  return cleaned || "Something went wrong.";
+  return humanErrorMessage(error, "Something went wrong.");
 }
 
 const KIND_LABEL: Record<ActionItemLinkKind, string> = {
@@ -237,7 +229,6 @@ function AssociationVisit({
   } = useActionItemAssociations(item.id);
   const [showDocs, setDocs] = useState(false);
   const [showRelated, setRelated] = useState(false);
-  useEffect(() => { if (externalDropRequest) setDocs(true); }, [externalDropRequest]);
   const openTaskTab = useOpenTaskTabOptional();
 
   // Strict async fencing: every async handler captures (itemId, gen) before
@@ -274,6 +265,8 @@ function AssociationVisit({
   // Reset all ticket-local UI state immediately whenever item.id changes.
   useEffect(() => {
     activeRef.current = { itemId: item.id, gen: activeRef.current.gen + 1 };
+    setDocs(false);
+    setRelated(false);
     setThumbMap({});
     setThumbFailed(new Set());
     setShowAllDocs(false);
@@ -347,6 +340,10 @@ function AssociationVisit({
   const board = useContext(TicketLinks);
   const boardLinks = board?.rows.filter(row => row.toType === "item" && !links.some(l => l.id === row.id)) ?? [];
   const boardDocs = board?.rows.filter(row => row.toType !== "item" && !documents.some(doc => doc.id === row.id)) ?? [];
+  const documentCount = documents.length + boardDocs.length;
+  // Only the file association probe establishes absence. Draft links, web URLs
+  // and failed image previews say nothing about whether a file exists.
+  const missingCount = documents.filter(doc => doc.kind === "file" && doc.exists === false).length;
   const hiddenLinkCount = links.length - visibleLinks.length;
 
   // A request belongs to this ticket visit, not to a particular grid render.
@@ -402,6 +399,7 @@ function AssociationVisit({
   useEffect(() => {
     if (!externalDropRequest || externalDropRequest.nonce === lastDropNonceRef.current) return;
     lastDropNonceRef.current = externalDropRequest.nonce;
+    setDocs(true);
     void submitDocumentTarget(externalDropRequest.path);
   }, [externalDropRequest, lastDropNonceRef, submitDocumentTarget]);
 
@@ -439,7 +437,7 @@ function AssociationVisit({
       if (!isCurrent(expectedId, expectedGen)) return;
     } catch (err) {
       if (!isCurrent(expectedId, expectedGen)) return;
-      setDocError(err instanceof Error ? err.message : String(err));
+      setDocError(formatAssociationError(err));
     }
   }, [addDocument, isCurrent, item.id, undoDoc]);
 
@@ -559,7 +557,7 @@ function AssociationVisit({
       if (!isCurrent(expectedId, expectedGen)) return;
     } catch (err) {
       if (!isCurrent(expectedId, expectedGen)) return;
-      setLinkError(err instanceof Error ? err.message : String(err));
+      setLinkError(formatAssociationError(err));
     }
   }, [addLink, isCurrent, item.id, undoLink]);
 
@@ -594,7 +592,10 @@ function AssociationVisit({
     event.preventDefault();
     event.stopPropagation();
     const droppedPath = event.dataTransfer.getData(LENS_FILE_PATH_MIME).trim();
-    if (droppedPath) void submitDocumentTarget(droppedPath);
+    if (droppedPath) {
+      setDocs(true);
+      void submitDocumentTarget(droppedPath);
+    }
   };
 
   // Unknown is never shown as empty: if loading associations failed, surface the error directly.
@@ -642,7 +643,15 @@ function AssociationVisit({
 
   return (
     <>
-      {ticketPage && <button className="ticket-fold ticket-docs" type="button" aria-expanded={showDocs} onClick={()=>setDocs(!showDocs)}>Documents <small>{documents.length + boardDocs.length}</small></button>}
+      {ticketPage && (
+        <button className="ticket-fold ticket-docs" type="button" aria-expanded={showDocs}
+          onClick={() => setDocs(!showDocs)} data-drop-active={dropActive || undefined}
+          onDragOver={handleDragOver} onDragLeave={handleDragLeave} onDrop={handleDrop}>
+          Documents
+          <small className="ticket-doc-count" aria-label={`${documentCount} linked documents`}>{documentCount}</small>
+          {missingCount > 0 && <small className="ticket-doc-missing">{missingCount} missing</small>}
+        </button>
+      )}
       <section hidden={ticketPage && !showDocs}
         className="lens-task-section lens-assoc-section"
         aria-label="Documents"
@@ -875,9 +884,22 @@ function AssociationVisit({
             </button>
           </div>
         ) : null}
+        {ticketPage && <BoardLinkPicker key={item.id} items={candidates} scope={item.egregoreProjectId || ""}
+          allowParent={!item.idea && !item.parent_id && !candidates.some(c => c.parent_id === item.id)}
+          sources={documents.map(doc => doc.target)}
+          links={(board?.rows ?? []).filter(row => row.fromId === item.id).map(({kind,toType,toRef}) => ({kind,toType,toRef}))}
+          onAdd={async link => {
+            const gen = activeRef.current.gen;
+            await addManualBoardLink(item, link);
+            if (!isCurrent(item.id, gen)) return;
+            if (link.toType === "item") setRelated(true); else setDocs(true);
+          }}/>}
       </section>
 
-      {ticketPage && <button type="button" className="ticket-fold ticket-related" aria-expanded={showRelated} onClick={()=>setRelated(!showRelated)}>Related <small>{links.length + boardLinks.length}</small></button>}
+      {ticketPage && (
+        <button type="button" className="ticket-fold ticket-related" aria-expanded={showRelated}
+          onClick={() => setRelated(!showRelated)}>Related</button>
+      )}
       <section hidden={ticketPage && !showRelated} className="lens-task-section lens-assoc-section" aria-label="Related" data-section="related">
         <div className="lens-task-section-head">
           {ticketPage ? null : <span className="lens-task-section-label">Related</span>}
@@ -1069,6 +1091,14 @@ function AssociationVisit({
           </button>
         ) : null}
 
+        {ticketPage && item.activeReview?.reviewerId && (
+          <div className="ticket-link">
+            <span>Reviewed by</span>
+            <PersonChip name={item.activeReview.reviewerId} projectId={item.egregoreProjectId || null} />
+            {item.activeReview.pin && <code>{item.activeReview.pin}</code>}
+          </div>
+        )}
+
         {undoLink ? (
           <div className="lens-assoc-undo" role="status">
             <span>Unlinked {undoLink.displayRef}</span>
@@ -1079,16 +1109,6 @@ function AssociationVisit({
         ) : null}
       </section>
 
-      {ticketPage && <BoardLinkPicker key={item.id} items={candidates} scope={item.egregoreProjectId || ""}
-        allowParent={!item.idea && !item.parent_id && !candidates.some(c => c.parent_id === item.id)}
-        sources={documents.map(doc => doc.target)}
-        links={(board?.rows ?? []).filter(row => row.fromId === item.id).map(({kind,toType,toRef}) => ({kind,toType,toRef}))}
-        onAdd={async link => {
-          const gen = activeRef.current.gen;
-          await addManualBoardLink(item, link);
-          if (!isCurrent(item.id, gen)) return;
-          if (link.toType === "item") setRelated(true); else setDocs(true);
-        }}/>}
       {previewDoc && previewDataUrl ? (
         <div
           className="lens-assoc-modal-backdrop"

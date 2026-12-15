@@ -155,7 +155,7 @@ test("resolveSurface falls back gracefully for an unregistered kind", () => {
   const markup = renderResolvedSurface(
     surface({ kind: "extension", title: "Ext" }),
   );
-  assert.ok(markup.includes("No surface registered"));
+  assert.ok(markup.includes("isn&#x27;t available right now") || markup.includes("isn't available right now"));
 });
 
 test("a custom (extension) contribution can be registered and resolves", () => {

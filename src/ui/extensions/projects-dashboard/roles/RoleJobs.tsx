@@ -135,7 +135,7 @@ function JobPicker({
                   >
                     <JobKindIcon kind={job.kind} />
                     <span className="lens-roles-mono">{job.name}</span>
-                    <em>{job.when}</em>
+                    <em>{job.when || (job.kind === "notice" ? "Continuous watcher" : "")}</em>
                   </button>
                 ))}
               </div>
@@ -195,7 +195,7 @@ export function RoleJobsSection({
                 </div>
                 <span className="lens-roles-job-when" title={job.kind === "notice" ? "A notice fires on a trigger" : "A routine runs on a schedule"}>
                   <span className="lens-roles-tag">{kindLabel(job.kind)}</span>
-                  {job.when || (job.known ? "" : "not in this project's jobs")}
+                  {job.when || (job.known ? (job.kind === "notice" ? "Continuous watcher" : "") : "not in this project's jobs")}
                 </span>
                 <span className="lens-roles-seg" role="group" aria-label={`Who runs ${job.name}`}>
                   {RUN_OPTIONS.map(([value, label, tip]) => (

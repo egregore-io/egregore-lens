@@ -6,6 +6,7 @@ import logging
 import re
 import time
 import uuid
+from contextlib import closing
 from pathlib import Path
 from typing import Any
 
@@ -94,7 +95,7 @@ def _ensure_project_internal_workspace(project_id: str, name: str) -> None:
         "subdirs": list(_PROJECT_INTERNAL_SUBDIRS),
     }
     try:
-        with _connect_ui_cache_db() as conn:
+        with closing(_connect_ui_cache_db()) as conn, conn:
             existing = conn.execute(
                 """
                 SELECT id, label, uri, path, role, trust_level, metadata_json
@@ -241,7 +242,7 @@ def _project_from_row(row: Any) -> Project:
 def _read_project(project_id: str) -> Project | None:
     project_id = _validate_project_id(project_id)
     try:
-        with _connect_ui_cache_db() as conn:
+        with closing(_connect_ui_cache_db()) as conn, conn:
             row = conn.execute(
                 f"SELECT {_PROJECT_FIELDS} FROM projects WHERE id = ?",
                 (project_id,),

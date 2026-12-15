@@ -482,8 +482,16 @@
   }
 
   @container lens-header-right-zone (width < 22rem) {
-    .lens-header-builtins-group {
+    .lens-header-builtins-group,
+    .lens-header-mode-select {
       display: none !important;
+    }
+
+    .lens-header-model-group {
+      grid-template-columns:
+        28px
+        28px
+        minmax(0, 1fr);
     }
   }
 

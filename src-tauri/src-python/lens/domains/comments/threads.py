@@ -860,6 +860,46 @@ def _recipients_and_repliers_batch(
     return recipients_by_thread, repliers_by_thread
 
 
+def _surface_pages(conn: Any, threads: list[CommentThread], project_id: str) -> list[CommentThreadPage]:
+    """Read the latest preview per thread without fetching bodies or delivery records."""
+    from lens.domains.projects._helpers import _project_internal_workspace_dir
+    from lens.domains.projects.nerve_history import _string_reason
+
+    if not threads:
+        return []
+    root = str(_project_internal_workspace_dir(project_id)) + "/"
+    ids = [thread.id for thread in threads]
+    rows = conn.execute(
+        f"""
+        SELECT e.thread_id, e.id, substr(e.body, 1, 160), e.created_at,
+               e.kind, e.author_type, e.author_id, e.author_label, e.source,
+               e.relay_provider_id, e.relay_message_id, e.reply_to_entry_id, e.reply_capability_id
+        FROM comment_threads t JOIN comment_entries e ON e.rowid = (
+            SELECT rowid FROM comment_entries WHERE thread_id = t.id ORDER BY number DESC LIMIT 1
+        )
+        WHERE t.id IN ({", ".join("?" for _ in ids)})
+        """,
+        ids,
+    )
+    latest = {}
+    for (tid, eid, preview, created, kind, author_type, author_id, label, source,
+         provider_id, message_id, reply_to, capability_id) in rows:
+        source, relay = _provenance(eid, source, provider_id, message_id)
+        latest[tid] = CommentEntryPreview(
+            id=eid, preview=preview, created_at=_project_ms(created), kind=kind,
+            author=CommentAuthor(type=author_type, id=author_id, label=label), source=source,
+            relay=relay, reply_to_entry_id=reply_to, reply_capability_id=capability_id,
+        )
+    return [
+        CommentThreadPage(
+            thread=thread, latest=latest.get(thread.id),
+            is_project_page=thread.subject_kind == "file" and thread.subject_key.startswith(root)
+            and _string_reason(thread.subject_key[len(root):]) is None,
+        )
+        for thread in threads
+    ]
+
+
 def _comment_threads_list_sync(
     where: list[str],
     params: list[Any],
@@ -867,6 +907,7 @@ def _comment_threads_list_sync(
     thread_limit: int,
     before: int | None,
     subject_kind_key: tuple[str, str] | None,
+    surface_project: str | None = None,
 ) -> CommentThreadsListResult:
     with _comment_read() as conn:
         rows = conn.execute(
@@ -880,6 +921,11 @@ def _comment_threads_list_sync(
         ).fetchall()
         more = len(rows) > thread_limit
         threads = with_file_anchors(conn, [_thread_from_row(row) for row in rows[:thread_limit]])
+        if surface_project is not None:
+            return CommentThreadsListResult(
+                threads=_surface_pages(conn, threads, surface_project),
+                threads_before=int(threads[-1].ref[3:]) if more and threads else None,
+            )
         entry_pages = _entry_pages_batch(conn, threads, entry_limit)
         include_context = entry_limit > 1 and bool(threads)
         if include_context:
@@ -933,6 +979,10 @@ async def comment_threads_list_impl(
     if body.project_id is not None:
         where.append("t.project_id = ?")
         params.append(_validate_project_id(body.project_id))
+    if body.surface_previews:
+        if body.project_id is None or body.subject is not None:
+            raise RuntimeError("surface previews require a project filter only")
+        where.append("t.subject_kind IN ('file', 'file_range', 'file_mark')")
     entry_limit = _bounded_int(body.entry_limit, "entry_limit", _ENTRY_LIMIT_MAX)
     thread_limit = _bounded_int(body.thread_limit, "thread_limit", _THREAD_LIMIT_MAX)
     before = _cursor(body.threads_before, "threads_before")
@@ -944,6 +994,7 @@ async def comment_threads_list_impl(
         thread_limit,
         before,
         subject_kind_key,
+        body.project_id if body.surface_previews else None,
     )
 
 

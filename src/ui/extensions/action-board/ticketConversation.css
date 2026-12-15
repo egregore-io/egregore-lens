@@ -1,0 +1,126 @@
+/* Brief uses the shared task thread, including delivery, mentions and voice. */
+.ticket-brief > .lens-task-col-discussion {
+  padding-block: var(--lens-space-4);
+  border-block-start: var(--lens-border-width) solid var(--lens-border-default);
+  gap: var(--lens-space-4);
+}
+.ticket-brief .lens-upd-disc-empty {
+  border: 0;
+  padding: 0;
+}
+.ticket-brief :is(.lens-comments-card-head, .lens-upd-disc-one) {
+  gap: var(--lens-space-3);
+}
+.ticket-brief :is(.lens-upd-disc-empty .lens-task-section-label, .lens-comments-card-label) {
+  font-size: var(--lens-text-base);
+  font-weight: 600;
+  color: var(--lens-text-primary);
+  letter-spacing: normal;
+  text-transform: none;
+}
+.ticket-brief :is(.lens-comments-card-kind, .lens-comments-card-count, .lens-upd-disc-count) {
+  font: 400 .8125rem/var(--lens-line-normal) var(--lens-font-ui);
+  color: var(--lens-text-secondary);
+}
+.ticket-brief :is(.lens-comments-card-thread, .lens-comments-card-entries) {
+  gap: var(--lens-space-3);
+  padding: 0;
+}
+.ticket-brief .lens-comments-card-entry {
+  grid-template-columns: minmax(0, 1fr);
+}
+.ticket-brief :is(.lens-comments-card-entry-body, .ticket-review-note) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--lens-space-2);
+}
+.ticket-brief :is(.lens-comments-card-entry:not(:last-child), .ticket-review-note:has(~ .lens-comments-card-entries)) {
+  padding-block-end: var(--lens-space-4);
+  border-block-end: var(--lens-border-width) solid var(--lens-border-default);
+}
+.ticket-brief .lens-comments-card-entry-head {
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--lens-space-3);
+}
+.ticket-brief .lens-comments-card-entry-head .lens-comments-author {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--lens-space-1);
+  border-radius: var(--lens-radius-full);
+  padding-inline: calc(var(--lens-space-3) / 2);
+  background: var(--lens-bg-tertiary);
+  font-size: .8125rem;
+  font-weight: 400;
+}
+.ticket-brief .lens-comments-card-entry-head .lens-comments-avatar {
+  inline-size: 1em;
+  block-size: 1em;
+}
+.ticket-brief .lens-comments-time {
+  margin-inline-start: auto;
+  font-family: var(--lens-font-mono);
+  font-size: var(--lens-text-micro);
+  color: var(--lens-text-secondary);
+}
+.ticket-brief .lens-comments-card-text {
+  font-size: var(--lens-text-sm);
+}
+.ticket-brief .ticket-review-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--lens-space-1);
+  padding-inline: calc(var(--lens-space-3) / 2);
+  border-radius: var(--lens-radius-control);
+  background: var(--lens-bg-tertiary);
+  color: var(--lens-text-primary);
+  font-size: .8125rem;
+  overflow-wrap: anywhere;
+}
+.ticket-brief .ticket-review-badge > svg {
+  flex: none;
+  inline-size: 1em;
+  block-size: 1em;
+}
+
+.ticket-brief .lens-comments-reply-row {
+  --ticket-action: 2.5rem;
+  min-block-size: calc(var(--ticket-action) + var(--lens-space-3) + 2 * var(--lens-border-width));
+  padding: calc(var(--lens-space-3) / 2);
+  padding-inline-start: calc(var(--lens-space-6) * .75);
+  gap: var(--lens-space-2);
+  border-radius: calc(var(--lens-space-5) * 1.5);
+  border: var(--lens-border-width) solid var(--lens-border-strong);
+  background: var(--lens-bg-tertiary);
+}
+.ticket-brief .lens-comments-reply-row:focus-within {
+  border-color: var(--lens-text-secondary);
+}
+.ticket-brief .lens-comments-reply-row > .lens-comments-mention-field {
+  flex: 1 1 var(--lens-space-8);
+}
+.ticket-brief .lens-comments-reply-row .lens-comments-reply-input {
+  padding-inline: 0;
+  font-size: var(--lens-text-base);
+  line-height: var(--lens-line-normal);
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+  outline: 0;
+}
+.ticket-brief .lens-comments-reply-row > .lens-comments-voice {
+  flex: none;
+}
+.ticket-brief .lens-comments-reply-row > .lens-comments-send,
+.ticket-brief .lens-comments-voice > :only-child > button:only-child:not([disabled]) {
+  min-inline-size: var(--ticket-action);
+  block-size: var(--ticket-action);
+  border-radius: var(--lens-radius-full);
+  background: var(--lens-text-primary);
+  color: var(--lens-bg-primary);
+}
+.ticket-brief .lens-comments-reply-row > .lens-comments-send:has(> svg:only-child),
+.ticket-brief .lens-comments-voice > :only-child > button:only-child:not([disabled]) {
+  inline-size: var(--ticket-action);
+  padding: 0;
+}

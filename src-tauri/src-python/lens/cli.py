@@ -294,16 +294,48 @@ async def execute(args, client, stdin) -> None:
             })
             print(json.dumps(res, ensure_ascii=False))
             return
+    if args.noun == "page" and verb == "link-decisions":
+        from lens.appspace import resolve_lens_data_home
+        from lens.project_decision_links import link_decisions
+        result = await link_decisions(
+            client, home=(args.home or resolve_lens_data_home()).expanduser(),
+            project=args.project, slug=args.slug, who=args.who, expected_sha256=args.expected_sha256,
+        )
+        print(json.dumps(result, ensure_ascii=False))
+        return
     if args.noun == "page" and verb == "save":
         content = stdin.read()
         if not content.strip():
             raise CliError("Provide the whole page on stdin.")
+        if not args.slug and not args.create_only:
+            raise CliError("Provide the existing page slug when updating with --expected-sha256.")
         result = await client.invoke("projects.project_doc_write", {
-            "project_id": args.project, "kind": args.kind, "slug": args.slug,
+            "project_id": args.project, "kind": args.kind, "slug": args.slug or "",
             "author": args.who, "content": content,
             **({"create_only": True} if args.create_only else {"expected_sha256": args.expected_sha256}),
         })
-        print(json.dumps({"path": result["path"], "sha256": result["sha256"]}, ensure_ascii=False))
+        payload = {"path": result["path"], "sha256": result["sha256"]}
+        if result.get("slug"):
+            payload["slug"] = result["slug"]
+        if result.get("kind") in ("plans", "docs", "reports") and result.get("project_id") and result.get("slug"):
+            payload["link"] = f"lens://project/{result['project_id']}/{result['kind']}/{result['slug']}"
+        print(json.dumps(payload, ensure_ascii=False))
+        return
+    if args.noun == "page" and verb == "rename":
+        if not args.new_slug and not args.title:
+            raise CliError("Provide --title (to generate the new file name) or a target slug.")
+        result = await client.invoke("projects.project_doc_rename", {
+            "project_id": args.project, "kind": args.kind, "slug": args.slug,
+            "new_slug": args.new_slug or "", "author": args.who,
+            **({"new_title": args.title} if args.title else {}),
+            **({"expected_sha256": args.expected_sha256} if args.expected_sha256 else {}),
+        })
+        payload = {"path": result["path"], "slug": result["slug"], "sha256": result["sha256"]}
+        if result.get("redirected_from"):
+            payload["redirected_from"] = result["redirected_from"]
+        if result.get("kind") in ("plans", "docs", "reports") and result.get("project_id") and result.get("slug"):
+            payload["link"] = f"lens://project/{result['project_id']}/{result['kind']}/{result['slug']}"
+        print(json.dumps(payload, ensure_ascii=False))
         return
     if args.noun == "thread":
         match = re.fullmatch(r"(T-[1-9][0-9]*)/(TH-[1-9][0-9]*)", args.ref.upper())
@@ -339,6 +371,36 @@ async def execute(args, client, stdin) -> None:
             before = next_before
         for entry in entries:
             print(json.dumps(entry, ensure_ascii=False))
+        return
+
+    if verb == "reattribute":
+        target = ticket_ref(args.target)
+        from_ref = ticket_ref(args.from_ticket) if args.from_ticket else None
+        subject = args.subject.strip()
+        payload: dict = {"toItemRef": target, "fromItemRef": from_ref}
+        if subject.startswith("lnk_"):
+            payload["linkId"] = subject
+        elif re.fullmatch(r"[0-9a-fA-F]{7,40}", subject):
+            payload["commitSha"] = subject
+        else:
+            payload["toRef"] = subject
+        result = await client.invoke("board.link_reattribute", payload)
+        if not result.get("ok"):
+            raise CliError(str(result.get("message") or "reattribute failed"))
+        print(json.dumps(result, ensure_ascii=False))
+        return
+    if verb == "backfill-git-work":
+        payload = {
+            "since": args.since,
+            "dryRun": bool(args.dry_run),
+            "maxFiles": args.max_files,
+        }
+        if args.recordings_dir:
+            payload["recordingsDirs"] = [str(Path(p).expanduser()) for p in args.recordings_dir]
+        result = await client.invoke("board.backfill_git_work", payload)
+        if not result.get("ok"):
+            raise CliError(str(result.get("message") or "backfill failed"))
+        print(json.dumps(result, ensure_ascii=False))
         return
 
     if verb in ("list", "search", "create"):
@@ -410,8 +472,9 @@ async def execute(args, client, stdin) -> None:
             "expected_target_project_id": target.get("egregoreProjectId") or "",
         })
     else:
+        note: str | None = None
         if verb == "status":
-            patch, note = {"status": args.state}, f"Status {item.get('status')} -> {args.state}"
+            patch = {"status": args.state}
         elif verb == "describe":
             text = stdin.read().strip()
             if not text:
@@ -421,12 +484,15 @@ async def execute(args, client, stdin) -> None:
             check_manual_entry("ticket", args.title)
             patch, note = {"title": args.title}, "Title changed"
         else:
-            patch, note = {"assignee": {"type": "user", "id": args.agent}}, f"Assigned {assignee(item) or '-'} -> {args.agent}"
-        result = await client.invoke("projects.action_item_update", {
+            patch = {"assignee": {"type": "user", "id": args.agent}}
+        update_payload: dict[str, Any] = {
             "id": item["id"], "patch": patch, "expected_updated_at": item["updatedAt"],
             "expected_project_id": item.get("egregoreProjectId") or "",
-            "update_author": args.who, "update_note": note, "update_source": "cli",
-        })
+            "update_author": args.who, "update_source": "cli",
+        }
+        if note is not None:
+            update_payload["update_note"] = note
+        result = await client.invoke("projects.action_item_update", update_payload)
     print(json.dumps(result, ensure_ascii=False))
 
 
@@ -452,16 +518,42 @@ def parser() -> argparse.ArgumentParser:
     save = pages.add_parser("save", help="Write a page from stdin after validation")
     save.add_argument("project", type=nonempty)
     save.add_argument("kind", choices=("plans", "docs", "reports", "templates"))
-    save.add_argument("slug", type=nonempty)
+    save.add_argument("slug", nargs="?", type=nonempty, help="Optional on --create-only (generated from title)")
     save.add_argument("--who", default=os.environ.get("LENS_WHO"))
     guard = save.add_mutually_exclusive_group(required=True)
     guard.add_argument("--create-only", action="store_true")
     guard.add_argument("--expected-sha256", type=nonempty)
+    links = pages.add_parser("link-decisions", help="Link review questions in a saved plan to Board decisions")
+    links.add_argument("project", type=nonempty)
+    links.add_argument("slug", type=nonempty)
+    links.add_argument("--expected-sha256", required=True, type=nonempty)
+    links.add_argument("--who", default=os.environ.get("LENS_WHO"))
+    rename = pages.add_parser("rename", help="Rename a page and keep a redirect from its old slug")
+    rename.add_argument("project", type=nonempty)
+    rename.add_argument("kind", choices=("plans", "docs", "reports", "templates"))
+    rename.add_argument("slug", type=nonempty)
+    rename.add_argument("new_slug", nargs="?", type=nonempty, help="Optional when --title is provided (generated from title)")
+    rename.add_argument("--title", type=nonempty)
+    rename.add_argument("--expected-sha256", type=nonempty)
+    rename.add_argument("--who", default=os.environ.get("LENS_WHO"))
     pages.add_parser("check", help="Check Markdown or print a starter without contacting Lens")
     tickets = nouns.add_parser("ticket").add_subparsers(dest="verb", required=True)
-    for verb in ("list", "show", "search", "update", "status", "describe", "title", "assign", "link", "create"):
+    for verb in (
+        "list",
+        "show",
+        "search",
+        "update",
+        "status",
+        "describe",
+        "title",
+        "assign",
+        "link",
+        "create",
+        "reattribute",
+        "backfill-git-work",
+    ):
         command = tickets.add_parser(verb)
-        if verb not in ("list", "search", "create", "link"):
+        if verb not in ("list", "search", "create", "link", "reattribute", "backfill-git-work"):
             command.add_argument("ref")
         if verb == "list":
             command.add_argument("--status")
@@ -489,13 +581,22 @@ def parser() -> argparse.ArgumentParser:
             command.add_argument("a")
             command.add_argument("kind")
             command.add_argument("b")
+        if verb == "reattribute":
+            command.add_argument("subject", type=nonempty, help="Commit SHA, link ID (lnk_...), or branch/worktree ref")
+            command.add_argument("target", type=nonempty, help="Target ticket ref (e.g. T-1454)")
+            command.add_argument("--from", dest="from_ticket", help="Optional source ticket ref to disambiguate")
+        if verb == "backfill-git-work":
+            command.add_argument("--since", default="7d", help="Lookback window (default: 7d; e.g. 24h, 7d, 30d, all, YYYY-MM-DD)")
+            command.add_argument("--recordings-dir", action="append", help="Override PACT recording root(s)")
+            command.add_argument("--max-files", type=positive, default=200)
+            command.add_argument("--dry-run", action="store_true")
         if verb == "create":
             command.add_argument("--assignee", type=nonempty)
             command.add_argument("--priority", default="medium")
             command.add_argument("--status", choices=STATES, default="todo")
             command.add_argument("--label", action="append")
             command.add_argument("--force", action="store_true")
-        if verb not in ("list", "show", "search"):
+        if verb not in ("list", "show", "search", "backfill-git-work"):
             command.add_argument("--who", default=os.environ.get("LENS_WHO"))
     discussion = nouns.add_parser("thread").add_subparsers(dest="verb", required=True)
     for verb in ("history", "reply"):

@@ -4,7 +4,7 @@
 // the host's.
 import "./file-comments.css";
 import "../explorer/review/ReviewLayer.css";
-import { useOperatorIdentity } from "@/stores/extensions/operatorIdentity";
+import { isOpaqueAgentId } from "@/lib/humanLabels";
 import { usePhoneLayout } from "@/ui/design/utils/phonePeek";
 import { ReviewRailHeader, useNotesPlacement, type ReviewStatusFilter } from "../explorer/review/ReviewNotesRail";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -86,6 +86,7 @@ export type FileCommentPanelProps = {
    * failure is unreadable.
    */
   readSaved?: () => Promise<{ contents: string; truncated: boolean; contentHash?: string | null } | null>;
+  operatorName?: string | null;
   onClose: () => void;
   /** Open another view of this file's comments (its change log entry). */
   onFocus: (focus: FileCommentFocus) => void;
@@ -132,6 +133,7 @@ export function FileCommentPanel({
   truncated,
   sourceBlocked,
   readSaved,
+  operatorName,
   onClose,
   onFocus,
 }: FileCommentPanelProps) {
@@ -264,10 +266,14 @@ export function FileCommentPanel({
   const Icon = BLOCK_ICONS[block.kind] ?? FileText;
   const lines = lineLabel(placement.startLine, placement.endLine);
   const kind = blockName(block.kind);
-  const owner = delivery?.targets.find(t => t.linkId === delivery.ownerLinkId)?.label || delivery?.ownerLabel || delivery?.ownerId;
+  const rawOwner = delivery?.targets.find(t => t.linkId === delivery.ownerLinkId)?.label
+    || delivery?.rosterTargets?.find(t => t.recipient.targetId === delivery.ownerId)?.label
+    || delivery?.ownerLabel
+    || delivery?.ownerId;
+  const owner = rawOwner && isOpaqueAgentId(rawOwner) ? "Assigned owner" : rawOwner;
   const excerpt = placement.quote || (!originalOnly ? placement.anchor : "");
   return (
-    <FileNotesRail marks={marks} onClose={onClose}
+    <FileNotesRail marks={marks} operatorName={operatorName} onClose={onClose}
       onSelect={alias => onFocus({ kind: "thread", path, threadAlias: alias })}>
       <div className="file-note-card">
         <header className="lens-file-comment-panel-head">
@@ -343,14 +349,14 @@ export function FileCommentPanel({
 }
 
 // File threads keep C40's source anchors and delivery controls, not PDF page pins.
-export function FileNotesRail({ marks, onClose, onSelect, children }: {
+export function FileNotesRail({ marks, operatorName, onClose, onSelect, children }: {
   marks: readonly FileCommentMark[];
+  operatorName?: string | null;
   onClose: () => void;
   onSelect: (alias: string) => void;
   children?: React.ReactNode;
 }) {
-  const operator = useOperatorIdentity();
-  const placement = useNotesPlacement(!usePhoneLayout(), operator?.name);
+  const placement = useNotesPlacement(!usePhoneLayout(), operatorName ?? undefined);
   const [status, setStatus] = useState<ReviewStatusFilter>("All");
   const visible = marks.filter(({ thread }) =>
     status === "All" || (thread.state === "open") === (status === "Open"));

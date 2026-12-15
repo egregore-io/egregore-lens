@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { OUT_OF_PROCESS_SAFETY_POLL_MS } from "@/runtime/lanes/boardLane";
+import { LENS_ACTION_ITEMS_REFRESH_EVENT } from "@/lib/protocol";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { installLensRuntime } from "@/runtime/LensRuntimeProvider";
@@ -14,6 +14,7 @@ import type {
 import type { LensActionItemsRuntime } from "@/runtime/LensRuntimeContract";
 import { domainActionItemsRuntime } from "@/runtime/agui/__tests__/fakeActionItemsBackend";
 import { EMPTY_DRAFT, type ActionItem } from "./actionBoardModel";
+import { TicketLinks } from "./BoardLinkPicker";
 import { ActionBoardAssociations, LENS_FILE_PATH_MIME } from "./ActionBoardAssociations";
 import { ActionItemAssociationMeta, ActionItemBlockedChip } from "./ActionBoardBlockedMark";
 import { ActionCardFace, ActionItemMeta } from "./ActionBoardCard";
@@ -100,6 +101,68 @@ function createMockActionItemsRuntime(overrides: Partial<LensActionItemsRuntime>
 afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
+});
+
+describe("ActionBoardAssociations — ticket page folds", () => {
+  it("counts each linked document once and marks only confirmed missing files", async () => {
+    const item = makeItem("t1", "T-1", "Docs", {
+      activeReview: { roundRef: "R-1", round: 1, reviewerId: "runner", pin: "abc123" },
+    });
+    const documents = [
+      makeDoc("d1", item.id, { exists: false }),
+      makeDoc("d2", item.id, { exists: false, kind: "url", target: "https://example.com" }),
+      makeDoc("d3", item.id, { is_image: true, target: "/img.png", file_name: "img.png" }),
+    ];
+    const row = {
+      id: "board", fromId: item.id, toRef: "/plan.md", toType: "document", kind: "documented_by",
+      toVersion: null, createdAt: 1, updatedAt: 1, state: "active", metadata: {}, docState: "draft" as const,
+    };
+    installLensRuntime(createTestRuntime({ actionItems: createMockActionItemsRuntime({
+      listAssociations: async () => ({ item_id: item.id, documents, links: [], blocked: false, blocked_by_refs: [] }),
+      readDocumentImage: async () => { throw new Error("Preview failed"); },
+    }) }));
+    render(<TicketLinks.Provider value={{
+      rows: [row, { ...row, id: "d1" }],
+      render: link => <span key={link.id}>{link.toRef}</span>,
+    }}><ActionBoardAssociations item={item} ticketPage /></TicketLinks.Provider>);
+    const count = await screen.findByLabelText("4 linked documents");
+    const fold = screen.getByRole("button", { name: /^Documents/ });
+    expect(fold.contains(count)).toBe(true);
+    expect(within(fold).getByText("1 missing")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "+ Add link" })).toBeNull();
+    fireEvent.click(fold);
+    const docs = screen.getByRole("region", { name: "Documents" });
+    expect(within(docs).getByText("/plan.md")).toBeTruthy();
+    fireEvent.click(within(docs).getByRole("button", { name: "+ Add link" }));
+    expect(within(docs).getByText("Cancel link")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Related" }));
+    const related = screen.getByRole("region", { name: "Related" });
+    expect(within(related).getByText("Reviewed by")).toBeTruthy();
+    expect(within(related).getByText("abc123")).toBeTruthy();
+  });
+
+  it("opens Documents for a collapsed drop or forwarded path and consumes each drop once", async () => {
+    const item = makeItem("drops", "T-2", "Drops");
+    const addDocument = vi.fn(async () => makeDoc("d", item.id));
+    installLensRuntime(createTestRuntime({ actionItems: createMockActionItemsRuntime({ addDocument }) }));
+    const view = render(<ActionBoardAssociations item={item} ticketPage />);
+    const fold = screen.getByRole("button", { name: /^Documents/ });
+    expect(fold.textContent).not.toContain("missing");
+    const dataTransfer = { types: [LENS_FILE_PATH_MIME], getData: () => "/one.md" };
+    fireEvent.dragOver(fold, { dataTransfer });
+    fireEvent.drop(fold, { dataTransfer });
+    await waitFor(() => expect(addDocument).toHaveBeenCalledTimes(1));
+    expect(fold.getAttribute("aria-expanded")).toBe("true");
+    fireEvent.click(fold);
+    const forwarded = () => <ActionBoardAssociations item={item} ticketPage externalDropRequest={{ path: "/two.md", nonce: 1 }} />;
+    view.rerender(forwarded());
+    await waitFor(() => expect(addDocument).toHaveBeenCalledTimes(2));
+    expect(fold.getAttribute("aria-expanded")).toBe("true");
+    fireEvent.click(fold);
+    view.rerender(forwarded());
+    expect(fold.getAttribute("aria-expanded")).toBe("false");
+    expect(addDocument).toHaveBeenCalledTimes(2);
+  });
 });
 
 describe("ActionBoardAssociations — Documents", () => {
@@ -661,19 +724,19 @@ describe("ActionBoardAssociations — Plain errors, live out-of-process refresh,
       });
       expect(screen.queryByText("Out-of-process blocker")).toBeNull();
 
-      // Simulate lens_links.py writing directly to SQLite (no action_items_changed event)
+      // Simulate lens_links.py writing to SQLite, staging on the board lane, and nudging the bus.
       links = [makeLink("l-ext", "blocked_by", "t99", "T-99", "Out-of-process blocker")];
 
-      // T-1170 B3: in-app writes arrive on the board lane; only out-of-process
-      // SQL writers need the slow, named safety poll (the 3 s poll is retired).
+      // Background safety polling is retired: advancing timers triggers zero unsolicited polls.
       await act(async () => {
-        vi.advanceTimersByTime(3100);
+        vi.advanceTimersByTime(60_000);
         await Promise.resolve();
       });
       expect(screen.queryByText("Out-of-process blocker")).toBeNull();
 
+      // The nudged board-lane event refreshes associations immediately.
       await act(async () => {
-        vi.advanceTimersByTime(OUT_OF_PROCESS_SAFETY_POLL_MS);
+        window.dispatchEvent(new CustomEvent(LENS_ACTION_ITEMS_REFRESH_EVENT, { detail: { kind: "link", change: "created" } }));
         await Promise.resolve();
       });
 

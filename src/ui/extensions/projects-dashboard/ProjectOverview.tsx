@@ -671,7 +671,7 @@ function MetricsWidget({ control, onStatistics }: { control: ReactNode; onStatis
     <OverviewWidgetFrame
       widgetId="metrics"
       title="Metrics"
-      adornment={onStatistics && <Button variant="quiet" size="sm" onClick={onStatistics}>Statistics ↗</Button>}
+      adornment={onStatistics && <Button variant="quiet" size="sm" onClick={onStatistics}>Statistics</Button>}
       count={{ text: "—", name: "Metrics unavailable" }}
       emptyMessage="Tokens (24h), Tool calls and Context budget are not reported."
       controls={control}

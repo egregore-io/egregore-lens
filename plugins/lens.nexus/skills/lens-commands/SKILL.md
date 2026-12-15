@@ -31,3 +31,17 @@ Detail and every flag: `python3 -I lens_command.py <command> --help`.
 For one question you can skip the file: `ask --source <you> --header Deploy --question "Ship tonight?" --option "Yes (Recommended)" --option "Wait"`. Lens adds Other and Skip itself; do not.
 
 Answers come back as an ordinary message whose first line is `[lens_ask_user <id> · answers]`, then one `Header: answer` line each and an `answers` JSON block keyed by question id (skipped questions are absent). `· declined` means the operator dismissed them. A message starting `[lens_ask_user <id> · question <qid>]` is the operator discussing one question: answer with a message whose first line is that same marker.
+
+## Link a Nerve Center page or report in chat
+
+When linking a project plan, doc, or report in chat, use the canonical Lens URI instead of a raw `file://` path:
+
+```markdown
+[Page title](lens://project/<project_id>/<kind>/<slug>)
+```
+
+- `<project_id>`: immutable project ID (survives project renames).
+- `<kind>`: `plans`, `docs`, or `reports`.
+- `<slug>`: page slug without `.md` (survives title edits; optional `#<heading>` fragment allowed).
+
+`scripts/lens-cli projects page save` returns this canonical URI in its JSON `link` field. Lens opens it directly in the right project's Nerve Center reader on desktop and phone, including from quoted messages.

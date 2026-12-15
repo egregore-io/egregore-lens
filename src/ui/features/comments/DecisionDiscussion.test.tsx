@@ -89,6 +89,22 @@ afterEach(async () => {
 });
 
 describe("DecisionDiscussion: the Discuss control", () => {
+  it("uses one embedded disclosure with an inline reply and preserves its draft", async () => {
+    const decision = seed();
+    await openCommentThread({ kind: "decision", v: 1, decisionId: decision.id });
+    render(<DecisionDiscussion decisionId={decision.id} decisionRef={decision.ref} projectId="p1" delivery={delivery()} embedded />);
+    const toggle = await screen.findByRole("button", { name: /Discussion for/ });
+    fireEvent.click(toggle);
+    const field = await screen.findByRole("textbox");
+    expect(field.closest(".lens-comments-reply-row")).toBeTruthy();
+    expect(screen.queryByText(/Discussing keeps/)).toBeNull();
+    fireEvent.change(field, { target: { value: "What about the test?" } });
+    fireEvent.click(toggle);
+    expect(screen.queryByRole("textbox")).toBeNull();
+    fireEvent.click(toggle);
+    expect((screen.getByRole("textbox") as HTMLTextAreaElement).value).toBe("What about the test?");
+  });
+
   it("shows the open-thread count, nothing while reading, and never 'no threads' for a failed read", async () => {
     const decision = seed();
     const open = await openCommentThread({ kind: "decision", v: 1, decisionId: decision.id });

@@ -171,14 +171,56 @@ def _validate_refs_conn(conn: Any, refs: list[str]) -> tuple[list[tuple[str, str
     return valid, skipped
 
 
+def _resolve_branch_continuity_conn(
+    conn: Any,
+    *,
+    branch: str = "",
+    worktree: str = "",
+) -> tuple[str, str] | None:
+    """Match an existing active ``implemented_in`` branch or worktree link when unambiguous."""
+    clean_branch = branch.strip()
+    clean_wt = worktree.strip()
+    if not clean_branch and not clean_wt:
+        return None
+    clauses: list[str] = []
+    params: list[Any] = []
+    if clean_branch:
+        clauses.append("(to_type = 'branch' AND to_ref = ?)")
+        params.append(clean_branch)
+    if clean_wt:
+        clauses.append("(to_type = 'worktree' AND to_ref = ?)")
+        params.append(clean_wt)
+    rows = conn.execute(
+        f"""
+        SELECT DISTINCT from_id FROM board_links
+        WHERE kind = 'implemented_in' AND state = 'active'
+          AND ({' OR '.join(clauses)})
+        LIMIT 2
+        """,
+        tuple(params),
+    ).fetchall()
+    if len(rows) != 1:
+        return None
+    item_id = str(rows[0][0])
+    alias = board_store._primary_alias(conn, item_id) or item_id
+    return (item_id, alias)
+
+
 def resolve_attribution_conn(
     conn: Any,
     envelope: dict[str, Any],
 ) -> dict[str, Any]:
-    """Resolve Priority 1–6 attribution strictly deterministically (§10.3)."""
+    """Resolve Priority 1–6 attribution strictly deterministically (§10.3, D-88).
+
+    Worktree/branch name is the catch-all default for git work; explicit ``--ticket``
+    and front matter take top priority, followed by worktree/branch ref, existing
+    active branch/worktree continuity, file path/cwd, commit subject, single active
+    ``in_progress`` ticket, and unattributed queue.
+    """
     payload = envelope.get("payload") if isinstance(envelope.get("payload"), dict) else {}
     doc_meta = payload.get("docMeta") if isinstance(payload.get("docMeta"), dict) else {}
     agent_id = str(envelope.get("agentId") or "").strip()
+    agent_name = str(envelope.get("agentName") or payload.get("agentName") or "").strip() or None
     ts_ms = int(envelope.get("timestampMs") or int(time.time() * 1000))
     skipped_refs: list[str] = []
 
@@ -201,10 +243,43 @@ def resolve_attribution_conn(
                 "skippedRefs": skipped_refs,
             }
 
-    # Priority 2: Explicit ticket ID in branch or worktree name
-    branch_text = " ".join(
-        str(payload.get(k) or "") for k in ("branch", "worktree")
-    ).strip()
+    # Explicit structured tickets list or --ticket flag (for build runs or explicitly tagged commands)
+    explicit_list = payload.get("tickets")
+    if isinstance(explicit_list, list) and explicit_list:
+        list_refs: list[str] = []
+        for entry in explicit_list:
+            list_refs.extend(extract_ticket_refs(str(entry)))
+        if list_refs:
+            valid, skipped = _validate_refs_conn(conn, list_refs[:MAX_STRUCTURED_TICKETS])
+            skipped_refs.extend(skipped)
+            if valid:
+                return {
+                    "targets": valid,
+                    "rule": "commit_or_cli",
+                    "confidence": "explicit",
+                    "skippedRefs": skipped_refs,
+                }
+
+    cmd_text = str(payload.get("command") or "")
+    if cmd_text:
+        ticket_flag = re.search(r"--tickets?(?:\s+|=)([A-Za-z0-9_,-]+)", cmd_text)
+        if ticket_flag:
+            flag_refs = extract_ticket_refs(ticket_flag.group(1))
+            if flag_refs:
+                valid, skipped = _validate_refs_conn(conn, flag_refs[:MAX_STRUCTURED_TICKETS])
+                skipped_refs.extend(skipped)
+                if valid:
+                    return {
+                        "targets": valid,
+                        "rule": "commit_or_cli",
+                        "confidence": "explicit",
+                        "skippedRefs": skipped_refs,
+                    }
+
+    # Priority 2: Explicit ticket ID in branch or worktree name (catch-all default per D-88)
+    branch_val = str(payload.get("branch") or "").strip()
+    worktree_val = str(payload.get("worktree") or "").strip()
+    branch_text = " ".join(x for x in (branch_val, worktree_val) if x).strip()
     if branch_text:
         refs = extract_ticket_refs(branch_text)
         valid, skipped = _validate_refs_conn(conn, refs[:1])
@@ -216,6 +291,17 @@ def resolve_attribution_conn(
                 "confidence": "explicit",
                 "skippedRefs": skipped_refs,
             }
+
+    # Priority 2.5: Existing active implemented_in link for the same branch or worktree
+    continuity_wt = worktree_val or str(envelope.get("cwd") or "").strip()
+    cont = _resolve_branch_continuity_conn(conn, branch=branch_val, worktree=continuity_wt)
+    if cont is not None:
+        return {
+            "targets": [cont],
+            "rule": "branch_continuity",
+            "confidence": "branch_continuity",
+            "skippedRefs": skipped_refs,
+        }
 
     # Priority 3: Explicit ticket ID in file path or filename (or cwd)
     path_text = str(payload.get("path") or "").strip()
@@ -233,40 +319,7 @@ def resolve_attribution_conn(
                 "skippedRefs": skipped_refs,
             }
 
-    # Priority 4: Explicit ticket ID in structured tickets list, commit subject, or CLI args
-    explicit_list = payload.get("tickets")
-    if isinstance(explicit_list, list) and explicit_list:
-        list_refs: list[str] = []
-        for entry in explicit_list:
-            list_refs.extend(extract_ticket_refs(str(entry)))
-        if list_refs:
-            valid, skipped = _validate_refs_conn(conn, list_refs[:MAX_STRUCTURED_TICKETS])
-            skipped_refs.extend(skipped)
-            if valid:
-                return {
-                    "targets": valid,
-                    "rule": "commit_or_cli",
-                    "confidence": "explicit",
-                    "skippedRefs": skipped_refs,
-                }
-
-    # --ticket T-1234,T-5678 in CLI command
-    cmd_text = str(payload.get("command") or "")
-    if cmd_text:
-        ticket_flag = re.search(r"--tickets?(?:\s+|=)([A-Za-z0-9_,-]+)", cmd_text)
-        if ticket_flag:
-            flag_refs = extract_ticket_refs(ticket_flag.group(1))
-            if flag_refs:
-                valid, skipped = _validate_refs_conn(conn, flag_refs[:MAX_STRUCTURED_TICKETS])
-                skipped_refs.extend(skipped)
-                if valid:
-                    return {
-                        "targets": valid,
-                        "rule": "commit_or_cli",
-                        "confidence": "explicit",
-                        "skippedRefs": skipped_refs,
-                    }
-
+    # Priority 4: Explicit ticket ID in commit subject or CLI args
     # Commit subject / first line (ignoring regression of / supersedes / follow-up to / replaces)
     subject = str(payload.get("commitSubject") or "").splitlines()[0] if payload.get("commitSubject") else ""
     if subject:
@@ -296,8 +349,10 @@ def resolve_attribution_conn(
                 }
 
     # Priority 5: Agent's ONE active (in_progress) ticket at event.timestampMs
-    if agent_id:
-        active_item_id = board_store.resolve_active_ticket_at_conn(conn, agent_id, ts_ms)
+    if agent_id or agent_name:
+        active_item_id = board_store.resolve_active_ticket_at_conn(
+            conn, agent_id, ts_ms, agent_name=agent_name
+        )
         if active_item_id is not None:
             alias = board_store._primary_alias(conn, active_item_id) or active_item_id
             return {
@@ -557,33 +612,170 @@ def recognize_document(rel_path: str, content: str) -> dict[str, Any]:
     }
 
 
-# ── Git command parser (§10.5) ───────────────────────────────────────────────
+# ── Git command parser (§10.5, T-1443) ───────────────────────────────────────
+
+_ENV_ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=.*$")
+_PUSH_RANGE_RE = re.compile(
+    r"^\s*(?:\+\s*)?([0-9a-f]{7,40})\.{2,3}([0-9a-f]{7,40})\s+(\S+)\s*->\s*(\S+)",
+    re.MULTILINE,
+)
+_PUSH_NEW_BRANCH_RE = re.compile(
+    r"^\s*\*\s+\[new\s+(?:branch|tag)\]\s+(\S+)\s*->\s*(\S+)",
+    re.MULTILINE,
+)
+_COMMIT_STDOUT_RE = re.compile(
+    r"\[([^\s\]]+)(?:\s+\(root-commit\))?\s+([0-9a-f]{7,40})\]\s*(.*)"
+)
+_HEREDOC_MSG_RE = re.compile(
+    r"<<-?\s*['\"]?([A-Za-z0-9_]+)['\"]?\s*\n(.*?)\n\s*\1(?:\s|$)",
+    re.DOTALL,
+)
 
 
-def parse_git_command(command: str, *, stdout: str = "", cwd: str = "") -> dict[str, Any] | None:
-    """Deterministically parse git worktree/branch/commit/merge invocations."""
-    if not command or "git" not in command:
+def _split_shell_segments(command: str) -> list[str]:
+    """Split a shell command line into top-level command segments on &&, ||, ;, and newlines.
+
+    Respects single quotes, double quotes, backslash escapes, and ``$(...)`` nesting so
+    quoted commit messages containing ``;`` or newlines stay intact.
+    """
+    if not command:
+        return []
+    segments: list[str] = []
+    buf: list[str] = []
+    in_single = False
+    in_double = False
+    escaped = False
+    paren_depth = 0
+    i = 0
+    n = len(command)
+    while i < n:
+        ch = command[i]
+        if escaped:
+            buf.append(ch)
+            escaped = False
+            i += 1
+            continue
+        if ch == "\\" and not in_single:
+            buf.append(ch)
+            escaped = True
+            i += 1
+            continue
+        if ch == "'" and not in_double:
+            in_single = not in_single
+            buf.append(ch)
+            i += 1
+            continue
+        if ch == '"' and not in_single:
+            in_double = not in_double
+            buf.append(ch)
+            i += 1
+            continue
+        if not in_single:
+            if ch == "$" and i + 1 < n and command[i + 1] == "(":
+                paren_depth += 1
+                buf.append("$(")
+                i += 2
+                continue
+            if ch == ")" and paren_depth > 0:
+                paren_depth -= 1
+                buf.append(ch)
+                i += 1
+                continue
+        if not in_single and not in_double and paren_depth == 0:
+            if ch in (";", "\n"):
+                seg = "".join(buf).strip()
+                if seg:
+                    segments.append(seg)
+                buf = []
+                i += 1
+                continue
+            if i + 1 < n and command[i : i + 2] in ("&&", "||"):
+                seg = "".join(buf).strip()
+                if seg:
+                    segments.append(seg)
+                buf = []
+                i += 2
+                continue
+        buf.append(ch)
+        i += 1
+    tail = "".join(buf).strip()
+    if tail:
+        segments.append(tail)
+    return segments
+
+
+def _resolve_dir(base_cwd: str, target: str) -> str:
+    clean_target = (target or "").strip()
+    if not clean_target or clean_target == "-":
+        return base_cwd
+    expanded = os.path.expanduser(clean_target)
+    if os.path.isabs(expanded):
+        return os.path.normpath(expanded)
+    if base_cwd:
+        return os.path.normpath(os.path.join(base_cwd, expanded))
+    return os.path.normpath(expanded)
+
+
+def _parse_single_git_segment(
+    segment: str,
+    *,
+    stdout: str = "",
+    cwd: str = "",
+) -> dict[str, Any] | None:
+    """Parse one shell segment if it invokes a tracked git work subcommand."""
+    if not segment or "git" not in segment:
         return None
+    heredoc_subject = ""
+    hd_match = _HEREDOC_MSG_RE.search(segment)
+    if hd_match:
+        for line in hd_match.group(2).splitlines():
+            if line.strip():
+                heredoc_subject = line.strip()
+                break
     try:
-        tokens = shlex.split(command)
+        tokens = shlex.split(segment)
     except ValueError:
-        tokens = command.split()
-
-    # Locate the 'git' binary token (skip leading env vars or cd chains handled per segment)
-    git_idx = None
-    for i, tok in enumerate(tokens):
-        if tok == "git" or tok.endswith("/git"):
-            git_idx = i
-            break
-    if git_idx is None:
+        tokens = segment.split()
+    if not tokens:
         return None
 
-    # Skip global git flags like -C <dir>, --git-dir=...
-    i = git_idx + 1
+    # Strip leading env var assignments (e.g. GIT_AUTHOR_NAME=x git commit ...)
+    start = 0
+    while start < len(tokens) and _ENV_ASSIGN_RE.match(tokens[start]):
+        start += 1
+    if start >= len(tokens):
+        return None
+    if tokens[start] == "env":
+        start += 1
+        while start < len(tokens) and (tokens[start].startswith("-") or _ENV_ASSIGN_RE.match(tokens[start])):
+            start += 1
+    if start >= len(tokens):
+        return None
+    cmd_bin = tokens[start]
+    if cmd_bin != "git" and not cmd_bin.endswith("/git"):
+        return None
+
+    # Parse global git flags (-C <dir>, --git-dir, --work-tree, -c)
+    eff_cwd = cwd
+    i = start + 1
     while i < len(tokens):
         tok = tokens[i]
-        if tok in ("-C", "--git-dir", "--work-tree", "-c"):
+        if tok == "-C" and i + 1 < len(tokens):
+            eff_cwd = _resolve_dir(eff_cwd, tokens[i + 1])
             i += 2
+            continue
+        if tok.startswith("-C") and len(tok) > 2:
+            eff_cwd = _resolve_dir(eff_cwd, tok[2:])
+            i += 1
+            continue
+        if tok in ("--git-dir", "--work-tree", "-c") and i + 1 < len(tokens):
+            if tok == "--work-tree":
+                eff_cwd = _resolve_dir(eff_cwd, tokens[i + 1])
+            i += 2
+            continue
+        if tok.startswith("--work-tree="):
+            eff_cwd = _resolve_dir(eff_cwd, tok.split("=", 1)[1])
+            i += 1
             continue
         if tok.startswith("-"):
             i += 1
@@ -595,27 +787,46 @@ def parse_git_command(command: str, *, stdout: str = "", cwd: str = "") -> dict[
     sub = tokens[i]
     rest = tokens[i + 1 :]
 
-    if sub == "worktree" and rest and rest[0] == "add":
+    if sub == "worktree" and rest:
+        wt_verb = rest[0]
         args = rest[1:]
-        branch = ""
-        worktree = ""
-        j = 0
-        while j < len(args):
-            if args[j] in ("-b", "-B") and j + 1 < len(args):
-                branch = args[j + 1]
-                j += 2
-                continue
-            if args[j].startswith("-"):
+        if wt_verb == "add":
+            branch = ""
+            worktree = ""
+            j = 0
+            while j < len(args):
+                if args[j] in ("-b", "-B") and j + 1 < len(args):
+                    branch = args[j + 1]
+                    j += 2
+                    continue
+                if args[j] in ("--orphan",) and j + 1 < len(args):
+                    branch = args[j + 1]
+                    j += 2
+                    continue
+                if args[j].startswith("-"):
+                    j += 1
+                    continue
+                if not worktree:
+                    worktree = _resolve_dir(eff_cwd, args[j])
                 j += 1
-                continue
-            if not worktree:
-                worktree = args[j]
-            j += 1
-        return {
-            "kind": "git.worktree",
-            "branch": branch,
-            "worktree": worktree or cwd,
-        }
+            return {
+                "kind": "git.worktree",
+                "branch": branch,
+                "worktree": worktree or eff_cwd,
+            }
+        if wt_verb == "remove":
+            worktree = ""
+            for tok in args:
+                if tok.startswith("-"):
+                    continue
+                worktree = _resolve_dir(eff_cwd, tok)
+                break
+            if worktree:
+                return {
+                    "kind": "git.worktree_remove",
+                    "worktree": worktree,
+                }
+        return None
 
     if sub in ("checkout", "switch"):
         flag = "-b" if sub == "checkout" else "-c"
@@ -625,28 +836,38 @@ def parse_git_command(command: str, *, stdout: str = "", cwd: str = "") -> dict[
                 branch = rest[j + 1]
                 break
         if branch:
-            return {"kind": "git.branch", "branch": branch, "worktree": cwd}
+            return {"kind": "git.branch", "branch": branch, "worktree": eff_cwd}
         return None
 
     if sub == "branch":
+        if any(t in ("-m", "-M") for t in rest):
+            positional = [t for t in rest if not t.startswith("-")]
+            if positional:
+                return {"kind": "git.branch", "branch": positional[-1], "worktree": eff_cwd}
+            return None
         positional = [t for t in rest if not t.startswith("-")]
         if positional and not any(t in ("-d", "-D", "-a", "-r", "--list", "--show-current") for t in rest):
-            return {"kind": "git.branch", "branch": positional[0], "worktree": cwd}
+            return {"kind": "git.branch", "branch": positional[0], "worktree": eff_cwd}
         return None
 
     if sub == "commit":
         subject = ""
         for j, tok in enumerate(rest):
             if tok in ("-m", "--message") and j + 1 < len(rest):
-                subject = rest[j + 1].splitlines()[0].strip()
-                break
+                candidate = rest[j + 1].splitlines()[0].strip() if rest[j + 1] else ""
+                if candidate and not candidate.startswith("$(cat"):
+                    subject = candidate
+                    break
             if tok.startswith("--message="):
-                subject = tok.split("=", 1)[1].splitlines()[0].strip()
-                break
+                candidate = tok.split("=", 1)[1].splitlines()[0].strip()
+                if candidate:
+                    subject = candidate
+                    break
+        if not subject and heredoc_subject:
+            subject = heredoc_subject
         sha = ""
         branch = ""
-        # Standard git commit stdout: "[fix/t1234-slug-vector 998dc5225] fix(t1234): subject"
-        m = re.search(r"\[([^\s\]]+)\s+([0-9a-f]{7,40})\]\s*(.*)", stdout or "")
+        m = _COMMIT_STDOUT_RE.search(stdout or "")
         if m:
             branch = m.group(1)
             sha = m.group(2)
@@ -655,6 +876,7 @@ def parse_git_command(command: str, *, stdout: str = "", cwd: str = "") -> dict[
         return {
             "kind": "git.commit",
             "branch": branch,
+            "worktree": eff_cwd,
             "commitSha": sha,
             "commitSubject": subject,
         }
@@ -666,16 +888,116 @@ def parse_git_command(command: str, *, stdout: str = "", cwd: str = "") -> dict[
             "kind": "git.merge",
             "mergedRef": positional[0] if positional else "",
             "commitSha": sha_m.group(0) if sha_m else "",
+            "worktree": eff_cwd,
+        }
+
+    if sub == "push":
+        if any(t in ("-n", "--dry-run", "--delete", "-d") for t in rest):
+            return None
+        positional: list[str] = []
+        j = 0
+        while j < len(rest):
+            tok = rest[j]
+            if tok in ("-o", "--push-option", "--repo", "--receive-pack", "--exec") and j + 1 < len(rest):
+                j += 2
+                continue
+            if tok.startswith("-"):
+                j += 1
+                continue
+            positional.append(tok)
+            j += 1
+        remote = positional[0] if positional else "origin"
+        refspec = positional[1] if len(positional) > 1 else ""
+        branch = refspec.split(":", 1)[-1] if refspec else ""
+        if branch.startswith("refs/heads/"):
+            branch = branch[len("refs/heads/") :]
+        sha = ""
+        range_m = _PUSH_RANGE_RE.search(stdout or "")
+        if range_m:
+            sha = range_m.group(2)
+            if not branch:
+                branch = range_m.group(4)
+        else:
+            new_m = _PUSH_NEW_BRANCH_RE.search(stdout or "")
+            if new_m and not branch:
+                branch = new_m.group(2)
+        return {
+            "kind": "git.push",
+            "remote": remote,
+            "branch": branch,
+            "commitSha": sha,
+            "worktree": eff_cwd,
         }
 
     return None
+
+
+def parse_git_commands(command: str, *, stdout: str = "", cwd: str = "") -> list[dict[str, Any]]:
+    """Deterministically parse one or more chained git worktree/branch/commit/merge/push invocations.
+
+    Tracks effective working directory across ``cd <dir>`` and ``git -C <dir>`` segments.
+    """
+    if not command or "git" not in command:
+        return []
+    eff_cwd = cwd or ""
+    results: list[dict[str, Any]] = []
+    for seg in _split_shell_segments(command):
+        try:
+            toks = shlex.split(seg)
+        except ValueError:
+            toks = seg.split()
+        if not toks:
+            continue
+        if toks[0] == "cd":
+            if len(toks) >= 2:
+                target = next((t for t in toks[1:] if not t.startswith("-")), "")
+                if target:
+                    eff_cwd = _resolve_dir(eff_cwd, target)
+            continue
+        parsed = _parse_single_git_segment(seg, stdout=stdout, cwd=eff_cwd)
+        if parsed is not None:
+            results.append(parsed)
+    return results
+
+
+def parse_git_command(command: str, *, stdout: str = "", cwd: str = "") -> dict[str, Any] | None:
+    """Deterministically parse the first git worktree/branch/commit/merge/push invocation."""
+    parsed = parse_git_commands(command, stdout=stdout, cwd=cwd)
+    return parsed[0] if parsed else None
 
 
 def is_valid_branch_name(branch: str) -> bool:
     return bool(branch and VALID_BRANCH_RE.fullmatch(branch.strip()))
 
 
-# ── Deterministic reminder hooks R1–R3 (§10.6) ───────────────────────────────
+def suggest_conforming_branch_name(
+    *,
+    ticket_ref: str = "",
+    branch: str = "",
+    agent_name: str = "",
+    kind: str = "feat",
+) -> str:
+    """Build a concrete conforming ``<kind>/t<number>-<short-slug>-<agent>`` suggestion."""
+    clean_kind = kind.strip().lower() if kind else "feat"
+    if clean_kind not in ("feat", "fix", "refactor", "test", "docs", "chore", "perf", "rc"):
+        clean_kind = "feat"
+    num = "1234"
+    if ticket_ref and ticket_ref.upper().startswith("T-"):
+        tail = ticket_ref[2:].strip()
+        if tail.isdigit():
+            num = tail
+    raw_slug = branch.rsplit("/", 1)[-1] if branch else "short-slug"
+    raw_slug = re.sub(r"[^a-z0-9._-]+", "-", raw_slug.lower()).strip("-._")
+    if not raw_slug or re.fullmatch(r"t\d+", raw_slug):
+        raw_slug = "short-slug"
+    slug = raw_slug[:32].rstrip("-._") or "short-slug"
+    clean_agent = re.sub(r"[^a-z0-9._-]+", "-", (agent_name or "").lower()).strip("-._")
+    if not clean_agent or clean_agent.startswith(("a_s_", "agt_")):
+        clean_agent = "agent"
+    return f"{clean_kind}/t{num}-{slug}-{clean_agent}"
+
+
+# ── Deterministic reminder hooks R1–R3 (§10.6, D-88) ─────────────────────────
 
 
 def _check_and_mark_reminder_rate_limit_conn(
@@ -714,9 +1036,12 @@ def legacy_oacpbp(
     branch: str,
     session_id: str,
     ticket_id: str = "_",
+    ticket_ref: str = "",
+    agent_id: str = "",
+    agent_name: str = "",
     now_ms: int | None = None,
 ) -> dict[str, Any] | None:
-    """R1: non-blocking naming tip when a created branch/worktree does not match the scheme."""
+    """R1 (D-88): non-blocking naming notice when a created branch/worktree does not match the scheme."""
     if not branch or is_valid_branch_name(branch):
         return None
     ts_ms = int(now_ms) if now_ms is not None else int(time.time() * 1000)
@@ -724,10 +1049,39 @@ def legacy_oacpbp(
         conn, session_id=session_id, ticket_id=ticket_id, trigger_id="R1", now_ms=ts_ms
     ):
         return None
+    suggested = suggest_conforming_branch_name(
+        ticket_ref=ticket_ref,
+        branch=branch,
+        agent_name=agent_name or agent_id,
+    )
+    text = (
+        f"Naming tip: branch '{branch}' does not match <type>/t<id>-<slug>-<agent> "
+        f"(suggested: {suggested}) so Action Board auto-links your worktree, branch, and commits."
+    )
+    # Record a non-blocking inbox notice for the agent when agent_id is present (never blocks).
+    clean_recipient = (agent_id or agent_name or "").strip()
+    if clean_recipient:
+        delivery_key = f"r1:{session_id or '_'}:{ticket_id or '_'}:{branch}:{ts_ms // REMINDER_RATE_LIMIT_MS}"
+        conn.execute(
+            """
+            INSERT OR IGNORE INTO board_inbox_messages
+            (id, recipient_id, sender_id, priority, topic, body, item_id, rule, delivery_key, created_at_ms)
+            VALUES (?, ?, 'lens.action-board', 'normal', 'branch_naming', ?, ?, 'R1', ?, ?)
+            """,
+            (
+                f"inb_{uuid.uuid4().hex[:16]}",
+                clean_recipient,
+                text,
+                None if ticket_id in ("", "_") else ticket_id,
+                delivery_key,
+                ts_ms,
+            ),
+        )
     return {
         "trigger": "R1",
         "tier": "annotate",
-        "text": "Naming tip: use <type>/t<id>-<slug>-<agent> (e.g. fix/t1234-short-slug-vega) so Action Board auto-links your branch and commits.",
+        "suggested": suggested,
+        "text": text,
     }
 
 
@@ -881,6 +1235,10 @@ def _summarize_envelope(envelope: dict[str, Any]) -> tuple[str, list[str]]:
         wt = redact_secrets(str(payload.get("worktree") or ""), max_len=160)
         return f"Created worktree {branch or wt}", [x for x in (branch, wt) if x]
 
+    if kind == "git.worktree_remove":
+        wt = redact_secrets(str(payload.get("worktree") or ""), max_len=160)
+        return f"Removed worktree {wt}".strip(), [wt] if wt else []
+
     if kind == "git.branch":
         branch = redact_secrets(str(payload.get("branch") or ""), max_len=120)
         return f"Created branch {branch}", [branch] if branch else []
@@ -894,6 +1252,13 @@ def _summarize_envelope(envelope: dict[str, Any]) -> tuple[str, list[str]]:
         ref = redact_secrets(str(payload.get("mergedRef") or payload.get("branch") or ""), max_len=120)
         sha = str(payload.get("commitSha") or "")[:9]
         return f"Merged {ref} {sha}".strip(), []
+
+    if kind == "git.push":
+        remote = redact_secrets(str(payload.get("remote") or "origin"), max_len=64)
+        branch = redact_secrets(str(payload.get("branch") or ""), max_len=120)
+        sha = str(payload.get("commitSha") or "")[:9]
+        target = f"{remote}/{branch}" if branch else remote
+        return f"Pushed {target} {sha}".strip(), [x for x in (target, sha) if x]
 
     if kind == "build.run":
         backend = str(payload.get("backend") or "bq")
@@ -923,6 +1288,24 @@ def _summarize_envelope(envelope: dict[str, Any]) -> tuple[str, list[str]]:
     return " · ".join(parts), []
 
 
+def _extract_provenance(envelope: dict[str, Any]) -> dict[str, Any]:
+    """Extract normalized non-secret provenance metadata from an event envelope."""
+    payload = envelope.get("payload") if isinstance(envelope.get("payload"), dict) else {}
+    prov: dict[str, Any] = {}
+    for key, raw in (
+        ("agentId", envelope.get("agentId")),
+        ("agentName", envelope.get("agentName") or payload.get("agentName")),
+        ("harness", envelope.get("harness") or payload.get("harness")),
+        ("model", envelope.get("model") or payload.get("model")),
+        ("sessionId", envelope.get("sessionId")),
+        ("source", envelope.get("source")),
+    ):
+        clean = str(raw or "").strip()
+        if clean:
+            prov[key] = redact_secrets(clean, max_len=160)
+    return prov
+
+
 def _record_activity_conn(
     conn: Any,
     *,
@@ -937,11 +1320,17 @@ def _record_activity_conn(
             json.dumps(envelope, sort_keys=True, default=str).encode("utf-8")
         ).hexdigest()
     existing = conn.execute(
-        "SELECT event_id, timestamp_ms, agent_id, kind, summary, detail_lines_json, exit_code, duration_ms, test_totals_json FROM board_activity_events WHERE idempotency_key = ?",
+        """
+        SELECT event_id, timestamp_ms, agent_id, kind, summary, detail_lines_json,
+               exit_code, duration_ms, test_totals_json, metadata_json
+        FROM board_activity_events
+        WHERE idempotency_key = ?
+        """,
         (idem_key,),
     ).fetchone()
     if existing is not None:
-        return {
+        existing_meta = json.loads(existing[9]) if existing[9] else {}
+        out_existing: dict[str, Any] = {
             "eventId": str(existing[0]),
             "timestampMs": int(existing[1]),
             "agentId": str(existing[2]),
@@ -953,6 +1342,9 @@ def _record_activity_conn(
             "testTotals": json.loads(existing[8]) if existing[8] else None,
             "deduped": True,
         }
+        if existing_meta:
+            out_existing["metadata"] = existing_meta
+        return out_existing
 
     kind = str(envelope.get("kind") or "cmd.exec")
     agent_id = str(envelope.get("agentId") or "")
@@ -962,6 +1354,7 @@ def _record_activity_conn(
     duration_ms = envelope.get("durationMs")
     payload = envelope.get("payload") if isinstance(envelope.get("payload"), dict) else {}
     test_totals = payload.get("testTotals") if isinstance(payload.get("testTotals"), dict) else None
+    provenance = _extract_provenance(envelope)
 
     summary, detail_lines = _summarize_envelope(envelope)
 
@@ -1010,8 +1403,8 @@ def _record_activity_conn(
         """
         INSERT INTO board_activity_events
         (event_id, idempotency_key, item_id, timestamp_ms, agent_id, kind, summary,
-         detail_lines_json, exit_code, duration_ms, test_totals_json, source, rule, created_at_ms)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         detail_lines_json, exit_code, duration_ms, test_totals_json, source, rule, metadata_json, created_at_ms)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
         (
             event_id,
@@ -1027,6 +1420,7 @@ def _record_activity_conn(
             json.dumps(test_totals, ensure_ascii=False) if test_totals is not None else None,
             source,
             rule,
+            json.dumps(provenance, ensure_ascii=False),
             now_ms,
         ),
     )
@@ -1045,6 +1439,8 @@ def _record_activity_conn(
         row["durationMs"] = duration_ms
     if test_totals is not None:
         row["testTotals"] = test_totals
+    if provenance:
+        row["metadata"] = provenance
     return row
 
 
@@ -1080,7 +1476,7 @@ def list_activity(
         rows = conn.execute(
             f"""
             SELECT event_id, timestamp_ms, agent_id, kind, summary, detail_lines_json,
-                   exit_code, duration_ms, test_totals_json
+                   exit_code, duration_ms, test_totals_json, metadata_json
             FROM board_activity_events
             WHERE {' AND '.join(clauses)}
             ORDER BY timestamp_ms DESC, event_id DESC
@@ -1108,6 +1504,10 @@ def list_activity(
                 item["durationMs"] = int(r[7])
             if r[8]:
                 item["testTotals"] = json.loads(r[8])
+            if r[9]:
+                meta = json.loads(r[9])
+                if meta:
+                    item["metadata"] = meta
             events.append(item)
         next_cursor = (
             f"{events[-1]['timestampMs']}:{events[-1]['eventId']}"
@@ -1119,7 +1519,7 @@ def list_activity(
         conn.close()
 
 
-# ── Envelope ingestion (§10.2–10.5, §10.7) ───────────────────────────────────
+# ── Envelope ingestion (§10.2–10.5, §10.7, T-1443) ──────────────────────────
 
 
 def _auto_link_specs_for_envelope(envelope: dict[str, Any]) -> list[dict[str, Any]]:
@@ -1132,27 +1532,58 @@ def _auto_link_specs_for_envelope(envelope: dict[str, Any]) -> list[dict[str, An
     if kind.startswith("git.") and exit_code is not None and int(exit_code) != 0:
         return []
 
+    provenance = _extract_provenance(envelope)
     links: list[dict[str, Any]] = []
     if kind == "git.worktree":
         wt = str(payload.get("worktree") or "").strip()
         br = str(payload.get("branch") or "").strip()
         if wt:
-            links.append({"kind": "implemented_in", "toType": "worktree", "toRef": wt})
+            links.append({"kind": "implemented_in", "toType": "worktree", "toRef": wt, "metadata": dict(provenance)})
         if br:
-            links.append({"kind": "implemented_in", "toType": "branch", "toRef": br})
+            links.append({"kind": "implemented_in", "toType": "branch", "toRef": br, "metadata": dict(provenance)})
     elif kind == "git.branch":
         br = str(payload.get("branch") or "").strip()
         if br:
-            links.append({"kind": "implemented_in", "toType": "branch", "toRef": br})
+            links.append({"kind": "implemented_in", "toType": "branch", "toRef": br, "metadata": dict(provenance)})
     elif kind == "git.commit":
         sha = str(payload.get("commitSha") or "").strip()
         br = str(payload.get("branch") or "").strip()
+        subj = str(payload.get("commitSubject") or "").strip()
         if sha:
-            links.append({"kind": "implemented_in", "toType": "pin", "toRef": sha, "toVersion": br or None})
+            meta = dict(provenance)
+            if br:
+                meta["branch"] = br
+            if subj:
+                meta["commitSubject"] = subj
+            links.append({"kind": "implemented_in", "toType": "pin", "toRef": sha, "toVersion": br or None, "metadata": meta})
     elif kind == "git.merge":
         sha = str(payload.get("commitSha") or "").strip()
+        merged_ref = str(payload.get("mergedRef") or "").strip()
         if sha:
-            links.append({"kind": "implemented_in", "toType": "merge_commit", "toRef": sha})
+            meta = dict(provenance)
+            if merged_ref:
+                meta["mergedRef"] = merged_ref
+            links.append({"kind": "implemented_in", "toType": "merge_commit", "toRef": sha, "metadata": meta})
+    elif kind == "git.push":
+        remote = str(payload.get("remote") or "origin").strip() or "origin"
+        br = str(payload.get("branch") or "").strip()
+        sha = str(payload.get("commitSha") or "").strip()
+        push_ref = f"{remote}/{br}" if br else remote
+        meta = dict(provenance)
+        meta["remote"] = remote
+        if br:
+            meta["branch"] = br
+        if sha:
+            meta["commitSha"] = sha
+        links.append(
+            {
+                "kind": "implemented_in",
+                "toType": "push",
+                "toRef": push_ref,
+                "toVersion": sha or None,
+                "metadata": meta,
+            }
+        )
     elif kind == "doc.upsert":
         path = str(payload.get("path") or "").strip()
         if path:
@@ -1163,6 +1594,7 @@ def _auto_link_specs_for_envelope(envelope: dict[str, Any]) -> list[dict[str, An
                     "toRef": path,
                     "docState": str(payload.get("docState") or "draft"),
                     "metadata": {
+                        **provenance,
                         "docKind": str(payload.get("docKind") or "document"),
                         "title": str(payload.get("title") or path.rsplit("/", 1)[-1]),
                     },
@@ -1179,6 +1611,7 @@ def _auto_link_specs_for_envelope(envelope: dict[str, Any]) -> list[dict[str, An
                     "toRef": run_id,
                     "toVersion": sha or None,
                     "metadata": {
+                        **provenance,
                         "backend": str(payload.get("backend") or "bq"),
                         "status": str(payload.get("status") or "unknown"),
                         "testTotals": payload.get("testTotals"),
@@ -1188,26 +1621,130 @@ def _auto_link_specs_for_envelope(envelope: dict[str, Any]) -> list[dict[str, An
     return links
 
 
-def ingest_event(envelope: dict[str, Any]) -> dict[str, Any]:
-    """Ingest one §10.2 event envelope deterministically (zero LLM, idempotent)."""
-    env = dict(envelope)
+def _prune_removed_worktree_links(item_id: str, worktree: str, *, actor: str) -> int:
+    """Prune active ``implemented_in`` ``worktree`` folder links when ``git worktree remove`` succeeds.
+
+    Leaves ``branch``, ``pin``, ``merge_commit``, and ``push`` links intact.
+    """
+    clean_wt = worktree.strip()
+    if not clean_wt:
+        return 0
+    conn = _connect_ui_cache_db()
+    try:
+        ensure_board_v2_schema(conn)
+        conn.execute("BEGIN IMMEDIATE")
+        now = time.time()
+        cur = conn.execute(
+            """
+            UPDATE board_links
+            SET state = 'pruned', revision = revision + 1, updated_at = ?
+            WHERE from_id = ? AND kind = 'implemented_in' AND to_type = 'worktree'
+              AND to_ref = ? AND state = 'active'
+            """,
+            (now, item_id, clean_wt),
+        )
+        pruned = int(cur.rowcount or 0)
+        if pruned > 0:
+            board_store._stage_board_event(
+                conn,
+                event_type="link.pruned",
+                item_id=item_id,
+                actor=actor or "attribution",
+                payload={"kind": "implemented_in", "toType": "worktree", "toRef": clean_wt, "reason": "worktree_removed"},
+            )
+            conn.commit()
+            board_lane.committed()
+        else:
+            conn.rollback()
+        return pruned
+    except Exception:
+        conn.rollback()
+        board_lane.discard()
+        raise
+    finally:
+        conn.close()
+
+
+def _promote_unattributed_for_branch(
+    *,
+    item_id: str,
+    branch: str = "",
+    worktree: str = "",
+    actor: str = "attribution",
+    now_ms: int | None = None,
+) -> int:
+    """Promote earlier open unattributed entries on the same branch/worktree to ``item_id``."""
+    clean_branch = branch.strip()
+    clean_wt = worktree.strip()
+    if not clean_branch and not clean_wt:
+        return 0
+    ts_ms = int(now_ms) if now_ms is not None else int(time.time() * 1000)
+    conn = _connect_ui_cache_db()
+    matched_rows: list[tuple[str, dict[str, Any]]] = []
+    try:
+        ensure_board_v2_schema(conn)
+        open_rows = conn.execute(
+            "SELECT id, envelope_json FROM board_unattributed_queue WHERE state = 'open'"
+        ).fetchall()
+        for uid, env_raw in open_rows:
+            try:
+                env = json.loads(env_raw) if env_raw else {}
+            except ValueError:
+                continue
+            p = env.get("payload") if isinstance(env.get("payload"), dict) else {}
+            eb = str(p.get("branch") or "").strip()
+            ew = str(p.get("worktree") or env.get("cwd") or "").strip()
+            if (clean_branch and eb and eb == clean_branch) or (clean_wt and ew and ew == clean_wt):
+                matched_rows.append((str(uid), env))
+    finally:
+        conn.close()
+
+    promoted = 0
+    for uid, env in matched_rows:
+        for spec in _auto_link_specs_for_envelope(env):
+            board_store.add_link(
+                from_id=item_id,
+                kind=spec["kind"],
+                to_type=spec["toType"],
+                to_ref=spec["toRef"],
+                to_version=spec.get("toVersion"),
+                metadata=spec.get("metadata"),
+                actor=actor or "attribution",
+                origin="auto",
+                rule="branch_continuity",
+                doc_state=spec.get("docState"),
+            )
+        conn = _connect_ui_cache_db()
+        try:
+            ensure_board_v2_schema(conn)
+            conn.execute("BEGIN IMMEDIATE")
+            conn.execute(
+                """
+                UPDATE board_unattributed_queue
+                SET state = 'linked', resolved_item_id = ?, resolved_by = ?, resolved_at_ms = ?
+                WHERE id = ? AND state = 'open'
+                """,
+                (item_id, actor or "attribution", ts_ms, uid),
+            )
+            _record_activity_conn(conn, item_id=item_id, envelope=env, rule="branch_continuity")
+            conn.commit()
+            promoted += 1
+        except Exception:
+            conn.rollback()
+        finally:
+            conn.close()
+    return promoted
+
+
+def _ingest_single_envelope(
+    env: dict[str, Any],
+    *,
+    skip_unattributed: bool = False,
+    skip_reminders: bool = False,
+) -> dict[str, Any]:
     payload = dict(env.get("payload") or {}) if isinstance(env.get("payload"), dict) else {}
 
-    # If a cmd.exec contains a git command, enrich it deterministically
-    if env.get("kind") in ("cmd.exec", "command.exec", "") and payload.get("command"):
-        parsed_git = parse_git_command(
-            str(payload.get("command") or ""),
-            stdout=str(payload.get("stdout") or ""),
-            cwd=str(env.get("cwd") or ""),
-        )
-        if parsed_git is not None:
-            env["kind"] = parsed_git["kind"]
-            for k, v in parsed_git.items():
-                if k != "kind" and v and not payload.get(k):
-                    payload[k] = v
-
     # Mandatory pre-storage recursive secret redaction across entire payload (§10.8, HOLD #1)
-    # Strips raw env/stdout/stderr/content and redacts every nested string (args, url, path, etc.).
     payload = sanitize_payload_recursive(payload, max_len=MAX_COMMAND_CHARS)
     if isinstance(env.get("cwd"), str):
         env["cwd"] = redact_secrets(env["cwd"], max_len=MAX_COMMAND_CHARS)
@@ -1229,57 +1766,62 @@ def ingest_event(envelope: dict[str, Any]) -> dict[str, Any]:
         conn.execute("BEGIN IMMEDIATE")
         resolution = resolve_attribution_conn(conn, env)
 
-        # R1: branch/worktree naming check on exit 0
+        # R1 (D-88): non-blocking branch/worktree naming notice on exit 0
         if (
-            env.get("kind") in ("git.worktree", "git.branch")
+            not skip_reminders
+            and env.get("kind") in ("git.worktree", "git.branch")
             and (env.get("exitCode") is None or int(env["exitCode"]) == 0)
             and payload.get("branch")
         ):
             target_tid = resolution["targets"][0][0] if resolution["targets"] else "_"
+            target_ref = resolution["targets"][0][1] if resolution["targets"] else ""
             r1 = legacy_oacpbp(
                 conn,
                 branch=str(payload["branch"]),
                 session_id=str(env.get("sessionId") or "_"),
                 ticket_id=target_tid,
+                ticket_ref=target_ref,
+                agent_id=str(env.get("agentId") or ""),
+                agent_name=str(env.get("agentName") or payload.get("agentName") or ""),
                 now_ms=ts_ms,
             )
             if r1 is not None:
                 reminders.append(r1)
 
         if not resolution["targets"]:
-            # Queue into unattributed pile (§10.3 Priority 6)
-            kind = str(env.get("kind") or "event")
-            path_or_ref = str(
-                payload.get("path")
-                or payload.get("branch")
-                or payload.get("worktree")
-                or payload.get("runId")
-                or payload.get("command")
-                or ""
-            )
-            label = redact_secrets(
-                str(payload.get("title") or path_or_ref.rsplit("/", 1)[-1] or kind),
-                max_len=140,
-            )
-            uid = f"unattr_{uuid.uuid4().hex[:16]}"
-            conn.execute(
-                """
-                INSERT OR IGNORE INTO board_unattributed_queue
-                (id, idempotency_key, kind, label, path_or_ref, agent_id, seen_at_ms, reason, envelope_json, state)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'open')
-                """,
-                (
-                    uid,
-                    idem_key,
-                    kind,
-                    label,
-                    redact_secrets(path_or_ref, max_len=240),
-                    str(env.get("agentId") or ""),
-                    ts_ms,
-                    str(resolution.get("reason") or "no_active_ticket"),
-                    json.dumps(env, ensure_ascii=False),
-                ),
-            )
+            if not skip_unattributed:
+                kind = str(env.get("kind") or "event")
+                path_or_ref = str(
+                    payload.get("path")
+                    or payload.get("branch")
+                    or payload.get("worktree")
+                    or payload.get("runId")
+                    or payload.get("command")
+                    or ""
+                )
+                label = redact_secrets(
+                    str(payload.get("title") or path_or_ref.rsplit("/", 1)[-1] or kind),
+                    max_len=140,
+                )
+                uid = f"unattr_{uuid.uuid4().hex[:16]}"
+                conn.execute(
+                    """
+                    INSERT OR IGNORE INTO board_unattributed_queue
+                    (id, idempotency_key, kind, label, path_or_ref, agent_id, seen_at_ms, reason, envelope_json, state)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'open')
+                    """,
+                    (
+                        uid,
+                        idem_key,
+                        kind,
+                        label,
+                        redact_secrets(path_or_ref, max_len=240),
+                        str(env.get("agentId") or ""),
+                        ts_ms,
+                        str(resolution.get("reason") or "no_active_ticket"),
+                        json.dumps(env, ensure_ascii=False),
+                    ),
+                )
             conn.commit()
             return {
                 "attributed": False,
@@ -1308,6 +1850,15 @@ def ingest_event(envelope: dict[str, Any]) -> dict[str, Any]:
     finally:
         conn.close()
 
+    # Handle git.worktree_remove (exit 0) by pruning the folder link while preserving branch/commits
+    pruned_worktrees = 0
+    if env.get("kind") == "git.worktree_remove" and (env.get("exitCode") is None or int(env["exitCode"]) == 0):
+        wt = str(payload.get("worktree") or "").strip()
+        for item_id, _ref in resolution["targets"]:
+            pruned_worktrees += _prune_removed_worktree_links(
+                item_id, wt, actor=str(env.get("agentId") or "attribution")
+            )
+
     # Apply auto-links via board_store.add_link (respects tombstones, manual-link precedence, and board_lane)
     link_specs = _auto_link_specs_for_envelope(env)
     created_links: list[dict[str, Any]] = []
@@ -1327,7 +1878,18 @@ def ingest_event(envelope: dict[str, Any]) -> dict[str, Any]:
             )
             created_links.append(res)
 
-    return {
+    # Promote any earlier open unattributed entries on the same branch or worktree
+    if len(resolution["targets"]) == 1 and str(env.get("kind") or "").startswith("git."):
+        target_item_id = resolution["targets"][0][0]
+        _promote_unattributed_for_branch(
+            item_id=target_item_id,
+            branch=str(payload.get("branch") or ""),
+            worktree=str(payload.get("worktree") or ""),
+            actor=str(env.get("agentId") or "attribution"),
+            now_ms=ts_ms,
+        )
+
+    out: dict[str, Any] = {
         "attributed": True,
         "targets": [{"itemId": tid, "ref": ref} for tid, ref in resolution["targets"]],
         "rule": resolution["rule"],
@@ -1337,6 +1899,294 @@ def ingest_event(envelope: dict[str, Any]) -> dict[str, Any]:
         "activity": activity_rows,
         "reminders": reminders,
     }
+    if pruned_worktrees:
+        out["prunedWorktrees"] = pruned_worktrees
+    return out
+
+
+def ingest_event(
+    envelope: dict[str, Any],
+    *,
+    skip_unattributed: bool = False,
+    skip_reminders: bool = False,
+) -> dict[str, Any]:
+    """Ingest one §10.2 event envelope deterministically (zero LLM, idempotent).
+
+    When ``cmd.exec`` carries chained git commands (e.g. ``cd wt && git commit ... && git push``),
+    every git segment is ingested deterministically with sub-keys while preserving single-segment
+    return shape.
+    """
+    env = dict(envelope)
+    payload = dict(env.get("payload") or {}) if isinstance(env.get("payload"), dict) else {}
+
+    if env.get("kind") in ("cmd.exec", "command.exec", "") and payload.get("command"):
+        parsed_list = parse_git_commands(
+            str(payload.get("command") or ""),
+            stdout=str(payload.get("stdout") or ""),
+            cwd=str(env.get("cwd") or ""),
+        )
+        if len(parsed_list) == 1:
+            parsed_git = parsed_list[0]
+            env["kind"] = parsed_git["kind"]
+            for k, v in parsed_git.items():
+                if k != "kind" and v and not payload.get(k):
+                    payload[k] = v
+            env["payload"] = payload
+        elif len(parsed_list) > 1:
+            base_idem = str(env.get("idempotencyKey") or "")
+            seg_results: list[dict[str, Any]] = []
+            for seg_idx, parsed_git in enumerate(parsed_list):
+                seg_env = dict(env)
+                seg_payload = dict(payload)
+                seg_env["kind"] = parsed_git["kind"]
+                for k, v in parsed_git.items():
+                    if k != "kind" and v:
+                        seg_payload[k] = v
+                if parsed_git.get("worktree"):
+                    seg_env["cwd"] = parsed_git["worktree"]
+                seg_env["payload"] = seg_payload
+                if base_idem:
+                    seg_env["idempotencyKey"] = base_idem if seg_idx == 0 else f"{base_idem}#seg{seg_idx}"
+                seg_results.append(
+                    _ingest_single_envelope(
+                        seg_env,
+                        skip_unattributed=skip_unattributed,
+                        skip_reminders=skip_reminders,
+                    )
+                )
+            first = seg_results[0]
+            all_links: list[dict[str, Any]] = []
+            all_activity: list[dict[str, Any]] = []
+            all_reminders: list[dict[str, Any]] = []
+            all_targets: list[dict[str, Any]] = []
+            seen_target_ids: set[str] = set()
+            for r in seg_results:
+                all_links.extend(r.get("links") or [])
+                all_activity.extend(r.get("activity") or [])
+                all_reminders.extend(r.get("reminders") or [])
+                for t in r.get("targets") or []:
+                    if t["itemId"] not in seen_target_ids:
+                        seen_target_ids.add(t["itemId"])
+                        all_targets.append(t)
+            return {
+                "attributed": any(r.get("attributed") for r in seg_results),
+                "targets": all_targets,
+                "rule": next((r["rule"] for r in seg_results if r.get("attributed")), first["rule"]),
+                "confidence": next(
+                    (r.get("confidence", "unattributed") for r in seg_results if r.get("attributed")),
+                    first.get("confidence", "unattributed"),
+                ),
+                "skippedRefs": first.get("skippedRefs") or [],
+                "links": all_links,
+                "activity": all_activity,
+                "reminders": all_reminders,
+                "segments": seg_results,
+            }
+
+    env["payload"] = payload
+    return _ingest_single_envelope(
+        env,
+        skip_unattributed=skip_unattributed,
+        skip_reminders=skip_reminders,
+    )
+
+
+# ── One-step commit/link re-attribution (D-88 edge case) ─────────────────────
+
+
+def reattribute_link(
+    *,
+    target_item_ref: str,
+    link_id: str | None = None,
+    commit_sha: str | None = None,
+    to_ref: str | None = None,
+    from_item_ref: str | None = None,
+    actor: str = "user",
+) -> dict[str, Any]:
+    """Move an active ``implemented_in`` link (e.g. a commit made inside another ticket's worktree)
+    atomically to ``target_item_ref``, tombstoning the old ticket so re-reads never revert it."""
+    conn = _connect_ui_cache_db()
+    try:
+        ensure_board_v2_schema(conn)
+        conn.execute("BEGIN IMMEDIATE")
+        target_item_id = board_store.resolve_item_id_by_ref_conn(conn, str(target_item_ref or "").strip())
+        if target_item_id is None:
+            conn.rollback()
+            raise ValueError(f"Unknown target ticket: {target_item_ref}")
+
+        from_item_id: str | None = None
+        if from_item_ref and str(from_item_ref).strip():
+            from_item_id = board_store.resolve_item_id_by_ref_conn(conn, str(from_item_ref).strip())
+            if from_item_id is None:
+                conn.rollback()
+                raise ValueError(f"Unknown source ticket: {from_item_ref}")
+
+        rows: list[Any] = []
+        clean_link_id = str(link_id or "").strip()
+        clean_sha = str(commit_sha or "").strip()
+        clean_ref = str(to_ref or "").strip()
+
+        if clean_link_id:
+            rows = conn.execute(
+                """
+                SELECT id, from_id, kind, to_type, to_ref, to_version, metadata_json
+                FROM board_links
+                WHERE id = ? AND state = 'active'
+                """,
+                (clean_link_id,),
+            ).fetchall()
+        elif clean_sha:
+            if len(clean_sha) < 7 or not re.fullmatch(r"[0-9a-fA-F]{7,40}", clean_sha):
+                conn.rollback()
+                raise ValueError("commit_sha must be 7-40 hex characters")
+            params: list[Any] = [clean_sha.lower() + "%"]
+            sql = """
+                SELECT id, from_id, kind, to_type, to_ref, to_version, metadata_json
+                FROM board_links
+                WHERE kind = 'implemented_in' AND state = 'active'
+                  AND to_type IN ('pin', 'merge_commit', 'push')
+                  AND (LOWER(to_ref) LIKE ? OR LOWER(COALESCE(to_version, '')) LIKE ?)
+            """
+            params.append(clean_sha.lower() + "%")
+            if from_item_id is not None:
+                sql += " AND from_id = ?"
+                params.append(from_item_id)
+            rows = conn.execute(sql, tuple(params)).fetchall()
+        elif clean_ref:
+            params = [clean_ref]
+            sql = """
+                SELECT id, from_id, kind, to_type, to_ref, to_version, metadata_json
+                FROM board_links
+                WHERE kind = 'implemented_in' AND state = 'active' AND to_ref = ?
+            """
+            if from_item_id is not None:
+                sql += " AND from_id = ?"
+                params.append(from_item_id)
+            rows = conn.execute(sql, tuple(params)).fetchall()
+        else:
+            conn.rollback()
+            raise ValueError("provide link_id, commit_sha, or to_ref to re-attribute")
+
+        if not rows:
+            conn.rollback()
+            raise ValueError("No matching active implemented_in link found")
+        distinct_sources = {str(r[1]) for r in rows}
+        if len(rows) > 1 and len(distinct_sources) > 1:
+            conn.rollback()
+            raise ValueError("Ambiguous link matches multiple tickets; pass from_item_ref or link_id")
+        if len(rows) > 1:
+            # Prefer pin/merge_commit over push if both match a SHA on the same ticket
+            rows.sort(key=lambda r: 0 if r[3] == "pin" else (1 if r[3] == "merge_commit" else 2))
+
+        lid, old_item_id, lkind, to_type, ref_val, to_ver, meta_raw = rows[0]
+        old_item_id = str(old_item_id)
+        if old_item_id == target_item_id:
+            conn.rollback()
+            return {
+                "moved": False,
+                "linkId": str(lid),
+                "fromItemId": old_item_id,
+                "toItemId": target_item_id,
+                "toType": str(to_type),
+                "toRef": str(ref_val),
+            }
+
+        now = time.time()
+        now_ms = int(now * 1000)
+        old_meta = json.loads(meta_raw) if meta_raw else {}
+        new_meta = dict(old_meta)
+        new_meta["origin"] = "manual"
+        new_meta["rule"] = "manual_reattribute"
+        new_meta["reattributedFrom"] = old_item_id
+
+        # 1. Prune link on old ticket
+        conn.execute(
+            "UPDATE board_links SET state = 'pruned', revision = revision + 1, updated_at = ? WHERE id = ?",
+            (now, lid),
+        )
+        # 2. Tombstone on old ticket so PACT re-reads / backfill / audit never move it back
+        target_key = f"{to_type}:{ref_val}"
+        conn.execute(
+            """
+            INSERT OR REPLACE INTO board_link_tombstones
+            (item_id, link_kind, target_key, removed_by, removed_at_ms)
+            VALUES (?, ?, ?, ?, ?)
+            """,
+            (old_item_id, str(lkind), target_key, actor or "user", now_ms),
+        )
+        # 3. Clear any conflicting tombstone on the target ticket and upsert active manual link
+        conn.execute(
+            "DELETE FROM board_link_tombstones WHERE item_id = ? AND link_kind = ? AND target_key = ?",
+            (target_item_id, str(lkind), target_key),
+        )
+        existing_target = conn.execute(
+            """
+            SELECT id FROM board_links
+            WHERE from_id = ? AND kind = ? AND to_type = ? AND to_ref = ?
+              AND COALESCE(to_version, '') = COALESCE(?, '') AND state = 'active'
+            LIMIT 1
+            """,
+            (target_item_id, str(lkind), str(to_type), str(ref_val), to_ver),
+        ).fetchone()
+        if existing_target is not None:
+            new_link_id = str(existing_target[0])
+            conn.execute(
+                "UPDATE board_links SET metadata_json = ?, revision = revision + 1, updated_at = ? WHERE id = ?",
+                (json.dumps(new_meta, ensure_ascii=False), now, new_link_id),
+            )
+        else:
+            inserted = board_store._insert_link_conn(
+                conn,
+                from_id=target_item_id,
+                kind=str(lkind),
+                to_type=str(to_type),
+                to_ref=str(ref_val),
+                to_version=to_ver,
+                metadata=new_meta,
+                now=now,
+            )
+            new_link_id = inserted["id"]
+
+        ev_payload = {
+            "fromItemId": old_item_id,
+            "toItemId": target_item_id,
+            "linkKind": str(lkind),
+            "toType": str(to_type),
+            "toRef": str(ref_val),
+            "actor": actor or "user",
+        }
+        board_store._stage_board_event(
+            conn,
+            event_type="link.reattributed",
+            item_id=old_item_id,
+            actor=actor or "user",
+            payload=ev_payload,
+        )
+        board_store._stage_board_event(
+            conn,
+            event_type="link.reattributed",
+            item_id=target_item_id,
+            actor=actor or "user",
+            payload=ev_payload,
+        )
+        conn.commit()
+        board_lane.committed()
+        return {
+            "moved": True,
+            "oldLinkId": str(lid),
+            "linkId": new_link_id,
+            "fromItemId": old_item_id,
+            "toItemId": target_item_id,
+            "toType": str(to_type),
+            "toRef": str(ref_val),
+            "metadata": new_meta,
+        }
+    except Exception:
+        conn.rollback()
+        board_lane.discard()
+        raise
+    finally:
+        conn.close()
 
 
 # ── Unattributed pile APIs (§10.11) ──────────────────────────────────────────
@@ -1475,7 +2325,22 @@ def resolve_unattributed(
                 doc_state=spec.get("docState"),
             )
         )
-    return {"resolved": True, "id": entry_id, "action": "link", "itemId": resolved_item, "links": links}
+    env_payload = envelope.get("payload") if isinstance(envelope.get("payload"), dict) else {}
+    promoted = _promote_unattributed_for_branch(
+        item_id=resolved_item,
+        branch=str(env_payload.get("branch") or ""),
+        worktree=str(env_payload.get("worktree") or ""),
+        actor=actor or "user",
+        now_ms=ts_ms,
+    )
+    return {
+        "resolved": True,
+        "id": entry_id,
+        "action": "link",
+        "itemId": resolved_item,
+        "links": links,
+        "promoted": promoted,
+    }
 
 
 # ── Nerve Center filesystem watcher (§10.4) ──────────────────────────────────

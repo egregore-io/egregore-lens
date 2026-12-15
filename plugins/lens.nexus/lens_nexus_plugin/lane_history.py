@@ -1007,7 +1007,19 @@ def keep_live(
                         writer_id=writer_id,
                         write_epoch=write_epoch,
                     )
-            return list(observed.values()), {"tailRevision": previous, "tailOrder": list(prior)}
+            if any(key not in prior for key in observed):
+                # `prior` is capped to MAX_LIVE and can have evicted older keys
+                # that are still present in `observed`. Always include every
+                # returned observed key in `tailOrder` so readers never drop
+                # omitted prefix rows to the end of the conversation.
+                tail_order, _ = merge_live_order(
+                    list(dict.fromkeys([*prior, *observed])),
+                    witnessed,
+                    list(observed),
+                )
+            else:
+                tail_order = list(prior)
+            return list(observed.values()), {"tailRevision": previous, "tailOrder": tail_order}
 
         if stale_writer and prior:
             # A delayed older stop supplements missing unique rows only within the
@@ -1052,19 +1064,26 @@ def keep_live(
             stale_supplement=(stale_writer and bool(prior)),
         ):
             metadata = {"tailRevision": revision}
+            full_order = order
+            if any(key not in order for key in observed):
+                full_order, _ = merge_live_order(
+                    list(dict.fromkeys([*order, *observed])),
+                    list(edges),
+                    list(observed),
+                )
             corrected = [key for key in order if key in prior] != list(prior)
             if corrected:
                 # Moving a held occurrence can move unseen neighbours with it.
-                metadata["tailOrder"] = order
+                metadata["tailOrder"] = full_order
             if held and held == previous:
                 changed = {key for key, row in observed.items() if prior.get(key) != row}
                 if not corrected:
-                    anchors = {right for left, right in zip(order, order[1:]) if left not in prior and right in prior}
+                    anchors = {right for left, right in zip(full_order, full_order[1:]) if left not in prior and right in prior}
                     if anchors:
-                        metadata["tailOrder"] = [key for key in order if key in changed or key in anchors]
+                        metadata["tailOrder"] = [key for key in full_order if key in changed or key in anchors]
                 return [row for key, row in observed.items() if key in changed], {**metadata, "tailDelta": True}
             if prior:
-                metadata["tailOrder"] = order
+                metadata["tailOrder"] = full_order
             return list(observed.values()), metadata
         if not current():
             return list(observed.values()), {}

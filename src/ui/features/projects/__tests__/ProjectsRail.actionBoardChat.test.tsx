@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { ComponentType } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { RegisteredExtension, SessionMeta } from "@/ports";
@@ -16,6 +16,22 @@ import { WindowStoreProvider } from "@/stores/workbench/windows";
 import { buildRailContract, createUnavailableCapabilities, DEFAULT_HEADER_CHROME } from "@/ui/workbench/contracts";
 import { ActionBoardRail } from "@/ui/extensions/action-board/ActionBoardRail";
 import { ProjectsRail } from "../ProjectsRail";
+
+vi.mock("@/plugin/workspaceTicketsDoor", () => ({
+  WorkspaceTicketsSlot: () => null,
+}));
+
+function openFromLauncher(name: string) {
+  fireEvent.click(screen.getByRole("button", { name: "Open a tab" }));
+  const dialog = screen.getByRole("dialog", { name: "Open a tab" });
+  return within(dialog).getByRole("button", { name });
+}
+
+function selectBoardTab() {
+  const dock = within(screen.getByRole("toolbar", { name: "Rail tabs" }));
+  expect(dock.getByRole("button", { name: "Workspace", pressed: true })).toBeTruthy();
+  fireEvent.click(dock.getByRole("button", { name: "Action Board" }));
+}
 
 const Icon: ComponentType<{ className?: string }> = ({ className }) => (
   <svg className={className} />
@@ -181,7 +197,7 @@ describe("opening Action Board keeps conversation navigation reachable and loads
     );
   });
 
-  it("opens Action Board in expanded merged rail and loads the latest conversation when Chat is clicked", async () => {
+  it("opens Action Board in the rail tab and loads the latest conversation when Chat is clicked", async () => {
     const { getLayout, getNav, listSessions, loadSession } = mountActionBoardRailHarness([
       makeSession({ id: "sess-latest", title: "Latest session" }),
     ]);
@@ -201,10 +217,11 @@ describe("opening Action Board keeps conversation navigation reachable and loads
     const activeMainOnBoard = layoutOnBoard.state.surfaces[layoutOnBoard.state.regions.main.activeSurfaceId ?? ""];
     expect(activeMainOnBoard?.extensionId).toBe("lens.action-board");
     expect(screen.queryByText("Agent sessions")).toBeNull();
+    selectBoardTab();
     // ActionBoardRail uses main's active params rather than the unrelated projects pane params:
     expect(screen.getByRole("button", { name: /Today/ }).getAttribute("data-active")).toBe("true");
 
-    const chatButton = screen.getByRole("button", { name: "Chat" });
+    const chatButton = openFromLauncher("Chat");
     fireEvent.click(chatButton);
 
     await waitFor(() => {
@@ -220,7 +237,7 @@ describe("opening Action Board keeps conversation navigation reachable and loads
     });
   });
 
-  it("opens Action Board from the expanded primary nav and returns to the active session when Chat is clicked", async () => {
+  it("opens Action Board from the launcher and returns to the active session when Chat is clicked", async () => {
     const { getLayout, getNav, listSessions, loadSession } = mountActionBoardRailHarness([
       makeSession({ id: "sess-active", title: "Active session", updated_at: 200, is_current: true }),
       makeSession({ id: "sess-other", title: "Other session", updated_at: 300 }),
@@ -239,7 +256,8 @@ describe("opening Action Board keeps conversation navigation reachable and loads
       );
     });
 
-    fireEvent.click(screen.getByRole("button", { name: "Action Board" }));
+    fireEvent.click(openFromLauncher("Action Board"));
+    selectBoardTab();
 
     await waitFor(() => {
       const layout = getLayout();
@@ -248,7 +266,7 @@ describe("opening Action Board keeps conversation navigation reachable and loads
       expect(screen.getByRole("button", { name: /All/ }).getAttribute("data-active")).toBe("true");
     });
 
-    const chatButton = screen.getByRole("button", { name: "Chat" });
+    const chatButton = openFromLauncher("Chat");
     expect(chatButton.getAttribute("aria-current")).toBeNull();
     fireEvent.click(chatButton);
 

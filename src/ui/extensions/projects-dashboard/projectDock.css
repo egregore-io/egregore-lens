@@ -90,7 +90,16 @@
     }
     .pc-dock .pc-quick { gap: .26em; }
   }
-  @container projects-dashboard (max-width: 355px) {
+  @container projects-dashboard (max-width: 310px) {
+    .lens-projects-dashboard-inner[data-project] > .lens-projects-tab-row.pc-dock { padding-inline: 8px; }
+    .pc-dock .pc-crumbs { gap: .45em; }
+    .pc-dock .pc-switch svg:first-child { display: none; }
+    .pc-dock .lens-projects-tabs > button:is([data-project-dashboard-tab=overview],[data-project-dashboard-tab=nerve-center]) {
+      svg { display: block; width: 18px; height: 18px; }
+      span { display: none; }
+    }
+  }
+  @container projects-dashboard (max-width: 370px) {
     .pc-dock.lens-projects-tab-row > .lens-projects-tabs { gap: 1px; }
     .pc-dock .lens-projects-tabs > button { padding: .45em .22em; font-size: .86em; }
     .pc-dock .lens-projects-tabs > button:not([data-project-dashboard-tab=overview],[data-project-dashboard-tab=nerve-center],[data-secondary]) {
@@ -115,8 +124,11 @@
   }
   .lens-projects-dashboard-inner[data-project] > .pc-themes:not([data-mode=gallery]) { flex: none; }
   .lens-projects-dashboard-inner[data-project] > .pc-dock + .lens-projects-tab-panel:has(> .project-statistics) { padding: 0; }
-  .lens-projects-tab-panel[data-threads-layout=compact] .pc-thread-grid .lens-projects-comment-row { padding: .46em .62em; gap: .12em; }
+  .lens-projects-tab-panel[data-threads-layout=compact] .pc-thread-grid .pc-discussion-row { padding: .46em .62em; gap: .12em; }
   .lens-projects-tab-panel[data-threads-layout=compact] .pc-thread-detail .lens-comments-entries { gap: .75em; }
+  @container projects-dashboard (min-width: 741px) {
+    .lens-projects-tab-panel[data-threads-layout=focus] .pc-thread-grid { --pc-thread-split: 1; }
+  }
   @container projects-dashboard (min-width: 1001px) {
     .lens-projects-tab-panel[data-threads-layout=focus] .pc-thread-grid { grid-template-columns: 23% minmax(0,1fr); }
     .lens-projects-tab-panel[data-threads-layout=focus] .pc-thread-grid aside { grid-column: 2; display: flex; gap: 1em; align-items: start; }

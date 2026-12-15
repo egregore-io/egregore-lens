@@ -7,10 +7,11 @@
 // hook calls it, debounced, and never with an empty query. It is the default
 // (`DEFAULT_NERVE_SEARCH` below); a caller can pass `options.search` instead.
 import { useEffect, useMemo, useState } from "react";
-import { searchProjectDocs, type ProjectDocSummary } from "@/ui/extensions/host";
+import { searchProjectDocs, type ProjectDocSummary, type ProjectPassage } from "@/ui/extensions/host";
 import { useProjectNerveIndex, type ProjectNerveIndex } from "./nerveIndex";
 
 export type NerveSearchResult = Readonly<{
+  passage?: ProjectPassage;
   slug: string;
   title: string;
   /** A short line under the title. The stub has no body text, so it shows the category or kind. */
@@ -27,7 +28,7 @@ export type NerveSearchResult = Readonly<{
 }>;
 
 /** One hit from A2's `searchProjectDocs` (exact shape, lanes/a2-backend.md). */
-export type NerveSearchHit = {
+export type NerveSearchHit = Partial<ProjectPassage> & {
   project_id: string;
   kind: string;
   slug: string;
@@ -46,8 +47,8 @@ export type NerveSearchHit = {
 export type NerveSearchBackend = (
   projectId: string,
   query: string,
-  options?: { limit?: number },
-) => Promise<{ project_id: string; query: string; results: readonly NerveSearchHit[]; truncated: boolean }>;
+  options?: { limit?: number; mode?: "passages"; ranking?: "bm25" | "hybrid" },
+) => Promise<{ ranking?: "bm25" | "hybrid" | "bm25_fallback"; project_id: string; query: string; results: readonly NerveSearchHit[]; truncated: boolean }>;
 
 /** The search the hook uses when no `options.search` is passed: A2's page-text search. */
 export const DEFAULT_NERVE_SEARCH: NerveSearchBackend | null = (projectId, query, options) =>
@@ -64,6 +65,7 @@ export type NerveSearchState = Readonly<{
   status: "idle" | "loading" | "ready";
   /** Backend search only: a cap stopped the scan, so more pages may match. */
   truncated?: boolean;
+  ranking?: "bm25" | "hybrid" | "bm25_fallback";
 }>;
 
 export type NerveSearchOptions = Readonly<{
@@ -73,6 +75,7 @@ export type NerveSearchOptions = Readonly<{
   limit?: number;
   /** Search page text through the backend; null forces the client-side stub. */
   search?: NerveSearchBackend | null;
+  ranking?: "bm25" | "hybrid";
 }>;
 
 const DEFAULT_LIMIT = 20;
@@ -138,23 +141,31 @@ export function useNerveSearch(
     return { results, status: loaded ? "ready" : "loading" } as const;
   }, [index, trimmed, limit]);
 
-  const key = `${projectId ?? ""}\u0000${trimmed}\u0000${limit}`;
+  const ranking = options.ranking;
+  const key = `${ranking ?? ""}\u0000${projectId ?? ""}\u0000${trimmed}\u0000${limit}`;
   const [answer, setAnswer] = useState<{ key: string; state: NerveSearchState } | null>(null);
   useEffect(() => {
     if (!search || !projectId || !trimmed) return undefined;
     let current = true;
     const timer = setTimeout(() => {
-      search(projectId, trimmed, { limit: Math.min(limit, BACKEND_LIMIT) }).then(
+      search(projectId, trimmed, { limit: Math.min(limit, BACKEND_LIMIT), ...(ranking && { mode: "passages" as const, ranking }) }).then(
         (result) => {
           if (!current) return;
-          if (result.project_id !== projectId || result.query.trim() !== trimmed) {
+          const normalize = (q: string) => q.trim().replace(/\s+/g, " ").toLowerCase();
+          if (result.project_id !== projectId || normalize(result.query) !== normalize(trimmed)) {
             setAnswer({ key, state: { ...searchFallback(index, trimmed, limit), truncated: false } });
             return;
           }
           setAnswer({
             key,
             state: {
-              results: result.results.filter((hit) => hit.project_id === projectId).map((hit) => ({
+              ...(result.ranking && { ranking: result.ranking }),
+              results: result.results.filter((hit) => hit.project_id === projectId && (!result.ranking ||
+                (hit.access_scope_id === "local-operator" && hit.audience === "internal" &&
+                  hit.source_id === "project-home" && hit.sha256 && hit.range && hit.parent_range &&
+                  hit.document_id && hit.block_id && hit.revision_id && hit.block_kind && Array.isArray(hit.heading_path))))
+                .map((hit) => ({
+                ...(result.ranking && { passage: hit as ProjectPassage }),
                 slug: hit.slug,
                 title: hit.title,
                 snippet: hit.snippet,
@@ -180,7 +191,7 @@ export function useNerveSearch(
       current = false;
       clearTimeout(timer);
     };
-  }, [index, key, limit, projectId, search, trimmed]);
+  }, [index, key, limit, projectId, search, trimmed, ranking]);
 
   if (!search || !trimmed) return local;
   return answer?.key === key ? answer.state : { results: [], status: "loading" };

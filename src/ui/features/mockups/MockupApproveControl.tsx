@@ -1,5 +1,6 @@
 import { useId, useState } from "react";
 import { AlertTriangle, Check } from "lucide-react";
+import { humanErrorMessage } from "@/lib/humanErrors";
 import type { PersistedActionItem } from "@/runtime/types/projects";
 import { Popover, PopoverContent, PopoverTrigger } from "@/ui/design/primitives/overlays/Popover";
 import type { MockupApprovalRecord, MockupReviewState } from "./mockupApproval";
@@ -55,7 +56,7 @@ export function MockupApproveControl({
       await onApprove(targetTicket);
       setOpen(false);
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(humanErrorMessage(err, "Could not record approval."));
     } finally {
       setSubmitting(false);
     }

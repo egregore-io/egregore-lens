@@ -64,7 +64,7 @@ it("offers each layout in both centers and restores the saved layout on leaving 
       preview={DEFAULT_APPEARANCE} navigate={vi.fn()} onSaved={vi.fn()} close={vi.fn()} />);
     const cards = screen.getAllByRole("article");
     expect(cards).toHaveLength(11);
-    expect(cards[0].textContent).toContain(active === "control" ? "Horizon" : "Spotlight");
+    expect(cards[0].textContent).toContain("Horizon");
     for (const card of cards) expect(card.querySelector("img")?.getAttribute("src")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Preview Gallery" }));
     expect(change).toHaveBeenCalledWith({ ...DEFAULT_APPEARANCE,

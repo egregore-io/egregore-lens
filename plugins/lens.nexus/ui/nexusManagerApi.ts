@@ -1,0 +1,248 @@
+/**
+ * Provider-agnostic Nexus Manager client & local UI preferences (T-1310 §9.2–9.3).
+ *
+ * Talks exclusively to Gateway's neutral `/api/v1/accounts*` and
+ * `/api/v1/identities/:agentId/accounts/*` surface via `lens.nexus` backend commands.
+ * Never hardcodes or names any third-party accounts plugin, has zero login/OAuth flow,
+ * and keys all local UI preferences strictly by opaque `account_ref` (never mutable label
+ * or legacy numeric slots).
+ */
+import type { PluginContext } from "./plugin-api";
+
+export type PluginBackend = PluginContext["backend"];
+
+export interface AllowanceWindowView {
+  label: string;
+  weekly: boolean;
+  percentLeft: number | null;
+  resetsAt?: string | null;
+}
+
+export interface AttachedIdentityView {
+  agentId: string;
+  name?: string;
+  presence?: string;
+}
+
+export interface AccountUsageView {
+  windows: AllowanceWindowView[];
+  observedAt?: string | null;
+  stale: boolean;
+}
+
+export interface AccountView {
+  id: string;
+  harness: string;
+  label: string;
+  profileMode: "host_default" | "isolated";
+  expectedHandle?: string | null;
+  status:
+    | "pending_signin"
+    | "active"
+    | "disabled"
+    | "archived"
+    | "missing_local"
+    | "provider_disabled";
+  signinHint?: string | null;
+  configVersion: number;
+  configDrifted: boolean;
+  authRevision: number;
+  lastVerifiedAt?: string | null;
+  attachedIdentities: AttachedIdentityView[];
+  usage: AccountUsageView;
+}
+
+export interface AccountDetailView extends AccountView {
+  configManifest?: {
+    version: number;
+    manifestSha256?: string | null;
+    files: Record<string, string>;
+  } | null;
+}
+
+export interface AccountsListResponse {
+  accounts: AccountView[];
+  providerAvailable: boolean;
+}
+
+export interface IdentityAttachResponse {
+  agentId: string;
+  byHarness: Record<string, string>;
+  version: number;
+}
+
+export const NEXUS_MANAGER_PREFS_STORAGE_KEY = "lens.nexus.manager.prefs.v1";
+
+export interface NexusManagerPreferences {
+  schemaVersion: 1;
+  /** Opaque `account_ref` IDs pinned in the rail footer usage strip (order preserved). */
+  pinnedAccountRefs: string[];
+  /** Local UI warning threshold (% remaining). */
+  warnThreshold: number;
+  /** Local UI critical alert threshold (% remaining). */
+  alertThreshold: number;
+  /** Dismissed alert banners keyed by opaque `account_ref`. */
+  dismissedAlerts: string[];
+}
+
+export const DEFAULT_NEXUS_MANAGER_PREFS: NexusManagerPreferences = {
+  schemaVersion: 1,
+  pinnedAccountRefs: [],
+  warnThreshold: 25,
+  alertThreshold: 10,
+  dismissedAlerts: [],
+};
+
+export function loadNexusManagerPreferences(
+  storage: Pick<Storage, "getItem"> | null | undefined = typeof window !== "undefined"
+    ? window.localStorage
+    : null,
+): NexusManagerPreferences {
+  if (!storage) return { ...DEFAULT_NEXUS_MANAGER_PREFS };
+  try {
+    const raw = storage.getItem(NEXUS_MANAGER_PREFS_STORAGE_KEY);
+    if (!raw) return { ...DEFAULT_NEXUS_MANAGER_PREFS };
+    const parsed = JSON.parse(raw) as Partial<NexusManagerPreferences> & {
+      pinned?: unknown;
+    };
+    const warn =
+      typeof parsed.warnThreshold === "number" &&
+      parsed.warnThreshold >= 2 &&
+      parsed.warnThreshold <= 99
+        ? Math.round(parsed.warnThreshold)
+        : DEFAULT_NEXUS_MANAGER_PREFS.warnThreshold;
+    const alert =
+      typeof parsed.alertThreshold === "number" &&
+      parsed.alertThreshold >= 1 &&
+      parsed.alertThreshold < warn
+        ? Math.round(parsed.alertThreshold)
+        : Math.min(DEFAULT_NEXUS_MANAGER_PREFS.alertThreshold, warn - 1);
+    // Strictly opaque string `account_ref` IDs — legacy `(provider, slot)` entries reset cleanly.
+    const pinnedAccountRefs = Array.isArray(parsed.pinnedAccountRefs)
+      ? Array.from(
+          new Set(
+            parsed.pinnedAccountRefs.filter(
+              (v): v is string => typeof v === "string" && v.trim().length > 0,
+            ),
+          ),
+        )
+      : [];
+    const dismissedAlerts = Array.isArray(parsed.dismissedAlerts)
+      ? Array.from(
+          new Set(
+            parsed.dismissedAlerts.filter(
+              (v): v is string => typeof v === "string" && v.trim().length > 0,
+            ),
+          ),
+        )
+      : [];
+    return {
+      schemaVersion: 1,
+      pinnedAccountRefs,
+      warnThreshold: warn,
+      alertThreshold: alert,
+      dismissedAlerts,
+    };
+  } catch {
+    return { ...DEFAULT_NEXUS_MANAGER_PREFS };
+  }
+}
+
+export function saveNexusManagerPreferences(
+  prefs: NexusManagerPreferences,
+  storage: Pick<Storage, "setItem"> | null | undefined = typeof window !== "undefined"
+    ? window.localStorage
+    : null,
+): void {
+  if (!storage) return;
+  try {
+    storage.setItem(NEXUS_MANAGER_PREFS_STORAGE_KEY, JSON.stringify(prefs));
+  } catch {
+    // ignore storage quota / private mode failures
+  }
+}
+
+export function lowestWindowPercentLeft(account: AccountView): number | null {
+  let lowest: number | null = null;
+  for (const w of account.usage.windows) {
+    if (typeof w.percentLeft !== "number" || !Number.isFinite(w.percentLeft)) continue;
+    if (lowest === null || w.percentLeft < lowest) {
+      lowest = w.percentLeft;
+    }
+  }
+  return lowest;
+}
+
+export function alertToneForAccount(
+  account: AccountView,
+  prefs: Pick<NexusManagerPreferences, "warnThreshold" | "alertThreshold">,
+): "ok" | "warn" | "alert" {
+  if (
+    account.status === "pending_signin" ||
+    account.status === "missing_local" ||
+    account.status === "provider_disabled"
+  ) {
+    return "warn";
+  }
+  const lowest = lowestWindowPercentLeft(account);
+  if (lowest === null) return "ok";
+  if (lowest <= prefs.alertThreshold) return "alert";
+  if (lowest <= prefs.warnThreshold) return "warn";
+  return "ok";
+}
+
+export function countManagerAlerts(
+  accounts: AccountView[],
+  prefs: NexusManagerPreferences,
+): { total: number; critical: number; warnings: number } {
+  let critical = 0;
+  let warnings = 0;
+  for (const acc of accounts) {
+    if (acc.status === "archived" || acc.status === "disabled") continue;
+    if (prefs.dismissedAlerts.includes(acc.id)) continue;
+    const tone = alertToneForAccount(acc, prefs);
+    if (tone === "alert") critical += 1;
+    else if (tone === "warn") warnings += 1;
+  }
+  return { total: critical + warnings, critical, warnings };
+}
+
+export function createNexusManagerClient(backend: PluginBackend) {
+  return {
+    listAccounts(): Promise<AccountsListResponse> {
+      return backend.invoke("accounts_list", {}) as Promise<AccountsListResponse>;
+    },
+    getAccount(id: string): Promise<AccountDetailView> {
+      return backend.invoke("accounts_get", { id }) as Promise<AccountDetailView>;
+    },
+    renameAccount(id: string, label: string): Promise<AccountView> {
+      return backend.invoke("accounts_rename", { id, label }) as Promise<AccountView>;
+    },
+    pauseAccount(id: string): Promise<AccountView> {
+      return backend.invoke("accounts_pause", { id }) as Promise<AccountView>;
+    },
+    resumeAccount(id: string): Promise<AccountView> {
+      return backend.invoke("accounts_resume", { id }) as Promise<AccountView>;
+    },
+    refreshUsage(id: string): Promise<AccountView> {
+      return backend.invoke("accounts_refresh_usage", { id }) as Promise<AccountView>;
+    },
+    attachIdentityAccount(
+      agentId: string,
+      accountId: string,
+      replace = false,
+    ): Promise<IdentityAttachResponse> {
+      return backend.invoke("identity_attach_account", {
+        agentId,
+        accountId,
+        replace,
+      }) as Promise<IdentityAttachResponse>;
+    },
+    detachIdentityAccount(agentId: string, harness: string): Promise<IdentityAttachResponse> {
+      return backend.invoke("identity_detach_account", {
+        agentId,
+        harness,
+      }) as Promise<IdentityAttachResponse>;
+    },
+  };
+}

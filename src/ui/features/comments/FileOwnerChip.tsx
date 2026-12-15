@@ -6,7 +6,7 @@
 // never mutates any file on disk.
 import "./file-ownership.css";
 import { Check, ChevronDown } from "lucide-react";
-import { Popover, PopoverContent, PopoverTrigger } from "@/ui/design/primitives";
+import { Identicon, Popover, PopoverContent, PopoverTrigger } from "@/ui/design/primitives";
 import type { CommentDeliveryTarget } from "@/ports/comments/CommentDeliveryPort";
 import type {
   CommentFileOwnershipView,
@@ -163,6 +163,8 @@ export function FileOwnerMenuContent({
 }
 
 export type FileOwnerChipProps = {
+  /** Reader-only, declared page owner. Never supplies a recipient to the picker. */
+  pageOwnerLabel?: string;
   ownership: CommentFileOwnershipView | null;
   targets: readonly CommentDeliveryTarget[];
   pmLinkId: string | null;
@@ -180,6 +182,7 @@ export type FileOwnerChipProps = {
 };
 
 export function FileOwnerChip({
+  pageOwnerLabel,
   ownership,
   targets,
   pmLinkId,
@@ -211,6 +214,9 @@ export function FileOwnerChip({
         ? "human"
         : "agent";
   const display = loading && !ownership ? "…" : formatOwnerDisplay(owner);
+  const declared = !loading && ownership?.source === "none" && !ownership.explicitlyCleared
+    && !hasDrafts && !owner ? pageOwnerLabel : undefined;
+  const identity = declared || (owner ? display : null);
   const blocked = Boolean(disabledReason) || saving;
   const provenanceHint = ownerProvenanceHint(ownership, ownerMissing, display, autoPickReason);
 
@@ -227,16 +233,15 @@ export function FileOwnerChip({
           className="lens-file-owner-chip"
           data-tone={tone}
           disabled={blocked}
-          aria-label={`File owner: ${display}`}
-          title={disabledReason ?? error ?? `File owner: ${display} · ${provenanceHint}`}
+          aria-label={declared ? `Page owner: ${declared}. File owner unassigned` : `File owner: ${display}`}
+          title={disabledReason ?? error ?? (declared ? `Page owner: ${declared} · Choose a file owner for comment delivery` : `File owner: ${display} · ${provenanceHint}`)}
         >
-          <span
-            className="lens-file-owner-dot"
-            data-state={tone}
-            aria-hidden="true"
-          />
-          <span className="lens-file-owner-prefix">Owner:</span>
-          <strong className="lens-file-owner-label">{saving ? "Saving…" : display}</strong>
+          {pageOwnerLabel !== undefined && identity
+            ? <Identicon seed={identity} className="lens-file-owner-avatar" />
+            : <span className="lens-file-owner-dot" data-state={tone} aria-hidden="true" />}
+          {pageOwnerLabel === undefined && <span className="lens-file-owner-prefix">Owner:</span>}
+          <strong className="lens-file-owner-label">{saving ? "Saving…" : declared || display}</strong>
+          {pageOwnerLabel !== undefined && identity && <span className="lens-file-owner-prefix">· Owner</span>}
           <ChevronDown className="lens-file-owner-chevron" aria-hidden="true" />
         </button>
       </PopoverTrigger>

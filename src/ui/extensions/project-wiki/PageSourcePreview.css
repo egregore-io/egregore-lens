@@ -1,0 +1,116 @@
+@layer lens-features {
+  .lens-page-edit.lens-page-edit-preview {
+    container: lens-page-source / inline-size;
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .lens-source-pair {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    align-items: start;
+    gap: 1.25em;
+    --source-height: clamp(27em, 55vh, 42em);
+  }
+
+  .lens-source-label {
+    color: var(--lens-text-muted);
+    font-size: .84em;
+    font-weight: 580;
+    letter-spacing: .04em;
+    margin: 0 0 .65em;
+  }
+
+  .lens-page-edit-preview .lens-page-editor,
+  .lens-page-preview-body {
+    box-sizing: border-box;
+    height: var(--source-height);
+    min-height: 0;
+    overflow: auto;
+    border-radius: 1em;
+  }
+
+  .lens-page-edit-preview .lens-page-editor {
+    tab-size: 2;
+  }
+
+  .lens-page-preview-body {
+    padding: 1.3em;
+    border: 1px solid var(--lens-border-subtle);
+    background: var(--lens-bg-secondary);
+    color: var(--lens-text-primary);
+    overflow-wrap: anywhere;
+    line-height: 1.55;
+  }
+
+  .lens-page-preview-body .lens-page-body { font-size: 1.03em }
+  .lens-page-preview-body :where(p, ul, ol, blockquote, pre) { margin: .8em 0 }
+  .lens-page-preview-body :where(h1, h2, h3, h4, h5, h6) { margin: .8em 0 .4em; line-height: 1.25; font-weight: 600 }
+  .lens-page-preview-body h1 { font-size: 1.65em }
+  .lens-page-preview-body h2 { font-size: 1.35em }
+  .lens-page-preview-body h3 { font-size: 1.13em }
+  .lens-page-preview-body :where(ol, ul) { padding-inline-start: 1.5em }
+  .lens-page-preview-body ol { list-style: decimal }
+  .lens-page-preview-body ul { list-style: disc }
+  .lens-page-preview-body blockquote { padding-inline-start: 1em; border-inline-start: .2em solid var(--lens-border-subtle) }
+  .lens-page-preview-body code { font-family: var(--lens-font-mono); font-size: .91em }
+  .lens-page-preview-body pre { overflow: auto; padding: .85em; border-radius: .55em; background: var(--lens-surface-inset) }
+  .lens-preview-reference { text-decoration: underline; text-underline-offset: .2em }
+  .lens-preview-table { overflow-x: auto; container: preview-table / inline-size }
+  .lens-preview-cell-title { display: none }
+  @container preview-table (max-width: 27rem) {
+    .lens-preview-table table, .lens-preview-table tbody { display: block }
+    .lens-preview-table thead { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden }
+    .lens-preview-table tbody tr { display: grid; gap: .5em; padding: .7em 0 }
+    .lens-preview-table tbody tr + tr { border-top: 1px solid var(--lens-border-subtle) }
+    .lens-preview-table tbody td {
+      display: grid;
+      grid-template-columns: minmax(5.4em, 30%) minmax(0, 1fr);
+      gap: .7em;
+      padding: 0;
+      border: none;
+    }
+    .lens-preview-cell-title { display: block; color: var(--lens-text-secondary); font-weight: 550 }
+  }
+  .lens-preview-table table { width: 100%; border-collapse: collapse }
+  .lens-preview-table :where(th, td) { text-align: start; padding: .5em; min-width: 7em; border-bottom: 1px solid var(--lens-border-subtle) }
+
+  .lens-page-edit-preview .lens-page-palette {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(16em, 100%), 1fr));
+    align-items: start;
+  }
+
+  .lens-page-edit-preview .lens-page-palette-title { grid-column: 1 / -1 }
+
+  @container lens-page-source (max-width: 740px) {
+    .lens-source-pair {
+      grid-template-columns: minmax(0, 1fr);
+      gap: 1em;
+      --source-height: clamp(14em, 40vh, 22em);
+    }
+  }
+}
+
+@layer lens-features {
+  .lens-source-review {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--lens-space-3);
+    margin-block: var(--lens-space-2);
+    & > button { justify-self: end; max-width: 100%; white-space: normal; }
+    & section { min-width: 0; }
+    & pre {
+      margin: 0;
+      background: var(--lens-bg-secondary);
+      border: 1px solid var(--lens-border-subtle);
+      border-radius: 1em;
+      padding: 1.3em;
+      max-height: min(32vh, 26em);
+      font: .91em/1.65 var(--lens-font-mono);
+      white-space: pre-wrap;
+      overflow: auto;
+      overflow-wrap: anywhere;
+      tab-size: 2;
+    }
+  }
+}

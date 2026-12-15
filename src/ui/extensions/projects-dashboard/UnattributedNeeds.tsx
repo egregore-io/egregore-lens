@@ -3,10 +3,13 @@ import type { BoardUnattributedItem } from "@/runtime/types/projects";
 import type { LensRuntimeContract } from "@/runtime";
 import { Button } from "@/ui/design/primitives";
 import { formatRelativeTime } from "@/ui/design/utils/relativeTime";
+import { humanAuditKindLabel, humanAuditReasonLabel } from "@/lib/humanLabels";
+import { formatActorDisplay } from "@/lib/ticketOwnerDisplay";
 import {
   boardIntentCurrent, captureBoardIntent, currentActionItemsDoor, currentActionItemsVisit,
   dispatchBoardGesture, type ProjectIntegrationContribution,
 } from "@/ui/extensions/host";
+import { TicketOwnerNamesSource, useTicketOwnerDisplay } from "../ticketOwnerNames";
 
 export type TicketWitnessSource = NonNullable<NonNullable<ProjectIntegrationContribution["ticketReview"]>["authoritativeItems"]>;
 type Props = { source: TicketWitnessSource; board: LensRuntimeContract["actionItems"]; refreshKey: number };
@@ -45,6 +48,8 @@ function Queue({ board, source, refreshKey, witness }: Props & { witness: NonNul
 
   const rows = snapshot?.source === source ? snapshot.rows : [];
   const tickets = witness.items.filter(item => !item.idea);
+  const ownerDisplay = useTicketOwnerDisplay();
+  const projectIds = tickets.map(ticket => ticket.egregoreProjectId);
   const resolve = board.resolveBoardUnattributed;
   const intent = captureBoardIntent("", "");
   async function submit(id: string, itemId?: string) {
@@ -68,18 +73,21 @@ function Queue({ board, source, refreshKey, witness }: Props & { witness: NonNul
   }
 
   const content = <section className="ph-unattributed" aria-label="Unattributed work">
+    <TicketOwnerNamesSource projectIds={projectIds} />
     <h2>Unattributed</h2>
     {!rows.length && !error && <p role="status">{snapshot ? "No unattributed work." : "Checking…"}</p>}
     {writeError && <div role="alert">{writeError}</div>}
     {error && <div role="alert">{error} <Button size="xs" variant="ghost" onClick={() => setRevision(n => n + 1)}>Retry</Button></div>}
-    {rows.map(row => <form key={row.id} onSubmit={event => {
+    {rows.map(row => {
+      const actor = formatActorDisplay(row.agentId, (id) => ownerDisplay(null, id)).name;
+      return <form key={row.id} onSubmit={event => {
       event.preventDefault();
       const itemId = new FormData(event.currentTarget).get("ticket");
       if (typeof itemId === "string" && itemId) void submit(row.id, itemId);
     }}>
       <div>{row.label || row.pathOrRef}
         {audit && row.label && row.pathOrRef !== row.label && <small>{row.pathOrRef}</small>}
-        <small>{[row.kind, row.agentId, formatRelativeTime(row.seenAtMs), row.reason].filter(Boolean).join(" · ")}</small>
+        <small>{[humanAuditKindLabel(row.kind), actor, formatRelativeTime(row.seenAtMs), humanAuditReasonLabel(row.reason)].filter(Boolean).join(" · ")}</small>
       </div>
       {resolve && <>
         <select name="ticket" aria-label={`Ticket for ${row.label || row.pathOrRef}`} required defaultValue="" disabled={saving}>
@@ -91,7 +99,8 @@ function Queue({ board, source, refreshKey, witness }: Props & { witness: NonNul
         <Button type="submit" size="xs" variant="outline" disabled={saving || !tickets.length}>Link</Button>
         <Button type="button" size="xs" variant="ghost" disabled={saving} onClick={() => void submit(row.id)}>Dismiss</Button>
       </>}
-    </form>)}
+    </form>;
+    })}
   </section>;
   return <>
     <button ref={trigger} type="button" aria-haspopup="dialog" className="ph-audit-trigger"

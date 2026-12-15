@@ -14,6 +14,24 @@ function rule(selector: string, source = css): string {
 }
 
 describe("Projects dashboard responsive contract", () => {
+  it("keeps Mosaic updates in their named area beside Reports and Documents on tablets", () => {
+    const showcase = readFileSync(new URL("../project-wiki/nerve-showcase.css", import.meta.url), "utf8");
+    const recent = rule('.lens-nerve-bento[data-style="mosaic"] .lens-nerve-recent', showcase);
+    expect(recent).toContain("grid-area: r");
+    expect(recent).not.toContain("grid-column:");
+    expect(showcase).toContain('"d r" "e r"');
+  });
+
+  it("bounds Horizon spacing even when there are only two recent pages", () => {
+    const showcase = readFileSync(new URL("../project-wiki/nerve-showcase.css", import.meta.url), "utf8");
+    const recent = rule('.lens-nerve-bento[data-style="horizon"] .lens-nerve-recent-list', showcase);
+    expect(recent).toContain("align-content: start");
+    expect(recent).toMatch(/gap: clamp\(/);
+    expect(recent).not.toContain("space-between");
+    const rail = rule('.lens-nerve-bento[data-style="horizon"] .lens-nerve-stack:last-child', showcase);
+    expect(rail).toContain("minmax(min-content, clamp(");
+  });
+
   it("sizes the page from the host pane and applies compact padding within that width", () => {
     expect(rule(".lens-projects-dashboard")).toContain("container: projects-dashboard / inline-size");
     expect(rule(".lens-projects-dashboard")).toContain("min-width: 0");

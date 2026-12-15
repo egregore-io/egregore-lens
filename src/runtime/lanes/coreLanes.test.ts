@@ -19,7 +19,15 @@ const subscribeLane = vi.fn();
 vi.mock("./laneChannel", () => ({ subscribeLane: (...args: unknown[]) => subscribeLane(...args) }));
 
 import { LENS_COMMENT_THREADS_REFRESH_EVENT } from "@/lib/protocol";
-import { CHANNEL_WINDOW_EVENTS, COMMENTS_LANE, SESSIONS_LANE, SETTINGS_LANE, subscribeCoreNoticeLanes } from "./coreLanes";
+import {
+  CHANNEL_WINDOW_EVENTS,
+  COMMENTS_LANE,
+  CONTROLS_LANE,
+  PROJECTS_LANE,
+  SESSIONS_LANE,
+  SETTINGS_LANE,
+  subscribeCoreNoticeLanes,
+} from "./coreLanes";
 
 const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
 
@@ -51,7 +59,13 @@ describe("core notice lanes -> window events", () => {
     try {
       const stop = subscribeCoreNoticeLanes();
       await flush();
-      expect(Object.keys(handlers).sort()).toEqual([COMMENTS_LANE, SESSIONS_LANE, SETTINGS_LANE].sort());
+      expect(Object.keys(handlers).sort()).toEqual([
+        COMMENTS_LANE,
+        CONTROLS_LANE,
+        PROJECTS_LANE,
+        SESSIONS_LANE,
+        SETTINGS_LANE,
+      ].sort());
       handlers[SETTINGS_LANE]({ type: "profile.changed", seq: 1, payload: { key: "p1", id: "p1" } });
       handlers[SETTINGS_LANE]({ type: "agent.changed", seq: 2, payload: { key: "bot", id: "bot", deleted: true } });
       handlers[SETTINGS_LANE]({ type: "scaffold_profile.changed", seq: 3, payload: { key: "s" } });
@@ -80,7 +94,7 @@ describe("core notice lanes -> window events", () => {
       ].sort());
       expect(seen.every(([, detail]) => (detail as { resync?: boolean }).resync === true)).toBe(true);
       stop();
-      expect(close).toHaveBeenCalledTimes(3);
+      expect(close).toHaveBeenCalledTimes(5);
     } finally {
       for (const [name, fn] of listeners) window.removeEventListener(name, fn);
     }

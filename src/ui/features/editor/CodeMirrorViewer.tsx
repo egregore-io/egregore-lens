@@ -69,6 +69,7 @@ export default function CodeMirrorViewer({
   onSave,
   onVimWrite,
   focusFrom,
+  focusLine = null,
   path,
   lineComments,
   onLineRangeComment,
@@ -79,6 +80,8 @@ export default function CodeMirrorViewer({
   dirty?: boolean;
   /** Transfer focus when editing opens, only if the initiating control still has it. */
   focusFrom?: RefObject<HTMLElement | null>;
+  /** Jump selection and scroll to a 1-based line number when requested (T-1480). */
+  focusLine?: { line: number; nonce: number } | null;
   onChange?: (contents: string) => void;
   onClose?: (force?: boolean) => void;
   onCursorChange?: (position: { line: number; column: number }) => void;
@@ -400,6 +403,19 @@ export default function CodeMirrorViewer({
       if (trigger && trigger.ownerDocument.activeElement === trigger) view.focus();
     }
   }, [editable, editableCompartment, focusFrom, path, savePending]);
+
+  useEffect(() => {
+    const view = viewRef.current;
+    if (!view || !focusLine || focusLine.line < 1) return;
+    const clamped = Math.min(focusLine.line, view.state.doc.lines);
+    const info = view.state.doc.line(clamped);
+    view.dispatch({
+      selection: { anchor: info.from },
+      effects: EditorView.scrollIntoView(info.from, { y: "center" }),
+      annotations: [Transaction.addToHistory.of(false)],
+    });
+    onCursorChangeRef.current?.(lensCursorPosition(view.state));
+  }, [focusLine?.line, focusLine?.nonce, path]);
 
   return (
     <>

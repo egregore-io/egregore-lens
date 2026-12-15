@@ -5,7 +5,7 @@ const manifest = JSON.parse(readFileSync(new URL("../lens-plugin.json", import.m
 
 describe("Nexus chat export declaration", () => {
   it("exports only open with an advisory bounded name and a navigation-request acknowledgment", () => {
-    expect(manifest.interop?.exports).toEqual([{
+    expect(manifest.interop?.exports.filter((x:{contractId:string})=>x.contractId==="lens.nexus.chat")).toEqual([{
       contractId: "lens.nexus.chat", majorVersion: 1, title: "Nexus chat",
       operations: [{
         id: "open", title: "Open Nexus", description: expect.any(String),

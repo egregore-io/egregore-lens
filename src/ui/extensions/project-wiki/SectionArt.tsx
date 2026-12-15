@@ -8,7 +8,7 @@ const decisionRadii = [53, 52, 49, 44, 39, 35, 29, 25, 22, 22, 23, 25, 30, 35, 3
 export function SectionArt({ section }: { section: string }) {
   return (
     <svg className="lens-nerve-art" viewBox="0 0 300 130" preserveAspectRatio="xMidYMid slice"
-      fill="none" stroke="currentColor" strokeWidth="1.3" aria-hidden="true" focusable="false">
+      fill="none" stroke="currentColor" strokeWidth={section === "rcas" ? 1.35 : 1.3} aria-hidden="true" focusable="false">
       {curves.map(i => {
         const delta = i * 4;
         switch (section) {
@@ -26,7 +26,7 @@ export function SectionArt({ section }: { section: string }) {
             return <path key={i} strokeWidth="5" strokeLinecap="round"
               d={`M${16 + i * 15} ${reportEnds[i]}v-${reportLengths[i]}`} />;
           case "rcas":
-            return <path key={i} transform={`translate(0 ${delta})`} opacity={1 - Math.abs(i - 9) * .064}
+            return <path key={i} transform={`translate(0 ${delta})`} opacity={Number((1 - Math.abs(i - 9) * .58 / 9).toFixed(2))}
               d={`M-5 31Q36 22 54 31T93 31Q102 31 111 18T128 35L143 ${i - 20}L155 67L169 17Q177 36 190 31T230 31T310 31`} />;
           default:
             return <path key={i} d={`M${12 + i * 6} 150V${56 - i * 2}l70 -38 70 38V150`} />;

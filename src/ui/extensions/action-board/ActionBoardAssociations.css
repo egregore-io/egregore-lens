@@ -89,6 +89,7 @@
 
   /* ---- Open card drop highlight ---- */
   .lens-task-open[data-file-drop="true"],
+  .ticket-aside .ticket-docs[data-drop-active="true"],
   .lens-assoc-section[data-drop-active="true"] {
     outline: 2px dashed var(--lens-accent-hover);
     outline-offset: 2px;
@@ -809,4 +810,30 @@
       display: none;
     }
   }
+}
+
+/* Match the ticket page’s unlayered sidebar typography. */
+.ticket-aside .ticket-docs .ticket-doc-count {
+  padding: 1px 6px;
+  font: var(--lens-text-xs) var(--lens-font-mono);
+  background: var(--lens-border-strong);
+  border-radius: 6px;
+  color: var(--lens-text-primary);
+}
+
+.ticket-aside .ticket-docs .ticket-doc-missing {
+  color: var(--lens-warning);
+}
+
+.ticket-aside .lens-assoc-section > .board-link-picker {
+  margin-block: var(--lens-space-2);
+}
+
+.ticket-aside .lens-assoc-section .board-link-row > button {
+  min-height: 36px;
+  padding-inline: var(--lens-space-3);
+  font-size: var(--lens-text-sm);
+  color: var(--lens-text-secondary);
+  border: var(--lens-border-width) solid var(--lens-border-strong);
+  border-radius: 8px;
 }

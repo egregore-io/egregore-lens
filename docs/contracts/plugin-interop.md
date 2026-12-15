@@ -207,6 +207,33 @@ same-named agent. A launch receipt without that tuple leaves the chooser open
 for explicit selection. Existing human thread and DM controls remain Nexus's
 responsibility, not operations granted to the consumer.
 
+## Video range proposals
+
+The separate optional `lens.nexus.range@1` contract is restricted to
+`lens.video`. A grant for chat navigation grants none of these operations.
+`editors` (read) lists eligible local non-human Nexus agents (at most 32) under
+a write-authenticated Gateway so the operator can choose any active agent.
+On an explicit send gesture, `prepare` (read) resolves the selected local agent
+(by `agentId`, `preferredName`, or first online local agent) and returns a
+two-minute one-shot target token with `(agentId, name, sessionId)`.
+The operator confirms the agent, skill, session, and text before `dispatch`
+(execute). Nexus consumes the target once, rechecks the exact tuple, and uses
+the existing exact-session prompt journal. No launch, media, filesystem access,
+or automatic retry. A receipt confirms queue admission, not completion.
+
+`proposal` (read) accepts only an opaque ID from a confirmed submission.
+Nexus retains the Gateway, agent, and session binding in its own storage
+across restarts for one hour. It never replays a send on activation.
+While the agent works, `proposal` returns `{ proposal: "", state, activity }`
+with a bounded (<=240 char) status summary from the latest post-dispatch hook
+or tool event so the operator can watch progress live. Once a matching
+structured reply containing `returnId` appears, it returns only that validated
+JSON payload (`state: "ready"`), never a raw transcript.
+Video polls while the submitted note is selected, validates the proposal
+against project, revision, comment, and half-open frame interval, and requires
+separate acceptance. After expiry use manual handoff.
+Video owns range notes inside its plugin data space, not file-line comments.
+
 ## Linked-plugin development
 
 The dev server retains strict filesystem serving. It adds only realpath-resolved

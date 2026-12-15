@@ -1,10 +1,9 @@
-import { useProjectCommentDelivery } from "@/stores/extensions/commentDelivery";
+import type { CommentDelivery } from "@/ports/comments/CommentDeliveryPort";
 import { mentionTargetsOf } from "./recipientDecision";
 import { documentMentionDispatch } from "./sendComment";
 import type { CommentMentionControl } from "./CommentMentions";
 
-export function useDocumentNoteMentions(projectId: string | null) {
-  const delivery = useProjectCommentDelivery({ projectId, assigneeId: null });
+export function documentNoteMentionsFor(delivery: CommentDelivery | null) {
   const control: CommentMentionControl | null = delivery ? {
     candidates: mentionTargetsOf(delivery).map(row => row.candidate),
     reachOf: () => ({ notified: true, reason: null }),

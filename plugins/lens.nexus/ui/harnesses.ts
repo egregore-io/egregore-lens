@@ -41,3 +41,109 @@ export const NO_COMPACTION_SIGNAL_HARNESSES: ReadonlySet<string> = new Set([
   "hermes",
   "pi",
 ]);
+
+export type ControlSupportLevel = "supported" | "session_advertised" | "unsupported";
+
+export type HarnessControlSupportEntry = Readonly<{
+  level: ControlSupportLevel;
+  label: string;
+  detail: string;
+}>;
+
+export type HarnessControlSupport = Readonly<{
+  harness: HarnessKind;
+  modelSwitch: Readonly<{
+    headed: HarnessControlSupportEntry;
+    headless: HarnessControlSupportEntry;
+  }>;
+  compact: Readonly<{
+    headed: HarnessControlSupportEntry;
+    headless: HarnessControlSupportEntry;
+  }>;
+}>;
+
+/**
+ * Per-harness chat control support baseline (T-1050 / TH-572).
+ *
+ * Lists whether Model switch and Compact are natively wired, session-advertised,
+ * or explicitly unsupported per mode so operators never confuse a missing
+ * capability with a broken chat lane. Live sessions remain authoritative for
+ * runtime-advertised options.
+ */
+export const HARNESS_CONTROL_SUPPORT: Readonly<
+  Partial<Record<HarnessKind, HarnessControlSupport>>
+> = {
+  claude: {
+    harness: "claude",
+    modelSwitch: {
+      headed: { level: "session_advertised", label: "Session-advertised", detail: "Queued native switch when advertised by the session" },
+      headless: { level: "supported", label: "Supported", detail: "Advertised ACP model configuration" },
+    },
+    compact: {
+      headed: { level: "supported", label: "Supported", detail: "Native /compact command with receipt matching" },
+      headless: { level: "supported", label: "Supported", detail: "Advertised ACP compact command" },
+    },
+  },
+  codex: {
+    harness: "codex",
+    modelSwitch: {
+      headed: { level: "session_advertised", label: "Session-advertised", detail: "Queued app-server switch when advertised" },
+      headless: { level: "supported", label: "Supported", detail: "Advertised ACP model configuration" },
+    },
+    compact: {
+      headed: { level: "supported", label: "Supported", detail: "Native app-server compact control" },
+      headless: { level: "supported", label: "Supported", detail: "Native adapter compact command" },
+    },
+  },
+  agy: {
+    harness: "agy",
+    modelSwitch: {
+      headed: { level: "session_advertised", label: "Session-advertised", detail: "Queued native switch when advertised by the session" },
+      headless: { level: "session_advertised", label: "Session-advertised", detail: "Shown read-only with explicit notice when unverified" },
+    },
+    compact: {
+      headed: { level: "session_advertised", label: "Session-advertised", detail: "Native compact command when advertised" },
+      headless: { level: "supported", label: "Supported", detail: "Advertised ACP compact command" },
+    },
+  },
+  opencode: {
+    harness: "opencode",
+    modelSwitch: {
+      headed: { level: "session_advertised", label: "Session-advertised", detail: "Plugin selection only; explicit unsupported notice when unavailable" },
+      headless: { level: "session_advertised", label: "Session-advertised", detail: "Advertised ACP config only; explicit unsupported notice otherwise" },
+    },
+    compact: {
+      headed: { level: "unsupported", label: "Unsupported", detail: "No headed compact control; explicit notice shown in chat" },
+      headless: { level: "session_advertised", label: "Session-advertised", detail: "Requires advertised ACP compact command; explicit notice otherwise" },
+    },
+  },
+  hermes: {
+    harness: "hermes",
+    modelSwitch: {
+      headed: { level: "unsupported", label: "Unsupported", detail: "Model switching is not wired for headed Hermes sessions" },
+      headless: { level: "session_advertised", label: "Session-advertised", detail: "Advertised ACP config only; explicit notice otherwise" },
+    },
+    compact: {
+      headed: { level: "unsupported", label: "Unsupported", detail: "No live compaction signal; explicit notice shown in chat" },
+      headless: { level: "unsupported", label: "Unsupported", detail: "No live compaction signal; explicit notice shown in chat" },
+    },
+  },
+  pi: {
+    harness: "pi",
+    modelSwitch: {
+      headed: { level: "unsupported", label: "Unsupported", detail: "Harness not offered for interactive switching" },
+      headless: { level: "unsupported", label: "Unsupported", detail: "Harness not offered for interactive switching" },
+    },
+    compact: {
+      headed: { level: "unsupported", label: "Unsupported", detail: "No compaction support" },
+      headless: { level: "unsupported", label: "Unsupported", detail: "No compaction support" },
+    },
+  },
+};
+
+export function harnessControlSupport(
+  kind: string | null | undefined,
+): HarnessControlSupport | null {
+  const resolved = harnessKind(kind);
+  return HARNESS_CONTROL_SUPPORT[resolved] ?? null;
+}

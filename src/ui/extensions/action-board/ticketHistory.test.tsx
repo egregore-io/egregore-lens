@@ -38,7 +38,7 @@ it("merges legacy and board events without repeating mirrored changes or showing
     { ...status, id: "c", type: "item.commented", payload: {body: "private"} },
     { ...status, id: "d", key: "other" },
   ]);
-  expect(events.map(e => e.summary)).toEqual(["HOLD · Check inputs", "Assigned to Bravo", update.body]);
+  expect(events.map(e => e.summary)).toEqual(["Held · Check inputs", "Assigned to Bravo", update.body]);
   expect(events[0]?.timestampMs).toBe(4000);
   expect(JSON.stringify(events)).not.toContain("private");
 });
@@ -92,10 +92,10 @@ it("keeps activity read-only, filters by work kind, refreshes from the board lan
   render(<LensRuntimeProvider runtime={runtime({ listBoardEvents, listBoardActivity })}>
     <TicketActivity item={item} />
   </LensRuntimeProvider>);
-  expect(await screen.findByText(update.body)).toBeTruthy();
+  expect(await screen.findByText("Todo → Done")).toBeTruthy();
   expect(screen.queryByRole("textbox")).toBeNull();
   fireEvent.click(screen.getByRole("button", {name:"Tests"}));
-  expect(screen.queryByText(update.body)).toBeNull();
+  expect(screen.queryByText("Todo → Done")).toBeNull();
   expect(screen.getByText("5 passed · 0 failed")).toBeTruthy();
   const before = listBoardEvents.mock.calls.length;
   const activityBefore = listBoardActivity.mock.calls.length;
@@ -116,12 +116,12 @@ it("filters cmd.exec and projects only condensed fields, once per event", async 
   render(<LensRuntimeProvider runtime={runtime({ listBoardActivity })}>
     <TicketActivity item={item} />
   </LensRuntimeProvider>);
-  await screen.findByText(update.body);
+  await screen.findByText("Todo → Done");
   fireEvent.click(screen.getByRole("button", { name: "Commands" }));
   expect(screen.getByText("cargo test")).toBeTruthy();
-  expect(screen.getByText("Exit 1").getAttribute("data-verdict")).toBe("HOLD");
+  expect(screen.getByText("Failed").getAttribute("data-verdict")).toBe("HOLD");
   expect(screen.getByText("2m 38s")).toBeTruthy();
-  expect(screen.queryByText(update.body)).toBeNull();
+  expect(screen.queryByText("Todo → Done")).toBeNull();
 });
 
 it("loads the producer cursor, retries a failed page without losing prior rows and deduplicates overlaps", async () => {
@@ -230,7 +230,7 @@ it("suppresses only explicitly removable automatic links and rereads the board o
   render(<LensRuntimeProvider runtime={runtime({ listBoardLinks, removeBoardLink })}>
     <TicketPage item={item} editing={false} story="Story body" subtasks={null} comments={null} related={null} />
   </LensRuntimeProvider>);
-  await screen.findByTitle("Auto-linked via branch_name");
+  await screen.findByTitle("Auto-linked from branch name");
   fireEvent.click(screen.getByText("Work & tests"));
   expect(screen.queryByLabelText("Remove auto-link to main")).toBeNull();
   expect(screen.getByLabelText("Remove link to main")).toBeTruthy();
@@ -269,8 +269,11 @@ it("shows automatic link provenance and releases Builds when the slot disappears
     <TicketPage item={{ ...item, ref }} editing={false} story="Story body" subtasks={null} comments={null} related={null} />
   </LensRuntimeProvider>;
   const view = render(page());
-  expect(await screen.findByTitle("Auto-linked via branch_name")).toBeTruthy();
-  expect(screen.getByText("branch")).toBeTruthy();
+  expect(await screen.findByTitle("Auto-linked from branch name")).toBeTruthy();
+  expect(screen.getByText("Branch")).toBeTruthy();
+  const tabs = screen.getByRole("navigation", { name: "Ticket sections" });
+  expect([...tabs.querySelectorAll("button")].map(button => button.textContent)).toEqual(["Brief", "Review", "Activity"]);
+  fireEvent.click(screen.getByText("Work & tests"));
   fireEvent.click(screen.getByRole("button", { name: "Build PASSED · T-12" }));
   expect(screen.queryByText(/Build PASSED/)).toBeNull();
   expect(screen.getByRole("button", { name: "Builds" }).getAttribute("aria-pressed")).toBe("true");
@@ -300,7 +303,63 @@ it("projects each round's reviewer and verdict, newest first, without substituti
   expect(await screen.findByText("Passed · Round 2")).toBeTruthy();
   expect(listReviewRounds).toHaveBeenCalledWith("i");
   expect(screen.getByText("runner")).toBeTruthy();
-  expect(screen.getByText("HOLD · Round 1").closest("details")?.open).toBe(false);
+  expect(screen.getByText("Held · Round 1").closest("details")?.open).toBe(false);
   expect(screen.getByText("triage")).toBeTruthy();
   expect(screen.queryByText("builder")).toBeNull();
+});
+
+it("displays git provenance on push/commit links and moves a link to another ticket", async () => {
+  const commitLink = {
+    id: "lnk_pin1",
+    fromId: item.id,
+    kind: "implemented_in",
+    toType: "pin",
+    toRef: "deadbeef9",
+    toVersion: "feat/t12-work-kernel",
+    origin: "auto",
+    rule: "branch_name",
+    metadata: { agentName: "kernel", harness: "codex", model: "o3", origin: "auto", rule: "branch_name" },
+  };
+  const pushLink = {
+    id: "lnk_push1",
+    fromId: item.id,
+    kind: "implemented_in",
+    toType: "push",
+    toRef: "origin/feat/t12-work-kernel",
+    toVersion: "deadbeef9",
+    origin: "auto",
+    rule: "branch_name",
+    metadata: { agentName: "kernel", harness: "agy", model: "gemini-2.5-pro", origin: "auto", rule: "branch_name" },
+  };
+  const listBoardLinks = vi.fn()
+    .mockResolvedValueOnce({ links: [commitLink, pushLink] })
+    .mockResolvedValue({ links: [pushLink] });
+  const reattributeBoardLink = vi.fn().mockResolvedValue({
+    ok: true,
+    moved: true,
+    linkId: "lnk_pin2",
+    fromItemId: item.id,
+    toItemId: "other",
+    toType: "pin",
+    toRef: "deadbeef9",
+  });
+  render(<LensRuntimeProvider runtime={runtime({ listBoardLinks, reattributeBoardLink })}>
+    <TicketPage item={{ ...item, ref: "T-12" }} editing={false} story="Story body" subtasks={null} comments={null} related={null} />
+  </LensRuntimeProvider>);
+  await screen.findByText("kernel · codex · o3");
+  expect(screen.getByText("kernel · agy · gemini-2.5-pro")).toBeTruthy();
+  expect(screen.getByText("Push")).toBeTruthy();
+  expect(screen.getByText("origin/feat/t12-work-kernel")).toBeTruthy();
+
+  fireEvent.click(screen.getByLabelText("Move deadbeef9 to another ticket"));
+  const input = screen.getByLabelText("Target ticket for deadbeef9");
+  fireEvent.change(input, { target: { value: "t-99" } });
+  fireEvent.click(screen.getByRole("button", { name: "Move" }));
+
+  await waitFor(() => expect(reattributeBoardLink).toHaveBeenCalledWith({
+    linkId: "lnk_pin1",
+    toItemRef: "T-99",
+    fromItemRef: "T-12",
+  }));
+  await waitFor(() => expect(screen.queryByText("kernel · codex · o3")).toBeNull());
 });

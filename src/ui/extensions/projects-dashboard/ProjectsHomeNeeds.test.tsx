@@ -886,3 +886,15 @@ it("pages through live portfolio requests without answering them on selection", 
   expect(answer).not.toHaveBeenCalled();
   expect(open).not.toHaveBeenCalled();
 });
+
+it("hides an empty project preview queue but keeps the unknown state visible", () => {
+  const card = (unknown: boolean) => (
+    <ProjectsHomeNeedsProvider rows={[]} onOpenItem={vi.fn()}>
+      <ProjectsHomeNeeds scope="card" projectId="p1" unknown={unknown} />
+    </ProjectsHomeNeedsProvider>
+  );
+  const { rerender, container } = render(card(false));
+  expect(container.querySelector(".ph-needs")).toBeNull();
+  rerender(card(true));
+  expect(screen.getByText("Waiting for project activity")).toBeTruthy();
+});

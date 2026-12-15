@@ -6,6 +6,7 @@
 import type { ComponentType } from "react";
 import type {
   PluginInteropAPI,
+  RailRender,
   SurfaceHeaderDescriptor,
   SurfaceHeaderFactory,
   SurfaceHeaderHandle,
@@ -86,7 +87,7 @@ export type SurfaceBindOptions = {
   /** C36 header descriptor factory; the manifest surface declares "header": "descriptor". */
   header?: SurfaceHeaderFactory;
 };
-export type RailRender = ComponentType<Record<string, never>>;
+export type { RailRender } from "@lens/plugin";
 export type CommandRun = () => void | Promise<void>;
 // --- project integration port (copy of src/ports/extensions/ProjectIntegrationPort.ts)
 export type ProjectRuntimeLinkMetadataValue = string | number | boolean | null;
@@ -171,6 +172,7 @@ export type ProjectIntegrationRenderProps = {
   agentLaunch?: Readonly<{
     projectName: string;
     folders: readonly { id: string; label: string; path: string }[];
+    dialogOnly?: boolean;
     request?: { id: string; action: "launch" | "link"; initialPrompt: string };
     onConsumed?(id: string): void;
     onThreads?(name: string): void;
@@ -178,6 +180,7 @@ export type ProjectIntegrationRenderProps = {
   }>;
   mode: "summary" | "expanded";
   projectId: string;
+  projectName?: string;
   runtimeLinks: readonly ProjectIntegrationRuntimeLink[];
   selectedId: string | null;
   onSelect(id: string): void;

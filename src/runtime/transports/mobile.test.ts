@@ -717,4 +717,60 @@ describe("mobile transport", () => {
     expect(next.sent).toEqual([{ type: "subscribe", event: "terminal:frame" }]);
     await terminal.close();
   });
+
+  it("admits decision reads during a full read burst and queues project/nerve-center reads instead of throwing busy", async () => {
+    const socket = await connect();
+    const burst = Promise.all(Array.from({ length: 48 }, (_, i) => invokeBackend("projects.get_project", { project_id: `p-${i}` })));
+    expect(socket.sent).toHaveLength(48);
+    // First decision read uses its reserved ticket slot immediately.
+    const decisionRead = invokeBackend("projects.action_decisions_list", { project_id: "p-main", state: "open" });
+    expect(socket.sent).toHaveLength(49);
+    expect(socket.sent[48].command).toBe("projects.action_decisions_list");
+    // Additional decision and Nerve Center reads queue cleanly in deferredReads rather than throwing busy.
+    const queuedDecision = invokeBackend("projects.action_decisions_list", { project_id: "p-main", state: "decided" });
+    const queuedDoc = invokeBackend("projects.project_doc_read", { project_id: "p-main", kind: "plans", slug: "video" });
+    expect(socket.sent).toHaveLength(49);
+    // Mutations are never silently deferred as safe reads while all 48 ordinary slots are full.
+    await expect(invokeBackend("projects.action_decision_answer", { decision_id: "d-76" })).rejects.toThrow(/busy/);
+    socket.result(socket.sent[48].id, { decisions: [{ ref: "D-76" }] });
+    await expect(decisionRead).resolves.toEqual({ decisions: [{ ref: "D-76" }] });
+    for (const frame of socket.sent.slice(0, 48)) socket.result(frame.id, { id: frame.id });
+    await burst;
+    expect(socket.sent.slice(49).map(f => f.command)).toEqual(["projects.action_decisions_list", "projects.project_doc_read"]);
+    socket.result(socket.sent[49].id, { decisions: [] });
+    socket.result(socket.sent[50].id, { slug: "video" });
+    await expect(queuedDecision).resolves.toEqual({ decisions: [] });
+    await expect(queuedDoc).resolves.toEqual({ slug: "video" });
+  });
+
+  it("surfaces calm user-facing transport copy and strips raw wire prefixes from peer errors", async () => {
+    const socket = await connect();
+
+    // Buffer limit error uses plain user copy instead of socket buffer jargon.
+    socket.bufferedAmount = 32 * 1024 * 1024;
+    await expect(invokeBackend("sessions.list", {})).rejects.toThrow(
+      "Connection is backed up. Please wait a moment and try again.",
+    );
+    socket.bufferedAmount = 0;
+
+    // Channel descriptor overflow uses calm live-updates copy.
+    await nativeListen("lanes:big", vi.fn());
+    await expect(
+      invokeBackend("lanes.subscribe", { channel_id: "big", payload: "x".repeat(5000) }),
+    ).rejects.toThrow("Live updates couldn't start for this view. Reconnecting may help.");
+
+    // Raw wire/Python error replies from an older desktop peer are cleaned before surfacing.
+    const call = invokeBackend("projects.action_item_update", { item_id: "t1" });
+    const req = socket.sent.find(frame => frame.command === "projects.action_item_update");
+    expect(req).toBeDefined();
+    socket.frame({
+      type: "result",
+      id: req!.id,
+      envelope: {
+        __lensInvokeResult: false,
+        message: "Error invoking remote method 'lens:invoke': Error: projects.action_item_update: ValueError: Title is required",
+      },
+    });
+    await expect(call).rejects.toThrow("Title is required");
+  });
 });

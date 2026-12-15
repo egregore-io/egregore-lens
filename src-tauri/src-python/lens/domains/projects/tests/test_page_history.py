@@ -40,12 +40,12 @@ def test_project_page_history_validates_limits_and_scope():
 
 def test_history_capture_pages_and_diff_from_real_git():
     doc = page("History writer")
-    path = Path(ok("project_doc_write", **doc, content="# First\n")["path"])
+    path = Path(ok("project_doc_write", **doc, content="# Weekly\n\nFirst\n")["path"])
     home = path.parent.parent
     runner = nh.GitRunner(home)
     enrollment = nh.enroll(home, digest=nh.inventory(home, runner=runner).digest, confirmed=True, runner=runner)
     assert enrollment.status == "enrolled", enrollment
-    ok("project_doc_write", **doc, content="# Second\n", author="Timber")
+    ok("project_doc_write", **doc, content="# Weekly\n\nSecond\n", author="Timber")
     latest = ok("project_page_history", **doc, limit=1)
     assert latest["state"] == "ok" and latest["has_more"]
     entry, = latest["entries"]
@@ -55,8 +55,8 @@ def test_history_capture_pages_and_diff_from_real_git():
     assert older["entries"][0]["commit"] == enrollment.baseline_commit
     assert older["entries"][0]["source"] == "baseline"
     diff = ok("project_page_diff", **doc, commit=entry["commit"])
-    assert (diff["added"], diff["removed"], diff["content"]) == (1, 1, "# Second\n")
-    assert "-# First\n+# Second" in diff["text"]
+    assert (diff["added"], diff["removed"], diff["content"]) == (1, 1, "# Weekly\n\nSecond\n")
+    assert "-First\n+Second" in diff["text"]
     assert not invoke("project_page_diff", **{**doc, "slug": "elsewhere"}, commit=entry["commit"])["ok"]
 
 
@@ -66,12 +66,12 @@ def test_explicit_enrollment_confirmation_stale_inventory_and_counts():
     snapshot = ok("project_page_inventory", **scope)
     assert snapshot["state"] == "not_enrolled"
     assert ok("project_page_enroll", **scope, digest=snapshot["digest"], confirmed=False)["status"] == "refused"
-    ok("project_doc_write", **doc, content="# New\n")
+    ok("project_doc_write", **doc, content="# Weekly\n\nNew\n")
     assert ok("project_page_enroll", **scope, digest=snapshot["digest"], confirmed=True)["status"] == "refused"
     snapshot = ok("project_page_inventory", **scope)
     assert snapshot["tracked_count"] == 1
     assert ok("project_page_enroll", **scope, digest=snapshot["digest"], confirmed=True)["status"] == "enrolled"
-    ok("project_doc_write", **doc, content="# Changed\n", author="Timber")
+    ok("project_doc_write", **doc, content="# Weekly\n\nChanged\n", author="Timber")
     only, = ok("project_docs_list", **scope, kind="docs")["docs"]
     assert (only["added"], only["removed"]) == (1, 1)
     assert "Timber" in only["last_author"]
@@ -246,7 +246,7 @@ def test_section_setup_does_not_follow_a_redirected_project_home(tmp_path):
 
 def test_history_reuses_log_until_tip_changes(monkeypatch):
     doc = page("Cached history")
-    path = Path(ok("project_doc_write", **doc, content="# First\n")["path"])
+    path = Path(ok("project_doc_write", **doc, content="# Weekly\n\nFirst\n")["path"])
     home = path.parent.parent
     runner = nh.GitRunner(home)
     enrollment = nh.enroll(home, digest=nh.inventory(home, runner=runner).digest, confirmed=True, runner=runner)
@@ -264,7 +264,7 @@ def test_history_reuses_log_until_tip_changes(monkeypatch):
     assert first["state"] == "ok"
     assert ok("project_page_history", **doc) == first
     assert len(logs) == 1
-    ok("project_doc_write", **doc, content="# Second\n", author="Timber")
+    ok("project_doc_write", **doc, content="# Weekly\n\nSecond\n", author="Timber")
     assert ok("project_page_history", **doc)["entries"][0]["commit"] != enrollment.baseline_commit
     assert len(logs) == 2
 

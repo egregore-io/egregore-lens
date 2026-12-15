@@ -13,6 +13,9 @@ import {
   type LensRuntimeContract,
   type PersistedActionItem,
 } from "@/runtime";
+import type { ProjectCommit, ProjectSymbolMatch } from "@/runtime/types/projects";
+import type { CommitLinkTarget } from "@/ui/features/projects/commitUri";
+import type { SymbolLinkTarget } from "@/ui/features/projects/symbolUri";
 import {
   peekScopedReference,
   type Reference,
@@ -349,4 +352,102 @@ export function scopedPeekLoader(
     const data = await peekScopedReference(ref, entry, scope, signal);
     return data ? { status: "ready", data } : { status: "unavailable" };
   };
+}
+
+/** A verified Git commit in a project's linked repository (T-1479). */
+export const commitKey = (projectId: string, sha: string, repo?: string) =>
+  `commit:${lensRuntimeVisit()}:${projectId}:${(repo ?? "").toLowerCase()}:${sha.toLowerCase()}`;
+
+export function commitLoader(
+  projectId: string,
+  sha: string,
+  repo: string | undefined,
+  runtime: LensRuntimeContract | null = null,
+): ReferenceLoader<ProjectCommit> {
+  const resolve = runtime?.projects?.resolveCommits;
+  const normalized = sha.toLowerCase();
+  return async () => {
+    if (!resolve || !projectId) return { status: "unavailable" };
+    try {
+      const rows = await resolve(projectId, [normalized], repo);
+      const match = rows.find((row) => row.prefix.toLowerCase() === normalized) ?? rows[0] ?? null;
+      return match ? { status: "ready", data: match } : { status: "missing" };
+    } catch {
+      return { status: "unavailable" };
+    }
+  };
+}
+
+export function useCommitData(
+  target: CommitLinkTarget,
+  projectId: string | null | undefined,
+  options: AliasDataOptions = {},
+): ReferenceDataState<ProjectCommit> | null {
+  const runtime = useLensRuntimeOptional();
+  const visit = lensRuntimeVisitFor(runtime);
+  const effectiveProjectId = target.projectId ?? projectId ?? "";
+  const key =
+    visit !== null && effectiveProjectId
+      ? `commit:${visit}:${effectiveProjectId}:${(target.repo ?? "").toLowerCase()}:${target.sha.toLowerCase()}`
+      : null;
+  const priority = options.priority ?? "normal";
+  const state = useReferenceData(
+    key,
+    commitLoader(effectiveProjectId, target.sha, target.repo, runtime),
+    { ...options, priority },
+  );
+  if (options.enabled === false) return state;
+  if (!effectiveProjectId) return { status: "unavailable" };
+  return state ?? { status: "unavailable" };
+}
+
+/** A function or symbol definition in a project's linked repositories (T-1480). */
+export const symbolKey = (projectId: string, target: SymbolLinkTarget) =>
+  `symbol:${lensRuntimeVisit()}:${projectId}:${(target.repo ?? "").toLowerCase()}:${(target.path ?? "").toLowerCase()}:${target.name}`;
+
+export function symbolLoader(
+  projectId: string,
+  target: SymbolLinkTarget,
+  runtime: LensRuntimeContract | null = null,
+): ReferenceLoader<ProjectSymbolMatch> {
+  const resolve = runtime?.projects?.resolveSymbols;
+  return async () => {
+    if (!resolve || !projectId) return { status: "unavailable" };
+    try {
+      const rows = await resolve(projectId, [
+        {
+          name: target.name,
+          ...(target.repo ? { repo: target.repo } : {}),
+          ...(target.path ? { path: target.path } : {}),
+        },
+      ]);
+      const match = rows.find((row) => row.name === target.name) ?? rows[0] ?? null;
+      return match ? { status: "ready", data: match } : { status: "missing" };
+    } catch {
+      return { status: "unavailable" };
+    }
+  };
+}
+
+export function useSymbolData(
+  target: SymbolLinkTarget,
+  projectId: string | null | undefined,
+  options: AliasDataOptions = {},
+): ReferenceDataState<ProjectSymbolMatch> | null {
+  const runtime = useLensRuntimeOptional();
+  const visit = lensRuntimeVisitFor(runtime);
+  const effectiveProjectId = target.projectId ?? projectId ?? "";
+  const key =
+    visit !== null && effectiveProjectId
+      ? `symbol:${visit}:${effectiveProjectId}:${(target.repo ?? "").toLowerCase()}:${(target.path ?? "").toLowerCase()}:${target.name}`
+      : null;
+  const priority = options.priority ?? "normal";
+  const state = useReferenceData(
+    key,
+    symbolLoader(effectiveProjectId, target, runtime),
+    { ...options, priority },
+  );
+  if (options.enabled === false) return state;
+  if (!effectiveProjectId) return { status: "unavailable" };
+  return state ?? { status: "unavailable" };
 }

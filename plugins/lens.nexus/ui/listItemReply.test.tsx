@@ -279,7 +279,7 @@ describe("answering an agent's list item by item", () => {
     await waitFor(()=>expect(invoke.mock.calls.filter(([verb,args])=>verb==="thread_history"&&args?.expectedGatewayUrl==="http://B")).not.toHaveLength(0));
     const fresh=await rowWith("Fresh B choices:");
     const [button]=await itemButtons(fresh); fireEvent.click(button!);
-    fireEvent.change(answerFor("- continue B"),{target:{value:"new only"}});
+    fireEvent.change(answerFor("continue B"),{target:{value:"new only"}});
     fireEvent.click(sendButton());
     expect(sent(invoke,"post")[0]).toMatchObject({thread:"Nexus",expectedGatewayUrl:"http://B"});
   });
@@ -824,11 +824,11 @@ describe("answering an agent's list item by item", () => {
     );
     const [keep] = await itemButtons(await rowWith("Other options:", one));
     fireEvent.click(keep!);
-    fireEvent.change(answerFor("- keep", one), { target: { value: "keep it" } });
+    fireEvent.change(answerFor("keep", one), { target: { value: "keep it" } });
     await act(async () => gate.resolve());
     await waitFor(() => expect(sent(invoke, "post")).toHaveLength(1));
     expect(sent(invoke, "post")[0]!.thread).toBe("Nexus");
-    expect(answerFor("- keep", one).value).toBe("keep it");
+    expect(answerFor("keep", one).value).toBe("keep it");
     expect(sendButton(one).disabled).toBe(false);
     expect(answers(two)).toEqual([]);
     expect(sendButton(two).disabled).toBe(true);
@@ -911,11 +911,11 @@ describe("answering an agent's list item by item", () => {
     });
     render(<Surface params={{ mode: "thread", target: "Nexus" }} active updateParams={() => {}} />);
     fireEvent.click(await within(await rowWith("Nested:")).findByRole("button", { name: "Reply to item - second" }));
-    fireEvent.change(answerFor("- second"), { target: { value: "second answer" } });
+    fireEvent.change(answerFor("second"), { target: { value: "second answer" } });
     fireEvent.click(await within(await rowWith("Tabbed:")).findByRole("button", { name: "Reply to item - inner" }));
-    fireEvent.change(answerFor("- inner"), { target: { value: "inner answer" } });
+    fireEvent.change(answerFor("inner"), { target: { value: "inner answer" } });
     fireEvent.click(await within(await rowWith("Closing:")).findByRole("button", { name: "Reply to item - step" }));
-    fireEvent.change(answerFor("- step"), { target: { value: "step answer" } });
+    fireEvent.change(answerFor("step"), { target: { value: "step answer" } });
     fireEvent.click(sendButton());
     await waitFor(() => expect(sent(invoke, "post")).toHaveLength(1));
     const at = (id: string, when: number) =>

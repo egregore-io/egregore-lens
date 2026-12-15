@@ -83,7 +83,7 @@ it("shows the ticket's tags beside its metadata and keeps the story and comment 
   expect(within(meta).getByText("release")).toBeTruthy();
   expect(within(meta).queryByText("type:bug")).toBeNull();
   expect(screen.getByRole("heading", { name: "Story" })).toBeTruthy();
-  const field = await screen.findByPlaceholderText(/Write a comment|Comment or ask/);
+  const field = await screen.findByRole("textbox", { name: "Start a comment thread" });
   fireEvent.change(field, {target: {value:"Keep my draft"}});
   const tabs = screen.getByRole("navigation", {name:"Ticket sections"});
   for (const tab of ["Review","Activity"]) {
@@ -210,18 +210,21 @@ it("a tab that shows another ticket than its title names is re-titled to that ti
   }
 });
 
-it("keeps the owner picker, priority, age and Edit in the frame and status and type on the ticket", async () => {
+it("keeps frame controls, status in the header, owner byline and ticket details", async () => {
   backend.table.set(task.id, { ...task, priority: "urgent", assignee: { type: "user", id: "nimbus" }, labels: ["type:bug"] });
   taskTab(undefined, undefined, true);
   await screen.findByRole("heading", { name: task.title });
   const row = within(document.querySelector<HTMLElement>("[data-surface-frame-row]")!);
   const body = within(screen.getByRole("group", { name: "Task details" }));
-  expect(body.queryByText("nimbus")).toBeNull();
+  expect(body.getByText("nimbus")).toBeTruthy();
   expect(body.queryByText("Urgent")).toBeNull();
   expect(body.queryByTitle(/Updated/)).toBeNull();
-  expect(body.getByText("Bug")).toBeTruthy();
-  expect(body.getByRole("button", { name: /Change status/ })).toBeTruthy();
-  expect(row.getByText("urgent")).toBeTruthy();
+  const details = within(screen.getByRole("complementary", { name: "Ticket details" }));
+  expect(details.getByText("Kind").nextElementSibling?.textContent).toBe("Ticket · Bug");
+  expect(details.getByText("Priority").nextElementSibling?.textContent).toBe("Urgent");
+  const header = within(document.querySelector<HTMLElement>(".lens-board-detail-header-row")!);
+  expect(header.getByRole("button", { name: /Change status/ })).toBeTruthy();
+  expect(row.getByText("Urgent")).toBeTruthy();
   expect(row.getByTitle(/Updated/)).toBeTruthy();
   fireEvent.keyDown(row.getByRole("button", { name: "Change owner: nimbus" }), { key: "ArrowDown" });
   expect(await screen.findByRole("menuitem", { name: "No owner" })).toBeTruthy();

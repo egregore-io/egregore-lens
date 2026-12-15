@@ -18,6 +18,23 @@
   border-bottom: 1px solid var(--lens-border-subtle);
   & h3 { font-size: var(--lens-text-base); margin: 0; }
   & ul { padding-left: var(--lens-space-4); margin: 0; }
+  & .lens-ticket-event-followup {
+    justify-self: start;
+    width: auto;
+    opacity: 0;
+    transition: opacity 0.14s ease;
+  }
+  &:is(:hover, :focus-within) .lens-ticket-event-followup {
+    opacity: 1;
+  }
+  @media (pointer: coarse) {
+    & .lens-ticket-event-followup { opacity: 1; }
+  }
+}
+
+.lens-ticket-event-actor {
+  font-weight: 500;
+  color: var(--lens-text-primary);
 }
 
 .lens-ticket-event-meta, .lens-ticket-filters {

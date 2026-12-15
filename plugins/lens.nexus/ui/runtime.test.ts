@@ -680,7 +680,7 @@ describe("NexusUi session runtime contract", () => {
         ui.beginSessionOutgoing(target, delivered.text, delivered.clientMessageId!, authority);
         ui.beginSessionOutgoing(target, stillWaiting.text, stillWaiting.clientMessageId!, authority);
         expect(ui.sessionOutgoing.project(lane, [], "operator").map((row) => row.outgoingStatus))
-          .toEqual(["sent", "sent"]);
+          .toEqual(["sending", "sending"]);
         await ui.bootstrapSession(target, authority.sessionId, true, authority);
         await ui.reconcileNativeQueued(target, authority);
         const reconcileCalls = invoke.mock.calls.filter(([verb]) => verb === "reconcile_native_queued");
@@ -697,8 +697,10 @@ describe("NexusUi session runtime contract", () => {
           .toEqual([stillWaiting.commandId]);
         // Proof was fetched from the recording outside any loaded page, not
         // from a live echo or the durable command's queue completion.
+        // T-1433: settled (delivered/in_context) outgoing rows without an anchor
+        // or canonical echo in an empty window are dropped rather than dumped.
         expect(ui.sessionOutgoing.project(lane, [], "operator").map((row) => row.outgoingStatus))
-          .toEqual(["delivered", "sent"]);
+          .toEqual(["sent"]);
       } finally {
         ui.dispose();
       }
@@ -7229,6 +7231,7 @@ describe("NexusUi session runtime contract", () => {
       agentId: "a_harbor",
       sessionId: "s_harbor",
       gateway: "http://gateway-a",
+      observerEpoch: 1,
     }, { cleanup: expect.anything() });
     expect(
       invoke.mock.calls.filter(([verb]) => verb === "observe_stop"),
@@ -7859,6 +7862,7 @@ describe("NexusUi session runtime contract", () => {
       name: "harbor",
       sessionId: "s_harbor",
       gateway: "http://g",
+      observerEpoch: 1,
     }, { cleanup: expect.anything() });
     expect(ui.sessionModelSnapshot("harbor").catalog).toBeNull();
   });

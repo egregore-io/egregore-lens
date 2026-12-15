@@ -1,0 +1,38 @@
+{
+  "name": "valid-surface-rail-behavior",
+  "folder": "lens.sample",
+  "valid": true,
+  "raw": {
+    "id": "lens.sample",
+    "name": "Sample",
+    "version": "0.1.0",
+    "contributes": {
+      "surfaces": [
+        {
+          "id": "view0",
+          "label": "View",
+          "slot": "main",
+          "chrome": "main",
+          "headerInset": "offset",
+          "railBehavior": "available"
+        },
+        {
+          "id": "view1",
+          "label": "View",
+          "slot": "main",
+          "chrome": "main",
+          "headerInset": "offset",
+          "railBehavior": "follow"
+        },
+        {
+          "id": "view2",
+          "label": "View",
+          "slot": "main",
+          "chrome": "main",
+          "headerInset": "offset",
+          "railBehavior": "dedicated"
+        }
+      ]
+    }
+  }
+}

@@ -19,6 +19,10 @@ import { openTicketAnywhere } from "@/plugin/ticketOpenDoor";
 import { openTaskTab } from "@/plugin/taskDiscussionSideOpen";
 import { toast } from "@/stores/toasts";
 import { ChatFileOpenContext, ChatFileSourceAgentContext, openChatFileInRail } from "@/ui/workbench/routing/openChatFile";
+import {
+  openProjectPageFromFilePath,
+  parseProjectDataFilePath,
+} from "@/ui/features/projects/projectPageLink";
 import { ticketStage, ticketStatusLabel } from "./ticketStatus";
 import {
   openReference,
@@ -37,16 +41,29 @@ import { useChipActivation } from "./chipViewport";
 import { documentPresentation, type DocumentChipProps } from "./documentChip";
 import { isReferenceDataFresh, useReferenceData } from "./referenceData";
 import {
+  formatCommitLink,
+  shortCommitLabel,
+  type CommitLinkTarget,
+} from "@/ui/features/projects/commitUri";
+import {
+  formatSymbolLink,
+  shortSymbolLabel,
+  type SymbolLinkTarget,
+} from "@/ui/features/projects/symbolUri";
+import {
   FILE_METADATA_TTL_MS,
   FILE_MISSING_TTL_MS,
   fileKey,
   fileLoaderWithCandidates,
   useAliasData,
+  useCommitData,
+  useSymbolData,
   type FileFacts,
 } from "./referenceLoaders";
 import {
   AgentMark,
   ChannelMark,
+  CommitMark,
   DecisionMark,
   FileMark,
   fileChipLabel,
@@ -54,6 +71,7 @@ import {
   MessageMark,
   ReferenceChip,
   splitPeerAgentName,
+  SymbolMark,
   TicketMark,
   type ChipState,
 } from "./ReferenceChip";
@@ -380,6 +398,7 @@ export function FileChip({
   onClick?: (event: MouseEvent<HTMLAnchorElement>) => void;
 } & DocumentChipProps) {
   const projectId = useReferenceScope()?.projectId ?? null;
+  const navigation = useNavigationOptional();
   const fromChat = useContext(ChatFileOpenContext);
   const sourceAgent = useContext(ChatFileSourceAgentContext);
   const runtime = useLensRuntimeOptional();
@@ -449,8 +468,17 @@ export function FileChip({
       activation.engage();
       return;
     }
-    if (fromChat) openChatFileInRail(effectivePath, { sourceAgent });
-    else openFileInApp(effectivePath);
+    const fallbackOpen = () => {
+      if (fromChat) openChatFileInRail(effectivePath, { sourceAgent });
+      else openFileInApp(effectivePath);
+    };
+    if (navigation && parseProjectDataFilePath(effectivePath)) {
+      void openProjectPageFromFilePath(effectivePath, { navigation }).then((opened) => {
+        if (!opened) fallbackOpen();
+      });
+      return;
+    }
+    fallbackOpen();
   };
   const handleFileActivation = (event: MouseEvent<HTMLElement>) => {
     const stale = isCandidateResolutionStale();
@@ -870,4 +898,247 @@ export function PeekFor({
   }
   if (person) return <PersonReferencePeek person={person} scope={effectiveScope} anchor={anchor} openOnClick={openOnClick}>{children}</PersonReferencePeek>;
   return children;
+}
+
+// ---- commit (T-1479) -------------------------------------------------------
+
+const RAW_COMMIT_TEXT_RE = /^(?:lens:\/\/project\/|commit:)/i;
+
+export function CommitReferenceChip({
+  commit: target,
+  written,
+  href,
+  className,
+  trailingPunct,
+  onClick,
+  onAuxClick,
+  onMouseDown,
+}: {
+  commit: CommitLinkTarget;
+  written: string;
+  href?: string;
+  className?: string;
+  trailingPunct?: string;
+  onClick?: (event: MouseEvent<HTMLElement>) => void;
+  onAuxClick?: (event: MouseEvent<HTMLElement>) => void;
+  onMouseDown?: (event: MouseEvent<HTMLElement>) => void;
+}) {
+  const scope = useReferenceScope();
+  const activation = useChipActivation();
+  const effectiveProjectId = target.projectId ?? scope?.projectId ?? null;
+  const resolvedTarget: CommitLinkTarget = effectiveProjectId
+    ? { ...target, projectId: effectiveProjectId }
+    : target;
+  const canonical = formatCommitLink(resolvedTarget);
+  const state = useCommitData(resolvedTarget, effectiveProjectId, {
+    enabled: activation.active && Boolean(effectiveProjectId),
+    priority: activation.engaged ? "high" : "normal",
+    cancelIfQueued: true,
+    retryNonce: activation.engageNonce,
+  });
+  const found = state?.status === "ready" ? state.data : null;
+  const chipState: ChipState | null =
+    state?.status === "missing"
+      ? "missing"
+      : state?.status === "loading"
+        ? "loading"
+        : null;
+  const isRawRef = RAW_COMMIT_TEXT_RE.test(written.trim()) || written.trim().toLowerCase() === target.sha.toLowerCase();
+  const defaultLabel = shortCommitLabel({
+    repo: target.repo ?? found?.repo,
+    sha: found?.oid ?? target.sha,
+  });
+  const displayLabel = !isRawRef && written.trim() ? written.trim() : defaultLabel;
+  const tooltip = found
+    ? `${found.subject} · ${found.repo} · ${found.date}`
+    : state?.status === "missing"
+      ? `Commit ${shortCommitLabel(target)} not found in linked repositories`
+      : `Commit ${shortCommitLabel(target)}`;
+
+  const openCommitDiff = (event: MouseEvent<HTMLElement>) => {
+    onClick?.(event);
+    if (event.defaultPrevented) return;
+    event.preventDefault();
+    event.stopPropagation();
+    dismissAllReferencePeeks();
+    openReferenceOverlay({
+      kind: "commit",
+      target: resolvedTarget,
+      projectId: effectiveProjectId,
+      from: event.currentTarget,
+    });
+  };
+
+  return (
+    <>
+      <ReferenceMenu
+        source={null}
+        overlay={{ kind: "commit", target: resolvedTarget, projectId: effectiveProjectId }}
+        link={canonical}
+        id={found?.oid ?? target.sha}
+        idLabel="Copy SHA"
+      >
+        <ReferenceChip
+          as="a"
+          kind="commit"
+          written={written}
+          label={displayLabel}
+          mark={<CommitMark />}
+          state={chipState}
+          description={tooltip}
+          title={tooltip}
+          referenceKind="commit"
+          data-lens-commit-link={canonical}
+          className={["lens-ref-link lens-markdown-link-commit", className].filter(Boolean).join(" ")}
+          href={href ?? canonical}
+          onPointerEnter={activation.engage}
+          onFocus={activation.engage}
+          onClick={openCommitDiff}
+          onAuxClick={(event) => {
+            onAuxClick?.(event);
+            if (event.button === 1) openCommitDiff(event);
+          }}
+          onMouseDown={(event) => {
+            onMouseDown?.(event);
+            if (event.button === 1) event.preventDefault();
+          }}
+        />
+      </ReferenceMenu>
+      {trailingPunct}
+    </>
+  );
+}
+
+// ---- symbol (T-1480) -------------------------------------------------------
+
+const RAW_SYMBOL_TEXT_RE = /^(?:lens:\/\/project\/|symbol:)/i;
+
+export function SymbolReferenceChip({
+  symbol: target,
+  written,
+  href,
+  className,
+  trailingPunct,
+  onClick,
+  onAuxClick,
+  onMouseDown,
+}: {
+  symbol: SymbolLinkTarget;
+  written: string;
+  href?: string;
+  className?: string;
+  trailingPunct?: string;
+  onClick?: (event: MouseEvent<HTMLElement>) => void;
+  onAuxClick?: (event: MouseEvent<HTMLElement>) => void;
+  onMouseDown?: (event: MouseEvent<HTMLElement>) => void;
+}) {
+  const scope = useReferenceScope();
+  const layout = useLayoutPortOptional();
+  const runtime = useLensRuntimeOptional();
+  const fromChat = useContext(ChatFileOpenContext);
+  const sourceAgent = useContext(ChatFileSourceAgentContext);
+  const activation = useChipActivation();
+  const effectiveProjectId = target.projectId ?? scope?.projectId ?? null;
+  const resolvedTarget: SymbolLinkTarget = effectiveProjectId
+    ? { ...target, projectId: effectiveProjectId }
+    : target;
+  const canonical = formatSymbolLink(resolvedTarget);
+  const state = useSymbolData(resolvedTarget, effectiveProjectId, {
+    enabled: activation.active && Boolean(effectiveProjectId),
+    priority: activation.engaged ? "high" : "normal",
+    cancelIfQueued: true,
+    retryNonce: activation.engageNonce,
+  });
+  const found = state?.status === "ready" ? state.data : null;
+  const chipState: ChipState | null =
+    state?.status === "missing"
+      ? "missing"
+      : state?.status === "loading"
+        ? "loading"
+        : null;
+  const isRawRef = RAW_SYMBOL_TEXT_RE.test(written.trim()) || written.trim() === target.name;
+  const displayLabel = !isRawRef && written.trim() ? written.trim() : shortSymbolLabel(target);
+  const tooltip = found
+    ? `${found.kind} ${found.name} · ${found.relative_path}:${found.line}`
+    : state?.status === "missing"
+      ? `Symbol ${target.name} not found in linked repositories`
+      : `Symbol ${target.name}`;
+
+  const openDefinition = (event: MouseEvent<HTMLElement>) => {
+    onClick?.(event);
+    if (event.defaultPrevented) return;
+    event.preventDefault();
+    event.stopPropagation();
+    dismissAllReferencePeeks();
+    const openMatch = (path: string, line: number) => {
+      if (fromChat) openChatFileInRail(path, { sourceAgent, line });
+      else openFileInApp(path, layout, line);
+    };
+    if (found) {
+      openMatch(found.path, found.line);
+      return;
+    }
+    if (!effectiveProjectId || !runtime?.projects?.resolveSymbols) {
+      toast({ kind: "error", message: `Could not locate definition for ${target.name}.` });
+      return;
+    }
+    void runtime.projects
+      .resolveSymbols(effectiveProjectId, [
+        {
+          name: target.name,
+          ...(target.repo ? { repo: target.repo } : {}),
+          ...(target.path ? { path: target.path } : {}),
+        },
+      ])
+      .then((rows) => {
+        const match = rows.find((row) => row.name === target.name) ?? rows[0] ?? null;
+        if (match) openMatch(match.path, match.line);
+        else toast({ kind: "error", message: `Symbol ${target.name} was not found in this project's linked repositories.` });
+      })
+      .catch(() => {
+        toast({ kind: "error", message: `Could not locate definition for ${target.name}.` });
+      });
+  };
+
+  return (
+    <>
+      <ReferenceMenu
+        source={
+          found
+            ? { kind: "file", path: found.path, line: found.line, fromChat, sourceAgent }
+            : null
+        }
+        link={canonical}
+        id={found ? `${found.relative_path}:${found.line}` : target.name}
+        idLabel={found ? "Copy location" : "Copy symbol"}
+      >
+        <ReferenceChip
+          as="a"
+          kind="symbol"
+          written={written}
+          label={displayLabel}
+          mark={<SymbolMark />}
+          state={chipState}
+          description={tooltip}
+          title={tooltip}
+          referenceKind="symbol"
+          data-lens-symbol-link={canonical}
+          className={["lens-ref-link lens-markdown-link-symbol", className].filter(Boolean).join(" ")}
+          href={href ?? canonical}
+          onPointerEnter={activation.engage}
+          onFocus={activation.engage}
+          onClick={openDefinition}
+          onAuxClick={(event) => {
+            onAuxClick?.(event);
+            if (event.button === 1) openDefinition(event);
+          }}
+          onMouseDown={(event) => {
+            onMouseDown?.(event);
+            if (event.button === 1) event.preventDefault();
+          }}
+        />
+      </ReferenceMenu>
+      {trailingPunct}
+    </>
+  );
 }

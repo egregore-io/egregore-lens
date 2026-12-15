@@ -1,8 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { LENS_ACTION_ITEMS_REFRESH_EVENT } from "@/lib/protocol";
 import {
   __actionBoardStoreTest,
   hideActionBoardDetail,
   readActionBoardItems,
+  refreshActionBoardItems,
   subscribeActionBoardItems,
 } from "./actionBoardStore";
 
@@ -10,10 +12,14 @@ const hostMocks = vi.hoisted(() => ({
   storage: new Map<string, string>(),
   storageListeners: new Map<string, Set<() => void>>(),
   readTextSpy: vi.fn(),
+  writeTextSpy: vi.fn(),
   listActionItems: vi.fn(),
+  changesSince: vi.fn(),
   createActionItem: vi.fn(),
   updateActionItem: vi.fn(),
   deleteActionItem: vi.fn(),
+  door: null as { changesSince?: ReturnType<typeof vi.fn> } | null,
+  defaultDoor: {} as { changesSince?: ReturnType<typeof vi.fn> },
 }));
 
 const routingMocks = vi.hoisted(() => ({
@@ -25,7 +31,9 @@ vi.mock("@/ui/extensions/host", () => {
     `lens:extension:${namespace}:${key}`;
   return {
     listActionItems: hostMocks.listActionItems,
+    currentActionItemsDoor: () => hostMocks.door ?? hostMocks.defaultDoor,
     currentActionItemsVisit: () => 1,
+    refreshActionColumns: vi.fn(),
     createActionItem: hostMocks.createActionItem,
     updateActionItem: hostMocks.updateActionItem,
     deleteActionItem: hostMocks.deleteActionItem,
@@ -65,7 +73,9 @@ vi.mock("@/ui/extensions/host", () => {
         hostMocks.storageListeners.get(fullKey)?.forEach((fn) => fn());
       },
       writeText(key: string, value: string): void {
-        hostMocks.storage.set(storageKey(namespace, key), value);
+        const fullKey = storageKey(namespace, key);
+        hostMocks.writeTextSpy(fullKey, value);
+        hostMocks.storage.set(fullKey, value);
       },
     }),
   };
@@ -81,6 +91,7 @@ beforeEach(() => {
   hostMocks.storage.clear();
   hostMocks.storageListeners.clear();
   hostMocks.readTextSpy.mockReset();
+  hostMocks.writeTextSpy.mockReset();
   hostMocks.listActionItems.mockReset();
   hostMocks.createActionItem.mockReset();
   hostMocks.updateActionItem.mockReset();
@@ -212,5 +223,170 @@ describe("Action Board item cache read memoization", () => {
       JSON.stringify([{ id: "t-3", title: "Gamma", status: "todo", createdAt: 3, updatedAt: 3 }]),
     );
     expect(readActionBoardItems().map((item) => item.id)).toEqual(["t-3"]);
+  });
+
+  it("skips redundant cache writeText calls when loaded backend items are unchanged", async () => {
+    const cacheKey = storageKey("items:cache:v2");
+    hostMocks.storage.set(storageKey("items:v1:migrated-to-sqlite"), "true");
+    const item = {
+      id: "t-stable",
+      title: "Stable item",
+      description: "",
+      status: "todo",
+      priority: "medium",
+      assignee: { type: "user", id: "owner" },
+      metadata: {},
+      createdAt: 1000,
+      updatedAt: 1000,
+    };
+    hostMocks.listActionItems.mockResolvedValue({ items: [item] });
+
+    await __actionBoardStoreTest.loadPersistedItems();
+    const writesAfterFirst = hostMocks.writeTextSpy.mock.calls.filter(([k]) => k === cacheKey).length;
+    expect(writesAfterFirst).toBe(1);
+
+    await __actionBoardStoreTest.loadPersistedItems();
+    const writesAfterSecond = hostMocks.writeTextSpy.mock.calls.filter(([k]) => k === cacheKey).length;
+    expect(writesAfterSecond).toBe(1);
+  });
+
+  it("applies compact changesSince deltas without calling listActionItems again, and falls back on fullReload", async () => {
+    const door = { changesSince: vi.fn() };
+    hostMocks.door = door;
+    const itemA = {
+      id: "delta-a",
+      title: "Alpha",
+      status: "todo" as const,
+      priority: "medium" as const,
+      assignee: null,
+      metadata: {},
+      createdAt: 1000,
+      updatedAt: 1000,
+    };
+    const itemB = {
+      id: "delta-b",
+      title: "Beta",
+      status: "todo" as const,
+      priority: "medium" as const,
+      assignee: null,
+      metadata: {},
+      createdAt: 1000,
+      updatedAt: 1000,
+    };
+    hostMocks.listActionItems.mockResolvedValueOnce({ items: [itemA, itemB], headSeq: 10 });
+
+    await refreshActionBoardItems({ full: true });
+    expect(hostMocks.listActionItems).toHaveBeenCalledTimes(1);
+    expect(readActionBoardItems().map((it) => it.id).sort()).toEqual(["delta-a", "delta-b"]);
+
+    door.changesSince.mockResolvedValueOnce({
+      headSeq: 12,
+      fullReload: false,
+      items: [{ ...itemB, title: "Beta updated", updatedAt: 2000 }],
+      deletedItemIds: ["delta-a"],
+      tracks: [],
+      deletedTrackIds: [],
+      columnScopes: [],
+      decisions: [],
+      deletedDecisionIds: [],
+      updatedItemIds: [],
+      associatedItemIds: [],
+      tombstones: [],
+    });
+
+    await refreshActionBoardItems();
+    expect(door.changesSince).toHaveBeenCalledWith(10);
+    expect(hostMocks.listActionItems).toHaveBeenCalledTimes(1);
+    expect(readActionBoardItems().map((it) => [it.id, it.title])).toEqual([
+      ["delta-b", "Beta updated"],
+    ]);
+
+    // When backend signals fullReload, seamlessly fall back to listActionItems.
+    door.changesSince.mockResolvedValueOnce({
+      headSeq: 20,
+      fullReload: true,
+      items: [],
+      deletedItemIds: [],
+      tracks: [],
+      deletedTrackIds: [],
+      columnScopes: [],
+      decisions: [],
+      deletedDecisionIds: [],
+      updatedItemIds: [],
+      associatedItemIds: [],
+      tombstones: [],
+    });
+    hostMocks.listActionItems.mockResolvedValueOnce({ items: [itemA], headSeq: 20 });
+
+    await refreshActionBoardItems();
+    expect(door.changesSince).toHaveBeenCalledWith(12);
+    expect(hostMocks.listActionItems).toHaveBeenCalledTimes(2);
+    expect(readActionBoardItems().map((it) => it.id)).toEqual(["delta-a"]);
+    hostMocks.door = null;
+  });
+
+  it("refreshes Action Board items on in-app association change events (link_added)", async () => {
+    const target = new EventTarget();
+    vi.stubGlobal("window", target);
+    const door = { changesSince: vi.fn() };
+    hostMocks.door = door;
+
+    const item = {
+      id: "assoc-1",
+      title: "Blocked ticket",
+      status: "todo" as const,
+      priority: "medium" as const,
+      assignee: null,
+      metadata: {},
+      blocked: false,
+      blockedByRefs: [] as string[],
+      createdAt: 1000,
+      updatedAt: 1000,
+    };
+    hostMocks.listActionItems.mockResolvedValueOnce({ items: [item], headSeq: 30 });
+
+    const unsubscribe = subscribeActionBoardItems(() => {});
+    try {
+      await refreshActionBoardItems({ full: true });
+      expect(readActionBoardItems()[0].blocked).toBe(false);
+
+      door.changesSince.mockResolvedValueOnce({
+        headSeq: 31,
+        fullReload: false,
+        items: [{ ...item, blocked: true, blockedByRefs: ["T-99"], updatedAt: 2000 }],
+        deletedItemIds: [],
+        tracks: [],
+        deletedTrackIds: [],
+        columnScopes: [],
+        decisions: [],
+        deletedDecisionIds: [],
+        updatedItemIds: [],
+        associatedItemIds: ["assoc-1"],
+        tombstones: [],
+      });
+
+      target.dispatchEvent(
+        new CustomEvent(LENS_ACTION_ITEMS_REFRESH_EVENT, {
+          detail: { kind: "association", change: "link_added", itemId: "assoc-1", targetItemId: "assoc-2", linkId: "lnk_1" },
+        }),
+      );
+      await new Promise((resolve) => setTimeout(resolve, 10));
+
+      expect(door.changesSince).toHaveBeenCalledWith(30);
+      expect(readActionBoardItems()[0].blocked).toBe(true);
+      expect(readActionBoardItems()[0].blockedByRefs).toEqual(["T-99"]);
+
+      // Pure decision events do not trigger redundant item refreshes.
+      target.dispatchEvent(
+        new CustomEvent(LENS_ACTION_ITEMS_REFRESH_EVENT, {
+          detail: { kind: "decision", change: "answered", id: "dec-1" },
+        }),
+      );
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      expect(door.changesSince).toHaveBeenCalledTimes(1);
+    } finally {
+      unsubscribe();
+      hostMocks.door = null;
+    }
   });
 });

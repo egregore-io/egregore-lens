@@ -2,6 +2,7 @@
 // The card is the Decisions tab's own (DecisionAnswerCard through DecisionRecordCard): the
 // same record, answered through useProjectOpenDecisions' revision-checked writer, so the
 // tab, its open count and every D-112 chip follow the answer made here.
+import "./documentDecision.css";
 import type { PageComponentRenderProps } from "../pageComponents/registry";
 import { DecisionRecordCard } from "../../projects-dashboard/ProjectNeedsYouPanel";
 

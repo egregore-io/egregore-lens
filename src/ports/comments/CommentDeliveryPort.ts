@@ -10,6 +10,68 @@ export function agentDisplayName(value: unknown, targetId?: string, kind?: strin
   return name && name !== targetId && name !== kind ? name : null;
 }
 
+function isLiveOwnerCandidate(target: CommentDeliveryTarget): boolean {
+  return target.state === "online" || target.state === "offline";
+}
+
+function isExplicitAgentId(rawId: string): boolean {
+  return /^(?:a_|agt_|s_)/i.test(rawId);
+}
+
+function matchExactTargetId(
+  candidates: readonly CommentDeliveryTarget[],
+  rawId: string,
+): CommentDeliveryTarget | null {
+  const exact = candidates.filter(
+    (target) => target.recipient.targetId === rawId || target.direct?.agentId === rawId,
+  );
+  return exact.length === 1 ? exact[0]! : null;
+}
+
+function matchUniqueLiveByName(
+  candidates: readonly CommentDeliveryTarget[],
+  rawName: string,
+): CommentDeliveryTarget | null {
+  const clean = rawName.replace(/^@/, "");
+  if (!clean) return null;
+  const live = candidates.filter(isLiveOwnerCandidate);
+  const pickUnique = (matches: readonly CommentDeliveryTarget[]): CommentDeliveryTarget | null => {
+    const byAgent = new Map<string, CommentDeliveryTarget>();
+    for (const target of matches) {
+      const key = `${target.direct?.gatewayUrl ?? target.recipient.source}\u0000${target.direct?.agentId ?? target.recipient.targetId}`;
+      if (!byAgent.has(key)) byAgent.set(key, target);
+    }
+    return byAgent.size === 1 ? [...byAgent.values()][0]! : null;
+  };
+  const exactCase = live.filter((target) => target.label.replace(/^@/, "").trim() === clean);
+  if (exactCase.length > 0) return pickUnique(exactCase);
+  const lower = clean.toLowerCase();
+  const folded = live.filter((target) => target.label.replace(/^@/, "").trim().toLowerCase() === lower);
+  return pickUnique(folded);
+}
+
+/**
+ * Resolve a decision or ticket owner against linked targets and the live
+ * Gateway roster (including headed and unlinked agents).
+ *
+ * 1. Exact durable/target ID match across linked targets first, then live roster.
+ * 2. For legacy name-only owners (not explicit `a_`/`agt_`/`s_` IDs and without
+ *    surrounding whitespace), uniquely match a live target by name across linked
+ *    targets first, then live roster; ambiguous or absent names fail closed.
+ *    An explicit agent ID that is gone NEVER falls back to a same-name agent.
+ */
+export function matchOwnerTarget(
+  targets: readonly CommentDeliveryTarget[],
+  rosterTargets: readonly CommentDeliveryTarget[],
+  rawId: string | null | undefined,
+): CommentDeliveryTarget | null {
+  if (typeof rawId !== "string" || !rawId || rawId !== rawId.trim()) return null;
+  const byId = matchExactTargetId(targets, rawId) ?? matchExactTargetId(rosterTargets, rawId);
+  if (byId) return byId;
+  if (isExplicitAgentId(rawId)) return null;
+  return matchUniqueLiveByName(targets, rawId) ?? matchUniqueLiveByName(rosterTargets, rawId);
+}
+
 /** One linked agent a comment can be sent to: one project runtime link. */
 export type CommentDeliveryTarget = {
   /** The runtime link's id: the stable key of this target. */

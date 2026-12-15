@@ -160,7 +160,10 @@ describe("list item reply buttons", () => {
 
   it("draws the list as the plain renderer does when replies are off, but for its unstyled Tailwind names", async () => {
     const plain = render(<div className="markdown-body" data-testid="body"><AssistantMarkdown content={BODY} /></div>);
-    await waitFor(() => expect(plain.getByTestId("body").querySelectorAll("li").length).toBeGreaterThan(0));
+    await waitFor(() => {
+      expect(plain.getByTestId("body").querySelectorAll("li").length).toBeGreaterThan(0);
+      expect(plain.getByTestId("body").querySelector(".lens-chat-code-linebody")).toBeTruthy();
+    });
     const expected = plain.getByTestId("body").cloneNode(true) as HTMLElement;
     plain.unmount();
     // The renderer's own utility names on a list item (read off a plain item)
@@ -176,7 +179,10 @@ describe("list item reply buttons", () => {
     // The same for the quote, which marks what it holds as quoted words.
     for (const quote of expected.querySelectorAll("blockquote")) quote.removeAttribute("class");
     mount({ enabled: false });
-    await waitFor(() => expect(screen.getByTestId("body").querySelectorAll("li").length).toBeGreaterThan(0));
+    await waitFor(() => {
+      expect(screen.getByTestId("body").querySelectorAll("li").length).toBeGreaterThan(0);
+      expect(screen.getByTestId("body").querySelector(".lens-chat-code-linebody")).toBeTruthy();
+    });
     const drawn = screen.getByTestId("body");
     expect(drawn.querySelector("li.task-list-item")?.getAttribute("data-streamdown")).toBe("list-item");
     expect(drawn.isEqualNode(expected)).toBe(true);

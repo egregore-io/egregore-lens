@@ -11,6 +11,7 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type ReactElement } from "react";
 import { Check, CheckCircle2, Copy, ExternalLink, MessageSquareWarning, RotateCcw } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { humanDecisionAskerLabel } from "@/lib/humanLabels";
 import { useRuntimeCommentsPort } from "@/ports/comments/runtimeCommentsPort";
 import { Identicon } from "@/ui/design/primitives";
 import { formatRelativeTime } from "@/ui/design/utils/relativeTime";
@@ -19,7 +20,12 @@ import { ticketStage, ticketStatusLabel } from "./ticketStatus";
 import { TaskDescription } from "@/ui/extensions/action-board/ActionBoardTaskOpen";
 import { descriptionPreviewText } from "@/ui/extensions/action-board/taskDescriptionText";
 import { PriorityGlyph } from "@/ui/extensions/action-board/ActionBoardShared";
-import { PRIORITY_LABEL } from "@/ui/extensions/action-board/actionBoardModel";
+import {
+  formatActorDisplay,
+  formatUpdateSummary,
+  isLegacyCliDuplicateNote,
+  PRIORITY_LABEL,
+} from "@/ui/extensions/action-board/actionBoardModel";
 import { TicketOwnerNamesSource, useTicketOwnerDisplay } from "@/ui/extensions/action-board/ticketOwnerNames";
 import { updateKindSpec } from "@/ui/extensions/action-board/ActionBoardLatestUpdateMark";
 import { useActionBoardTicketUpdater } from "@/ui/extensions/action-board/actionBoardStore";
@@ -310,13 +316,21 @@ function TicketLatestUpdate({ task }: { task: PersistedActionItem }) {
     };
   }, [runtime, shouldFetchManual, task.id]);
 
-  const latest = direct ?? (fetched?.taskId === task.id ? fetched.entry : null);
+  const ownerDisplay = useTicketOwnerDisplay();
+  const rawLatest = direct ?? (fetched?.taskId === task.id ? fetched.entry : null);
+  const latest = rawLatest && !isLegacyCliDuplicateNote(rawLatest) ? rawLatest : null;
   if (!latest) return null;
-  const body = cleanUpdateBody(latest.body);
+  const formatted = formatUpdateSummary(
+    latest.kind,
+    latest.body,
+    (id) => ownerDisplay(task.egregoreProjectId ?? null, id),
+    { egregoreProjectId: task.egregoreProjectId ?? "" },
+  );
+  const body = cleanUpdateBody(formatted.text);
   if (!body) return null;
   const spec = updateKindSpec(latest.kind);
   const Icon = spec.Icon;
-  const author = latest.author?.trim();
+  const author = formatActorDisplay(latest.author, (id) => ownerDisplay(task.egregoreProjectId ?? null, id)).name;
 
   return (
     <div className="lens-peek-latest">
@@ -627,7 +641,7 @@ function DecisionPeek({ alias, ...props }: CardProps & { alias: string }) {
 
 function DecisionBody({ decision, ...props }: CardProps & { decision: ActionDecision }) {
   return (
-    <PeekDiscussion key={decision.id} subject={{ kind: "decision", decisionId: decision.id, alias: decision.ref,
+    <PeekDiscussion key={decision.id} decisionAsker={decision.asker ?? null} subject={{ kind: "decision", decisionId: decision.id, alias: decision.ref,
       projectId: decision.project_id, title: decision.title }}
       alias={decision.ref} renderFooter={toggle => <Foot {...props} controls={<><DecisionReopen decision={decision} />{toggle}</>} />}
       layout={(panel, footer) => <DecisionRows decision={decision} interactive
@@ -647,6 +661,7 @@ function DecisionRows({ decision, interactive = false, frame }: {
   frame?: (head: JSX.Element, rest: JSX.Element) => JSX.Element;
 }) {
   const projectName = useReferenceProjectName(interactive ? decision.project_id : null);
+  const ownerDisplay = useTicketOwnerDisplay();
   const { state, answer } = decision;
   const stateLabel =
     state === "decided" ? <span className="lens-peek-state lens-peek-st-done">Decided</span>
@@ -676,7 +691,11 @@ function DecisionRows({ decision, interactive = false, frame }: {
     );
   } else {
     const suggested = decision.options.find((option) => option.key === decision.recommended_key);
-    const asker = decision.asked_by?.label?.trim();
+    const askerInfo = humanDecisionAskerLabel({
+      askedBy: decision.asked_by,
+      asker: decision.asker,
+    }, (id) => ownerDisplay(decision.project_id, id));
+    const asker = askerInfo.label;
     body = (
       <div className="lens-peek-answer">
         <span className="lens-peek-keys" aria-label={`${decision.options.length} options`}>
@@ -686,15 +705,19 @@ function DecisionRows({ decision, interactive = false, frame }: {
         </span>
         {suggested ? (
           <span className="lens-peek-suggest">
-            {asker ? <><PersonChip name={asker} projectId={decision.project_id} agent={decision.asked_by?.type === "agent"} /> suggests </> : "Suggested: "}
+            {asker ? <><PersonChip name={asker} projectId={decision.project_id} agent={askerInfo.isAgent} /> suggests </> : "Suggested: "}
             <b>{suggested.label}</b>
           </span>
         ) : <span className="lens-peek-suggest">{decision.options.length} options</span>}
       </div>
     );
   }
+  const headAsker = humanDecisionAskerLabel({
+    askedBy: decision.asked_by,
+    asker: decision.asker,
+  }, (id) => ownerDisplay(decision.project_id, id));
   const context = decision.context.trim()
-    ? <div className="lens-peek-text" data-lines="3"><ReferenceText text={decision.context.trim()} /></div>
+    ? <div className="lens-peek-text" data-lines="3"><ReferenceText text={decision.context.trim()} projectId={decision.project_id} /></div>
     : null;
   const head = (
       <div className="lens-peek-row">
@@ -706,8 +729,8 @@ function DecisionRows({ decision, interactive = false, frame }: {
             <span className="lens-peek-when">{formatRelativeTime(decision.decided_at ?? decision.created_at)}</span>
           </div>
           <div className="lens-peek-title">{decision.title}</div>
-          {interactive && (decision.asked_by?.label || projectName) && <div className="lens-peek-meta">
-            {decision.asked_by?.label && <PersonChip name={decision.asked_by.label} projectId={decision.project_id} agent={decision.asked_by.type === "agent"} />}
+          {interactive && (headAsker.label || projectName) && <div className="lens-peek-meta">
+            {headAsker.label && <PersonChip name={headAsker.label} projectId={decision.project_id} agent={headAsker.isAgent} />}
             {projectName && <span>{projectName}</span>}
           </div>}
           {frame ? null : context}

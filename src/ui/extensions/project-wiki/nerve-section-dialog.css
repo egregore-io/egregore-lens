@@ -1,0 +1,38 @@
+@layer lens-features {
+  .nerve-list-return { display: inline-flex; align-items: center; gap: .5em; align-self: flex-start; color: var(--lens-accent); cursor: pointer; background: transparent; border: 0; padding: .65em; }
+  .nerve-section-dialog {
+    --collection: var(--lens-project-blue);
+    --tone: color-mix(in srgb, var(--collection) 64%, var(--lens-text-primary));
+    inline-size: min(710px, calc(100vw - 34px)); max-block-size: 86dvh;
+    padding: 0 clamp(16px, 1.5vw, 34px) clamp(16px, 1.5vw, 34px);
+    background: var(--lens-bg-tertiary); color: var(--lens-text-primary);
+    border: 0; border-radius: 22px; font: clamp(14px, .8vw, 18px)/1.45 var(--lens-font-ui); overscroll-behavior: contain;
+  }
+  .nerve-section-dialog[data-section=specs] { --collection: var(--lens-project-purple); }
+  .nerve-section-dialog[data-section=briefs] { --collection: var(--lens-project-orange); }
+  .nerve-section-dialog[data-section=reports] { --collection: var(--lens-project-green); }
+  .nerve-section-dialog[data-section=documents] { --collection: var(--lens-project-indigo); }
+  .nerve-section-dialog[data-section=rcas] { --collection: var(--lens-md-code); }
+  .nerve-section-dialog :is(header,p) { display: flex; justify-content: space-between; align-items: center; gap: .6em; flex-wrap: wrap; margin: 0 0 1em; }
+  .nerve-section-dialog header { position: sticky; top: 0; z-index: 1; padding-block: 1.2em; background: inherit; margin: 0; }
+  .nerve-section-dialog h2 { font-size: 1.25em; font-weight: 700; margin: 0; overflow-wrap: anywhere; }
+  .nerve-section-dialog p { color: var(--lens-text-secondary); font-size: .9em; }
+  .nerve-section-dialog button { background: none; border: none; padding: 0; color: var(--tone); cursor: pointer; font: inherit; }
+  .nerve-section-dialog .nerve-section-entry {
+    display: grid; grid-template-columns: auto minmax(0,1fr) auto; align-items: center;
+    gap: 1em; width: 100%; text-align: left; border-radius: 16px; padding: 0;
+  }
+  .nerve-section-dialog .nerve-section-entry:first-of-type { padding: 1.1em; gap: .9em; background: color-mix(in srgb, var(--collection) 10%, transparent); }
+  .nerve-section-dialog .nerve-section-entry + .nerve-section-entry { margin-top: 1.1em; }
+  .nerve-section-dialog .nerve-section-entry:is(:hover,:focus-visible) { background: color-mix(in srgb, var(--collection) 10%, transparent); }
+  .nerve-section-entry > svg { width: 36px; height: 36px; padding: 9px; border-radius: 12px; background: color-mix(in srgb, var(--collection) 14%, transparent); }
+  .nerve-section-entry > span { display: grid; gap: .28em; overflow-wrap: anywhere; }
+  .nerve-section-entry b { font-size: 1.06em; line-height: 1.35; font-weight: 600; color: var(--lens-text-primary); }
+  .nerve-section-entry small { font-size: .87em; line-height: 1.6; }
+  .nerve-section-entry span span { font-size: .91em; color: var(--lens-text-secondary); }
+  @media (max-width: 540px) {
+    .nerve-section-dialog .nerve-section-entry:first-of-type { padding: .75em; }
+    .nerve-section-dialog .nerve-section-entry { gap: .65em; }
+    .nerve-section-entry > small { white-space: nowrap; }
+  }
+}

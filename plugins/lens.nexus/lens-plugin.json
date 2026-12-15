@@ -117,6 +117,11 @@
         "id": "nexus-section",
         "placement": "section",
         "label": "Nexus"
+      },
+      {
+        "id": "nexus-usage-strip",
+        "placement": "footer",
+        "label": "Accounts & Allowance"
       }
     ],
     "commands": [
@@ -127,6 +132,10 @@
       {
         "id": "open-links",
         "title": "Nexus: Linked machines"
+      },
+      {
+        "id": "open-manager",
+        "title": "Nexus: Open Nexus Manager"
       }
     ],
     "projectIntegrations": [
@@ -149,6 +158,9 @@
           ],
           "label": "Nexus agent"
         },
+        "pageComponents": [
+          { "id": "agent-activity", "version": 1, "source": "fleet" }
+        ],
         "projectTab": {
           "label": "Agents"
         }
@@ -187,6 +199,196 @@
           "additionalProperties": false
         }
       }]
+    }, {
+      "contractId": "lens.nexus.range",
+      "majorVersion": 1,
+      "title": "Range instructions",
+      "operations": [
+        {
+          "id": "editors",
+          "effect": "read",
+          "title": "List local editing agents",
+          "description": "Return eligible online local Nexus agents that can receive range edit briefs.",
+          "permission": {
+            "title": "List local editing agents",
+            "description": "Return eligible online local Nexus agents that can receive range edit briefs."
+          },
+          "handler": "frontend",
+          "inputSchema": {
+            "type": "object",
+            "properties": {},
+            "required": [],
+            "additionalProperties": false
+          },
+          "outputSchema": {
+            "type": "object",
+            "properties": {
+              "editors": {
+                "type": "array",
+                "maxItems": 32,
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "agentId": { "type": "string", "maxLength": 128 },
+                    "sessionId": { "type": "string", "maxLength": 256 },
+                    "name": { "type": "string", "maxLength": 128 },
+                    "harness": { "type": "string", "maxLength": 64 },
+                    "state": { "type": "string", "maxLength": 64 }
+                  },
+                  "required": ["agentId", "sessionId", "name"],
+                  "additionalProperties": false
+                }
+              }
+            },
+            "required": ["editors"],
+            "additionalProperties": false
+          }
+        },
+        {
+          "id": "prepare",
+          "effect": "read",
+          "title": "Identify a local editing agent",
+          "description": "Return the selected local agent session for operator confirmation.",
+          "permission": {
+            "title": "Identify a local editing agent",
+            "description": "Return the selected local agent session for operator confirmation."
+          },
+          "handler": "frontend",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "agentId": { "type": "string", "maxLength": 128 },
+              "preferredName": { "type": "string", "maxLength": 128 }
+            },
+            "required": [],
+            "additionalProperties": false
+          },
+          "outputSchema": {
+            "type": "object",
+            "properties": {
+              "target": {
+                "type": "string",
+                "maxLength": 64
+              },
+              "agentId": {
+                "type": "string",
+                "maxLength": 128
+              },
+              "name": {
+                "type": "string",
+                "maxLength": 128
+              },
+              "sessionId": {
+                "type": "string",
+                "maxLength": 256
+              }
+            },
+            "required": [
+              "target",
+              "agentId",
+              "name",
+              "sessionId"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "id": "dispatch",
+          "effect": "execute",
+          "title": "Queue a range instruction",
+          "description": "Submit one text brief to the confirmed local agent session.",
+          "permission": {
+            "title": "Queue a range instruction",
+            "description": "Submit one text brief to the confirmed local agent session."
+          },
+          "handler": "frontend",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "target": {
+                "type": "string",
+                "maxLength": 64
+              },
+              "requestId": {
+                "type": "string",
+                "maxLength": 64
+              },
+              "brief": {
+                "type": "string",
+                "maxLength": 12288
+              },
+              "skill": {
+                "type": "string",
+                "maxLength": 128
+              }
+            },
+            "required": [
+              "target",
+              "requestId",
+              "brief"
+            ],
+            "additionalProperties": false
+          },
+          "outputSchema": {
+            "type": "object",
+            "properties": {
+              "messageId": {
+                "type": "string",
+                "maxLength": 128
+              }
+            },
+            "required": [
+              "messageId"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "id": "proposal",
+          "effect": "read",
+          "title": "Check a range proposal",
+          "description": "Return the matching structured reply and bounded work progress from the confirmed editor.",
+          "permission": {
+            "title": "Check a range proposal",
+            "description": "Return the matching structured reply and bounded work progress from the confirmed editor."
+          },
+          "handler": "frontend",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "messageId": {
+                "type": "string",
+                "maxLength": 128
+              }
+            },
+            "required": [
+              "messageId"
+            ],
+            "additionalProperties": false
+          },
+          "outputSchema": {
+            "type": "object",
+            "properties": {
+              "proposal": {
+                "type": "string",
+                "maxLength": 4096
+              },
+              "activity": {
+                "type": "string",
+                "maxLength": 240
+              },
+              "state": {
+                "type": "string",
+                "enum": ["queued", "working", "ready"]
+              }
+            },
+            "required": [
+              "proposal"
+            ],
+            "additionalProperties": false
+          }
+        }
+      ]
     }]
   },
   "capabilities": [
@@ -226,7 +428,7 @@
   "lanes": [
     { "name": "models", "kind": "now", "types": { "registry.changed": { "type": "object" } } },
     { "name": "link", "kind": "now", "types": { "gateway.connection": { "type": "object" }, "gateway.push-capability": { "type": "object" }, "hook-watch.capacity": { "type": "object" }, "peer-links.changed": { "type": "object" } } },
-    { "name": "agents", "kind": "now", "maxPayload": 1048576, "types": { "fleet.event": { "type": "object" }, "loops.changed": { "type": "object" }, "roster.changed": { "type": "object" } } },
+    { "name": "agents", "kind": "now", "maxPayload": 1048576, "types": { "fleet.event": { "type": "object" }, "loops.changed": { "type": "object" }, "roster.changed": { "type": "object" }, "compact.settled": { "type": "object" } } },
     { "name": "messages", "kind": "event", "key": "messageId", "types": { "message.notice": { "type": "object" } } },
     { "name": "transcripts", "kind": "now", "types": { "transcript.updated": { "type": "object" } } },
     { "name": "asks", "kind": "event", "key": "askKey", "types": { "ask.opened": { "type": "object" }, "ask.settled": { "type": "object" }, "ask.gone": { "type": "object" }, "ask.pruned": { "type": "object" } } }

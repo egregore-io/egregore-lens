@@ -17,9 +17,136 @@ export {
   type ProjectPageRefusalCode,
 } from "../projectPages";
 
+// C44 repository citations are independent of the page's own C45 revisions.
+export type ProjectCommit = {
+  prefix: string;
+  oid: string;
+  subject: string;
+  date: string;
+  repo: string;
+  resource_id: string;
+};
+
+export type ProjectCommitPreview = ProjectCommit & {
+  files: { path: string; additions: number | null; deletions: number | null }[];
+  diff: string;
+  truncated: boolean;
+};
+
+export type ProjectSymbolQuery = {
+  name: string;
+  repo?: string;
+  path?: string;
+};
+
+export type ProjectSymbolMatch = {
+  query: string;
+  name: string;
+  kind: string;
+  repo: string;
+  resource_id: string;
+  path: string;
+  relative_path: string;
+  line: number;
+  signature: string;
+};
+
+function validSymbolMatch(row: ProjectSymbolMatch): boolean {
+  return Boolean(
+    row &&
+      typeof row.query === "string" &&
+      typeof row.name === "string" &&
+      typeof row.kind === "string" &&
+      typeof row.repo === "string" &&
+      typeof row.resource_id === "string" &&
+      typeof row.path === "string" &&
+      row.path.length > 0 &&
+      typeof row.relative_path === "string" &&
+      Number.isSafeInteger(row.line) &&
+      row.line >= 1 &&
+      typeof row.signature === "string",
+  );
+}
+
+export async function resolveProjectSymbols(
+  project_id: string,
+  queries: readonly ProjectSymbolQuery[],
+): Promise<ProjectSymbolMatch[]> {
+  if (!queries.length) return [];
+  const normalized = queries.slice(0, 32).map((q) => ({
+    name: q.name.trim(),
+    ...(q.repo ? { repo: q.repo.trim() } : {}),
+    ...(q.path ? { path: q.path.trim() } : {}),
+  }));
+  const result = await invokeBackend<{ project_id: string; symbols: ProjectSymbolMatch[] }>(
+    "projects.resolve_symbols",
+    { project_id, queries: normalized },
+  );
+  if (
+    result?.project_id !== project_id ||
+    !Array.isArray(result.symbols) ||
+    !result.symbols.every(validSymbolMatch)
+  ) {
+    throw new Error("Invalid project symbol references");
+  }
+  return result.symbols;
+}
+
+function validCommit(row: ProjectCommit) {
+  return row && typeof row.oid === "string" && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(row.oid)
+    && typeof row.prefix === "string" && row.oid.startsWith(row.prefix)
+    && typeof row.resource_id === "string" && row.resource_id.length > 0
+    && typeof row.repo === "string" && typeof row.subject === "string" && typeof row.date === "string";
+}
+
+export async function resolveProjectCommits(
+  project_id: string,
+  prefixes: readonly string[],
+  repo?: string,
+): Promise<ProjectCommit[]> {
+  const wanted = new Set(prefixes.map(prefix => prefix.toLowerCase()));
+  if (!wanted.size) return [];
+  const args: { project_id: string; prefixes: string[]; repo?: string } = {
+    project_id,
+    prefixes: [...wanted],
+    ...(repo ? { repo } : {}),
+  };
+  const result = await invokeBackend<{ project_id: string; commits: ProjectCommit[] }>(
+    "projects.resolve_commits", args,
+  );
+  if (result?.project_id !== project_id || !Array.isArray(result.commits) ||
+      !result.commits.every(row => validCommit(row) && wanted.delete(row.prefix))) {
+    throw new Error("Invalid project commit references");
+  }
+  return result.commits;
+}
+
+export async function readProjectCommit(
+  project_id: string, resource_id: string, oid: string,
+): Promise<ProjectCommitPreview> {
+  const result = await invokeBackend<ProjectCommitPreview & { project_id: string }>(
+    "projects.read_commit", { project_id, resource_id, oid },
+  );
+  const count = (value: number | null) => value === null || (Number.isSafeInteger(value) && value >= 0);
+  if (result?.project_id !== project_id || !validCommit(result) || result.resource_id !== resource_id ||
+      result.oid !== oid || !Array.isArray(result.files) || result.files.length > 60 ||
+      !result.files.every(file => file && typeof file.path === "string" && count(file.additions) && count(file.deletions)) ||
+      typeof result.truncated !== "boolean" || typeof result.diff !== "string") {
+    throw new Error("Invalid project commit preview");
+  }
+  return result;
+}
+
 // ----- Search (C-029) --------------------------------------------------------
 
-export type ProjectDocsSearchHit = Readonly<{
+type PassageRange = Readonly<{ start_line: number; end_line: number; start_byte: number; end_byte: number }>;
+export type ProjectPassage = Readonly<{
+  source_id: "project-home"; audience: "internal"; access_scope_id: "local-operator";
+  document_id: string; revision_id: string; block_id: string; block_kind: string;
+  range: PassageRange; parent_range: PassageRange; heading_path: readonly string[];
+}>;
+
+export type ProjectDocsSearchHit = Partial<ProjectPassage> & Readonly<{
   project_id: string;
   kind: string;
   slug: string;
@@ -37,6 +164,7 @@ export type ProjectDocsSearchHit = Readonly<{
 }>;
 
 export type ProjectDocsSearchResult = Readonly<{
+  ranking?: "bm25" | "hybrid" | "bm25_fallback";
   project_id: string;
   query: string;
   results: readonly ProjectDocsSearchHit[];
@@ -49,13 +177,14 @@ export type ProjectDocsSearchResult = Readonly<{
 export function searchProjectDocs(
   project_id: string,
   query: string,
-  options: { limit?: number } = {},
+  options: { limit?: number; mode?: "passages"; ranking?: "bm25" | "hybrid" } = {},
 ): Promise<ProjectDocsSearchResult> {
   return withProjectPageRefusals(() =>
     invokeBackend<ProjectDocsSearchResult>("projects.project_docs_search", {
       project_id,
       query,
       limit: options.limit ?? 20,
+      ...(options.mode === "passages" && { mode: options.mode, ranking: options.ranking ?? "bm25" }),
     }),
   );
 }
@@ -292,6 +421,81 @@ export function readProjectDecisionBacklinks(project_id: string): Promise<Projec
 
 // Git history for a single admitted page (C45).
 export type ProjectPageKey = Readonly<{ project_id: string; kind: string; slug: string }>;
+export type CoverageState = "covered" | "outstanding" | "exempt" | "unassessed";
+export type CoverageAudience = "user" | "developer" | "internal";
+export type CoverageScope = Readonly<{
+  project_id: string; ticket_id?: string; kind?: string; slug?: string; sha256?: string; commit?: string;
+}>;
+export type ProjectCoverageRequest = CoverageScope & Readonly<{
+  release?: string; feature?: string; audience?: CoverageAudience; state?: CoverageState; offset?: number; limit?: number;
+}>;
+export type CoverageEvidence = Readonly<{ kind: string; ref: string; version: string | null; sha256: string | null }>;
+export type GuideRecord = Readonly<{
+  kind: string; slug: string; audience: CoverageAudience; sha256: string | null; commit: string | null;
+  changed: boolean; generation_ref: string | null; verification_ref: string | null; agent: string | null;
+  state: "verified" | "missing_evidence" | "pending_generation" | "failed_verification" | "pending_review";
+  blocks: ReadonlyArray<{
+    block_id: string; start_line: number; end_line: number; sha256: string; evidence: readonly CoverageEvidence[];
+  }>;
+}>;
+export type CoverageRow = Readonly<{
+  ticket_id: string; ticket_ref: string; title: string; feature: string; release: string; repository_id: string;
+  commit: string; state: CoverageState; reason: string | null; guides: readonly GuideRecord[];
+  evidence: readonly CoverageEvidence[];
+}>;
+export type ProjectCoverage = Readonly<{
+  project_id: string; release: string | null; releases: string[]; features: string[]; audiences: CoverageAudience[];
+  counts: Record<CoverageState | "merged", number>; rows: readonly CoverageRow[]; has_more: boolean;
+}>;
+
+export type ProjectKnowledgeArgs = { project_id: string; release?: string; feature?: string };
+export type ProjectKnowledgeReviewArgs = Required<ProjectKnowledgeArgs> & {
+  candidate_id: string; expected_revision: string; confirmed: true;
+  action: "accept" | "reject" | "merge" | "retire"; merge_into?: string;
+};
+export type KnowledgeLink = {
+  id: string; source: string; relation: string; target: string;
+  kind: "feature" | "component" | "api" | "decision" | "ticket" | "test" | "release" | "document";
+  reason: string; origin: "coverage" | "reviewed" | "inferred";
+  state: "verified" | "pending" | "accepted" | "rejected" | "merged" | "retired";
+  ticket_ref: string; commit: string; via: string[]; merged_into: string | null;
+};
+export type ProjectKnowledgeResult = {
+  project_id: string; release: string | null; releases: string[]; features: string[]; feature: string | null;
+  aliases: string[]; revision: string; editable: boolean; links: KnowledgeLink[];
+  candidates: KnowledgeLink[]; truncated: boolean;
+};
+
+export function readProjectKnowledge(input: ProjectKnowledgeArgs) {
+  return invokeBackend<ProjectKnowledgeResult>("projects.project_knowledge", input);
+}
+export function reviewProjectKnowledge(input: ProjectKnowledgeReviewArgs) {
+  return invokeBackend<ProjectKnowledgeResult>("projects.project_knowledge_review", input);
+}
+
+export function readProjectPageCoverage(input: ProjectCoverageRequest) {
+  return invokeBackend<ProjectCoverage>("projects.project_page_coverage", input);
+}
+
+export type ProjectPageRevision = ProjectPageKey & Readonly<{ sha256: string }>;
+export type ProjectPageReview = ProjectPageRevision & Readonly<{
+  approved: boolean;
+  approved_at: number | null;
+  approved_by: string | null;
+}>;
+
+export function readProjectPageReview({ project_id, kind, slug, sha256 }: ProjectPageRevision) {
+  return withProjectPageRefusals(() =>
+    invokeBackend<ProjectPageReview>("projects.project_page_review", { project_id, kind, slug, sha256 }),
+  );
+}
+
+export function approveProjectPage({ project_id, kind, slug, sha256, confirmed }: ProjectPageRevision & { confirmed: true }) {
+  return withProjectPageRefusals(() =>
+    invokeBackend<ProjectPageReview>("projects.project_page_approve", { project_id, kind, slug, sha256, confirmed }),
+  );
+}
+
 export type ProjectHistoryEntry = Readonly<{
   commit: string;
   parent: string | null;

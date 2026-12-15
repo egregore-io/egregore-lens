@@ -71,7 +71,7 @@ DEFAULT_LINK_KINDS: tuple[tuple[str, str, str, str | None, str], ...] = (
     ("review_round", "association", "review_round_of", "lens.action-board", '["review_round"]'),
     ("reviewed_by", "association", "reviews", "lens.action-board", '["agent","review_round"]'),
     ("verdict", "association", "verdict_of", "lens.action-board", '["verdict","review_round"]'),
-    ("implemented_in", "association", "implements", "lens.git", '["worktree","branch","pin","merge_commit","pr"]'),
+    ("implemented_in", "association", "implements", "lens.git", '["worktree","branch","pin","merge_commit","push","pr"]'),
     ("documented_by", "association", "documents", "lens.docs", '["document","url"]'),
     ("built_by", "association", "builds", "lens.build-queue", '["build_run"]'),
     ("tested_by", "association", "tests", "lens.testing", '["test_case","stale_test_report"]'),
@@ -82,12 +82,6 @@ DEFAULT_LINK_KINDS: tuple[tuple[str, str, str, str | None, str], ...] = (
 )
 
 _DDL_STATEMENTS: tuple[str, ...] = (
-    """
-    CREATE TABLE IF NOT EXISTS ref_counters (
-        kind TEXT PRIMARY KEY,
-        next_number INTEGER NOT NULL CHECK (next_number >= 1)
-    )
-    """,
     """
     CREATE TABLE IF NOT EXISTS board_meta (
         key TEXT PRIMARY KEY,
@@ -329,6 +323,7 @@ _DDL_STATEMENTS: tuple[str, ...] = (
         test_totals_json TEXT,
         source TEXT NOT NULL DEFAULT '',
         rule TEXT NOT NULL DEFAULT '',
+        metadata_json TEXT NOT NULL DEFAULT '{}',
         created_at_ms INTEGER NOT NULL
     )
     """,
@@ -367,6 +362,18 @@ _DDL_STATEMENTS: tuple[str, ...] = (
         last_result_json TEXT NOT NULL DEFAULT '{}'
     )
     """,
+    """
+    CREATE TABLE IF NOT EXISTS board_pact_git_cursors (
+        pact_path TEXT PRIMARY KEY,
+        file_size INTEGER NOT NULL DEFAULT 0,
+        mtime_ns INTEGER NOT NULL DEFAULT 0,
+        last_trace_index INTEGER NOT NULL DEFAULT 0,
+        last_revision INTEGER NOT NULL DEFAULT 0,
+        ext_cursor_json TEXT,
+        pending_inputs_json TEXT NOT NULL DEFAULT '{}',
+        updated_at_ms INTEGER NOT NULL
+    )
+    """,
 )
 
 
@@ -389,6 +396,21 @@ def _seed_link_kinds(conn: Any, now: float) -> None:
             """,
             (kind, rel_type, inverse, owner_plugin, target_types_json, now, now),
         )
+    # Additive target_types upgrade for existing DBs (e.g. adding "push" to implemented_in).
+    row = conn.execute(
+        "SELECT target_types_json FROM board_link_kinds WHERE kind = 'implemented_in'"
+    ).fetchone()
+    if row is not None:
+        try:
+            existing_types = json.loads(row[0]) if row[0] else []
+        except ValueError:
+            existing_types = []
+        if isinstance(existing_types, list) and "push" not in existing_types:
+            existing_types.append("push")
+            conn.execute(
+                "UPDATE board_link_kinds SET target_types_json = ?, updated_at = ? WHERE kind = 'implemented_in'",
+                (json.dumps(existing_types, ensure_ascii=False), now),
+            )
 
 
 def _extract_owner(item_obj: dict[str, Any]) -> str:
@@ -856,6 +878,55 @@ def repair_board_timestamps(conn: Any) -> int:
     return repaired
 
 
+def backfill_action_item_document_links(conn: Any) -> int:
+    """Idempotently mirror any unmirrored ``action_item_documents`` rows into ``board_links``."""
+    if not (_table_exists(conn, "action_item_documents") and _table_exists(conn, "board_links")):
+        return 0
+    now = time.time()
+    dcols = {row[1] for row in conn.execute("PRAGMA table_info(action_item_documents)").fetchall()}
+    has_created_by = "created_by" in dcols
+    query = (
+        "SELECT id, item_id, kind, target, label, created_at, created_by FROM action_item_documents"
+        if has_created_by
+        else "SELECT id, item_id, kind, target, label, created_at, '' FROM action_item_documents"
+    )
+    inserted = 0
+    for doc_id, item_id, kind, target, label, created_at, created_by in conn.execute(query).fetchall():
+        to_type = "url" if str(kind) == "url" else "document"
+        meta: dict[str, Any] = {
+            "label": str(label or ""),
+            "docKind": str(kind or "file"),
+            "origin": "manual",
+        }
+        if created_by:
+            meta["createdBy"] = str(created_by)
+        doc_ts = coerce_epoch_seconds_required(created_at, now)
+        cur = conn.execute(
+            """
+            INSERT OR IGNORE INTO board_links
+            (id, from_id, to_type, to_ref, to_version, kind, state, metadata_json,
+             revision, created_at, updated_at)
+            VALUES (?, ?, ?, ?, NULL, 'documented_by', 'active', ?, 1, ?, ?)
+            """,
+            (
+                str(doc_id),
+                str(item_id),
+                to_type,
+                str(target),
+                json.dumps(meta, ensure_ascii=False),
+                doc_ts,
+                doc_ts,
+            ),
+        )
+        if cur.rowcount:
+            inserted += 1
+    conn.execute(
+        "INSERT OR REPLACE INTO board_meta (key, value, updated_at) VALUES ('board_v2_doc_links_synced', '1', ?)",
+        (now,),
+    )
+    return inserted
+
+
 def ensure_board_schema(conn: Any) -> None:
     """Create Action Board v2 tables/indexes/triggers and run zero-loss local migration
     inside a single BEGIN IMMEDIATE transaction when not yet applied."""
@@ -871,13 +942,20 @@ def ensure_board_schema(conn: Any) -> None:
         and _table_exists(conn, "board_unattributed_queue")
         and _table_exists(conn, "board_reminder_rate_limit")
         and _table_exists(conn, "board_audit_state")
+        and _table_exists(conn, "board_pact_git_cursors")
     ):
         meta = dict(
             conn.execute(
-                "SELECT key, value FROM board_meta WHERE key IN ('board_v2_migrated', 'board_v2_ts_repaired')"
+                "SELECT key, value FROM board_meta WHERE key IN ('board_v2_migrated', 'board_v2_ts_repaired', 'board_v2_git_provenance', 'board_v2_pact_ext_cursor', 'board_v2_doc_links_synced')"
             ).fetchall()
         )
-        if meta.get("board_v2_migrated") == "1" and meta.get("board_v2_ts_repaired") == "1":
+        if (
+            meta.get("board_v2_migrated") == "1"
+            and meta.get("board_v2_ts_repaired") == "1"
+            and meta.get("board_v2_git_provenance") == "1"
+            and meta.get("board_v2_pact_ext_cursor") == "1"
+            and meta.get("board_v2_doc_links_synced") == "1"
+        ):
             return
 
     in_tx = bool(getattr(conn, "in_transaction", False))
@@ -886,8 +964,30 @@ def ensure_board_schema(conn: Any) -> None:
     try:
         for ddl in _DDL_STATEMENTS:
             conn.execute(ddl)
+        act_cols = {row[1] for row in conn.execute("PRAGMA table_info(board_activity_events)").fetchall()}
+        if "metadata_json" not in act_cols:
+            conn.execute(
+                "ALTER TABLE board_activity_events ADD COLUMN metadata_json TEXT NOT NULL DEFAULT '{}'"
+            )
+        cur_cols = {row[1] for row in conn.execute("PRAGMA table_info(board_pact_git_cursors)").fetchall()}
+        if "ext_cursor_json" not in cur_cols:
+            conn.execute("ALTER TABLE board_pact_git_cursors ADD COLUMN ext_cursor_json TEXT")
+        if "pending_inputs_json" not in cur_cols:
+            conn.execute(
+                "ALTER TABLE board_pact_git_cursors ADD COLUMN pending_inputs_json TEXT NOT NULL DEFAULT '{}'"
+            )
         migrate_legacy_board_schema(conn)
         repair_board_timestamps(conn)
+        backfill_action_item_document_links(conn)
+        now_ts = time.time()
+        conn.execute(
+            "INSERT OR REPLACE INTO board_meta (key, value, updated_at) VALUES ('board_v2_git_provenance', '1', ?)",
+            (now_ts,),
+        )
+        conn.execute(
+            "INSERT OR REPLACE INTO board_meta (key, value, updated_at) VALUES ('board_v2_pact_ext_cursor', '1', ?)",
+            (now_ts,),
+        )
         if not in_tx:
             conn.commit()
     except Exception:

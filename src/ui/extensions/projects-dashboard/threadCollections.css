@@ -1,0 +1,142 @@
+@layer lens-features {
+  .pc-discussions.lens-threads-tab {
+    --thread-paper: color-mix(in srgb, var(--lens-text-primary) 5%, var(--lens-bg-primary));
+    --thread-line: var(--lens-border-subtle);
+    --thread-columns: 6.5em minmax(0,1fr) 8.4em 6.2em 5.3em 1em;
+    grid-template-columns: minmax(0,1fr);
+    gap: 0;
+    padding-block-end: 1.6em;
+  }
+  .pc-discussions > .lens-threads-head { margin: .8em 0 1.5em; align-items: end; }
+  .pc-discussions .lens-threads-head > button { flex: none; }
+  .pc-collections { display: flex; gap: 1em; }
+  .pc-collections button {
+    position: relative; isolation: isolate; display: grid; align-content: center; gap: .35em;
+    cursor: pointer; overflow: hidden; flex: 1; min-width: 0; min-height: clamp(118px,11cqi,238px);
+    border-radius: calc(var(--lens-radius-xl) * 1.4); background: var(--thread-paper);
+    padding: 1.45em; border: 0; text-align: left; font: inherit; color: inherit;
+  }
+  .pc-collections button[aria-pressed=true] { outline: 2px solid var(--lens-project-blue); outline-offset: -2px; }
+  .pc-collections svg {
+    position: absolute; inset: 0; width: 100%; height: 100%; z-index: -1;
+    mask-image: linear-gradient(90deg,transparent,black 87%);
+  }
+  .pc-collections button:hover svg { filter: brightness(1.12); }
+  .pc-collections strong { font-size: clamp(1.42em,2.1cqi,2.25em); font-weight: 650; letter-spacing: -.045em; }
+  .pc-collections button > span { font-size: .94em; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+  .pc-sources,.pc-thread-filters,.pc-thread-authors,.pc-thread-status,.pc-sources header {
+    display: flex; align-items: center; gap: .7em; min-width: 0;
+  }
+  .pc-sources { border-block-end: 1px solid var(--thread-line); padding-block: .5em; gap: .2em; }
+  .pc-sources button,.pc-thread-status button,.pc-thread-filter-toggle,.pc-more-threads {
+    display: inline-flex; align-items: center; gap: .5em; padding: .68em .55em; border: 0;
+    color: inherit; background: transparent; cursor: pointer; font: inherit; border-radius: var(--lens-radius-lg);
+  }
+  .pc-sources > button { font-size: .95em; font-weight: 540; }
+  .pc-sources small { padding: .15em .5em; background: var(--pc-tile); border-radius: var(--lens-radius-md); }
+  .pc-sources svg { width: 1.13em; height: 1.13em; flex: none; }
+  .pc-sources dialog {
+    padding: 0; color: var(--lens-text-primary); background: var(--lens-bg-secondary); border: 1px solid var(--lens-border-default);
+    border-radius: calc(var(--lens-radius-xl) * 1.55); width: min(30em,94vw); margin: auto; font: inherit;
+  }
+  .pc-sources dialog::backdrop { background: color-mix(in srgb,var(--lens-bg-primary) 65%,transparent); backdrop-filter: blur(5px); }
+  .pc-sources dialog > div { padding: 1em; }
+  .pc-sources header { justify-content: space-between; font-size: 1.25em; }
+  .pc-sources label { display: flex; gap: .6em; align-items: center; padding: .7em; background: var(--pc-tile); border-radius: var(--lens-radius-lg); }
+  .pc-sources input { font: inherit; border: 0; color: inherit; background: none; min-width: 0; width: 100%; }
+  .pc-source-options { margin-top: .55em; overflow-y: auto; max-height: 52dvh; overscroll-behavior: contain; }
+  .pc-source-options button { width: 100%; min-height: 3.2em; gap: .85em; }
+  .pc-source-options button span { margin-inline-start: auto; font-variant-numeric: tabular-nums; }
+  .pc-source-options button[aria-pressed=true] { color: var(--lens-project-blue); background: var(--pc-tile); }
+  .pc-thread-filters { margin: 1.15em 0; flex-wrap: wrap; }
+  .pc-thread-status { background: var(--thread-paper); padding: .24em; border-radius: var(--lens-radius-xl); gap: .2em; }
+  .pc-thread-status button { color: var(--lens-text-secondary); padding-inline: .95em; font-size: .95em; }
+  .pc-thread-status small { font-variant-numeric: tabular-nums; }
+  .pc-sources button:hover,.pc-thread-status button:is([aria-pressed=true],:hover),.pc-thread-filter-toggle[aria-expanded=true] {
+    color: var(--lens-text-primary); background: color-mix(in srgb,var(--lens-text-primary) 12%,var(--lens-bg-primary));
+  }
+  .pc-thread-authors { flex-wrap: wrap; margin-bottom: 1em; justify-content: end; }
+  .pc-thread-authors select,.pc-thread-filter-toggle,.pc-discussions .pc-thread-filters .pc-find-thread input {
+    padding: .68em .95em; background: var(--thread-paper); border: 1px solid var(--thread-line);
+    color: inherit; border-radius: var(--lens-radius-lg); font-size: .95em; height: 2.85em; margin: 0; max-width: 100%;
+  }
+  .pc-thread-authors option { background: var(--lens-bg-secondary); }
+  .pc-thread-filters .pc-find-thread { width: clamp(13em,23cqi,27em); margin-left: auto; min-width: 0; }
+  .pc-discussions .pc-thread-filters .pc-find-thread input { padding-inline-start: 2.6em; }
+  .pc-thread-filters .pc-find-thread svg { z-index: 1; }
+  .pc-discussions[data-reading=false] .pc-thread-grid { display: block; }
+  .pc-thread-grid { align-items: start; }
+  .pc-discussion-rows { list-style: none; padding: 0; margin: 0; background: var(--thread-paper); border-radius: var(--lens-radius-xl); }
+  .pc-discussion-columns,.pc-discussion-row {
+    display: grid; grid-template-columns: var(--thread-columns); align-items: center; gap: .95em; padding: 1em 1.3em;
+  }
+  .pc-discussion-columns { background: var(--pc-tile); color: var(--lens-text-secondary); border-radius: var(--lens-radius-xl) var(--lens-radius-xl) 0 0; }
+  .pc-discussion-columns span { font-size: .91em; }
+  .pc-discussion-row { position: relative; }
+  .pc-discussion-row > span[id] { justify-self: center; }
+  .pc-discussion-row + .pc-discussion-row { border-block-start: 1px solid var(--thread-line); }
+  .pc-discussion-row:hover { background: var(--pc-tile); }
+  .pc-discussion-row[data-open=true] {
+    background: color-mix(in srgb,var(--lens-project-blue) 11%,transparent);
+    box-shadow: inset 3px 0 var(--lens-project-blue);
+  }
+  .pc-discussion-ref { color: var(--lens-project-blue); z-index: 1; font-size: .92em; font-weight: 570; }
+  .pc-discussion-ref :is(button,span) { display: inline-flex; align-items: center; gap: .42em; }
+  .pc-discussion-row[data-source=decision] .pc-discussion-ref { color: var(--lens-project-orange); }
+  .pc-discussion-ref button,.pc-discussion-toggle {
+    border: 0; padding: 0; background: transparent; font: inherit; color: inherit; cursor: pointer; text-align: start;
+  }
+  .pc-discussion-toggle { display: grid; gap: .34em; grid-template-columns: minmax(0,1fr); }
+  .pc-discussion-toggle::after { content: ""; position: absolute; inset: 0; }
+  .pc-discussion-toggle strong { font-weight: 570; font-size: 1.04em; letter-spacing: -.018em; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+  .pc-discussion-toggle span,.pc-thread-people .person span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .pc-discussion-toggle span,.pc-thread-location,.pc-discussion-row time,.pc-discussion-row > svg { font-size: .92em; color: var(--lens-text-secondary); }
+  .pc-discussion-row time { grid-column: 5; font-variant-numeric: tabular-nums; }
+  .pc-discussion-row > svg { grid-column: 6; }
+  .pc-discussion-row > * { min-width: 0; }
+  .pc-discussion-row .lens-comments-discussion-mark { padding: 0; font-size: .92em; }
+  .pc-discussion-row .lens-comments-discussion-mark > :not(svg) { display: none; }
+  .pc-discussion-row .lens-comments-discussion-mark > svg { width: 1.05em; height: 1.05em; }
+  .pc-more-threads { width: 100%; justify-content: center; color: var(--lens-project-blue); }
+  .pc-thread-detail { padding: 1.45em; background: var(--thread-paper); border-radius: var(--lens-radius-xl); }
+  .pc-discussions[data-reading=true] .pc-thread-list { max-height: 75dvh; overflow-y: auto; overscroll-behavior: contain; }
+  .pc-discussions[data-reading=true] .pc-discussion-columns,.pc-discussions[data-reading=true] .pc-discussion-row > svg { display: none; }
+  .pc-discussions[data-reading=true] .pc-discussion-row { display: flex; flex-wrap: wrap; gap: .64em; padding: 1em; }
+  .pc-discussions[data-reading=true] .pc-discussion-toggle { width: 100%; order: 2; }
+  .pc-discussions[data-reading=true] .pc-thread-people { max-width: 100%; }
+  .pc-discussions[data-reading=true] .pc-discussion-row > span[id] { margin-left: auto; }
+  @container projects-dashboard (max-width: 850px) {
+    .pc-thread-status { width: 100%; }
+    .pc-thread-status button { flex: 1; justify-content: center; padding-inline: .25em; }
+    .pc-thread-filters .pc-find-thread { flex: 1; }
+    .pc-collections button { padding: .9em; align-content: end; }
+    .pc-collections svg { mask-image: linear-gradient(0deg,transparent,black 95%); }
+    .pc-discussion-columns,.pc-discussion-row > svg { display: none; }
+    .pc-discussion-row { display: flex; flex-wrap: wrap; gap: .65em; padding: 1em; }
+    .pc-discussion-row > span[id] { margin-left: auto; }
+    .pc-discussion-toggle { width: 100%; order: 2; }
+  }
+  @container projects-dashboard (max-width: 740px) {
+    .pc-discussions[data-reading=true] > :is(header,.pc-collections,.pc-sources,.pc-thread-filters,.pc-thread-authors) { display: none; }
+    .pc-collections { gap: .55em; }
+    .pc-collections button { padding: .8em; }
+    .pc-collections:has(> :nth-child(3)) svg {
+      width: max(100%,260px); height: 82px; left: auto; right: min(0px,calc(50% - 85px));
+      mask-image: linear-gradient(0deg,transparent,black 45%);
+    }
+    .pc-collections strong { font-size: 1.15em; }
+    .pc-collections button > span { font-size: .85em; }
+    .pc-thread-detail { padding: 1.05em; }
+  }
+  @container projects-dashboard (max-width: 530px) {
+    .pc-discussions .lens-threads-head > div { flex-basis: auto; }
+    .pc-discussions .lens-threads-head { gap: .5em; }
+    .pc-discussions .lens-threads-head > button { font-size: .9em; padding: .7em .78em; }
+    .pc-discussions .lens-threads-head p { font-size: .9em; }
+    .pc-sources dialog { width: 100%; max-width: 100%; margin: auto 0 0; border-radius: var(--lens-radius-xl) var(--lens-radius-xl) 0 0; }
+    .pc-collections:has(> :nth-child(3)) button { padding: .55em; }
+    .pc-collections:has(> :nth-child(3)) strong { font-size: .99em; }
+    .pc-collections:has(> :nth-child(3)) button > span > span { display: none; }
+    .pc-thread-status button { font-size: .89em; gap: .35em; }
+  }
+}

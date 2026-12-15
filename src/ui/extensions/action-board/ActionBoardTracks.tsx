@@ -1,6 +1,7 @@
 import { useLayoutEffect, useRef, useState, type FormEvent } from "react";
 import { Button, Disclosure, Input, Meter, Textarea } from "@/ui/design/primitives";
 import { ConfirmDialog, TabStrip } from "@/ui/design/patterns";
+import { humanErrorMessage } from "@/lib/humanErrors";
 import type { ActionTrack } from "@/runtime/types/projects";
 import {
   trackProgress,
@@ -15,11 +16,7 @@ import { keepActiveTabInView, markEdges } from "./actionBoardTrackStrip";
 type TracksApi = Pick<ActionBoardTracks, "create" | "update" | "reorder" | "remove" | "status">;
 
 function message(error: unknown): string {
-  const raw = error instanceof Error && error.message ? error.message : String(error || "unknown error");
-  return raw
-    .replace(/^Error invoking remote method '[^']*':\s*/, "")
-    .replace(/^[A-Za-z]*Error:\s*/, "")
-    .replace(/^[a-z_]+\.[a-z_]+:\s*/, "");
+  return humanErrorMessage(error, "Something went wrong. Please try again.");
 }
 
 /** One opening of a track editor: its id, text, edit revision and newest submit. */

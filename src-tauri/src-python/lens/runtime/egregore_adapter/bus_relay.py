@@ -99,6 +99,26 @@ class BusRelay:
 
         def _handler(event: Any) -> None:
             try:
+                kind = str(getattr(event, "kind", "") or "")
+                if kind in ("control.request", "control.resolved"):
+                    from lens.bus.core_events import publish_core
+                    from lens.json_safety import to_jsonable
+
+                    raw_payload = to_jsonable(getattr(event, "payload", None))
+                    if isinstance(raw_payload, dict):
+                        req_id = str(
+                            raw_payload.get("requestId")
+                            or raw_payload.get("request_id")
+                            or raw_payload.get("id")
+                            or "control"
+                        )[:256]
+                        publish_core(
+                            "lens.core/controls",
+                            kind,
+                            {**raw_payload, "requestId": req_id},
+                            by="lens.controls",
+                        )
+                        return
                 project_fact(event, state_manager.get_scaffold_state, emitter.emit)
             except Exception:
                 logger.debug("[bus_relay] project failed", exc_info=True)

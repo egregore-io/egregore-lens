@@ -1,0 +1,248 @@
+@layer lens-features {
+  .lens-rail-merged:has(.lens-ws-body) {
+    padding: 0;
+    background: linear-gradient(
+      to bottom,
+      color-mix(in srgb, var(--lens-text-primary) 3%, transparent),
+      transparent 28%
+    );
+    container-type: inline-size;
+  }
+  .lens-rail-merged:has(.lens-ws-body) .lens-rl-head {
+    padding: 14px 17px 12px 24px;
+    gap: 6px;
+    border: none;
+  }
+  .lens-rl-head strong {
+    font-weight: 550;
+    flex: 1;
+    margin-left: 6px;
+    font-size: 16px;
+    letter-spacing: -0.03em;
+  }
+  .lens-ws-title,
+  .lens-ws-bar,
+  .lens-ws-tab,
+  .lens-ws-title button,
+  .lens-ws-bar button {
+    display: flex;
+    align-items: center;
+    min-width: 0;
+  }
+  .lens-ws-title {
+    flex: none;
+    padding: 12px 20px 16px 23px;
+    gap: 6px;
+  }
+  .lens-ws-title strong {
+    flex: 1;
+    font-weight: 550;
+    font-size: clamp(19px, 8cqi, 26px);
+    letter-spacing: -0.045em;
+    line-height: 1.3;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .lens-ws-title button,
+  .lens-ws-bar button {
+    background: transparent;
+    border: 0;
+    padding: 0 8px;
+    color: var(--lens-text-secondary);
+    height: 31px;
+    justify-content: center;
+    gap: 6px;
+    font-size: 12px;
+    cursor: pointer;
+    border-radius: 18px;
+  }
+  .lens-ws-title button {
+    background: color-mix(in srgb, var(--lens-text-primary) 6%, transparent);
+    border: 1px solid var(--lens-border-subtle);
+  }
+  .lens-ws-title button:first-of-type {
+    padding-inline: 10px;
+  }
+  .lens-ws-title button:hover,
+  .lens-ws-bar button:hover,
+  .lens-ws-tab:hover,
+  .lens-ws-follow[aria-pressed="true"] {
+    background: color-mix(in srgb, var(--lens-text-primary) 9%, transparent);
+    color: var(--lens-text-primary);
+  }
+  .lens-ws-title svg,
+  .lens-ws-bar svg {
+    width: 14px;
+    height: 14px;
+    stroke-width: 1.6;
+  }
+  .lens-ws-body {
+    flex: 1;
+    min-height: 0;
+    overflow: auto;
+    scrollbar-width: thin;
+    padding: 0 15px;
+    overscroll-behavior: contain;
+  }
+  .lens-ws-body:has(
+    > .lens-rail-domain-panel,
+    > .lens-ws-companion[data-kind="files"]
+  ) {
+    display: flex;
+    flex-direction: column;
+    padding-inline: 6px;
+  }
+  .lens-ws-companion[data-kind="files"] {
+    height: 100%;
+    min-height: 0;
+  }
+  .lens-ws-companion[data-kind="contents"] button {
+    display: block;
+    width: 100%;
+    border: none;
+    background: transparent;
+    padding-block: 9px;
+    text-align: left;
+    font-size: 14px;
+    color: var(--lens-text-secondary);
+    border-radius: 9px;
+    overflow-wrap: anywhere;
+  }
+  .lens-ws-companion[data-kind="contents"] button:is([aria-current], :hover) {
+    color: var(--lens-text-primary);
+    background: color-mix(in srgb, var(--lens-text-primary) 7%, transparent);
+  }
+  .lens-ws-section {
+    margin-bottom: 20px;
+  }
+  .lens-ws-section .lens-rail-domain-panel {
+    overflow: visible;
+  }
+  .lens-ws-bar {
+    margin-bottom: 4px;
+  }
+  .lens-ws-bar button {
+    color: color-mix(in srgb, var(--lens-text-primary) 70%, transparent);
+    font-size: 13px;
+    font-weight: 500;
+  }
+  .lens-ws-bar button:first-child svg {
+    width: 12px;
+  }
+  .lens-ws-bar button[aria-expanded="false"] svg {
+    transform: rotate(-90deg);
+  }
+  .lens-ws-bar span {
+    flex: 1;
+    height: 1px;
+    background: var(--lens-border-subtle);
+    margin-left: 12%;
+  }
+  .lens-ws-tab {
+    position: relative;
+    width: 100%;
+    padding: 0 10px;
+    gap: 12px;
+    min-height: 42px;
+    border: 0;
+    background: transparent;
+    color: var(--lens-text-primary);
+    text-align: left;
+    font-size: 14px;
+    font-weight: 500;
+    border-radius: 11px;
+    cursor: pointer;
+  }
+  .lens-ws-tab span {
+    flex: 1;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+  }
+  .lens-ws-tab svg {
+    width: 16px;
+    height: 16px;
+    stroke-width: 1.65;
+  }
+  .lens-ws-tab[aria-current] {
+    background: color-mix(in srgb, var(--lens-text-primary) 7%, transparent);
+    --mark: color-mix(in srgb, var(--lens-text-muted) 90%, var(--lens-accent));
+  }
+  .lens-ws-tab[aria-current] svg {
+    color: color-mix(
+      in srgb,
+      var(--lens-text-secondary) 88%,
+      var(--lens-accent)
+    );
+  }
+  .lens-ws-tab[aria-current]::before,
+  .lens-ws-tab i {
+    content: "";
+    position: absolute;
+    left: -8px;
+    width: 3px;
+    height: 19px;
+    background: var(--mark);
+    border-radius: 4px;
+  }
+  .lens-ws-tab i {
+    position: static;
+    width: 2px;
+    height: 14px;
+    margin-right: 6px;
+  }
+  .lens-ws-tab i::after {
+    display: block;
+    content: "";
+    height: 8px;
+    margin-top: 3px;
+    box-shadow:
+      4px 0 var(--mark),
+      -4px 0 var(--mark);
+  }
+  .lens-ws-empty {
+    display: block;
+    padding: 10px;
+    color: var(--lens-text-muted);
+    font-size: 13px;
+  }
+  .lens-rail-merged .lens-rl-foot:has(.lens-rl-foot-row) {
+    flex-direction: row;
+    align-items: center;
+    margin: 0;
+    background: none;
+    border: 0;
+    padding: 6px 16px;
+  }
+  .lens-rl-foot .lens-rl-footer-plugins {
+    flex: 1;
+    min-width: 0;
+  }
+  .lens-rl-foot .lens-rl-foot-row {
+    margin-left: auto;
+    flex: none;
+  }
+  .lens-rl-foot-row .lens-rl-row :is(span, kbd) {
+    display: none;
+  }
+  .lens-ws-launcher {
+    width: min(265px, 90vw);
+    max-height: min(70vh, var(--radix-popover-content-available-height));
+    overflow: auto;
+  }
+  @media (pointer: coarse) {
+    .lens-ws-title button,
+    .lens-ws-bar button,
+    .lens-ws-tab {
+      min-height: 42px;
+    }
+    .lens-ws-bar button:last-child {
+      min-width: 42px;
+    }
+  }
+}
+.lens-ws-tab small {
+  color: var(--lens-text-muted);
+  font-size: 11px;
+}

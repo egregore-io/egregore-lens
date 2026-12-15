@@ -8,6 +8,7 @@ import {
   nerveContributors,
   nerveContributorsLine,
   nerveDocOwner,
+  nerveByline,
   nerveSectionOfDoc,
   groupProjectDocs,
   groupsFromProjectDocRecord,
@@ -191,6 +192,15 @@ describe("Nerve Center sections (C-033 to C-038)", () => {
     const shared = doc({ slug: "s", path: "/s.md", updated_at: 5 });
     const flat = flattenNerveDocs([[shared, doc({ slug: "old", path: "/old.md", updated_at: 1 })], [shared], null]);
     expect(flat.map((entry) => entry.slug)).toEqual(["s", "old"]);
+  });
+
+  it("excludes report generators and distinguishes the writer from the file owner", () => {
+    const report = doc({ owner: "impeccable", metadata: { source: "impeccable" }, contributors: ["Impeccable"] });
+    const plan = doc({ last_author: "nel", contributors: ["Nel", "Bravo", "Unknown", "triage"], page_owner: "triage", page_owner_source: "record" });
+    expect(nerveByline(report)).toBeNull();
+    expect(nerveDocOwner(report)).toBeNull();
+    expect(nerveByline(plan)).toBe("nel");
+    expect(nerveContributors([report, plan])).toEqual(["nel", "Bravo", "triage"]);
   });
 
   it("says who writes here from owners and authors, most recent first (past writers wait for history)", () => {

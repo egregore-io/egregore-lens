@@ -134,6 +134,16 @@ export const createProjectPage: ProjectsRuntime["createPage"] = (...args) =>
   getLensRuntime().projects.createPage(...args);
 export const listProjectPageReads: ProjectsRuntime["listPageReads"] = (...args) =>
   getLensRuntime().projects.listPageReads(...args);
+export const readProjectKnowledge: ProjectsRuntime["readProjectKnowledge"] = (...args) =>
+  getLensRuntime().projects.readProjectKnowledge(...args);
+export const reviewProjectKnowledge: ProjectsRuntime["reviewProjectKnowledge"] = (...args) =>
+  getLensRuntime().projects.reviewProjectKnowledge(...args);
+export const readProjectPageCoverage: ProjectsRuntime["readPageCoverage"] = (...args) =>
+  getLensRuntime().projects.readPageCoverage(...args);
+export const readProjectPageReview: ProjectsRuntime["readPageReview"] = (...args) =>
+  getLensRuntime().projects.readPageReview(...args);
+export const approveProjectPage: ProjectsRuntime["approvePage"] = (...args) =>
+  getLensRuntime().projects.approvePage(...args);
 export const markProjectPageRead: ProjectsRuntime["markPageRead"] = (...args) =>
   getLensRuntime().projects.markPageRead(...args);
 /** Resolve only the requested project's records and their events on the same runtime.
@@ -164,6 +174,10 @@ export function usePageRulingsReader() {
     return result;
   }, [items]);
 }
+export const resolveProjectCommits: ProjectsRuntime["resolveCommits"] = (...args) =>
+  getLensRuntime().projects.resolveCommits(...args);
+export const readProjectCommit: ProjectsRuntime["readCommit"] = (...args) =>
+  getLensRuntime().projects.readCommit(...args);
 export const readProjectPageHistory: ProjectsRuntime["pageHistory"] = (...args) =>
   getLensRuntime().projects.pageHistory(...args);
 export const readProjectPageDiff: ProjectsRuntime["pageDiff"] = (...args) =>

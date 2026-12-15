@@ -55,7 +55,12 @@ function link(id: string, overrides: Partial<ProjectRuntimeLink> = {}): ProjectR
 function provider(
   id = "lens.nexus",
   send = vi.fn(async () => ({ status: "accepted" as const, messageId: "m_1" })),
-  rows = (links: readonly ProjectIntegrationRuntimeLink[]) =>
+  rows: (links: readonly ProjectIntegrationRuntimeLink[]) => Array<{
+    linkId: string;
+    label: string;
+    state: "online" | "offline" | "unavailable" | "unresolved";
+    agentId?: string;
+  }> = (links) =>
     links.map((item) => ({ linkId: item.id, label: `live-${item.target_id}`, state: "online" as const })),
 ) {
   return {
@@ -87,7 +92,7 @@ beforeEach(() => {
 
 afterEach(cleanup);
 
-function renderDelivery(props: { projectId: string | null; assigneeId?: string | null }) {
+function renderDelivery(props: Parameters<typeof useProjectCommentDelivery>[0]) {
   return renderHook((current: typeof props) => useProjectCommentDelivery(current), { initialProps: props });
 }
 
@@ -145,7 +150,21 @@ describe("useProjectCommentDelivery", () => {
     expect(result.current!.storedRecipientLabel?.({ ...recipient, source: "another-gateway" })).toBeNull();
   });
 
-  it("makes a task's assignee its owner only by its exact agent id, never by a name", async () => {
+  it("routes a decision to the requesting agent and never substitutes the manager for a missing or non-agent request", async () => {
+    registry.integrations = [provider().entry];
+    runtimeStub.get.mockResolvedValue({ project: { id: "p1" }, runtime_links: [link("t"), link("b")] });
+    const request = (id: string, kind = "agent") => ({ projectId: "p1", decisionAsker: { kind, id } });
+    const { result, rerender } = renderDelivery(request("a_b"));
+    await waitFor(() => expect(result.current?.ownerLinkId).toBe("b"));
+    rerender(request("a_t"));
+    expect(result.current?.ownerLinkId).toBe("t");
+    rerender(request("live-a_b"));
+    expect(result.current?.ownerLinkId).toBe("b");
+    rerender(request("a_b", "person"));
+    expect(result.current?.ownerLinkId).toBeNull();
+  });
+
+  it("matches exact agent id, resolves unique legacy live names, and rejects whitespace or stale explicit ids", async () => {
     registry.integrations = [provider().entry];
     runtimeStub.get.mockResolvedValue({ project: { id: "p1" }, runtime_links: [link("t"), link("b")] });
     const { result, rerender } = renderDelivery({ projectId: "p1", assigneeId: "a_b" });
@@ -153,13 +172,15 @@ describe("useProjectCommentDelivery", () => {
     expect(result.current!.ownerLinkId).toBe("b");
     rerender({ projectId: "p1", assigneeId: " a_b " });
     expect(result.current!.ownerLinkId).toBeNull();
-    rerender({ projectId: "p1", assigneeId: "live-a_b" });
+    rerender({ projectId: "p1", assigneeId: "a_gone" });
     expect(result.current!.ownerLinkId).toBeNull();
+    rerender({ projectId: "p1", assigneeId: "live-a_b" });
+    expect(result.current!.ownerLinkId).toBe("b");
     rerender({ projectId: "p1", assigneeId: "" });
     expect(result.current!.ownerLinkId).toBeNull();
   });
 
-  it("matches the owner only by its exact unambiguous target id, never by a name or duplicate; the asker is no input", async () => {
+  it("matches exact unambiguous ids, fails closed on duplicates, and resolves unique legacy names", async () => {
     registry.integrations = [provider().entry];
     runtimeStub.get.mockResolvedValue({
       project: { id: "p1" },
@@ -177,8 +198,10 @@ describe("useProjectCommentDelivery", () => {
     rerender({ projectId: "p1", assigneeId: " a_b " });
     expect(result.current!.ownerLinkId).toBeNull();
     rerender({ projectId: "p1", assigneeId: "live-a_b" });
-    expect(result.current!.ownerLinkId).toBeNull();
+    expect(result.current!.ownerLinkId).toBe("b");
     rerender({ projectId: "p1", assigneeId: "a_dup" });
+    expect(result.current!.ownerLinkId).toBeNull();
+    rerender({ projectId: "p1", assigneeId: "live-a_dup" });
     expect(result.current!.ownerLinkId).toBeNull();
     rerender({ projectId: "p1", assigneeId: "" });
     expect(result.current!.ownerLinkId).toBeNull();
@@ -366,7 +389,7 @@ describe("useProjectCommentDelivery", () => {
     });
   });
 
-  it("review a legacy name is not an exact owner on a projectless task", async () => {
+  it("resolves legacy name owners uniquely on live roster, while stale explicit ids never retarget to namesakes", async () => {
     const nexus = provider();
     (nexus.entry.integration.commentDelivery as Record<string, unknown>).fileOwners = {
       getSnapshot: () => [
@@ -383,10 +406,60 @@ describe("useProjectCommentDelivery", () => {
     const replacement = result.current!.rosterTargets![0]!;
     expect(result.current?.ownerLinkId).toBe(replacement.linkId);
 
-    // Same roster, but only a legacy display name on the ticket: no owner.
+    // Legacy name-only owner resolves uniquely to the live agent.
     rerender({ projectId: null, assigneeId: "triage" });
-    expect(result.current?.rosterTargets).toHaveLength(1);
+    expect(result.current?.ownerLinkId).toBe(replacement.linkId);
+
+    // Explicit stale agent id NEVER retargets to a different agent sharing the name.
+    rerender({ projectId: null, assigneeId: "a_triage_old" });
     expect(result.current?.ownerLinkId).toBeNull();
+  });
+
+  it("decisionAsker resolves headed unlinked roster agents and legacy name owners even inside a project", async () => {
+    const nexus = provider("lens.nexus", undefined, (links) =>
+      links.map((item) => ({
+        linkId: item.id,
+        label: String(item.metadata?.label ?? item.target_id),
+        state: item.target_id === "a_s_rover_stale" ? ("unavailable" as const) : ("online" as const),
+      })),
+    );
+    (nexus.entry.integration.commentDelivery as Record<string, unknown>).fileOwners = {
+      getSnapshot: () => [
+        { gatewayUrl: "http://127.0.0.1:4100", agentId: "agt_rover_headed", node: null, label: "rover", state: "online" },
+        { gatewayUrl: "http://127.0.0.1:4100", agentId: "a_s_runner_headed", node: null, label: "runner", state: "online" },
+      ],
+      subscribe: () => () => undefined,
+      refresh: async () => undefined,
+      send: vi.fn(async () => ({ status: "accepted" as const, messageId: "m_headed" })),
+    };
+    registry.integrations = [nexus.entry];
+    runtimeStub.get.mockResolvedValue({
+      project: { id: "p1" },
+      runtime_links: [
+        link("l-triage", { target_id: "a_s_triage", metadata: { label: "triage" } }),
+        // Stale unavailable link for rover must not shadow live rover in rosterTargets.
+        link("l-rover-stale", { target_id: "a_s_rover_stale", metadata: { label: "rover" } }),
+      ],
+    });
+
+    const { result, rerender } = renderDelivery({
+      projectId: "p1",
+      decisionAsker: { kind: "agent", id: "rover" },
+    });
+    await waitFor(() => expect(result.current?.rosterTargets?.length).toBe(2));
+    const reviewerRoster = result.current!.rosterTargets!.find((t) => t.direct?.agentId === "agt_rover_headed")!;
+    expect(result.current!.ownerLinkId).toBe(reviewerRoster.linkId);
+    expect(resolveCommentRecipients(result.current, "what is this? @triage").recipients.map((r) => r.target.label))
+      .toEqual(["rover", "triage"]);
+
+    // Unlinked headed agent resolved by exact durable id inside a project too.
+    rerender({ projectId: "p1", decisionAsker: { kind: "agent", id: "a_s_runner_headed" } });
+    const maintainerRoster = result.current!.rosterTargets!.find((t) => t.direct?.agentId === "a_s_runner_headed")!;
+    expect(result.current!.ownerLinkId).toBe(maintainerRoster.linkId);
+
+    // Explicit stale id still fails closed.
+    rerender({ projectId: "p1", decisionAsker: { kind: "agent", id: "a_s_nonexistent" } });
+    expect(result.current!.ownerLinkId).toBeNull();
   });
 
   it("heals a stale runtime link once when a Fleet row resolves to a relaunched agentId", async () => {

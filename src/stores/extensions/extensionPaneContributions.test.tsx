@@ -132,6 +132,7 @@ describe("extension pane contributions", () => {
         "preferredChrome",
         "preferredSlot",
         "presentation",
+        "railBehavior",
         "regionClaim",
         "restorableParams",
       ].sort(),

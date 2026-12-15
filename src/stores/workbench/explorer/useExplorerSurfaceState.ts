@@ -17,7 +17,6 @@ import type {
   ContextScopeBinding,
   ContextScopeSnapshot,
 } from "@/ui/workbench/protocol/contextScopeBinding";
-import { hasFileManagerOpenPath } from "@/lib/fileManagerContextPaths";
 import {
   addsTransportTruncation,
   countTransportTruncationMarkers,
@@ -61,6 +60,7 @@ type FileManagerTreeState = {
 
 export type ExternalFileOpenOptions = {
   commentThreadRef?: string;
+  line?: number;
   nonce?: number;
   alreadyOpen?: boolean;
 };
@@ -392,7 +392,7 @@ export function useExplorerSurfaceState(input?: ExplorerSurfaceStateInput) {
       try {
         // View only — browsing a file in the tree must NOT sync it into the
         // model's context. Syncing is the deliberate right-click lever
-        // (syncFileToContext). Viewing ≠ syncing.
+        // Viewing never syncs a file into agent context.
         const file = await readSelected(
           node.path,
           treeResult?.working_dir ?? treeResult?.active_directory ?? null,
@@ -505,12 +505,14 @@ export function useExplorerSurfaceState(input?: ExplorerSurfaceStateInput) {
     // If this Files seat is already showing this exact file (and not in an
     // error state or on the blank new-file tab), revealing it must NOT advance
     // `fileVisit` — advancing `fileVisit` discards active binary staging.
-    const openOptions: ExternalFileOpenOptions | undefined = openRequest.commentThreadRef
-      ? {
-          commentThreadRef: openRequest.commentThreadRef,
-          nonce: openRequest.nonce,
-        }
-      : undefined;
+    const openOptions: ExternalFileOpenOptions | undefined =
+      openRequest.commentThreadRef || openRequest.line
+        ? {
+            ...(openRequest.commentThreadRef ? { commentThreadRef: openRequest.commentThreadRef } : {}),
+            ...(openRequest.line ? { line: openRequest.line } : {}),
+            nonce: openRequest.nonce,
+          }
+        : undefined;
     if (
       !newFileTabActiveRef.current &&
       !fileErrorRef.current &&
@@ -986,34 +988,6 @@ export function useExplorerSurfaceState(input?: ExplorerSurfaceStateInput) {
     setTreeOpen(!readFilesSurfaceState(binding.instanceState).treeOpen);
   }, [binding.instanceState, setTreeOpen]);
 
-  const syncFileToContext = useCallback(
-    async (path: string) => {
-      // Deliberate sync: add this file to the model's context (the file_manager
-      // open set). No-op if already synced. The ONLY place an invoke belongs in
-      // this surface — viewing/browsing never syncs.
-      if (hasFileManagerOpenPath(contextOpenPathsRef.current, path)) return;
-      const sessionAtStart = sessionIdRef.current;
-      await runUserAction(
-        () => fileManagerControl.invoke("read", { path }),
-        {
-          area: "explorer",
-          action: "file.sync",
-          details: { path },
-          message: "Could not sync file into context.",
-          sessionId,
-          target: { kind: "file", id: path },
-          toast: false,
-          setError: (message) => {
-            if (paneAliveRef.current && sessionIdRef.current === sessionAtStart) {
-              showToast({ kind: "error", message });
-            }
-          },
-        },
-      );
-    },
-    [fileManagerControl, sessionId],
-  );
-
   const removeFileFromContext = useCallback(
     async (path: string) => {
       const sessionAtStart = sessionIdRef.current;
@@ -1121,7 +1095,6 @@ export function useExplorerSurfaceState(input?: ExplorerSurfaceStateInput) {
     sessionId,
     setTreeOpen,
     syncedPaths: contextOpenPaths,
-    syncFileToContext,
     tree: treeResult?.tree ?? null,
     treeError,
     treeLoading,

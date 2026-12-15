@@ -49,6 +49,7 @@ describe("core comments boundary", () => {
       .filter(Boolean);
     expect(names).toEqual([
       "CommentThreads",
+      "ReadOnlyCommentThreads",
       "DecisionDiscussion",
       "TaskDiscussionMark",
       "TaskDiscussionSummaries",
@@ -58,9 +59,36 @@ describe("core comments boundary", () => {
       // The Action Board list's talk column and Needs you (Owner 2026-11-25): read-only summaries and seen state.
       "useTaskDiscussionSummaryMap",
       "useTaskDiscussionUnread",
+      // Nerve Center page comments (iteration 6, A4) and voice/mention controls through the same door.
+      "canSend",
+      "sendComment",
+      "resolveCommentRecipients",
+      "allTargetsOf",
+      "FileChangeLog",
+      "FileCommentPanel",
+      "FileOwnerChip",
+      "FileOwnershipBar",
+      "formatOwnerDisplay",
+      "HUMAN_OWNER_OWNER",
+      "resolveOwnerTarget",
+      "useFileComments",
+      "useFileOwnership",
+      "blockForLine",
+      "blockPlacement",
+      "selectionPlacement",
+      "sourceLines",
+      "threadInBlock",
+      "useCommentVoice",
+      "useRuntimeCommentsPort",
+      "type CommentMentionControl",
       "type CommentRange",
       "type CommentSubjectInput",
       "type CommentThreadsProps",
+      "type FileCommentFocus",
+      "type FileCommentMark",
+      "type FileCommentsState",
+      "type FileOwnershipController",
+      "type SourceBlock",
     ]);
     expect(host).not.toMatch(/export\s*\*\s*from\s*["'][^"']*comments/);
     const actionBoard = readdirSync(join(ROOT, "src/ui/extensions/action-board"))

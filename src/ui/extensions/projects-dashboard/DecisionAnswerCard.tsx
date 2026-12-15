@@ -1,9 +1,9 @@
 import { DecisionNotificationMark } from "./DecisionNotificationMark";
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from "react";
-import { Star, X } from "lucide-react";
+import { Check, MessageSquarePlus, PenLine, Star, X } from "lucide-react";
 import { Button, Identicon } from "@/ui/design/primitives";
 import { formatRelativeTime } from "@/ui/design/utils/relativeTime";
-import { PeekFor, TicketChip } from "@/ui/extensions/host";
+import { humanDecisionAskerLabel, PeekFor, ReferenceText, TicketChip, useTicketOwnerDisplay } from "@/ui/extensions/host";
 import "./DecisionPage.css";
 import {
   fullTime,
@@ -97,6 +97,7 @@ export function DecisionOrigins({
  * recorded or sent before it is.
  */
 export function DecisionAnswerCard({
+  embedded = false,
   decision,
   baseId,
   answer,
@@ -107,6 +108,7 @@ export function DecisionAnswerCard({
   origins,
   onOpenOrigin,
 }: {
+  embedded?: boolean;
   decision: AdmittedDecision;
   baseId: string;
   answer: (
@@ -130,7 +132,8 @@ export function DecisionAnswerCard({
   const ticket = decision.linkedTicketId && refs?.get(decision.linkedTicketId);
   const titleId = `${baseId}-${decision.id}-title`;
   const [picked, setPicked] = useState<string | null>(null);
-  const [mode, setMode] = useState<Mode>("approve");
+  const initialMode = embedded && !decision.options.length ? "change" : "approve";
+  const [mode, setMode] = useState<Mode>(initialMode);
   const [note, setNote] = useState("");
   // Under Approve the box is opened on request ("Add a note"); Discuss and Change always show it.
   const [noteOpen, setNoteOpen] = useState(false);
@@ -165,10 +168,10 @@ export function DecisionAnswerCard({
   /** After a send: the card as it starts, Approve chosen and nothing picked. */
   const reset = useCallback(() => {
     setPicked(null);
-    setMode("approve");
+    setMode(initialMode);
     setNote("");
     setNoteOpen(false);
-  }, []);
+  }, [initialMode]);
 
   const go = useCallback(async () => {
     if (running.current) return;
@@ -235,7 +238,19 @@ export function DecisionAnswerCard({
       // The agent is told once the store has recorded the answer and before
       // the lists are read again, while this card (and its thread) is still
       // here: telling it after the card has left the list would be cut off.
-      let notice: DecisionNotice = { tone: "done", text: `${decision.ref} recorded. No agent to tell.` };
+      let notice: DecisionNotice = sender?.outcomeUnreachableReason
+        ? {
+            tone: "done",
+            text: embedded
+              ? `Saved without notification · ${sender.outcomeUnreachableReason}`
+              : `${decision.ref} recorded. Not sent: ${sender.outcomeUnreachableReason}`,
+          }
+        : {
+            tone: "done",
+            text: embedded
+              ? "Saved without notification · No linked recipient"
+              : `${decision.ref} recorded. No agent to tell.`,
+          };
       const outcome = await answer(decision, given, async () => {
         // Nobody to tell at the click: record only. Never a send, a thread or a registration.
         if (!clicked) return;
@@ -245,7 +260,7 @@ export function DecisionAnswerCard({
             recipientKey: clicked.key, purpose: "outcome", revision: decision.revision + 1,
           }); } catch { told = {ok:false as const, message:"Notification unavailable"}; }
           return told.ok
-            ? { tone: "done", text: `${decision.ref} recorded and accepted by the bus for ${clicked.recipient}.` }
+            ? { tone: "done", text: embedded ? "Sent to @" + clicked.recipient : `${decision.ref} recorded and sent to ${clicked.recipient}.` }
             : { tone: "done", text: `${decision.ref} recorded.`, notification: {detail: told.message, retry:tell} };
         };
         notice = await tell();
@@ -266,7 +281,7 @@ export function DecisionAnswerCard({
       running.current = false;
       setBusy(false);
     }
-  }, [answer, decision, mode, note, onRecorded, picked, recipient, recommended, reset, sender]);
+  }, [answer, decision, embedded, mode, note, onRecorded, picked, recipient, recommended, reset, sender]);
 
   const onRemove = useCallback(async () => {
     if (!remove || running.current) return;
@@ -313,10 +328,11 @@ export function DecisionAnswerCard({
           : decision.options.length
             ? "Pick an option"
             : "Use Change to answer";
-  const cannotSend = mode === "approve" && !target;
+  const cannotSend = mode === "approve" ? !target : embedded && !note.trim();
   // Said under the controls: who a recorded answer also reaches, or why nobody.
-  const hint = mode !== "discuss" && recipient
-        ? `${recipient} is told once it is recorded.`
+  const outcomeRecipient = sender?.outcomeRecipientLabel === undefined ? recipient : sender.outcomeRecipientLabel;
+  const hint = mode !== "discuss" && outcomeRecipient
+        ? `${outcomeRecipient} is told once it is recorded.`
         : !recipient && sender?.reason
           ? sender.reason
           : null;
@@ -329,17 +345,28 @@ export function DecisionAnswerCard({
     </PeekFor>
   );
 
+  const ownerDisplay = useTicketOwnerDisplay();
+  const askerInfo = humanDecisionAskerLabel(
+    decision,
+    (id) => ownerDisplay(decision.projectId, id),
+  );
   return (
     <article className="lens-decision-card" aria-labelledby={`${refId} ${titleId}`}>
       <header className="lens-decision-card-head">
         {!refs && refChip}
+        {embedded && outcomeRecipient && (
+          <span className="lens-decision-recipient" title={`The recorded answer goes to ${outcomeRecipient}`}>
+            <Identicon seed={outcomeRecipient} className="lens-decision-recipient-avatar" />
+            <span>Notifies @{outcomeRecipient.replace(/^@/, "")}</span>
+          </span>
+        )}
         <h3 id={titleId} className="lens-decision-card-title">
-          {decision.title}
+          <ReferenceText text={decision.title} projectId={decision.projectId} />
         </h3>
         <time
           className="lens-projects-decision-age"
           dateTime={isoTime(decision.createdAt)}
-          title={`Asked by ${decision.askedBy.label} · ${fullTime(decision.createdAt)}`}
+          title={`Asked by ${askerInfo.label} · ${fullTime(decision.createdAt)}`}
         >
           {refs && "Proposed · "}{formatRelativeTime(decision.createdAt)}
         </time>
@@ -359,52 +386,94 @@ export function DecisionAnswerCard({
       </header>
       {refs && <div className="lens-decision-source">
         {refChip}
-        <span>Proposed by {decision.askedBy.label}</span>
+        <span>Proposed by {askerInfo.label}</span>
         {ticket && <>Decides <TicketChip alias={ticket} /></>}
       </div>}
       <DecisionOrigins origins={origins} onOpen={onOpenOrigin} />
-      {decision.context ? <p className="lens-decision-card-body">{decision.context}</p> : null}
-      {decision.recommendation ? (
+      {decision.context ? (
+        <p className="lens-decision-card-body">
+          <ReferenceText text={decision.context} projectId={decision.projectId} />
+        </p>
+      ) : null}
+      {decision.recommendation && !(embedded && recommended) ? (
         <p className="lens-decision-card-rec">
-          <b>Recommended:</b> {decision.recommendation}
+          <b>{embedded ? "Recommendation" : "Recommended:"}</b>{" "}
+          <ReferenceText text={decision.recommendation} projectId={decision.projectId} />
         </p>
       ) : null}
       {decision.options.length > 0 ? (
         <div className="lens-decision-tiles" role="group" aria-label={`Options for ${decision.ref}`}>
-          {(refs ? [...decision.options].sort((a,b) => Number(b.recommended) - Number(a.recommended)) : decision.options).map((option) => (
-            <button
-              key={option.key}
-              type="button"
-              className="lens-decision-tile"
-              aria-pressed={picked === option.key || (!!refs && mode === "approve" && !picked && option.recommended)}
-              disabled={busy}
-              onClick={() => {
-                setPicked((current) => (current === option.key ? null : option.key));
-                if (mode !== "approve") choose("approve");
-                else setStatus(null);
-              }}
-            >
-              <span className="lens-decision-tile-letter" aria-hidden="true">
-                {option.key.toUpperCase()}
-              </span>
-              <span className="lens-decision-tile-text">
-                <span className="lens-decision-tile-label">{option.label}</span>
-                {option.description ? (
-                  <span className="lens-decision-tile-description">{option.description}</span>
-                ) : null}
-              </span>
-              {option.recommended ? (
-                <span className="lens-decision-tile-tag">
-                  <Star aria-hidden="true" className="lens-projects-decision-star" />
-                  Recommended
+          {(refs ? [...decision.options].sort((a,b) => Number(b.recommended) - Number(a.recommended)) : decision.options).map((option) => {
+            const selectOption = () => {
+              if (busy) return;
+              setPicked((current) => (!embedded && current === option.key ? null : option.key));
+              if (mode !== "approve") choose("approve");
+              else setStatus(null);
+            };
+            return (
+              <div
+                key={option.key}
+                role="button"
+                tabIndex={busy ? -1 : 0}
+                className="lens-decision-tile"
+                aria-pressed={embedded ? mode === "approve" && target === option : picked === option.key || (!!refs && mode === "approve" && !picked && option.recommended)}
+                aria-disabled={busy || undefined}
+                onClick={(event) => {
+                  if ((event.target as HTMLElement | null)?.closest("a, button")) return;
+                  selectOption();
+                }}
+                onKeyDown={(event) => {
+                  if ((event.target as HTMLElement | null)?.closest("a, button")) return;
+                  if (event.key === "Enter" || event.key === " ") {
+                    event.preventDefault();
+                    selectOption();
+                  }
+                }}
+              >
+                <span className="lens-decision-tile-letter" aria-hidden="true">
+                  {option.key.toUpperCase()}
                 </span>
-              ) : null}
-            </button>
-          ))}
+                <span className="lens-decision-tile-text">
+                  <span className="lens-decision-tile-label">
+                    <ReferenceText text={option.label} code projectId={decision.projectId} />
+                  </span>
+                  {embedded && option.recommended && decision.recommendation && (
+                    <span className="lens-decision-reason">
+                      <ReferenceText text={decision.recommendation} code projectId={decision.projectId} />
+                    </span>
+                  )}
+                  {option.description ? (
+                    <span className="lens-decision-tile-description">
+                      <ReferenceText text={option.description} code projectId={decision.projectId} />
+                    </span>
+                  ) : null}
+                </span>
+                {option.recommended ? (
+                  <span className="lens-decision-tile-tag">
+                    <Star aria-hidden="true" className="lens-projects-decision-star" />
+                    Recommended
+                  </span>
+                ) : null}
+              </div>
+            );
+          })}
         </div>
       ) : null}
       <div className="lens-decision-compose">
-        <div className="lens-decision-actions">
+        {embedded ? (
+          <div className="lens-decision-tools">
+            {decision.options.length > 0 && <Button type="button" variant="ghost" size="xs" disabled={busy}
+              onClick={() => choose(mode === "change" ? "approve" : "change")}>
+              <PenLine aria-hidden="true" />{mode === "change" ? "Use options" : "Write an answer"}
+            </Button>}
+            {mode === "approve" && !note.trim() && (
+              <Button type="button" variant="ghost" size="xs" aria-expanded={noteOpen} disabled={busy}
+                onClick={() => { setNoteOpen(!noteOpen); if (!noteOpen) setFocusBox(count => count + 1); }}>
+                <MessageSquarePlus aria-hidden="true" />{noteOpen ? "Hide note" : "Add note"}
+              </Button>
+            )}
+          </div>
+        ) : <div className="lens-decision-actions">
           <div className="lens-decision-seg" role="group" aria-label="Answer as">
             {MODES.map(([key, text]) => (
               <button
@@ -433,7 +502,7 @@ export function DecisionAnswerCard({
               Add a note
             </Button>
           )}
-        </div>
+        </div>}
         {showBox ? (
           <textarea
             ref={box}
@@ -461,10 +530,14 @@ export function DecisionAnswerCard({
             disabled={busy || cannotSend}
             onClick={() => void go()}
           >
-            {refs && mode === "approve" && target ? "Record decision" : sendLabel}
+            {embedded && <Check aria-hidden="true" />}
+            {embedded && mode === "approve" && target ? "Approve " + target.key.toUpperCase()
+              : refs && mode === "approve" && target ? "Record decision" : sendLabel}
           </Button>
         </div>
-        {hint ? <p className="lens-decision-status lens-decision-hint">{hint}</p> : null}
+        {embedded && !outcomeRecipient
+          ? <p className="lens-decision-status lens-decision-hint">Record only · No linked recipient</p>
+          : !embedded && hint ? <p className="lens-decision-status lens-decision-hint">{hint}</p> : null}
         <p
           className="lens-decision-status"
           data-tone={status?.tone}

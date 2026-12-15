@@ -60,6 +60,13 @@ afterEach(async () => {
   await act(async () => undefined);
 });
 
+it("distinguishes urgent from high even without priority colors", () => {
+  const items = [ticket("todo", { priority: "high" }), ticket("todo", { priority: "urgent" })];
+  const { container } = render(<ActionBoardList items={items} scope="p1" openId={null} onOpen={vi.fn()} />);
+  expect(container.querySelector('[data-priority="urgent"] svg')).toBeTruthy();
+  expect(container.querySelectorAll('[data-priority="high"] [data-lit="true"]')).toHaveLength(3);
+});
+
 it("sorts inside each group without changing the source order", () => {
   const items = [ticket("todo", {title:"Zulu", priority:"urgent"}), ticket("todo", {title:"Alpha"})];
   const list = render(<ActionBoardList items={items} sort="title" scope="p1" openId={null} onOpen={vi.fn()} />);
@@ -316,5 +323,39 @@ describe("the Board card", () => {
     expect(openInRail).toHaveBeenLastCalledWith("T-1", null);
     expect(card.getAttribute("data-selected")).toBe("true");
     expect(document.querySelector(".lens-project-action-detail, .lens-board-detail-aside")).toBeNull();
+  });
+});
+
+describe("Horizon ticket library", () => {
+  it("sorts across stages and keeps project and track labels tied to the right ticket", () => {
+    const older = ticket("in_review", { title: "Review" });
+    const latest = ticket("todo", { title: "Build", updatedAt: NOW - 2_000, trackId: "track-2" });
+    const items = [older, latest];
+    const scopeLabel = vi.fn(() => "Lens");
+    render(<ActionBoardList library hideSummary items={items} grouping="flat" sort="updated" openId={null}
+      projectLabel={scopeLabel} trackLabel={id => id === "track-2" ? "Editor" : ""} onOpen={vi.fn()} />);
+    const rows = screen.getAllByRole("button", { name: /^Open T-/ });
+    expect(rows.map(row => row.getAttribute("data-ticket"))).toEqual([latest.id, older.id]);
+    expect(within(rows[0]).getByText("Lens")).toBeTruthy();
+    expect(within(rows[0]).getByText("Editor")).toBeTruthy();
+    expect(within(rows[0]).getByText("Just now")).toBeTruthy();
+    expect(within(rows[1]).queryByText("Editor")).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Fold / })).toBeNull();
+    expect(items[0]).toBe(older);
+  });
+
+  it("keeps keyboard, Ctrl-click and middle-click destinations on library rows", () => {
+    const onOpen = vi.fn();
+    const item = ticket("todo");
+    render(<ActionBoardList library hideSummary items={[item]} scope="p1" grouping="flat"
+      openId={null} onOpen={onOpen} />);
+    const row = screen.getByRole("button", { name: "Open T-1 Ticket 1" });
+    fireEvent.keyDown(row, { key: "Enter" });
+    fireEvent.keyDown(row, { key: " ", metaKey: true });
+    fireEvent.click(row, { ctrlKey: true });
+    fireEvent(row, new MouseEvent("auxclick", { button: 1, bubbles: true }));
+    expect(onOpen.mock.calls).toEqual([
+      [item.id, "rail", row], [item.id, "popup", row], [item.id, "popup", row], [item.id, "popup", row],
+    ]);
   });
 });

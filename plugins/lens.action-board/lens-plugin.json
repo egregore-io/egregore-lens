@@ -375,7 +375,10 @@
         "review.verdict": { "type": "object" },
         "decision.answered": { "type": "object" },
         "decision.reopened": { "type": "object" },
-        "decision.withdrawn": { "type": "object" }
+        "decision.withdrawn": { "type": "object" },
+        "close_policy.updated": { "type": "object" },
+        "ticket.switch_requested": { "type": "object" },
+        "inbox.changed": { "type": "object" }
       }
     }
   ],

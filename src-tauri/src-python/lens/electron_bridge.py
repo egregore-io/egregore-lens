@@ -29,8 +29,16 @@ from typing import Any
 from pydantic import BaseModel
 
 from lens.json_safety import to_jsonable, transport_truncation_marker
+from lens.trace_context import (
+    emit_lens_nexus_event,
+    new_trace_id,
+    reset_trace_id,
+    sanitize_trace_id,
+    set_trace_id,
+)
 
 logger = logging.getLogger(__name__)
+SLOW_INVOKE_THRESHOLD_MS = int(os.getenv("LENS_BRIDGE_SLOW_INVOKE_MS", "500"))
 
 MAX_BRIDGE_STRING_CHARS = int(os.getenv("LENS_BRIDGE_MAX_STRING_CHARS", "500000"))
 MAX_BRIDGE_LINE_CHARS = int(os.getenv("LENS_BRIDGE_MAX_LINE_CHARS", "12000000"))
@@ -151,8 +159,10 @@ def _error_response(
         "type": "response",
         "id": message.get("id"),
         "ok": False,
-        "error": f"{command}: {error}" if command else error,
+        "error": error,
     }
+    if command:
+        response["command"] = command
     if code:
         response["code"] = code
     return response
@@ -173,8 +183,28 @@ async def _invoke_response(
     request_id = message.get("id")
     command = str(message.get("command") or "")
     args = message.get("args") or {}
+    trace_id = sanitize_trace_id(message.get("traceId") or message.get("trace_id")) or new_trace_id()
+    token = set_trace_id(trace_id)
+    started = time.monotonic()
     try:
         result = await dispatch(command, args, app_handle)
+        elapsed_ms = int((time.monotonic() - started) * 1000)
+        if elapsed_ms >= SLOW_INVOKE_THRESHOLD_MS and not command.startswith("logs."):
+            logger.warning(
+                "Slow Electron bridge command: %s (%dms trace_id=%s)",
+                command,
+                elapsed_ms,
+                trace_id,
+            )
+            emit_lens_nexus_event(
+                event="lens.bridge.invoke_slow",
+                level="warn",
+                summary=f"{command} took {elapsed_ms}ms",
+                outcome="ok",
+                trace_id=trace_id,
+                duration_ms=elapsed_ms,
+                data={"command": command},
+            )
         response: dict[str, Any] = {
             "type": "response",
             "id": request_id,
@@ -186,8 +216,26 @@ async def _invoke_response(
             response[_TRANSPORT_KEY] = policy
         return response
     except Exception as exc:
-        logger.exception("Electron bridge command failed: %s", command)
+        elapsed_ms = int((time.monotonic() - started) * 1000)
+        logger.exception("Electron bridge command failed: %s (trace_id=%s)", command, trace_id)
+        if not command.startswith("logs."):
+            emit_lens_nexus_event(
+                event="lens.bridge.invoke_error",
+                level="error",
+                summary=f"{command} failed: {exc}",
+                outcome="fail",
+                trace_id=trace_id,
+                duration_ms=elapsed_ms,
+                error={
+                    "kind": type(exc).__name__,
+                    "code": _error_code(exc),
+                    "message": str(exc),
+                },
+                data={"command": command},
+            )
         return _error_response(message, str(exc), _error_code(exc))
+    finally:
+        reset_trace_id(token)
 
 
 async def invoke(message: dict[str, Any], app_handle: ElectronAppHandle) -> None:
@@ -256,6 +304,18 @@ class InvokeScheduler:
                 message.get("command"),
                 self._max_concurrency,
                 self._queue.qsize(),
+            )
+            emit_lens_nexus_event(
+                event="lens.bridge.queue_full",
+                level="error",
+                summary=f"invoke queue full ({self._queue.qsize()}) rejecting {message.get('command')}",
+                outcome="fail",
+                trace_id=sanitize_trace_id(message.get("traceId") or message.get("trace_id")),
+                data={
+                    "command": str(message.get("command") or ""),
+                    "active": self._max_concurrency,
+                    "queued": self._queue.qsize(),
+                },
             )
             write_line(
                 _error_response(
@@ -375,6 +435,24 @@ class InvokeScheduler:
                 _maybe_trim_allocator()
 
     def _timeout_response(self, message: dict[str, Any]) -> dict[str, Any]:
+        command = str(message.get("command") or "")
+        trace_id = sanitize_trace_id(message.get("traceId") or message.get("trace_id"))
+        logger.error(
+            "Electron bridge invoke timed out after %gs: command=%s queued=%d trace_id=%s",
+            self._timeout_seconds,
+            command,
+            self._queue.qsize(),
+            trace_id or "-",
+        )
+        emit_lens_nexus_event(
+            event="lens.bridge.invoke_timeout",
+            level="error",
+            summary=f"{command} timed out after {self._timeout_seconds:g}s",
+            outcome="timeout",
+            trace_id=trace_id,
+            duration_ms=int(self._timeout_seconds * 1000),
+            data={"command": command, "queued": self._queue.qsize()},
+        )
         return _error_response(
             message,
             f"Electron bridge invoke timed out after {self._timeout_seconds:g}s",
@@ -444,6 +522,11 @@ async def main() -> None:
     import signal
     faulthandler.register(signal.SIGUSR1, all_threads=True)
 
+    from lens.domains.board import delivery as board_delivery
+    from lens.domains.board import scheduler as board_scheduler
+
+    loop = asyncio.get_running_loop()
+    board_delivery.set_host_async_loop(loop)
     construct_services()  # populate the command registry
     _maybe_trim_allocator(force=True)
     logger.info("[electron-bridge] ready — %d commands registered", len(_REGISTRY))
@@ -451,7 +534,6 @@ async def main() -> None:
     await _start_comment_reply_door(app_handle)
     await _start_mcp_hub_providers(app_handle)
     stdin_task = asyncio.create_task(read_stdin(app_handle), name="electron-bridge-stdin")
-    loop = asyncio.get_running_loop()
     installed_signals: list[int] = []
     for sig in (signal.SIGTERM, signal.SIGINT):
         try:
@@ -469,6 +551,8 @@ async def main() -> None:
                 loop.remove_signal_handler(sig)
             except (NotImplementedError, RuntimeError, ValueError):
                 pass
+        board_scheduler.stop_board_scheduler()
+        board_delivery.set_host_async_loop(None)
         await _stop_mcp_hub_providers()
 
 

@@ -1,0 +1,109 @@
+@layer lens-features {
+  .nerve-directory.nd-cover {
+    position: relative;
+    isolation: isolate;
+    box-sizing: border-box;
+    overflow: hidden;
+    padding: clamp(1.38rem, 2.5cqi, 2.125rem);
+    border-radius: 1.375rem;
+    background: linear-gradient(105deg, color-mix(in srgb, var(--hue) 18%, var(--paper)),
+      color-mix(in srgb, var(--hue) 10%, var(--paper)) 33%, color-mix(in srgb, var(--hue) 2%, var(--paper)));
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--hue) 8%, transparent);
+    & > .lens-nerve-art {
+      position: absolute;
+      inset: 0 0 0 auto;
+      width: 42%;
+      height: 100%;
+      z-index: -1;
+      color: color-mix(in srgb, var(--hue) 70%, var(--fg));
+      opacity: .87;
+      mask-image: linear-gradient(90deg, transparent, currentColor 96%);
+    }
+    & .nd-kicker, & .nd-cover-meta, & .lens-project-wiki-chips {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      overflow-wrap: anywhere;
+      gap: .5rem;
+    }
+    & .nd-kicker { font-size: .8125rem; font-weight: 500; }
+    & .nr-status { display: inline-flex; align-items: center; gap: .45rem; text-transform: capitalize; }
+    & .nr-status::before {
+      content: "";
+      width: .375rem;
+      height: .375rem;
+      background: var(--hue);
+      border-radius: 50%;
+      box-shadow: 0 0 0 .18rem color-mix(in srgb, currentColor 8%, transparent);
+    }
+    & .nr-status[data-status="draft"]::before { background: var(--lens-project-orange); }
+    & .nr-status:is([data-status="approved"],[data-status="done"])::before { background: var(--lens-good); }
+    & .nr-status:not(:last-child) { padding-inline-end: .92rem; margin-inline-end: .4rem; border-right: 1px solid var(--lens-border-strong); }
+    & .lens-project-wiki-chips { margin: 0; }
+    & .lens-project-doc-chip, & .nr-chip {
+      --tone: var(--lens-project-blue);
+      position: relative;
+      display: inline-flex;
+      align-items: center;
+      gap: .375rem;
+      max-width: 100%;
+      min-width: 0;
+      color: color-mix(in srgb, var(--tone) 61%, var(--fg));
+      background: color-mix(in srgb, currentColor 10%, transparent);
+      border: 0;
+      border-radius: .5rem;
+      box-shadow: inset 0 0 0 1px color-mix(in srgb, currentColor 10%, transparent);
+      padding: .32rem .56rem;
+      font: inherit;
+      line-height: 1.35;
+      text-align: start;
+      overflow-wrap: anywhere;
+      white-space: normal;
+    }
+    & .lens-project-doc-chip:has(.lucide-git-branch-plus) { --tone: var(--lens-project-purple); order: 1; }
+    & .lens-project-doc-chip-link { --tone: var(--lens-project-purple); order: 1; }
+    & .lens-project-doc-chip-icon { color: inherit; width: .94rem; height: .94rem; }
+    & .lens-project-doc-ref { color: inherit; padding: 0; background: none; border: 0; font: inherit; }
+    & .lens-project-doc-ref::after { content: ""; position: absolute; inset: 0; }
+    & :is(.lens-project-doc-chip,.nr-chip):hover { background: color-mix(in srgb, currentColor 19%, transparent); }
+    & h1.lens-page-title {
+      margin: 1.06rem 0 .81rem;
+      max-width: 81%;
+      font: 670 clamp(1.875rem, 3cqi, 2.375rem)/1.24 var(--lens-font-display);
+      color: var(--fg);
+      letter-spacing: -.039em;
+      overflow-wrap: anywhere;
+      text-wrap: pretty;
+    }
+    & .nd-kicker:empty + h1 { margin-top: 0; }
+    & .nd-cover-meta {
+      gap: .5rem 1.125rem;
+      font-size: .875rem;
+      color: var(--lens-text-secondary);
+    }
+    & .lens-page-owner { font: inherit; }
+    & .lens-page-updated {
+      color: inherit;
+      font: inherit;
+      display: inline-flex;
+      align-items: center;
+      gap: .375rem;
+      background: transparent;
+      padding: 0;
+      border: none;
+      text-decoration: none;
+    }
+    & .lens-page-updated span::first-letter, & span.lens-page-updated::first-letter { text-transform: uppercase; }
+    & button.lens-page-updated:hover { color: var(--fg); }
+    @container project-document (max-width: 540px) {
+      padding: 1.125rem;
+      border-radius: 1.06rem;
+      & h1.lens-page-title { font-size: 1.75rem; max-width: 86%; margin-block: .875rem; }
+      & > .lens-nerve-art { opacity: .28; width: 62%; }
+      & .nd-kicker, & .nd-cover-meta { font-size: .75rem; gap: .4rem .7rem; }
+      & .nr-status:not(:last-child) { padding-inline-end: 0; margin: 0; border: 0; }
+      & .lens-project-doc-chip, & .nr-chip { padding: .3rem .45rem; gap: .27rem; }
+      & .lucide-arrow-up-right, & .lucide-chevron-down { display: none; }
+    }
+  }
+}

@@ -1,5 +1,6 @@
 import { type KeyboardEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { MessageSquarePlus, MousePointer2 } from "lucide-react";
+import { humanErrorMessage } from "@/lib/humanErrors";
 import { useLensRuntimeOptional } from "@/runtime";
 import type { ReviewFile, ReviewMark, ReviewVersion as StoredVersion } from "@/runtime/types/reviews";
 import { useRuntimeCommentsPort } from "@/ports/comments/runtimeCommentsPort";
@@ -60,18 +61,6 @@ type Served =
   | { status: "ready"; hash: string; url: string; partition: string }
   | { status: "error"; hash: string; message: string };
 
-/** The text of a stored version: comments.review hands content back as a data URL. */
-export function htmlFromDataUrl(dataUrl: string): string {
-  const comma = dataUrl.indexOf(",");
-  if (!dataUrl.startsWith("data:") || comma < 0) throw new Error("This version has no readable HTML.");
-  const meta = dataUrl.slice(5, comma);
-  const body = dataUrl.slice(comma + 1);
-  if (!/;base64$/i.test(meta)) return decodeURIComponent(body);
-  const binary = atob(body);
-  const bytes = Uint8Array.from(binary, (char) => char.charCodeAt(0));
-  return new TextDecoder().decode(bytes);
-}
-
 export function mockupNoteView(
   mark: ReviewMark,
   original: StoredVersion | undefined,
@@ -103,15 +92,14 @@ export function mockupNoteView(
   };
 }
 
-/** Serve one version (from memory when `html` is returned, or from disk when `undefined`); release its token when it changes. */
+/** Open a pinned review snapshot or an unversioned sibling on the Lens host. */
 function useServedVersion(
   path: string,
   hash: string | undefined,
-  load: () => Promise<string | undefined>,
+  version?: number,
+  sourceHash?: string,
 ): Served | null {
   const [served, setServed] = useState<Served | null>(null);
-  const loadRef = useRef(load);
-  loadRef.current = load;
   useEffect(() => {
     if (!hash) {
       setServed(null);
@@ -125,12 +113,10 @@ function useServedVersion(
     let live = true;
     let token: string | null = null;
     setServed({ status: "loading" });
-    loadRef
-      .current()
-      .then((html) => {
-        if (!live) return undefined;
-        return bridge.mockupOpen!(html === undefined ? { filePath: path } : { filePath: path, html });
-      })
+    const input = version === undefined || sourceHash === undefined
+      ? { filePath: path }
+      : { filePath: path, review: { version, sourceHash } };
+    bridge.mockupOpen(input)
       .then(
         (result) => {
           if (!result) return;
@@ -140,29 +126,20 @@ function useServedVersion(
           } else void bridge.mockupClose?.(result.token);
         },
         (error: unknown) => {
-          if (live) setServed({ status: "error", hash, message: error instanceof Error ? error.message : String(error) });
+          if (live) setServed({ status: "error", hash, message: humanErrorMessage(error, "Could not display mock-up.") });
         },
       );
     return () => {
       live = false;
       if (token) void bridge.mockupClose?.(token);
     };
-  }, [path, hash]);
+  }, [path, hash, version, sourceHash]);
   return served;
 }
 
 type CompareTarget =
-  | { kind: "stored"; path: string; version: number; hash: string }
+  | { kind: "stored"; path: string; version: number; sourceHash: string; hash: string }
   | { kind: "sibling"; path: string; hash: string };
-
-async function loadCompareTarget(
-  target: CompareTarget | null,
-  api: NonNullable<ReturnType<typeof useLensRuntimeOptional>>["comments"]["review"] | undefined,
-): Promise<string | undefined> {
-  if (!target || target.kind === "sibling") return undefined;
-  if (!api) throw new Error("File review is unavailable in this window.");
-  return htmlFromDataUrl((await api.content(target.path, target.version)).data_url);
-}
 
 function servedToPaneFields(
   servedState: Served | null,
@@ -350,7 +327,7 @@ function MockupReviewVisit({
       const next = await api.open(path);
       if (mine === generation.current) publish(next);
     } catch (error) {
-      if (mine === generation.current) setReadError(error instanceof Error ? error.message : String(error));
+      if (mine === generation.current) setReadError(humanErrorMessage(error, "Could not open mock-up review."));
     } finally {
       reading.current--;
     }
@@ -397,10 +374,7 @@ function MockupReviewVisit({
   const selected = chosenVersion ?? editingVersion ?? latest;
   const shown = file?.versions.find((v) => v.number === selected);
   const primaryHash = shown ? `${shown.number}:${shown.source_hash}` : undefined;
-  const served = useServedVersion(path, primaryHash, async () => {
-    if (!api || selected === undefined) throw new Error("File review is unavailable in this window.");
-    return htmlFromDataUrl((await api.content(path, selected)).data_url);
-  });
+  const served = useServedVersion(path, primaryHash, shown?.number, shown?.source_hash);
 
   const hasStoredVersions = (file?.versions.length ?? 0) > 1;
   const hasSiblingVersions = !hasStoredVersions && siblings.length > 1;
@@ -427,11 +401,11 @@ function MockupReviewVisit({
       const leftTarget: CompareTarget | null =
         leftVer.number === shown.number
           ? null
-          : { kind: "stored", path, version: leftVer.number, hash: `${leftVer.number}:${leftVer.source_hash}` };
+          : { kind: "stored", path, version: leftVer.number, sourceHash: leftVer.source_hash, hash: `${leftVer.number}:${leftVer.source_hash}` };
       const rightTarget: CompareTarget | null =
         rightVer.number === shown.number
           ? null
-          : { kind: "stored", path, version: rightVer.number, hash: `${rightVer.number}:${rightVer.source_hash}` };
+          : { kind: "stored", path, version: rightVer.number, sourceHash: rightVer.source_hash, hash: `${rightVer.number}:${rightVer.source_hash}` };
       return {
         leftTarget,
         rightTarget,
@@ -470,12 +444,14 @@ function MockupReviewVisit({
   const compareLeftServed = useServedVersion(
     compareLeftTarget?.path ?? path,
     comparing && compareLeftTarget ? compareLeftTarget.hash : undefined,
-    () => loadCompareTarget(compareLeftTarget, api),
+    compareLeftTarget?.kind === "stored" ? compareLeftTarget.version : undefined,
+    compareLeftTarget?.kind === "stored" ? compareLeftTarget.sourceHash : undefined,
   );
   const compareRightServed = useServedVersion(
     compareRightTarget?.path ?? path,
     comparing && compareRightTarget ? compareRightTarget.hash : undefined,
-    () => loadCompareTarget(compareRightTarget, api),
+    compareRightTarget?.kind === "stored" ? compareRightTarget.version : undefined,
+    compareRightTarget?.kind === "stored" ? compareRightTarget.sourceHash : undefined,
   );
 
   const headerVersions = api && port && file ? file.versions : null;

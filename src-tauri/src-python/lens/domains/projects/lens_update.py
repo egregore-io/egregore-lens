@@ -24,6 +24,7 @@ if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
 from lens.appspace import resolve_lens_data_home
+from lens.domains.projects import board_lane
 from lens.domains.projects.action_item_updates import (
     MANUAL_UPDATE_KINDS,
     insert_update,
@@ -65,6 +66,12 @@ def verb_update(conn: sqlite3.Connection, args: argparse.Namespace) -> int:
     )
     if created is None:
         raise ValueError("Could not record ticket update.")
+    board_lane.stage_out_of_process(
+        conn,
+        "update",
+        created.id,
+        {"kind": "update", "change": "created", "itemId": item_id, "updateId": created.id},
+    )
     print(f"Updated {args.ticket} ({created.kind}): {created.body}")
     return 0
 
@@ -139,9 +146,13 @@ def main(argv: list[str] | None = None) -> int:
         with closing(sqlite3.connect(uri, uri=True, timeout=10)) as conn:
             if writes:
                 ensure_action_board_schema(conn)
+                board_lane.ensure_out_of_process_schema(conn)
             with conn:
                 conn.execute("BEGIN IMMEDIATE" if writes else "BEGIN")
-                return verb_update(conn, args) if writes else verb_list(conn, args)
+                rc = verb_update(conn, args) if writes else verb_list(conn, args)
+        if writes and rc == 0:
+            board_lane.nudge_out_of_process(home)
+        return rc
     except ValueError as exc:
         print(exc, file=sys.stderr)
         return 1

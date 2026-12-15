@@ -27,6 +27,7 @@ export type {
   PluginSlot,
   PluginChrome,
   SurfaceHeaderInset,
+  RailBehavior,
   RegionClaim,
   ActivationEvent,
   PluginRailContribution,

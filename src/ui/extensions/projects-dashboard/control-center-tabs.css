@@ -7,6 +7,20 @@
     min-block-size: 0;
   }
 
+  /* Inside the Nerve Center tab, .lens-projects-tab-panel is already the sole
+     scroll container below the dock. Leaving overflow: auto and
+     overscroll-behavior: contain on an unconstrained .lens-project-wiki-body
+     blocks scroll chaining in Chromium/touch WebViews so the page cannot scroll. */
+  .lens-nerve-tab-page > .lens-project-wiki {
+    height: auto;
+    overflow: visible;
+  }
+
+  .lens-nerve-tab-page > .lens-project-wiki > .lens-project-wiki-body {
+    overflow: visible;
+    overscroll-behavior: auto;
+  }
+
   .lens-nerve-tab .lens-project-wiki-header {
     align-items: flex-start;
     border-bottom: 0;

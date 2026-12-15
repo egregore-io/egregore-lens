@@ -658,6 +658,21 @@ function acceptNativeQueueUpdate(
   return sameNativeQueueState(current, incoming) ? current : incoming;
 }
 
+export type NexusDeliveryStatusEvent = {
+  kind: "input_seen" | "proxy_error" | "hook_seen" | "turn_error" | "pact_recorded";
+  tier: "proxy" | "hook" | "pact" | "acp";
+  state: "sent" | "in_context" | "failed";
+  sessionId?: string;
+  agentId?: string;
+  clientMessageId?: string;
+  provider?: string;
+  status?: number;
+  errorKind?: string;
+  retryAfterMs?: number;
+  reason?: string;
+  ts: number;
+};
+
 export type NexusSessionStreamMutation = {
   sourceGeneration?: string;
   /** Installed by a captured local read, never trusted from an IPC flag. */
@@ -691,7 +706,9 @@ export type NexusSessionStreamMutation = {
     | "input_uncertain"
     | "command_receipt"
     | "compaction_state"
+    | "delivery_status"
     | "transcript_updated"
+    | "cursor_reset"
     | "session_model"
     | "agent_lifecycle";
   row?: NexusStreamRow;
@@ -702,6 +719,7 @@ export type NexusSessionStreamMutation = {
   catalog?: unknown;
   frame?: unknown;
   compaction?: NexusCompactionEpisode | (NexusCompactionKey & { phase: "cleared" }) | null;
+  delivery?: NexusDeliveryStatusEvent;
   /** False when the observer recovered an already-active operation from a snapshot. */
   compactionStartObserved?: boolean;
   /** Local stream ingress order, assigned before mutations are batched. */
@@ -830,6 +848,7 @@ export type NexusSessionStreamState = {
   queueAuthority: NexusQueueAuthority;
   inputResults: ReadonlyMap<string, NexusInputResult>;
   commandReceipts: ReadonlyMap<string, NexusTerminalCommandReceipt>;
+  deliveryEvents: ReadonlyMap<string, NexusDeliveryStatusEvent>;
   seenSourceEvents: ReadonlySet<string>;
   rowRevisions: ReadonlyMap<string, number>;
   /** Exact rowRevision affirmatively settled by an accepted attested final
@@ -873,6 +892,7 @@ const EMPTY: NexusSessionStreamState = {
   queueAuthority: QUEUE_AUTHORITY_OK,
   inputResults: new Map(),
   commandReceipts: new Map(),
+  deliveryEvents: new Map(),
   seenSourceEvents: new Set(),
   rowRevisions: new Map(),
   settledRowRevisions: new Map(),
@@ -1174,6 +1194,7 @@ export class NexusSessionStreamStore {
             value,
           ]),
         ),
+        deliveryEvents: new Map(),
       });
     }
   }
@@ -1508,6 +1529,7 @@ export class NexusSessionStreamStore {
       queueAuthority: QUEUE_AUTHORITY_OK,
       inputResults: new Map(),
       commandReceipts: new Map(),
+      deliveryEvents: new Map(),
     });
   }
 
@@ -1691,12 +1713,23 @@ export class NexusSessionStreamStore {
       for (const mutation of mutations) this.apply(mutation);
       if (observedOrder) {
         const current = this.currentState(observedOrder.session);
+        const batchLiveIds: string[] = [];
+        for (const mutation of mutations) {
+          if (mutation.op === "upsert" && mutation.row) {
+            const id = rowIdentity(mutation.row);
+            if (current.rows.has(id)) batchLiveIds.push(id);
+          }
+        }
+        const effectiveOrder = combineObservedRowOrder(
+          observedOrder.rowIds.filter((id) => current.rows.has(id)),
+          batchLiveIds,
+        );
         const rows = orderRowsByIds(
           current.rows,
           mergeHistoryRowOrder(
             [...(this.canonicalRows.get(observedOrder.session) ?? [])],
             previousOrder.filter((id) => current.rows.has(id)),
-            observedOrder.rowIds.filter((id) => current.rows.has(id)),
+            effectiveOrder,
           ),
         );
         this.commit(observedOrder.session, { ...current, rows });
@@ -2011,10 +2044,19 @@ export class NexusSessionStreamStore {
       }
     }
     const retainedIds = [...current.rows.keys()].filter(id => nextRows.has(id));
+    const fallbackLiveIds = (page?.liveRowIds ?? rows.map(rowIdentity)).filter(
+      (id) => nextRows.has(id),
+    );
+    const effectiveObservedOrder = observedOrder
+      ? combineObservedRowOrder(
+          observedOrder.filter((id) => nextRows.has(id)),
+          fallbackLiveIds,
+        )
+      : fallbackLiveIds;
     if (observedOrder) {
       // A retained tail may predate anchored ordering. Place shared live IDs
       // in the backend's proved order; native evidence keeps its own order.
-      const shared = observedOrder.filter(id => current.rows.has(id) && !canonicalIds.has(id));
+      const shared = effectiveObservedOrder.filter(id => current.rows.has(id) && !canonicalIds.has(id));
       const known = new Set(shared);
       let next = 0;
       for (let index = 0; index < retainedIds.length; index++) {
@@ -2026,7 +2068,7 @@ export class NexusSessionStreamStore {
       mergeHistoryRowOrder(
         [...canonicalIds],
         retainedIds,
-        (observedOrder ?? page?.liveRowIds ?? rows.map(rowIdentity)).filter((id) => nextRows.has(id)),
+        effectiveObservedOrder,
       ),
     );
     if (!sameLedger || resetSavedWindow) this.historyGaps.delete(session);
@@ -2354,6 +2396,7 @@ export class NexusSessionStreamStore {
     if (!mutation.session) return;
     if (
       mutation.op === "transcript_updated" ||
+      mutation.op === "cursor_reset" ||
       mutation.op === "session_model" ||
       mutation.op === "agent_lifecycle"
     ) {
@@ -2712,6 +2755,33 @@ export class NexusSessionStreamStore {
       }
       return;
     }
+    if (mutation.op === "delivery_status") {
+      const delivery = mutation.delivery;
+      if (!delivery || typeof delivery !== "object") return;
+      const key = typeof delivery.clientMessageId === "string" && delivery.clientMessageId.trim()
+        ? delivery.clientMessageId.trim()
+        : "__turn_latest__";
+      const nextDelivery = new Map(current.deliveryEvents);
+      // T-1456: PACT `in_context` is final authority and cannot be overwritten by
+      // a late proxy/hook error for the same clientMessageId.
+      const existing = nextDelivery.get(key);
+      if (key !== "__turn_latest__" && existing?.state === "in_context" && delivery.state !== "in_context") {
+        return;
+      }
+      nextDelivery.set(key, {
+        ...delivery,
+        ts: typeof delivery.ts === "number" ? delivery.ts : Date.now(),
+      });
+      if (nextDelivery.size > 128) {
+        const oldestKey = nextDelivery.keys().next().value;
+        if (oldestKey !== undefined) nextDelivery.delete(oldestKey);
+      }
+      this.commit(mutation.session, {
+        ...current,
+        deliveryEvents: nextDelivery,
+      });
+      return;
+    }
     if (mutation.op === "turn_active") {
       // Stamped native observations own both activity directions. A delayed
       // bare RUN_STARTED cannot reopen an idle lane whose bare end is ignored.
@@ -3007,6 +3077,8 @@ export class NexusSessionStreamStore {
         replaceMembership ? (mutation.queueRevision ?? 0) : 0,
       );
       let queueSequence = Math.max(current.queueSequence, sequence);
+      const targetSessionId =
+        mutation.runtimeSessionId ?? current.runtimeSessionId ?? null;
       const shouldRetainExisting = (
         id: string,
         command: NexusQueueCommand,
@@ -3014,14 +3086,33 @@ export class NexusSessionStreamStore {
         matchedByIncoming: boolean,
       ): boolean => {
         const commandSequence = command.sequence ?? 0;
-        const isCompleted = command.state === "completed";
+        const nativeSubmitted = isNativeSubmitted(
+          command,
+          current.nativeSubmissions,
+        );
+        const isCompletedNativeQueued =
+          command.state === "completed" && command.nativeQueued === true;
+        const isCompletedNonNative =
+          command.state === "completed" && !isCompletedNativeQueued;
         const dismissed = this.isQueueCommandDismissed(mutation.session, id);
+        const retainNativeQueued =
+          isCompletedNativeQueued &&
+          !matchedByIncoming &&
+          !nativeSubmitted &&
+          !dismissed &&
+          command.correlationOwned !== false &&
+          Boolean(command.clientMessageId) &&
+          (command.sessionId ?? null) === targetSessionId;
         return (
           commandSequence > (snapshotCommand?.sequence ?? sequence) ||
           (commandSequence === 0 &&
             queueEvidenceSequence(ordering, command) === 0 &&
-            !isCompleted) ||
-          (!isCompleted && !matchedByIncoming && dismissed)
+            !isCompletedNonNative) ||
+          retainNativeQueued ||
+          (!isCompletedNonNative &&
+            !isCompletedNativeQueued &&
+            !matchedByIncoming &&
+            dismissed)
         );
       };
       // Check if replaceMembership keeps current.queueCommands structurally identical
@@ -3859,7 +3950,7 @@ export class NexusSessionStreamStore {
             error:
               typeof mutation.error === "string"
                 ? mutation.error
-                : "queue authority degraded",
+                : "Live queue updates are temporarily unavailable.",
             phase,
             restoredSeq: current.queueAuthority.restoredSeq,
           },
@@ -5408,6 +5499,25 @@ function trimRows(
     onEvict?.(evicted);
   }
   return evidenceEvicted;
+}
+
+/**
+ * Merge a backend `tailOrder` with the incoming live rows' own observed order
+ * so rows omitted from a bounded `tailOrder` (e.g. older prefix rows evicted
+ * from a capped live copy) stay anchored before/between shared neighbours
+ * instead of falling through to the end in `orderRowsByIds`.
+ */
+function combineObservedRowOrder(
+  observedOrder: readonly string[],
+  fallbackOrder: readonly string[],
+): string[] {
+  const uniqueObserved = [...new Set(observedOrder)];
+  if (fallbackOrder.length === 0) return uniqueObserved;
+  const observedSet = new Set(uniqueObserved);
+  if (fallbackOrder.every((id) => observedSet.has(id))) {
+    return uniqueObserved;
+  }
+  return mergeHistoryRowOrder(uniqueObserved, [], fallbackOrder);
 }
 
 /** Reconcile bounded partial live observations by shared identity anchors. */

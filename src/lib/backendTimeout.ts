@@ -6,7 +6,7 @@ export class BackendTimeoutError extends Error {
   readonly timeoutMs: number;
 
   constructor(label: string, timeoutMs: number, message?: string) {
-    super(message ?? `${label} timed out after ${timeoutMs}ms`);
+    super(message ?? "The request timed out. Please try again.");
     this.name = "BackendTimeoutError";
     this.label = label;
     this.timeoutMs = timeoutMs;

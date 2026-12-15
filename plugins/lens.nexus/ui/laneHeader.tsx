@@ -147,6 +147,24 @@ export function laneState(member: NexusMember | null, turnActive: boolean, atten
   return { id: "unknown", label: "status unknown", tone: "neutral" };
 }
 
+const PHONE_AGENT_STATE_LABELS: Record<LaneState["id"], string> = {
+  working: "Working",
+  idle: "Idle",
+  waiting: "Waiting on you",
+  held: "Paused",
+  offline: "Offline",
+  unreachable: "Unreachable",
+  unknown: "Status unavailable",
+};
+
+/** Capitalized, human-readable status word for the Phone Agent sheet subtitle. */
+export function phoneAgentStateLabel(state: LaneState): string {
+  if (state.id === "unknown" && state.label && state.label !== "status unknown") {
+    return state.label[0]!.toUpperCase() + state.label.slice(1);
+  }
+  return PHONE_AGENT_STATE_LABELS[state.id];
+}
+
 export { NO_COMPACTION_SIGNAL_HARNESSES };
 
 function memberHarnessLabel(member: NexusMember | null): string | null {
@@ -1017,7 +1035,7 @@ function useAgentLaneHeader(ui: NexusUi, params: LaneParams, binding: SurfaceRen
     identity: { ...baseHeader.identity, phoneAgent: {
       key: JSON.stringify([snapshot.sourceEpoch, snapshot.status?.sourceGeneration,
         authority.gatewayUrl, authority.agentId, authority.sessionId, authority.node]),
-      subtitle: [memberHarnessLabel(member), state.label].filter(Boolean).join(" · "),
+      subtitle: [memberHarnessLabel(member), phoneAgentStateLabel(state)].filter(Boolean).join(" · "),
       settings: autoApproveScope ?
         <AgentAutoApprove compact key={autoApproveScopeKey} ctx={ui.ctx} scope={autoApproveScope} /> :
         <span className="lens-agent-row">Auto-accept unavailable</span>,

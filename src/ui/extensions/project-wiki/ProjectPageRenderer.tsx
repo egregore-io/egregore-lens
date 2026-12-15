@@ -16,11 +16,26 @@ import {
 } from "./pageComponents/registry";
 import type { PageBlockAnchor } from "./pageSlots";
 import { PageComponentBoundary } from "./pageComponentBoundary";
+import { ProjectDecisionsProvider } from "../projects-dashboard/ProjectNeedsYouPanel";
+
+function hasDecisionComponent(nodes: readonly PageNode[]): boolean {
+  for (const node of nodes) {
+    if (node.type === "component") {
+      if (node.tag === "Decision") return true;
+      if (node.children?.length && hasDecisionComponent(node.children)) return true;
+    }
+  }
+  return false;
+}
 
 export type ProjectPageBodyProps = {
   page: ParsedPage;
   /** Top-level nodes to draw (the page's, perhaps without its title line). */
   nodes: readonly PageNode[];
+  /** Absolute first node index. Keep table preferences distinct between chapters. */
+  offset?: number;
+  /** A source list before the first chapter follows its text in reading mode. */
+  trailingSources?: boolean;
   /** Anchors for the top-level nodes, same order (pageBlockAnchors). */
   blocks: readonly PageBlockAnchor[];
   projectId: string;
@@ -29,7 +44,7 @@ export type ProjectPageBodyProps = {
   mode: "read" | "edit";
   /** Components outline (C-047). */
   showComponents: boolean;
-  renderMarkdown(markdown: string, key: string): ReactNode;
+  renderMarkdown(markdown: string, key: string, startLine: number): ReactNode;
   /** Drawn inside every top-level part (lane A4's comment action). */
   renderBlockAction?(block: PageBlockAnchor): ReactNode;
   /** Wraps what every top-level part draws (lane A4's comment frame). */
@@ -40,9 +55,12 @@ export function ProjectPageBody(props: ProjectPageBodyProps) {
   const registry = usePageComponentRegistry();
   const { nodes, blocks, showComponents, renderBlockAction, renderBlockFrame } = props;
   const renderer = useMemo(() => new NodeRenderer(props, registry), [props, registry]);
-  return (
+  const order = nodes.map((_, index) => index);
+  if (props.trailingSources && order.length > 1) order.push(order.shift()!);
+  const body = (
     <div className="lens-page-body" data-outline={showComponents ? "true" : "false"}>
-      {nodes.map((node, index) => {
+      {order.map(index => {
+        const node = nodes[index];
         const anchor = blocks[index];
         // A part that draws nothing here gets no frame and no comment button.
         if (componentDrawsNothing(registry, node, props.page)) {
@@ -60,14 +78,18 @@ export function ProjectPageBody(props: ProjectPageBodyProps) {
             data-end-line={node.range.endLine}
           >
             {anchor && renderBlockFrame
-              ? renderBlockFrame(anchor, renderer.node(node, `top:${index}`))
-              : renderer.node(node, `top:${index}`)}
+              ? renderBlockFrame(anchor, renderer.node(node, `top:${(props.offset ?? 0) + index}`))
+              : renderer.node(node, `top:${(props.offset ?? 0) + index}`)}
             {anchor && renderBlockAction ? <div className="lens-page-block-action">{renderBlockAction(anchor)}</div> : null}
           </div>
         );
       })}
     </div>
   );
+  if (props.projectId && hasDecisionComponent(nodes)) {
+    return <ProjectDecisionsProvider projectId={props.projectId}>{body}</ProjectDecisionsProvider>;
+  }
+  return body;
 }
 
 class NodeRenderer {
@@ -77,7 +99,7 @@ class NodeRenderer {
   ) {}
 
   node(node: PageNode, key: string): ReactNode {
-    if (node.type === "markdown") return this.props.renderMarkdown(node.markdown, key);
+    if (node.type === "markdown") return this.props.renderMarkdown(node.markdown, key, node.range.startLine);
     return this.component(node, key);
   }
 

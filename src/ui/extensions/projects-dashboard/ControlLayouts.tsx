@@ -68,7 +68,7 @@ function Cards({ layout, projectId, name, actions, unavailable, current, closed,
     <button type="button" className="pc-item" key={ticket.id} onClick={() => open(ticket.id)}>
       <i data-stage={knownActionItemKind(ticket) === "done" ? 3 : stage(ticket)} />
       <span><b>{ticket.title}</b><small>{ticket.ref} · {ticket.status === "paused" ? "Paused" : label}</small></span>
-      <HorizonPerson name={ticket.assignee?.id} />
+      <HorizonPerson name={ticket.assignee?.id} projectId={ticket.egregoreProjectId} />
     </button>;
   const cards: Record<Card, ReactNode> = {
     queue: <>
@@ -98,7 +98,7 @@ function Cards({ layout, projectId, name, actions, unavailable, current, closed,
     work: <>
       <h2>Current work<small>{known(current.length)} tickets</small></h2>
       {current.slice(0,4).map(ticket => row(ticket,stages[stage(ticket)]))}
-      {queue && !unavailable && <button className="moreRows" onClick={queue}>All {current.length} tickets →</button>}
+      {queue && !unavailable && <button className="moreRows" onClick={queue}>All {current.length} tickets <ArrowRight size={15} aria-hidden="true" /></button>}
     </>,
     activity,
     agents,
@@ -107,7 +107,7 @@ function Cards({ layout, projectId, name, actions, unavailable, current, closed,
       {folders?.slice(0,3).map(folder => <button type="button" className="pc-item" key={folder.id} onClick={files}>
         <i data-stage={0}/><span><b>{folder.label}</b><small>{folder.kind === "repo" ? "Repository" : "Folder"}</small></span><ChevronRight size={16} />
       </button>)}
-      <button className="moreRows" onClick={files}>All linked folders →</button>
+      <button className="moreRows" onClick={files}>All linked folders <ArrowRight size={15} aria-hidden="true" /></button>
     </>,
     closed: <>
       <h2>Recently closed<small>{known(closed.length)} closed</small></h2>
@@ -119,7 +119,7 @@ function Cards({ layout, projectId, name, actions, unavailable, current, closed,
         const list = current.filter(ticket => stage(ticket) === i);
         return <div key={label}><small>{label} · {known(list.length)}</small>
           {list.slice(0,2).map(ticket => row(ticket, label))}
-          {list.length > 2 && queue && <button className="moreRows" onClick={queue}>View all →</button>}
+          {list.length > 2 && queue && <button className="moreRows" onClick={queue}>View all <ArrowRight size={15} aria-hidden="true" /></button>}
         </div>;
       })}</div>
     </>,
